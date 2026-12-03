@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="uk">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Trade or Bomb</title>
+    <meta name="description" content="Онлайн-стратегія на одній великій мапі Землі." />
+    <meta name="theme-color" content="#bfe1ec" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#12222c" media="(prefers-color-scheme: dark)" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23bfe1ec'/%3E%3Crect x='9' y='9' width='14' height='14' rx='4' fill='%23e8553a'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
+  </head>
+  <body>
+    <canvas id="map" aria-label="Мапа світу"></canvas>
+
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Trade or Bomb</div>
+
+    <p class="hint" id="hint">
+      Тягніть мапу, щоб рухатися. Коліщатко або два пальці наближають. Натисніть на клітинку, щоб її обрати.
+    </p>
+
+    <section class="info" id="info" aria-live="polite" hidden>
+      <div class="info-title">
+        <span class="swatch" aria-hidden="true"></span>
+        <span id="info-kind"></span>
+        <span class="badge" id="info-badge" hidden>Обрано</span>
+      </div>
+      <div class="info-coords" id="info-coords"></div>
+      <div class="info-cell" id="info-cell"></div>
+    </section>
+
+    <nav class="zoom" aria-label="Масштаб">
+      <button type="button" id="zoom-in" title="Наблизити (+)" aria-label="Наблизити">+</button>
+      <button type="button" id="zoom-out" title="Віддалити (−)" aria-label="Віддалити">−</button>
+      <button type="button" id="zoom-fit" title="Уся мапа (0)" aria-label="Показати всю мапу">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2" />
+          <ellipse cx="12" cy="12" rx="3.6" ry="8.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+          <path d="M3.8 12h16.4" stroke="currentColor" stroke-width="1.6" />
+        </svg>
+      </button>
+    </nav>
+
+    <div class="status" id="status" role="status">Завантаження мапи…</div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,345 @@
+import './style.css';
+import { Camera } from './camera';
+import { CELL_DEG, GRID_COLS, GRID_ROWS, LAND_MASK_FILE } from './config';
+import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
+import { attachMapInput } from './input';
+import { type LandMask, loadLandMask } from './land';
+import { MapRenderer, type Palette, type Rgb } from './renderer';
+
+const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const canvas = byId<HTMLCanvasElement>('map');
+const statusBox = byId('status');
+const hint = byId('hint');
+const info = byId('info');
+const infoKind = byId('info-kind');
+const infoCoords = byId('info-coords');
+const infoCell = byId('info-cell');
+const infoBadge = byId('info-badge');
+
+interface Flight {
+  start: number;
+  duration: number;
+  x0: number;
+  dx: number;
+  y0: number;
+  y1: number;
+  z0: number;
+  z1: number;
+}
+
+function showStatus(text: string | null, isError = false): void {
+  statusBox.hidden = text === null;
+  statusBox.textContent = text ?? '';
+  statusBox.classList.toggle('error', isError);
+}
+
+function parseHex(value: string): Rgb {
+  const match = /^#([0-9a-f]{6})$/i.exec(value.trim());
+  if (!match) return [1, 0, 1];
+  const n = parseInt(match[1], 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+/** Map colours live in CSS custom properties, so light and dark themes are plain CSS. */
+function readPalette(): Palette {
+  const style = getComputedStyle(document.documentElement);
+  const color = (name: string) => parseHex(style.getPropertyValue(name));
+  return {
+    space: color('--map-space'),
+    sea: color('--map-sea'),
+    landFill: color('--map-land'),
+    landEdge: color('--map-land-edge'),
+    hover: color('--map-hover'),
+    selected: color('--map-selected'),
+  };
+}
+
+/** Reads a view like `#50.45,30.52,24` (latitude, longitude, pixels per cell). */
+function viewFromHash(): { x: number; y: number; zoom: number } | null {
+  const parts = location.hash.slice(1).split(',').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+  const [lat, lon, zoom] = parts;
+  return { x: (lon + 180) / CELL_DEG, y: (90 - lat) / CELL_DEG, zoom };
+}
+
+function writeHash(camera: Camera): void {
+  const lat = 90 - camera.y * CELL_DEG;
+  const lon = camera.x * CELL_DEG - 180; // camera.x is always within [0, GRID_COLS)
+  try {
+    history.replaceState(null, '', `#${lat.toFixed(2)},${lon.toFixed(2)},${camera.zoom.toFixed(2)}`);
+  } catch {
+    // Some embedded contexts block history changes; the view just isn't shareable there.
+  }
+}
+
+async function main(): Promise<void> {
+  let land: LandMask;
+  try {
+    land = await loadLandMask(`${import.meta.env.BASE_URL}world/${LAND_MASK_FILE}`, GRID_COLS, GRID_ROWS);
+  } catch (error) {
+    console.error(error);
+    showStatus(error instanceof Error ? error.message : 'Не вдалося завантажити мапу', true);
+    return;
+  }
+
+  let renderer: MapRenderer;
+  try {
+    renderer = new MapRenderer(canvas, land);
+  } catch (error) {
+    console.error(error);
+    showStatus(
+      'Ваш браузер не підтримує WebGL 2, тому мапа не малюється. Спробуйте свіжий Chrome, Firefox, Edge або Safari.',
+      true,
+    );
+    return;
+  }
+
+  const camera = new Camera(GRID_COLS, GRID_ROWS);
+  let palette = readPalette();
+  let hover: Cell | null = null;
+  let selected: Cell | null = null;
+  let mouse: { x: number; y: number } | null = null;
+
+  // Wheel and button zoom ease towards zoomTarget, keeping the anchor point still.
+  let zoomTarget = camera.zoom;
+  let anchorX = 0;
+  let anchorY = 0;
+  let flight: Flight | null = null;
+
+  let frameId = 0;
+  let lastFrame = 0;
+  let inFrame = false;
+  let hashTimer = 0;
+
+  const clampZoom = (zoom: number) => Math.min(camera.maxZoom, Math.max(camera.minZoom, zoom));
+
+  // Draw on demand: nothing runs while the map is still.
+  const requestFrame = () => {
+    if (frameId || inFrame) return;
+    lastFrame = performance.now();
+    frameId = requestAnimationFrame(frame);
+  };
+
+  const cellUnder = (x: number, y: number) => {
+    const world = camera.screenToWorld(x, y);
+    return cellAtWorld(world.x, world.y);
+  };
+
+  function updateInfo(): void {
+    const cell = hover ?? selected;
+    if (!cell) {
+      info.hidden = true;
+      return;
+    }
+    const isLand = land.isLand(cell);
+    const { lat, lon } = cellCenter(cell);
+    info.hidden = false;
+    info.dataset.kind = isLand ? 'land' : 'sea';
+    infoKind.textContent = isLand ? 'Суша' : 'Вода';
+    infoCoords.textContent = formatLatLon(lat, lon);
+    infoCell.textContent = `Клітинка ${cell.col} : ${cell.row}`;
+    infoBadge.hidden = !sameCell(cell, selected);
+  }
+
+  function updateHover(): void {
+    const next = mouse ? cellUnder(mouse.x, mouse.y) : null;
+    if (sameCell(next, hover)) return;
+    hover = next;
+    updateInfo();
+    requestFrame();
+  }
+
+  function cameraMoved(): void {
+    updateHover();
+    requestFrame();
+    clearTimeout(hashTimer);
+    hashTimer = window.setTimeout(() => writeHash(camera), 400);
+  }
+
+  function frame(now: number): void {
+    frameId = 0;
+    inFrame = true;
+    const dt = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000));
+    lastFrame = now;
+    let animating = false;
+    let changed = false;
+
+    if (flight) {
+      const t = Math.min(1, (now - flight.start) / flight.duration);
+      const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+      camera.set(
+        flight.x0 + flight.dx * e,
+        flight.y0 + (flight.y1 - flight.y0) * e,
+        flight.z0 * (flight.z1 / flight.z0) ** e,
+      );
+      changed = true;
+      if (t < 1) animating = true;
+      else {
+        flight = null;
+        zoomTarget = camera.zoom;
+      }
+    } else {
+      zoomTarget = clampZoom(zoomTarget);
+      const ratio = zoomTarget / camera.zoom;
+      if (Math.abs(Math.log(ratio)) > 1e-3) {
+        camera.zoomAt(anchorX, anchorY, ratio ** (1 - Math.exp(-dt / 0.07)));
+        animating = true;
+        changed = true;
+      } else if (ratio !== 1) {
+        camera.zoomAt(anchorX, anchorY, ratio);
+        changed = true;
+      }
+    }
+
+    if (changed) cameraMoved();
+    renderer.render(camera, hover, selected, palette);
+    inFrame = false;
+    if (animating) frameId = requestAnimationFrame(frame);
+  }
+
+  function zoomBy(factor: number, x = camera.width / 2, y = camera.height / 2): void {
+    flight = null;
+    anchorX = x;
+    anchorY = y;
+    zoomTarget = clampZoom(zoomTarget * factor);
+    hideHint();
+    requestFrame();
+  }
+
+  function flyTo(x: number, y: number, zoom: number, duration = 650): void {
+    let dx = x - camera.x;
+    dx -= GRID_COLS * Math.round(dx / GRID_COLS); // the short way round the globe
+    flight = { start: performance.now(), duration, x0: camera.x, dx, y0: camera.y, y1: y, z0: camera.zoom, z1: zoom };
+    requestFrame();
+  }
+
+  const fitWorld = () => flyTo(GRID_COLS / 2, GRID_ROWS / 2, camera.minZoom);
+
+  let hintHidden = false;
+  function hideHint(): void {
+    if (hintHidden) return;
+    hintHidden = true;
+    hint.classList.add('gone');
+  }
+  window.setTimeout(hideHint, 9000);
+
+  attachMapInput(canvas, {
+    pan(dx, dy) {
+      flight = null;
+      camera.panBy(dx, dy);
+      canvas.classList.add('dragging');
+      cameraMoved();
+    },
+    pinch(x, y, factor) {
+      flight = null;
+      camera.zoomAt(x, y, factor);
+      zoomTarget = camera.zoom;
+      cameraMoved();
+    },
+    wheel(x, y, delta, isPinch) {
+      zoomBy(Math.exp(-delta * (isPinch ? 0.01 : 0.002)), x, y);
+    },
+    hover(x, y) {
+      mouse = { x, y };
+      updateHover();
+    },
+    leave() {
+      mouse = null;
+      updateHover();
+    },
+    tap(x, y) {
+      const cell = cellUnder(x, y);
+      selected = cell && !sameCell(cell, selected) ? cell : null;
+      updateInfo();
+      requestFrame();
+    },
+    interact: hideHint,
+  });
+  window.addEventListener('pointerup', () => canvas.classList.remove('dragging'));
+
+  byId('zoom-in').addEventListener('click', () => zoomBy(2));
+  byId('zoom-out').addEventListener('click', () => zoomBy(0.5));
+  byId('zoom-fit').addEventListener('click', fitWorld);
+
+  window.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const step = 140;
+    switch (e.key) {
+      case '+':
+      case '=':
+        zoomBy(2);
+        break;
+      case '-':
+      case '_':
+        zoomBy(0.5);
+        break;
+      case '0':
+        fitWorld();
+        break;
+      case 'ArrowLeft':
+        camera.panBy(step, 0);
+        break;
+      case 'ArrowRight':
+        camera.panBy(-step, 0);
+        break;
+      case 'ArrowUp':
+        camera.panBy(0, step);
+        break;
+      case 'ArrowDown':
+        camera.panBy(0, -step);
+        break;
+      case 'Escape':
+        selected = null;
+        updateInfo();
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    hideHint();
+    cameraMoved();
+  });
+
+  const refreshPalette = () => {
+    palette = readPalette();
+    requestFrame();
+  };
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refreshPalette);
+  new MutationObserver(refreshPalette).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme'],
+  });
+
+  canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
+  canvas.addEventListener('webglcontextrestored', () => {
+    renderer.init();
+    requestFrame();
+  });
+
+  let firstLayout = true;
+  const resize = () => {
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    const wasFitted = camera.zoom <= camera.minZoom * 1.001;
+    camera.resize(width, height);
+    renderer.resize(width, height, Math.min(window.devicePixelRatio || 1, 2));
+    if (firstLayout) {
+      firstLayout = false;
+      const view = viewFromHash();
+      if (view) camera.set(view.x, view.y, view.zoom);
+      // Landscape screens start with the whole world; tall phone screens start with it filling the height.
+      else camera.set(GRID_COLS / 2, GRID_ROWS / 2, height > width ? height / GRID_ROWS : camera.minZoom);
+    } else if (wasFitted) {
+      camera.set(camera.x, camera.y, camera.minZoom);
+    }
+    zoomTarget = camera.zoom;
+    updateHover();
+    renderer.render(camera, hover, selected, palette);
+  };
+  new ResizeObserver(resize).observe(canvas);
+
+  showStatus(null);
+}
+
+void main();
