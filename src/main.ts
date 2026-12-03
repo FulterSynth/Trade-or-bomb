@@ -2,6 +2,7 @@ import './style.css';
 import { Camera } from './camera';
 import { CELL_DEG, GRID_COLS, GRID_ROWS, LAND_MASK_FILE } from './config';
 import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
+import { setupAuthUi } from './auth-ui';
 import { attachMapInput } from './input';
 import { type LandMask, loadLandMask } from './land';
 import { MapRenderer, type Palette, type Rgb } from './renderer';
@@ -347,4 +348,5 @@ async function main(): Promise<void> {
   showStatus(null);
 }
 
+setupAuthUi();
 void main();

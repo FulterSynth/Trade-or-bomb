@@ -21,5 +21,8 @@
     "vite": "^8.4.1",
     "vitest": "^5.1.2",
     "world-atlas": "^2.0.2"
+  },
+  "dependencies": {
+    "firebase": "^13.4.0"
   }
 }

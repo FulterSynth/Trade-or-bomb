@@ -15,6 +15,11 @@
   --ui-shadow: 0 6px 20px rgba(10, 60, 90, 0.22);
   --ui-accent: #f2606b;
   --ui-accent-text: #ffffff;
+  --ui-solid: #ffffff;
+  --ui-chip: #e9f1f4;
+  --ui-scrim: rgba(40, 90, 110, 0.35);
+  --ui-error: #b3261e;
+  --ui-error-bg: #fde8e7;
 
   color-scheme: light;
 }
@@ -231,6 +236,171 @@ body {
 
 .status.error {
   color: var(--ui-accent);
+}
+
+/* Player */
+
+.player {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 999px;
+  background: var(--ui-bg);
+  border: 1px solid var(--ui-border);
+  box-shadow: var(--ui-shadow);
+  font-weight: 800;
+  font-size: 15px;
+}
+
+.player[hidden],
+.auth[hidden] {
+  display: none;
+}
+
+.player-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--map-grass);
+  box-shadow: 0 0 0 2px var(--ui-bg), 0 0 0 3px var(--map-grass);
+}
+
+.player button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ui-chip);
+  color: var(--ui-text);
+  font: 700 13px/1 'Nunito', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+/* Sign-in card */
+
+.auth {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px max(16px, env(safe-area-inset-right)) 16px max(16px, env(safe-area-inset-left));
+  background: var(--ui-scrim);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  z-index: 10;
+}
+
+.auth-card {
+  width: min(360px, 100%);
+  display: grid;
+  gap: 14px;
+  padding: 24px;
+  border-radius: 24px;
+  background: var(--ui-solid);
+  box-shadow: var(--ui-shadow);
+}
+
+.auth-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.auth-lead {
+  margin: -6px 0 0;
+  color: var(--ui-muted);
+  font-weight: 600;
+  font-size: 14px;
+  text-align: center;
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--ui-chip);
+}
+
+.auth-tabs button {
+  padding: 9px 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ui-muted);
+  font: 800 14px/1 'Nunito', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.auth-tabs button[aria-selected='true'] {
+  background: var(--ui-solid);
+  color: var(--ui-text);
+  box-shadow: 0 1px 4px rgba(24, 50, 74, 0.15);
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--ui-muted);
+}
+
+.field[hidden],
+.auth-error[hidden] {
+  display: none;
+}
+
+.field input {
+  width: 100%;
+  padding: 12px 14px;
+  border: 2px solid var(--ui-chip);
+  border-radius: 12px;
+  background: var(--ui-solid);
+  color: var(--ui-text);
+  font: 700 16px/1.2 'Nunito', system-ui, sans-serif;
+  outline: none;
+}
+
+.field input:focus {
+  border-color: var(--map-sea);
+}
+
+.auth-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--ui-error-bg);
+  color: var(--ui-error);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.auth-submit {
+  padding: 14px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ui-accent);
+  color: var(--ui-accent-text);
+  font: 800 16px/1 'Nunito', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.auth-submit:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.auth-tabs button:focus-visible,
+.auth-submit:focus-visible,
+.player button:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
 }
 
 @media (max-width: 640px) {

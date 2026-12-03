@@ -45,6 +45,37 @@
       </button>
     </nav>
 
+    <div class="player" id="player" hidden>
+      <span class="player-dot" aria-hidden="true"></span>
+      <span id="player-nick"></span>
+      <button type="button" id="player-logout">Вийти</button>
+    </div>
+
+    <div class="auth" id="auth" hidden>
+      <form class="auth-card" id="auth-form" novalidate>
+        <h1 class="auth-title">Trade or Bomb</h1>
+        <p class="auth-lead">Увійдіть, щоб обрати місце на мапі світу.</p>
+        <div class="auth-tabs" role="tablist">
+          <button type="button" role="tab" data-auth-mode="login" aria-selected="true">Вхід</button>
+          <button type="button" role="tab" data-auth-mode="register" aria-selected="false">Реєстрація</button>
+        </div>
+        <label class="field">
+          <span>Нік</span>
+          <input id="auth-nick" name="nick" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="16" required />
+        </label>
+        <label class="field">
+          <span>Пароль</span>
+          <input id="auth-password" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <label class="field" id="auth-repeat-row" hidden>
+          <span>Пароль ще раз</span>
+          <input id="auth-repeat" name="repeat" type="password" autocomplete="new-password" />
+        </label>
+        <p class="auth-error" id="auth-error" role="alert" hidden></p>
+        <button type="submit" class="auth-submit" id="auth-submit">Увійти</button>
+      </form>
+    </div>
+
     <div class="status" id="status" role="status">Завантаження мапи…</div>
 
     <script type="module" src="../src/main.ts"></script>
