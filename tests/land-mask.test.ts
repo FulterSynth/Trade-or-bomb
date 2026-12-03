@@ -9,10 +9,15 @@ import { rasterizeLand, unwrapRing } from '../scripts/rasterize';
 const file = new URL(`../public/world/${LAND_MASK_FILE}`, import.meta.url);
 const { width, height, pixels } = decodeGrayPng(readFileSync(file));
 const mask = pixels.map((v) => v / BIOME_STEP);
-const biomeAt = (lat: number, lon: number) => {
+const codeAt = (lat: number, lon: number) => {
   const { col, row } = cellAtLonLat(lon, lat);
   return mask[row * width + col];
 };
+const biomeAt = (lat: number, lon: number) => {
+  const code = codeAt(lat, lon);
+  return code > 3 ? code - 3 : code;
+};
+const mountainAt = (lat: number, lon: number) => codeAt(lat, lon) > 3;
 const isLand = (lat: number, lon: number) => biomeAt(lat, lon) !== 0;
 
 describe('land mask asset', () => {
@@ -46,8 +51,27 @@ describe('land mask asset', () => {
     expect(isLand(lat, lon)).toBe(false);
   });
 
-  it('only uses the four biome codes', () => {
-    expect(pixels.every((v) => v % BIOME_STEP === 0)).toBe(true);
+  it('only uses the seven cell codes', () => {
+    expect(pixels.every((v) => v % BIOME_STEP === 0 && v / BIOME_STEP <= 6)).toBe(true);
+  });
+
+  it.each([
+    ['Alps', 46.5, 10, GRASS],
+    ['Himalaya', 28, 86, GRASS],
+    ['Andes', -15, -73, GRASS],
+    ['Hejaz', 21, 39.8, DESERT],
+    ['Brooks Range', 68.3, -150, TUNDRA],
+  ])('%s are mountains', (_name, lat, lon, biome) => {
+    expect(mountainAt(lat, lon)).toBe(true);
+    expect(biomeAt(lat, lon)).toBe(biome);
+  });
+
+  it.each([
+    ['Kyiv', 50.45, 30.52],
+    ['Sahara', 23, 13],
+    ['Siberian plain', 60, 75],
+  ])('%s is flat', (_name, lat, lon) => {
+    expect(mountainAt(lat, lon)).toBe(false);
   });
 
   it.each([

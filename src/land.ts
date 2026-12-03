@@ -3,7 +3,7 @@ import type { Cell } from './grid';
 
 export type Biome = 0 | 1 | 2 | 3; // water, grass, desert, tundra
 
-/** Biome of every cell. One byte per cell, row-major. */
+/** Code of every cell (see BIOME_STEP), one byte per cell, row-major. */
 export class LandMask {
   constructor(
     readonly cols: number,
@@ -12,7 +12,12 @@ export class LandMask {
   ) {}
 
   biome({ col, row }: Cell): Biome {
-    return this.data[row * this.cols + col] as Biome;
+    const code = this.data[row * this.cols + col];
+    return (code > 3 ? code - 3 : code) as Biome;
+  }
+
+  isMountain({ col, row }: Cell): boolean {
+    return this.data[row * this.cols + col] > 3;
   }
 
   isLand(cell: Cell): boolean {
@@ -41,6 +46,6 @@ export async function loadLandMask(url: string, cols: number, rows: number): Pro
   bitmap.close();
   const rgba = ctx.getImageData(0, 0, cols, rows).data;
   const data = new Uint8Array(cols * rows);
-  for (let i = 0; i < data.length; i++) data[i] = Math.min(3, Math.round(rgba[i * 4] / BIOME_STEP));
+  for (let i = 0; i < data.length; i++) data[i] = Math.min(6, Math.round(rgba[i * 4] / BIOME_STEP));
   return new LandMask(cols, rows, data);
 }

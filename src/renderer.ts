@@ -20,6 +20,8 @@ const UNIFORMS = [
   'uCenter',
   'uZoom',
   'uDpr',
+  'uPitch',
+  'uFocal',
   'uGrid',
   'uLand',
   'uHover',
@@ -69,10 +71,16 @@ export class MapRenderer {
     this.landTexture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.landTexture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    // One channel per biome (R grass, G desert, B tundra), so mipmaps blend biome colours smoothly.
+    // One channel per biome (R grass, G desert, B tundra) plus A for mountains,
+    // so mipmaps blend colours smoothly when zoomed out.
     const { cols, rows, data } = this.land;
     const rgba = new Uint8Array(cols * rows * 4);
-    for (let i = 0; i < data.length; i++) if (data[i]) rgba[i * 4 + data[i] - 1] = 255;
+    for (let i = 0; i < data.length; i++) {
+      const code = data[i];
+      if (!code) continue;
+      rgba[i * 4 + ((code - 1) % 3)] = 255;
+      if (code > 3) rgba[i * 4 + 3] = 255;
+    }
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -107,6 +115,8 @@ export class MapRenderer {
     gl.uniform2f(u.uCenter, camera.x, camera.y);
     gl.uniform1f(u.uZoom, camera.zoom * scale);
     gl.uniform1f(u.uDpr, scale);
+    gl.uniform1f(u.uPitch, camera.pitch);
+    gl.uniform1f(u.uFocal, camera.focal * scale);
     gl.uniform2f(u.uGrid, this.land.cols, this.land.rows);
     gl.uniform1i(u.uLand, 0);
     gl.uniform2f(u.uHover, hover ? hover.col : -1, hover ? hover.row : -1);

@@ -20,6 +20,7 @@ const infoBadge = byId('info-badge');
 
 const BIOME_KEYS = ['sea', 'grass', 'desert', 'tundra'] as const;
 const BIOME_NAMES = ['Вода', 'Земля', 'Пустеля', 'Тундра'] as const;
+const MOUNTAIN_NAMES = ['Вода', 'Зелені гори', 'Пустельні гори', 'Засніжені гори'] as const;
 
 interface Flight {
   start: number;
@@ -140,10 +141,11 @@ async function main(): Promise<void> {
       return;
     }
     const biome = land.biome(cell);
+    const mountain = land.isMountain(cell);
     const { lat, lon } = cellCenter(cell);
     info.hidden = false;
     info.dataset.kind = BIOME_KEYS[biome];
-    infoKind.textContent = BIOME_NAMES[biome];
+    infoKind.textContent = mountain ? MOUNTAIN_NAMES[biome] : BIOME_NAMES[biome];
     infoCoords.textContent = formatLatLon(lat, lon);
     infoCell.textContent = `Клітинка ${cell.col} : ${cell.row}`;
     infoBadge.hidden = !sameCell(cell, selected);
@@ -232,9 +234,9 @@ async function main(): Promise<void> {
   window.setTimeout(hideHint, 9000);
 
   attachMapInput(canvas, {
-    pan(dx, dy) {
+    pan(dx, dy, x, y) {
       flight = null;
-      camera.panBy(dx, dy);
+      camera.panBy(dx, dy, x, y);
       canvas.classList.add('dragging');
       cameraMoved();
     },

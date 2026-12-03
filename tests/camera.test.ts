@@ -13,7 +13,8 @@ describe('camera', () => {
     expect(c.minZoom).toBeCloseTo(1200 / 1440);
     c.set(0, 0, 0.001);
     expect(c.zoom).toBeCloseTo(c.minZoom);
-    expect(c.y).toBe(360); // the world is shorter than the screen, so it is centred
+    expect(c.y).toBeCloseTo(360); // the world is shorter than the screen, so it is centred
+    expect(c.pitch).toBe(0); // seen straight from above when zoomed out
   });
 
   it('converts screen to world and back', () => {
@@ -38,11 +39,34 @@ describe('camera', () => {
 
   it('wraps east-west and stops at the poles', () => {
     const c = camera();
-    c.set(10, 300, 10);
-    c.panBy(500, 0); // drag right: move west across the date line
-    expect(c.x).toBeCloseTo(1440 - 40);
+    c.set(10, 300, 1.5); // flat view
+    c.panBy(150, 0); // drag right: move west across the date line
+    expect(c.x).toBeCloseTo(1440 - 90);
     c.panBy(0, 100000); // drag far down: stop at the north pole
-    expect(c.y).toBeCloseTo(800 / 2 / 10);
+    expect(c.screenToWorld(600, 0).y).toBeCloseTo(0);
+  });
+
+  it('tilts more the closer you zoom', () => {
+    const c = camera();
+    c.set(700, 300, 3);
+    const low = c.pitch;
+    c.set(700, 300, 30);
+    expect(low).toBeGreaterThan(0);
+    expect(c.pitch).toBeGreaterThan(low);
+    // Perspective: a cell near the top of the screen looks smaller than one near the bottom.
+    const top = c.screenToWorld(600, 50).y - c.screenToWorld(600, 60).y;
+    const bottom = c.screenToWorld(600, 740).y - c.screenToWorld(600, 750).y;
+    expect(Math.abs(top)).toBeGreaterThan(Math.abs(bottom));
+  });
+
+  it('keeps the grabbed point under the pointer while dragging a tilted map', () => {
+    const c = camera();
+    c.set(700, 300, 30);
+    const grabbed = c.screenToWorld(300, 200);
+    c.panBy(80, 120, 380, 320);
+    const now = c.screenToWorld(380, 320);
+    expect(now.x).toBeCloseTo(grabbed.x);
+    expect(now.y).toBeCloseTo(grabbed.y);
   });
 
   it('limits zoom', () => {

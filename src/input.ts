@@ -1,6 +1,7 @@
 /** Map gestures, in CSS pixels relative to the map element. */
 export interface MapInputHandlers {
-  pan(dx: number, dy: number): void;
+  /** Drag by (dx, dy); the pointer is now at (x, y). */
+  pan(dx: number, dy: number, x: number, y: number): void;
   pinch(x: number, y: number, factor: number): void;
   wheel(x: number, y: number, deltaPixels: number, isPinch: boolean): void;
   hover(x: number, y: number): void;
@@ -59,14 +60,14 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
     pointers.set(e.pointerId, p);
     if (pointers.size === 1) {
       if (!moved && Math.hypot(p.x - downX, p.y - downY) > (TAP_SLOP[e.pointerType] ?? 6)) moved = true;
-      if (moved) h.pan(p.x - prev.x, p.y - prev.y);
+      if (moved) h.pan(p.x - prev.x, p.y - prev.y, p.x, p.y);
       if (e.pointerType === 'mouse') h.hover(p.x, p.y);
     } else if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       const distance = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       const x = (a.x + b.x) / 2;
       const y = (a.y + b.y) / 2;
-      h.pan(x - pinchX, y - pinchY);
+      h.pan(x - pinchX, y - pinchY, x, y);
       h.pinch(x, y, distance / pinchDistance);
       pinchDistance = distance;
       pinchX = x;
