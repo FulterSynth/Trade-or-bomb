@@ -15,7 +15,9 @@
 
 ## Грати
 
-https://fultersynth.github.io/Trade-or-bomb/ (оновлюється автоматично після кожного злиття в `main`).
+https://fultersynth.github.io/Trade-or-bomb/
+
+GitHub Pages віддає зібраний сайт з кореня гілки `main` (`index.html`, `assets/`, `world/`). Щоб оновити його після змін у коді, запустіть `npm run site` і закомітьте ці файли.
 
 ## Запуск
 
@@ -26,6 +28,7 @@ npm install
 npm run dev     # локальний сервер з автооновленням
 npm test        # тести
 npm run build   # збірка в dist/
+npm run site    # збірка і копія сайту в корінь репозиторію для GitHub Pages
 ```
 
 ## Керування
@@ -35,6 +38,8 @@ npm run build   # збірка в dist/
 - **Клавіатура:** стрілки, `+` і `−`, `0` показує всю мапу, `Esc` знімає вибір.
 
 ## Як це влаштовано
+
+- `app/index.html`: сторінка гри (вихідний код). `index.html` у корені це зібрана версія для Pages, руками її не правте.
 
 - `src/config.ts`: розмір клітинки, єдине налаштування масштабу. Після зміни запустіть `npm run map`.
 - `scripts/build-land-mask.ts`: будує `public/world/land-1440x720.png` з полігонів Natural Earth 1:10m. Один біт на клітинку, файл важить 13 КБ.
