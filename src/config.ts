@@ -1,9 +1,9 @@
 /**
  * Size of one map cell in degrees. This is the single knob for map scale:
- * 0.25° is about 28 km at the equator and gives 1440 × 720 ≈ 1 million cells.
+ * 0.1° is about 11 km at the equator and gives 3600 × 1800 ≈ 6.5 million cells.
  * 180 must divide evenly by it. After changing it, run `npm run map`.
  */
-export const CELL_DEG = 0.25;
+export const CELL_DEG = 0.1;
 
 export const GRID_COLS = Math.round(360 / CELL_DEG);
 export const GRID_ROWS = Math.round(180 / CELL_DEG);

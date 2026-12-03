@@ -1,60 +1,21 @@
+/* One bright look on purpose (Achikaps-like flat colours), in light and dark system themes alike. */
 :root {
-  --map-space: #a9d2e0;
-  --map-sea: #bfe1ec;
-  --map-land: #f6efd9;
-  --map-land-edge: #e0d2a8;
-  --map-hover: #2b3a47;
-  --map-selected: #e8553a;
+  --map-space: #1fa3c4;
+  --map-sea: #36c5e3;
+  --map-land: #a6e05a;
+  --map-land-edge: #8ccb43;
+  --map-hover: #ffffff;
+  --map-selected: #ff4f5e;
 
-  --ui-bg: rgba(255, 255, 255, 0.9);
-  --ui-text: #1f2d38;
-  --ui-muted: #5d6d79;
-  --ui-border: rgba(31, 45, 56, 0.1);
-  --ui-shadow: 0 6px 24px rgba(31, 45, 56, 0.14);
-  --ui-accent: #e8553a;
+  --ui-bg: rgba(255, 255, 255, 0.94);
+  --ui-text: #18324a;
+  --ui-muted: #4f6a80;
+  --ui-border: rgba(24, 50, 74, 0.1);
+  --ui-shadow: 0 6px 20px rgba(10, 60, 90, 0.22);
+  --ui-accent: #ff4f5e;
   --ui-accent-text: #ffffff;
 
   color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    --map-space: #0b151c;
-    --map-sea: #12222c;
-    --map-land: #34453b;
-    --map-land-edge: #26332c;
-    --map-hover: #e4eef3;
-    --map-selected: #ff7656;
-
-    --ui-bg: rgba(20, 31, 39, 0.9);
-    --ui-text: #e4edf2;
-    --ui-muted: #93a5b1;
-    --ui-border: rgba(228, 237, 242, 0.1);
-    --ui-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
-    --ui-accent: #ff7656;
-    --ui-accent-text: #1a1210;
-
-    color-scheme: dark;
-  }
-}
-
-:root[data-theme='dark'] {
-  --map-space: #0b151c;
-  --map-sea: #12222c;
-  --map-land: #34453b;
-  --map-land-edge: #26332c;
-  --map-hover: #e4eef3;
-  --map-selected: #ff7656;
-
-  --ui-bg: rgba(20, 31, 39, 0.9);
-  --ui-text: #e4edf2;
-  --ui-muted: #93a5b1;
-  --ui-border: rgba(228, 237, 242, 0.1);
-  --ui-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
-  --ui-accent: #ff7656;
-  --ui-accent-text: #1a1210;
-
-  color-scheme: dark;
 }
 
 *,

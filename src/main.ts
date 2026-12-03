@@ -307,7 +307,6 @@ async function main(): Promise<void> {
     palette = readPalette();
     requestFrame();
   };
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refreshPalette);
   new MutationObserver(refreshPalette).observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['data-theme'],

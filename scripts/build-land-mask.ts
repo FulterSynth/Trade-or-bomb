@@ -18,7 +18,7 @@ const topology = JSON.parse(
 const land = feature(topology, topology.objects.land);
 const rings = land.features.flatMap((f) => ringsOf(f.geometry));
 
-const mask = rasterizeLand(rings, { cols: GRID_COLS, rows: GRID_ROWS, supersample: 4, threshold: 0.4 });
+const mask = rasterizeLand(rings, { cols: GRID_COLS, rows: GRID_ROWS, supersample: 3, threshold: 0.4 });
 const png = encodeMaskPng(mask, GRID_COLS, GRID_ROWS);
 
 const outDir = fileURLToPath(new URL('../public/world/', import.meta.url));

@@ -25,7 +25,7 @@ uniform vec2 uSelected;      // selected cell, or (-1, -1)
 uniform vec3 uSpace;
 uniform vec3 uSea;
 uniform vec3 uLandFill;
-uniform vec3 uLandEdge;
+uniform vec3 uLandEdge;     // grid lines on land
 uniform vec3 uHoverColor;
 uniform vec3 uSelectedColor;
 
@@ -61,14 +61,14 @@ void main() {
     float land = textureGrad(uLand, w / uGrid, vec2(px / uGrid.x, 0.0), vec2(0.0, px / uGrid.y)).r;
     color = mix(uSea, uLandFill, land);
 
-    // Zoomed in: every land cell becomes a rounded tile.
-    float tiles = smoothstep(6.0, 14.0, uZoom / uDpr);
-    if (tiles > 0.0) {
+    // Zoomed in: thin grid lines over solid land.
+    float grid = smoothstep(4.0, 10.0, uZoom / uDpr);
+    if (grid > 0.0) {
       float isLand = step(0.5, texelFetch(uLand, ivec2(cell), 0).r);
-      float gap = max(0.07, 1.25 * px);
-      float sd = sdRoundBox(local - 0.5, vec2(0.5 - 0.5 * gap), 0.22);
-      float inside = 1.0 - smoothstep(-0.75 * px, 0.75 * px, sd);
-      color = mix(color, mix(uLandEdge, uLandFill, inside), tiles * isLand);
+      vec2 edge = min(local, 1.0 - local) * uZoom;   // distance to the cell border, device px
+      float d = min(edge.x, edge.y);
+      float line = 1.0 - smoothstep(0.5 * uDpr - 0.5, 0.5 * uDpr + 0.5, d);
+      color = mix(color, uLandEdge, line * grid * isLand);
     }
 
     if (cell == uSelected) color = mix(color, uSelectedColor, 0.35);
