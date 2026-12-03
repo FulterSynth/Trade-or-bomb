@@ -1,16 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { GRID_COLS, GRID_ROWS, LAND_MASK_FILE } from '../src/config';
+import { BIOME_STEP, GRID_COLS, GRID_ROWS, LAND_MASK_FILE } from '../src/config';
 import { cellAtLonLat } from '../src/grid';
-import { decodeMaskPng, encodeMaskPng } from '../scripts/png';
+import { DESERT, GRASS, TUNDRA } from '../scripts/biomes';
+import { decodeGrayPng, encodeGrayPng } from '../scripts/png';
 import { rasterizeLand, unwrapRing } from '../scripts/rasterize';
 
 const file = new URL(`../public/world/${LAND_MASK_FILE}`, import.meta.url);
-const { width, height, mask } = decodeMaskPng(readFileSync(file));
-const isLand = (lat: number, lon: number) => {
+const { width, height, pixels } = decodeGrayPng(readFileSync(file));
+const mask = pixels.map((v) => v / BIOME_STEP);
+const biomeAt = (lat: number, lon: number) => {
   const { col, row } = cellAtLonLat(lon, lat);
-  return mask[row * width + col] === 255;
+  return mask[row * width + col];
 };
+const isLand = (lat: number, lon: number) => biomeAt(lat, lon) !== 0;
 
 describe('land mask asset', () => {
   it('matches the grid size', () => {
@@ -43,6 +46,24 @@ describe('land mask asset', () => {
     expect(isLand(lat, lon)).toBe(false);
   });
 
+  it('only uses the four biome codes', () => {
+    expect(pixels.every((v) => v % BIOME_STEP === 0)).toBe(true);
+  });
+
+  it.each([
+    ['Kyiv', 50.45, 30.52, GRASS],
+    ['Amazon', -5, -60, GRASS],
+    ['central Sahara', 23, 13, DESERT],
+    ['Rub al Khali', 20, 50, DESERT],
+    ['Gobi', 43, 105, DESERT],
+    ['Australian outback', -25, 130, DESERT],
+    ['Taymyr', 74, 100, TUNDRA],
+    ['Antarctica', -80, 0, TUNDRA],
+    ['Greenland', 72, -40, TUNDRA],
+  ])('%s has the right biome', (_name, lat, lon, biome) => {
+    expect(biomeAt(lat, lon)).toBe(biome);
+  });
+
   it('has a plausible share of land cells', () => {
     const land = mask.reduce((n, v) => n + (v ? 1 : 0), 0) / mask.length;
     expect(land).toBeGreaterThan(0.25);
@@ -52,11 +73,11 @@ describe('land mask asset', () => {
 
 describe('rasterizer', () => {
   it('round-trips the PNG encoding', () => {
-    const m = new Uint8Array(13 * 5).map((_, i) => (i % 3 === 0 ? 255 : 0));
-    const decoded = decodeMaskPng(encodeMaskPng(m, 13, 5));
+    const m = new Uint8Array(13 * 5).map((_, i) => (i * 37) % 256);
+    const decoded = decodeGrayPng(encodeGrayPng(m, 13, 5));
     expect(decoded.width).toBe(13);
     expect(decoded.height).toBe(5);
-    expect([...decoded.mask]).toEqual([...m]);
+    expect([...decoded.pixels]).toEqual([...m]);
   });
 
   it('fills a square and leaves its hole empty', () => {

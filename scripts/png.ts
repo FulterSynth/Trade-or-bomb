@@ -1,6 +1,6 @@
 import { deflateSync, inflateSync } from 'node:zlib';
 
-// Minimal PNG support for the land mask: 1-bit grayscale, white = land.
+// Minimal PNG support for the map image: 8-bit grayscale.
 
 const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -29,25 +29,21 @@ function chunk(type: string, data: Uint8Array): Buffer {
   return out;
 }
 
-/** Encode a mask (0 = water, 255 = land) as a 1-bit grayscale PNG. */
-export function encodeMaskPng(mask: Uint8Array, width: number, height: number): Buffer {
-  const stride = Math.ceil(width / 8);
-  const filtered = Buffer.alloc((stride + 1) * height);
-  let prev = new Uint8Array(stride);
+/** Encode 8-bit grayscale pixels as a PNG. */
+export function encodeGrayPng(pixels: Uint8Array, width: number, height: number): Buffer {
+  const filtered = Buffer.alloc((width + 1) * height);
   for (let y = 0; y < height; y++) {
-    const line = new Uint8Array(stride);
-    for (let x = 0; x < width; x++) {
-      if (mask[y * width + x] > 127) line[x >> 3] |= 0x80 >> (x & 7);
-    }
-    const o = y * (stride + 1);
+    const o = y * (width + 1);
     filtered[o] = 2; // "Up" filter: neighbouring rows are similar, so this compresses well
-    for (let i = 0; i < stride; i++) filtered[o + 1 + i] = (line[i] - prev[i]) & 0xff;
-    prev = line;
+    for (let x = 0; x < width; x++) {
+      const above = y > 0 ? pixels[(y - 1) * width + x] : 0;
+      filtered[o + 1 + x] = (pixels[y * width + x] - above) & 0xff;
+    }
   }
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
-  header[8] = 1; // bit depth
+  header[8] = 8; // bit depth
   header[9] = 0; // grayscale
   return Buffer.concat([
     SIGNATURE,
@@ -57,8 +53,8 @@ export function encodeMaskPng(mask: Uint8Array, width: number, height: number): 
   ]);
 }
 
-/** Decode a 1-bit grayscale, non-interlaced PNG back into a 0/255 mask. */
-export function decodeMaskPng(png: Uint8Array): { width: number; height: number; mask: Uint8Array } {
+/** Decode an 8-bit grayscale, non-interlaced PNG. */
+export function decodeGrayPng(png: Uint8Array): { width: number; height: number; pixels: Uint8Array } {
   const buf = Buffer.from(png.buffer, png.byteOffset, png.byteLength);
   if (!buf.subarray(0, 8).equals(SIGNATURE)) throw new Error('Not a PNG file');
   let width = 0;
@@ -71,15 +67,15 @@ export function decodeMaskPng(png: Uint8Array): { width: number; height: number;
     if (type === 'IHDR') {
       width = data.readUInt32BE(0);
       height = data.readUInt32BE(4);
-      if (data[8] !== 1 || data[9] !== 0 || data[12] !== 0) throw new Error('Expected a 1-bit grayscale PNG');
+      if (data[8] !== 8 || data[9] !== 0 || data[12] !== 0) throw new Error('Expected an 8-bit grayscale PNG');
     } else if (type === 'IDAT') {
       idat.push(data);
     }
     off += 12 + length;
   }
   const raw = inflateSync(Buffer.concat(idat));
-  const stride = Math.ceil(width / 8);
-  const mask = new Uint8Array(width * height);
+  const stride = width;
+  const pixels = new Uint8Array(width * height);
   let prev = new Uint8Array(stride);
   for (let y = 0; y < height; y++) {
     const o = y * (stride + 1);
@@ -106,10 +102,8 @@ export function decodeMaskPng(png: Uint8Array): { width: number; height: number;
       }
       line[i] = v & 0xff;
     }
-    for (let px = 0; px < width; px++) {
-      mask[y * width + px] = line[px >> 3] & (0x80 >> (px & 7)) ? 255 : 0;
-    }
+    pixels.set(line, y * width);
     prev = line;
   }
-  return { width, height, mask };
+  return { width, height, pixels };
 }

@@ -8,8 +8,9 @@ export type Rgb = [number, number, number];
 export interface Palette {
   space: Rgb;
   sea: Rgb;
-  landFill: Rgb;
-  landEdge: Rgb;
+  grass: Rgb;
+  desert: Rgb;
+  tundra: Rgb;
   hover: Rgb;
   selected: Rgb;
 }
@@ -25,8 +26,9 @@ const UNIFORMS = [
   'uSelected',
   'uSpace',
   'uSea',
-  'uLandFill',
-  'uLandEdge',
+  'uGrass',
+  'uDesert',
+  'uTundra',
   'uHoverColor',
   'uSelectedColor',
 ] as const;
@@ -67,9 +69,11 @@ export class MapRenderer {
     this.landTexture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.landTexture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(
-      gl.TEXTURE_2D, 0, gl.R8, this.land.cols, this.land.rows, 0, gl.RED, gl.UNSIGNED_BYTE, this.land.data,
-    );
+    // One channel per biome (R grass, G desert, B tundra), so mipmaps blend biome colours smoothly.
+    const { cols, rows, data } = this.land;
+    const rgba = new Uint8Array(cols * rows * 4);
+    for (let i = 0; i < data.length; i++) if (data[i]) rgba[i * 4 + data[i] - 1] = 255;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -109,8 +113,9 @@ export class MapRenderer {
     gl.uniform2f(u.uSelected, selected ? selected.col : -1, selected ? selected.row : -1);
     gl.uniform3fv(u.uSpace, palette.space);
     gl.uniform3fv(u.uSea, palette.sea);
-    gl.uniform3fv(u.uLandFill, palette.landFill);
-    gl.uniform3fv(u.uLandEdge, palette.landEdge);
+    gl.uniform3fv(u.uGrass, palette.grass);
+    gl.uniform3fv(u.uDesert, palette.desert);
+    gl.uniform3fv(u.uTundra, palette.tundra);
     gl.uniform3fv(u.uHoverColor, palette.hover);
     gl.uniform3fv(u.uSelectedColor, palette.selected);
 

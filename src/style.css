@@ -1,18 +1,19 @@
-/* One bright look on purpose (Achikaps-like flat colours), in light and dark system themes alike. */
+/* One bright, soft look on purpose (Achikaps-like flat colours), in light and dark system themes alike. */
 :root {
-  --map-space: #1fa3c4;
-  --map-sea: #36c5e3;
-  --map-land: #a6e05a;
-  --map-land-edge: #8ccb43;
+  --map-space: #5aa8bd;
+  --map-sea: #74c3d5;
+  --map-grass: #a3cf7d;
+  --map-desert: #ead49a;
+  --map-tundra: #dfe8e3;
   --map-hover: #ffffff;
-  --map-selected: #ff4f5e;
+  --map-selected: #f2606b;
 
   --ui-bg: rgba(255, 255, 255, 0.94);
   --ui-text: #18324a;
   --ui-muted: #4f6a80;
   --ui-border: rgba(24, 50, 74, 0.1);
   --ui-shadow: 0 6px 20px rgba(10, 60, 90, 0.22);
-  --ui-accent: #ff4f5e;
+  --ui-accent: #f2606b;
   --ui-accent-text: #ffffff;
 
   color-scheme: light;
@@ -83,7 +84,7 @@ body {
   height: 22px;
   border-radius: 7px;
   background: var(--ui-accent);
-  box-shadow: inset 0 0 0 5px var(--map-land);
+  box-shadow: inset 0 0 0 5px var(--map-grass);
 }
 
 .hint {
@@ -144,9 +145,16 @@ body {
   box-shadow: inset 0 0 0 1.5px var(--ui-border);
 }
 
-.info[data-kind='land'] .swatch {
-  background: var(--map-land);
-  box-shadow: inset 0 0 0 2px var(--map-land-edge);
+.info[data-kind='grass'] .swatch {
+  background: var(--map-grass);
+}
+
+.info[data-kind='desert'] .swatch {
+  background: var(--map-desert);
+}
+
+.info[data-kind='tundra'] .swatch {
+  background: var(--map-tundra);
 }
 
 .badge {
