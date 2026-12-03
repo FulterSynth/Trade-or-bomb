@@ -1,8 +1,9 @@
+import { CODES, HEIGHT_LEVELS } from './config';
 import type { Camera } from './camera';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
 import { MountainBlocks } from './blocks';
-import { FRAGMENT_SHADER, VERTEX_SHADER } from './shaders';
+import { FRAGMENT_SHADER, SNOW_SHARE, VERTEX_SHADER } from './shaders';
 
 export type Rgb = [number, number, number];
 
@@ -24,7 +25,8 @@ const UNIFORMS = [
   'uPitch',
   'uFocal',
   'uGrid',
-  'uLand',
+  'uCells',
+  'uOverview',
   'uHover',
   'uSelected',
   'uSpace',
@@ -43,7 +45,8 @@ export class MapRenderer {
   private readonly gl: WebGL2RenderingContext;
   private program: WebGLProgram | null = null;
   private vao: WebGLVertexArrayObject | null = null;
-  private landTexture: WebGLTexture | null = null;
+  private cellTexture: WebGLTexture | null = null;
+  private overviewTexture: WebGLTexture | null = null;
   private uniforms = {} as Record<UniformName, WebGLUniformLocation | null>;
   private blocks: MountainBlocks | null = null;
 
@@ -70,24 +73,48 @@ export class MapRenderer {
     for (const name of UNIFORMS) this.uniforms[name] = gl.getUniformLocation(this.program, name);
     this.vao = gl.createVertexArray();
 
-    this.landTexture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.landTexture);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    // One channel per biome (R grass, G desert, B tundra) plus A for mountains,
-    // so mipmaps blend colours smoothly when zoomed out.
-    const { cols, rows, data } = this.land;
-    const rgba = new Uint8Array(cols * rows * 4);
-    for (let i = 0; i < data.length; i++) {
-      const code = data[i];
-      if (!code) continue;
-      rgba[i * 4 + ((code - 1) % 3)] = 255;
-      if (code > 3) rgba[i * 4 + 3] = 255;
+    const { cols, rows, cells } = this.land;
+    const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    if (rows > limit || cols / CELLS_PER_TEXEL > limit) {
+      throw new Error(`Відеокарта не тягне мапу ${cols}×${rows} (максимум ${limit})`);
     }
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+    // Crisp cells: each texel packs four neighbouring map bytes (code plus height),
+    // so the whole Earth is one byte per cell on the GPU and no side exceeds 4096.
+    this.cellTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.cellTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols / CELLS_PER_TEXEL, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, cells);
+    setFilter(gl, gl.NEAREST, gl.NEAREST);
+
+    // Zoomed out: a quarter-size overview with one channel per biome (R grass,
+    // G desert, B tundra) and A for mountains, so mipmaps blend colours smoothly.
+    const ow = cols / OVERVIEW_STEP;
+    const oh = rows / OVERVIEW_STEP;
+    const sums = new Uint16Array(ow * oh * 4);
+    const snowLevel = SNOW_SHARE * HEIGHT_LEVELS;
+    for (let r = 0; r < rows; r++) {
+      const orow = ((r / OVERVIEW_STEP) | 0) * ow;
+      for (let c = 0; c < cols; c++) {
+        const v = cells[r * cols + c];
+        const code = v % CODES;
+        if (!code) continue;
+        const o = (orow + ((c / OVERVIEW_STEP) | 0)) * 4;
+        // Snowy summits count as tundra, the closest colour; other mountains darken.
+        if (code > 3 && code !== 5 && ((v / CODES) | 0) > snowLevel) sums[o + 2]++;
+        else {
+          sums[o + ((code - 1) % 3)]++;
+          if (code > 3) sums[o + 3]++;
+        }
+      }
+    }
+    const overview = new Uint8Array(sums.length);
+    const area = OVERVIEW_STEP * OVERVIEW_STEP;
+    for (let i = 0; i < sums.length; i++) overview[i] = Math.round((sums[i] * 255) / area);
+    this.overviewTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.overviewTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, ow, oh, 0, gl.RGBA, gl.UNSIGNED_BYTE, overview);
+    setFilter(gl, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
     gl.generateMipmap(gl.TEXTURE_2D);
 
     if (this.blocks) this.blocks.init();
@@ -114,7 +141,9 @@ export class MapRenderer {
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.landTexture);
+    gl.bindTexture(gl.TEXTURE_2D, this.cellTexture);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.overviewTexture);
 
     gl.uniform2f(u.uViewport, this.canvas.width, this.canvas.height);
     gl.uniform2f(u.uCenter, camera.x, camera.y);
@@ -123,7 +152,8 @@ export class MapRenderer {
     gl.uniform1f(u.uPitch, camera.pitch);
     gl.uniform1f(u.uFocal, camera.focal * scale);
     gl.uniform2f(u.uGrid, this.land.cols, this.land.rows);
-    gl.uniform1i(u.uLand, 0);
+    gl.uniform1i(u.uCells, 0);
+    gl.uniform1i(u.uOverview, 1);
     gl.uniform2f(u.uHover, hover ? hover.col : -1, hover ? hover.row : -1);
     gl.uniform2f(u.uSelected, selected ? selected.col : -1, selected ? selected.row : -1);
     gl.uniform3fv(u.uSpace, palette.space);
@@ -139,6 +169,18 @@ export class MapRenderer {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     this.blocks?.draw(camera, scale, [this.canvas.width, this.canvas.height], hover, selected, palette);
   }
+}
+
+/** Cells packed into one RGBA texel of the cell texture. */
+const CELLS_PER_TEXEL = 4;
+/** The overview texture is this many times smaller than the grid on each side. */
+const OVERVIEW_STEP = 4;
+
+function setFilter(gl: WebGL2RenderingContext, min: number, mag: number): void {
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mag);
 }
 
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {

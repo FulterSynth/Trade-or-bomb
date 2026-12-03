@@ -1,19 +1,23 @@
-import { MAX_MOUNTAIN_HEIGHT } from './config';
+import { CODES, MAX_MOUNTAIN_HEIGHT } from './config';
 import type { Camera } from './camera';
 import type { Cell } from './grid';
-import type { LandMask } from './land';
+import { CELLS_PER_LEVEL, type LandMask } from './land';
+import { SNOW_SHARE } from './shaders';
 import type { Palette } from './renderer';
 
 // Mountain cells are drawn as raised blocks, each at its own height, so ranges
 // stand out in 3D when the camera tilts. Only blocks around the view are sent
 // to the GPU, and that list is reused until the view moves out of it.
 
-/** Below this zoom (CSS px per cell) the camera looks straight down and blocks are skipped. */
-export const BLOCKS_MIN_ZOOM = 1.5;
+/**
+ * Below this zoom (CSS px per cell) the camera is nearly straight down, so the
+ * ground shader's flat colours look the same and blocks are skipped.
+ */
+export const BLOCKS_MIN_ZOOM = 4;
 
 const VERTEX = /* glsl */ `#version 300 es
 layout(location = 0) in vec4 aCorner;   // x, y, z in 0..1 and the face id
-layout(location = 1) in vec4 aBlock;    // column, row, height in cells, biome (1 grass, 2 desert, 3 tundra)
+layout(location = 1) in vec4 aBlock;    // column, row, height in cells, biome (1–3) + 4 × hidden sides (1 south, 2 west, 4 east)
 
 uniform vec2 uViewport;
 uniform vec2 uCenter;
@@ -41,7 +45,15 @@ void main() {
   float dist = uFocal / uZoom;
   float dx = aBlock.x - uCenter.x;
   dx -= uGrid.x * floor(dx / uGrid.x + 0.5);       // nearest copy across the date line
-  vec3 p = vec3(dx + aCorner.x, aBlock.y - uCenter.y + aCorner.y, aCorner.z * aBlock.z);
+  // The camera looks north, so a block shows its top, its south face and the
+  // west or east face, whichever is turned towards the screen centre.
+  int hidden = int(aBlock.w + 0.5) >> 2;
+  bool west = dx + 0.5 > 0.0;
+  vec3 corner = aCorner.xyz;
+  if (aCorner.w > 1.5) corner.x = west ? 0.0 : 1.0;
+  bool skip = (aCorner.w > 0.5 && aCorner.w < 1.5 && (hidden & 1) != 0)
+    || (aCorner.w > 1.5 && (hidden & (west ? 2 : 4)) != 0);
+  vec3 p = vec3(dx + corner.x, aBlock.y - uCenter.y + corner.y, corner.z * aBlock.z);
   vec3 v = p - vec3(0.0, dist * sn, dist * cs);   // from the eye
   float depth = -v.y * sn - v.z * cs;
   float right = v.x;
@@ -54,16 +66,17 @@ void main() {
     ((far + near) * depth - 2.0 * far * near) / (far - near),
     depth
   );
+  if (skip) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // a face hidden behind a neighbour: outside the clip box
 
-  int biome = int(aBlock.w + 0.5);
+  int biome = int(aBlock.w + 0.5) & 3;
   vec3 base = biome == 2 ? uDesert : biome == 3 ? uTundra : uGrass;
   float tall = aBlock.z / ${MAX_MOUNTAIN_HEIGHT.toFixed(1)};
-  if (biome != 2 && tall > 0.45) base = SNOW;      // snowy summits, except in the desert
+  if (biome != 2 && tall > ${SNOW_SHARE.toFixed(2)}) base = SNOW;      // snowy summits, except in the desert
   vFace = aCorner.w;
-  // Flat shading: lit top, the south face towards the camera, darker east, west and north faces.
-  float shade = vFace < 0.5 ? 1.0 : vFace < 1.5 ? 0.6 : vFace < 2.5 ? 0.8 : 0.7;
+  // Flat shading: lit top, the south face towards the camera, darker east and west faces.
+  float shade = vFace < 0.5 ? 1.0 : vFace < 1.5 ? 0.8 : 0.7;
   vColor = base * shade;
-  vUv = vFace < 0.5 ? aCorner.xy : vFace < 2.5 ? vec2(aCorner.x, aCorner.z * aBlock.z) : vec2(aCorner.y, aCorner.z * aBlock.z);
+  vUv = vFace < 0.5 ? corner.xy : vFace < 1.5 ? vec2(corner.x, corner.z * aBlock.z) : vec2(corner.y, corner.z * aBlock.z);
   vFar = clamp((depth / dist - 1.0) * 0.6, 0.0, 1.0) * 0.35 * sn;
   vMark = aBlock.xy == uSelected ? 2.0 : aBlock.xy == uHover ? 1.0 : 0.0;
 }
@@ -97,21 +110,21 @@ void main() {
 }
 `;
 
-// Five faces of a unit block (no bottom): 0 top, 1 north, 2 south, 3 west, 4 east.
+// The three faces of a unit block a north-facing camera can see: 0 top,
+// 1 south, 2 side (moved to the west or east edge in the vertex shader).
 const FACES: [number, number, number][][] = [
   [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
-  [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
   [[0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]],
   [[0, 0, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1]],
-  [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]],
 ];
+const INDEX_COUNT = FACES.length * 6;
 
-function cubeCorners(): Float32Array {
-  const out: number[] = [];
-  FACES.forEach((quad, face) => {
-    for (const i of [0, 1, 2, 0, 2, 3]) out.push(...quad[i], face);
-  });
-  return new Float32Array(out);
+function blockCorners(): Float32Array {
+  return new Float32Array(FACES.flatMap((quad, face) => quad.flatMap((corner) => [...corner, face])));
+}
+
+function blockIndices(): Uint16Array {
+  return new Uint16Array(FACES.flatMap((_, face) => [0, 1, 2, 0, 2, 3].map((i) => face * 4 + i)));
 }
 
 const UNIFORMS = [
@@ -119,12 +132,15 @@ const UNIFORMS = [
   'uGrass', 'uDesert', 'uTundra', 'uSea', 'uHoverColor', 'uSelectedColor',
 ] as const;
 
+const levelOf = (v: number) => (v / CODES) | 0;
+
 export class MountainBlocks {
   private program: WebGLProgram | null = null;
   private vao: WebGLVertexArrayObject | null = null;
   private instances: WebGLBuffer | null = null;
   private uniforms = {} as Record<(typeof UNIFORMS)[number], WebGLUniformLocation | null>;
   private count = 0;
+  private scratch = new Float32Array(1 << 16);
   private cached: [number, number, number, number] | null = null; // x0, x1, y0, y1 in cells
 
   constructor(
@@ -142,9 +158,11 @@ export class MountainBlocks {
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, cubeCorners(), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, blockCorners(), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, blockIndices(), gl.STATIC_DRAW);
     this.instances = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
     gl.enableVertexAttribArray(1);
@@ -173,24 +191,41 @@ export class MountainBlocks {
     const padX = (view[1] - view[0]) * 0.25;
     const padY = (view[3] - view[2]) * 0.25;
     const box: [number, number, number, number] = [view[0] - padX, view[1] + padX, view[2] - padY, view[3] + padY];
-    const { cols, rows, data, heights } = this.land;
+    const { cols, rows, cells } = this.land;
     const r0 = Math.max(0, Math.floor(box[2]));
     const r1 = Math.min(rows - 1, Math.ceil(box[3]));
     const c0 = Math.floor(box[0]);
     const c1 = Math.min(c0 + cols - 1, Math.ceil(box[1]));
-    const out: number[] = [];
+    let out = this.scratch;
+    let n = 0;
     for (let r = r0; r <= r1; r++) {
+      const rowStart = r * cols;
       for (let cx = c0; cx <= c1; cx++) {
-        const col = ((cx % cols) + cols) % cols;
-        const i = r * cols + col;
-        const code = data[i];
-        if (code > 3) out.push(col, r, heights[i], code - 3);
+        const col = cx < 0 ? cx + cols : cx >= cols ? cx - cols : cx;
+        const v = cells[rowStart + col];
+        const code = v % CODES;
+        if (code <= 3) continue;
+        if (n + 4 > out.length) {
+          const grown = new Float32Array(out.length * 2);
+          grown.set(out);
+          out = this.scratch = grown;
+        }
+        out[n++] = col;
+        out[n++] = r;
+        // A side is hidden when the neighbour there stands at least as tall.
+        const level = (v / CODES) | 0;
+        const south = r + 1 < rows ? cells[rowStart + cols + col] : 0;
+        const west = cells[rowStart + (col === 0 ? cols - 1 : col - 1)];
+        const east = cells[rowStart + (col === cols - 1 ? 0 : col + 1)];
+        const hidden = (levelOf(south) >= level ? 1 : 0) | (levelOf(west) >= level ? 2 : 0) | (levelOf(east) >= level ? 4 : 0);
+        out[n++] = level * CELLS_PER_LEVEL;
+        out[n++] = code - 3 + 4 * hidden;
       }
     }
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(out), gl.DYNAMIC_DRAW);
-    this.count = out.length / 4;
+    gl.bufferData(gl.ARRAY_BUFFER, out.subarray(0, n), gl.DYNAMIC_DRAW);
+    this.count = n / 4;
     this.cached = box;
   }
 
@@ -218,7 +253,7 @@ export class MountainBlocks {
     gl.uniform3fv(u.uSelectedColor, palette.selected);
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(true);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 30, this.count);
+    gl.drawElementsInstanced(gl.TRIANGLES, INDEX_COUNT, gl.UNSIGNED_SHORT, 0, this.count);
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(null);
   }

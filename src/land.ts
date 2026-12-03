@@ -1,62 +1,51 @@
 import { CODES, HEIGHT_LEVELS, MAX_MOUNTAIN_HEIGHT } from './config';
 import type { Cell } from './grid';
+import { fetchGrayPng } from './png';
 
 export type Biome = 0 | 1 | 2 | 3; // water, grass, desert, tundra
 
-/** Code (see CODES) and height of every cell, row-major. */
+/** Mountain height in cells for one height level. */
+export const CELLS_PER_LEVEL = MAX_MOUNTAIN_HEIGHT / HEIGHT_LEVELS;
+
+/**
+ * Every cell of the map, one byte each, row-major: code + CODES * height level
+ * (see CODES). One byte per cell keeps the whole Earth at 0.05° near 26 MB.
+ */
 export class LandMask {
   constructor(
     readonly cols: number,
     readonly rows: number,
-    readonly data: Uint8Array,
-    /** Mountain height in cells, 0 for flat land and water. */
-    readonly heights: Float32Array,
+    readonly cells: Uint8Array,
   ) {}
 
-  height({ col, row }: Cell): number {
-    return this.heights[row * this.cols + col];
+  /** 0 water, 1–3 land biomes, 4–6 mountains in those biomes. */
+  code({ col, row }: Cell): number {
+    return this.cells[row * this.cols + col] % CODES;
   }
 
-  biome({ col, row }: Cell): Biome {
-    const code = this.data[row * this.cols + col];
+  /** Mountain height in cells, 0 for flat land and water. */
+  height({ col, row }: Cell): number {
+    return Math.floor(this.cells[row * this.cols + col] / CODES) * CELLS_PER_LEVEL;
+  }
+
+  biome(cell: Cell): Biome {
+    const code = this.code(cell);
     return (code > 3 ? code - 3 : code) as Biome;
   }
 
-  isMountain({ col, row }: Cell): boolean {
-    return this.data[row * this.cols + col] > 3;
+  isMountain(cell: Cell): boolean {
+    return this.code(cell) > 3;
   }
 
   isLand(cell: Cell): boolean {
-    return this.biome(cell) !== 0;
+    return this.code(cell) !== 0;
   }
 }
 
 export async function loadLandMask(url: string, cols: number, rows: number): Promise<LandMask> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Не вдалося завантажити мапу (${response.status})`);
-  const bitmap = await createImageBitmap(await response.blob(), {
-    colorSpaceConversion: 'none',
-    premultiplyAlpha: 'none',
-  });
-  if (bitmap.width !== cols || bitmap.height !== rows) {
-    throw new Error(
-      `Мапа ${bitmap.width}×${bitmap.height} не збігається з сіткою ${cols}×${rows}: запустіть npm run map`,
-    );
+  const { width, height, pixels } = await fetchGrayPng(url);
+  if (width !== cols || height !== rows) {
+    throw new Error(`Мапа ${width}×${height} не збігається з сіткою ${cols}×${rows}: запустіть npm run map`);
   }
-  const canvas = document.createElement('canvas');
-  canvas.width = cols;
-  canvas.height = rows;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('Canvas 2D недоступний');
-  ctx.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  const rgba = ctx.getImageData(0, 0, cols, rows).data;
-  const data = new Uint8Array(cols * rows);
-  const heights = new Float32Array(cols * rows);
-  for (let i = 0; i < data.length; i++) {
-    const v = rgba[i * 4];
-    data[i] = v % CODES;
-    heights[i] = (Math.floor(v / CODES) / HEIGHT_LEVELS) * MAX_MOUNTAIN_HEIGHT;
-  }
-  return new LandMask(cols, rows, data, heights);
+  return new LandMask(cols, rows, pixels);
 }

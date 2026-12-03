@@ -1,3 +1,9 @@
+import { CODES, HEIGHT_LEVELS } from './config';
+
+/** Mountains above this share of the top height have snowy summits (outside deserts). */
+export const SNOW_SHARE = 0.45;
+const SNOW_LEVEL = (SNOW_SHARE * HEIGHT_LEVELS).toFixed(2);
+
 // The whole map is one full-screen triangle. The fragment shader casts each
 // pixel onto the (possibly tilted) ground plane and works out which cell it
 // hits, so drawing cost does not grow with the number of cells.
@@ -20,7 +26,8 @@ uniform float uDpr;          // device pixels per CSS pixel
 uniform float uPitch;        // camera tilt, radians
 uniform float uFocal;        // focal length, device pixels
 uniform vec2 uGrid;          // columns, rows
-uniform sampler2D uLand;     // RGBA: grass, desert, tundra weights; A = mountain
+uniform sampler2D uCells;    // map bytes (code + CODES * height), four cells per texel (R, G, B, A = columns 4n..4n+3)
+uniform sampler2D uOverview; // quarter size, RGBA: grass, desert, tundra weights; A = mountain
 uniform vec2 uHover;         // hovered cell, or (-1, -1)
 uniform vec2 uSelected;      // selected cell, or (-1, -1)
 
@@ -71,13 +78,21 @@ void main() {
     vec2 cell = floor(w);
     vec2 local = w - cell;
 
-    // Zoomed out: smooth blend from the mipmaps. Zoomed in: crisp cells.
-    vec4 b = textureGrad(uLand, w / uGrid, dx / uGrid, dy / uGrid);
-    color = uSea * (1.0 - b.r - b.g - b.b) + uGrass * b.r + uDesert * b.g + uTundra * b.b;
-    color = mix(color, color * 0.82, 0.7 * b.a);    // mountains are a shade darker
+    // Zoomed out: smooth blend from the overview mipmaps. Zoomed in: crisp cells.
+    vec4 b = textureGrad(uOverview, w / uGrid, dx / uGrid, dy / uGrid);
+    vec3 blended = uSea * (1.0 - b.r - b.g - b.b) + uGrass * b.r + uDesert * b.g + uTundra * b.b;
+    blended = mix(blended, blended * 0.82, 0.7 * b.a);   // mountains are a shade darker
 
-    vec4 c = texelFetch(uLand, ivec2(cell), 0);
-    float isLand = step(0.5, c.r + c.g + c.b);
+    ivec2 ic = ivec2(cell);
+    int raw = int(texelFetch(uCells, ivec2(ic.x >> 2, ic.y), 0)[ic.x & 3] * 255.0 + 0.5);
+    int code = raw % ${CODES};
+    int biome = code > 3 ? code - 3 : code;
+    vec3 crisp = biome == 1 ? uGrass : biome == 2 ? uDesert : biome == 3 ? uTundra : uSea;
+    if (code > 3) crisp = mix(crisp, crisp * 0.82, 0.7);
+    // Same snowy summits as the mountain blocks, so nothing jumps when they appear.
+    if (code > 3 && biome != 2 && float(raw / ${CODES}) > ${SNOW_LEVEL}) crisp = SNOW;
+    color = mix(blended, crisp, smoothstep(0.7, 1.6, cellPx));
+    float isLand = code > 0 ? 1.0 : 0.0;
 
     // Close up: thin grid lines over solid land.
     float grid = smoothstep(4.0 * uDpr, 10.0 * uDpr, cellPx);
