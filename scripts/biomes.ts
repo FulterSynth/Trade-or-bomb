@@ -104,38 +104,38 @@ export function landBiome(lon: number, lat: number): Biome {
 
 // Mountain ranges as centre lines [lon, lat] with a half-width in degrees.
 // Mountains keep the biome around them: green, desert or snowy.
-const RANGES: { line: [number, number][]; width: number }[] = [
-  { line: [[73, 35], [77, 33], [81, 30], [85, 28], [89, 27.8], [93, 28], [96, 29]], width: 1.6 }, // Himalaya
-  { line: [[66, 34.5], [70, 36], [74, 36.5], [77, 35.5]], width: 1.3 }, // Hindu Kush, Karakoram
-  { line: [[72, 38.5], [75, 38.5]], width: 1.2 }, // Pamir
-  { line: [[78, 36.5], [85, 36], [92, 35.5], [98, 35.5]], width: 1.2 }, // Kunlun
-  { line: [[69, 41.5], [75, 41.5], [80, 42], [86, 43], [92, 43.5]], width: 1.4 }, // Tian Shan
-  { line: [[85, 50], [89, 49], [93, 47], [97, 46]], width: 1.3 }, // Altai
-  { line: [[45, 35.5], [48, 33], [51, 30.5], [55, 28], [57, 27]], width: 1.2 }, // Zagros
-  { line: [[49, 36.5], [53, 36.2], [57, 37]], width: 0.8 }, // Alborz
-  { line: [[38, 44], [42, 43], [45, 42.3], [48, 41.3]], width: 0.9 }, // Caucasus
-  { line: [[30, 37], [34, 37], [38, 38], [42, 38.5]], width: 0.9 }, // Taurus
-  { line: [[6, 44], [7, 46], [10, 46.5], [13, 47], [16, 47.5]], width: 0.8 }, // Alps
-  { line: [[-1.5, 43], [1, 42.6], [3, 42.4]], width: 0.5 }, // Pyrenees
-  { line: [[18, 49.3], [22, 49], [25, 47.7], [26, 45.8], [23, 45.4]], width: 0.7 }, // Carpathians
-  { line: [[6, 59], [8, 62], [13, 65], [17, 68], [20, 69.5]], width: 1.2 }, // Scandinavian Mountains
-  { line: [[59, 51], [59, 55], [60, 60], [60, 64], [63, 67], [66, 68.5]], width: 1.0 }, // Urals
-  { line: [[127, 66], [130, 63], [134, 62], [140, 64], [150, 66], [160, 67]], width: 1.2 }, // Verkhoyansk, Chersky
-  { line: [[-9, 30.5], [-6, 32], [-3, 33.5], [2, 35], [8, 35.5]], width: 1.0 }, // Atlas
-  { line: [[35.5, 28], [38, 24], [40, 20], [43, 16]], width: 0.8 }, // Hejaz
-  { line: [[37, 7], [38, 9], [39, 12], [38.5, 14]], width: 1.8 }, // Ethiopian Highlands
-  { line: [[27, -29], [29.5, -29.5], [30, -27]], width: 0.8 }, // Drakensberg
-  { line: [[47, -14], [47, -22]], width: 0.6 }, // Madagascar
-  { line: [[-150, 62], [-140, 61], [-130, 58], [-124, 54], [-118, 50], [-114, 47], [-111, 44], [-107, 40], [-106, 36]], width: 2.2 }, // Rockies
-  { line: [[-121, 48], [-121.5, 44], [-121, 40], [-118.5, 36.5]], width: 0.9 }, // Cascades, Sierra Nevada
-  { line: [[-160, 68], [-150, 68.3], [-142, 68.8]], width: 0.8 }, // Brooks Range
-  { line: [[-108, 28], [-104, 24], [-100, 20], [-97, 17]], width: 1.2 }, // Sierra Madre
-  { line: [[-85, 34], [-81, 37], [-78, 39.5], [-75, 41.5], [-72, 44], [-69, 46]], width: 1.0 }, // Appalachians
-  { line: [[-75, 10], [-77, 5], [-78, 0], [-79, -5], [-76, -12], [-70, -17], [-68, -22], [-69, -28], [-70, -33], [-71, -38], [-72, -44], [-73, -48], [-73, -52]], width: 1.6 }, // Andes
-  { line: [[146, -17], [147, -21], [150, -26], [151, -30], [149, -35], [147, -37.5]], width: 1.0 }, // Great Dividing Range
-  { line: [[167, -45.5], [170, -43.5], [172, -42]], width: 0.6 }, // Southern Alps
-  { line: [[131, 33], [135, 35], [138, 36], [140, 39], [141, 42]], width: 0.8 }, // Japan
-  { line: [[135, -3.5], [140, -4.5], [145, -6]], width: 1.0 }, // New Guinea
+const RANGES: { line: [number, number][]; width: number; height?: number }[] = [
+  { line: [[73, 35], [77, 33], [81, 30], [85, 28], [89, 27.8], [93, 28], [96, 29]], width: 1.6, height: 1.0 }, // Himalaya
+  { line: [[66, 34.5], [70, 36], [74, 36.5], [77, 35.5]], width: 1.3, height: 0.95 }, // Hindu Kush, Karakoram
+  { line: [[72, 38.5], [75, 38.5]], width: 1.2, height: 0.9 }, // Pamir
+  { line: [[78, 36.5], [85, 36], [92, 35.5], [98, 35.5]], width: 1.2, height: 0.8 }, // Kunlun
+  { line: [[69, 41.5], [75, 41.5], [80, 42], [86, 43], [92, 43.5]], width: 1.4, height: 0.75 }, // Tian Shan
+  { line: [[85, 50], [89, 49], [93, 47], [97, 46]], width: 1.3, height: 0.6 }, // Altai
+  { line: [[45, 35.5], [48, 33], [51, 30.5], [55, 28], [57, 27]], width: 1.2, height: 0.5 }, // Zagros
+  { line: [[49, 36.5], [53, 36.2], [57, 37]], width: 0.8, height: 0.55 }, // Alborz
+  { line: [[38, 44], [42, 43], [45, 42.3], [48, 41.3]], width: 0.9, height: 0.7 }, // Caucasus
+  { line: [[30, 37], [34, 37], [38, 38], [42, 38.5]], width: 0.9, height: 0.45 }, // Taurus
+  { line: [[6, 44], [7, 46], [10, 46.5], [13, 47], [16, 47.5]], width: 0.8, height: 0.7 }, // Alps
+  { line: [[-1.5, 43], [1, 42.6], [3, 42.4]], width: 0.5, height: 0.5 }, // Pyrenees
+  { line: [[18, 49.3], [22, 49], [25, 47.7], [26, 45.8], [23, 45.4]], width: 0.7, height: 0.4 }, // Carpathians
+  { line: [[6, 59], [8, 62], [13, 65], [17, 68], [20, 69.5]], width: 1.2, height: 0.4 }, // Scandinavian Mountains
+  { line: [[59, 51], [59, 55], [60, 60], [60, 64], [63, 67], [66, 68.5]], width: 1.0, height: 0.3 }, // Urals
+  { line: [[127, 66], [130, 63], [134, 62], [140, 64], [150, 66], [160, 67]], width: 1.2, height: 0.4 }, // Verkhoyansk, Chersky
+  { line: [[-9, 30.5], [-6, 32], [-3, 33.5], [2, 35], [8, 35.5]], width: 1.0, height: 0.55 }, // Atlas
+  { line: [[35.5, 28], [38, 24], [40, 20], [43, 16]], width: 0.8, height: 0.4 }, // Hejaz
+  { line: [[37, 7], [38, 9], [39, 12], [38.5, 14]], width: 1.8, height: 0.55 }, // Ethiopian Highlands
+  { line: [[27, -29], [29.5, -29.5], [30, -27]], width: 0.8, height: 0.45 }, // Drakensberg
+  { line: [[47, -14], [47, -22]], width: 0.6, height: 0.35 }, // Madagascar
+  { line: [[-150, 62], [-140, 61], [-130, 58], [-124, 54], [-118, 50], [-114, 47], [-111, 44], [-107, 40], [-106, 36]], width: 2.2, height: 0.7 }, // Rockies
+  { line: [[-121, 48], [-121.5, 44], [-121, 40], [-118.5, 36.5]], width: 0.9, height: 0.6 }, // Cascades, Sierra Nevada
+  { line: [[-160, 68], [-150, 68.3], [-142, 68.8]], width: 0.8, height: 0.45 }, // Brooks Range
+  { line: [[-108, 28], [-104, 24], [-100, 20], [-97, 17]], width: 1.2, height: 0.5 }, // Sierra Madre
+  { line: [[-85, 34], [-81, 37], [-78, 39.5], [-75, 41.5], [-72, 44], [-69, 46]], width: 1.0, height: 0.3 }, // Appalachians
+  { line: [[-75, 10], [-77, 5], [-78, 0], [-79, -5], [-76, -12], [-70, -17], [-68, -22], [-69, -28], [-70, -33], [-71, -38], [-72, -44], [-73, -48], [-73, -52]], width: 1.6, height: 0.9 }, // Andes
+  { line: [[146, -17], [147, -21], [150, -26], [151, -30], [149, -35], [147, -37.5]], width: 1.0, height: 0.3 }, // Great Dividing Range
+  { line: [[167, -45.5], [170, -43.5], [172, -42]], width: 0.6, height: 0.55 }, // Southern Alps
+  { line: [[131, 33], [135, 35], [138, 36], [140, 39], [141, 42]], width: 0.8, height: 0.45 }, // Japan
+  { line: [[135, -3.5], [140, -4.5], [145, -6]], width: 1.0, height: 0.6 }, // New Guinea
 ];
 
 const RANGE_BOXES = RANGES.map(({ line, width }) => {
@@ -162,13 +162,25 @@ function distanceToLine(lon: number, lat: number, line: [number, number][]): num
   return best;
 }
 
-/** Whether a land point lies in one of the big mountain ranges. */
-export function isMountain(lon: number, lat: number): boolean {
+/**
+ * Mountain height of a land point, 0 (flat) to 1 (the highest peaks). Height
+ * is greatest along a range's centre line and falls off towards its edges.
+ */
+export function mountainHeight(lon: number, lat: number): number {
+  let best = 0;
   for (let r = 0; r < RANGES.length; r++) {
     const [w, e, s, n] = RANGE_BOXES[r];
     if (lon < w || lon > e || lat < s || lat > n) continue;
-    const { line, width } = RANGES[r];
-    if (distanceToLine(lon, lat, line) < width * (1 + 0.45 * noise(lon * 2, lat * 2, 51))) return true;
+    const { line, width, height = 0.5 } = RANGES[r];
+    const reach = width * (1 + 0.45 * noise(lon * 2, lat * 2, 51));
+    const closeness = 1 - distanceToLine(lon, lat, line) / reach;
+    if (closeness <= 0) continue;
+    const rugged = 0.7 + 0.3 * (noise(lon * 6, lat * 6, 67) * 0.5 + 0.5);
+    best = Math.max(best, height * Math.pow(closeness, 1.6) * rugged);
   }
-  return false;
+  return Math.min(1, best);
+}
+
+export function isMountain(lon: number, lat: number): boolean {
+  return mountainHeight(lon, lat) > 0;
 }

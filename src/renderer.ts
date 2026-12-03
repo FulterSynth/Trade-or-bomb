@@ -1,6 +1,7 @@
 import type { Camera } from './camera';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
+import { MountainBlocks } from './blocks';
 import { FRAGMENT_SHADER, VERTEX_SHADER } from './shaders';
 
 export type Rgb = [number, number, number];
@@ -44,6 +45,7 @@ export class MapRenderer {
   private vao: WebGLVertexArrayObject | null = null;
   private landTexture: WebGLTexture | null = null;
   private uniforms = {} as Record<UniformName, WebGLUniformLocation | null>;
+  private blocks: MountainBlocks | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -52,7 +54,7 @@ export class MapRenderer {
     const gl = canvas.getContext('webgl2', {
       alpha: false,
       antialias: false,
-      depth: false,
+      depth: true,
       stencil: false,
       powerPreference: 'high-performance',
     });
@@ -87,6 +89,9 @@ export class MapRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.generateMipmap(gl.TEXTURE_2D);
+
+    if (this.blocks) this.blocks.init();
+    else this.blocks = new MountainBlocks(gl, this.land, linkProgram);
   }
 
   /** Matches the drawing buffer to the canvas' CSS size times the pixel ratio. */
@@ -129,7 +134,10 @@ export class MapRenderer {
     gl.uniform3fv(u.uHoverColor, palette.hover);
     gl.uniform3fv(u.uSelectedColor, palette.selected);
 
+    gl.bindVertexArray(this.vao);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    this.blocks?.draw(camera, scale, [this.canvas.width, this.canvas.height], hover, selected, palette);
   }
 }
 

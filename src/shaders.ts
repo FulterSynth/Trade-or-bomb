@@ -78,22 +78,6 @@ void main() {
 
     vec4 c = texelFetch(uLand, ivec2(cell), 0);
     float isLand = step(0.5, c.r + c.g + c.b);
-    vec3 biome = uGrass * c.r + uDesert * c.g + uTundra * c.b;
-
-    // Close up: each mountain cell gets a little two-tone peak, snowy unless in the desert.
-    float peaks = smoothstep(8.0 * uDpr, 16.0 * uDpr, cellPx) * step(0.5, c.a);
-    if (peaks > 0.0) {
-      float apex = 0.16;
-      float base = 0.86;
-      float h = clamp((local.y - apex) / (base - apex), 0.0, 1.0);
-      float sdx = abs(local.x - 0.5) - 0.38 * h;
-      float sd = max(sdx, max(apex - local.y, local.y - base));
-      float inside = 1.0 - smoothstep(-0.75 * px, 0.75 * px, sd);
-      vec3 face = local.x < 0.5 ? biome * 0.9 : biome * 0.68;
-      float snow = (1.0 - c.g) * (1.0 - smoothstep(0.30 - px, 0.30 + px, h));
-      face = mix(face, SNOW, snow);
-      color = mix(color, face, inside * peaks);
-    }
 
     // Close up: thin grid lines over solid land.
     float grid = smoothstep(4.0 * uDpr, 10.0 * uDpr, cellPx);

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { BIOME_STEP, GRID_COLS, GRID_ROWS, LAND_MASK_FILE } from '../src/config';
+import { CODES, GRID_COLS, GRID_ROWS, LAND_MASK_FILE } from '../src/config';
 import { cellAtLonLat } from '../src/grid';
 import { DESERT, GRASS, TUNDRA } from '../scripts/biomes';
 import { decodeGrayPng, encodeGrayPng } from '../scripts/png';
@@ -8,7 +8,11 @@ import { rasterizeLand, unwrapRing } from '../scripts/rasterize';
 
 const file = new URL(`../public/world/${LAND_MASK_FILE}`, import.meta.url);
 const { width, height, pixels } = decodeGrayPng(readFileSync(file));
-const mask = pixels.map((v) => v / BIOME_STEP);
+const mask = pixels.map((v) => v % CODES);
+const levelAt = (lat: number, lon: number) => {
+  const { col, row } = cellAtLonLat(lon, lat);
+  return Math.floor(pixels[row * width + col] / CODES);
+};
 const codeAt = (lat: number, lon: number) => {
   const { col, row } = cellAtLonLat(lon, lat);
   return mask[row * width + col];
@@ -51,8 +55,13 @@ describe('land mask asset', () => {
     expect(isLand(lat, lon)).toBe(false);
   });
 
-  it('only uses the seven cell codes', () => {
-    expect(pixels.every((v) => v % BIOME_STEP === 0 && v / BIOME_STEP <= 6)).toBe(true);
+  it('gives mountains, and only mountains, a height', () => {
+    expect(pixels.every((v) => (v % CODES > 3) === v >= CODES)).toBe(true);
+  });
+
+  it('makes the Himalaya taller than the Appalachians', () => {
+    expect(levelAt(28, 86)).toBeGreaterThan(levelAt(37, -81));
+    expect(levelAt(37, -81)).toBeGreaterThan(0);
   });
 
   it.each([

@@ -1,6 +1,7 @@
 import './style.css';
 import { Camera } from './camera';
-import { CELL_DEG, GRID_COLS, GRID_ROWS, LAND_MASK_FILE } from './config';
+import { CELL_DEG, GRID_COLS, GRID_ROWS, LAND_MASK_FILE, MAX_MOUNTAIN_HEIGHT } from './config';
+import { BLOCKS_MIN_ZOOM } from './blocks';
 import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
 import { setupAuthUi } from './auth-ui';
 import { attachMapInput } from './input';
@@ -129,9 +130,22 @@ async function main(): Promise<void> {
     frameId = requestAnimationFrame(frame);
   };
 
+  // The cell under a screen point. When mountains stand up as blocks, walk back
+  // along the view ray from the ground and take the first block it passes through.
   const cellUnder = (x: number, y: number) => {
-    const world = camera.screenToWorld(x, y);
-    return cellAtWorld(world.x, world.y);
+    const ground = camera.screenToWorld(x, y);
+    if (camera.zoom < BLOCKS_MIN_ZOOM || camera.pitch === 0) return cellAtWorld(ground.x, ground.y);
+    const dist = camera.focal / camera.zoom;
+    const eye = { x: camera.x, y: camera.y + dist * Math.sin(camera.pitch), z: dist * Math.cos(camera.pitch) };
+    const sMax = Math.min(1, MAX_MOUNTAIN_HEIGHT / eye.z);
+    const span = Math.hypot(eye.x - ground.x, eye.y - ground.y) * sMax;
+    const steps = Math.ceil(span / 0.2) + 1;
+    for (let i = steps; i >= 0; i--) {
+      const s = (sMax * i) / steps;
+      const cell = cellAtWorld(ground.x + s * (eye.x - ground.x), ground.y + s * (eye.y - ground.y));
+      if (cell && land.height(cell) > 0 && land.height(cell) >= s * eye.z) return cell;
+    }
+    return cellAtWorld(ground.x, ground.y);
   };
 
   function updateInfo(): void {

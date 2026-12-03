@@ -6,8 +6,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { feature } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
-import { BIOME_STEP, CELL_DEG, GRID_COLS, GRID_ROWS, LAND_MASK_FILE } from '../src/config';
-import { isMountain, landBiome } from './biomes';
+import { CELL_DEG, CODES, GRID_COLS, GRID_ROWS, HEIGHT_LEVELS, LAND_MASK_FILE } from '../src/config';
+import { landBiome, mountainHeight } from './biomes';
 import { encodeGrayPng } from './png';
 import { rasterizeLand, ringsOf } from './rasterize';
 
@@ -20,7 +20,7 @@ const land = feature(topology, topology.objects.land);
 const rings = land.features.flatMap((f) => ringsOf(f.geometry));
 
 const mask = rasterizeLand(rings, { cols: GRID_COLS, rows: GRID_ROWS, supersample: 3, threshold: 0.4 });
-// Each pixel stores the cell's biome code times BIOME_STEP (0 = water).
+// Each pixel stores the cell's code plus CODES times its mountain height level.
 const counts = [0, 0, 0, 0];
 let mountains = 0;
 for (let row = 0; row < GRID_ROWS; row++) {
@@ -30,10 +30,11 @@ for (let row = 0; row < GRID_ROWS; row++) {
     if (!mask[i]) continue;
     const lon = -180 + (col + 0.5) * CELL_DEG;
     const biome = landBiome(lon, lat);
-    const mountain = isMountain(lon, lat);
+    const h = mountainHeight(lon, lat);
+    const level = h > 0 ? Math.max(1, Math.round(h * HEIGHT_LEVELS)) : 0;
     counts[biome]++;
-    if (mountain) mountains++;
-    mask[i] = (biome + (mountain ? 3 : 0)) * BIOME_STEP;
+    if (level > 0) mountains++;
+    mask[i] = biome + (level > 0 ? 3 : 0) + CODES * level;
   }
 }
 const png = encodeGrayPng(mask, GRID_COLS, GRID_ROWS);
