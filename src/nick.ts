@@ -21,5 +21,5 @@ export function nickError(nick: string): string | null {
 export function nickToEmail(nick: string): string {
   const bytes = new TextEncoder().encode(nick.normalize('NFC').toLowerCase());
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `p${hex}@players.uniquestone.firebaseapp.com`;
+  return `p${hex}@players.kovel-game.firebaseapp.com`;
 }
