@@ -34,10 +34,12 @@ function showStatus(text: string | null, isError = false): void {
   statusBox.classList.toggle('error', isError);
 }
 
+/** Parses #rgb, #rgba, #rrggbb or #rrggbbaa (alpha is ignored). Minifiers may shorten colours. */
 function parseHex(value: string): Rgb {
-  const match = /^#([0-9a-f]{6})$/i.exec(value.trim());
-  if (!match) return [1, 0, 1];
-  const n = parseInt(match[1], 16);
+  let hex = value.trim().replace(/^#/, '');
+  if (!/^([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex)) return [1, 0, 1];
+  if (hex.length <= 4) hex = [...hex].map((c) => c + c).join('');
+  const n = parseInt(hex.slice(0, 6), 16);
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }
 
