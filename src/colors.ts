@@ -1,84 +1,42 @@
 import type { Rgb } from './renderer';
 
-/** A colour a player can give their country. */
-export interface CountryColor {
-  hex: string;
-  name: string;
+/** A colour as hue (degrees), saturation and value (0..1): what the colour wheel works in. */
+export interface Hsv {
+  h: number;
+  s: number;
+  v: number;
 }
 
-const HUES: [number, string][] = [
-  [0, 'Червоний'],
-  [24, 'Помаранчевий'],
-  [43, 'Бурштиновий'],
-  [56, 'Жовтий'],
-  [88, 'Салатовий'],
-  [135, 'Зелений'],
-  [170, 'Бірюзовий'],
-  [195, 'Блакитний'],
-  [220, 'Синій'],
-  [248, 'Індиго'],
-  [280, 'Фіолетовий'],
-  [325, 'Рожевий'],
-];
-
-// Saturation and lightness of each row, light to dark.
-const TONES: [number, number, string][] = [
-  [80, 74, 'дуже світлий'],
-  [78, 63, 'світлий'],
-  [74, 52, 'яскравий'],
-  [70, 41, 'темний'],
-  [64, 30, 'дуже темний'],
-];
-
-const NEUTRALS: CountryColor[] = [
-  { hex: '#1f2933', name: 'Чорний' },
-  { hex: '#3d4a56', name: 'Графітовий' },
-  { hex: '#5f6b77', name: 'Темно-сірий' },
-  { hex: '#828d97', name: 'Сірий' },
-  { hex: '#a7b0b8', name: 'Світло-сірий' },
-  { hex: '#cdd3d8', name: 'Срібний' },
-  { hex: '#4b3121', name: 'Темно-коричневий' },
-  { hex: '#6f4b31', name: 'Коричневий' },
-  { hex: '#916b48', name: 'Горіховий' },
-  { hex: '#b38e64', name: 'Пісочний' },
-  { hex: '#5b6b2a', name: 'Оливковий' },
-  { hex: '#2f4f4f', name: 'Сланцевий' },
-];
-
-/** Columns of the palette grid: one per hue. */
-export const PALETTE_COLUMNS = HUES.length;
-
-/**
- * The palette a player picks their country's colour from: 12 hues in 5 tones,
- * then greys and earth tones. Lower-case #rrggbb, as the database rules demand.
- */
-export const COUNTRY_COLORS: CountryColor[] = [
-  ...TONES.flatMap(([s, l, tone]) => HUES.map(([h, name]) => ({ hex: hslHex(h, s, l), name: `${name}, ${tone}` }))),
-  ...NEUTRALS,
-];
-
-// Hues that stand out on grass, desert and tundra: red, orange, blue, indigo, violet, pink.
-const STRIKING_HUES = [0, 1, 8, 9, 10, 11];
-
-/** A random striking colour from the palette, so new players rarely look alike or blend into the land. */
-export function randomCountryColor(): string {
-  const row = 2 + Math.floor(Math.random() * 2);
-  const hue = STRIKING_HUES[Math.floor(Math.random() * STRIKING_HUES.length)];
-  return COUNTRY_COLORS[row * PALETTE_COLUMNS + hue].hex;
+/** A country's two border colours: the outer side of the border and the inner side. */
+export interface BorderColors {
+  outer: string;
+  inner: string;
 }
 
-export function hslHex(h: number, s: number, l: number): string {
-  const sat = s / 100;
-  const light = l / 100;
-  const a = sat * Math.min(light, 1 - light);
-  const channel = (n: number) => {
-    const k = (n + h / 30) % 12;
-    const v = light - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
-    return Math.round(v * 255)
-      .toString(16)
-      .padStart(2, '0');
-  };
-  return `#${channel(0)}${channel(8)}${channel(4)}`;
+/** One 0..255 channel of a colour: n is 5 for red, 3 for green, 1 for blue. */
+export function hsvChannel(n: number, h: number, s: number, v: number): number {
+  const k = (n + h / 60) % 6;
+  const c = v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
+  return Math.round(Math.min(1, Math.max(0, c)) * 255);
+}
+
+/** Lower-case #rrggbb, as the database rules demand. */
+export function hsvToHex({ h, s, v }: Hsv): string {
+  const hex = (n: number) => hsvChannel(n, h, s, v).toString(16).padStart(2, '0');
+  return `#${hex(5)}${hex(3)}${hex(1)}`;
+}
+
+export function hexToHsv(hex: string): Hsv {
+  const [r, g, b] = hexToRgb(hex);
+  const v = Math.max(r, g, b);
+  const d = v - Math.min(r, g, b);
+  let h = 0;
+  if (d > 0) {
+    if (v === r) h = 60 * (((g - b) / d + 6) % 6);
+    else if (v === g) h = 60 * ((b - r) / d + 2);
+    else h = 60 * ((r - g) / d + 4);
+  }
+  return { h, s: v > 0 ? d / v : 0, v };
 }
 
 /** '#rrggbb' as 0..1 channels; anything else comes out grey. */
@@ -87,4 +45,14 @@ export function hexToRgb(hex: string): Rgb {
   if (!m) return [0.55, 0.58, 0.62];
   const n = parseInt(m[1], 16);
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+/**
+ * Colours a new player starts with: a strong colour outside and a lighter one
+ * of the same hue inside. Hues that blend into grass and sand are skipped.
+ */
+export function randomBorderColors(): BorderColors {
+  const hues = [0, 15, 25, 200, 215, 230, 250, 270, 290, 315, 335];
+  const h = hues[Math.floor(Math.random() * hues.length)];
+  return { outer: hsvToHex({ h, s: 0.85, v: 0.8 }), inner: hsvToHex({ h, s: 0.35, v: 1 }) };
 }

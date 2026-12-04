@@ -10,7 +10,7 @@ import {
   TERRITORY_R2,
   TERRITORY_RADIUS,
 } from '../src/config';
-import { COUNTRY_COLORS, hexToRgb, hslHex } from '../src/colors';
+import { hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from '../src/colors';
 import { emailToNick, nickToEmail } from '../src/nick';
 import {
   type Hall,
@@ -32,8 +32,8 @@ function hall(col: number, row: number, uid = 'u'): Hall {
 }
 
 describe('territory', () => {
-  it('gives a town hall 9×9 cells and land 16 cells around it', () => {
-    expect(HALL_SIZE).toBe(9);
+  it('gives a town hall 3×3 cells and everything 16 cells around it', () => {
+    expect(HALL_SIZE).toBe(3);
     expect(TERRITORY_RADIUS).toBe(16);
     const h = { col: 1000, row: 500 };
     expect(inDisc(h, 1016, 500)).toBe(true);
@@ -48,17 +48,17 @@ describe('territory', () => {
     expect(hallDist2({ col: 2, row: 10 }, { col: GRID_COLS - 2, row: 10 })).toBe(16);
   });
 
-  it('gives water no owner, and finds the owner of land', () => {
+  it('finds the owner of a cell, land and water alike', () => {
     const halls = [hall(1000, 500, 'a')];
-    expect(ownerOf(halls, 1010, 505, true)?.uid).toBe('a');
-    expect(ownerOf(halls, 1010, 505, false)).toBeNull();
-    expect(ownerOf(halls, 1030, 505, true)).toBeNull();
+    expect(ownerOf(halls, 1010, 505)?.uid).toBe('a');
+    expect(ownerOf(halls, 1016, 500)?.uid).toBe('a');
+    expect(ownerOf(halls, 1030, 505)).toBeNull();
   });
 
   it('finds the hall standing on a cell', () => {
     const halls = [hall(1000, 500, 'a')];
-    expect(hallAt(halls, 1004, 496)?.uid).toBe('a');
-    expect(hallAt(halls, 1005, 500)).toBeNull();
+    expect(hallAt(halls, 1001, 499)?.uid).toBe('a');
+    expect(hallAt(halls, 1002, 500)).toBeNull();
   });
 
   it('keeps territories of neighbours from ever touching', () => {
@@ -94,8 +94,8 @@ describe('territory', () => {
 
   it('needs flat, loaded land under the whole hall', () => {
     const at = (bad: number, value: number) => ({
-      code: (c: number, r: number) => (c === 1004 && r === 504 ? bad : 1),
-      isDetailed: (c: number, r: number) => !(c === 996 && r === 496) || value === 1,
+      code: (c: number, r: number) => (c === 1001 && r === 501 ? bad : 1),
+      isDetailed: (c: number, r: number) => !(c === 999 && r === 499) || value === 1,
     });
     expect(placementProblem(1000, 500, [], at(0, 1))).toMatch(/вода/);
     expect(placementProblem(1000, 500, [], at(5, 1))).toMatch(/гори/);
@@ -118,19 +118,23 @@ describe('territory', () => {
 });
 
 describe('country colours', () => {
-  it('offers a large palette of distinct #rrggbb colours the database accepts', () => {
-    expect(COUNTRY_COLORS.length).toBe(72);
-    for (const { hex, name } of COUNTRY_COLORS) {
-      expect(hex).toMatch(/^#[0-9a-f]{6}$/);
-      expect(name.length).toBeGreaterThan(2);
+  it('converts between the colour wheel and #rrggbb', () => {
+    expect(hsvToHex({ h: 0, s: 1, v: 1 })).toBe('#ff0000');
+    expect(hsvToHex({ h: 120, s: 1, v: 0.5 })).toBe('#008000');
+    expect(hsvToHex({ h: 240, s: 0, v: 1 })).toBe('#ffffff');
+    expect(hexToRgb('#ff8000')).toEqual([1, 128 / 255, 0]);
+    for (const hex of ['#ff8000', '#18324a', '#45a85a', '#8c58cf', '#ffffff', '#000000']) {
+      expect(hsvToHex(hexToHsv(hex))).toBe(hex);
     }
-    expect(new Set(COUNTRY_COLORS.map((c) => c.hex)).size).toBe(72);
   });
 
-  it('converts colours', () => {
-    expect(hslHex(0, 100, 50)).toBe('#ff0000');
-    expect(hslHex(120, 100, 25)).toBe('#008000');
-    expect(hexToRgb('#ff8000')).toEqual([1, 128 / 255, 0]);
+  it('starts a new player with two different colours the database accepts', () => {
+    for (let i = 0; i < 50; i++) {
+      const { outer, inner } = randomBorderColors();
+      expect(outer).toMatch(/^#[0-9a-f]{6}$/);
+      expect(inner).toMatch(/^#[0-9a-f]{6}$/);
+      expect(outer).not.toBe(inner);
+    }
   });
 });
 

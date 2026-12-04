@@ -13,8 +13,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-BIu2biN6.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CoSjWP4T.css">
+    <script type="module" crossorigin src="./assets/index-DZgL5rJ7.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-BLBQ9Nax.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -105,16 +105,38 @@
     <form class="sheet" id="found" novalidate hidden>
       <h2 class="sheet-title">Нова країна</h2>
       <p class="sheet-lead">
-        Ратуша стане на цьому місці (9×9 клітинок) і дасть владу над землею на 16 клітинок довкола. Можна натиснути
-        інше місце на мапі.
+        Ратуша стане на цьому місці (3×3 клітинки) і дасть владу над усім довкола на 16 клітинок, разом з водою.
+        Можна натиснути інше місце на мапі.
       </p>
       <label class="field">
         <span>Назва країни</span>
         <input id="found-name" name="name" maxlength="24" autocomplete="off" spellcheck="false" required />
       </label>
       <div class="field">
-        <span id="found-palette-label">Колір країни і кордонів</span>
-        <div class="palette" id="found-palette" role="radiogroup" aria-labelledby="found-palette-label"></div>
+        <span id="found-colors-label">Кольори кордону</span>
+        <div class="color-picker">
+          <canvas
+            class="color-wheel"
+            id="found-wheel"
+            tabindex="0"
+            aria-label="Коло кольорів: стрілки вліво і вправо змінюють відтінок, вгору і вниз насиченість"
+          ></canvas>
+          <div class="color-side">
+            <div class="color-targets" role="radiogroup" aria-labelledby="found-colors-label">
+              <button type="button" role="radio" data-color-target="outer">
+                <span class="target-swatch"></span>Зовнішній бік
+              </button>
+              <button type="button" role="radio" data-color-target="inner">
+                <span class="target-swatch"></span>Внутрішній бік
+              </button>
+            </div>
+            <div class="border-sample" id="found-sample" aria-hidden="true"><span></span></div>
+          </div>
+        </div>
+        <label class="light">
+          <span>Яскравість</span>
+          <input class="light-slider" id="found-light" type="range" min="15" max="100" value="100" />
+        </label>
       </div>
       <p class="auth-error" id="found-error" role="alert" hidden></p>
       <div class="sheet-actions">

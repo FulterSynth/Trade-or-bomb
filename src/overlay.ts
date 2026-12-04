@@ -1,13 +1,15 @@
 import type { Camera } from './camera';
 import { HALL_SIZE, TERRITORY_RADIUS } from './config';
-import { HALL_TOP, HALLS_MIN_ZOOM } from './halls';
+import { HALL_FLAG_Y, HALL_TOP, HALLS_MIN_ZOOM } from './halls';
 
 /** A country to mark on the map. */
 export interface Marker {
   col: number;
   row: number;
   name: string;
+  /** Outer and inner border colours. */
   color: string;
+  inner: string;
   mine: boolean;
 }
 
@@ -57,13 +59,17 @@ export class Overlay {
       for (const m of markers) {
         const p = camera.worldToScreen(m.col + 0.5, m.row + 0.5);
         if (!visible(p)) continue;
-        const r = Math.max(4, radius);
+        // The country's inner colour ringed by its outer one, on a thin white outline.
+        const r = Math.max(5, radius);
         ctx.beginPath();
         ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-        ctx.fillStyle = m.color;
+        ctx.fillStyle = m.inner;
         ctx.fill();
-        ctx.lineWidth = m.mine ? 2.5 : 1.5;
+        ctx.lineWidth = m.mine ? 4.5 : 3.5;
         ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+        ctx.lineWidth = m.mine ? 2.5 : 2;
+        ctx.strokeStyle = m.color;
         ctx.stroke();
       }
     }
@@ -92,9 +98,12 @@ export class Overlay {
         ctx.strokeStyle = m.mine ? m.color : 'rgba(24, 50, 74, 0.15)';
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(x + h / 2, y + h / 2, h * 0.22, 0, Math.PI * 2);
-        ctx.fillStyle = m.color;
+        ctx.arc(x + h / 2, y + h / 2, h * 0.2, 0, Math.PI * 2);
+        ctx.fillStyle = m.inner;
         ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = m.color;
+        ctx.stroke();
         ctx.fillStyle = '#18324a';
         ctx.fillText(text, x + h * 0.85, y + h / 2 + 1);
       }
@@ -108,8 +117,8 @@ export class Overlay {
     const cy = m.row + 0.5;
     if (camera.zoom < HALLS_MIN_ZOOM) return camera.worldToScreen(cx, cy);
     // Seen from above the north edge is the top; tilted, the flag on the tower is.
-    const flag = camera.worldToScreen(cx, cy + 2, HALL_TOP + 0.3);
-    const north = camera.worldToScreen(cx, cy - HALL_SIZE / 2, 0.5);
+    const flag = camera.worldToScreen(cx, cy + HALL_FLAG_Y, HALL_TOP + 0.1);
+    const north = camera.worldToScreen(cx, cy - HALL_SIZE / 2, 0.2);
     return flag.y < north.y ? flag : north;
   }
 }

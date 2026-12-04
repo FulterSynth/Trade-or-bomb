@@ -3,10 +3,10 @@ import { CELL_DEG, GRID_COLS, GRID_ROWS } from '../src/config';
 import { cellAtLonLat, cellAtWorld, cellCenter, formatLatLon, wrapCol } from '../src/grid';
 
 describe('grid', () => {
-  it('covers the globe with 0.00625° cells', () => {
-    expect(CELL_DEG).toBe(0.00625);
-    expect(GRID_COLS).toBe(57600);
-    expect(GRID_ROWS).toBe(28800);
+  it('covers the globe with 0.003125° cells', () => {
+    expect(CELL_DEG).toBe(0.003125);
+    expect(GRID_COLS).toBe(115200);
+    expect(GRID_ROWS).toBe(57600);
   });
 
   it('maps lon/lat to cells and back to the cell centre', () => {

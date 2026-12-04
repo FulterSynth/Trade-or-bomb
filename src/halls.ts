@@ -1,19 +1,30 @@
 import type { Camera } from './camera';
+import { HALL_SIZE } from './config';
 import type { Rgb } from './renderer';
 
 // Town halls are small 3D models: a stone base, the main hall with a roof in
 // the country's colour, a clock tower with a white clock face, and the
-// country's flag on top. Flat colours and a fixed light keep them in the
-// map's simple style while staying easy to recognise.
+// country's two-coloured flag on top. Flat colours and a fixed light keep them
+// in the map's simple style while staying easy to recognise.
 
+// The model is drawn on a 9 × 9 grid and scaled to the hall's real footprint.
+const MODEL_SIZE = 9;
+/** Model units per cell. */
+export const HALL_SCALE = HALL_SIZE / MODEL_SIZE;
+const MODEL_TOP = 12.4;
 /** Height of the flag's top above the ground, in cells (labels go above it). */
-export const HALL_TOP = 12.4;
+export const HALL_TOP = MODEL_TOP * HALL_SCALE;
+/** Where the flag pole stands, south of the hall's centre, in cells. */
+export const HALL_FLAG_Y = 2 * HALL_SCALE;
 
-/** A hall to draw: its centre cell and the owner's colour. */
+/** A hall to draw: its centre cell and the owner's two colours. */
 export interface HallDraw {
   col: number;
   row: number;
+  /** Outer colour: roof and the flag's upper half. */
   color: Rgb;
+  /** Inner colour: the flag's lower half. */
+  inner: Rgb;
 }
 
 // Materials: colour slots the shader fills in.
@@ -25,6 +36,7 @@ const WHITE = 4; // clock face
 const FLAG = 5; // country colour
 const POLE = 6; // flag pole, clock hands
 const TOWER = 7;
+const FLAG_INNER = 8; // country's inner colour
 
 type V3 = [number, number, number];
 
@@ -42,7 +54,9 @@ class MeshBuilder {
   face(points: V3[], normal: V3, material: number): void {
     const shade = 0.6 + 0.4 * Math.max(0, normal[0] * LIGHT[0] + normal[1] * LIGHT[1] + normal[2] * LIGHT[2]);
     for (let i = 1; i + 1 < points.length; i++) {
-      for (const p of [points[0], points[i], points[i + 1]]) this.data.push(p[0], p[1], p[2], shade, material);
+      for (const p of [points[0], points[i], points[i + 1]]) {
+        this.data.push(p[0] * HALL_SCALE, p[1] * HALL_SCALE, p[2] * HALL_SCALE, shade, material);
+      }
     }
   }
 
@@ -100,7 +114,7 @@ class MeshBuilder {
   }
 }
 
-/** The town hall model, centred on its 9 × 9 footprint. */
+/** The town hall model, centred on its footprint, in model units (9 across). */
 function buildHall(): Float32Array {
   const m = new MeshBuilder();
   m.box(-4.5, 4.5, -4.5, 4.5, 0, 0.45, STONE);
@@ -124,9 +138,10 @@ function buildHall(): Float32Array {
     m.sidePanel(3.92, 1, y - 0.3, y + 0.3, 1.4, 2.7, DARK);
     m.sidePanel(-3.92, -1, y - 0.3, y + 0.3, 1.4, 2.7, DARK);
   }
-  // Flag on the tower's spire.
-  m.box(-0.07, 0.07, 1.93, 2.07, 10.0, HALL_TOP, POLE);
-  m.box(0.07, 1.95, 1.97, 2.03, HALL_TOP - 1.05, HALL_TOP - 0.05, FLAG);
+  // Two-coloured flag on the tower's spire.
+  m.box(-0.07, 0.07, 1.93, 2.07, 10.0, MODEL_TOP, POLE);
+  m.box(0.07, 1.95, 1.97, 2.03, MODEL_TOP - 0.55, MODEL_TOP - 0.05, FLAG);
+  m.box(0.07, 1.95, 1.97, 2.03, MODEL_TOP - 1.05, MODEL_TOP - 0.55, FLAG_INNER);
   return new Float32Array(m.data);
 }
 
@@ -134,7 +149,8 @@ const VERTEX = /* glsl */ `#version 300 es
 layout(location = 0) in vec3 aPos;     // model position in cells, z up
 layout(location = 1) in vec2 aLook;    // light shade, material
 layout(location = 2) in vec2 aAt;      // hall centre relative to uOrigin, in cells
-layout(location = 3) in vec4 aColor;   // country colour, opacity
+layout(location = 3) in vec4 aColor;   // country's outer colour, opacity
+layout(location = 4) in vec3 aInner;   // country's inner colour
 
 uniform vec2 uViewport;
 uniform vec2 uCenter;      // camera centre relative to uOrigin
@@ -172,6 +188,7 @@ void main() {
     m == ${WHITE} ? vec3(1.0) :
     m == ${FLAG} ? aColor.rgb :
     m == ${POLE} ? vec3(0.22, 0.26, 0.3) :
+    m == ${FLAG_INNER} ? aInner :
     vec3(0.92, 0.85, 0.73);
   vColor = c * aLook.x;
   vAlpha = aColor.a;
@@ -197,7 +214,11 @@ void main() {
 const UNIFORMS = ['uViewport', 'uCenter', 'uZoom', 'uPitch', 'uFocal', 'uHaze'] as const;
 
 /** Below this zoom (CSS px per cell) halls are too small to draw; the overlay marks them instead. */
-export const HALLS_MIN_ZOOM = 0.6;
+export const HALLS_MIN_ZOOM = 1.5;
+
+// Per hall: position (2), outer colour and opacity (4), inner colour (3).
+const INSTANCE_FLOATS = 9;
+const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
 
 /** Draws every town hall in view, plus a see-through one where the player is about to found a country. */
 export class HallRenderer {
@@ -231,11 +252,14 @@ export class HallRenderer {
     this.instances = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, INSTANCE_BYTES, 0);
     gl.vertexAttribDivisor(2, 1);
     gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 24, 8);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, INSTANCE_BYTES, 8);
     gl.vertexAttribDivisor(3, 1);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 3, gl.FLOAT, false, INSTANCE_BYTES, 24);
+    gl.vertexAttribDivisor(4, 1);
     gl.bindVertexArray(null);
   }
 
@@ -271,8 +295,8 @@ export class HallRenderer {
     gl.enable(gl.DEPTH_TEST);
 
     if (halls.length) {
-      const data = new Float32Array(halls.length * 6);
-      halls.forEach((h, i) => data.set([...rel(h), ...h.color, 1], i * 6));
+      const data = new Float32Array(halls.length * INSTANCE_FLOATS);
+      halls.forEach((h, i) => data.set([...rel(h), ...h.color, 1, ...h.inner], i * INSTANCE_FLOATS));
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
       gl.depthMask(true);
@@ -280,7 +304,7 @@ export class HallRenderer {
     }
     if (ghost) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...rel(ghost), ...ghost.color, 0.6]), gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...rel(ghost), ...ghost.color, 0.6, ...ghost.inner]), gl.DYNAMIC_DRAW);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);

@@ -81,6 +81,7 @@ const rules = {
         '.validate': countryValidate,
         name: { '.validate': 'newData.isString() && newData.val().length >= 2 && newData.val().length <= 24' },
         color: { '.validate': 'newData.isString() && newData.val().matches(/^#[0-9a-f]{6}$/)' },
+        inner: { '.validate': 'newData.isString() && newData.val().matches(/^#[0-9a-f]{6}$/)' },
         nick: { '.validate': 'newData.isString() && newData.val().length >= 3 && newData.val().length <= 16' },
         gold: { '.validate': `newData.val() === ${START_GOLD}` },
         capital: { '.validate': 'newData.isString()' },

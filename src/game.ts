@@ -9,7 +9,10 @@ import { type Hall, claimChunk } from './territory';
 export interface Country {
   uid: string;
   name: string;
+  /** Colour of the outer side of the border, the roof and the flag. */
   color: string;
+  /** Colour of the inner side of the border and of the faint fill; countries founded before it existed have none. */
+  inner?: string;
   nick: string;
   gold: number;
   capital: string;
@@ -60,7 +63,7 @@ export class Game {
   }
 
   /** Founds the player's country with its town hall centred on a cell. Rejects if the database says no. */
-  async found(col: number, row: number, name: string, color: string): Promise<void> {
+  async found(col: number, row: number, name: string, color: string, inner: string): Promise<void> {
     const user = this.user;
     if (!user) throw new Error('Not signed in');
     const { cx, cy, key } = claimChunk(col, row);
@@ -69,6 +72,7 @@ export class Game {
       [`countries/${user.uid}`]: {
         name,
         color,
+        inner,
         nick: user.displayName || this.nick,
         gold: START_GOLD,
         capital: key,

@@ -1,9 +1,9 @@
 /**
  * Size of one map cell in degrees. This is the single knob for map scale:
- * 0.00625° is about 700 m at the equator and gives 57600 × 28800 ≈ 1.66 billion
+ * 0.003125° is about 350 m at the equator and gives 115200 × 57600 ≈ 6.6 billion
  * cells. After changing it, run `npm run map`.
  */
-export const CELL_DEG = 0.00625;
+export const CELL_DEG = 0.003125;
 
 export const GRID_COLS = Math.round(360 / CELL_DEG);
 export const GRID_ROWS = Math.round(180 / CELL_DEG);
@@ -21,7 +21,7 @@ export const TILE_ROWS = GRID_ROWS / TILE_SIZE;
  * cells, is loaded up front: it draws the zoomed-out world and stands in for
  * tiles that are still loading.
  */
-export const COARSE_STEP = 8;
+export const COARSE_STEP = 16;
 export const COARSE_COLS = GRID_COLS / COARSE_STEP;
 export const COARSE_ROWS = GRID_ROWS / COARSE_STEP;
 
@@ -54,9 +54,11 @@ export interface TileIndex {
 }
 
 /** A town hall stands on HALL_SIZE × HALL_SIZE cells around the cell the player picks. */
-export const HALL_SIZE = 9;
-/** A town hall rules the land cells within this many cells of its centre. */
+export const HALL_SIZE = 3;
+/** A town hall rules every cell, land or water, within this many cells of its centre. */
 export const TERRITORY_RADIUS = 16;
+/** How strongly a territory is tinted with its country's inner colour (0 none, 1 solid): very faintly. */
+export const TERRITORY_FILL = 0.08;
 /** Squared distance (in cells) within which a cell belongs to a hall: a round disc of radius ~16.5. */
 export const TERRITORY_R2 = TERRITORY_RADIUS * TERRITORY_RADIUS + TERRITORY_RADIUS;
 /**

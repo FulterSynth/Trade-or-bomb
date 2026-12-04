@@ -43,6 +43,7 @@ function founding(user, col, row, over = {}) {
     [`countries/${over.countryUid ?? user.uid}`]: {
       name: 'Країна',
       color: '#3366cc',
+      inner: '#99bbee',
       nick: 'player',
       gold: 1000,
       capital: key,
@@ -81,11 +82,15 @@ check('C cannot lie about the chunk key', (await write(c, founding(c, 3000, 900,
 check('C cannot claim a fractional cell', (await write(c, founding(c, 3000.5, 900))).status !== 200);
 check('C cannot start with extra gold', (await write(c, founding(c, 3000, 900, { country: { gold: 99999 } }))).status !== 200);
 check('C cannot pick a bad colour', (await write(c, founding(c, 3000, 900, { country: { color: 'red' } }))).status !== 200);
+check('C cannot pick a bad inner colour', (await write(c, founding(c, 3000, 900, { country: { inner: '#FFF' } }))).status !== 200);
 check('C cannot add unknown fields', (await write(c, founding(c, 3000, 900, { hall: { hp: 5 } }))).status !== 200);
 check('C cannot found next to the date line', (await write(c, founding(c, 10, 900))).status !== 200);
 check('C cannot found a hall without a country', (await write(c, { [`halls/83_25`]: founding(c, 3000, 900)['halls/83_25'] })).status !== 200);
 check('C cannot found for someone else', (await write(c, founding(c, 3000, 900, { countryUid: a.uid }))).status !== 200);
-check('C founds a country', (await write(c, founding(c, 3000, 900))).status === 200);
+check('C cannot found far east past the last chunk column', (await write(c, founding(c, 115200 - 20, 900))).status !== 200);
+check('C founds a country near the old grid edge', (await write(c, founding(c, 57600 + 100, 900))).status === 200);
+await fetch(`${DB}/.json?${NS}`, { method: 'PATCH', headers: { Authorization: 'Bearer owner' }, body: JSON.stringify({ [`halls/${Math.floor((57600 + 100) / CHUNK)}_25`]: null, [`countries/${c.uid}`]: null }) });
+check('C founds a country without an inner colour, as older clients do', (await write(c, founding(c, 3000, 900, { country: { inner: undefined } }))).status === 200);
 check('C cannot rename a country afterwards', (await write(c, { [`countries/${c.uid}/name`]: 'Інша' })).status !== 200);
 check('C cannot add gold afterwards', (await write(c, { [`countries/${c.uid}/gold`]: 5000 })).status !== 200);
 check('C cannot delete A’s hall', (await write(c, { 'halls/27_11': null })).status !== 200);

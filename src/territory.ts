@@ -44,14 +44,13 @@ export function hallDist2(a: { col: number; row: number }, b: { col: number; row
   return dx * dx + dy * dy;
 }
 
-/** Whether a cell lies within a hall's territory disc (water included; territory itself is land only). */
+/** Whether a cell lies within a hall's territory, a disc around it that takes in water too. */
 export function inDisc(hall: { col: number; row: number }, col: number, row: number): boolean {
   return hallDist2(hall, { col, row }) <= TERRITORY_R2;
 }
 
-/** The hall whose territory holds a land cell, if any. */
-export function ownerOf(halls: Iterable<Hall>, col: number, row: number, isLand: boolean): Hall | null {
-  if (!isLand) return null;
+/** The hall whose territory holds a cell, if any. */
+export function ownerOf(halls: Iterable<Hall>, col: number, row: number): Hall | null {
   for (const hall of halls) if (inDisc(hall, col, row)) return hall;
   return null;
 }

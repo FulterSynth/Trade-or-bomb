@@ -1,4 +1,4 @@
-import { COARSE_STEP, CODES, HALL_SIZE, HEIGHT_LEVELS, TERRITORY_R2, TILE_SIZE } from './config';
+import { COARSE_STEP, CODES, HALL_SIZE, HEIGHT_LEVELS, TERRITORY_FILL, TERRITORY_R2, TILE_SIZE } from './config';
 import { ATLAS_SLOTS_X } from './land';
 import { FINE_MIN_PX } from './view-tiles';
 
@@ -39,9 +39,11 @@ uniform highp sampler2D uTiles;     // per tile: R 0 missing / 1 in atlas / 2 un
 uniform float uSeaDepth;     // the sea lies this many cells below the land
 uniform int uHallCount;                     // territories in view
 uniform vec2 uHallAt[${MAX_TERRITORIES}];   // their halls' centre cells, relative to the centre cell
-uniform vec3 uHallColor[${MAX_TERRITORIES}];
+uniform vec3 uHallColor[${MAX_TERRITORIES}];   // outer side of their borders
+uniform vec3 uHallInner[${MAX_TERRITORIES}];   // inner side of their borders, and their fill
 uniform vec4 uPreview;       // xy: centre cell of a hall about to be founded, relative; z: 0 none, 1 free, 2 taken
 uniform vec3 uPreviewColor;
+uniform vec3 uPreviewInner;
 uniform vec2 uHover;         // hovered cell, or (-1, -1)
 uniform vec2 uSelected;      // selected cell, or (-1, -1)
 
@@ -63,6 +65,7 @@ const int STEP = ${COARSE_STEP};
 const float FINE_PX = ${FINE_MIN_PX.toFixed(2)};
 const float TERRITORY_R2 = ${TERRITORY_R2.toFixed(1)};
 const float HALL_HALF = ${((HALL_SIZE - 1) / 2).toFixed(1)};
+const float FILL = ${TERRITORY_FILL.toFixed(2)};          // how strongly a territory tints what it holds
 
 int byteIn(highp sampler2D tex, ivec2 c) {
   return int(texelFetch(tex, ivec2(c.x >> 2, c.y), 0)[c.x & 3] * 255.0 + 0.5);
@@ -110,19 +113,22 @@ bool inDisc(ivec2 rel, vec2 hall) {
   return dot(d, d) <= TERRITORY_R2;
 }
 
-// 1 where a pixel at position at inside cell rel lies within w cells of an
-// edge shared with a cell outside the territory (beyond the disc, or water
-// when landOnly is set), else 0.
-float borderEdge(ivec2 rel, vec2 at, float w, vec2 hall, bool landOnly, bool fine) {
+// How far (in cells) a point at position at inside cell rel lies from the
+// nearest edge that cell shares with a cell outside the territory; 9 when it
+// shares none.
+float borderDist(ivec2 rel, vec2 at, vec2 hall) {
   ivec2 n[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
   float near[4] = float[4](at.x, 1.0 - at.x, at.y, 1.0 - at.y);
+  float best = 9.0;
   for (int k = 0; k < 4; k++) {
-    if (near[k] >= w) continue;
-    ivec2 m = rel + n[k];
-    if (!inDisc(m, hall)) return 1.0;
-    if (landOnly && bestByte(wrapCell(ivec2(uCenterCell) + m), fine) % CODES == 0) return 1.0;
+    if (near[k] < best && !inDisc(rel + n[k], hall)) best = near[k];
   }
-  return 0.0;
+  return best;
+}
+
+// A border w cells wide in two stripes: the outer colour along the edge, the inner one inside it.
+vec3 border(vec3 c, float e, float w, vec3 outer, vec3 inner) {
+  return e < 0.5 * w ? outer : e < w ? inner : c;
 }
 
 float sdRoundBox(vec2 p, vec2 halfSize, float radius) {
@@ -225,30 +231,29 @@ void main() {
         float line = 1.0 - smoothstep(0.5 * uDpr - 0.5, 0.5 * uDpr + 0.5, min(edge.x, edge.y));
         c = mix(c, c * 0.86, line * lines * isLand);
       }
-      // Countries: a light wash of their colour over their land and a solid
-      // border along its edge, the coast included.
+      // Countries: a faint wash of their inner colour over all they hold,
+      // water included, and a two-coloured border around it.
       ivec2 rc = ivec2(floor(local));
-      float bw = clamp(0.14 * cellPx, 1.5 * uDpr, 5.0 * uDpr) * px;   // border width, in cells
-      if (isLand > 0.0) {
-        for (int i = 0; i < ${MAX_TERRITORIES}; i++) {
-          if (i >= uHallCount) break;
-          if (!inDisc(rc, uHallAt[i])) continue;
-          vec3 hc = uHallColor[i];
-          c = mix(c, hc, 0.22);
-          c = mix(c, hc * 0.8, borderEdge(rc, inCell, bw, uHallAt[i], true, fine));
-          break;
-        }
+      float bw = clamp(0.4 * cellPx, 4.0 * uDpr, 12.0 * uDpr) * px;   // border width, in cells
+      for (int i = 0; i < ${MAX_TERRITORIES}; i++) {
+        if (i >= uHallCount) break;
+        if (!inDisc(rc, uHallAt[i])) continue;
+        c = mix(c, uHallInner[i], FILL);
+        c = border(c, borderDist(rc, inCell, uHallAt[i]), bw, uHallColor[i], uHallInner[i]);
+        break;
       }
       // Where the player is about to found a country: the hall's footprint and
-      // the land it would rule, in red when the place is taken.
+      // the area it would rule, in red when the place is taken.
       if (uPreview.z > 0.5) {
-        vec3 pc = uPreview.z < 1.5 ? uPreviewColor : vec3(0.88, 0.22, 0.24);
+        bool taken = uPreview.z > 1.5;
+        vec3 po = taken ? vec3(0.88, 0.22, 0.24) : uPreviewColor;
+        vec3 pi = taken ? vec3(1.0, 0.62, 0.62) : uPreviewInner;
         vec2 d = vec2(rc) - uPreview.xy;
         if (abs(d.x) <= HALL_HALF && abs(d.y) <= HALL_HALF) {
-          c = mix(c, pc, 0.5);
+          c = mix(c, po, 0.5);
         } else if (inDisc(rc, uPreview.xy)) {
-          if (isLand > 0.0) c = mix(c, pc, 0.18);
-          c = mix(c, pc, borderEdge(rc, inCell, bw, uPreview.xy, false, fine));
+          c = mix(c, pi, 2.0 * FILL);
+          c = border(c, borderDist(rc, inCell, uPreview.xy), bw, po, pi);
         }
       }
       if (vec2(cell) == uSelected) c = mix(c, uSelectedColor, 0.35);

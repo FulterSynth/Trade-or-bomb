@@ -1,4 +1,4 @@
-import { CODES, MAX_MOUNTAIN_HEIGHT, TERRITORY_R2 } from './config';
+import { CODES, MAX_MOUNTAIN_HEIGHT, TERRITORY_FILL, TERRITORY_R2 } from './config';
 import type { Camera } from './camera';
 import type { Cell } from './grid';
 import { CELLS_PER_LEVEL, type LandMask } from './land';
@@ -33,14 +33,16 @@ uniform vec3 uDesert;
 uniform vec3 uTundra;
 uniform int uHallCount;                     // territories near the view
 uniform vec2 uHallAt[${MAX_TERRITORIES}];   // their halls' centre cells, relative to the box corner
-uniform vec3 uHallColor[${MAX_TERRITORIES}];
+uniform vec3 uHallColor[${MAX_TERRITORIES}];   // outer side of their borders
+uniform vec3 uHallInner[${MAX_TERRITORIES}];   // inner side of their borders, and their fill
 
 out vec3 vColor;
 out vec2 vUv;
 out float vFar;
 flat out float vFace;
 flat out float vMark;
-flat out vec4 vOwner;   // country colour, a = 1 when the block stands in a territory
+flat out vec4 vOwner;   // country's outer colour, a = 1 when the block stands in a territory
+flat out vec3 vInner;   // country's inner colour
 flat out vec4 vEdges;   // 1 where the top's west, east, north, south edge is the territory's border
 
 const vec3 SNOW = vec3(0.97, 0.98, 1.0);
@@ -87,12 +89,14 @@ void main() {
   vMark = aBlock.xy == uSelected ? 2.0 : aBlock.xy == uHover ? 1.0 : 0.0;
 
   vOwner = vec4(0.0);
+  vInner = vec3(0.0);
   vEdges = vec4(0.0);
   for (int i = 0; i < ${MAX_TERRITORIES}; i++) {
     if (i >= uHallCount) break;
     vec2 d = aBlock.xy - uHallAt[i];
     if (dot(d, d) > ${TERRITORY_R2.toFixed(1)}) continue;
     vOwner = vec4(uHallColor[i], 1.0);
+    vInner = uHallInner[i];
     vEdges = vec4(
       dot(d - vec2(1.0, 0.0), d - vec2(1.0, 0.0)),
       dot(d + vec2(1.0, 0.0), d + vec2(1.0, 0.0)),
@@ -118,6 +122,7 @@ in float vFar;
 flat in float vFace;
 flat in float vMark;
 flat in vec4 vOwner;
+flat in vec3 vInner;
 flat in vec4 vEdges;
 out vec4 outColor;
 
@@ -129,14 +134,16 @@ void main() {
   float line = 1.0 - smoothstep(0.5, 1.5, vFace < 0.5 ? min(edge.x, edge.y) : edge.x);
   color = mix(color, color * 0.82, line);
   if (vOwner.a > 0.5) {
-    color = mix(color, vOwner.rgb, vFace < 0.5 ? 0.22 : 0.12);
+    color = mix(color, vInner, vFace < 0.5 ? ${TERRITORY_FILL.toFixed(2)} : ${(TERRITORY_FILL / 2).toFixed(2)});
     if (vFace < 0.5) {
-      vec2 bw = fwidth(vUv) * 2.5;
-      float border = max(
-        max(vEdges.x * step(vUv.x, bw.x), vEdges.y * step(1.0 - vUv.x, bw.x)),
-        max(vEdges.z * step(vUv.y, bw.y), vEdges.w * step(1.0 - vUv.y, bw.y))
-      );
-      color = mix(color, vOwner.rgb * 0.8, border);
+      // The border runs over the tops too: outer colour at the edge, inner inside it.
+      vec2 px = max(fwidth(vUv), vec2(1e-5));
+      vec4 away = vec4(vUv.x, 1.0 - vUv.x, vUv.y, 1.0 - vUv.y) / px.xxyy;   // device px to each edge
+      away = mix(vec4(1e9), away, vEdges);
+      float e = min(min(away.x, away.y), min(away.z, away.w));
+      float w = clamp(0.4 / max(px.x, px.y), 4.0, 12.0);
+      if (e < 0.5 * w) color = vOwner.rgb;
+      else if (e < w) color = vInner;
     }
   }
   if (vMark > 1.5) color = mix(color, uSelectedColor, 0.45);
@@ -164,7 +171,7 @@ function blockIndices(): Uint16Array {
 }
 
 const UNIFORMS = [
-  'uViewport', 'uCenter', 'uZoom', 'uPitch', 'uFocal', 'uGrid', 'uHover', 'uSelected', 'uHallCount', 'uHallAt', 'uHallColor',
+  'uViewport', 'uCenter', 'uZoom', 'uPitch', 'uFocal', 'uGrid', 'uHover', 'uSelected', 'uHallCount', 'uHallAt', 'uHallColor', 'uHallInner',
   'uGrass', 'uDesert', 'uTundra', 'uSea', 'uHoverColor', 'uSelectedColor',
 ] as const;
 
@@ -320,13 +327,16 @@ export class MountainBlocks {
     const count = Math.min(territories.length, MAX_TERRITORIES);
     const at = new Float32Array(MAX_TERRITORIES * 2);
     const colors = new Float32Array(MAX_TERRITORIES * 3);
+    const inners = new Float32Array(MAX_TERRITORIES * 3);
     for (let i = 0; i < count; i++) {
       at.set(this.relative({ col: territories[i].col, row: territories[i].row }, camera), i * 2);
       colors.set(territories[i].color, i * 3);
+      inners.set(territories[i].inner, i * 3);
     }
     gl.uniform1i(u.uHallCount, count);
     gl.uniform2fv(u.uHallAt, at);
     gl.uniform3fv(u.uHallColor, colors);
+    gl.uniform3fv(u.uHallInner, inners);
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(true);
     gl.drawElementsInstanced(gl.TRIANGLES, INDEX_COUNT, gl.UNSIGNED_SHORT, 0, this.count);

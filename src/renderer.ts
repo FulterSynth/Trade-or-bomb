@@ -55,8 +55,10 @@ const UNIFORMS = [
   'uHallCount',
   'uHallAt',
   'uHallColor',
+  'uHallInner',
   'uPreview',
   'uPreviewColor',
+  'uPreviewInner',
   'uHover',
   'uSelected',
   'uSpace',
@@ -232,18 +234,22 @@ export class MapRenderer {
     const count = Math.min(near.length, MAX_TERRITORIES);
     const at = new Float32Array(MAX_TERRITORIES * 2);
     const colors = new Float32Array(MAX_TERRITORIES * 3);
+    const inners = new Float32Array(MAX_TERRITORIES * 3);
     const rel = (h: HallDraw) => [wrapDx(h.col - cx), h.row - cy];
     for (let i = 0; i < count; i++) {
       at.set(rel(near[i]), i * 2);
       colors.set(near[i].color, i * 3);
+      inners.set(near[i].inner, i * 3);
     }
     gl.uniform1i(u.uHallCount, count);
     gl.uniform2fv(u.uHallAt, at);
     gl.uniform3fv(u.uHallColor, colors);
+    gl.uniform3fv(u.uHallInner, inners);
     const preview = scene.preview;
     const [px, py] = preview ? rel(preview) : [0, 0];
     gl.uniform4f(u.uPreview, px, py, preview ? (preview.valid ? 1 : 2) : 0, 0);
     gl.uniform3fv(u.uPreviewColor, preview?.color ?? [1, 1, 1]);
+    gl.uniform3fv(u.uPreviewInner, preview?.inner ?? [1, 1, 1]);
     gl.uniform2f(u.uHover, hover ? hover.col : -1, hover ? hover.row : -1);
     gl.uniform2f(u.uSelected, selected ? selected.col : -1, selected ? selected.row : -1);
     gl.uniform3fv(u.uSpace, palette.space);

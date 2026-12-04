@@ -210,10 +210,11 @@ async function main(): Promise<void> {
     infoCoords.textContent = formatLatLon(lat, lon);
     infoCell.textContent = `Клітинка ${cell.col} : ${cell.row}`;
     infoBadge.hidden = !sameCell(cell, selected);
-    const owner = ui.ownerAt(cell, land.isLand(cell));
+    const owner = ui.ownerAt(cell);
     infoOwner.hidden = owner === null;
     if (owner) {
-      infoOwnerDot.style.background = owner.color;
+      infoOwnerDot.style.background = owner.inner;
+      infoOwnerDot.style.boxShadow = `inset 0 0 0 3px ${owner.color}`;
       infoOwnerName.textContent = `${owner.onHall ? 'Ратуша · ' : ''}${owner.name} (${owner.nick})`;
     }
   }

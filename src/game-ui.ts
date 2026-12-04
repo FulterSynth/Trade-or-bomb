@@ -1,5 +1,6 @@
+import { ColorWheel } from './color-wheel';
 import { CODES } from './config';
-import { COUNTRY_COLORS, PALETTE_COLUMNS, hexToRgb, randomCountryColor } from './colors';
+import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
 import type { Game } from './game';
 import type { Cell } from './grid';
 import type { HallDraw } from './halls';
@@ -11,29 +12,73 @@ import { type MapLookup, hallAt, ownerOf, placementProblem } from './territory';
 /** From this zoom (CSS pixels per cell) on, a tap on the map picks the place for a new country. */
 export const CHOOSE_MIN_ZOOM = 1.5;
 /** Farther out, a tap first zooms in to this around the tapped point. */
-const CHOOSE_ZOOM = 3;
+const CHOOSE_ZOOM = 4;
 /** Zoom to look at a town hall from. */
-const HALL_VIEW_ZOOM = 6;
+const HALL_VIEW_ZOOM = 12;
 
 // The database rules allow country names of 2 to 24 UTF-16 code units.
 const NAME_MIN = 2;
 const NAME_MAX = 24;
 const TOAST_MS = 3600;
 
-/** Building categories of the build window. Buildings themselves come later. */
-const CATEGORIES: { name: string; icon: string }[] = [
+/**
+ * Building categories of the build window, each with its own colour that its
+ * buildings will share. Buildings themselves come later.
+ */
+const CATEGORIES: { name: string; color: string; ink: string; ring: string; icon: string }[] = [
+  {
+    name: 'Ріст',
+    color: '#45a85a',
+    ink: '#ffffff',
+    ring: '#45a85a',
+    icon: '<path d="M12 20.5V12"/><path d="M12 12c0-4.2 2.9-6.8 7-6.8 0 4.2-2.9 6.8-7 6.8z"/><path d="M12 14.5c0-3.1-2.3-5.2-5.5-5.2 0 3.1 2.3 5.2 5.5 5.2z"/>',
+  },
+  {
+    name: 'Промисловість',
+    color: '#8a5a3c',
+    ink: '#ffffff',
+    ring: '#8a5a3c',
+    icon: '<path d="M4 20V11l5 3v-3l5 3V8h2V4h3v16z"/>',
+  },
   {
     name: 'Економіка',
+    color: '#f2c12e',
+    ink: '#18324a',
+    ring: '#d9a514',
     icon:
       '<ellipse cx="12" cy="6.5" rx="7" ry="2.6"/><path d="M5 6.5v5c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-5"/>' +
       '<path d="M5 11.5v5c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-5"/>',
   },
-  { name: 'Торгівля', icon: '<path d="M4 8.5h14M14.5 5l3.5 3.5-3.5 3.5"/><path d="M20 15.5H6M9.5 12L6 15.5 9.5 19"/>' },
   {
-    name: 'Військо',
-    icon: '<circle cx="10.5" cy="14" r="6"/><path d="M14.8 9.7l1.9-1.9"/><path d="M16.7 7.8c.5-1.9 2.1-2.8 3.8-2.4"/>',
+    name: 'Дипломатія',
+    color: '#ffffff',
+    ink: '#18324a',
+    ring: '#9aa8b4',
+    icon: '<path d="M6 3.5h9l3 3v14H6z"/><path d="M9 9h6M9 12.5h6"/><circle cx="14.5" cy="16.8" r="1.8"/>',
   },
-  { name: 'Оборона', icon: '<path d="M12 3.5l7 2.8v5.1c0 4.3-2.9 7.5-7 9.1-4.1-1.6-7-4.8-7-9.1V6.3z"/>' },
+  {
+    name: 'Війна',
+    color: '#df4549',
+    ink: '#ffffff',
+    ring: '#df4549',
+    icon:
+      '<circle cx="10" cy="14.5" r="6.5" fill="currentColor" stroke="none"/><path d="M14.3 10.2l2.2-2.2" stroke-width="3.6"/>' +
+      '<path d="M16.8 7.7c.3-2.1 1.8-3.4 3.7-3.2"/><path d="M21.3 1.6v1.2M23 3.3h-1.2M22.5 2.1l-.8.8"/>',
+  },
+  {
+    name: 'Наука',
+    color: '#3b7dd8',
+    ink: '#ffffff',
+    ring: '#3b7dd8',
+    icon: '<path d="M9.5 3.5h5"/><path d="M10.5 3.5v5.2l-5 8.8a2 2 0 0 0 1.7 3h9.6a2 2 0 0 0 1.7-3l-5-8.8V3.5"/><path d="M8 14.5h8"/>',
+  },
+  {
+    name: 'Культура',
+    color: '#8c58cf',
+    ink: '#ffffff',
+    ring: '#8c58cf',
+    icon: '<path d="M4 9l8-4.5L20 9z"/><path d="M6.5 11.5v6M10 11.5v6M14 11.5v6M17.5 11.5v6"/><path d="M4 20h16"/>',
+  },
 ];
 
 /** What the game UI needs from the map view. */
@@ -55,6 +100,7 @@ export interface Owner {
   name: string;
   nick: string;
   color: string;
+  inner: string;
   /** The cell is under the country's town hall. */
   onHall: boolean;
 }
@@ -74,6 +120,9 @@ export class GameUi {
   private readonly dock = byId('dock');
   private readonly wipeButton = byId<HTMLButtonElement>('player-wipe');
   private readonly sheet = byId<HTMLFormElement>('found');
+  private readonly wheel: ColorWheel;
+  private readonly targets = [...document.querySelectorAll<HTMLButtonElement>('[data-color-target]')];
+  private readonly sample = byId('found-sample');
   private readonly nameInput = byId<HTMLInputElement>('found-name');
   private readonly foundError = byId('found-error');
   private readonly foundSubmit = byId<HTMLButtonElement>('found-submit');
@@ -81,13 +130,14 @@ export class GameUi {
   private readonly wipeModal = byId('wipe');
   private readonly wipeConfirm = byId<HTMLButtonElement>('wipe-confirm');
   private readonly toastBox = byId('toast');
-  private readonly swatches: HTMLButtonElement[] = [];
 
   /** Where the new country's hall will stand, while the found sheet is open. */
   private candidate: Cell | null = null;
   /** A refused place, shown in red while its toast is up (touch screens have no hover). */
   private refused: Cell | null = null;
-  private color = randomCountryColor();
+  /** The new country's border colours, and which side the wheel is editing. */
+  private colors: BorderColors = randomBorderColors();
+  private editing: keyof BorderColors = 'outer';
   private halls: HallDraw[] = [];
   private markerList: Marker[] = [];
   private founding = false;
@@ -105,9 +155,16 @@ export class GameUi {
       code: (col, row) => land.byte(col, row) % CODES,
       isDetailed: (col, row) => land.isDetailed(col, row),
     };
-    this.buildPalette();
+    this.wheel = new ColorWheel(byId<HTMLCanvasElement>('found-wheel'), byId<HTMLInputElement>('found-light'), (hsv) => {
+      this.colors = { ...this.colors, [this.editing]: hsvToHex(hsv) };
+      this.showColors();
+      this.view.refresh();
+    });
+    for (const target of this.targets) {
+      target.addEventListener('click', () => this.editSide(target.dataset.colorTarget as keyof BorderColors));
+    }
+    this.editSide('outer');
     this.buildCategories();
-    this.markColor();
 
     this.sheet.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -181,7 +238,12 @@ export class GameUi {
     }
     return {
       halls: this.halls,
-      preview: place && { ...place, color: hexToRgb(this.color), valid: this.problemAt(place) === null },
+      preview: place && {
+        ...place,
+        color: hexToRgb(this.colors.outer),
+        inner: hexToRgb(this.colors.inner),
+        valid: this.problemAt(place) === null,
+      },
     };
   }
 
@@ -190,13 +252,14 @@ export class GameUi {
     return this.markerList;
   }
 
-  /** The country a cell belongs to, if any. */
-  ownerAt(cell: Cell, isLand: boolean): Owner | null {
+  /** The country a cell (land or water) belongs to, if any. */
+  ownerAt(cell: Cell): Owner | null {
     const halls = this.game.halls;
     const onHall = hallAt(halls.values(), cell.col, cell.row);
-    const hall = onHall ?? ownerOf(halls.values(), cell.col, cell.row, isLand);
+    const hall = onHall ?? ownerOf(halls.values(), cell.col, cell.row);
     const country = hall && this.game.countryOf(hall);
-    return country ? { name: country.name, nick: country.nick, color: country.color, onHall: onHall !== null } : null;
+    if (!country) return null;
+    return { name: country.name, nick: country.nick, color: country.color, inner: country.inner ?? country.color, onHall: onHall !== null };
   }
 
   /** Keeps the banner in step with the zoom; call when the camera moves. */
@@ -224,9 +287,11 @@ export class GameUi {
     this.markerList = [];
     for (const hall of game.halls.values()) {
       const country = game.countryOf(hall);
-      this.halls.push({ col: hall.col, row: hall.row, color: hexToRgb(country?.color ?? '') });
+      const outer = country?.color ?? '';
+      const inner = country?.inner ?? outer;
+      this.halls.push({ col: hall.col, row: hall.row, color: hexToRgb(outer), inner: hexToRgb(inner) });
       if (country) {
-        this.markerList.push({ col: hall.col, row: hall.row, name: country.name, color: country.color, mine: hall.uid === uid });
+        this.markerList.push({ col: hall.col, row: hall.row, name: country.name, color: outer, inner, mine: hall.uid === uid });
       }
     }
 
@@ -275,43 +340,23 @@ export class GameUi {
 
   // Founding a country
 
-  private buildPalette(): void {
-    const palette = byId('found-palette');
-    for (const { hex, name } of COUNTRY_COLORS) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.setAttribute('role', 'radio');
-      button.dataset.color = hex;
-      button.style.background = hex;
-      button.title = name;
-      button.setAttribute('aria-label', name);
-      button.addEventListener('click', () => this.pickColor(hex));
-      this.swatches.push(button);
+  /** Points the colour wheel at one side of the border. */
+  private editSide(side: keyof BorderColors): void {
+    this.editing = side;
+    for (const target of this.targets) {
+      target.setAttribute('aria-checked', String(target.dataset.colorTarget === side));
     }
-    palette.append(...this.swatches);
-    palette.addEventListener('keydown', (e) => {
-      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -PALETTE_COLUMNS, ArrowDown: PALETTE_COLUMNS }[e.key];
-      if (!step) return;
-      e.preventDefault();
-      const at = COUNTRY_COLORS.findIndex((c) => c.hex === this.color);
-      const next = Math.min(COUNTRY_COLORS.length - 1, Math.max(0, at + step));
-      this.pickColor(COUNTRY_COLORS[next].hex, true);
-    });
+    this.wheel.set(hexToHsv(this.colors[side]));
+    this.showColors();
   }
 
-  private pickColor(hex: string, focus = false): void {
-    this.color = hex;
-    this.markColor(focus);
-    this.view.refresh();
-  }
-
-  private markColor(focus = false): void {
-    for (const swatch of this.swatches) {
-      const on = swatch.dataset.color === this.color;
-      swatch.setAttribute('aria-checked', String(on));
-      swatch.tabIndex = on ? 0 : -1;
-      if (on && focus) swatch.focus();
+  private showColors(): void {
+    for (const target of this.targets) {
+      const side = target.dataset.colorTarget as keyof BorderColors;
+      target.style.setProperty('--swatch', this.colors[side]);
     }
+    this.sample.style.setProperty('--outer', this.colors.outer);
+    this.sample.style.setProperty('--inner', this.colors.inner);
   }
 
   private openSheet(cell: Cell): void {
@@ -360,7 +405,7 @@ export class GameUi {
     this.foundError.hidden = true;
     let founded = false;
     try {
-      await this.game.found(place.col, place.row, name, this.color);
+      await this.game.found(place.col, place.row, name, this.colors.outer, this.colors.inner);
       founded = true;
     } catch (error) {
       console.error(error);
@@ -383,13 +428,16 @@ export class GameUi {
   private buildCategories(): void {
     const tabs = byId('build-tabs');
     const list = byId('build-list');
-    const buttons = CATEGORIES.map(({ name, icon }, i) => {
+    const buttons = CATEGORIES.map(({ name, color, ink, ring, icon }, i) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.setAttribute('role', 'tab');
+      button.style.setProperty('--cat', color);
+      button.style.setProperty('--cat-ink', ink);
+      button.style.setProperty('--cat-ring', ring);
       button.innerHTML =
-        '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" ' +
-        `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg>`;
+        '<span class="cat-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" ' +
+        `stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></span>`;
       button.append(name);
       button.addEventListener('click', () => select(i));
       return button;
@@ -404,6 +452,7 @@ export class GameUi {
       empty.textContent = `Будівлі категорії «${CATEGORIES[index].name}» з’являться згодом.`;
       list.replaceChildren(empty);
       list.setAttribute('aria-label', CATEGORIES[index].name);
+      list.style.setProperty('--cat-ring', CATEGORIES[index].ring);
     };
     tabs.append(...buttons);
     tabs.addEventListener('keydown', (e) => {
