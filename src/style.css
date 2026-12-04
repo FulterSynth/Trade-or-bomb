@@ -306,6 +306,25 @@ body {
   outline-offset: 2px;
 }
 
+/* Roofs off: the roof line of the icon lifts off, and the button shows it is on. */
+.roofs-button {
+  margin-bottom: 6px;
+}
+
+.roofs-roof {
+  transition: transform 0.18s ease;
+}
+
+.roofs-button[aria-pressed='true'] {
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+  color: var(--ui-accent-text);
+}
+
+.roofs-button[aria-pressed='true'] .roofs-roof {
+  transform: translateY(-2.5px);
+}
+
 .status {
   position: fixed;
   top: 50%;

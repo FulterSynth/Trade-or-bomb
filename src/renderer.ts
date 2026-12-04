@@ -1,21 +1,4 @@
-import {
-  type CellSpot,
-  css,
-  drawHall,
-  drawHomeSites,
-  drawJeep,
-  drawPeople,
-  drawPlaces,
-  drawRoads,
-  drawZone,
-  hallPlaces,
-  homePlaces,
-  type PersonSpot,
-  type RoadSpot,
-  roundRect,
-  shopPlaces,
-  ZONE_STYLE,
-} from './art';
+import { type CellSpot, css, drawHall, drawHomeSites, drawJeep, drawPeople, drawRoads, drawZone, type PersonSpot, type RoadSpot, roundRect, ZONE_STYLE } from './art';
 import type { Camera } from './camera';
 import {
   COARSE_STEP,
@@ -32,7 +15,8 @@ import {
 import type { Cell } from './grid';
 import { LandMask } from './land';
 import { JEEP_SIZE, SEATS } from './jeep';
-import { HALL, type TownView } from './people';
+import type { TownView } from './people';
+import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
 import { tilesInView } from './view-tiles';
 import { type CellRect, COMMERCIAL, HOME, isRoad, RESIDENTIAL, ROAD, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
@@ -63,6 +47,8 @@ export interface Scene {
   preview: { col: number; row: number; color: Rgb; inner: Rgb; valid: boolean } | null;
   /** A rectangle of cells being marked as a zone (or cleared of it). */
   selection: (CellRect & { kind: 1 | 2; erase: boolean }) | null;
+  /** Roofs on the buildings; off, the insides show and who is in them. */
+  roofs: boolean;
   /** The people, building sites and founding jeep of a country at `now` (milliseconds), stepped forward to then. */
   town(hall: HallDraw, now: number): TownView | null;
 }
@@ -160,6 +146,8 @@ export class MapRenderer {
   private readonly shadeColors = new Uint32Array(256);
   private colorsKey = '';
   private frame = 0;
+  /** Which side each town hall's door is on, worked out from the land around it. */
+  private readonly doors = new Map<string, { col: number; row: number; version: number; side: Side }>();
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -233,7 +221,7 @@ export class MapRenderer {
     // Zoomed far out the overlay marks countries with dots instead.
     if (TERRITORY_RADIUS * camera.zoom >= 4) {
       for (const hall of halls) this.fillTerritory(near(hall.col), Y(hall.row), zoom, hall.inner, TERRITORY_FILL);
-      for (const hall of halls) this.drawZones(hall, views.get(hall.key) ?? null, zoom, scale, near, Y);
+      for (const hall of halls) this.drawZones(hall, views.get(hall.key) ?? null, zoom, scale, near, Y, !scene.roofs);
       for (const hall of halls) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, hall.color, hall.inner);
     }
     const preview = scene.preview;
@@ -256,22 +244,29 @@ export class MapRenderer {
     }
     if (camera.zoom >= HALLS_MIN_ZOOM) {
       for (const hall of halls) {
-        const x = near(hall.col) - HALF * zoom;
-        const y = Y(hall.row) - HALF * zoom;
-        drawHall(ctx, x, y, zoom, hall.color, hall.inner);
-        // Who is in: the founders' places along the roof, and any workers.
-        const view = views.get(hall.key);
-        if (view && zoom >= 10 * scale) {
-          const jobs = view.inside.get(HALL) ?? [];
-          drawPlaces(ctx, [{ points: hallPlaces(x, y, zoom, jobs.length), jobs }], 0.11 * zoom);
-        }
+        const door = views.get(hall.key)?.door ?? this.doorOf(hall);
+        drawHall(ctx, near(hall.col) - HALF * zoom, Y(hall.row) - HALF * zoom, zoom, hall.color, hall.inner, 1, door, !scene.roofs);
       }
-      if (preview?.valid) drawHall(ctx, near(preview.col) - HALF * zoom, Y(preview.row) - HALF * zoom, zoom, preview.color, preview.inner, 0.6);
+      if (preview?.valid) {
+        const door = doorSide(preview, (col, row) => this.land.byte(col, row) % CODES);
+        drawHall(ctx, near(preview.col) - HALF * zoom, Y(preview.row) - HALF * zoom, zoom, preview.color, preview.inner, 0.6, door);
+      }
     }
-    if (views.size) this.drawPeople(halls, views, zoom, scale, near, Y, now);
+    if (views.size) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs);
     if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
     if (hover) this.outline(near(hover.col), Y(hover.row), zoom, scale, 2, css(palette.hover, 0.85));
     if (selected) this.outline(near(selected.col), Y(selected.row), zoom, scale, 3, css(palette.selected));
+  }
+
+  /** The side of a town hall its door is on, kept until the land under it changes. */
+  private doorOf(hall: HallDraw): Side {
+    const version = this.land.version;
+    const known = this.doors.get(hall.key);
+    if (known && known.version === version && known.col === hall.col && known.row === hall.row) return known.side;
+    const side = doorSide(hall, (col, row) => this.land.byte(col, row) % CODES);
+    if (this.doors.size > 500) this.doors.clear();
+    this.doors.set(hall.key, { col: hall.col, row: hall.row, version, side });
+    return side;
   }
 
   /** Byte to colour (as one 32-bit RGBA pixel). */
@@ -541,52 +536,34 @@ export class MapRenderer {
     ctx.globalAlpha = 1;
   }
 
-  /** Close up: thin darker lines along the edges of land cells, the streets people walk. */
+  /**
+   * Close up: thin darker lines along the edges of every cell, land and sea
+   * alike, one line per row and per column across the screen.
+   */
   private drawGrid(camera: Camera, zoom: number, scale: number, X: (c: number) => number, Y: (r: number) => number): void {
     const alpha = smoothstep(4 * scale, 10 * scale, zoom);
     if (alpha <= 0) return;
-    const halfW = this.canvas.width / 2 / zoom;
-    const halfH = this.canvas.height / 2 / zoom;
+    const { width, height } = this.canvas;
+    const halfW = width / 2 / zoom;
+    const halfH = height / 2 / zoom;
     const c0 = Math.floor(camera.x - halfW);
+    const c1 = Math.floor(camera.x + halfW) + 1;
     const r0 = Math.max(0, Math.floor(camera.y - halfH));
-    const r1 = Math.min(GRID_ROWS - 1, Math.floor(camera.y + halfH));
-    const count = Math.floor(camera.x + halfW) - c0 + 1;
-    const rows = r1 - r0 + 1;
-    if (rows <= 0) return;
-    // Which cells on screen are land.
-    const land = new Uint8Array(rows * count);
-    const bytes = new Uint8Array(count);
-    for (let r = 0; r < rows; r++) {
-      this.land.readRow(r0 + r, c0, count, bytes);
-      for (let k = 0; k < count; k++) land[r * count + k] = bytes[k] % CODES === 0 ? 0 : 1;
-    }
-    const at = (r: number, k: number) => (r >= 0 && r < rows && k >= 0 && k < count ? land[r * count + k] : 0);
-    // Each line runs as far as it can along cell edges that touch land, so a
-    // screen full of land takes one line per row and per column.
+    const r1 = Math.min(GRID_ROWS, Math.floor(camera.y + halfH) + 1);
+    if (r1 < r0) return;
+    // Only over the map, not past the poles.
+    const top = Math.max(0, Y(0));
+    const bottom = Math.min(height, Y(GRID_ROWS));
     const path = new Path2D();
-    for (let r = 0; r <= rows; r++) {
-      const y = Y(r0 + r);
-      for (let k = 0, from = -1; k <= count; k++) {
-        const on = k < count && (at(r - 1, k) || at(r, k));
-        if (on && from < 0) from = k;
-        else if (!on && from >= 0) {
-          path.moveTo(X(c0 + from), y);
-          path.lineTo(X(c0 + k), y);
-          from = -1;
-        }
-      }
+    for (let r = r0; r <= r1; r++) {
+      const y = Y(r);
+      path.moveTo(0, y);
+      path.lineTo(width, y);
     }
-    for (let k = 0; k <= count; k++) {
-      const x = X(c0 + k);
-      for (let r = 0, from = -1; r <= rows; r++) {
-        const on = r < rows && (at(r, k - 1) || at(r, k));
-        if (on && from < 0) from = r;
-        else if (!on && from >= 0) {
-          path.moveTo(x, Y(r0 + from));
-          path.lineTo(x, Y(r0 + r));
-          from = -1;
-        }
-      }
+    for (let c = c0; c <= c1; c++) {
+      const x = X(c);
+      path.moveTo(x, top);
+      path.lineTo(x, bottom);
     }
     this.ctx.lineWidth = scale;
     this.ctx.strokeStyle = `rgba(0, 0, 0, ${0.11 * alpha})`;
@@ -662,9 +639,17 @@ export class MapRenderer {
 
   /**
    * A hall's zones, roads and buildings: roads first, then plots, homes and
-   * shops, homes being built, and close up who is inside.
+   * shops (with `open`, their roofs off), and homes being built.
    */
-  private drawZones(hall: HallDraw, view: TownView | null, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+  private drawZones(
+    hall: HallDraw,
+    view: TownView | null,
+    zoom: number,
+    scale: number,
+    near: (c: number) => number,
+    Y: (r: number) => number,
+    open: boolean,
+  ): void {
     const grid = hall.zones;
     if (!grid) return;
     const { width, height } = this.canvas;
@@ -673,8 +658,6 @@ export class MapRenderer {
     const roads: RoadSpot[] = [];
     const planned: (RoadSpot & { progress: number })[] = [];
     const sites: (CellSpot & { progress: number })[] = [];
-    const places: { points: [number, number][]; jobs: number[] }[] = [];
-    const showPlaces = view !== null && zoom >= 14 * scale;
     const x0 = near(hall.col);
     const y0 = Y(hall.row);
     // Road (built or planned), or the town hall's square, which roads lead into.
@@ -705,19 +688,18 @@ export class MapRenderer {
         const progress = view?.progress.get(i);
         if (progress) sites.push({ ...spot, progress });
       }
-      if (!showPlaces) continue;
-      const jobs = view.inside.get(i) ?? [];
-      if (kind === HOME) places.push({ points: homePlaces(x, y, zoom), jobs });
-      else if (kind === COMMERCIAL && jobs.length) places.push({ points: shopPlaces(x, y, zoom, jobs.length), jobs });
     }
     drawRoads(this.ctx, roads, planned, zoom, scale);
-    drawZone(this.ctx, 1, plots[1], built[1], zoom, scale);
-    drawZone(this.ctx, 2, plots[2], built[2], zoom, scale);
+    drawZone(this.ctx, 1, plots[1], built[1], zoom, scale, open);
+    drawZone(this.ctx, 2, plots[2], built[2], zoom, scale, open);
     drawHomeSites(this.ctx, sites, zoom, scale);
-    if (places.length) drawPlaces(this.ctx, places, 0.085 * zoom);
   }
 
-  /** People out and about in every country in view, and the jeep of a country being founded. */
+  /**
+   * People in every country in view, and the jeep of a country being founded.
+   * Under the roofs nobody shows (they fade as they go in); with the roofs off
+   * those inside show, a little smaller.
+   */
   private drawPeople(
     halls: HallDraw[],
     views: Map<string, TownView>,
@@ -726,6 +708,7 @@ export class MapRenderer {
     near: (c: number) => number,
     Y: (r: number) => number,
     now: number,
+    roofs: boolean,
   ): void {
     const people: PersonSpot[] = [];
     const r = Math.min(9 * scale, Math.max(2.8 * scale, 0.25 * zoom));
@@ -736,7 +719,12 @@ export class MapRenderer {
       if (!view) continue;
       const x0 = near(hall.col);
       const y0 = Y(hall.row);
-      for (const w of view.walkers) people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, carry: w.carry, work: w.work, alpha: w.alpha });
+      for (const w of view.walkers) {
+        const alpha = roofs ? w.alpha * (1 - w.inside) : w.alpha;
+        if (alpha <= 0.02) continue;
+        const size = 1 - (roofs ? 0.3 : 0.4) * w.inside;
+        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, carry: w.carry, work: w.work, alpha, size, bob: w.bob });
+      }
     }
     drawPeople(this.ctx, people, r, now / 1000, fade);
     for (const hall of halls) {

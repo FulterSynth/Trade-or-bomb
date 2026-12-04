@@ -1,11 +1,27 @@
 import { TERRITORY_R2, TERRITORY_RADIUS } from './config';
-import { along, cellAt, cellIndex, cellOfPoint, clear, type Ground, lengthOf, middle, type Point, rounded, spread, wayBack } from './routes';
+import {
+  along,
+  cellAt,
+  cellOfPoint,
+  clear,
+  type Ground,
+  lengthOf,
+  middle,
+  type Point,
+  rounded,
+  sideCell,
+  sidePoint,
+  spread,
+  wayBack,
+} from './routes';
 import { ZONE_CELLS } from './zones';
 
 // The founding of a country: an open-top army jeep with five people on board
 // drives up to the new town hall, four of them get out by the door, and the
-// driver drives on and out of the country. Where the jeep is follows from
-// the time since the founding alone, so everyone watching sees the same.
+// driver drives on and out of the country. It comes along the side of the
+// hall the door is on (the most open one), over land a car can cross. Where
+// the jeep is follows from the time since the founding alone, so everyone
+// watching sees the same.
 
 /** How big the jeep is drawn: its body is 1.24 × 0.68 of this many cells. */
 export const JEEP_SIZE = 1.4;
@@ -17,23 +33,25 @@ export const SEATS: Point[] = [
   [-0.43, 0],
   [-0.43, 0.22],
 ];
-/** Where the four who get out stand, in front of the town hall door. */
+/** Where the four who get out stand, in front of the town hall door: along its side, and out from it (see sidePoint). */
 const SPOTS: Point[] = [
-  [0.2, 2.26],
-  [0.8, 2.26],
-  [-0.4, 2.3],
-  [1.4, 2.3],
+  [0.3, 1.76],
+  [-0.3, 1.76],
+  [0.9, 1.8],
+  [-0.9, 1.8],
 ];
-/** The line the jeep stops on, along the south side of the town hall, clear of the people getting out. */
-const STOP_Y = 3.2;
+/** How far out from the door's side the jeep drives past, clear of the people getting out. */
+const LANE = 2.7;
 const SPEED = 3.4;
 
 export interface JeepPlan {
-  /** The whole drive, from outside the country to outside it again. */
+  /** The whole drive, from outside the country to outside it again (or, backing out, only the way in). */
   path: Point[];
   length: number;
   /** How far along the path it stops by the door. */
   stopAt: number;
+  /** It backs out the way it came: the only way in and out is one and the same. */
+  back: boolean;
   /** Seconds after the founding: it stops, drives off again, and is gone. */
   tStop: number;
   tLeave: number;
@@ -55,45 +73,115 @@ export interface JeepView {
 
 /**
  * Plans the drive for a country (`seed` picks among the ways in), or null when
- * no car can reach the town hall. It passes along the south side of the hall
- * when the land there allows, and otherwise comes to the door and turns back.
+ * no car can reach the town hall. It passes along the side of the hall the
+ * door is on when the land there allows; otherwise it comes up to the door
+ * and drives off another way, or backs out when there is only the one way.
  */
 export function planJeep(ground: Ground, seed: number): JeepPlan | null {
   const cost = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) cost[i] = ground.drive[i] ? 1 : 0;
-  const lane = [-3, -2, -1, 0, 1, 2, 3].every((dc) => cost[cellIndex(dc, 2)] && cost[cellIndex(dc, 3)]);
-  const eastward = (seed & 1) === 0;
-  let points: Point[] | null;
-  let stop: Point;
+  const door = ground.door;
+  const [tx, ty] = door.t;
+  const [nx, ny] = door.n;
+  // Directions, as angles for edgeWay, of a mix of `a` along the side and `b` out from it.
+  const angle = (a: number, b: number) => (Math.atan2(a * ty + b * ny, a * tx + b * nx) * 180) / Math.PI;
+  const lane = [-3, -2, -1, 0, 1, 2, 3].every((a) => cost[sideCell(door, a, 2)] && cost[sideCell(door, a, 3)]);
+  const first = (seed & 1) === 0 ? 1 : -1;
+  const exits = SPOTS.map(([a, b]) => sidePoint(door, a, b));
   if (lane) {
-    stop = [0.5, STOP_Y];
-    const west: Point = [-2.5, STOP_Y];
-    const east: Point = [3.5, STOP_Y];
-    const [from, to] = eastward ? [west, east] : [east, west];
-    // Comes in from the side it starts on, leaves on the far side, a little ahead of where it was going.
-    const inAngle = eastward ? 150 : 30;
-    const outAngle = eastward ? 15 : 165;
-    const come = edgeWay(cost, cellOfPoint(from[0], from[1]), inAngle, seed);
-    const go = edgeWay(cost, cellOfPoint(to[0], to[1]), outAngle, seed >>> 3);
+    // Along the side, past the door: from one end (`dir`) to the other.
+    const dir = first;
+    const stop = sidePoint(door, 0, LANE);
+    const from = sidePoint(door, 3 * dir, LANE);
+    const to = sidePoint(door, -3 * dir, LANE);
+    // Comes in from the end it starts on, leaves past the far end, a little ahead of where it was going.
+    const come = edgeWay(cost, cellOfPoint(from[0], from[1]), angle(0.87 * dir, 0.5), seed);
+    const go = edgeWay(cost, cellOfPoint(to[0], to[1]), angle(-0.97 * dir, 0.26), seed >>> 3);
     if (!come || !go) return null;
-    points = [...outside(come[0]), ...straight(cost, come), from, stop, to, ...straight(cost, go).reverse(), ...outside(go[0]).reverse()];
-  } else {
-    // No room to pass: in to the door and back out the same way.
-    const door = cellIndex(0, 2);
-    const come = edgeWay(cost, door, 90, seed);
-    if (!come) return null;
-    stop = middle(door);
-    const there = [...outside(come[0]), ...straight(cost, come)];
-    points = [...there, ...there.slice(0, -1).reverse()];
+    const points = [...outside(come[0]), ...straight(cost, come), from, stop, to, ...straight(cost, go).reverse(), ...outside(go[0]).reverse()];
+    return timetable(points, stop, false, exits);
   }
-  const path = rounded(dedupe(points), 2);
+  // No room to pass along the side: up to the door, a cell short of it when
+  // there is room, from one side, and away on the other with the gentlest
+  // turn there is.
+  const near = door.cell;
+  const far = sideCell(door, 0, 3);
+  if (near < 0 || !cost[near]) return null;
+  const end = far >= 0 && cost[far] ? far : near;
+  const stop = middle(end);
+  let best: Point[] | null = null;
+  let bestTurn = -2;
+  let there: Point[] | null = null;
+  for (const dir of [first, -first]) {
+    const come = edgeWay(cost, end, angle(0.87 * dir, 0.5), seed);
+    if (!come) continue;
+    const inbound = [...outside(come[0]), ...straight(cost, come)];
+    there ??= inbound;
+    const go = edgeWay(cost, end, angle(-0.97 * dir, 0.26), seed >>> 3);
+    if (!go) continue;
+    const points = dedupe([...inbound, ...straight(cost, go).reverse(), ...outside(go[0]).reverse()]);
+    const turn = turnAt(points, stop);
+    if (turn > bestTurn) {
+      bestTurn = turn;
+      best = points;
+    }
+  }
+  if (best && bestTurn > -0.3) return timetable(best, stop, false, exits);
+  // Only the one way in: it backs out along it.
+  return there && timetable(there, stop, true, exits);
+}
+
+/** The drive along `points` with its times: to the stop, a wait while four get out, and away. */
+function timetable(points: Point[], stop: Point, back: boolean, spots: Point[]): JeepPlan {
+  const path = rounded(tighten(dedupe(points), stop), 2);
   const length = lengthOf(path);
-  const stopAt = nearestAlong(path, stop);
+  const stopAt = back ? length : nearestAlong(path, stop);
   const tStop = clamp((stopAt / SPEED) * 1.6, 2.4, 6.5);
-  const exits = [1, 2, 3, 4].map((seat, k) => ({ t: tStop + 0.45 + 0.5 * k, seat, spot: SPOTS[k] }));
+  const exits = [1, 2, 3, 4].map((seat, k) => ({ t: tStop + 0.45 + 0.5 * k, seat, spot: spots[k] }));
   const tLeave = tStop + 2.9;
-  const tEnd = tLeave + clamp(((length - stopAt) / SPEED) * 1.6, 2.4, 6.5);
-  return { path, length, stopAt, tStop, tLeave, tEnd, exits };
+  const tEnd = tLeave + clamp(((back ? stopAt : length - stopAt) / SPEED) * 1.6, 2.4, 6.5);
+  return { path, length, stopAt, back, tStop, tLeave, tEnd, exits };
+}
+
+/**
+ * Extra points either side of the point of a line nearest to `at`, so that
+ * rounding the line's corners turns it right there instead of cutting the
+ * corner short of the stop.
+ */
+function tighten(points: Point[], at: Point): Point[] {
+  const k = nearestPoint(points, at);
+  const [x, y] = points[k];
+  const out: Point[] = points.slice(0, k);
+  const toward = (p: Point): Point | null => {
+    const d = Math.hypot(p[0] - x, p[1] - y);
+    return d > 1.4 ? [x + ((p[0] - x) / d) * 0.6, y + ((p[1] - y) / d) * 0.6] : null;
+  };
+  const before = k > 0 ? toward(points[k - 1]) : null;
+  const after = k < points.length - 1 ? toward(points[k + 1]) : null;
+  if (before) out.push(before);
+  out.push(points[k]);
+  if (after) out.push(after);
+  return out.concat(points.slice(k + 1));
+}
+
+/** Index of the point of a line nearest to `at`. */
+function nearestPoint(points: Point[], at: Point): number {
+  let k = 0;
+  for (let i = 1; i < points.length; i++) {
+    if (Math.hypot(points[i][0] - at[0], points[i][1] - at[1]) < Math.hypot(points[k][0] - at[0], points[k][1] - at[1])) k = i;
+  }
+  return k;
+}
+
+/** How straight a line goes on through the point of it nearest to `at`: 1 straight on, -1 straight back. */
+function turnAt(points: Point[], at: Point): number {
+  const k = nearestPoint(points, at);
+  if (k === 0 || k === points.length - 1) return -1;
+  const ax = points[k][0] - points[k - 1][0];
+  const ay = points[k][1] - points[k - 1][1];
+  const bx = points[k + 1][0] - points[k][0];
+  const by = points[k + 1][1] - points[k][1];
+  return (ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by) || 1);
 }
 
 /** The jeep `t` seconds after the founding, or null before it comes and after it has gone. */
@@ -107,9 +195,9 @@ export function jeepAt(plan: JeepPlan, t: number): JeepView | null {
   } else if (t < plan.tLeave) {
     s = plan.stopAt;
   } else {
-    // Speeding up again.
+    // Speeding up again: on, or back the way it came (still facing the town hall).
     const u = (t - plan.tLeave) / (plan.tEnd - plan.tLeave);
-    s = plan.stopAt + (plan.length - plan.stopAt) * u * u;
+    s = plan.back ? plan.stopAt * (1 - u * u) : plan.stopAt + (plan.length - plan.stopAt) * u * u;
   }
   const p = along(plan.path, s);
   const seated = SEATS.map((_, seat) => !plan.exits.some((e) => e.seat === seat && t >= e.t));

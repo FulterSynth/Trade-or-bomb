@@ -139,6 +139,7 @@ async function main(): Promise<void> {
 
   // Draw on demand: nothing runs while the map is still.
   const requestFrame = () => {
+    peopleOnly = false;
     if (frameId || inFrame) return;
     lastFrame = performance.now();
     frameId = requestAnimationFrame(frame);
@@ -148,7 +149,9 @@ async function main(): Promise<void> {
     else wantMore = true;
   };
   let wantMore = false;
-  let peopleTimer = 0;
+  /** The frame asked for is only for people walking; when the last one was drawn. */
+  let peopleOnly = false;
+  let lastDraw = 0;
 
   // Render scale. When frames come slowly while the map moves, the map is
   // drawn with fewer pixels (weak phones keep up instead of stuttering);
@@ -232,6 +235,13 @@ async function main(): Promise<void> {
 
   function frame(now: number): void {
     frameId = 0;
+    // Only people move: on screens faster than 60 Hz every other refresh is enough.
+    if (peopleOnly && now - lastDraw < 12) {
+      frameId = requestAnimationFrame(frame);
+      return;
+    }
+    peopleOnly = false;
+    lastDraw = now;
     inFrame = true;
     wantMore = false;
     measureFrame(now);
@@ -280,12 +290,10 @@ async function main(): Promise<void> {
     draw();
     inFrame = false;
     if (animating || wantMore) frameId = requestAnimationFrame(frame);
-    else if (painter.animating && !peopleTimer) {
-      // People keep walking: thirty frames a second is plenty for them.
-      peopleTimer = window.setTimeout(() => {
-        peopleTimer = 0;
-        requestFrame();
-      }, 33);
+    else if (painter.animating) {
+      // People keep walking: a frame every screen refresh, for smooth steps.
+      peopleOnly = true;
+      frameId = requestAnimationFrame(frame);
     }
   }
 
@@ -422,6 +430,12 @@ async function main(): Promise<void> {
     // Keys typed into a form or a dialog are not map controls, nor are any while the cutscene plays.
     const target = e.target instanceof Element ? e.target : null;
     if (ui.directing || ui.modalOpen || !authBox.hidden || target?.closest('input, textarea, select, .sheet, .modal, .auth')) return;
+    // R (whatever the keyboard layout): roofs off and on again.
+    if (e.code === 'KeyR') {
+      e.preventDefault();
+      ui.toggleRoofs();
+      return;
+    }
     const step = 140;
     switch (e.key) {
       case '+':

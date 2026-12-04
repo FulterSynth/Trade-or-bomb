@@ -13,8 +13,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-DhNtF9Rd.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-Ru2PArNR.css">
+    <script type="module" crossorigin src="./assets/index-DEx-RxBt.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DA2CqLAB.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -76,6 +76,14 @@
     </div>
 
     <nav class="zoom" aria-label="Масштаб">
+      <button type="button" class="roofs-button" id="roofs" aria-pressed="false" title="Зняти дахи: видно, хто всередині (R)" aria-label="Зняти дахи: видно, хто всередині">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path class="roofs-roof" d="M3.5 11.5L12 4.5l8.5 7" />
+          <path d="M6 10.5V19.5h12V10.5" />
+          <circle cx="10" cy="15.5" r="1.6" fill="currentColor" stroke="none" />
+          <circle cx="14.2" cy="15.5" r="1.6" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
       <button type="button" id="zoom-in" title="Наблизити (+)" aria-label="Наблизити">+</button>
       <button type="button" id="zoom-out" title="Віддалити (−)" aria-label="Віддалити">−</button>
       <button type="button" id="zoom-fit" title="Уся мапа (0)" aria-label="Показати всю мапу">

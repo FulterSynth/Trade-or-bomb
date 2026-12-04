@@ -1,31 +1,47 @@
-import { TERRITORY_RADIUS } from './config';
+import {
+  aroundTable,
+  avoidBuildings,
+  type Box,
+  depthIn,
+  doorwayOf,
+  frontOf,
+  HALL_BOX,
+  hallSpot,
+  HOME_BOX,
+  homeSpot,
+  type Rect,
+  roomOf,
+  SHOP_BOX,
+  shopSpot,
+} from './buildings';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import {
   cellAt,
   cellIndex,
   cellOfPoint,
   COST_ROAD,
-  DOOR,
-  DOOR_CELL,
+  curve,
+  type Door,
   type Ground,
   groundOf,
   middle,
   type Point,
   route,
+  type Side,
   smooth,
-  spread,
   underHall,
-  wayBack,
 } from './routes';
-import { COMMERCIAL, HOME, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, type ZoneGrid, zoneCount } from './zones';
+import { COMMERCIAL, HOME, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // People: the population of a country, each one walking about on their own.
-// They live in the town hall (the first four) or in homes, two to a home, and
-// do the job the player gives them in the town hall window: builders build
-// planned road and homes on residential plots, carriers take goods from the
-// town hall to shops and building sites, workers work in shops (or in the
-// town hall), and the unemployed stroll about. They cross open land wherever
-// they like, but take roads when they have somewhere to be.
+// The four founders arrive in a jeep with no job. The player gives jobs in the
+// town hall window, and people take a new job on in the town hall itself:
+// they walk in and come out as builders, carriers or workers. Builders build
+// planned road, and homes on residential plots for whoever has no home yet;
+// carriers take goods from the town hall to shops and building sites; workers
+// work in shops (or in the town hall); the unemployed stroll about. They cross
+// open land wherever they like, but take roads when they have somewhere to be,
+// and go inside buildings, where they are hidden under the roof.
 //
 // Every player's browser runs its own copy, so people only look the same
 // for everyone in broad strokes; what lasts (a finished road, a new home) is
@@ -45,35 +61,40 @@ export interface Jobs {
   work: number;
 }
 
-/** A new country's four founders live in the town hall. */
+/** A new country's four founders. */
 export const BASE_PEOPLE = 4;
 /** People living in each home. */
 export const PEOPLE_PER_HOME = 2;
+/** The most people the database lets a job have. */
 export const MAX_PEOPLE = 60;
-/** Builders put to work in a country whose player has not shared out jobs yet. */
-const DEFAULT_BUILDERS = 2;
 /** The town hall, as somebody's home or a building to be inside. */
 export const HALL = -1;
+/** Not inside any building. */
+const NOWHERE = -2;
 /** Seconds of a builder's work for one cell of road, and for a home. */
 export const BUILD_ROAD = 2.5;
 export const BUILD_HOME = 9;
-/** Walking pace in cells a second, on open land and on a road. */
+/** Walking pace in cells a second: on open land, on a road (a tenth faster), and indoors. */
 const PACE = 1;
-const ROAD_PACE = 1.7;
+const ROAD_PACE = 1.1 * PACE;
+const INDOOR_PACE = 0.6 * PACE;
 /** Ways planned per country per step, so a busy moment is spread over a few frames. */
 const PLANS_PER_STEP = 6;
 /** A finished building site waits this long for the database to say so before builders take it on again. */
 const CONFIRM_SECONDS = 30;
 
-/** People in a country with these zones: the founders and two for every home. */
-export function population(zones: ZoneGrid | null | undefined): number {
-  return Math.min(MAX_PEOPLE, BASE_PEOPLE + PEOPLE_PER_HOME * zoneCount(zones, HOME));
+/**
+ * People in a country: its four founders. Homes give them somewhere to live;
+ * they do not bring more people.
+ */
+export function population(): number {
+  return BASE_PEOPLE;
 }
 
 /**
  * How many of `total` people do each job: [unemployed, transport, building,
  * workers]. Jobs asked for beyond the people there are go unfilled, the last
- * ones first. Until the player shares jobs out, two are builders.
+ * ones first. Until the player shares jobs out, everyone is unemployed.
  */
 export function jobCounts(total: number, jobs: Partial<Jobs> | null | undefined): [number, number, number, number] {
   let left = total;
@@ -83,10 +104,9 @@ export function jobCounts(total: number, jobs: Partial<Jobs> | null | undefined)
     left -= got;
     return got;
   };
-  const asked = jobs ?? { transport: 0, build: DEFAULT_BUILDERS, work: 0 };
-  const transport = take(asked.transport);
-  const build = take(asked.build);
-  const work = take(asked.work);
+  const transport = take(jobs?.transport);
+  const build = take(jobs?.build);
+  const work = take(jobs?.work);
   return [left, transport, build, work];
 }
 
@@ -99,7 +119,7 @@ export function hashString(text: string): number {
   return h >>> 0;
 }
 
-/** A person out of doors: where (cells, relative to the hall's centre cell's corner), their job, what they do. */
+/** A person to draw: where (cells, relative to the hall's centre cell's corner), their job, what they do. */
 export interface Walker {
   x: number;
   y: number;
@@ -108,23 +128,30 @@ export interface Walker {
   carry: boolean;
   /** Building. */
   work: boolean;
-  /** Fades in while they come into the country. */
+  /** Fades in when they first appear. */
   alpha: number;
+  /** How far inside a building (0 out of doors, 1 well in): under its roof they are hidden. */
+  inside: number;
+  /** How high they are in their step (0–1), while they walk. */
+  bob: number;
 }
 
 /** A country as it should be drawn at a moment. */
 export interface TownView {
+  /** Everyone, out of doors and in. */
   walkers: Walker[];
-  /** People inside buildings: by home or shop cell (HALL for the town hall), the jobs of those inside. */
-  inside: Map<number, Job[]>;
   /** Building sites under way: cell → share done (0–1). */
   progress: Map<number, number>;
   /** The jeep of the founding, while it is in the country. */
   jeep: JeepView | null;
+  /** Which side of the town hall its door is on. */
+  door: Side;
 }
 
 type Then =
   | { kind: 'enter'; building: number; stay: number }
+  | { kind: 'stay'; building: number; stay: number }
+  | { kind: 'out' }
   | { kind: 'build'; site: number }
   | { kind: 'idle'; stay: number }
   | { kind: 'pickup' }
@@ -133,11 +160,13 @@ type Then =
 interface Walk {
   kind: 'walk';
   path: Point[];
+  /** Per point of `path`: how far it is from there to the end. */
+  tail: Float32Array;
   /** The next point of `path` to head for. */
   at: number;
   /** The ground the path was planned on; when it changes, the rest of the way is planned again. */
   version: number;
-  /** Cell walked to (-1: a fixed point, not planned again). */
+  /** Cell walked to (-1: a fixed way, not planned again). */
   goal: number;
   end: Point;
   then: Then;
@@ -147,7 +176,10 @@ type Doing = Walk | { kind: 'inside'; building: number; until: number } | { kind
 
 interface Person {
   id: number;
+  /** The job they do, the job they are given (taken on in the town hall), and the one they last set off to take on. */
   job: Job;
+  want: Job;
+  seen: Job;
   /** A home cell, or HALL. */
   home: number;
   x: number;
@@ -157,7 +189,13 @@ interface Person {
   dy: number;
   ox: number;
   oy: number;
+  /** Walking speed now (they speed up and slow down), and how far they have walked (for their step). */
+  speed: number;
+  walked: number;
   doing: Doing;
+  /** The building they are in or going into, and their place in it. */
+  place: number;
+  spot: number;
   carry: boolean;
   /** Trips since they last rested (carriers), and whether they come from work (workers). */
   loops: number;
@@ -217,6 +255,11 @@ export class Town {
     this.ground = groundOf(hall, null, code);
   }
 
+  /** The town hall's door. */
+  get door(): Door {
+    return this.ground.door;
+  }
+
   /** Brings the town in line with its country's data and the land under it. */
   sync(data: TownData, landVersion: number): void {
     const changed = data.zones !== this.data.zones || landVersion !== this.landVersion;
@@ -229,19 +272,31 @@ export class Town {
     this.homes = [];
     this.shops = [];
     this.roads = [];
-    const sites = new Map<number, Site>();
-    const roomForMore = population(zones) < MAX_PEOPLE;
+    const plots: number[] = [];
     for (let i = 0; i < ZONE_CELLS; i++) {
       const kind = zones ? zones[i] : 0;
       if (kind === HOME) this.homes.push(i);
       else if (kind === COMMERCIAL) this.shops.push(i);
       else if (kind === ROAD) this.roads.push(i);
-      if (kind === ROAD_PLAN || (kind === RESIDENTIAL && roomForMore && this.ground.cost[i])) {
+      else if (kind === RESIDENTIAL && this.ground.cost[i]) plots.push(i);
+    }
+    // Homes go up for whoever has none, on the plots nearest the town hall.
+    const wanted = Math.max(0, Math.ceil(population() / PEOPLE_PER_HOME) - this.homes.length);
+    const near = (i: number) => {
+      const [dc, dr] = cellAt(i);
+      return dc * dc + dr * dr;
+    };
+    const homeSites = new Set(plots.sort((a, b) => near(a) - near(b)).slice(0, wanted));
+    const sites = new Map<number, Site>();
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const kind = zones ? zones[i] : 0;
+      if (kind === ROAD_PLAN || (kind === RESIDENTIAL && homeSites.has(i))) {
         const old = this.sites.get(i);
         sites.set(i, old && old.kind === kind ? old : { kind, progress: 0, by: -1, doneAt: 0, skipUntil: 0 });
       }
     }
     this.sites = sites;
+    this.house();
   }
 
   /** Steps the town forward to `nowMs` (server milliseconds). */
@@ -250,7 +305,7 @@ export class Town {
       this.started = true;
       this.lastMs = nowMs;
       this.planJeep(nowMs);
-      this.settle(nowMs, true);
+      this.settle(nowMs);
       return;
     }
     // Long gaps (a hidden tab, a country out of view) are not caught up on.
@@ -261,7 +316,7 @@ export class Town {
       dt -= h;
       this.clock += h;
       this.plans = 0;
-      this.settle(nowMs, false);
+      this.settle(nowMs);
       for (const p of this.people) this.step(p, h);
     }
   }
@@ -269,7 +324,7 @@ export class Town {
   /** The founding is cut short: the jeep is gone and its passengers stand by the door. */
   skip(nowMs: number): void {
     this.skipped = true;
-    this.settle(nowMs, false);
+    this.settle(nowMs);
   }
 
   /**
@@ -290,19 +345,22 @@ export class Town {
 
   view(nowMs: number): TownView {
     const walkers: Walker[] = [];
-    const inside = new Map<number, Job[]>();
     for (const p of this.people) {
-      if (p.doing.kind === 'inside') {
-        const list = inside.get(p.doing.building);
-        if (list) list.push(p.job);
-        else inside.set(p.doing.building, [p.job]);
-        continue;
-      }
-      walkers.push({ x: p.x + p.ox, y: p.y + p.oy, job: p.job, carry: p.carry, work: p.doing.kind === 'build', alpha: p.alpha });
+      const moving = p.doing.kind === 'walk' && p.speed > 0.05;
+      walkers.push({
+        x: p.x + p.ox,
+        y: p.y + p.oy,
+        job: p.job,
+        carry: p.carry,
+        work: p.doing.kind === 'build',
+        alpha: p.alpha,
+        inside: Math.min(1, this.depth(p.x, p.y) / 0.12),
+        bob: moving ? Math.abs(Math.sin(p.walked * Math.PI * 2.4)) * Math.min(1, p.speed / PACE) : 0,
+      });
     }
     const progress = new Map<number, number>();
     for (const [i, site] of this.sites) if (site.progress > 0) progress.set(i, site.progress);
-    return { walkers, inside, progress, jeep: this.jeepView(nowMs) };
+    return { walkers, progress, jeep: this.jeepView(nowMs), door: this.ground.door.side };
   }
 
   /** How many people live here now. */
@@ -310,12 +368,33 @@ export class Town {
     return this.people.length;
   }
 
-  /** Everyone by id: where they are and whether they are indoors (for tests). */
-  snapshot(): { id: number; x: number; y: number; job: Job; inside: boolean }[] {
-    return this.people.map((p) => ({ id: p.id, x: p.x, y: p.y, job: p.job, inside: p.doing.kind === 'inside' }));
+  /** Everyone by id: where they are, their job and the one they are given, their home, and whether they are indoors (for tests). */
+  snapshot(): { id: number; x: number; y: number; job: Job; want: Job; home: number; inside: boolean }[] {
+    return this.people.map((p) => ({ id: p.id, x: p.x, y: p.y, job: p.job, want: p.want, home: p.home, inside: this.depth(p.x, p.y) > 0 }));
   }
 
-  // Population and jobs
+  /** How far a point is inside a building (the town hall, a home or a shop), in cells; 0 out of doors. */
+  private depth(x: number, y: number): number {
+    const hall = depthIn(HALL_BOX, 0, 0, x, y);
+    if (hall > 0) return hall;
+    const i = cellOfPoint(x, y);
+    const box = this.boxOf(i);
+    return box ? depthIn(box, Math.floor(x), Math.floor(y), x, y) : 0;
+  }
+
+  /** The room the home or shop on cell (dc, dr) takes, to walk round; null for any other cell. */
+  private readonly roomAt = (dc: number, dr: number): Rect | null => {
+    const box = this.boxOf(cellIndex(dc, dr));
+    return box ? roomOf(dc, dr, box) : null;
+  };
+
+  /** The walls of the home or shop on a cell, or null for any other cell. */
+  private boxOf(i: number): Box | null {
+    const kind = i >= 0 && this.data.zones ? this.data.zones[i] : 0;
+    return kind === HOME ? HOME_BOX : kind === COMMERCIAL ? SHOP_BOX : null;
+  }
+
+  // Population, homes and jobs
 
   private planJeep(nowMs: number): void {
     const founded = this.data.founded;
@@ -323,102 +402,127 @@ export class Town {
     this.jeep = planJeep(this.ground, hashString(this.hall.key));
   }
 
-  /** Adds and removes people to match the homes, and gives everyone their job. */
-  private settle(nowMs: number, first: boolean): void {
-    const target = population(this.data.zones);
-    while (this.people.length && this.people[this.people.length - 1].id >= target) {
-      this.release(this.people.pop()!);
-    }
-    const counts = jobCounts(target, this.data.jobs);
+  /** Brings in the founders as they arrive, and has people take on the jobs they are given. */
+  private settle(nowMs: number): void {
+    const target = population();
     const t = this.data.founded === null ? Infinity : (nowMs - this.data.founded) / 1000;
-    for (let id = 0; id < target; id++) {
-      if (this.people[id]?.id === id) continue;
-      const p = this.spawn(id, t, first);
+    let added = false;
+    for (let id = this.people.length; id < target; id++) {
+      const p = this.spawn(id, t);
       if (!p) break;
-      p.job = jobFor(id, counts);
-      this.people.splice(id, 0, p);
+      this.people.push(p);
+      added = true;
     }
+    if (added) this.house();
+    this.assign(jobCounts(target, this.data.jobs));
     for (const p of this.people) {
-      p.home = p.id < BASE_PEOPLE ? HALL : (this.homes[(p.id - BASE_PEOPLE) >> 1] ?? HALL);
-      const job = jobFor(p.id, counts);
-      if (job === p.job) continue;
-      p.job = job;
-      this.release(p);
-      p.carry = false;
-      p.loops = 0;
-      p.worked = false;
-      // Those indoors come out soon; those outside turn to the new job from where they are.
-      if (p.doing.kind === 'inside') p.doing.until = Math.min(p.doing.until, this.clock + 0.3 + this.rand() * 1.5);
-      else if (!(p.doing.kind === 'walk' && p.doing.goal < 0)) this.think(p);
+      if (p.want === p.seen) continue;
+      p.seen = p.want;
+      const d = p.doing;
+      if (p.want === p.job) continue;
+      if (d.kind === 'inside') {
+        // In the town hall they take the new job on at once; elsewhere they come out soon to go there.
+        if (d.building === HALL) this.change(p);
+        d.until = Math.min(d.until, this.clock + 0.4 + this.rand() * 1.2);
+      } else if (d.kind === 'walk' && (d.then.kind === 'enter' || d.then.kind === 'stay') && d.then.building === HALL) {
+        // Already on the way into the town hall: they take the job on in there, without staying long.
+        d.then.stay = Math.min(d.then.stay, 1 + this.rand() * 1.2);
+      } else if (d.kind === 'walk' && d.goal < 0) {
+        // Out of the jeep or through a doorway: they carry on, and do not stay long where they are going.
+        if (d.then.kind === 'stay') d.then.stay = Math.min(d.then.stay, 0.4 + this.rand());
+      } else {
+        this.release(p);
+        this.think(p);
+      }
     }
   }
 
   /**
-   * A new person, or null while they are not here yet (the founders arrive
-   * in the jeep). At the start everyone is at home; later, new people walk
-   * in from the edge of the country to their new home.
+   * Gives out the jobs: everyone keeps the job they are given as long as it
+   * is still wanted, and the rest are given what is short, so as few people
+   * as can be have to go and change.
    */
-  private spawn(id: number, t: number, first: boolean): Person | null {
+  private assign(counts: [number, number, number, number]): void {
+    const need = counts.slice();
+    const free: Person[] = [];
+    for (const p of this.people) {
+      if (need[p.want] > 0) need[p.want]--;
+      else free.push(p);
+    }
+    for (const p of free) {
+      const job = ([TRANSPORT, BUILDING, WORKERS, UNEMPLOYED] as Job[]).find((j) => need[j] > 0) ?? UNEMPLOYED;
+      need[job]--;
+      p.want = job;
+    }
+  }
+
+  /** Takes on the job they are given (in the town hall). */
+  private change(p: Person): void {
+    p.job = p.want;
+    p.carry = false;
+    p.loops = 0;
+    p.worked = false;
+    this.release(p);
+  }
+
+  /** Who lives where: everyone keeps their home while it stands, and those without one move into homes with room. */
+  private house(): void {
+    const room = new Map<number, number>();
+    for (const h of this.homes) room.set(h, PEOPLE_PER_HOME);
+    for (const p of this.people) {
+      const left = room.get(p.home);
+      if (left) room.set(p.home, left - 1);
+      else p.home = HALL;
+    }
+    for (const p of this.people) {
+      if (p.home !== HALL) continue;
+      const home = this.homes.find((h) => (room.get(h) ?? 0) > 0);
+      if (home === undefined) break;
+      room.set(home, room.get(home)! - 1);
+      p.home = home;
+    }
+  }
+
+  /** A founder, or null while they are still in the jeep. Without a jeep they are in the town hall from the start. */
+  private spawn(id: number, t: number): Person | null {
     const p: Person = {
       id,
       job: UNEMPLOYED,
+      want: UNEMPLOYED,
+      seen: UNEMPLOYED,
       home: HALL,
-      x: DOOR[0],
-      y: DOOR[1],
+      x: 0,
+      y: 0,
       dx: 0,
       dy: 1,
       ox: 0,
       oy: 0,
-      doing: { kind: 'inside', building: HALL, until: this.clock + this.rand() * 5 },
+      speed: 0,
+      walked: 0,
+      doing: { kind: 'idle', until: 0 },
+      place: NOWHERE,
+      spot: -1,
       carry: false,
       loops: 0,
       worked: false,
       alpha: 1,
     };
-    if (id < BASE_PEOPLE) {
-      const exit = this.jeep ? this.jeep.exits[id] : null;
-      if (!exit || t > exit.t + 6) return p;
-      if (t < exit.t && !this.skipped) return null;
-      // Out of the jeep and over to stand by the door.
-      const at = jeepAt(this.jeep!, exit.t);
-      const seat = at && !this.skipped ? seatAt(at, exit.seat) : exit.spot;
-      const gone = Math.max(0, t - exit.t);
-      const len = Math.hypot(exit.spot[0] - seat[0], exit.spot[1] - seat[1]);
-      const k = Math.min(1, len ? (gone * PACE) / len : 1);
-      p.x = seat[0] + (exit.spot[0] - seat[0]) * k;
-      p.y = seat[1] + (exit.spot[1] - seat[1]) * k;
-      p.doing = {
-        kind: 'walk',
-        path: [[p.x, p.y], exit.spot],
-        at: 1,
-        version: this.version,
-        goal: -1,
-        end: exit.spot,
-        then: { kind: 'idle', stay: 1 + 0.4 * id },
-      };
+    const exit = this.jeep ? this.jeep.exits[id] : null;
+    if (!exit || t > exit.t + 6) {
+      [p.x, p.y] = this.takeSpot(p, HALL);
+      p.doing = { kind: 'inside', building: HALL, until: this.clock + this.rand() * 5 };
       return p;
     }
-    const home = this.homes[(id - BASE_PEOPLE) >> 1];
-    if (home === undefined) return p;
-    [p.x, p.y] = middle(home);
-    p.doing = { kind: 'inside', building: home, until: this.clock + 1 + this.rand() * 6 };
-    if (first) return p;
-    // A newcomer: from the edge of the country to their home.
-    const { dist, prev } = spread(this.ground.cost, home);
-    const rim = (TERRITORY_RADIUS - 1.5) ** 2;
-    const edges: number[] = [];
-    for (let i = 0; i < ZONE_CELLS; i++) {
-      if (dist[i] === Infinity) continue;
-      const [dc, dr] = cellAt(i);
-      if (dc * dc + dr * dr >= rim) edges.push(i);
-    }
-    const edge = edges.length ? edges[Math.floor(this.rand() * edges.length)] : -1;
-    const cells = wayBack(prev, dist, edge);
-    if (!cells || cells.length < 2) return p;
-    const path = smooth(this.ground.cost, cells);
-    [p.x, p.y] = path[0];
-    p.alpha = 0;
-    p.doing = { kind: 'walk', path, at: 1, version: this.version, goal: home, end: middle(home), then: { kind: 'enter', building: home, stay: 2 + this.rand() * 3 } };
+    if (t < exit.t && !this.skipped) return null;
+    // Out of the jeep and over to stand by the door.
+    const at = jeepAt(this.jeep!, exit.t);
+    const seat = at && !this.skipped ? seatAt(at, exit.seat) : exit.spot;
+    const gone = Math.max(0, t - exit.t);
+    const len = Math.hypot(exit.spot[0] - seat[0], exit.spot[1] - seat[1]);
+    const k = Math.min(1, len ? (gone * PACE) / len : 1);
+    p.x = seat[0] + (exit.spot[0] - seat[0]) * k;
+    p.y = seat[1] + (exit.spot[1] - seat[1]) * k;
+    p.doing = this.walk([[p.x, p.y], exit.spot], -1, exit.spot, { kind: 'idle', stay: 1 + 0.4 * id });
     return p;
   }
 
@@ -436,6 +540,8 @@ export class Town {
     let ty = 0;
     switch (d.kind) {
       case 'inside':
+        if (this.clock >= d.until) this.leave(p, d.building);
+        break;
       case 'idle':
         if (this.clock >= d.until) this.think(p);
         break;
@@ -456,22 +562,29 @@ export class Town {
       }
       case 'walk':
         this.move(p, d, h);
-        if (p.doing === d) {
-          // Keep to the right of the way they walk.
-          tx = -p.dy * 0.1;
-          ty = p.dx * 0.1;
+        if (p.doing === d && d.goal >= 0) {
+          // Out of doors they keep to the right of the way they walk, each a little differently, so people going the same way do not cover each other.
+          const side = 0.06 + ((p.id * 0.618) % 1) * 0.1;
+          tx = -p.dy * side;
+          ty = p.dx * side;
         }
         break;
     }
-    const k = Math.min(1, h * 6);
+    const k = Math.min(1, h * 5);
     p.ox += (tx - p.ox) * k;
     p.oy += (ty - p.oy) * k;
   }
 
   private move(p: Person, walk: Walk, h: number): void {
     const cell = cellOfPoint(p.x, p.y);
-    const pace = (cell >= 0 && this.ground.cost[cell] === COST_ROAD ? ROAD_PACE : PACE) * (p.job === TRANSPORT ? 1.2 : 1);
-    let left = pace * h;
+    const indoors = walk.then.kind === 'stay' || walk.then.kind === 'out';
+    let target = indoors ? INDOOR_PACE : cell >= 0 && this.ground.cost[cell] === COST_ROAD ? ROAD_PACE : PACE;
+    // Easing off over the last few steps, and speeding up gently from a standstill.
+    const [nx, ny] = walk.path[Math.min(walk.at, walk.path.length - 1)];
+    const rest = Math.hypot(nx - p.x, ny - p.y) + walk.tail[Math.min(walk.at, walk.path.length - 1)];
+    target *= Math.min(1, 0.35 + rest / 0.5);
+    p.speed += (target - p.speed) * Math.min(1, h * 5);
+    let left = Math.max(0.05, p.speed) * h;
     while (left > 1e-6 && walk.at < walk.path.length) {
       const [x, y] = walk.path[walk.at];
       const dx = x - p.x;
@@ -485,13 +598,15 @@ export class Town {
         p.x = x;
         p.y = y;
         left -= d;
+        p.walked += d;
         walk.at++;
         // The ground changed since the way was planned: plan the rest again from here.
         if (walk.version !== this.version && walk.goal >= 0 && walk.at < walk.path.length && this.plans < PLANS_PER_STEP) {
           this.plans++;
-          const rest = this.way(p, walk.goal, walk.end);
-          if (rest) {
-            walk.path = rest;
+          const way = this.way(p, walk.goal, walk.end);
+          if (way) {
+            walk.path = way;
+            walk.tail = tailOf(way);
             walk.at = 1;
           }
           walk.version = this.version;
@@ -499,6 +614,7 @@ export class Town {
       } else {
         p.x += (dx / d) * left;
         p.y += (dy / d) * left;
+        p.walked += left;
         left = 0;
       }
     }
@@ -507,13 +623,36 @@ export class Town {
 
   private arrive(p: Person, then: Then): void {
     switch (then.kind) {
-      case 'enter':
-        if (then.building === HALL || this.homes.includes(then.building) || this.shops.includes(then.building)) {
-          p.doing = { kind: 'inside', building: then.building, until: this.clock + then.stay };
-        } else this.idle(p, 1);
+      case 'enter': {
+        const b = then.building;
+        if (b !== HALL && !this.homes.includes(b) && !this.shops.includes(b)) {
+          this.idle(p, 1);
+          break;
+        }
+        // In through the door to a free place inside.
+        const spot = this.takeSpot(p, b);
+        let path: Point[];
+        if (b === HALL) {
+          const door = this.ground.door;
+          path = curve([[p.x, p.y], door.in, ...aroundTable(door.in, spot), spot], 0.3);
+        } else {
+          const [dc, dr] = cellAt(b);
+          path = curve([[p.x, p.y], doorwayOf(dc, dr, this.boxOf(b) ?? HOME_BOX), spot], 0.12);
+        }
+        p.doing = this.walk(path, -1, spot, { kind: 'stay', building: b, stay: then.stay });
+        break;
+      }
+      case 'stay':
+        p.speed = 0;
+        p.doing = { kind: 'inside', building: then.building, until: this.clock + then.stay };
+        if (then.building === HALL && p.want !== p.job) this.change(p);
+        break;
+      case 'out':
+        this.think(p);
         break;
       case 'build': {
         const site = this.sites.get(then.site);
+        p.speed = 0;
         if (site && site.by === p.id && !site.doneAt) p.doing = { kind: 'build', site: then.site };
         else this.think(p);
         break;
@@ -533,25 +672,63 @@ export class Town {
     }
   }
 
+  /** Out of a building through its door, to stand in front of it. */
+  private leave(p: Person, building: number): void {
+    p.place = NOWHERE;
+    p.spot = -1;
+    if (building === HALL) {
+      const door = this.ground.door;
+      p.doing = this.walk(curve([[p.x, p.y], ...aroundTable([p.x, p.y], door.in), door.in, door.out], 0.3), -1, door.out, { kind: 'out' });
+      return;
+    }
+    const [dc, dr] = cellAt(building);
+    const front = frontOf(dc, dr);
+    p.doing = this.walk(curve([[p.x, p.y], doorwayOf(dc, dr, this.boxOf(building) ?? HOME_BOX), front], 0.12), -1, front, { kind: 'out' });
+  }
+
+  /** A free place inside a building, taken for a person. */
+  private takeSpot(p: Person, building: number): Point {
+    const used = new Set<number>();
+    for (const q of this.people) if (q !== p && q.place === building) used.add(q.spot);
+    let k = 0;
+    while (used.has(k)) k++;
+    p.place = building;
+    p.spot = k;
+    if (building === HALL) return hallSpot(k);
+    const [dc, dr] = cellAt(building);
+    return this.homes.includes(building) ? homeSpot(dc, dr, k) : shopSpot(dc, dr, k);
+  }
+
   private idle(p: Person, seconds: number): void {
+    p.speed = 0;
     p.doing = { kind: 'idle', until: this.clock + seconds };
   }
 
   /** Decides what a person does next. */
   private think(p: Person): void {
+    p.place = NOWHERE;
+    p.spot = -1;
     if (this.plans >= PLANS_PER_STEP) {
       // A busy moment: decide in a moment.
       this.idle(p, 0.1 + this.rand() * 0.2);
       return;
+    }
+    if (p.want !== p.job) {
+      // Off to the town hall to take on the new job; with no way in, they take it on where they are.
+      if (this.enterHall(p, 1 + this.rand() * 1.2)) return;
+      this.change(p);
     }
     const r = this.rand();
     switch (p.job) {
       case BUILDING: {
         const site = this.claim(p);
         if (site >= 0) {
-          if (this.go(p, site, middle(site), { kind: 'build', site })) return;
-          // Cannot get there: leave it for a while.
           const s = this.sites.get(site)!;
+          // Road is built standing on it; a home from in front of it.
+          const [dc, dr] = cellAt(site);
+          const at: Point = s.kind === ROAD_PLAN ? middle(site) : [dc + 0.5, dr + 0.92];
+          if (this.go(p, site, at, { kind: 'build', site })) return;
+          // Cannot get there: leave it for a while.
           s.by = -1;
           s.skipUntil = this.clock + 20;
           this.idle(p, 1);
@@ -568,13 +745,14 @@ export class Town {
           return;
         }
         if (!p.carry) {
-          if (!this.go(p, DOOR_CELL, DOOR, { kind: 'pickup' })) this.stroll(p, 3);
+          const door = this.ground.door;
+          if (!this.go(p, door.cell, door.out, { kind: 'pickup' })) this.stroll(p, 3);
           return;
         }
         const busy = [...this.sites].filter(([, s]) => s.by >= 0).map(([i]) => i);
         const targets = this.shops.length ? this.shops : busy.length ? busy : this.roads;
         const to = targets.length ? targets[Math.floor(r * targets.length)] : this.near(p, 6);
-        if (to < 0 || !this.go(p, to, middle(to), { kind: 'drop' })) {
+        if (to < 0 || !this.go(p, to, this.boxOf(to) ? this.front(to) : middle(to), { kind: 'drop' })) {
           p.carry = false;
           this.idle(p, 1);
         }
@@ -589,10 +767,7 @@ export class Town {
         p.worked = true;
         const stay = 16 + this.rand() * 10;
         const shop = this.shops.length ? this.shops[p.id % this.shops.length] : HALL;
-        const ok =
-          shop === HALL
-            ? this.go(p, DOOR_CELL, DOOR, { kind: 'enter', building: HALL, stay })
-            : this.go(p, shop, middle(shop), { kind: 'enter', building: shop, stay });
+        const ok = shop === HALL ? this.enterHall(p, stay) : this.go(p, shop, this.front(shop), { kind: 'enter', building: shop, stay });
         if (!ok) this.stroll(p, 3);
         return;
       }
@@ -605,18 +780,21 @@ export class Town {
           if (spot < 0 || !this.go(p, spot, jitter(middle(spot), this.rand), { kind: 'idle', stay: 3 + this.rand() * 3 })) this.stroll(p, 6);
         } else if (this.shops.length) {
           const shop = this.shops[Math.floor(this.rand() * this.shops.length)];
-          if (!this.go(p, shop, middle(shop), { kind: 'enter', building: shop, stay: 3 + this.rand() * 3 })) this.stroll(p, 6);
+          if (!this.go(p, shop, this.front(shop), { kind: 'enter', building: shop, stay: 3 + this.rand() * 3 })) this.stroll(p, 6);
         } else this.stroll(p, 6);
       }
     }
   }
 
-  /** Home for a while: the town hall or their own home. */
+  /** Into the town hall for a while. */
+  private enterHall(p: Person, seconds: number): boolean {
+    const door = this.ground.door;
+    return this.go(p, door.cell, door.out, { kind: 'enter', building: HALL, stay: seconds });
+  }
+
+  /** Home for a while: their own home, or the town hall while they have none. */
   private rest(p: Person, seconds: number): void {
-    const ok =
-      p.home === HALL
-        ? this.go(p, DOOR_CELL, DOOR, { kind: 'enter', building: HALL, stay: seconds })
-        : this.go(p, p.home, middle(p.home), { kind: 'enter', building: p.home, stay: seconds });
+    const ok = p.home === HALL ? this.enterHall(p, seconds) : this.go(p, p.home, this.front(p.home), { kind: 'enter', building: p.home, stay: seconds });
     if (!ok) this.stroll(p, 4);
   }
 
@@ -674,11 +852,24 @@ export class Town {
     this.plans++;
     const path = this.way(p, goal, end);
     if (!path) return false;
-    p.doing = { kind: 'walk', path, at: 1, version: this.version, goal, end, then };
+    p.doing = this.walk(path, goal, end, then);
     return true;
   }
 
-  /** The way from where a person is to a cell and on to `end`, or null. */
+  private walk(path: Point[], goal: number, end: Point, then: Then): Walk {
+    return { kind: 'walk', path, tail: tailOf(path), at: 1, version: this.version, goal, end, then };
+  }
+
+  /** Where people stand in front of a home or shop. */
+  private front(i: number): Point {
+    const [dc, dr] = cellAt(i);
+    return frontOf(dc, dr);
+  }
+
+  /**
+   * The way from where a person is to a cell and on to `end`, with its corners
+   * rounded, or null. Homes and shops are walked round, not through.
+   */
   private way(p: Person, goal: number, end: Point): Point[] | null {
     const from = this.startCell(p);
     if (from < 0) return null;
@@ -686,9 +877,11 @@ export class Town {
     if (!cells) return null;
     const path = cells.length > 1 ? smooth(this.ground.cost, cells) : [middle(goal)];
     path[0] = [p.x, p.y];
+    // The middle of a home or shop is inside it: they go to its front instead.
+    if (this.boxOf(goal) && path.length > 1) path.pop();
     const last = path[path.length - 1];
     if (path.length === 1 || Math.hypot(last[0] - end[0], last[1] - end[1]) > 1e-3) path.push(end);
-    return path;
+    return curve(avoidBuildings(path, this.roomAt), 0.4);
   }
 
   /** The cell a person sets off from: the one they are on, or the nearest open one. */
@@ -739,12 +932,11 @@ export class Sim {
   }
 }
 
-/** The job of person `id` when the counts are [unemployed, transport, building, workers]: by turn, in that order. */
-function jobFor(id: number, [, transport, build, work]: [number, number, number, number]): Job {
-  if (id < transport) return TRANSPORT;
-  if (id < transport + build) return BUILDING;
-  if (id < transport + build + work) return WORKERS;
-  return UNEMPLOYED;
+/** Per point of a line: how far it is from there to its end. */
+function tailOf(path: Point[]): Float32Array {
+  const tail = new Float32Array(path.length);
+  for (let i = path.length - 2; i >= 0; i--) tail[i] = tail[i + 1] + Math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]);
+  return tail;
 }
 
 /** A point a little off the middle of a cell, so people standing about do not stack up. */

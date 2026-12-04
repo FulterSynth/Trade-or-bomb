@@ -6,15 +6,15 @@ import type { Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
-import { DOOR } from './routes';
 import type { HallDraw, Scene } from './renderer';
-import { BUILDING, type Jobs, jobCounts, MAX_PEOPLE, PEOPLE_PER_HOME, population, Sim, type Town } from './people';
+import { BUILDING, type Jobs, jobCounts, PEOPLE_PER_HOME, population, Sim, type Town } from './people';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
 import {
   applyRoads,
   applyZones,
   cellsBetween,
   COMMERCIAL,
+  HOME,
   inZone,
   isRoad,
   RESIDENTIAL,
@@ -55,6 +55,15 @@ const JOBS: { name: string; key: keyof Jobs | null; icon: string }[] = [
 ];
 
 /** Ukrainian word for "people" after a number. */
+/** Whether the player last left the roofs on (the roofs button takes them off). */
+function readRoofs(): boolean {
+  try {
+    return localStorage.getItem('roofs') !== 'off';
+  } catch {
+    return true;
+  }
+}
+
 function peopleWord(n: number): string {
   const d = n % 10;
   const dd = n % 100;
@@ -216,6 +225,9 @@ export class GameUi {
   private readonly cutName = byId('cut-name');
   private readonly cutCaption = byId('cut-caption');
   private readonly cutSkip = byId<HTMLButtonElement>('cut-skip');
+  private readonly roofsButton = byId<HTMLButtonElement>('roofs');
+  /** Roofs on (the usual), or off to see who is inside the buildings. */
+  private roofs = readRoofs();
   /** Everyone's people, walking about. */
   private readonly sim: Sim;
   /** The founding cutscene playing: for which hall and country, and when it ends at the latest (server milliseconds). */
@@ -289,6 +301,8 @@ export class GameUi {
       button.addEventListener('click', () => this.setZoneMode(this.zoneMode === kind ? 0 : kind));
     }
     this.doneButton.addEventListener('click', () => this.setZoneMode(0));
+    this.roofsButton.addEventListener('click', () => this.toggleRoofs());
+    this.showRoofs();
     this.cutSkip.addEventListener('click', () => this.skipCutscene());
     byId('build-close').addEventListener('click', () => this.closeModal(this.buildModal));
     this.wipeButton.addEventListener('click', () => this.openModal(this.wipeModal));
@@ -410,6 +424,7 @@ export class GameUi {
         drag && this.zoneMode && this.zoneMode !== ROAD
           ? { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row, kind: this.zoneMode as 1 | 2, erase: drag.erase }
           : null,
+      roofs: this.roofs,
       town: (draw) => {
         const hall = this.game.halls.get(draw.key);
         const town = hall && this.townOf(hall);
@@ -502,7 +517,7 @@ export class GameUi {
 
   /** Tells the player when nobody will build what they have just planned. */
   private needBuilders(hall: Hall): void {
-    if (jobCounts(population(this.game.zonesOf(hall)), this.jobsOf(hall))[BUILDING] > 0) return;
+    if (jobCounts(population(), this.jobsOf(hall))[BUILDING] > 0) return;
     this.toast('Будівельників немає: дайте людям роботу «Будівництво» в ратуші, і вони збудують.', true, 5600);
   }
 
@@ -740,15 +755,17 @@ export class GameUi {
     this.hallShown = hall;
     const country = this.game.countryOf(hall);
     const mine = hall.uid === this.game.user?.uid;
-    const total = population(this.game.zonesOf(hall));
+    const total = population();
+    const zones = this.game.zonesOf(hall);
+    let homes = 0;
+    if (zones) for (let i = 0; i < zones.length; i++) if (zones[i] === HOME) homes++;
+    const housed = Math.min(total, homes * PEOPLE_PER_HOME);
     byId('hall-country').textContent = country ? `${country.name} (${country.nick})` : '';
     byId('hall-pop').textContent = String(total);
     byId('hall-pop-word').textContent = peopleWord(total);
     byId('hall-pop-note').textContent =
-      (total >= MAX_PEOPLE
-        ? `Найбільше людей, що може жити в країні: ${MAX_PEOPLE}.`
-        : `Кожна домівка дає житло ${PEOPLE_PER_HOME} людям. Будівельники зводять домівки на житловій зоні.`) +
-      (mine ? '' : ' Розподіляти людей може лише господар.');
+      `Мають домівку: ${housed} з ${total}. Домівка дає житло ${PEOPLE_PER_HOME} людям, решта живе в ратуші. ` +
+      (mine ? 'Нову роботу люди беруть тут, у ратуші: прийдуть і вийдуть уже з нею.' : 'Розподіляти людей може лише господар.');
     const counts = jobCounts(total, this.jobsOf(hall));
     this.hallJobs.forEach(({ input, meter, value }, job) => {
       value.textContent = String(counts[job]);
@@ -766,7 +783,7 @@ export class GameUi {
   private jobInput(key: keyof Jobs, input: HTMLInputElement): void {
     const hall = this.hallShown;
     if (!hall || hall.uid !== this.game.user?.uid) return;
-    const total = population(this.game.zonesOf(hall));
+    const total = population();
     // Shown counts, so jobs asked for beyond the people there are do not block the others.
     const counts = jobCounts(total, this.jobsOf(hall));
     const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3] };
@@ -890,6 +907,28 @@ export class GameUi {
     this.sync();
   }
 
+  // Roofs
+
+  /** Takes the roofs off the buildings, to see who is inside, or puts them back. */
+  toggleRoofs(): void {
+    this.roofs = !this.roofs;
+    try {
+      localStorage.setItem('roofs', this.roofs ? 'on' : 'off');
+    } catch {
+      // Without storage (private browsing) it lasts until the page closes.
+    }
+    this.showRoofs();
+    this.view.refresh();
+  }
+
+  private showRoofs(): void {
+    const off = !this.roofs;
+    const label = off ? 'Повернути дахи' : 'Зняти дахи: видно, хто всередині';
+    this.roofsButton.setAttribute('aria-pressed', String(off));
+    this.roofsButton.setAttribute('aria-label', label);
+    this.roofsButton.title = `${label} (R)`;
+  }
+
   // The founding cutscene: the camera follows the jeep with the founders to the new town hall.
 
   /** True while the founding cutscene plays: the camera follows the jeep and the map takes no input. */
@@ -928,7 +967,7 @@ export class GameUi {
       if (!this.cutscene) this.cutBox.hidden = true;
     }, 450);
     if (document.activeElement === this.cutSkip) this.cutSkip.blur();
-    this.toast(`Країну «${cut.name}» засновано! Позначте житлову зону: будівельники зведуть там домівки.`, false, 6500);
+    this.toast(`Країну «${cut.name}» засновано! Натисніть на ратушу й дайте людям роботу.`, false, 6500);
     this.updateBanner();
     this.view.refresh();
   }
@@ -952,8 +991,8 @@ export class GameUi {
     const caption = now < times.stop ? 'Засновники прибувають до ратуші' : now < times.leave ? 'Засновники виходять до ратуші' : 'Водій їде далі';
     if (this.cutCaption.textContent !== caption) this.cutCaption.textContent = caption;
     // Between the door and the jeep, nearer the door, and far enough out to see both.
-    const doorX = hall.col + DOOR[0];
-    const doorY = hall.row + DOOR[1];
+    const doorX = hall.col + town.door.out[0];
+    const doorY = hall.row + town.door.out[1];
     let x = doorX;
     let y = doorY;
     let reach = 0;

@@ -1,0 +1,226 @@
+// Where buildings stand and where people stand inside them. Positions are in
+// cells, relative to the north-west corner of the town hall's centre cell
+// (as in routes.ts); a cell (dc, dr) spans [dc, dc + 1] × [dr, dr + 1].
+
+export type Point = [number, number];
+
+/** A building's walls on its cell, in fractions of the cell. */
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** A level 1 home on its cell: a small block, a touch north of the middle; `edge` is the dark side below it. */
+export const HOME_BOX = { x: 0.23, y: 0.2, w: 0.54, h: 0.5, edge: 0.08 };
+/** Where every shop stands on its cell (the biggest kind; some are a little smaller). */
+export const SHOP_BOX: Box = { x: 0.14, y: 0.15, w: 0.72, h: 0.6 };
+/** The dark side shown below a home or shop, part of the room it takes. */
+export const BUILDING_EDGE = 0.08;
+/** The town hall building on its stone square, in cells from its centre cell's corner. */
+export const HALL_BOX: Box = { x: -0.62, y: -0.68, w: 2.24, h: 2.04 };
+/** The round table in the middle of the town hall, seen with the roof off, and how far round it people keep. */
+export const HALL_TABLE: Point = [0.5, 0.34];
+export const TABLE_RADIUS = 0.3;
+const TABLE_CLEAR = TABLE_RADIUS + 0.14;
+
+/** Places inside the town hall, around the table. */
+const HALL_SPOTS: Point[] = [
+  [-0.28, -0.36],
+  [0.22, -0.36],
+  [0.78, -0.36],
+  [1.28, -0.36],
+  [-0.28, 0.34],
+  [1.28, 0.34],
+  [-0.28, 1.04],
+  [0.22, 1.04],
+  [0.78, 1.04],
+  [1.28, 1.04],
+];
+
+/** Places inside a home: its two people side by side, below their beds. */
+const HOME_SPOTS: Point[] = [
+  [0.37, 0.5],
+  [0.63, 0.5],
+];
+
+/** Places inside a shop, in front of the counter along its back wall. */
+const SHOP_SPOTS: Point[] = [
+  [0.32, 0.46],
+  [0.68, 0.46],
+  [0.5, 0.56],
+  [0.3, 0.6],
+  [0.7, 0.6],
+];
+
+/** A little way off a place, for the k-th person when every place is taken. */
+const crowd = ([x, y]: Point, k: number, spread: number): Point => [x + (((k * 37) % 7) - 3) * spread, y + (((k * 53) % 5) - 2) * spread];
+
+/** The k-th place inside the town hall. */
+export const hallSpot = (k: number): Point => (k < HALL_SPOTS.length ? HALL_SPOTS[k] : crowd(HALL_SPOTS[k % HALL_SPOTS.length], k, 0.05));
+
+/** The k-th place inside the home on cell (dc, dr). */
+export function homeSpot(dc: number, dr: number, k: number): Point {
+  const [x, y] = k < HOME_SPOTS.length ? HOME_SPOTS[k] : crowd(HOME_SPOTS[k % 2], k, 0.025);
+  return [dc + x, dr + y];
+}
+
+/** The k-th place inside the shop on cell (dc, dr). */
+export function shopSpot(dc: number, dr: number, k: number): Point {
+  const [x, y] = k < SHOP_SPOTS.length ? SHOP_SPOTS[k] : crowd(SHOP_SPOTS[k % SHOP_SPOTS.length], k, 0.03);
+  return [dc + x, dr + y];
+}
+
+/** Where people stand in front of the home or shop on cell (dc, dr): below its door, in the south wall. */
+export const frontOf = (dc: number, dr: number): Point => [dc + 0.5, dr + 0.93];
+/** Just inside the door of a home or shop. */
+export const doorwayOf = (dc: number, dr: number, box: Box): Point => [dc + 0.5, dr + box.y + box.h - 0.07];
+
+/**
+ * How far a point is inside a box (cells, 0 outside it): the distance to its
+ * nearest wall. `ox`, `oy` place the box (its cell's corner).
+ */
+export function depthIn(box: Box, ox: number, oy: number, x: number, y: number): number {
+  const d = Math.min(x - ox - box.x, ox + box.x + box.w - x, y - oy - box.y, oy + box.y + box.h - y);
+  return d > 0 ? d : 0;
+}
+
+/** Room a building takes on the ground, in cells: west, north, east and south edges. */
+export type Rect = [number, number, number, number];
+
+/** The room the home or shop on cell (dc, dr) takes, walls and dark side, with a little space round it to walk by. */
+export function roomOf(dc: number, dr: number, box: Box, space = 0.09): Rect {
+  return [dc + box.x - space, dr + box.y - space, dc + box.x + box.w + space, dr + box.y + box.h + BUILDING_EDGE + space];
+}
+
+/**
+ * A walk that keeps out of buildings: points inside one are left out, and
+ * wherever a stretch would pass through one it goes round its corners the
+ * shorter way instead, down the gaps between buildings. `roomAt` gives the
+ * room the building on a cell takes, or null. The ends stay where they are.
+ */
+export function avoidBuildings(path: Point[], roomAt: (dc: number, dr: number) => Rect | null): Point[] {
+  const inRoom = ([x, y]: Point) => {
+    const r = roomAt(Math.floor(x), Math.floor(y));
+    return r !== null && x > r[0] && x < r[2] && y > r[1] && y < r[3];
+  };
+  const out = path.filter((p, i) => i === 0 || i === path.length - 1 || !inRoom(p));
+  let budget = 24;
+  for (let i = 0; i < out.length - 1 && budget > 0; ) {
+    const room = firstRoom(out[i], out[i + 1], roomAt);
+    const corners = room && aroundRoom(out[i], out[i + 1], room);
+    if (!corners) {
+      i++;
+      continue;
+    }
+    budget--;
+    out.splice(i + 1, 0, ...corners);
+  }
+  return out;
+}
+
+/** The first building room the stretch from a to b passes through (not one it starts or ends in), or null. */
+function firstRoom(a: Point, b: Point, roomAt: (dc: number, dr: number) => Rect | null): Rect | null {
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const n = Math.max(1, Math.ceil(len / 0.1));
+  let best: Rect | null = null;
+  let bestT = Infinity;
+  let last = '';
+  for (let k = 0; k <= n; k++) {
+    const x = a[0] + ((b[0] - a[0]) * k) / n;
+    const y = a[1] + ((b[1] - a[1]) * k) / n;
+    const dc = Math.floor(x);
+    const dr = Math.floor(y);
+    const key = `${dc},${dr}`;
+    if (key === last) continue;
+    last = key;
+    const room = roomAt(dc, dr);
+    if (!room || inside(room, a) || inside(room, b)) continue;
+    const t = entry(a, b, room);
+    if (t !== null && t < bestT) {
+      bestT = t;
+      best = room;
+    }
+  }
+  return best;
+}
+
+/** The corners of a room to pass between a and b, the shortest such way round; null if there is none. */
+function aroundRoom(a: Point, b: Point, [x0, y0, x1, y1]: Rect): Point[] | null {
+  const room: Rect = [x0, y0, x1, y1];
+  const corners: Point[] = [
+    [x0, y0],
+    [x1, y0],
+    [x1, y1],
+    [x0, y1],
+  ];
+  let best: Point[] | null = null;
+  let bestLen = Infinity;
+  for (let s = 0; s < 4; s++) {
+    if (entry(a, corners[s], room) !== null) continue;
+    for (const dir of [1, 3]) {
+      const chain: Point[] = [corners[s]];
+      let len = Math.hypot(corners[s][0] - a[0], corners[s][1] - a[1]);
+      for (let k = 0; k < 4; k++) {
+        const last = chain[chain.length - 1];
+        if (entry(last, b, room) === null) {
+          const total = len + Math.hypot(b[0] - last[0], b[1] - last[1]);
+          if (total < bestLen) {
+            bestLen = total;
+            best = chain.slice();
+          }
+          break;
+        }
+        const next = corners[(s + (k + 1) * dir) % 4];
+        len += Math.hypot(next[0] - last[0], next[1] - last[1]);
+        chain.push(next);
+      }
+    }
+  }
+  return best;
+}
+
+const inside = (r: Rect, [x, y]: Point) => x > r[0] && x < r[2] && y > r[1] && y < r[3];
+
+/** Where (0–1) the stretch from a to b first goes into the inside of a room, or null if it does not (running along its edge does not count). */
+function entry(a: Point, b: Point, [x0, y0, x1, y1]: Rect): number | null {
+  const e = 1e-3;
+  let t0 = 0;
+  let t1 = 1;
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  for (const [p, q] of [
+    [-dx, a[0] - (x0 + e)],
+    [dx, x1 - e - a[0]],
+    [-dy, a[1] - (y0 + e)],
+    [dy, y1 - e - a[1]],
+  ]) {
+    if (p === 0) {
+      if (q < 0) return null;
+      continue;
+    }
+    const r = q / p;
+    if (p < 0) t0 = Math.max(t0, r);
+    else t1 = Math.min(t1, r);
+    if (t0 >= t1) return null;
+  }
+  return t0;
+}
+
+/** A point to pass by on the way between two places in the town hall, so nobody walks over the table; none when the way is clear. */
+export function aroundTable(a: Point, b: Point): Point[] {
+  const [cx, cy] = HALL_TABLE;
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len2 = dx * dx + dy * dy;
+  const t = len2 ? Math.max(0, Math.min(1, ((cx - a[0]) * dx + (cy - a[1]) * dy) / len2)) : 0;
+  const px = a[0] + dx * t;
+  const py = a[1] + dy * t;
+  const d = Math.hypot(px - cx, py - cy);
+  if (d >= TABLE_CLEAR) return [];
+  // Out from the table to the side the line passes on (straight through the middle: to its left).
+  const len = Math.sqrt(len2) || 1;
+  const [ux, uy] = d > 1e-3 ? [(px - cx) / d, (py - cy) / d] : [dy / len, -dx / len];
+  return [[cx + ux * (TABLE_CLEAR + 0.06), cy + uy * (TABLE_CLEAR + 0.06)]];
+}

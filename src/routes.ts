@@ -1,4 +1,5 @@
 import { HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS } from './config';
+import type { Point } from './buildings';
 import { COMMERCIAL, HOME, ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Ways across a country: what each cell of the square around a town hall is
@@ -7,7 +8,7 @@ import { COMMERCIAL, HOME, ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid
 // relative to the north-west corner of the hall's centre cell; cell (dc, dr)
 // spans [dc, dc + 1] × [dr, dr + 1].
 
-export type Point = [number, number];
+export type { Point };
 
 const R = TERRITORY_RADIUS;
 const HALF = (HALL_SIZE - 1) / 2;
@@ -27,10 +28,60 @@ export const cellOfPoint = (x: number, y: number) => cellIndex(Math.floor(x), Ma
 /** Whether a cell lies under the town hall. */
 export const underHall = (dc: number, dr: number) => Math.abs(dc) <= HALF && Math.abs(dr) <= HALF;
 
-/** The cell in front of the town hall's door, in the middle of its south side. */
-export const DOOR_CELL = cellIndex(0, HALF + 1);
-/** Where people go in and out of the town hall: its door, on the south edge. */
-export const DOOR: Point = [0.5, HALF + 1.06];
+/** The sides of the town hall a door can face: south, east, west, north (the order they are preferred in). */
+export type Side = 0 | 1 | 2 | 3;
+
+/** The town hall's door on one side. */
+export interface Door {
+  side: Side;
+  /** The cell in front of it. */
+  cell: number;
+  /** Where people stand outside it, and just inside it. */
+  out: Point;
+  in: Point;
+  /** Out of the door, and along the side to its right as you look out. */
+  n: Point;
+  t: Point;
+}
+
+export const DOORS: readonly Door[] = [
+  { side: 0, cell: cellIndex(0, HALF + 1), out: [0.5, HALF + 1.06], in: [0.5, 1.1], n: [0, 1], t: [-1, 0] },
+  { side: 1, cell: cellIndex(HALF + 1, 0), out: [HALF + 1.06, 0.34], in: [1.35, 0.34], n: [1, 0], t: [0, 1] },
+  { side: 2, cell: cellIndex(-HALF - 1, 0), out: [-HALF - 0.06, 0.34], in: [-0.35, 0.34], n: [-1, 0], t: [0, -1] },
+  { side: 3, cell: cellIndex(0, -HALF - 1), out: [0.5, -HALF - 0.06], in: [0.5, -0.42], n: [0, -1], t: [1, 0] },
+];
+
+/** The cell `a` along and `b` out from a door's side (a door's own cell is a = 0, b = 2). */
+export const sideCell = (door: Door, a: number, b: number) => cellIndex(a * door.t[0] + b * door.n[0], a * door.t[1] + b * door.n[1]);
+/** The middle of the cell `a` along and `b` out from a door's side, or between cells for fractions. */
+export const sidePoint = (door: Door, a: number, b: number): Point => [0.5 + a * door.t[0] + b * door.n[0], 0.5 + a * door.t[1] + b * door.n[1]];
+
+/**
+ * Which side of a town hall its door faces: the south, unless the land in
+ * front of another side is more open (a mountain or the sea right below the
+ * hall turns it). Only the land counts, so the door stays where it is.
+ */
+export function doorSide(hall: { col: number; row: number }, code: (col: number, row: number) => number): Side {
+  const flat = (i: number) => {
+    if (i < 0) return false;
+    const [dc, dr] = cellAt(i);
+    const land = code(hall.col + dc, hall.row + dr);
+    return land >= 1 && land <= 3;
+  };
+  let best: Side = 0;
+  let bestScore = -1;
+  for (const door of DOORS) {
+    if (!flat(door.cell)) continue;
+    // The land in front: three cells wide, three deep.
+    let score = 0;
+    for (let b = 2; b <= 4; b++) for (let a = -1; a <= 1; a++) if (flat(sideCell(door, a, b))) score++;
+    if (score > bestScore) {
+      bestScore = score;
+      best = door.side;
+    }
+  }
+  return best;
+}
 
 /** Cost of crossing a cell on foot: roads are much the easiest way, buildings are walked round when it is not far. */
 export const COST_ROAD = 2;
@@ -45,6 +96,8 @@ export interface Ground {
   cost: Uint8Array;
   /** Per cell: 1 where a car can drive (flat land, roads; no buildings in its way). */
   drive: Uint8Array;
+  /** The town hall's door. */
+  door: Door;
 }
 
 /**
@@ -74,7 +127,7 @@ export function groundOf(hall: { col: number; row: number }, zones: ZoneGrid | n
       drive[i] = built ? 0 : 1;
     }
   }
-  return { cost, drive };
+  return { cost, drive, door: DOORS[doorSide(hall, code)] };
 }
 
 /** Distances from one cell to every other over `cost` (Dijkstra, eight ways), and the way back. */
@@ -214,6 +267,44 @@ export function rounded(points: Point[], times = 2): Point[] {
     p = out;
   }
   return p;
+}
+
+/**
+ * Rounds every corner of a walk into a short curve, at most `radius` cells
+ * either side of it, so people turn smoothly instead of on the spot. The
+ * line keeps close to its corners, so it does not cut across what they walk
+ * round.
+ */
+export function curve(points: Point[], radius = 0.4): Point[] {
+  if (points.length < 3) return points;
+  const out: Point[] = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const [px, py] = points[i - 1];
+    const [x, y] = points[i];
+    const [nx, ny] = points[i + 1];
+    const l1 = Math.hypot(x - px, y - py);
+    const l2 = Math.hypot(nx - x, ny - y);
+    if (l1 < 1e-6 || l2 < 1e-6) continue;
+    const turn = ((x - px) * (nx - x) + (y - py) * (ny - y)) / (l1 * l2);
+    if (turn > 0.998) {
+      out.push(points[i]);
+      continue;
+    }
+    // Into the corner and out of it, then a curve between the two points.
+    const d = Math.min(radius, l1 / 2, l2 / 2);
+    const ax = x - ((x - px) / l1) * d;
+    const ay = y - ((y - py) / l1) * d;
+    const bx = x + ((nx - x) / l2) * d;
+    const by = y + ((ny - y) / l2) * d;
+    const steps = turn < 0 ? 6 : 4;
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const u = 1 - t;
+      out.push([u * u * ax + 2 * u * t * x + t * t * bx, u * u * ay + 2 * u * t * y + t * t * by]);
+    }
+  }
+  out.push(points[points.length - 1]);
+  return out;
 }
 
 /** Length of a line. */

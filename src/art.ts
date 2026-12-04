@@ -1,3 +1,4 @@
+import { HALL_TABLE, HOME_BOX, TABLE_RADIUS } from './buildings';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -23,14 +24,50 @@ export function roundRect(path: Path2D | CanvasRenderingContext2D, x: number, y:
 
 const PLAZA = '#efe8da';
 const PLAZA_EDGE = 'rgba(92, 78, 52, 0.18)';
+/** Floors seen with the roofs off. */
+const FLOOR = '#f6ecda';
+const SHOP_FLOOR = '#f1f5f9';
+
+/**
+ * Steps from the door of a town hall down to its square, for a door on each
+ * side (south, east, west, north), in cells from the north-west corner of its
+ * 3 × 3 cells: x, y, width, height.
+ */
+const HALL_STEPS = [
+  [1.18, 2.48, 0.64, 0.3],
+  [2.58, 1.02, 0.3, 0.64],
+  [0.12, 1.02, 0.3, 0.64],
+  [1.18, 0.06, 0.64, 0.3],
+] as const;
+/** The gap in the wall for the door on each side, the same way (on the south side down through the wall's dark side too). */
+const HALL_DOORWAYS = [
+  [1.25, 2.2, 0.5, 0.3],
+  [2.5, 1.09, 0.16, 0.5],
+  [0.34, 1.09, 0.16, 0.5],
+  [1.25, 0.28, 0.5, 0.16],
+] as const;
 
 /**
  * A town hall on its 3 × 3 cells, (x, y) the north-west corner of them, `cell`
  * device pixels per cell: a stone square, the hall in the country's outer
- * colour with a dome in its inner colour, and the country's flag.
+ * colour with a dome in its inner colour, steps down from its door on side
+ * `door` (0 south, 1 east, 2 west, 3 north), and the country's flag. With
+ * `open` the roof is off: the floor inside, the walls round it, and the table
+ * in the middle.
  */
-export function drawHall(ctx: CanvasRenderingContext2D, x: number, y: number, cell: number, outer: Rgb, inner: Rgb, alpha = 1): void {
+export function drawHall(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  cell: number,
+  outer: Rgb,
+  inner: Rgb,
+  alpha = 1,
+  door = 0,
+  open = false,
+): void {
   const u = cell; // one cell
+  open = open && cell >= 8;
   ctx.globalAlpha = alpha;
   // Stone square.
   ctx.beginPath();
@@ -54,36 +91,63 @@ export function drawHall(ctx: CanvasRenderingContext2D, x: number, y: number, ce
   ctx.fill();
   ctx.beginPath();
   roundRect(ctx, bx, by, bw, bh, 0.32 * u);
-  ctx.fillStyle = css(outer);
+  ctx.fillStyle = css(open ? shade(outer, 0.8) : outer);
   ctx.fill();
-  if (cell >= 5) {
+  if (open) {
+    // The roof off: a floor inside the walls, the doorway, and the round table.
+    const wall = 0.1 * u;
+    ctx.beginPath();
+    roundRect(ctx, bx + wall, by + wall, bw - 2 * wall, bh - 2 * wall, 0.24 * u);
+    const [gx, gy, gw, gh] = HALL_DOORWAYS[door] ?? HALL_DOORWAYS[0];
+    ctx.rect(x + gx * u, y + gy * u, gw * u, gh * u);
+    ctx.fillStyle = FLOOR;
+    ctx.fill();
+    const tx = x + (1 + HALL_TABLE[0]) * u;
+    const ty = y + (1 + HALL_TABLE[1]) * u;
+    ctx.beginPath();
+    ctx.arc(tx, ty + 0.05 * u, TABLE_RADIUS * u, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(70, 52, 40, 0.25)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(tx, ty, TABLE_RADIUS * u, 0, Math.PI * 2);
+    ctx.fillStyle = css(inner);
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, 0.06 * u);
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+  } else if (cell >= 5) {
     // A lighter middle of the roof.
     ctx.beginPath();
     roundRect(ctx, bx + 0.22 * u, by + 0.2 * u, bw - 0.44 * u, bh - 0.4 * u, 0.2 * u);
     ctx.fillStyle = css(shade(outer, brightness(outer) > 0.8 ? 0.92 : 1.16));
     ctx.fill();
-    // Steps down to the square on the south side.
+  }
+  if (cell >= 5) {
+    // Steps down from the door to the square.
+    const [sx, sy, sw, sh] = HALL_STEPS[door] ?? HALL_STEPS[0];
     ctx.beginPath();
-    roundRect(ctx, x + 1.18 * u, by + bh + edge - 0.04 * u, 0.64 * u, 0.3 * u, 0.08 * u);
+    roundRect(ctx, x + sx * u, y + sy * u, sw * u, sh * u, 0.08 * u);
     ctx.fillStyle = css(shade(outer, 0.5));
     ctx.fill();
   }
-  // The dome, ringed in white so it shows whatever the two colours are.
-  const dx = x + 1.5 * u;
-  const dy = by + bh / 2;
-  const r = 0.5 * u;
-  ctx.beginPath();
-  ctx.arc(dx, dy + 0.07 * u, r, 0, Math.PI * 2);
-  ctx.fillStyle = css(shade(inner, 0.6));
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(dx, dy, r, 0, Math.PI * 2);
-  ctx.fillStyle = css(inner);
-  ctx.fill();
-  if (cell >= 4) {
-    ctx.lineWidth = Math.max(1, 0.08 * u);
-    ctx.strokeStyle = '#ffffff';
-    ctx.stroke();
+  if (!open) {
+    // The dome, ringed in white so it shows whatever the two colours are.
+    const dx = x + 1.5 * u;
+    const dy = by + bh / 2;
+    const r = 0.5 * u;
+    ctx.beginPath();
+    ctx.arc(dx, dy + 0.07 * u, r, 0, Math.PI * 2);
+    ctx.fillStyle = css(shade(inner, 0.6));
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(dx, dy, r, 0, Math.PI * 2);
+    ctx.fillStyle = css(inner);
+    ctx.fill();
+    if (cell >= 4) {
+      ctx.lineWidth = Math.max(1, 0.08 * u);
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+    }
   }
   if (cell >= 6) {
     // The flag over the north-east corner: a short pole and two stripes.
@@ -140,7 +204,15 @@ export interface CellSpot {
  * `built` are the plots with a building (homes on residential plots, shops
  * on commercial ones). Far away the zone is a patch of colour.
  */
-export function drawZone(ctx: CanvasRenderingContext2D, kind: 1 | 2, plots: CellSpot[], built: CellSpot[], cell: number, scale: number): void {
+export function drawZone(
+  ctx: CanvasRenderingContext2D,
+  kind: 1 | 2,
+  plots: CellSpot[],
+  built: CellSpot[],
+  cell: number,
+  scale: number,
+  open = false,
+): void {
   if (!plots.length) return;
   const style = ZONE_STYLE[kind];
   if (cell < 6 * scale) {
@@ -184,41 +256,77 @@ export function drawZone(ctx: CanvasRenderingContext2D, kind: 1 | 2, plots: Cell
     ctx.fill(blocks);
     return;
   }
-  if (kind === 1) drawHomes(ctx, built, cell);
-  else drawShops(ctx, built, cell);
+  if (kind === 1) drawHomes(ctx, built, cell, open);
+  else drawShops(ctx, built, cell, open);
 }
 
-/** Where a level 1 home stands on its cell: a small block, a touch north of the middle. */
-const HOME_BOX = { x: 0.23, y: 0.2, w: 0.54, h: 0.5, edge: 0.08 };
-
-/** Level 1 homes: a small block with a plain roof in a warm colour and a ridge along it. */
-function drawHomes(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: number): void {
+/**
+ * Level 1 homes: a small block with a plain roof in a warm colour and a ridge
+ * along it. With `open` the roof is off: two beds along the back wall and a
+ * doorway in the front one.
+ */
+function drawHomes(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: number, open: boolean): void {
   const edges = new Path2D();
   const roofs = ROOFS.map(() => new Path2D());
   const ridges = new Path2D();
+  const floors = new Path2D();
+  const pillows = new Path2D();
   const { x: bx, y: by, w, h, edge } = HOME_BOX;
+  const wall = 0.045 * cell;
   for (const c of cells) {
     const x = c.x + bx * cell;
     const y = c.y + by * cell;
     edges.rect(x, y + edge * cell, w * cell, h * cell);
-    roundRect(roofs[cellHash(c.col, c.row) % ROOFS.length], x, y, w * cell, h * cell, 0.06 * cell);
-    ridges.rect(x + 0.06 * cell, y + (h / 2 - 0.02) * cell, (w - 0.12) * cell, 0.04 * cell);
+    if (!open) {
+      roundRect(roofs[cellHash(c.col, c.row) % ROOFS.length], x, y, w * cell, h * cell, 0.06 * cell);
+      ridges.rect(x + 0.06 * cell, y + (h / 2 - 0.02) * cell, (w - 0.12) * cell, 0.04 * cell);
+      continue;
+    }
+    floors.rect(x + wall, y + wall, w * cell - 2 * wall, h * cell - 2 * wall);
+    floors.rect(c.x + 0.43 * cell, y + h * cell - wall - 1, 0.14 * cell, wall + 2);
+    // Two beds under blankets in the roof's colour, pillows at the wall.
+    const blankets = roofs[cellHash(c.col, c.row) % ROOFS.length];
+    for (const left of [0.29, 0.55]) {
+      roundRect(blankets, c.x + left * cell, c.y + 0.27 * cell, 0.16 * cell, 0.15 * cell, 0.03 * cell);
+      pillows.rect(c.x + (left + 0.02) * cell, c.y + 0.28 * cell, 0.12 * cell, 0.04 * cell);
+    }
   }
   ctx.fillStyle = 'rgba(70, 52, 40, 0.55)';
   ctx.fill(edges);
+  if (open) {
+    // The walls, then the floor inside them.
+    const walls = new Path2D();
+    for (const c of cells) walls.rect(c.x + bx * cell, c.y + by * cell, w * cell, h * cell);
+    ctx.fillStyle = '#9b6f52';
+    ctx.fill(walls);
+    ctx.fillStyle = FLOOR;
+    ctx.fill(floors);
+  }
   roofs.forEach((roof, i) => {
     ctx.fillStyle = css(ROOFS[i]);
     ctx.fill(roof);
   });
+  if (open) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fill(pillows);
+    return;
+  }
   ctx.fillStyle = 'rgba(80, 40, 25, 0.28)';
   ctx.fill(ridges);
 }
 
-function drawShops(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: number): void {
+/**
+ * Shops: a flat white roof with a blue awning along the street side. With
+ * `open` the roof is off: the counter along the back wall and a doorway in
+ * the front one.
+ */
+function drawShops(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: number, open: boolean): void {
   const edges = new Path2D();
   const roofs = new Path2D();
   const awnings = new Path2D();
   const units = new Path2D();
+  const floors = new Path2D();
+  const wall = 0.045 * cell;
   for (const c of cells) {
     const h = cellHash(c.col, c.row);
     const w = (0.66 + ((h >>> 4) % 2) * 0.06) * cell;
@@ -228,6 +336,14 @@ function drawShops(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: numbe
     const edge = 0.08 * cell;
     edges.rect(x, y + edge, w, d);
     roofs.rect(x, y, w, d);
+    if (open) {
+      floors.rect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
+      floors.rect(c.x + 0.42 * cell, y + d - wall - 1, 0.16 * cell, wall + 2);
+      // The awning's front, and the counter along the back wall.
+      awnings.rect(x, y + d, w, edge);
+      units.rect(x + 0.08 * w, y + wall + 0.03 * cell, 0.84 * w, 0.09 * cell);
+      continue;
+    }
     // Awning along the street side, and a box on the roof.
     awnings.rect(x, y + d - 0.13 * cell, w, 0.13 * cell + edge);
     const ux = x + ((h >>> 8) & 1 ? 0.12 * cell : w - 0.3 * cell);
@@ -235,11 +351,15 @@ function drawShops(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: numbe
   }
   ctx.fillStyle = 'rgba(40, 60, 90, 0.5)';
   ctx.fill(edges);
-  ctx.fillStyle = '#f5f7fa';
+  ctx.fillStyle = open ? '#8da2b8' : '#f5f7fa';
   ctx.fill(roofs);
+  if (open) {
+    ctx.fillStyle = SHOP_FLOOR;
+    ctx.fill(floors);
+  }
   ctx.fillStyle = '#3f86de';
   ctx.fill(awnings);
-  ctx.fillStyle = '#c9d3de';
+  ctx.fillStyle = open ? '#2f6fbf' : '#c9d3de';
   ctx.fill(units);
 }
 
@@ -262,63 +382,13 @@ export function drawHomeSites(ctx: CanvasRenderingContext2D, sites: (CellSpot & 
     ctx.strokeRect(x, y, w * cell, h * cell);
     ctx.setLineDash([]);
     if (cell < 10 * scale) continue;
-    const barY = s.y + 0.8 * cell;
+    // Above the site: the builder works in front of it.
+    const barY = s.y + 0.09 * cell;
     ctx.fillStyle = 'rgba(40, 50, 60, 0.25)';
     ctx.fillRect(x, barY, w * cell, 0.07 * cell);
     ctx.fillStyle = '#45a85a';
     ctx.fillRect(x, barY, w * cell * s.progress, 0.07 * cell);
   }
-}
-
-/**
- * Who is inside: a ring per place in a building, filled in the job's colour
- * of whoever is in. `places` lists, per building, where its rings go (device
- * pixels) and the jobs of those inside.
- */
-export function drawPlaces(ctx: CanvasRenderingContext2D, places: { points: [number, number][]; jobs: number[] }[], r: number): void {
-  const rings = new Path2D();
-  const byJob = JOB_COLORS.map(() => new Path2D());
-  for (const { points, jobs } of places) {
-    points.forEach(([x, y], k) => {
-      const job = jobs[k];
-      const path = job === undefined ? rings : byJob[job] ?? byJob[0];
-      path.moveTo(x + r, y);
-      path.arc(x, y, r, 0, Math.PI * 2);
-    });
-  }
-  ctx.lineWidth = Math.max(1, r * 0.5);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-  ctx.fill(rings);
-  ctx.stroke(rings);
-  byJob.forEach((dots, job) => {
-    ctx.strokeStyle = '#ffffff';
-    ctx.stroke(dots);
-    ctx.fillStyle = JOB_COLORS[job];
-    ctx.fill(dots);
-  });
-}
-
-/** The places (ring centres) of a level 1 home on its cell: two, side by side on the roof. */
-export const homePlaces = (x: number, y: number, cell: number): [number, number][] => [
-  [x + 0.39 * cell, y + 0.45 * cell],
-  [x + 0.61 * cell, y + 0.45 * cell],
-];
-
-/** The places of a shop on its cell: up to three in a row on the roof. */
-export const shopPlaces = (x: number, y: number, cell: number, n: number): [number, number][] =>
-  Array.from({ length: Math.min(3, n) }, (_, k) => [x + (0.3 + 0.2 * k) * cell, y + 0.42 * cell] as [number, number]);
-
-/**
- * The places of a town hall, (x, y) the north-west corner of its 3 × 3 cells:
- * four rings for the founders along the bottom of the roof, and room for
- * five more (workers) along the top.
- */
-export function hallPlaces(x: number, y: number, cell: number, n: number): [number, number][] {
-  const out: [number, number][] = [];
-  for (let k = 0; k < 4; k++) out.push([x + (0.75 + 0.5 * k) * cell, y + 2.04 * cell]);
-  for (let k = 0; k < Math.min(5, n - 4); k++) out.push([x + (0.72 + 0.34 * k) * cell, y + 0.66 * cell]);
-  return out;
 }
 
 /** Colours of people by job (unemployed, transport, building, workers); the town hall window uses the same. */
@@ -332,12 +402,16 @@ export interface PersonSpot {
   carry: boolean;
   work: boolean;
   alpha: number;
+  /** How big, as a share of the usual (smaller indoors), and how high in their step (0–1) while walking. */
+  size: number;
+  bob: number;
 }
 
 /**
  * People: round figures in their job's colour, ringed in white, with a soft
- * shadow under each, `r` device pixels in radius. Carriers hold a crate,
- * builders at work bob up and down. `time` is in seconds.
+ * shadow under each, `r` device pixels in radius. They bob along as they
+ * walk, carriers hold a crate, builders at work hammer away. `time` is in
+ * seconds.
  */
 export function drawPeople(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: number, time: number, fade = 1): void {
   if (!people.length) return;
@@ -356,16 +430,19 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const shadows = new Path2D();
   const byJob = JOB_COLORS.map(() => new Path2D());
   const crates = new Path2D();
-  const off = 0.35 * r;
   for (const p of people) {
-    // Builders hammer away: a quick bob.
-    const y = p.work ? p.y - Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * r : p.y;
-    shadows.moveTo(p.x + r * 1.15, p.y + off);
-    shadows.arc(p.x, p.y + off, r * 1.15, 0, Math.PI * 2);
+    const s = r * p.size;
+    // A hop with every step; builders hammer away with a quicker one.
+    const lift = p.work ? Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * s : p.bob * 0.32 * s;
+    const y = p.y - lift;
+    // The shadow stays on the ground, a touch smaller while they are up.
+    const sr = s * (1.15 - 0.12 * (lift / s));
+    shadows.moveTo(p.x + sr, p.y + 0.35 * s);
+    shadows.arc(p.x, p.y + 0.35 * s, sr, 0, Math.PI * 2);
     const dots = byJob[p.job] ?? byJob[0];
-    dots.moveTo(p.x + r, y);
-    dots.arc(p.x, y, r, 0, Math.PI * 2);
-    if (p.carry) crates.rect(p.x + 0.35 * r, y - 1.35 * r, 1.1 * r, 1.1 * r);
+    dots.moveTo(p.x + s, y);
+    dots.arc(p.x, y, s, 0, Math.PI * 2);
+    if (p.carry) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
   }
   ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
   ctx.fill(shadows);
