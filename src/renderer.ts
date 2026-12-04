@@ -1,4 +1,4 @@
-import { css, drawHall, drawPeople, drawZone, roundRect, ZONE_STYLE } from './art';
+import { cellHash, css, drawHall, drawPeople, drawZone, roundRect, ZONE_STYLE } from './art';
 import type { Camera } from './camera';
 import {
   COARSE_STEP,
@@ -71,8 +71,14 @@ const BUDGET_MS = 6;
 /** The coarsest sampling: one sample per this many cells along each side. */
 const MAX_STEP = 512;
 /** Mountains above this share of the height levels are white with snow. */
-const SNOW_SHARE = 0.45;
+const SNOW_SHARE = 0.55;
 const SNOW: Rgb = [0.97, 0.98, 1.0];
+const ROCK: Rgb = [0.6, 0.57, 0.52];
+const SAND_ROCK: Rgb = [0.74, 0.6, 0.44];
+/** Mountain peaks are drawn this many CSS pixels apart or more: one per block of cells that wide. */
+const PEAK_SPACING = 26;
+/** Peaks show from this zoom (CSS pixels per cell) on. */
+const PEAKS_MIN_ZOOM = 0.7;
 const HALF = (HALL_SIZE - 1) / 2;
 const RADIUS = Math.floor(Math.sqrt(TERRITORY_R2));
 /** Cells either side of a territory's middle column, for each row from the hall's row - RADIUS down. */
@@ -180,6 +186,7 @@ export class MapRenderer {
     ctx.restore();
 
     this.drawGrid(camera, zoom, scale, X, Y);
+    this.drawPeaks(camera, zoom, X, Y);
     const halls = hallsInView(camera, scene.halls, TERRITORY_RADIUS + 1);
     // Thin two-coloured borders: about 3 CSS pixels close up, never under 2 device pixels.
     const border = Math.min(3.5 * scale, Math.max(2, 0.14 * zoom));
@@ -229,7 +236,9 @@ export class MapRenderer {
       const biome = code > 3 ? code - 3 : code;
       let c = biome === 1 ? palette.grass : biome === 2 ? palette.desert : biome === 3 ? palette.tundra : palette.sea;
       if (code > 3) {
-        c = c.map((v) => v * 0.874) as Rgb; // mountains a shade darker
+        // Mountains: the biome's colour turned to bare rock.
+        const rock = biome === 2 ? SAND_ROCK : ROCK;
+        c = c.map((v, i) => v * 0.55 + rock[i] * 0.45) as Rgb;
         if (biome !== 2 && Math.floor(b / CODES) > snowLevel) c = SNOW; // snowy summits
       }
       const [r, g, bl] = c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255));
@@ -375,6 +384,106 @@ export class MapRenderer {
       this.pieces.delete(key);
       if (this.spare.length < 64) this.spare.push(piece.canvas);
     }
+  }
+
+  /**
+   * Sharp peaks over mountains, a sunny and a shaded slope each, with snow
+   * caps up high: one peak per block of cells, blocks sized so peaks stay
+   * about the same size on screen. Higher ground carries more and bigger peaks.
+   */
+  private drawPeaks(camera: Camera, zoom: number, X: (c: number) => number, Y: (r: number) => number): void {
+    const alpha = smoothstep(PEAKS_MIN_ZOOM, PEAKS_MIN_ZOOM * 1.8, camera.zoom);
+    if (alpha <= 0) return;
+    // Cells per block: a power of two, so blocks only change when the zoom doubles.
+    // Never more than one peak per two cells: close up a mountain is a few big peaks, not a pattern.
+    let span = 2;
+    while (span * camera.zoom < PEAK_SPACING) span *= 2;
+    const blockPx = span * zoom;
+    const halfW = this.canvas.width / 2 / zoom;
+    const halfH = this.canvas.height / 2 / zoom;
+    const bx0 = Math.floor((camera.x - halfW) / span) - 1;
+    const bx1 = Math.floor((camera.x + halfW) / span) + 1;
+    const by0 = Math.max(0, Math.floor((camera.y - halfH) / span) - 1);
+    const by1 = Math.min(Math.ceil(GRID_ROWS / span) - 1, Math.floor((camera.y + halfH) / span) + 1);
+    const blocksAround = GRID_COLS / span;
+    const snowCap = 0.36 * HEIGHT_LEVELS;
+    const { ctx } = this;
+    ctx.globalAlpha = alpha;
+    // One row of blocks at a time, north to south, so nearer (southern) peaks cover the feet of those behind.
+    for (let by = by0; by <= by1; by++) {
+      // Paths are made only for the colours this row uses.
+      const paths: Record<'light' | 'dark' | 'sandLight' | 'sandDark' | 'snow' | 'snowDark', Path2D | null> = {
+        light: null, dark: null, sandLight: null, sandDark: null, snow: null, snowDark: null,
+      };
+      const get = (k: keyof typeof paths) => (paths[k] ??= new Path2D());
+      for (let bx = bx0; bx <= bx1; bx++) {
+        const wrapped = ((bx % blocksAround) + blocksAround) % blocksAround;
+        const h = cellHash(wrapped * 31 + span, by * 131 + span);
+        const col = bx * span + Math.floor(span * (0.1 + 0.8 * ((h & 255) / 255)));
+        const row = Math.min(GRID_ROWS - 1, by * span + Math.floor(span * (0.1 + 0.8 * (((h >>> 8) & 255) / 255))));
+        const b = this.land.sampleByte(((col % GRID_COLS) + GRID_COLS) % GRID_COLS, row, span);
+        const code = b % CODES;
+        if (code < 4) continue;
+        const level = (b / CODES) | 0;
+        const t = Math.min(1, level / 18); // 0 in the foothills, 1 on the highest ridges
+        // Foothills: peaks here and there; high ground: everywhere.
+        if (((h >>> 16) & 127) >= 50 + 64 * t) continue;
+        const size = blockPx * (0.5 + 0.5 * t) * (0.9 + ((h >>> 24) & 15) / 75);
+        const x = X(col + 0.5);
+        const base = Y(row + 0.5) + size * 0.42;
+        const top = base - size * 0.9;
+        const left = x - size / 2;
+        const right = x + size / 2;
+        const mid = x + size * 0.1; // the ridge meets the ground right of the middle: more shade than sun
+        const sand = code === 5;
+        const lit = get(sand ? 'sandLight' : 'light');
+        const shaded = get(sand ? 'sandDark' : 'dark');
+        lit.moveTo(x, top);
+        lit.lineTo(left, base);
+        lit.lineTo(mid, base);
+        lit.closePath();
+        // The whole peak in shade, then its sunny side over it: no seam between the halves.
+        shaded.moveTo(x, top);
+        shaded.lineTo(left, base);
+        shaded.lineTo(right, base);
+        shaded.closePath();
+        if (sand || level < snowCap) continue;
+        // A snow cap with a jagged lower edge, bigger the higher the peak.
+        const k = 0.3 + 0.2 * Math.min(1, (level - snowCap) / 8);
+        const capY = top + (base - top) * k;
+        const capL = x + (left - x) * k;
+        const capR = x + (right - x) * k;
+        const capM = x + (mid - x) * k;
+        const notch = size * 0.06;
+        const snow = get('snow');
+        snow.moveTo(x, top);
+        snow.lineTo(capL, capY);
+        snow.lineTo((capL + capM) / 2, capY - notch);
+        snow.lineTo(capM, capY + notch * 0.5);
+        snow.closePath();
+        const snowDark = get('snowDark');
+        snowDark.moveTo(x, top);
+        snowDark.lineTo(capL, capY);
+        snowDark.lineTo((capL + capM) / 2, capY - notch);
+        snowDark.lineTo(capM, capY + notch * 0.5);
+        snowDark.lineTo((capM + capR) / 2, capY - notch);
+        snowDark.lineTo(capR, capY);
+        snowDark.closePath();
+      }
+      for (const [path, color] of [
+        [paths.dark, '#7b7368'],
+        [paths.light, '#b7b0a4'],
+        [paths.sandDark, '#a9845a'],
+        [paths.sandLight, '#e0c293'],
+        [paths.snowDark, '#d2dce8'],
+        [paths.snow, '#ffffff'],
+      ] as const) {
+        if (!path) continue;
+        ctx.fillStyle = color;
+        ctx.fill(path);
+      }
+    }
+    ctx.globalAlpha = 1;
   }
 
   /** Close up: thin darker lines along the edges of land cells, the streets people walk. */
