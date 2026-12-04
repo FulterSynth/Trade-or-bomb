@@ -1,4 +1,4 @@
-import { cellHash, css, drawHall, drawPeople, drawZone, roundRect, ZONE_STYLE } from './art';
+import { css, drawHall, drawPeople, drawZone, roundRect, ZONE_STYLE } from './art';
 import type { Camera } from './camera';
 import {
   COARSE_STEP,
@@ -71,14 +71,15 @@ const BUDGET_MS = 6;
 /** The coarsest sampling: one sample per this many cells along each side. */
 const MAX_STEP = 512;
 /** Mountains above this share of the height levels are white with snow. */
-const SNOW_SHARE = 0.55;
+const SNOW_SHARE = 0.6;
 const SNOW: Rgb = [0.97, 0.98, 1.0];
-const ROCK: Rgb = [0.6, 0.57, 0.52];
+const ROCK: Rgb = [0.6, 0.57, 0.54];
 const SAND_ROCK: Rgb = [0.74, 0.6, 0.44];
-/** Mountain peaks are drawn this many CSS pixels apart or more: one per block of cells that wide. */
-const PEAK_SPACING = 26;
-/** Peaks show from this zoom (CSS pixels per cell) on. */
-const PEAKS_MIN_ZOOM = 0.7;
+/** Height levels per step of a mountain's terraces: each step a shade lighter than the one below. */
+const TERRACE = 3;
+/** The rock along the edge of a mountain range: a thick dark rim around it. */
+const RIM: Rgb = [0.34, 0.31, 0.29];
+const SAND_RIM: Rgb = [0.5, 0.38, 0.26];
 const HALF = (HALL_SIZE - 1) / 2;
 const RADIUS = Math.floor(Math.sqrt(TERRITORY_R2));
 /** Cells either side of a territory's middle column, for each row from the hall's row - RADIUS down. */
@@ -129,8 +130,10 @@ export class MapRenderer {
   private readonly spare: HTMLCanvasElement[] = [];
   private readonly image = new ImageData(PIECE, PIECE);
   private readonly pixels = new Uint32Array(this.image.data.buffer);
-  private readonly row = new Uint8Array(PIECE);
+  private readonly rows = Array.from({ length: 7 }, () => new Uint8Array(PIECE + 6));
   private readonly colors = new Uint32Array(256);
+  /** Colours of mountain cells on the edge of their range. */
+  private readonly rimColors = new Uint32Array(256);
   private readonly people = new People();
   private colorsKey = '';
   private frame = 0;
@@ -185,8 +188,8 @@ export class MapRenderer {
     this.drawLand(camera, zoom, X, Y);
     ctx.restore();
 
+    this.drawRelief(camera, zoom, scale, X, Y);
     this.drawGrid(camera, zoom, scale, X, Y);
-    this.drawPeaks(camera, zoom, X, Y);
     const halls = hallsInView(camera, scene.halls, TERRITORY_RADIUS + 1);
     // Thin two-coloured borders: about 3 CSS pixels close up, never under 2 device pixels.
     const border = Math.min(3.5 * scale, Math.max(2, 0.14 * zoom));
@@ -236,13 +239,19 @@ export class MapRenderer {
       const biome = code > 3 ? code - 3 : code;
       let c = biome === 1 ? palette.grass : biome === 2 ? palette.desert : biome === 3 ? palette.tundra : palette.sea;
       if (code > 3) {
-        // Mountains: the biome's colour turned to bare rock.
+        // Mountains: bare rock in terraces, each higher step a shade lighter; snow on top.
+        const level = Math.floor(b / CODES);
         const rock = biome === 2 ? SAND_ROCK : ROCK;
-        c = c.map((v, i) => v * 0.55 + rock[i] * 0.45) as Rgb;
-        if (biome !== 2 && Math.floor(b / CODES) > snowLevel) c = SNOW; // snowy summits
+        const lift = 0.78 + 0.075 * Math.floor(level / TERRACE);
+        c = c.map((v, i) => (v * 0.15 + rock[i] * 0.85) * lift) as Rgb;
+        if (biome !== 2 && level > snowLevel) c = SNOW; // snowy summits
       }
-      const [r, g, bl] = c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255));
-      this.colors[b] = ((255 << 24) | (bl << 16) | (g << 8) | r) >>> 0;
+      const pack = (c: Rgb) => {
+        const [r, g, bl] = c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255));
+        return ((255 << 24) | (bl << 16) | (g << 8) | r) >>> 0;
+      };
+      this.colors[b] = pack(c);
+      this.rimColors[b] = code > 3 ? pack(biome === 2 ? SAND_RIM : RIM) : this.colors[b];
     }
   }
 
@@ -350,19 +359,45 @@ export class MapRenderer {
     const { pixels, colors, land } = this;
     const col0 = tx * PIECE * step;
     const row0 = ty * PIECE * step;
-    if (step === 1) {
-      for (let r = 0; r < h; r++) {
-        land.readRow(row0 + r, col0, w, this.row);
-        const at = r * PIECE;
-        for (let k = 0; k < w; k++) pixels[at + k] = colors[this.row[k]];
+    // Rows are read with `pad` extra samples either side, and `pad` rows above
+    // and below are kept, so mountain cells near the edge of their range can
+    // take the rim colour: a thick rim three samples wide.
+    const { rimColors } = this;
+    const half = step >> 1;
+    const pad = 3;
+    const read = (r: number, out: Uint8Array) => {
+      if (step === 1) {
+        land.readRow(Math.min(GRID_ROWS - 1, Math.max(0, row0 + r)), col0 - pad, w + 2 * pad, out);
+        return;
       }
-    } else {
-      const half = step >> 1;
-      for (let r = 0; r < h; r++) {
-        const row = Math.min(GRID_ROWS - 1, row0 + r * step + half);
-        const at = r * PIECE;
-        for (let k = 0; k < w; k++) pixels[at + k] = colors[land.sampleByte(col0 + k * step + half, row, step)];
+      const row = Math.min(GRID_ROWS - 1, Math.max(0, row0 + r * step + half));
+      for (let k = -pad; k < w + pad; k++) {
+        let col = col0 + k * step + half;
+        if (col < 0) col += GRID_COLS;
+        else if (col >= GRID_COLS) col -= GRID_COLS;
+        out[k + pad] = land.sampleByte(col, row, step);
       }
+    };
+    const ring = this.rows;
+    for (let i = -pad; i < pad; i++) read(i, ring[i + pad]);
+    const flat = (b: number) => b % CODES < 4;
+    for (let r = 0; r < h; r++) {
+      read(r + pad, ring[2 * pad]);
+      const mid = ring[pad];
+      const at = r * PIECE;
+      for (let k = 0; k < w; k++) {
+        const b = mid[k + pad];
+        if (flat(b)) {
+          pixels[at + k] = colors[b];
+          continue;
+        }
+        let edge = false;
+        for (let d = 1; d <= pad && !edge; d++) {
+          edge = flat(ring[pad - d][k + pad]) || flat(ring[pad + d][k + pad]) || flat(mid[k + pad - d]) || flat(mid[k + pad + d]);
+        }
+        pixels[at + k] = edge ? rimColors[b] : colors[b];
+      }
+      ring.push(ring.shift()!);
     }
     if (!piece) {
       const canvas = this.spare.pop() ?? document.createElement('canvas');
@@ -387,102 +422,83 @@ export class MapRenderer {
   }
 
   /**
-   * Sharp peaks over mountains, a sunny and a shaded slope each, with snow
-   * caps up high: one peak per block of cells, blocks sized so peaks stay
-   * about the same size on screen. Higher ground carries more and bigger peaks.
+   * Close up, over mountains: a line along every step between height terraces,
+   * lit from the north-west (a step down to the south or east casts a dark
+   * line, one down to the north or west catches a light one), and a dark
+   * line around the range.
    */
-  private drawPeaks(camera: Camera, zoom: number, X: (c: number) => number, Y: (r: number) => number): void {
-    const alpha = smoothstep(PEAKS_MIN_ZOOM, PEAKS_MIN_ZOOM * 1.8, camera.zoom);
+  private drawRelief(camera: Camera, zoom: number, scale: number, X: (c: number) => number, Y: (r: number) => number): void {
+    const alpha = smoothstep(1.8 * scale, 3.5 * scale, zoom);
     if (alpha <= 0) return;
-    // Cells per block: a power of two, so blocks only change when the zoom doubles.
-    // Never more than one peak per two cells: close up a mountain is a few big peaks, not a pattern.
-    let span = 2;
-    while (span * camera.zoom < PEAK_SPACING) span *= 2;
-    const blockPx = span * zoom;
     const halfW = this.canvas.width / 2 / zoom;
     const halfH = this.canvas.height / 2 / zoom;
-    const bx0 = Math.floor((camera.x - halfW) / span) - 1;
-    const bx1 = Math.floor((camera.x + halfW) / span) + 1;
-    const by0 = Math.max(0, Math.floor((camera.y - halfH) / span) - 1);
-    const by1 = Math.min(Math.ceil(GRID_ROWS / span) - 1, Math.floor((camera.y + halfH) / span) + 1);
-    const blocksAround = GRID_COLS / span;
-    const snowCap = 0.36 * HEIGHT_LEVELS;
-    const { ctx } = this;
-    ctx.globalAlpha = alpha;
-    // One row of blocks at a time, north to south, so nearer (southern) peaks cover the feet of those behind.
-    for (let by = by0; by <= by1; by++) {
-      // Paths are made only for the colours this row uses.
-      const paths: Record<'light' | 'dark' | 'sandLight' | 'sandDark' | 'snow' | 'snowDark', Path2D | null> = {
-        light: null, dark: null, sandLight: null, sandDark: null, snow: null, snowDark: null,
-      };
-      const get = (k: keyof typeof paths) => (paths[k] ??= new Path2D());
-      for (let bx = bx0; bx <= bx1; bx++) {
-        const wrapped = ((bx % blocksAround) + blocksAround) % blocksAround;
-        const h = cellHash(wrapped * 31 + span, by * 131 + span);
-        const col = bx * span + Math.floor(span * (0.1 + 0.8 * ((h & 255) / 255)));
-        const row = Math.min(GRID_ROWS - 1, by * span + Math.floor(span * (0.1 + 0.8 * (((h >>> 8) & 255) / 255))));
-        const b = this.land.sampleByte(((col % GRID_COLS) + GRID_COLS) % GRID_COLS, row, span);
-        const code = b % CODES;
-        if (code < 4) continue;
-        const level = (b / CODES) | 0;
-        const t = Math.min(1, level / 18); // 0 in the foothills, 1 on the highest ridges
-        // Foothills: peaks here and there; high ground: everywhere.
-        if (((h >>> 16) & 127) >= 50 + 64 * t) continue;
-        const size = blockPx * (0.5 + 0.5 * t) * (0.9 + ((h >>> 24) & 15) / 75);
-        const x = X(col + 0.5);
-        const base = Y(row + 0.5) + size * 0.42;
-        const top = base - size * 0.9;
-        const left = x - size / 2;
-        const right = x + size / 2;
-        const mid = x + size * 0.1; // the ridge meets the ground right of the middle: more shade than sun
-        const sand = code === 5;
-        const lit = get(sand ? 'sandLight' : 'light');
-        const shaded = get(sand ? 'sandDark' : 'dark');
-        lit.moveTo(x, top);
-        lit.lineTo(left, base);
-        lit.lineTo(mid, base);
-        lit.closePath();
-        // The whole peak in shade, then its sunny side over it: no seam between the halves.
-        shaded.moveTo(x, top);
-        shaded.lineTo(left, base);
-        shaded.lineTo(right, base);
-        shaded.closePath();
-        if (sand || level < snowCap) continue;
-        // A snow cap with a jagged lower edge, bigger the higher the peak.
-        const k = 0.3 + 0.2 * Math.min(1, (level - snowCap) / 8);
-        const capY = top + (base - top) * k;
-        const capL = x + (left - x) * k;
-        const capR = x + (right - x) * k;
-        const capM = x + (mid - x) * k;
-        const notch = size * 0.06;
-        const snow = get('snow');
-        snow.moveTo(x, top);
-        snow.lineTo(capL, capY);
-        snow.lineTo((capL + capM) / 2, capY - notch);
-        snow.lineTo(capM, capY + notch * 0.5);
-        snow.closePath();
-        const snowDark = get('snowDark');
-        snowDark.moveTo(x, top);
-        snowDark.lineTo(capL, capY);
-        snowDark.lineTo((capL + capM) / 2, capY - notch);
-        snowDark.lineTo(capM, capY + notch * 0.5);
-        snowDark.lineTo((capM + capR) / 2, capY - notch);
-        snowDark.lineTo(capR, capY);
-        snowDark.closePath();
-      }
-      for (const [path, color] of [
-        [paths.dark, '#7b7368'],
-        [paths.light, '#b7b0a4'],
-        [paths.sandDark, '#a9845a'],
-        [paths.sandLight, '#e0c293'],
-        [paths.snowDark, '#d2dce8'],
-        [paths.snow, '#ffffff'],
-      ] as const) {
-        if (!path) continue;
-        ctx.fillStyle = color;
-        ctx.fill(path);
+    const c0 = Math.floor(camera.x - halfW) - 1;
+    const r0 = Math.max(0, Math.floor(camera.y - halfH) - 1);
+    const r1 = Math.min(GRID_ROWS - 1, Math.floor(camera.y + halfH) + 1);
+    const count = Math.floor(camera.x + halfW) + 1 - c0 + 1;
+    const rows = r1 - r0 + 1;
+    if (rows <= 0) return;
+    // Terrace of each cell on screen: -1 off the mountains.
+    const step = new Int8Array(rows * count);
+    const bytes = new Uint8Array(count);
+    let any = false;
+    for (let r = 0; r < rows; r++) {
+      this.land.readRow(r0 + r, c0, count, bytes);
+      for (let k = 0; k < count; k++) {
+        const b = bytes[k];
+        const m = b % CODES > 3;
+        step[r * count + k] = m ? Math.floor(b / CODES / TERRACE) : -1;
+        any ||= m;
       }
     }
+    if (!any) return;
+    const dark = new Path2D();
+    const shadow = new Path2D();
+    const light = new Path2D();
+    const rim = new Path2D();
+    const w = Math.min(4 * scale, Math.max(1.5 * scale, 0.2 * zoom));
+    const band = Math.max(w, 0.4 * zoom);
+    // Edges between horizontal neighbours (a vertical line at x) and vertical ones (a horizontal line at y).
+    for (let r = 0; r < rows; r++) {
+      const y = Y(r0 + r);
+      for (let k = 0; k < count; k++) {
+        const s = step[r * count + k];
+        const x = X(c0 + k);
+        if (k + 1 < count) {
+          const e = step[r * count + k + 1];
+          if (s !== e) {
+            if (s < 0 || e < 0) rim.rect(x + zoom - w / 2, y, w, zoom);
+            else if (s > e) {
+              // Down to the east: a line at the foot of the step and a soft shadow over the lower terrace.
+              dark.rect(x + zoom, y, w, zoom);
+              shadow.rect(x + zoom, y, band, zoom);
+            }
+            else light.rect(x + zoom - w, y, w, zoom); // down to the west: light on the lower side
+          }
+        }
+        if (r + 1 < rows) {
+          const e = step[(r + 1) * count + k];
+          if (s !== e) {
+            if (s < 0 || e < 0) rim.rect(x, y + zoom - w / 2, zoom, w);
+            else if (s > e) {
+              dark.rect(x, y + zoom, zoom, w); // down to the south
+              shadow.rect(x, y + zoom, zoom, band);
+            }
+            else light.rect(x, y + zoom - w, zoom, w); // down to the north
+          }
+        }
+      }
+    }
+    const { ctx } = this;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = 'rgba(40, 32, 26, 0.2)';
+    ctx.fill(shadow);
+    ctx.fillStyle = 'rgba(40, 32, 26, 0.45)';
+    ctx.fill(dark);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.fill(light);
+    ctx.fillStyle = 'rgba(40, 32, 26, 0.6)';
+    ctx.fill(rim);
     ctx.globalAlpha = 1;
   }
 
