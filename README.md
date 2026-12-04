@@ -33,7 +33,9 @@ GitHub Pages віддає зібраний сайт з кореня гілки `
 Правила бази (`database.rules.json`) самі стежать за правилами гри: кожен гравець засновує лише одну країну разом з першою ратушею, ратуші не стають ближче, ніж дозволяють території, золото й назву не можна підправити, а стерти мапу може лише `Fulter`. Після зміни налаштувань у `src/config.ts`:
 
 1. `npm run rules` перезаписує `database.rules.json`.
-2. Firebase console → Realtime Database → Rules: вставити вміст файлу й натиснути Publish.
+2. Firebase console → Realtime Database → Rules: замінити там вузли `halls` і `countries` на ті, що у файлі, й натиснути Publish.
+
+Увага: та сама база має правила ще однієї гри (`profiles`, `nicknames`, `saves`, `leaderboard`, `islands`, `neighbours`, `help`). Не вставляйте файл цілком і не запускайте `firebase deploy --only database`, бо це зітре її правила.
 
 Перевірити правила локально, без справжньої бази:
 
