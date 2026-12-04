@@ -1,4 +1,4 @@
-import { css, drawHall, drawPeople, drawZone, roundRect, ZONE_STYLE } from './art';
+import { css, drawHall, drawPeople, drawRoads, drawZone, roundRect, ZONE_STYLE } from './art';
 import type { Camera } from './camera';
 import {
   COARSE_STEP,
@@ -14,10 +14,10 @@ import {
 } from './config';
 import type { Cell } from './grid';
 import { LandMask } from './land';
-import { People } from './people';
+import { type Jobs, People } from './people';
 import { wrapDx } from './territory';
 import { tilesInView } from './view-tiles';
-import { type CellRect, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { type CellRect, ROAD, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // The map, drawn flat from straight above on the plain 2D canvas. The land is
 // cut into small pictures of 64 × 64 samples, each sample one cell or, zoomed
@@ -36,6 +36,8 @@ export interface HallDraw {
   /** Inner colour: the border's inner side, the faint fill, the dome, the flag's lower half. */
   inner: Rgb;
   zones: ZoneGrid | null;
+  /** How many of its people do each job. */
+  jobs: Jobs | null;
 }
 
 /** What the game puts on the map besides the land itself. */
@@ -621,36 +623,44 @@ export class MapRenderer {
     }
   }
 
-  /** A hall's zones: plots, and buildings on them close up. */
+  /** A hall's zones and roads: roads first, then plots, and buildings on them close up. */
   private drawZones(hall: HallDraw, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
     const grid = hall.zones;
     if (!grid) return;
     const { width, height } = this.canvas;
     const byKind: Record<1 | 2, { x: number; y: number; col: number; row: number }[]> = { 1: [], 2: [] };
+    const roads: { x: number; y: number; sides: number }[] = [];
     const x0 = near(hall.col);
     const y0 = Y(hall.row);
+    // Road, or the town hall's square, which roads lead into.
+    const leads = (dc: number, dr: number) => {
+      if (Math.abs(dc) <= HALF && Math.abs(dr) <= HALF) return true;
+      if (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS) return false;
+      return grid[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS] === ROAD;
+    };
     for (let i = 0; i < ZONE_CELLS; i++) {
       const kind = grid[i];
-      if (kind !== 1 && kind !== 2) continue;
+      if (!kind) continue;
       const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
       const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
       const x = x0 + dc * zoom;
       const y = y0 + dr * zoom;
       if (x + zoom < 0 || y + zoom < 0 || x > width || y > height) continue;
-      byKind[kind].push({ x, y, col: hall.col + dc, row: hall.row + dr });
+      if (kind === ROAD) {
+        const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
+        roads.push({ x, y, sides });
+      } else if (kind === 1 || kind === 2) byKind[kind].push({ x, y, col: hall.col + dc, row: hall.row + dr });
     }
+    drawRoads(this.ctx, roads, zoom, scale);
     drawZone(this.ctx, 1, byKind[1], zoom, scale);
     drawZone(this.ctx, 2, byKind[2], zoom, scale);
   }
 
-  /** People on the streets of every country in view. */
+  /** People out and about in every country in view. */
   private drawPeople(halls: HallDraw[], zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number, now: number): void {
     const land = this.land;
-    const walkable = (col: number, row: number) => {
-      const code = land.byte(col, row) % CODES;
-      return code >= 1 && code <= 3;
-    };
-    const points: { x: number; y: number }[] = [];
+    const ground = (col: number, row: number) => land.byte(col, row) % CODES;
+    const points: { x: number; y: number; job: number }[] = [];
     const { width, height } = this.canvas;
     for (const hall of halls) {
       const x0 = near(hall.col);
@@ -659,13 +669,13 @@ export class MapRenderer {
       const reach = (TERRITORY_RADIUS + 1) * zoom;
       if (x0 + reach < 0 || y0 + reach < 0 || x0 - reach > width || y0 - reach > height) continue;
       this.animating = true;
-      for (const w of this.people.walkers(hall, hall.zones, walkable, now, land.version)) {
-        points.push({ x: x0 + (w.x - hall.col) * zoom, y: y0 + (w.y - hall.row) * zoom });
+      for (const w of this.people.walkers(hall, hall.zones, ground, now, land.version, hall.jobs)) {
+        points.push({ x: x0 + (w.x - hall.col) * zoom, y: y0 + (w.y - hall.row) * zoom, job: w.job });
       }
     }
     // Fade in as they come into view, so they do not pop up.
     this.ctx.globalAlpha = smoothstep(2.5 * scale, 4 * scale, zoom);
-    drawPeople(this.ctx, points, Math.min(3.2 * scale, Math.max(1.6 * scale, 0.12 * zoom)));
+    drawPeople(this.ctx, points, Math.min(9 * scale, Math.max(2.8 * scale, 0.25 * zoom)));
     this.ctx.globalAlpha = 1;
   }
 

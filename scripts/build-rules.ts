@@ -8,13 +8,16 @@
 // - a hall's claim chunk key matches its position, and no other hall stands in
 //   the same chunk or close enough in the 8 chunks around it for territories
 //   to touch;
-// - a player marks zones only around their own town halls;
+// - a player marks zones and lays roads only around their own town halls,
+//   paying ROAD_COST gold for each new cell of road in the same write;
+// - gold only ever goes down (by building), and jobs are whole numbers;
 // - only the admin player may wipe the map.
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ADMIN_NICK, CHUNK_COLS, CHUNK_ROWS, CLAIM_CHUNK, MIN_HALL_DIST2, START_GOLD } from '../src/config';
 import { nickToEmail } from '../src/nick';
-import { ZONE_CELLS } from '../src/zones';
+import { MAX_PEOPLE } from '../src/people';
+import { ROAD_COST, ZONE_CELLS } from '../src/zones';
 
 const C = CLAIM_CHUNK;
 const admin = `auth != null && auth.token.email === '${nickToEmail(ADMIN_NICK)}'`;
@@ -56,6 +59,21 @@ const countryValidate = [
   `newData.parent().parent().child('halls/' + ${v('capital')} + '/uid').val() === $uid`,
 ].join(' && ');
 
+/** Road cells in a zones string ('3's): its length less the length without them. */
+const roads = (s: string) => `(${s}.length - ${s}.replace('3', '').length)`;
+const newRoads = roads('newData.val()');
+const oldRoads = roads('data.val()');
+const newGold = "newData.parent().parent().parent().child('countries/' + $uid + '/gold').val()";
+const oldGold = "root.child('countries/' + $uid + '/gold').val()";
+/** New road is paid for in the same write: gold goes down by ROAD_COST a cell. Clearing road gives nothing back. */
+const roadsPaid = [
+  `(!data.exists() && (${newRoads} === 0 || ${newGold} === ${oldGold} - ${ROAD_COST} * ${newRoads}))`,
+  `(data.exists() && (${newRoads} <= ${oldRoads} || ${newGold} === ${oldGold} - ${ROAD_COST} * (${newRoads} - ${oldRoads})))`,
+].join(' || ');
+
+/** A job count: a whole number of people. */
+const jobCount = { '.validate': `newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= ${MAX_PEOPLE}` };
+
 const rules = {
   rules: {
     '.read': false,
@@ -85,20 +103,33 @@ const rules = {
         color: { '.validate': 'newData.isString() && newData.val().matches(/^#[0-9a-f]{6}$/)' },
         inner: { '.validate': 'newData.isString() && newData.val().matches(/^#[0-9a-f]{6}$/)' },
         nick: { '.validate': 'newData.isString() && newData.val().length >= 3 && newData.val().length <= 16' },
-        gold: { '.validate': `newData.val() === ${START_GOLD}` },
+        // Starts at START_GOLD; afterwards the owner may only spend it (roads check what they paid).
+        gold: {
+          '.write': 'auth != null && auth.uid === $uid && data.exists()',
+          '.validate': `newData.isNumber() && ((!data.exists() && newData.val() === ${START_GOLD}) || (data.exists() && newData.val() >= 0 && newData.val() <= data.val()))`,
+        },
+        // How many people do each job; the rest are unemployed.
+        jobs: {
+          '.write': 'auth != null && auth.uid === $uid && data.parent().exists()',
+          '.validate': "newData.hasChildren(['transport', 'build', 'work'])",
+          transport: jobCount,
+          build: jobCount,
+          work: jobCount,
+          $other: { '.validate': false },
+        },
         capital: { '.validate': 'newData.isString()' },
         created: { '.validate': 'newData.val() === now' },
         $other: { '.validate': false },
       },
     },
-    // zones/<uid>/<hall key>: one character per cell of the square around the hall, 0 none, 1 homes, 2 shops.
+    // zones/<uid>/<hall key>: one character per cell of the square around the hall, 0 none, 1 homes, 2 shops, 3 road.
     zones: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $uid: {
         $hall: {
           '.write': `auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid`,
-          '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[012]+$/)`,
+          '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-3]+$/) && (${roadsPaid})`,
         },
       },
     },

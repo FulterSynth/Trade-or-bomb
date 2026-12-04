@@ -65,6 +65,12 @@
           <path d="M8 10.2h8l-.8-2.4H8.8zM9 10.2v5.6h6v-5.6M11 15.8v-2.6h2v2.6" stroke-width="1.8" />
         </svg>
       </button>
+      <button type="button" class="zone-button" id="road-tool" data-zone="3" aria-pressed="false" title="Дорога: 1 золото за клітинку" aria-label="Дорога">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M7.5 21L10 3M16.5 21L14 3" stroke-width="2.2" />
+          <path d="M12 5.5v2.2M12 10.9v2.2M12 16.3v2.2" stroke-width="2" />
+        </svg>
+      </button>
     </div>
 
     <nav class="zoom" aria-label="Масштаб">
@@ -166,6 +172,33 @@
         </header>
         <div class="build-tabs" id="build-tabs" role="tablist"></div>
         <div class="build-list" id="build-list" role="tabpanel"></div>
+      </section>
+    </div>
+
+    <div class="modal" id="hall" hidden>
+      <section class="hall-card" role="dialog" aria-modal="true" aria-labelledby="hall-title">
+        <header class="build-head">
+          <div>
+            <h2 class="sheet-title" id="hall-title">Ратуша</h2>
+            <p class="hall-country" id="hall-country"></p>
+          </div>
+          <button type="button" class="icon-button" id="hall-close" aria-label="Закрити">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="hall-pop">
+          <span class="hall-pop-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><circle cx="12" cy="7.5" r="3.6" /><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z" /></svg>
+          </span>
+          <div class="hall-pop-text">
+            <strong id="hall-pop">0</strong>
+            <span id="hall-pop-word">людей</span>
+          </div>
+          <p class="hall-pop-note" id="hall-pop-note">Кожен житловий будинок додає 2 людей.</p>
+        </div>
+        <div class="jobs" id="hall-jobs"></div>
       </section>
     </div>
 

@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { TERRITORY_RADIUS } from '../src/config';
 import {
+  applyRoads,
   applyZones,
+  cellsBetween,
   COMMERCIAL,
   decodeZones,
   encodeZones,
   RESIDENTIAL,
+  ROAD,
   sameZones,
   ZONE_CELLS,
   zoneAt,
@@ -25,7 +28,8 @@ describe('zones', () => {
     expect(text).toHaveLength(ZONE_CELLS);
     expect(decodeZones(text)).toEqual(grid);
     expect(decodeZones(text.slice(1))).toBeNull();
-    expect(decodeZones(`3${text.slice(1)}`)).toBeNull();
+    expect(decodeZones(`4${text.slice(1)}`)).toBeNull();
+    expect(decodeZones(`3${text.slice(1)}`)?.[0]).toBe(3);
     expect(decodeZones(42)).toBeNull();
   });
 
@@ -69,5 +73,30 @@ describe('zones', () => {
     one[5] = 2;
     expect(sameZones(null, one)).toBe(false);
     expect(sameZones(one, one.slice())).toBe(true);
+  });
+
+  it('lays road cell by cell, as far as the gold goes, over zones but not on water or the hall', () => {
+    const zones = applyZones(null, hall, { col0: 1003, row0: 500, col1: 1004, row1: 500 }, RESIDENTIAL, false, code);
+    const line = cellsBetween({ col: 995, row: 500 }, { col: 1006, row: 503 });
+    // Side by side: every step moves one cell along one axis.
+    let prev = { col: 995, row: 500 };
+    for (const c of line) {
+      expect(Math.abs(c.col - prev.col) + Math.abs(c.row - prev.row)).toBe(1);
+      prev = c;
+    }
+    expect(prev).toEqual({ col: 1006, row: 503 });
+    const all = applyRoads(zones, hall, line, false, Infinity, code);
+    const under = line.filter((c) => Math.abs(c.col - hall.col) <= 1 && Math.abs(c.row - hall.row) <= 1).length;
+    expect(all.added).toBe(line.length - under);
+    expect(zoneAt(applyRoads(zones, hall, [{ col: 1004, row: 500 }], false, 1, code).grid, hall, 1004, 500)).toBe(ROAD);
+    expect(applyRoads(zones, hall, [{ col: 1012, row: 500 }], false, 1, code).added).toBe(0);
+    const few = applyRoads(zones, hall, line, false, 3, code);
+    expect(few.added).toBe(3);
+    const cleared = applyRoads(all.grid, hall, line, true, 0, code);
+    expect(cleared.added).toBe(0);
+    expect(zoneCount(cleared.grid, ROAD)).toBe(0);
+    // Zones are not marked over road.
+    const zoned = applyZones(all.grid, hall, { col0: 1003, row0: 500, col1: 1006, row1: 503 }, COMMERCIAL, false, code);
+    expect(zoneCount(zoned, ROAD)).toBe(all.added);
   });
 });

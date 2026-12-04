@@ -244,17 +244,75 @@ function drawShops(ctx: CanvasRenderingContext2D, cells: { x: number; y: number;
   ctx.fill(units);
 }
 
-/** People: dark dots ringed in white, each `r` device pixels in radius. */
-export function drawPeople(ctx: CanvasRenderingContext2D, points: { x: number; y: number }[], r: number): void {
+/** Colours of people by job (unemployed, transport, building, workers); the town hall window uses the same. */
+export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c'] as const;
+
+/**
+ * People: round figures in their job's colour, ringed in white, with a soft
+ * shadow under each, `r` device pixels in radius.
+ */
+export function drawPeople(ctx: CanvasRenderingContext2D, points: { x: number; y: number; job: number }[], r: number): void {
   if (!points.length) return;
-  const dots = new Path2D();
+  const shadows = new Path2D();
+  const byJob = JOB_COLORS.map(() => new Path2D());
+  const off = 0.35 * r;
   for (const p of points) {
+    shadows.moveTo(p.x + r * 1.15, p.y + off);
+    shadows.arc(p.x, p.y + off, r * 1.15, 0, Math.PI * 2);
+    const dots = byJob[p.job] ?? byJob[0];
     dots.moveTo(p.x + r, p.y);
     dots.arc(p.x, p.y, r, 0, Math.PI * 2);
   }
-  ctx.lineWidth = Math.max(1, r * 0.55);
+  ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
+  ctx.fill(shadows);
+  ctx.lineWidth = Math.max(1, r * 0.42);
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-  ctx.stroke(dots);
-  ctx.fillStyle = '#2f3c49';
-  ctx.fill(dots);
+  byJob.forEach((dots, job) => {
+    ctx.stroke(dots);
+    ctx.fillStyle = JOB_COLORS[job];
+    ctx.fill(dots);
+  });
+}
+
+/** Road colours: the kerb, the road itself, and the line it is from far away. */
+const ROAD_EDGE = '#a39274';
+const ROAD_TOP = '#e3d8c0';
+const ROAD_FAR = '#9c8b6c';
+
+/**
+ * Roads, cells given by their north-west corners in device pixels and which
+ * of their four sides (bits: 1 north, 2 east, 4 south, 8 west) lead on to
+ * more road or the town hall's square. Each cell draws a middle and an arm to
+ * every side that leads on, so roads join up as they are laid.
+ */
+export function drawRoads(ctx: CanvasRenderingContext2D, cells: { x: number; y: number; sides: number }[], cell: number, scale: number): void {
+  if (!cells.length) return;
+  const far = cell < 6 * scale;
+  const shape = (width: number): Path2D => {
+    const path = new Path2D();
+    const h = width / 2;
+    for (const { x, y, sides } of cells) {
+      const mx = x + cell / 2;
+      const my = y + cell / 2;
+      if (!far && !sides) {
+        roundRect(path, mx - h, my - h, width, width, h * 0.6);
+        continue;
+      }
+      path.rect(mx - h, my - h, width, width);
+      if (sides & 1) path.rect(mx - h, y, width, cell / 2);
+      if (sides & 2) path.rect(mx, my - h, cell / 2, width);
+      if (sides & 4) path.rect(mx - h, my, width, cell / 2);
+      if (sides & 8) path.rect(x, my - h, cell / 2, width);
+    }
+    return path;
+  };
+  if (far) {
+    ctx.fillStyle = ROAD_FAR;
+    ctx.fill(shape(Math.max(1.5 * scale, 0.34 * cell)));
+    return;
+  }
+  ctx.fillStyle = ROAD_EDGE;
+  ctx.fill(shape(0.62 * cell));
+  ctx.fillStyle = ROAD_TOP;
+  ctx.fill(shape(0.5 * cell));
 }

@@ -4,12 +4,16 @@ import { inDisc, wrapDx } from './territory';
 // Zones: a country marks cells of its territory for homes (residential) or
 // for shops and offices (commercial). Each town hall keeps one grid of the
 // square around it, a byte per cell, stored in the database as a string of
-// '0', '1' and '2' (zones/<uid>/<hall key>).
+// '0', '1', '2' and '3' (zones/<uid>/<hall key>). Roads live in the same
+// grid: a cell holds a zone or a road, never both.
 
-/** 0 none, 1 residential, 2 commercial. */
-export type ZoneKind = 0 | 1 | 2;
+/** 0 none, 1 residential, 2 commercial, 3 road. */
+export type ZoneKind = 0 | 1 | 2 | 3;
 export const RESIDENTIAL = 1;
 export const COMMERCIAL = 2;
+export const ROAD = 3;
+/** Gold for one cell of road. */
+export const ROAD_COST = 1;
 
 /** Side of the square around a hall that holds its whole territory. */
 export const ZONE_SIDE = 2 * TERRITORY_RADIUS + 1;
@@ -54,7 +58,7 @@ export function decodeZones(text: unknown): ZoneGrid | null {
   const grid = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const v = text.charCodeAt(i) - 48;
-    if (v < 0 || v > 2) return null;
+    if (v < 0 || v > 3) return null;
     grid[i] = v;
   }
   return grid;
@@ -88,7 +92,8 @@ export interface CellRect {
 
 /**
  * The grid after marking every cell of `rect` that may take a zone as `kind`,
- * or, when `erase` is set, after clearing the cells of `rect` that hold `kind`.
+ * (roads stay as they are), or, when `erase` is set, after clearing the
+ * cells of `rect` that hold `kind`.
  * The grid passed in is not changed.
  */
 export function applyZones(
@@ -112,7 +117,7 @@ export function applyZones(
       const i = (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
       if (erase) {
         if (out[i] === kind) out[i] = 0;
-      } else if (zoneable(hall, hall.col + dc, hall.row + dr, code)) {
+      } else if (out[i] !== ROAD && zoneable(hall, hall.col + dc, hall.row + dr, code)) {
         out[i] = kind;
       }
     }
@@ -127,4 +132,70 @@ export function sameZones(a: ZoneGrid | null | undefined, b: ZoneGrid | null | u
   if (!x || !y) return x === y;
   for (let i = 0; i < ZONE_CELLS; i++) if (x[i] !== y[i]) return false;
   return true;
+}
+
+/**
+ * Whether a cell may take a road: inside the hall's territory, on any land
+ * (mountains too, not water), and not under the town hall.
+ */
+export function roadable(hall: { col: number; row: number }, col: number, row: number, code: (col: number, row: number) => number): boolean {
+  if (!inDisc(hall, col, row)) return false;
+  if (Math.abs(wrapDx(col - hall.col)) <= HALF && Math.abs(row - hall.row) <= HALF) return false;
+  return code(col, row) !== 0;
+}
+
+/**
+ * The grid after laying road on `cells` (in the order they were drawn), as
+ * many as `budget` new road cells pay for, and how many it laid. A road
+ * takes the place of a zone. With `erase`, it clears road from those cells
+ * instead and lays none. The grid passed in is not changed.
+ */
+export function applyRoads(
+  grid: ZoneGrid | null | undefined,
+  hall: { col: number; row: number },
+  cells: { col: number; row: number }[],
+  erase: boolean,
+  budget: number,
+  code: (col: number, row: number) => number,
+): { grid: ZoneGrid; added: number } {
+  const out = grid ? grid.slice() : new Uint8Array(ZONE_CELLS);
+  let added = 0;
+  for (const { col, row } of cells) {
+    const i = zoneIndex(hall, col, row);
+    if (i < 0) continue;
+    if (erase) {
+      if (out[i] === ROAD) out[i] = 0;
+    } else if (out[i] !== ROAD && added + 1 <= budget && roadable(hall, col, row, code)) {
+      out[i] = ROAD;
+      added++;
+    }
+  }
+  return { grid: out, added };
+}
+
+/**
+ * Cells in a line from one to the next, side by side (never only corner to
+ * corner), so a quick swipe still lays a road without gaps.
+ */
+export function cellsBetween(a: { col: number; row: number }, b: { col: number; row: number }): { col: number; row: number }[] {
+  const out: { col: number; row: number }[] = [];
+  let col = a.col;
+  let row = a.row;
+  const dx = wrapDx(b.col - a.col);
+  const dy = b.row - a.row;
+  const steps = Math.abs(dx) + Math.abs(dy);
+  let sx = 0;
+  let sy = 0;
+  for (let k = 0; k < steps; k++) {
+    // Step along whichever axis lags behind the straight line more.
+    if (Math.abs(dy) * (2 * Math.abs(sx) + 1) < Math.abs(dx) * (2 * Math.abs(sy) + 1)) {
+      sx += Math.sign(dx);
+      col += Math.sign(dx);
+    } else {
+      sy += Math.sign(dy);
+      row += Math.sign(dy);
+    }
+    out.push({ col, row });
+  }
+  return out;
 }

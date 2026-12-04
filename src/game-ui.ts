@@ -1,3 +1,4 @@
+import { JOB_COLORS } from './art';
 import { ColorWheel } from './color-wheel';
 import { CODES, HALL_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
@@ -6,8 +7,9 @@ import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
 import type { HallDraw, Scene } from './renderer';
+import { type Jobs, jobCounts, MAX_PEOPLE, PEOPLE_PER_HOME, population } from './people';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
-import { applyZones, COMMERCIAL, RESIDENTIAL, sameZones, type ZoneGrid, zoneAt } from './zones';
+import { applyRoads, applyZones, cellsBetween, COMMERCIAL, RESIDENTIAL, ROAD, ROAD_COST, sameZones, type ZoneGrid, zoneAt } from './zones';
 
 /** From this zoom (CSS pixels per cell) on, a tap on the map picks the place for a new country. */
 export const CHOOSE_MIN_ZOOM = 1.5;
@@ -22,6 +24,27 @@ const NAME_MAX = 24;
 const TOAST_MS = 3600;
 
 const ZONE_NAMES = { [RESIDENTIAL]: 'Житлова', [COMMERCIAL]: 'Комерційна' } as const;
+
+/** Jobs in the town hall window, in the order of JOB_COLORS; the first is whoever is left over. */
+const JOBS: { name: string; key: keyof Jobs | null; icon: string }[] = [
+  { name: 'Безробітні', key: null, icon: '<circle cx="12" cy="7.5" r="3.4"/><path d="M5.5 20.5c0-4 2.9-6.8 6.5-6.8s6.5 2.8 6.5 6.8"/>' },
+  {
+    name: 'Транспортування',
+    key: 'transport',
+    icon: '<path d="M4 8h10v8H4z"/><path d="M14 11h3.5l2.5 2.8V16h-6"/><circle cx="7.5" cy="17.5" r="1.6" fill="currentColor"/><circle cx="16.5" cy="17.5" r="1.6" fill="currentColor"/>',
+  },
+  { name: 'Будівництво', key: 'build', icon: '<path d="M4 20l8.5-8.5"/><path d="M11 6.5l3-3 6.5 6.5-3 3z"/>' },
+  { name: 'Робітники', key: 'work', icon: '<path d="M4 20V11l5 3v-3l5 3V8h2V4h3v16z"/>' },
+];
+
+/** Ukrainian word for "people" after a number. */
+function peopleWord(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'людина';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'людини';
+  return 'людей';
+}
 
 /**
  * Building categories of the build window, each with its own colour that its
@@ -145,6 +168,13 @@ export class GameUi {
   private readonly wipeConfirm = byId<HTMLButtonElement>('wipe-confirm');
   private readonly toastBox = byId('toast');
   private readonly zoneButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-zone]')];
+  private readonly hallModal = byId('hall');
+  private readonly hallJobs: { row: HTMLElement; input: HTMLInputElement | null; meter: HTMLElement; value: HTMLElement }[] = [];
+  /** The hall whose window is open. */
+  private hallShown: Hall | null = null;
+  /** Jobs the player has set and not yet seen come back from the server. */
+  private pendingJobs: Jobs | null = null;
+  private jobsTimer = 0;
 
   /** Where the new country's hall will stand, while the found sheet is open. */
   private candidate: Cell | null = null;
@@ -160,10 +190,13 @@ export class GameUi {
   private welcomed = false;
   private toastTimer = 0;
   private lastFocus: HTMLElement | null = null;
-  /** Which zone a drag on the map marks, or 0 when the map moves as usual. */
-  private zoneMode: 0 | 1 | 2 = 0;
-  /** The rectangle being dragged out, and whether it clears the zone (it started on a cell that has it). */
-  private dragZone: { start: Cell; end: Cell; erase: boolean } | null = null;
+  /** Which zone a drag on the map marks (3: lays road), or 0 when the map moves as usual. */
+  private zoneMode: 0 | 1 | 2 | 3 = 0;
+  /**
+   * The rectangle being dragged out, and whether it clears the zone (it
+   * started on a cell that has it); for road, every cell the drag went over.
+   */
+  private dragZone: { start: Cell; end: Cell; erase: boolean; cells: Cell[] } | null = null;
 
   constructor(
     private readonly game: Game,
@@ -197,16 +230,20 @@ export class GameUi {
       this.openModal(this.buildModal);
     });
     for (const button of this.zoneButtons) {
-      const kind = Number(button.dataset.zone) as 1 | 2;
+      const kind = Number(button.dataset.zone) as 1 | 2 | 3;
       button.addEventListener('click', () => this.setZoneMode(this.zoneMode === kind ? 0 : kind));
     }
     byId('build-close').addEventListener('click', () => this.closeModal(this.buildModal));
     this.wipeButton.addEventListener('click', () => this.openModal(this.wipeModal));
     byId('wipe-cancel').addEventListener('click', () => this.closeModal(this.wipeModal));
     this.wipeConfirm.addEventListener('click', () => void this.wipe());
-    for (const modal of [this.buildModal, this.wipeModal]) {
+    byId('hall-close').addEventListener('click', () => this.closeHall());
+    this.buildJobs();
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal]) {
       modal.addEventListener('click', (e) => {
-        if (e.target === modal) this.closeModal(modal);
+        if (e.target !== modal) return;
+        if (modal === this.hallModal) this.closeHall();
+        else this.closeModal(modal);
       });
     }
   }
@@ -224,11 +261,19 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
   tap(cell: Cell | null, x: number, y: number): boolean {
+    if (!this.choosing && cell && this.game.status === 'ready' && !this.zoneMode) {
+      // A tap on a town hall opens its window.
+      const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
+      if (hall && this.game.countryOf(hall)) {
+        this.openHall(hall);
+        return true;
+      }
+    }
     if (!this.choosing || this.founding) return false;
     // On a phone, people tap the map to put the keyboard away while naming the
     // country: that tap only closes the keyboard and leaves the place alone.
@@ -261,6 +306,7 @@ export class GameUi {
   /** Escape closes the topmost dialog; true if there was one. */
   escape(): boolean {
     if (!this.wipeModal.hidden) this.closeModal(this.wipeModal);
+    else if (!this.hallModal.hidden) this.closeHall();
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
     else if (!this.sheet.hidden && !this.founding) this.closeSheet();
     else if (this.dragZone) {
@@ -295,8 +341,8 @@ export class GameUi {
         valid: this.problemAt(place) === null,
       },
       selection:
-        drag && this.zoneMode
-          ? { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row, kind: this.zoneMode, erase: drag.erase }
+        drag && this.zoneMode && this.zoneMode !== ROAD
+          ? { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row, kind: this.zoneMode as 1 | 2, erase: drag.erase }
           : null,
     };
   }
@@ -312,14 +358,19 @@ export class GameUi {
   zoneStart(cell: Cell | null): void {
     const hall = this.game.myHall;
     if (!cell || !hall || !this.zoneMode) return;
-    this.dragZone = { start: cell, end: cell, erase: zoneAt(this.game.zonesOf(hall), hall, cell.col, cell.row) === this.zoneMode };
+    this.dragZone = { start: cell, end: cell, erase: zoneAt(this.game.zonesOf(hall), hall, cell.col, cell.row) === this.zoneMode, cells: [cell] };
+    this.updateBanner();
     this.view.refresh();
   }
 
   zoneMove(cell: Cell | null): void {
-    if (!this.dragZone || !cell) return;
-    if (cell.col === this.dragZone.end.col && cell.row === this.dragZone.end.row) return;
-    this.dragZone = { ...this.dragZone, end: cell };
+    const drag = this.dragZone;
+    if (!drag || !cell) return;
+    if (cell.col === drag.end.col && cell.row === drag.end.row) return;
+    // A road goes over every cell the finger passed, side by side.
+    const cells = this.zoneMode === ROAD ? [...drag.cells, ...cellsBetween(drag.end, cell)] : drag.cells;
+    this.dragZone = { ...drag, end: cell, cells };
+    this.updateBanner();
     this.view.refresh();
   }
 
@@ -329,6 +380,10 @@ export class GameUi {
     this.dragZone = null;
     const hall = this.game.myHall;
     if (!drag || !hall || !this.zoneMode) return;
+    if (this.zoneMode === ROAD) {
+      this.roadEnd(hall, drag);
+      return;
+    }
     const before = this.game.zonesOf(hall);
     const after = this.zonesAfterDrag(hall, drag);
     this.view.refresh();
@@ -349,15 +404,49 @@ export class GameUi {
   zoneCancel(): void {
     if (!this.dragZone) return;
     this.dragZone = null;
+    this.updateBanner();
     this.view.refresh();
   }
 
-  private zonesAfterDrag(hall: Hall, drag: { start: Cell; end: Cell; erase: boolean }): ZoneGrid {
+  /** A road drag ended: lay (or clear) the road, paying for it, and store it. */
+  private roadEnd(hall: Hall, drag: { start: Cell; end: Cell; erase: boolean; cells: Cell[] }): void {
+    const before = this.game.zonesOf(hall);
+    const wanted = this.roadsAfterDrag(hall, drag, Infinity).added;
+    const { grid, added } = this.roadsAfterDrag(hall, drag, this.roadBudget());
+    this.updateBanner();
+    this.view.refresh();
+    if (sameZones(before, grid)) {
+      if (drag.erase) return;
+      this.toast(wanted > 0 ? 'Не вистачає золота на дорогу.' : 'Дорогу можна прокласти лише по суші своєї країни, поза ратушею.', true);
+      return;
+    }
+    if (!this.game.zonesReady) {
+      this.toast('Дороги поки не зберігаються: сервер гри ще не оновлено.', true);
+      return;
+    }
+    if (added < wanted) this.toast(`Золота вистачило на ${added} з ${wanted} клітинок дороги.`, true);
+    this.game.saveRoads(hall, grid, added).catch((error) => {
+      console.error(error);
+      this.toast('Сервер не зберіг дорогу: правила бази ще не оновлено, або забракло золота.', true);
+    });
+  }
+
+  /** New road cells the treasury pays for. */
+  private roadBudget(): number {
+    return Math.max(0, Math.floor((this.game.me?.gold ?? 0) / ROAD_COST));
+  }
+
+  private roadsAfterDrag(hall: Hall, drag: { erase: boolean; cells: Cell[] }, budget: number): { grid: ZoneGrid; added: number } {
+    return applyRoads(this.game.zonesOf(hall), hall, drag.cells, drag.erase, budget, this.lookup.code);
+  }
+
+  private zonesAfterDrag(hall: Hall, drag: { start: Cell; end: Cell; erase: boolean; cells: Cell[] }): ZoneGrid {
+    if (this.zoneMode === ROAD) return this.roadsAfterDrag(hall, drag, this.roadBudget()).grid;
     const rect = { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row };
     return applyZones(this.game.zonesOf(hall), hall, rect, this.zoneMode as 1 | 2, drag.erase, this.lookup.code);
   }
 
-  private setZoneMode(kind: 0 | 1 | 2): void {
+  private setZoneMode(kind: 0 | 1 | 2 | 3): void {
     if (kind === this.zoneMode) return;
     this.zoneMode = kind;
     this.dragZone = null;
@@ -400,6 +489,7 @@ export class GameUi {
       this.welcomed = false;
       this.closeModal(this.buildModal);
       this.closeModal(this.wipeModal);
+      this.closeHall();
     }
 
     const me = game.me;
@@ -409,7 +499,8 @@ export class GameUi {
       const country = game.countryOf(hall);
       const outer = country?.color ?? '';
       const inner = country?.inner ?? outer;
-      this.halls.push({ key: hall.key, col: hall.col, row: hall.row, color: hexToRgb(outer), inner: hexToRgb(inner), zones: game.zonesOf(hall) });
+      const jobs = (hall.uid === uid && this.pendingJobs) || country?.jobs || null;
+      this.halls.push({ key: hall.key, col: hall.col, row: hall.row, color: hexToRgb(outer), inner: hexToRgb(inner), zones: game.zonesOf(hall), jobs });
       if (country) {
         this.markerList.push({ col: hall.col, row: hall.row, name: country.name, color: outer, inner, mine: hall.uid === uid });
       }
@@ -422,6 +513,11 @@ export class GameUi {
     if (me === null) {
       this.closeModal(this.buildModal);
       this.setZoneMode(0);
+    }
+    if (this.hallShown) {
+      const hall = game.halls.get(this.hallShown.key);
+      if (hall && game.countryOf(hall)) this.showHall(hall);
+      else this.closeHall();
     }
     this.wipeButton.hidden = !(uid && game.isAdmin);
     if (this.wipeButton.hidden) this.closeModal(this.wipeModal);
@@ -449,6 +545,14 @@ export class GameUi {
     if (this.game.status === 'offline') {
       text = 'Сервер гри не дає доступу до країн. Якщо ви адмін, опублікуйте правила бази даних.';
       warning = true;
+    } else if (this.zoneMode === ROAD) {
+      const drag = this.dragZone;
+      const hall = this.game.myHall;
+      if (drag && hall && !drag.erase) {
+        const n = this.roadsAfterDrag(hall, drag, Infinity).added;
+        text = `Нова дорога: ${n} кл., ${n * ROAD_COST} золота${n > this.roadBudget() ? ' (не вистачає)' : ''}.`;
+      } else if (drag) text = 'Прибираєте дорогу.';
+      else text = `Дорога: ведіть по своїй землі клітинка за клітинкою, ${ROAD_COST} золото за клітинку. Почніть на дорозі, щоб прибрати.`;
     } else if (this.zoneMode) {
       text = `${ZONE_NAMES[this.zoneMode]} зона: проведіть по своїй землі, щоб позначити клітинки. Почніть на позначеній, щоб стерти.`;
     } else if (this.choosing && this.sheet.hidden) {
@@ -461,6 +565,128 @@ export class GameUi {
     this.banner.hidden = text === '';
     this.banner.classList.toggle('warning', warning);
     document.body.classList.toggle('has-banner', text !== '');
+  }
+
+  // Town hall window
+
+  private buildJobs(): void {
+    const box = byId('hall-jobs');
+    JOBS.forEach(({ name, key, icon }, job) => {
+      const row = document.createElement('div');
+      row.className = 'job';
+      row.style.setProperty('--job', JOB_COLORS[job]);
+      const id = `job-${job}`;
+      row.innerHTML =
+        '<span class="job-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+        `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></span>` +
+        `<label class="job-name" for="${id}"></label><output class="job-value" for="${id}">0</output>` +
+        '<div class="job-track"><div class="job-meter"></div></div>';
+      row.querySelector('label')!.textContent = name;
+      const meter = row.querySelector<HTMLElement>('.job-meter')!;
+      const value = row.querySelector<HTMLElement>('.job-value')!;
+      let input: HTMLInputElement | null = null;
+      if (key) {
+        input = document.createElement('input');
+        input.type = 'range';
+        input.id = id;
+        input.min = '0';
+        input.step = '1';
+        input.addEventListener('input', () => this.jobInput(key, input!));
+        row.querySelector('.job-track')!.append(input);
+      } else {
+        row.classList.add('job-rest');
+        row.querySelector('label')!.removeAttribute('for');
+      }
+      box.append(row);
+      this.hallJobs.push({ row, input, meter, value });
+    });
+  }
+
+  private openHall(hall: Hall): void {
+    this.setZoneMode(0);
+    this.showHall(hall);
+    this.openModal(this.hallModal);
+  }
+
+  private closeHall(): void {
+    this.flushJobs();
+    this.hallShown = null;
+    this.closeModal(this.hallModal);
+  }
+
+  /** The jobs of a hall's country as the window should show them. */
+  private jobsOf(hall: Hall): Jobs {
+    const mine = hall.uid === this.game.user?.uid;
+    const jobs = (mine && this.pendingJobs) || this.game.countryOf(hall)?.jobs;
+    return { transport: jobs?.transport ?? 0, build: jobs?.build ?? 0, work: jobs?.work ?? 0 };
+  }
+
+  /** Fills the window in for a hall: its people and what they do. */
+  private showHall(hall: Hall): void {
+    this.hallShown = hall;
+    const country = this.game.countryOf(hall);
+    const mine = hall.uid === this.game.user?.uid;
+    const total = population(this.game.zonesOf(hall));
+    byId('hall-country').textContent = country ? `${country.name} (${country.nick})` : '';
+    byId('hall-pop').textContent = String(total);
+    byId('hall-pop-word').textContent = peopleWord(total);
+    byId('hall-pop-note').textContent =
+      total >= MAX_PEOPLE
+        ? `Найбільше людей, що може жити в країні: ${MAX_PEOPLE}.`
+        : `Кожен житловий будинок додає ${PEOPLE_PER_HOME} людей.${mine ? '' : ' Розподіляти людей може лише господар.'}`;
+    const counts = jobCounts(total, this.jobsOf(hall));
+    this.hallJobs.forEach(({ input, meter, value }, job) => {
+      value.textContent = String(counts[job]);
+      meter.style.width = `${total ? (100 * counts[job]) / total : 0}%`;
+      if (!input) return;
+      input.max = String(total);
+      input.disabled = !mine;
+      // Leave a slider alone while the player is dragging it.
+      if (document.activeElement !== input || !mine) input.value = String(counts[job]);
+      input.setAttribute('aria-valuetext', `${counts[job]} з ${total}`);
+    });
+  }
+
+  /** A job slider moved: at most as many people as are not busy with the other two jobs. */
+  private jobInput(key: keyof Jobs, input: HTMLInputElement): void {
+    const hall = this.hallShown;
+    if (!hall || hall.uid !== this.game.user?.uid) return;
+    const total = population(this.game.zonesOf(hall));
+    const jobs = { ...this.jobsOf(hall) };
+    // Shown counts, so jobs asked for beyond the people there are do not block the others.
+    const counts = jobCounts(total, jobs);
+    jobs.transport = counts[1];
+    jobs.build = counts[2];
+    jobs.work = counts[3];
+    const others = jobs.transport + jobs.build + jobs.work - jobs[key];
+    const next = Math.max(0, Math.min(Number(input.value), total - others));
+    input.value = String(next);
+    if (next === jobs[key]) return;
+    jobs[key] = next;
+    this.pendingJobs = jobs;
+    this.showHall(hall);
+    this.sync();
+    clearTimeout(this.jobsTimer);
+    this.jobsTimer = window.setTimeout(() => this.flushJobs(), 400);
+  }
+
+  /** Stores the jobs the player set, if any are waiting. */
+  private flushJobs(): void {
+    clearTimeout(this.jobsTimer);
+    const jobs = this.pendingJobs;
+    if (!jobs) return;
+    this.game
+      .saveJobs(jobs)
+      .catch((error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг розподіл людей: правила бази ще не оновлено.', true);
+      })
+      .finally(() => {
+        if (this.pendingJobs === jobs) {
+          this.pendingJobs = null;
+          this.sync();
+        }
+      });
   }
 
   // Founding a country

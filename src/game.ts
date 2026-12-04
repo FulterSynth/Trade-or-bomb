@@ -4,7 +4,8 @@ import { ADMIN_NICK, START_GOLD } from './config';
 import { auth, db } from './firebase';
 import { emailToNick } from './nick';
 import { type Hall, claimChunk } from './territory';
-import { decodeZones, encodeZones, type ZoneGrid } from './zones';
+import type { Jobs } from './people';
+import { decodeZones, encodeZones, ROAD_COST, type ZoneGrid } from './zones';
 
 /** A country as stored in the database under countries/<uid>. */
 export interface Country {
@@ -17,6 +18,8 @@ export interface Country {
   nick: string;
   gold: number;
   capital: string;
+  /** How many people do each job; missing until the player first sets them. */
+  jobs?: Jobs;
 }
 
 /**
@@ -80,6 +83,29 @@ export class Game {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
     await set(ref(db, `zones/${user.uid}/${hall.key}`), grid.some((v) => v !== 0) ? encodeZones(grid) : null);
+  }
+
+  /**
+   * Lays (or clears) road around one of the player's own halls: stores the
+   * new grid and pays ROAD_COST gold for each of the `added` new road cells
+   * in the same write. Rejects if the database says no.
+   */
+  async saveRoads(hall: Hall, grid: ZoneGrid, added: number): Promise<void> {
+    const user = this.user;
+    const me = this.me;
+    if (!user || !me || hall.uid !== user.uid) throw new Error('Not your town hall');
+    const changes: Record<string, unknown> = {
+      [`zones/${user.uid}/${hall.key}`]: grid.some((v) => v !== 0) ? encodeZones(grid) : null,
+    };
+    if (added > 0) changes[`countries/${user.uid}/gold`] = me.gold - ROAD_COST * added;
+    await update(ref(db), changes);
+  }
+
+  /** Stores how many of the player's people do each job. */
+  async saveJobs(jobs: Jobs): Promise<void> {
+    const user = this.user;
+    if (!user || !this.me) throw new Error('No country');
+    await set(ref(db, `countries/${user.uid}/jobs`), jobs);
   }
 
   /** Founds the player's country with its town hall centred on a cell. Rejects if the database says no. */
