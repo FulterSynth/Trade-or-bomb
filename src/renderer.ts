@@ -3,6 +3,8 @@ import {
   COARSE_ROWS,
   CODES,
   HEIGHT_LEVELS,
+  MID_TILE_COLS,
+  MID_TILE_ROWS,
   SEA_DEPTH,
   TILE_COLS,
   TILE_ROWS,
@@ -10,7 +12,7 @@ import {
 } from './config';
 import type { Camera } from './camera';
 import type { Cell } from './grid';
-import { ATLAS_SLOTS_X, ATLAS_SLOTS_Y, type LandMask } from './land';
+import { ATLAS_SLOTS_X, ATLAS_SLOTS_Y, type LandMask, MID_BASE } from './land';
 import { tilesInView } from './view-tiles';
 import { MountainBlocks } from './blocks';
 import { FRAGMENT_SHADER, MAX_TERRITORIES, SNOW_SHARE, VERTEX_SHADER } from './shaders';
@@ -51,6 +53,7 @@ const UNIFORMS = [
   'uOverview',
   'uAtlas',
   'uTiles',
+  'uMidTiles',
   'uSeaDepth',
   'uHallCount',
   'uHallAt',
@@ -81,7 +84,9 @@ export class MapRenderer {
   private overviewTexture: WebGLTexture | null = null;
   private atlasTexture: WebGLTexture | null = null;
   private tileTable: WebGLTexture | null = null;
+  private midTable: WebGLTexture | null = null;
   private readonly tableData = new Uint8Array(TILE_COLS * TILE_ROWS * 4);
+  private readonly midTableData = new Uint8Array(MID_TILE_COLS * MID_TILE_ROWS * 4);
   private tableVersion = -1;
   private uniforms = {} as Record<UniformName, WebGLUniformLocation | null>;
   private blocks: MountainBlocks | null = null;
@@ -110,7 +115,7 @@ export class MapRenderer {
     for (const name of UNIFORMS) this.uniforms[name] = gl.getUniformLocation(this.program, name);
     this.vao = gl.createVertexArray();
 
-    const { coarse, index } = this.land;
+    const { coarse, index, midIndex } = this.land;
     const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
     if (COARSE_ROWS > limit || ATLAS_SLOTS_Y * TILE_SIZE > limit) {
       throw new Error(`Відеокарта не тягне мапу (максимум текстури ${limit})`);
@@ -155,25 +160,31 @@ export class MapRenderer {
     setFilter(gl, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
     gl.generateMipmap(gl.TEXTURE_2D);
 
-    // Full-detail tiles near the camera live in slots of one atlas texture,
-    // packed four cells per texel like the coarse map.
+    // Tiles near the camera, of both the middle level and full detail, live in
+    // slots of one atlas texture, packed four cells per texel like the coarse map.
     this.atlasTexture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, (ATLAS_SLOTS_X * TILE_SIZE) / CELLS_PER_TEXEL, ATLAS_SLOTS_Y * TILE_SIZE);
     setFilter(gl, gl.NEAREST, gl.NEAREST);
 
-    // One texel per tile: R = 0 not loaded, 1 in the atlas, 2 uniform; G = slot or the uniform byte.
-    this.tableData.fill(0);
-    index.uniform.forEach((v, id) => {
-      if (v >= 0) {
-        this.tableData[id * 4] = 2;
-        this.tableData[id * 4 + 1] = v;
-      }
-    });
-    this.tileTable = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.tileTable);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, TILE_COLS, TILE_ROWS, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.tableData);
-    setFilter(gl, gl.NEAREST, gl.NEAREST);
+    // One texel per tile, a table per level: R = 0 not loaded, 1 in the atlas,
+    // 2 uniform; G = slot or the uniform byte.
+    const table = (data: Uint8Array, uniform: number[], cols: number, rows: number) => {
+      data.fill(0);
+      uniform.forEach((v, id) => {
+        if (v >= 0) {
+          data[id * 4] = 2;
+          data[id * 4 + 1] = v;
+        }
+      });
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      setFilter(gl, gl.NEAREST, gl.NEAREST);
+      return texture;
+    };
+    this.tileTable = table(this.tableData, index.uniform, TILE_COLS, TILE_ROWS);
+    this.midTable = table(this.midTableData, midIndex.uniform, MID_TILE_COLS, MID_TILE_ROWS);
     this.tableVersion = -1;
     this.land.reuploadAll();
 
@@ -205,7 +216,7 @@ export class MapRenderer {
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
-    const textures = [this.coarseTexture, this.overviewTexture, this.atlasTexture, this.tileTable];
+    const textures = [this.coarseTexture, this.overviewTexture, this.atlasTexture, this.tileTable, this.midTable];
     textures.forEach((texture, i) => {
       gl.activeTexture(gl.TEXTURE0 + i);
       gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -227,6 +238,7 @@ export class MapRenderer {
     gl.uniform1i(u.uOverview, 1);
     gl.uniform1i(u.uAtlas, 2);
     gl.uniform1i(u.uTiles, 3);
+    gl.uniform1i(u.uMidTiles, 4);
     gl.uniform1f(u.uSeaDepth, SEA_DEPTH);
 
     // Territories near the view, nearest first, as cells relative to the centre cell.
@@ -269,7 +281,7 @@ export class MapRenderer {
     this.halls?.draw(camera, scale, viewport, near, preview?.valid ? preview : null, haze);
   }
 
-  /** Copies newly arrived tiles into the atlas and refreshes the tile table. */
+  /** Copies newly arrived tiles into the atlas and refreshes the tile tables. */
   private syncTiles(): void {
     const gl = this.gl;
     const uploads = this.land.takeUploads();
@@ -284,14 +296,18 @@ export class MapRenderer {
     if (this.tableVersion === this.land.version) return;
     this.tableVersion = this.land.version;
     const slots = this.land.slots();
-    this.land.index.uniform.forEach((v, id) => {
-      if (v >= 0) return;
-      const slot = slots.get(id);
-      this.tableData[id * 4] = slot === undefined ? 0 : 1;
-      this.tableData[id * 4 + 1] = slot ?? 0;
-    });
-    gl.bindTexture(gl.TEXTURE_2D, this.tileTable);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TILE_COLS, TILE_ROWS, gl.RGBA, gl.UNSIGNED_BYTE, this.tableData);
+    const update = (texture: WebGLTexture | null, data: Uint8Array, uniform: number[], base: number, cols: number, rows: number) => {
+      uniform.forEach((v, id) => {
+        if (v >= 0) return;
+        const slot = slots.get(base + id);
+        data[id * 4] = slot === undefined ? 0 : 1;
+        data[id * 4 + 1] = slot ?? 0;
+      });
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cols, rows, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    };
+    update(this.tileTable, this.tableData, this.land.index.uniform, 0, TILE_COLS, TILE_ROWS);
+    update(this.midTable, this.midTableData, this.land.midIndex.uniform, MID_BASE, MID_TILE_COLS, MID_TILE_ROWS);
   }
 }
 

@@ -5,32 +5,47 @@ import {
   COARSE_COLS,
   COARSE_FILE,
   COARSE_ROWS,
+  MID_INDEX_FILE,
+  MID_STEP,
+  MID_TILE_COLS,
+  MID_TILE_ROWS,
   TILE_COLS,
   TILE_INDEX_FILE,
   TILE_ROWS,
   TILE_SIZE,
   type TileIndex,
+  midTileFile,
   tileFile,
 } from '../src/config';
 import { cellAtLonLat } from '../src/grid';
 import { DESERT, GRASS, TUNDRA } from '../scripts/biomes';
+import { downsample } from '../scripts/mid-level';
 import { decodeGrayPng, encodeGrayPng } from '../scripts/png';
 import { rasterizeLand, unwrapRing } from '../scripts/rasterize';
 
 const worldDir = new URL('../public/world/', import.meta.url);
 const coarse = decodeGrayPng(readFileSync(new URL(COARSE_FILE, worldDir)));
 const index = JSON.parse(readFileSync(new URL(TILE_INDEX_FILE, worldDir), 'utf8')) as TileIndex;
-const tiles = new Map<number, Uint8Array>();
+const mid = JSON.parse(readFileSync(new URL(MID_INDEX_FILE, worldDir), 'utf8')) as TileIndex;
+const tiles = new Map<string, Uint8Array>();
+
+/** Map byte at (col, row) of a tiled level, read from its tile. */
+const tiledByte = (level: TileIndex, cols: number, file: typeof tileFile, col: number, row: number) => {
+  const tx = Math.floor(col / TILE_SIZE);
+  const ty = Math.floor(row / TILE_SIZE);
+  const id = ty * cols + tx;
+  if (level.uniform[id] >= 0) return level.uniform[id];
+  const path = file(tx, ty);
+  if (!tiles.has(path)) tiles.set(path, decodeGrayPng(readFileSync(new URL(path, worldDir))).pixels);
+  return tiles.get(path)![(row % TILE_SIZE) * TILE_SIZE + (col % TILE_SIZE)];
+};
+const cellByte = (col: number, row: number) => tiledByte(index, TILE_COLS, tileFile, col, row);
+const midByte = (col: number, row: number) => tiledByte(mid, MID_TILE_COLS, midTileFile, col, row);
 
 /** Full-detail map byte at a point, read from its tile. */
 const byteAt = (lat: number, lon: number) => {
   const { col, row } = cellAtLonLat(lon, lat);
-  const tx = Math.floor(col / TILE_SIZE);
-  const ty = Math.floor(row / TILE_SIZE);
-  const id = ty * TILE_COLS + tx;
-  if (index.uniform[id] >= 0) return index.uniform[id];
-  if (!tiles.has(id)) tiles.set(id, decodeGrayPng(readFileSync(new URL(tileFile(tx, ty), worldDir))).pixels);
-  return tiles.get(id)![(row % TILE_SIZE) * TILE_SIZE + (col % TILE_SIZE)];
+  return cellByte(col, row);
 };
 const levelAt = (lat: number, lon: number) => Math.floor(byteAt(lat, lon) / CODES);
 const codeAt = (lat: number, lon: number) => byteAt(lat, lon) % CODES;
@@ -52,6 +67,29 @@ describe('land mask asset', () => {
       const file = new URL(tileFile(id % TILE_COLS, Math.floor(id / TILE_COLS)), worldDir);
       expect(existsSync(file)).toBe(v < 0);
     });
+  });
+
+  it('has a middle level for the whole map, with files only for tiles that are not uniform', () => {
+    expect(mid.uniform.length).toBe(MID_TILE_COLS * MID_TILE_ROWS);
+    mid.uniform.forEach((v, id) => {
+      const file = new URL(midTileFile(id % MID_TILE_COLS, Math.floor(id / MID_TILE_COLS)), worldDir);
+      expect(existsSync(file)).toBe(v < 0);
+    });
+  });
+
+  it.each([
+    ['Kyiv', 50.45, 30.52],
+    ['a Croatian island coast', 43.72, 15.85],
+    ['the Alps', 46.5, 10],
+  ])('sums up the full map around %s in the middle level', (_name, lat, lon) => {
+    const { col, row } = cellAtLonLat(lon, lat);
+    const block = new Uint8Array(MID_STEP * MID_STEP);
+    for (let k = 0; k < 64; k++) {
+      const c = col - (col % MID_STEP) + (k % 8) * MID_STEP;
+      const r = row - (row % MID_STEP) + Math.floor(k / 8) * MID_STEP;
+      for (let i = 0; i < block.length; i++) block[i] = cellByte(c + (i % MID_STEP), r + Math.floor(i / MID_STEP));
+      expect(midByte(c / MID_STEP, r / MID_STEP)).toBe(downsample(block, MID_STEP, MID_STEP, MID_STEP)[0]);
+    }
   });
 
   it.each([

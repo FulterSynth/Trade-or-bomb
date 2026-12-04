@@ -70,8 +70,8 @@ export function unfilterGray(raw: Uint8Array, width: number, height: number): Ui
 }
 
 /** Fetches and decodes a grayscale PNG with the browser's own inflate. */
-export async function fetchGrayPng(url: string): Promise<{ width: number; height: number; pixels: Uint8Array }> {
-  const response = await fetch(url);
+export async function fetchGrayPng(url: string, signal?: AbortSignal): Promise<{ width: number; height: number; pixels: Uint8Array }> {
+  const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`Не вдалося завантажити мапу (${response.status})`);
   const { width, height, zlib } = parseGrayPng(new Uint8Array(await response.arrayBuffer()));
   const stream = new Blob([zlib]).stream().pipeThrough(new DecompressionStream('deflate'));

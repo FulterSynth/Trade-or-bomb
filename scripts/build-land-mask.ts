@@ -4,6 +4,7 @@
 //   <ty>/<tx>.png  one 8-bit PNG per TILE_SIZE² tile (uniform tiles get no file)
 //   tiles.json     which tiles are uniform, and their byte
 //   coarse.png     the whole map at COARSE_STEP× lower resolution
+//   mid/, mid.json the middle level of detail (see scripts/mid-level.ts)
 // Run with `npm run map` after changing the grid settings in src/config.ts.
 // The work is split over worker processes, one band of tile rows each.
 import { spawn } from 'node:child_process';
@@ -32,6 +33,7 @@ import {
   tileFile,
 } from '../src/config';
 import { landBiome, mountainHeight } from './biomes';
+import { buildMidLevel, downsample } from './mid-level';
 import { encodeGrayPng } from './png';
 import { prepareRings, rasterizeBand, ringsOf } from './rasterize';
 
@@ -71,29 +73,7 @@ function buildBand(rings: ReturnType<typeof prepareRings>, ty: number, counts: n
 
 /** Coarse rows for a band: the most common code of each block, at its blocks' mean height. */
 function coarsen(cells: Uint8Array): Uint8Array {
-  const rows = TILE_SIZE / COARSE_STEP;
-  const out = new Uint8Array(COARSE_COLS * rows);
-  const count = new Uint16Array(CODES);
-  const levels = new Uint32Array(CODES);
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < COARSE_COLS; c++) {
-      count.fill(0);
-      levels.fill(0);
-      for (let dy = 0; dy < COARSE_STEP; dy++) {
-        const base = (r * COARSE_STEP + dy) * GRID_COLS + c * COARSE_STEP;
-        for (let dx = 0; dx < COARSE_STEP; dx++) {
-          const v = cells[base + dx];
-          count[v % CODES]++;
-          levels[v % CODES] += (v / CODES) | 0;
-        }
-      }
-      let best = 0;
-      for (let k = 1; k < CODES; k++) if (count[k] > count[best]) best = k;
-      const level = best > 3 ? Math.max(1, Math.round(levels[best] / count[best])) : 0;
-      out[r * COARSE_COLS + c] = best + CODES * level;
-    }
-  }
-  return out;
+  return downsample(cells, GRID_COLS, TILE_SIZE, COARSE_STEP);
 }
 
 function runWorker(index: number, total: number): void {
@@ -172,6 +152,7 @@ async function runAll(): Promise<void> {
   writeFileSync(outDir + COARSE_FILE, coarsePng);
   writeFileSync(outDir + TILE_INDEX_FILE, JSON.stringify(index));
   rmSync(tmpDir, { recursive: true, force: true });
+  const mid = buildMidLevel(outDir);
 
   const files = index.uniform.filter((v) => v < 0).length;
   const landCells = counts[1] + counts[2] + counts[3];
@@ -179,6 +160,7 @@ async function runAll(): Promise<void> {
     `${WORLD_DIR}: ${GRID_COLS}×${GRID_ROWS} cells, ${landCells} land (${((100 * landCells) / (GRID_COLS * GRID_ROWS)).toFixed(1)}%), ` +
       `grass ${counts[1]}, desert ${counts[2]}, tundra ${counts[3]}, mountains ${mountains}; ` +
       `${files} of ${index.uniform.length} tiles have files, ${(bytes / 1048576).toFixed(1)} MB; ` +
+      `middle level ${mid.files} files, ${(mid.bytes / 1048576).toFixed(1)} MB; ` +
       `coarse ${COARSE_COLS}×${COARSE_ROWS} ${(coarsePng.length / 1024).toFixed(0)} KB; ${Math.round((performance.now() - started) / 1000)} s`,
   );
 }

@@ -1,6 +1,6 @@
-import { COARSE_STEP, CODES, HALL_SIZE, HEIGHT_LEVELS, TERRITORY_FILL, TERRITORY_R2, TILE_SIZE } from './config';
+import { COARSE_STEP, CODES, HALL_SIZE, HEIGHT_LEVELS, MID_STEP, TERRITORY_FILL, TERRITORY_R2, TILE_SIZE } from './config';
 import { ATLAS_SLOTS_X } from './land';
-import { FINE_MIN_PX } from './view-tiles';
+import { FINE_MIN_PX, MID_MIN_PX } from './view-tiles';
 
 /** Mountains above this share of the top height have snowy summits (outside deserts). */
 export const SNOW_SHARE = 0.45;
@@ -35,7 +35,8 @@ uniform ivec2 uGrid;         // columns, rows
 uniform highp sampler2D uCoarse;    // coarse map bytes, four cells per texel
 uniform sampler2D uOverview;        // RGBA: grass, desert, tundra weights; A = mountain
 uniform highp sampler2D uAtlas;     // loaded tiles' map bytes, four cells per texel
-uniform highp sampler2D uTiles;     // per tile: R 0 missing / 1 in atlas / 2 uniform; G slot or byte
+uniform highp sampler2D uTiles;     // per full tile: R 0 missing / 1 in atlas / 2 uniform; G slot or byte
+uniform highp sampler2D uMidTiles;  // the same for the tiles of the middle level
 uniform float uSeaDepth;     // the sea lies this many cells below the land
 uniform int uHallCount;                     // territories in view
 uniform vec2 uHallAt[${MAX_TERRITORIES}];   // their halls' centre cells, relative to the centre cell
@@ -62,7 +63,10 @@ const int CODES = ${CODES};
 const int TILE = ${TILE_SIZE};
 const int SLOTS_X = ${ATLAS_SLOTS_X};
 const int STEP = ${COARSE_STEP};
-const float FINE_PX = ${FINE_MIN_PX.toFixed(2)};
+const int MID = ${MID_STEP};
+const float FINE_PX = ${FINE_MIN_PX.toFixed(3)};
+const float MID_PX = ${MID_MIN_PX.toFixed(3)};
+const float FADE = 1.5;        // a level that has arrived fades in between its threshold and FADE times it
 const float TERRITORY_R2 = ${TERRITORY_R2.toFixed(1)};
 const float HALL_HALF = ${((HALL_SIZE - 1) / 2).toFixed(1)};
 const float FILL = ${TERRITORY_FILL.toFixed(2)};          // how strongly a territory tints what it holds
@@ -71,18 +75,22 @@ int byteIn(highp sampler2D tex, ivec2 c) {
   return int(texelFetch(tex, ivec2(c.x >> 2, c.y), 0)[c.x & 3] * 255.0 + 0.5);
 }
 
-// Map byte of a cell from the full-detail tiles, or -1 while its tile loads.
-int fineByte(ivec2 c) {
+// Map byte at c in one level's tiles (c counted in that level's cells), or -1
+// while its tile loads. The level's table gives each tile's atlas slot.
+int tileByte(highp sampler2D table, ivec2 c) {
   ivec2 t = c / TILE;
-  ivec2 entry = ivec2(texelFetch(uTiles, t, 0).rg * 255.0 + 0.5);
+  ivec2 entry = ivec2(texelFetch(table, t, 0).rg * 255.0 + 0.5);
   if (entry.x == 2) return entry.y;
   if (entry.x != 1) return -1;
   ivec2 slot = ivec2(entry.y % SLOTS_X, entry.y / SLOTS_X);
   return byteIn(uAtlas, slot * TILE + c - t * TILE);
 }
 
-int bestByte(ivec2 c, bool fine) {
-  int b = fine ? fineByte(c) : -1;
+// The most detailed byte of a cell that has arrived: full detail (if fine),
+// else the middle level (if mid), else the coarse map.
+int bestByte(ivec2 c, bool fine, bool mid) {
+  int b = fine ? tileByte(uTiles, c) : -1;
+  if (b < 0 && mid) b = tileByte(uMidTiles, c / MID);
   return b >= 0 ? b : byteIn(uCoarse, c / STEP);
 }
 
@@ -173,18 +181,25 @@ void main() {
     color = uSea * (1.0 - b.r - b.g - b.b) + uGrass * b.r + uDesert * b.g + uTundra * b.b;
     color = mix(color, color * 0.82, 0.7 * b.a);
 
-    // Closer: crisp cells, from the coarse map and then from full-detail tiles.
+    // Closer: crisp cells, from the coarse map, then the middle level, then
+    // full-detail tiles, each where its cells are big enough and once it has arrived.
     float crisp = smoothstep(0.7, 1.6, cellPx * float(STEP));
     if (crisp > 0.0) {
       ivec2 cell = cellAt(local);
+      bool mid = cellPx > MID_PX;
       bool fine = cellPx > FINE_PX;
       int coarse = byteIn(uCoarse, cell / STEP);
       int cellByte = coarse;
       vec3 c = cellColor(coarse);
-      int detail = fine ? fineByte(cell) : -1;
+      int middle = mid ? tileByte(uMidTiles, cell / MID) : -1;
+      if (middle >= 0) {
+        cellByte = middle;
+        c = mix(c, cellColor(middle), smoothstep(MID_PX, FADE * MID_PX, cellPx));
+      }
+      int detail = fine ? tileByte(uTiles, cell) : -1;
       if (detail >= 0) {
         cellByte = detail;
-        c = mix(c, cellColor(detail), smoothstep(FINE_PX, 2.0 * FINE_PX, cellPx));
+        c = mix(c, cellColor(detail), smoothstep(FINE_PX, FADE * FINE_PX, cellPx));
       }
       vec2 inCell = fract(local);
       float isLand = cellByte % CODES > 0 ? 1.0 : 0.0;
@@ -214,7 +229,7 @@ void main() {
             cur.y += dir.y > 0.0 ? 1 : -1;
             at.y = dir.y > 0.0 ? 0.0 : 1.0;
           }
-          int wall = bestByte(wrapCell(ivec2(uCenterCell) + cur), fine);
+          int wall = bestByte(wrapCell(ivec2(uCenterCell) + cur), fine, mid);
           if (wall % CODES > 0) {
             // South faces catch more light than the east and west ones, like the mountain blocks.
             vec3 face = cellColor(wall) * (sideways ? 0.62 : 0.74);

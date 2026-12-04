@@ -25,7 +25,26 @@ export const COARSE_STEP = 16;
 export const COARSE_COLS = GRID_COLS / COARSE_STEP;
 export const COARSE_ROWS = GRID_ROWS / COARSE_STEP;
 
-for (const [name, n] of [['GRID_ROWS', GRID_ROWS * CELL_DEG / 180], ['TILE_COLS', TILE_COLS], ['TILE_ROWS', TILE_ROWS], ['COARSE_COLS', COARSE_COLS / 4]] as const) {
+/**
+ * A middle level of detail between the two: one cell per MID_STEP × MID_STEP
+ * map cells, cut into tiles of TILE_SIZE² like the full map. It is fetched
+ * first wherever the coarse map would show as big squares, and stands in for
+ * full tiles while they load.
+ */
+export const MID_STEP = 4;
+export const MID_TILE_COLS = GRID_COLS / MID_STEP / TILE_SIZE;
+export const MID_TILE_ROWS = GRID_ROWS / MID_STEP / TILE_SIZE;
+
+const evenly: [string, number][] = [
+  ['GRID_ROWS', (GRID_ROWS * CELL_DEG) / 180],
+  ['TILE_COLS', TILE_COLS],
+  ['TILE_ROWS', TILE_ROWS],
+  ['COARSE_COLS', COARSE_COLS / 4],
+  ['MID_TILE_COLS', MID_TILE_COLS],
+  ['MID_TILE_ROWS', MID_TILE_ROWS],
+  ['COARSE_STEP', COARSE_STEP / MID_STEP],
+];
+for (const [name, n] of evenly) {
   if (Math.abs(n - Math.round(n)) > 1e-9) throw new Error(`Map grid settings do not divide evenly (${name})`);
 }
 
@@ -47,8 +66,10 @@ export const WORLD_DIR = `world-${GRID_COLS}x${GRID_ROWS}`;
 export const COARSE_FILE = `${WORLD_DIR}/coarse.png`;
 export const TILE_INDEX_FILE = `${WORLD_DIR}/tiles.json`;
 export const tileFile = (tx: number, ty: number) => `${WORLD_DIR}/${ty}/${tx}.png`;
+export const MID_INDEX_FILE = `${WORLD_DIR}/mid.json`;
+export const midTileFile = (tx: number, ty: number) => `${WORLD_DIR}/mid/${ty}/${tx}.png`;
 
-/** tiles.json: per tile (row-major), the byte every cell of a uniform tile holds, or -1 when the tile has a file. */
+/** tiles.json and mid.json: per tile (row-major), the byte every cell of a uniform tile holds, or -1 when the tile has a file. */
 export interface TileIndex {
   uniform: number[];
 }
