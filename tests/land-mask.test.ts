@@ -1,22 +1,39 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { CODES, GRID_COLS, GRID_ROWS, LAND_MASK_FILE } from '../src/config';
+import {
+  CODES,
+  COARSE_COLS,
+  COARSE_FILE,
+  COARSE_ROWS,
+  TILE_COLS,
+  TILE_INDEX_FILE,
+  TILE_ROWS,
+  TILE_SIZE,
+  type TileIndex,
+  tileFile,
+} from '../src/config';
 import { cellAtLonLat } from '../src/grid';
 import { DESERT, GRASS, TUNDRA } from '../scripts/biomes';
 import { decodeGrayPng, encodeGrayPng } from '../scripts/png';
 import { rasterizeLand, unwrapRing } from '../scripts/rasterize';
 
-const file = new URL(`../public/world/${LAND_MASK_FILE}`, import.meta.url);
-const { width, height, pixels } = decodeGrayPng(readFileSync(file));
-const mask = pixels.map((v) => v % CODES);
-const levelAt = (lat: number, lon: number) => {
+const worldDir = new URL('../public/world/', import.meta.url);
+const coarse = decodeGrayPng(readFileSync(new URL(COARSE_FILE, worldDir)));
+const index = JSON.parse(readFileSync(new URL(TILE_INDEX_FILE, worldDir), 'utf8')) as TileIndex;
+const tiles = new Map<number, Uint8Array>();
+
+/** Full-detail map byte at a point, read from its tile. */
+const byteAt = (lat: number, lon: number) => {
   const { col, row } = cellAtLonLat(lon, lat);
-  return Math.floor(pixels[row * width + col] / CODES);
+  const tx = Math.floor(col / TILE_SIZE);
+  const ty = Math.floor(row / TILE_SIZE);
+  const id = ty * TILE_COLS + tx;
+  if (index.uniform[id] >= 0) return index.uniform[id];
+  if (!tiles.has(id)) tiles.set(id, decodeGrayPng(readFileSync(new URL(tileFile(tx, ty), worldDir))).pixels);
+  return tiles.get(id)![(row % TILE_SIZE) * TILE_SIZE + (col % TILE_SIZE)];
 };
-const codeAt = (lat: number, lon: number) => {
-  const { col, row } = cellAtLonLat(lon, lat);
-  return mask[row * width + col];
-};
+const levelAt = (lat: number, lon: number) => Math.floor(byteAt(lat, lon) / CODES);
+const codeAt = (lat: number, lon: number) => byteAt(lat, lon) % CODES;
 const biomeAt = (lat: number, lon: number) => {
   const code = codeAt(lat, lon);
   return code > 3 ? code - 3 : code;
@@ -26,8 +43,15 @@ const isLand = (lat: number, lon: number) => biomeAt(lat, lon) !== 0;
 
 describe('land mask asset', () => {
   it('matches the grid size', () => {
-    expect(width).toBe(GRID_COLS);
-    expect(height).toBe(GRID_ROWS);
+    expect([coarse.width, coarse.height]).toEqual([COARSE_COLS, COARSE_ROWS]);
+    expect(index.uniform.length).toBe(TILE_COLS * TILE_ROWS);
+  });
+
+  it('has a file for every tile that is not uniform, and none for the rest', () => {
+    index.uniform.forEach((v, id) => {
+      const file = new URL(tileFile(id % TILE_COLS, Math.floor(id / TILE_COLS)), worldDir);
+      expect(existsSync(file)).toBe(v < 0);
+    });
   });
 
   it.each([
@@ -56,7 +80,8 @@ describe('land mask asset', () => {
   });
 
   it('gives mountains, and only mountains, a height', () => {
-    expect(pixels.every((v) => (v % CODES > 3) === v >= CODES)).toBe(true);
+    expect(coarse.pixels.every((v) => (v % CODES > 3) === v >= CODES)).toBe(true);
+    expect(index.uniform.every((v) => v < 0 || (v % CODES > 3) === v >= CODES)).toBe(true);
   });
 
   it('makes the Himalaya taller than the Appalachians', () => {
@@ -98,7 +123,7 @@ describe('land mask asset', () => {
   });
 
   it('has a plausible share of land cells', () => {
-    const land = mask.reduce((n, v) => n + (v ? 1 : 0), 0) / mask.length;
+    const land = coarse.pixels.reduce((n, v) => n + (v % CODES ? 1 : 0), 0) / coarse.pixels.length;
     expect(land).toBeGreaterThan(0.25);
     expect(land).toBeLessThan(0.4);
   });

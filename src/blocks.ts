@@ -142,6 +142,8 @@ export class MountainBlocks {
   private count = 0;
   private scratch = new Float32Array(1 << 16);
   private cached: [number, number, number, number] | null = null; // x0, x1, y0, y1 in cells
+  private origin: [number, number] = [0, 0]; // the box corner, in cells
+  private builtVersion = -1;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -185,24 +187,31 @@ export class MountainBlocks {
     const margin = MAX_MOUNTAIN_HEIGHT * 3 + 2;
     const view = [Math.min(...xs) - margin, Math.max(...xs) + margin, Math.min(...ys) - margin, Math.max(...ys) + margin];
     const c = this.cached;
-    if (c && view[0] >= c[0] && view[1] <= c[1] && view[2] >= c[2] && view[3] <= c[3]) return;
+    const inside = c && view[0] >= c[0] && view[1] <= c[1] && view[2] >= c[2] && view[3] <= c[3];
+    if (inside && this.builtVersion === this.land.version) return;
 
     // Cache a box half again as big as the view, so small moves need no rebuild.
     const padX = (view[1] - view[0]) * 0.25;
     const padY = (view[3] - view[2]) * 0.25;
     const box: [number, number, number, number] = [view[0] - padX, view[1] + padX, view[2] - padY, view[3] + padY];
-    const { cols, rows, cells } = this.land;
+    const { cols, rows } = this.land;
     const r0 = Math.max(0, Math.floor(box[2]));
     const r1 = Math.min(rows - 1, Math.ceil(box[3]));
     const c0 = Math.floor(box[0]);
     const c1 = Math.min(c0 + cols - 1, Math.ceil(box[1]));
+    // Two rows of map bytes (this one and the one south of it), with one extra column each side.
+    const width = c1 - c0 + 3;
+    let row = new Uint8Array(width);
+    let south = new Uint8Array(width);
+    this.land.readRow(r0, c0 - 1, width, south);
     let out = this.scratch;
     let n = 0;
     for (let r = r0; r <= r1; r++) {
-      const rowStart = r * cols;
-      for (let cx = c0; cx <= c1; cx++) {
-        const col = cx < 0 ? cx + cols : cx >= cols ? cx - cols : cx;
-        const v = cells[rowStart + col];
+      [row, south] = [south, row];
+      if (r + 1 < rows) this.land.readRow(r + 1, c0 - 1, width, south);
+      else south.fill(0);
+      for (let k = 1; k < width - 1; k++) {
+        const v = row[k];
         const code = v % CODES;
         if (code <= 3) continue;
         if (n + 4 > out.length) {
@@ -210,14 +219,14 @@ export class MountainBlocks {
           grown.set(out);
           out = this.scratch = grown;
         }
-        out[n++] = col;
-        out[n++] = r;
+        // Positions are relative to the box corner: 32-bit floats on the GPU
+        // are not precise enough for whole-map cell numbers.
+        out[n++] = k - 1;
+        out[n++] = r - r0;
         // A side is hidden when the neighbour there stands at least as tall.
         const level = (v / CODES) | 0;
-        const south = r + 1 < rows ? cells[rowStart + cols + col] : 0;
-        const west = cells[rowStart + (col === 0 ? cols - 1 : col - 1)];
-        const east = cells[rowStart + (col === cols - 1 ? 0 : col + 1)];
-        const hidden = (levelOf(south) >= level ? 1 : 0) | (levelOf(west) >= level ? 2 : 0) | (levelOf(east) >= level ? 4 : 0);
+        const hidden =
+          (levelOf(south[k]) >= level ? 1 : 0) | (levelOf(row[k - 1]) >= level ? 2 : 0) | (levelOf(row[k + 1]) >= level ? 4 : 0);
         out[n++] = level * CELLS_PER_LEVEL;
         out[n++] = code - 3 + 4 * hidden;
       }
@@ -227,6 +236,17 @@ export class MountainBlocks {
     gl.bufferData(gl.ARRAY_BUFFER, out.subarray(0, n), gl.DYNAMIC_DRAW);
     this.count = n / 4;
     this.cached = box;
+    this.origin = [c0, r0];
+    this.builtVersion = this.land.version;
+  }
+
+  /** A cell relative to the box corner, taking the copy of its column nearest the camera. */
+  private relative(cell: Cell | null, camera: Camera): [number, number] {
+    if (!cell) return [-1e6, -1e6];
+    const cols = this.land.cols;
+    let x = cell.col - this.origin[0];
+    x -= cols * Math.round((x - (camera.x - this.origin[0])) / cols);
+    return [x, cell.row - this.origin[1]];
   }
 
   draw(camera: Camera, scale: number, viewport: [number, number], hover: Cell | null, selected: Cell | null, palette: Palette): void {
@@ -238,13 +258,15 @@ export class MountainBlocks {
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
     gl.uniform2f(u.uViewport, viewport[0], viewport[1]);
-    gl.uniform2f(u.uCenter, camera.x, camera.y);
+    let cx = camera.x - this.origin[0];
+    cx -= this.land.cols * Math.round((cx - ((this.cached![0] + this.cached![1]) / 2 - this.origin[0])) / this.land.cols);
+    gl.uniform2f(u.uCenter, cx, camera.y - this.origin[1]);
     gl.uniform1f(u.uZoom, camera.zoom * scale);
     gl.uniform1f(u.uPitch, camera.pitch);
     gl.uniform1f(u.uFocal, camera.focal * scale);
     gl.uniform2f(u.uGrid, this.land.cols, this.land.rows);
-    gl.uniform2f(u.uHover, hover ? hover.col : -1, hover ? hover.row : -1);
-    gl.uniform2f(u.uSelected, selected ? selected.col : -1, selected ? selected.row : -1);
+    gl.uniform2f(u.uHover, ...this.relative(hover, camera));
+    gl.uniform2f(u.uSelected, ...this.relative(selected, camera));
     gl.uniform3fv(u.uGrass, palette.grass);
     gl.uniform3fv(u.uDesert, palette.desert);
     gl.uniform3fv(u.uTundra, palette.tundra);

@@ -1,7 +1,17 @@
-import { CODES, HEIGHT_LEVELS } from './config';
+import {
+  COARSE_COLS,
+  COARSE_ROWS,
+  CODES,
+  HEIGHT_LEVELS,
+  SEA_DEPTH,
+  TILE_COLS,
+  TILE_ROWS,
+  TILE_SIZE,
+} from './config';
 import type { Camera } from './camera';
 import type { Cell } from './grid';
-import type { LandMask } from './land';
+import { ATLAS_SLOTS_X, ATLAS_SLOTS_Y, type LandMask } from './land';
+import { tilesInView } from './view-tiles';
 import { MountainBlocks } from './blocks';
 import { FRAGMENT_SHADER, SNOW_SHARE, VERTEX_SHADER } from './shaders';
 
@@ -19,14 +29,18 @@ export interface Palette {
 
 const UNIFORMS = [
   'uViewport',
-  'uCenter',
+  'uCenterCell',
+  'uCenterFrac',
   'uZoom',
   'uDpr',
   'uPitch',
   'uFocal',
   'uGrid',
-  'uCells',
+  'uCoarse',
   'uOverview',
+  'uAtlas',
+  'uTiles',
+  'uSeaDepth',
   'uHover',
   'uSelected',
   'uSpace',
@@ -45,8 +59,12 @@ export class MapRenderer {
   private readonly gl: WebGL2RenderingContext;
   private program: WebGLProgram | null = null;
   private vao: WebGLVertexArrayObject | null = null;
-  private cellTexture: WebGLTexture | null = null;
+  private coarseTexture: WebGLTexture | null = null;
   private overviewTexture: WebGLTexture | null = null;
+  private atlasTexture: WebGLTexture | null = null;
+  private tileTable: WebGLTexture | null = null;
+  private readonly tableData = new Uint8Array(TILE_COLS * TILE_ROWS * 4);
+  private tableVersion = -1;
   private uniforms = {} as Record<UniformName, WebGLUniformLocation | null>;
   private blocks: MountainBlocks | null = null;
 
@@ -73,30 +91,31 @@ export class MapRenderer {
     for (const name of UNIFORMS) this.uniforms[name] = gl.getUniformLocation(this.program, name);
     this.vao = gl.createVertexArray();
 
-    const { cols, rows, cells } = this.land;
+    const { coarse, index } = this.land;
     const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
-    if (rows > limit || cols / CELLS_PER_TEXEL > limit) {
-      throw new Error(`Відеокарта не тягне мапу ${cols}×${rows} (максимум ${limit})`);
+    if (COARSE_ROWS > limit || ATLAS_SLOTS_Y * TILE_SIZE > limit) {
+      throw new Error(`Відеокарта не тягне мапу (максимум текстури ${limit})`);
     }
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
-    // Crisp cells: each texel packs four neighbouring map bytes (code plus height),
-    // so the whole Earth is one byte per cell on the GPU and no side exceeds 4096.
-    this.cellTexture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.cellTexture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols / CELLS_PER_TEXEL, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, cells);
+    // Coarse map: each texel packs four neighbouring map bytes (code plus
+    // height), so the whole Earth fits in one texture no side of which exceeds 4096.
+    this.coarseTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.coarseTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, COARSE_COLS / CELLS_PER_TEXEL, COARSE_ROWS, 0, gl.RGBA, gl.UNSIGNED_BYTE, coarse);
     setFilter(gl, gl.NEAREST, gl.NEAREST);
 
-    // Zoomed out: a quarter-size overview with one channel per biome (R grass,
-    // G desert, B tundra) and A for mountains, so mipmaps blend colours smoothly.
-    const ow = cols / OVERVIEW_STEP;
-    const oh = rows / OVERVIEW_STEP;
+    // Zoomed out: a quarter-size overview of the coarse map with one channel per
+    // biome (R grass, G desert, B tundra) and A for mountains, so mipmaps blend
+    // colours smoothly.
+    const ow = COARSE_COLS / OVERVIEW_STEP;
+    const oh = COARSE_ROWS / OVERVIEW_STEP;
     const sums = new Uint16Array(ow * oh * 4);
     const snowLevel = SNOW_SHARE * HEIGHT_LEVELS;
-    for (let r = 0; r < rows; r++) {
+    for (let r = 0; r < COARSE_ROWS; r++) {
       const orow = ((r / OVERVIEW_STEP) | 0) * ow;
-      for (let c = 0; c < cols; c++) {
-        const v = cells[r * cols + c];
+      for (let c = 0; c < COARSE_COLS; c++) {
+        const v = coarse[r * COARSE_COLS + c];
         const code = v % CODES;
         if (!code) continue;
         const o = (orow + ((c / OVERVIEW_STEP) | 0)) * 4;
@@ -116,6 +135,28 @@ export class MapRenderer {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, ow, oh, 0, gl.RGBA, gl.UNSIGNED_BYTE, overview);
     setFilter(gl, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
     gl.generateMipmap(gl.TEXTURE_2D);
+
+    // Full-detail tiles near the camera live in slots of one atlas texture,
+    // packed four cells per texel like the coarse map.
+    this.atlasTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, (ATLAS_SLOTS_X * TILE_SIZE) / CELLS_PER_TEXEL, ATLAS_SLOTS_Y * TILE_SIZE);
+    setFilter(gl, gl.NEAREST, gl.NEAREST);
+
+    // One texel per tile: R = 0 not loaded, 1 in the atlas, 2 uniform; G = slot or the uniform byte.
+    this.tableData.fill(0);
+    index.uniform.forEach((v, id) => {
+      if (v >= 0) {
+        this.tableData[id * 4] = 2;
+        this.tableData[id * 4 + 1] = v;
+      }
+    });
+    this.tileTable = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.tileTable);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, TILE_COLS, TILE_ROWS, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.tableData);
+    setFilter(gl, gl.NEAREST, gl.NEAREST);
+    this.tableVersion = -1;
+    this.land.reuploadAll();
 
     if (this.blocks) this.blocks.init();
     else this.blocks = new MountainBlocks(gl, this.land, linkProgram);
@@ -137,23 +178,35 @@ export class MapRenderer {
     const u = this.uniforms;
     const scale = this.canvas.width / camera.width; // device pixels per CSS pixel
 
+    this.land.want(tilesInView(camera, scale));
+    this.syncTiles();
+
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.cellTexture);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.overviewTexture);
+    const textures = [this.coarseTexture, this.overviewTexture, this.atlasTexture, this.tileTable];
+    textures.forEach((texture, i) => {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+    });
 
     gl.uniform2f(u.uViewport, this.canvas.width, this.canvas.height);
-    gl.uniform2f(u.uCenter, camera.x, camera.y);
+    // The centre is split into a whole cell and a fraction: 32-bit floats on the
+    // GPU are not precise enough for positions on a 28800-cell-wide map.
+    const cx = Math.floor(camera.x);
+    const cy = Math.floor(camera.y);
+    gl.uniform2f(u.uCenterCell, cx, cy);
+    gl.uniform2f(u.uCenterFrac, camera.x - cx, camera.y - cy);
     gl.uniform1f(u.uZoom, camera.zoom * scale);
     gl.uniform1f(u.uDpr, scale);
     gl.uniform1f(u.uPitch, camera.pitch);
     gl.uniform1f(u.uFocal, camera.focal * scale);
-    gl.uniform2f(u.uGrid, this.land.cols, this.land.rows);
-    gl.uniform1i(u.uCells, 0);
+    gl.uniform2i(u.uGrid, this.land.cols, this.land.rows);
+    gl.uniform1i(u.uCoarse, 0);
     gl.uniform1i(u.uOverview, 1);
+    gl.uniform1i(u.uAtlas, 2);
+    gl.uniform1i(u.uTiles, 3);
+    gl.uniform1f(u.uSeaDepth, SEA_DEPTH);
     gl.uniform2f(u.uHover, hover ? hover.col : -1, hover ? hover.row : -1);
     gl.uniform2f(u.uSelected, selected ? selected.col : -1, selected ? selected.row : -1);
     gl.uniform3fv(u.uSpace, palette.space);
@@ -169,11 +222,36 @@ export class MapRenderer {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     this.blocks?.draw(camera, scale, [this.canvas.width, this.canvas.height], hover, selected, palette);
   }
+
+  /** Copies newly arrived tiles into the atlas and refreshes the tile table. */
+  private syncTiles(): void {
+    const gl = this.gl;
+    const uploads = this.land.takeUploads();
+    if (uploads.length) {
+      gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
+      for (const { slot, data } of uploads) {
+        const x = (slot % ATLAS_SLOTS_X) * (TILE_SIZE / CELLS_PER_TEXEL);
+        const y = ((slot / ATLAS_SLOTS_X) | 0) * TILE_SIZE;
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, TILE_SIZE / CELLS_PER_TEXEL, TILE_SIZE, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      }
+    }
+    if (this.tableVersion === this.land.version) return;
+    this.tableVersion = this.land.version;
+    const slots = this.land.slots();
+    this.land.index.uniform.forEach((v, id) => {
+      if (v >= 0) return;
+      const slot = slots.get(id);
+      this.tableData[id * 4] = slot === undefined ? 0 : 1;
+      this.tableData[id * 4 + 1] = slot ?? 0;
+    });
+    gl.bindTexture(gl.TEXTURE_2D, this.tileTable);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TILE_COLS, TILE_ROWS, gl.RGBA, gl.UNSIGNED_BYTE, this.tableData);
+  }
 }
 
 /** Cells packed into one RGBA texel of the cell texture. */
 const CELLS_PER_TEXEL = 4;
-/** The overview texture is this many times smaller than the grid on each side. */
+/** The overview texture is this many times smaller than the coarse map on each side. */
 const OVERVIEW_STEP = 4;
 
 function setFilter(gl: WebGL2RenderingContext, min: number, mag: number): void {

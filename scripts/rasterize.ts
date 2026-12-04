@@ -51,43 +51,74 @@ export function unwrapRing(ring: Ring): Position[] {
   return points;
 }
 
+/** Rings converted once to sample coordinates, ready to be rasterized band by band. */
+export interface PreparedRing {
+  xs: Float64Array;
+  ys: Float64Array;
+  top: number;
+  bottom: number;
+}
+
+export function prepareRings(rings: Ring[], options: RasterOptions): PreparedRing[] {
+  const sw = options.cols * options.supersample;
+  const sh = options.rows * options.supersample;
+  const out: PreparedRing[] = [];
+  for (const ring of rings) {
+    const points = unwrapRing(ring);
+    if (points.length < 3) continue;
+    const xs = Float64Array.from(points, (p) => ((p[0] + 180) / 360) * sw);
+    const ys = Float64Array.from(points, (p) => ((90 - p[1]) / 180) * sh);
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (const y of ys) {
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+    out.push({ xs, ys, top, bottom });
+  }
+  return out;
+}
+
 /**
  * Rasterizes land polygons (lon/lat degrees) onto the equirectangular cell
  * grid: 255 = land, 0 = water. Every cell is sampled `supersample`² times;
  * rings are combined even-odd, so lakes and other holes stay water.
  */
 export function rasterizeLand(rings: Ring[], options: RasterOptions): Uint8Array {
-  const { cols, rows, supersample: ss, threshold } = options;
-  const sw = cols * ss;
-  const sh = rows * ss;
-  const samples = new Uint8Array(sw * sh);
+  return rasterizeBand(prepareRings(rings, options), options, 0, options.rows);
+}
 
-  for (const ring of rings) {
-    const points = unwrapRing(ring);
-    const n = points.length;
-    if (n < 3) continue;
-    const xs = points.map((p) => ((p[0] + 180) / 360) * sw);
-    const ys = points.map((p) => ((90 - p[1]) / 180) * sh);
-    const r0 = Math.max(0, Math.ceil(Math.min(...ys) - 0.5));
-    const r1 = Math.min(sh - 1, Math.ceil(Math.max(...ys) - 0.5) - 1);
+/** Rasterizes only cell rows [row0, row1), so huge grids fit in memory. */
+export function rasterizeBand(rings: PreparedRing[], options: RasterOptions, row0: number, row1: number): Uint8Array {
+  const { cols, supersample: ss, threshold } = options;
+  const sw = cols * ss;
+  const s0 = row0 * ss; // first sample row of the band
+  const s1 = row1 * ss - 1; // last sample row of the band
+  const samples = new Uint8Array(sw * (s1 - s0 + 1));
+
+  for (const { xs, ys, top, bottom } of rings) {
+    const r0 = Math.max(s0, Math.ceil(top - 0.5));
+    const r1 = Math.min(s1, Math.ceil(bottom - 0.5) - 1);
     if (r1 < r0) continue;
+    const n = xs.length;
 
     // Where the ring's edges cross the centre line of each sample row.
     const crossings: number[][] = Array.from({ length: r1 - r0 + 1 }, () => []);
     for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n;
+      const j = i + 1 === n ? 0 : i + 1;
       const y1 = ys[i];
       const y2 = ys[j];
       if (y1 === y2) continue;
       const a = Math.max(r0, Math.ceil(Math.min(y1, y2) - 0.5));
       const b = Math.min(r1, Math.ceil(Math.max(y1, y2) - 0.5) - 1);
+      if (b < a) continue;
       const slope = (xs[j] - xs[i]) / (y2 - y1);
       for (let r = a; r <= b; r++) crossings[r - r0].push(xs[i] + (r + 0.5 - y1) * slope);
     }
 
     for (let k = 0; k < crossings.length; k++) {
       const row = crossings[k].sort((p, q) => p - q);
-      const base = (r0 + k) * sw;
+      const base = (r0 + k - s0) * sw;
       for (let i = 0; i + 1 < row.length; i += 2) {
         const c0 = Math.ceil(row[i] - 0.5);
         const c1 = Math.ceil(row[i + 1] - 0.5) - 1;
@@ -96,6 +127,7 @@ export function rasterizeLand(rings: Ring[], options: RasterOptions): Uint8Array
     }
   }
 
+  const rows = row1 - row0;
   const mask = new Uint8Array(cols * rows);
   const needed = threshold * ss * ss;
   for (let r = 0; r < rows; r++) {

@@ -1,6 +1,6 @@
 import './style.css';
 import { Camera } from './camera';
-import { CELL_DEG, GRID_COLS, GRID_ROWS, LAND_MASK_FILE, MAX_MOUNTAIN_HEIGHT } from './config';
+import { CELL_DEG, GRID_COLS, GRID_ROWS, MAX_MOUNTAIN_HEIGHT, SEA_DEPTH } from './config';
 import { BLOCKS_MIN_ZOOM } from './blocks';
 import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
 import { setupAuthUi } from './auth-ui';
@@ -85,7 +85,7 @@ function writeHash(camera: Camera): void {
 async function main(): Promise<void> {
   let land: LandMask;
   try {
-    land = await loadLandMask(`${import.meta.env.BASE_URL}world/${LAND_MASK_FILE}`, GRID_COLS, GRID_ROWS);
+    land = await loadLandMask(`${import.meta.env.BASE_URL}world/`);
   } catch (error) {
     console.error(error);
     showStatus(error instanceof Error ? error.message : 'Не вдалося завантажити мапу', true);
@@ -105,6 +105,15 @@ async function main(): Promise<void> {
   }
 
   const camera = new Camera(GRID_COLS, GRID_ROWS);
+  // A full-detail tile arrived: redraw, and the cell under the pointer may have changed.
+  land.onChange = () => {
+    requestFrame();
+    if (hover) {
+      hover = null;
+      updateHover();
+    }
+    updateInfo();
+  };
   let palette = readPalette();
   let hover: Cell | null = null;
   let selected: Cell | null = null;
@@ -132,20 +141,26 @@ async function main(): Promise<void> {
 
   // The cell under a screen point. When mountains stand up as blocks, walk back
   // along the view ray from the ground and take the first block it passes through.
+  // Over water the ray goes on down to the sea, or into a shore wall.
   const cellUnder = (x: number, y: number) => {
     const ground = camera.screenToWorld(x, y);
-    if (camera.zoom < BLOCKS_MIN_ZOOM || camera.pitch === 0) return cellAtWorld(ground.x, ground.y);
+    const groundCell = cellAtWorld(ground.x, ground.y);
+    if (camera.pitch === 0) return groundCell;
     const dist = camera.focal / camera.zoom;
     const eye = { x: camera.x, y: camera.y + dist * Math.sin(camera.pitch), z: dist * Math.cos(camera.pitch) };
-    const sMax = Math.min(1, MAX_MOUNTAIN_HEIGHT / eye.z);
-    const span = Math.hypot(eye.x - ground.x, eye.y - ground.y) * sMax;
-    const steps = Math.ceil(span / 0.2) + 1;
-    for (let i = steps; i >= 0; i--) {
-      const s = (sMax * i) / steps;
-      const cell = cellAtWorld(ground.x + s * (eye.x - ground.x), ground.y + s * (eye.y - ground.y));
-      if (cell && land.height(cell) > 0 && land.height(cell) >= s * eye.z) return cell;
+    if (camera.zoom >= BLOCKS_MIN_ZOOM) {
+      const sMax = Math.min(1, MAX_MOUNTAIN_HEIGHT / eye.z);
+      const span = Math.hypot(eye.x - ground.x, eye.y - ground.y) * sMax;
+      const steps = Math.min(4000, Math.ceil(span / 0.2) + 1);
+      for (let i = steps; i > 0; i--) {
+        const s = (sMax * i) / steps;
+        const cell = cellAtWorld(ground.x + s * (eye.x - ground.x), ground.y + s * (eye.y - ground.y));
+        if (cell && land.height(cell) > 0 && land.height(cell) >= s * eye.z) return cell;
+      }
     }
-    return cellAtWorld(ground.x, ground.y);
+    if (!groundCell || land.isLand(groundCell)) return groundCell;
+    const k = 1 + SEA_DEPTH / eye.z;
+    return cellAtWorld(eye.x + (ground.x - eye.x) * k, eye.y + (ground.y - eye.y) * k);
   };
 
   function updateInfo(): void {
