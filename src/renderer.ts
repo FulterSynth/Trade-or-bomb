@@ -438,8 +438,8 @@ export class MapRenderer {
    * Close up: rounds off the steps between areas of different colour, where
    * water meets land, around mountains and between their terraces. A cell
    * whose neighbours on two sides at a corner share another colour gets that
-   * corner cut off in their colour, so a staircase of cells reads as a
-   * smooth diagonal edge.
+   * corner slightly rounded in their colour: the cell stays almost whole, the
+   * edge just loses its sharp steps.
    */
   private smoothEdges(camera: Camera, zoom: number, scale: number, X: (c: number) => number, Y: (r: number) => number): void {
     const alpha = smoothstep(2.5 * scale, 3.5 * scale, zoom);
@@ -462,7 +462,7 @@ export class MapRenderer {
     const shown = new Uint32Array(rows * count);
     for (let r = 0; r < rows; r++) for (let k = 0; k < count; k++) shown[r * count + k] = this.colorAt(lines, r + P, k + P);
     const paths = new Map<number, Path2D>();
-    const half = zoom / 2;
+    const round = zoom * 0.35;
     for (let r = 1; r < rows - 1; r++) {
       const y = Y(r0 + r);
       for (let k = 1; k < count - 1; k++) {
@@ -483,9 +483,10 @@ export class MapRenderer {
           if (side === own || side !== vert) continue;
           let path = paths.get(side);
           if (!path) paths.set(side, (path = new Path2D()));
+          // A small rounded corner: the corner square outside a quarter circle.
           path.moveTo(cx, cy);
-          path.lineTo(cx + sx * half, cy);
-          path.lineTo(cx, cy + sy * half);
+          path.lineTo(cx + sx * round, cy);
+          path.arcTo(cx, cy, cx, cy + sy * round, round);
           path.closePath();
         }
       }
