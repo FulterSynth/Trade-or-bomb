@@ -238,6 +238,8 @@ export class GameUi {
     byId('wipe-cancel').addEventListener('click', () => this.closeModal(this.wipeModal));
     this.wipeConfirm.addEventListener('click', () => void this.wipe());
     byId('hall-close').addEventListener('click', () => this.closeHall());
+    // Jobs set just before the page closes are still stored.
+    window.addEventListener('pagehide', () => this.flushJobs());
     this.buildJobs();
     for (const modal of [this.buildModal, this.wipeModal, this.hallModal]) {
       modal.addEventListener('click', (e) => {
