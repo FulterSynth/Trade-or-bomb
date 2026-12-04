@@ -103,13 +103,23 @@ check('Players can read the zones', typeof (await read(b, 'zones')).body?.[a.uid
 check('A cannot mark zones around B’s town hall', (await write(a, { [`zones/${a.uid}/28_11`]: zones() })).status !== 200);
 check('A cannot mark zones for B', (await write(a, { [`zones/${b.uid}/28_11`]: zones() })).status !== 200);
 check('A cannot store zones of the wrong size', (await write(a, { [`zones/${a.uid}/27_11`]: '0101' })).status !== 200);
-check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', '4') })).status !== 200);
-const roadZones = (n) => '3'.repeat(n) + '0'.repeat(ZONE_CELLS - n);
-check('A cannot lay road without paying', (await write(a, { [`zones/${a.uid}/27_11`]: roadZones(5) })).status !== 200);
-check('A cannot pay too little for road', (await write(a, { [`zones/${a.uid}/27_11`]: roadZones(5), [`countries/${a.uid}/gold`]: 996 })).status !== 200);
-check('A lays 5 cells of road for 5 gold', (await write(a, { [`zones/${a.uid}/27_11`]: roadZones(5), [`countries/${a.uid}/gold`]: 995 })).status === 200);
-check('A lays 3 more for 3 gold', (await write(a, { [`zones/${a.uid}/27_11`]: roadZones(8), [`countries/${a.uid}/gold`]: 992 })).status === 200);
-check('A clears road for free', (await write(a, { [`zones/${a.uid}/27_11`]: roadZones(2) })).status === 200);
+check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', '6') })).status !== 200);
+// Planned road ('4'), built road ('3') and homes ('5') at the start of the string, the rest empty.
+const roadZones = (plan, built = 0, homes = 0, plots = 0) =>
+  '3'.repeat(built) + '4'.repeat(plan) + '5'.repeat(homes) + '1'.repeat(plots) + '0'.repeat(ZONE_CELLS - built - plan - homes - plots);
+const zonesOfA = (text) => ({ [`zones/${a.uid}/27_11`]: text });
+check('A cannot plan road without paying', (await write(a, zonesOfA(roadZones(5)))).status !== 200);
+check('A cannot pay too little for road', (await write(a, { ...zonesOfA(roadZones(5)), [`countries/${a.uid}/gold`]: 996 })).status !== 200);
+check('A cannot store built road without builders', (await write(a, { ...zonesOfA(roadZones(0, 5)), [`countries/${a.uid}/gold`]: 995 })).status !== 200);
+check('A plans 5 cells of road for 5 gold', (await write(a, { ...zonesOfA(roadZones(5)), [`countries/${a.uid}/gold`]: 995 })).status === 200);
+check('A plans 3 more for 3 gold', (await write(a, { ...zonesOfA(roadZones(8)), [`countries/${a.uid}/gold`]: 992 })).status === 200);
+check('Builders finish a cell of road, free', (await write(a, zonesOfA(roadZones(7, 1)))).status === 200);
+check('Builders finish one cell at a time', (await write(a, zonesOfA(roadZones(5, 3)))).status !== 200);
+check('Builders finish another', (await write(a, zonesOfA(roadZones(6, 2)))).status === 200);
+check('A marks a residential zone', (await write(a, zonesOfA(roadZones(6, 2, 0, 4)))).status === 200);
+check('Builders put up a home', (await write(a, zonesOfA(roadZones(6, 2, 1, 3)))).status === 200);
+check('Homes go up one at a time', (await write(a, zonesOfA(roadZones(6, 2, 3, 1)))).status !== 200);
+check('A clears road for free', (await write(a, zonesOfA(roadZones(1, 1, 1, 3)))).status === 200);
 check('A cannot add gold', (await write(a, { [`countries/${a.uid}/gold`]: 2000 })).status !== 200);
 check('A cannot touch B’s gold', (await write(a, { [`countries/${b.uid}/gold`]: 10 })).status !== 200);
 check('Gold is 992 after the roads', (await read(a, `countries/${a.uid}/gold`)).body === 992);

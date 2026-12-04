@@ -240,7 +240,16 @@ async function main(): Promise<void> {
     let animating = false;
     let changed = false;
 
-    if (flight) {
+    // The founding cutscene steers the camera: it glides after the jeep.
+    const shot = ui.shot(camera.width, camera.height);
+    if (shot) {
+      flight = null;
+      const k = 1 - Math.exp(-dt / 0.5);
+      camera.set(camera.x + wrapDx(shot.x - camera.x) * k, camera.y + (shot.y - camera.y) * k, camera.zoom * (shot.zoom / camera.zoom) ** k);
+      zoomTarget = camera.zoom;
+      changed = true;
+      animating = true;
+    } else if (flight) {
       const t = Math.min(1, (now - flight.start) / flight.duration);
       const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
       camera.set(
@@ -410,9 +419,9 @@ async function main(): Promise<void> {
       e.preventDefault();
       return;
     }
-    // Keys typed into a form or a dialog are not map controls.
+    // Keys typed into a form or a dialog are not map controls, nor are any while the cutscene plays.
     const target = e.target instanceof Element ? e.target : null;
-    if (ui.modalOpen || !authBox.hidden || target?.closest('input, textarea, select, .sheet, .modal, .auth')) return;
+    if (ui.directing || ui.modalOpen || !authBox.hidden || target?.closest('input, textarea, select, .sheet, .modal, .auth')) return;
     const step = 140;
     switch (e.key) {
       case '+':

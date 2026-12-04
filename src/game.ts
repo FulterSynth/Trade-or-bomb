@@ -1,5 +1,5 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
-import { type Unsubscribe, onValue, ref, serverTimestamp, set, update } from 'firebase/database';
+import { type Unsubscribe, onValue, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import { ADMIN_NICK, START_GOLD } from './config';
 import { auth, db } from './firebase';
 import { emailToNick } from './nick';
@@ -20,6 +20,8 @@ export interface Country {
   capital: string;
   /** How many people do each job; missing until the player first sets them. */
   jobs?: Jobs;
+  /** When it was founded (server milliseconds). */
+  created?: number;
 }
 
 /**
@@ -37,17 +39,29 @@ export class Game {
   readonly countries = new Map<string, Country>();
   /** Zones by `<owner uid>/<hall key>`. */
   readonly zones = new Map<string, ZoneGrid>();
+  /** The stored text of each hall's zones, so an unchanged hall keeps its grid (and its people their plans). */
+  private zoneTexts = new Map<string, string>();
   /**
    * The database lets players read and write zones. False until the rules
    * with zones are published; the rest of the game works without them.
    */
   zonesReady = false;
+  /** How far the server's clock is ahead of this device's, in milliseconds. */
+  private serverOffset = 0;
   private readonly listeners = new Set<() => void>();
   private unsubscribers: Unsubscribe[] = [];
   private loaded = { halls: false, countries: false };
 
   constructor() {
     onAuthStateChanged(auth, (user) => this.setUser(user));
+    onValue(ref(db, '.info/serverTimeOffset'), (snapshot) => {
+      this.serverOffset = Number(snapshot.val()) || 0;
+    });
+  }
+
+  /** The server's time now, in milliseconds: what founding times and the like are measured in. */
+  now(): number {
+    return Date.now() + this.serverOffset;
   }
 
   /** Calls `fn` whenever anything changes. */
@@ -101,6 +115,20 @@ export class Game {
     await update(ref(db), changes);
   }
 
+  /**
+   * A builder finished a building site around one of the player's own halls:
+   * the cell `index` turns from `from` (planned road, a plot) to `to` (road, a
+   * home), unless something else changed it meanwhile.
+   */
+  async completeSite(hall: Hall, index: number, from: number, to: number): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.zonesReady) return;
+    await runTransaction(ref(db, `zones/${user.uid}/${hall.key}`), (text: unknown) => {
+      if (typeof text !== 'string' || text.charCodeAt(index) - 48 !== from) return undefined;
+      return text.slice(0, index) + to + text.slice(index + 1);
+    });
+  }
+
   /** Stores how many of the player's people do each job. */
   async saveJobs(jobs: Jobs): Promise<void> {
     const user = this.user;
@@ -142,6 +170,7 @@ export class Game {
     this.halls.clear();
     this.countries.clear();
     this.zones.clear();
+    this.zoneTexts.clear();
     this.zonesReady = false;
     this.loaded = { halls: false, countries: false };
     this.user = user;
@@ -186,14 +215,21 @@ export class Game {
       onValue(
         ref(db, 'zones'),
         (snapshot) => {
+          const before = new Map(this.zones);
+          const texts = new Map<string, string>();
           this.zones.clear();
           const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
           for (const [uid, halls] of Object.entries(value)) {
             for (const [key, text] of Object.entries(halls ?? {})) {
-              const grid = decodeZones(text);
-              if (grid) this.zones.set(`${uid}/${key}`, grid);
+              const id = `${uid}/${key}`;
+              const old = before.get(id);
+              const grid = old && this.zoneTexts.get(id) === text ? old : decodeZones(text);
+              if (!grid) continue;
+              this.zones.set(id, grid);
+              texts.set(id, text as string);
             }
           }
+          this.zoneTexts = texts;
           this.zonesReady = true;
           this.emit();
         },

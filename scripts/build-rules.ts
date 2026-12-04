@@ -8,8 +8,9 @@
 // - a hall's claim chunk key matches its position, and no other hall stands in
 //   the same chunk or close enough in the 8 chunks around it for territories
 //   to touch;
-// - a player marks zones and lays roads only around their own town halls,
+// - a player marks zones and plans roads only around their own town halls,
 //   paying ROAD_COST gold for each new cell of road in the same write;
+// - builders finish planned road and homes one cell at a time;
 // - gold only ever goes down (by building), and jobs are whole numbers;
 // - only the admin player may wipe the map.
 import { writeFileSync } from 'node:fs';
@@ -59,10 +60,19 @@ const countryValidate = [
   `newData.parent().parent().child('halls/' + ${v('capital')} + '/uid').val() === $uid`,
 ].join(' && ');
 
-/** Road cells in a zones string ('3's): its length less the length without them. */
-const roads = (s: string) => `(${s}.length - ${s}.replace('3', '').length)`;
+/** How often a character comes up in a zones string: its length less the length without it (replace() replaces them all). */
+const count = (s: string, c: string) => `(${s}.length - ${s}.replace('${c}', '').length)`;
+/** Road cells, built ('3') and planned ('4'). */
+const roads = (s: string) => `(${count(s, '3')} + ${count(s, '4')})`;
 const newRoads = roads('newData.val()');
 const oldRoads = roads('data.val()');
+/**
+ * Built road ('3') and homes ('5') come from builders, one cell at a time:
+ * at most one more of each per write, and none in a new zones string.
+ */
+const builtOneByOne = ['3', '5']
+  .map((c) => `((!data.exists() && ${count('newData.val()', c)} === 0) || (data.exists() && ${count('newData.val()', c)} <= ${count('data.val()', c)} + 1))`)
+  .join(' && ');
 const newGold = "newData.parent().parent().parent().child('countries/' + $uid + '/gold').val()";
 const oldGold = "root.child('countries/' + $uid + '/gold').val()";
 /** New road is paid for in the same write: gold goes down by ROAD_COST a cell. Clearing road gives nothing back. */
@@ -122,14 +132,15 @@ const rules = {
         $other: { '.validate': false },
       },
     },
-    // zones/<uid>/<hall key>: one character per cell of the square around the hall, 0 none, 1 homes, 2 shops, 3 road.
+    // zones/<uid>/<hall key>: one character per cell of the square around the hall:
+    // 0 none, 1 residential, 2 commercial, 3 road, 4 planned road, 5 home.
     zones: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $uid: {
         $hall: {
           '.write': `auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid`,
-          '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-3]+$/) && (${roadsPaid})`,
+          '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-5]+$/) && (${roadsPaid}) && ${builtOneByOne}`,
         },
       },
     },

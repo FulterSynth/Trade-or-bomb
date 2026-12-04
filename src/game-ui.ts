@@ -6,10 +6,24 @@ import type { Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
+import { DOOR } from './routes';
 import type { HallDraw, Scene } from './renderer';
-import { type Jobs, jobCounts, MAX_PEOPLE, PEOPLE_PER_HOME, population } from './people';
+import { BUILDING, type Jobs, jobCounts, MAX_PEOPLE, PEOPLE_PER_HOME, population, Sim, type Town } from './people';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
-import { applyRoads, applyZones, cellsBetween, COMMERCIAL, RESIDENTIAL, ROAD, ROAD_COST, sameZones, type ZoneGrid, zoneAt } from './zones';
+import {
+  applyRoads,
+  applyZones,
+  cellsBetween,
+  COMMERCIAL,
+  inZone,
+  isRoad,
+  RESIDENTIAL,
+  ROAD,
+  ROAD_COST,
+  sameZones,
+  type ZoneGrid,
+  zoneAt,
+} from './zones';
 
 /** From this zoom (CSS pixels per cell) on, a tap on the map picks the place for a new country. */
 export const CHOOSE_MIN_ZOOM = 1.5;
@@ -22,6 +36,9 @@ const HALL_VIEW_ZOOM = 12;
 const NAME_MIN = 2;
 const NAME_MAX = 24;
 const TOAST_MS = 3600;
+/** The founding cutscene ends this long after the jeep drives off again, or at the latest after CUTSCENE_MAX_MS. */
+const AFTER_LEAVE_MS = 3200;
+const CUTSCENE_MAX_MS = 25_000;
 
 const ZONE_NAMES = { [RESIDENTIAL]: 'Житлова', [COMMERCIAL]: 'Комерційна' } as const;
 
@@ -118,6 +135,30 @@ const CATEGORIES: { name: string; color: string; ink: string; ring: string; icon
   },
 ];
 
+/** The Логістика category, where the road is. */
+const LOGISTICS = CATEGORIES.findIndex((c) => c.name === 'Логістика');
+
+/** A small gold coin, as on the gold counter. */
+const COIN =
+  '<svg class="coin" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="#e9a91f"/>' +
+  '<circle cx="12" cy="12" r="8.6" fill="#f7c948"/><circle cx="12" cy="12" r="5.6" fill="none" stroke="#e9a91f" stroke-width="1.8"/></svg>';
+
+/**
+ * The road card's picture, in the map's own colours: a road across grass,
+ * built up to a builder and planned (faint, dashed) round the bend beyond.
+ */
+const ROAD_ART =
+  '<svg viewBox="0 0 64 48" aria-hidden="true">' +
+  '<rect width="64" height="48" rx="9" fill="#a3cf7d"/>' +
+  '<g fill="none" stroke-width="12">' +
+  '<path d="M21 33h2q11 0 11-11V-2" stroke="#e3d8c0" opacity="0.5"/>' +
+  '<path d="M21 33h2q11 0 11-11V-2" stroke="#a39274" stroke-width="1.6" stroke-dasharray="3 3"/>' +
+  '<path d="M-2 34.6h23" stroke="#a39274"/><path d="M-2 33h23" stroke="#e3d8c0"/>' +
+  '</g>' +
+  '<ellipse cx="21.6" cy="36.4" rx="4.2" ry="2" fill="rgba(0,0,0,0.16)"/>' +
+  '<circle cx="21" cy="33" r="3.7" fill="#ef8a1f" stroke="#ffffff" stroke-width="1.7"/>' +
+  '</svg>';
+
 /** What the game UI needs from the map view. */
 export interface MapView {
   /** CSS pixels per cell. */
@@ -170,6 +211,15 @@ export class GameUi {
   private readonly zoneButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-zone]')];
   private readonly hallModal = byId('hall');
   private readonly hallJobs: { row: HTMLElement; input: HTMLInputElement | null; meter: HTMLElement; value: HTMLElement }[] = [];
+  private readonly doneButton = byId<HTMLButtonElement>('mode-done');
+  private readonly cutBox = byId('cut');
+  private readonly cutName = byId('cut-name');
+  private readonly cutCaption = byId('cut-caption');
+  private readonly cutSkip = byId<HTMLButtonElement>('cut-skip');
+  /** Everyone's people, walking about. */
+  private readonly sim: Sim;
+  /** The founding cutscene playing: for which hall and country, and when it ends at the latest (server milliseconds). */
+  private cutscene: { key: string; name: string; until: number } | null = null;
   /** The hall whose window is open. */
   private hallShown: Hall | null = null;
   /** Jobs the player has set and not yet seen come back from the server. */
@@ -200,13 +250,18 @@ export class GameUi {
 
   constructor(
     private readonly game: Game,
-    land: LandMask,
+    private readonly land: LandMask,
     private readonly view: MapView,
   ) {
     this.lookup = {
       code: (col, row) => land.byte(col, row) % CODES,
       isDetailed: (col, row) => land.isDetailed(col, row),
     };
+    // Finished building sites are stored by their owner's browser.
+    this.sim = new Sim(this.lookup.code, (key, index, from, to) => {
+      const hall = this.game.halls.get(key);
+      if (hall) this.game.completeSite(hall, index, from, to).catch((error) => console.error(error));
+    });
     this.wheel = new ColorWheel(byId<HTMLCanvasElement>('found-wheel'), byId<HTMLInputElement>('found-light'), (hsv) => {
       this.colors = { ...this.colors, [this.editing]: hsvToHex(hsv) };
       this.showColors();
@@ -230,9 +285,11 @@ export class GameUi {
       this.openModal(this.buildModal);
     });
     for (const button of this.zoneButtons) {
-      const kind = Number(button.dataset.zone) as 1 | 2 | 3;
+      const kind = Number(button.dataset.zone) as 1 | 2;
       button.addEventListener('click', () => this.setZoneMode(this.zoneMode === kind ? 0 : kind));
     }
+    this.doneButton.addEventListener('click', () => this.setZoneMode(0));
+    this.cutSkip.addEventListener('click', () => this.skipCutscene());
     byId('build-close').addEventListener('click', () => this.closeModal(this.buildModal));
     this.wipeButton.addEventListener('click', () => this.openModal(this.wipeModal));
     byId('wipe-cancel').addEventListener('click', () => this.closeModal(this.wipeModal));
@@ -241,6 +298,11 @@ export class GameUi {
     // Jobs set just before the page closes are still stored.
     window.addEventListener('pagehide', () => this.flushJobs());
     this.buildJobs();
+    // The player's own people keep working while their country is out of view.
+    window.setInterval(() => {
+      const hall = this.game.myHall;
+      if (hall && this.game.status === 'ready') this.townOf(hall);
+    }, 250);
     for (const modal of [this.buildModal, this.wipeModal, this.hallModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
@@ -268,6 +330,7 @@ export class GameUi {
 
   /** Handles a tap on the map; true if the game used it. */
   tap(cell: Cell | null, x: number, y: number): boolean {
+    if (this.cutscene) return true;
     if (!this.choosing && cell && this.game.status === 'ready' && !this.zoneMode) {
       // A tap on a town hall opens its window.
       const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
@@ -307,7 +370,8 @@ export class GameUi {
 
   /** Escape closes the topmost dialog; true if there was one. */
   escape(): boolean {
-    if (!this.wipeModal.hidden) this.closeModal(this.wipeModal);
+    if (this.cutscene) this.skipCutscene();
+    else if (!this.wipeModal.hidden) this.closeModal(this.wipeModal);
     else if (!this.hallModal.hidden) this.closeHall();
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
     else if (!this.sheet.hidden && !this.founding) this.closeSheet();
@@ -346,7 +410,30 @@ export class GameUi {
         drag && this.zoneMode && this.zoneMode !== ROAD
           ? { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row, kind: this.zoneMode as 1 | 2, erase: drag.erase }
           : null,
+      town: (draw) => {
+        const hall = this.game.halls.get(draw.key);
+        const town = hall && this.townOf(hall);
+        return town ? town.view(this.game.now()) : null;
+      },
     };
+  }
+
+  /** A country's people, brought in line with its data and stepped forward to now; null for a hall without a country. */
+  private townOf(hall: Hall): Town | null {
+    const country = this.game.countryOf(hall);
+    if (!country) return null;
+    const mine = hall.uid === this.game.user?.uid;
+    const town = this.sim.town(hall, mine);
+    town.sync(
+      {
+        zones: this.game.zonesOf(hall),
+        jobs: (mine && this.pendingJobs) || country.jobs || null,
+        founded: typeof country.created === 'number' ? country.created : null,
+      },
+      this.land.version,
+    );
+    town.advance(this.game.now());
+    return town;
   }
 
   // Zones
@@ -359,8 +446,12 @@ export class GameUi {
   /** A drag (or a tap) on the map starts marking a zone from a cell. */
   zoneStart(cell: Cell | null): void {
     const hall = this.game.myHall;
-    if (!cell || !hall || !this.zoneMode) return;
-    this.dragZone = { start: cell, end: cell, erase: zoneAt(this.game.zonesOf(hall), hall, cell.col, cell.row) === this.zoneMode, cells: [cell] };
+    const mode = this.zoneMode;
+    if (!cell || !hall || !mode) return;
+    // Starting on what the tool makes clears it instead (a home counts as residential).
+    const here = zoneAt(this.game.zonesOf(hall), hall, cell.col, cell.row);
+    const erase = mode === ROAD ? isRoad(here) : inZone(here, mode);
+    this.dragZone = { start: cell, end: cell, erase, cells: [cell] };
     this.updateBanner();
     this.view.refresh();
   }
@@ -390,17 +481,29 @@ export class GameUi {
     const after = this.zonesAfterDrag(hall, drag);
     this.view.refresh();
     if (sameZones(before, after)) {
-      if (!drag.erase) this.toast('Зону можна позначити лише на рівній землі своєї країни, поза ратушею.', true);
+      if (!drag.erase) this.toast('Зону можна позначити лише на рівній землі своєї країни, поза ратушею, дорогами й домівками.', true);
       return;
     }
     if (!this.game.zonesReady) {
       this.toast('Зони поки не зберігаються: сервер гри ще не оновлено.', true);
       return;
     }
-    this.game.saveZones(hall, after).catch((error) => {
-      console.error(error);
-      this.toast('Сервер не зберіг зону. Спробуйте ще раз.', true);
-    });
+    const homes = this.zoneMode === RESIDENTIAL && !drag.erase;
+    this.game.saveZones(hall, after).then(
+      () => {
+        if (homes) this.needBuilders(hall);
+      },
+      (error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг зону. Спробуйте ще раз.', true);
+      },
+    );
+  }
+
+  /** Tells the player when nobody will build what they have just planned. */
+  private needBuilders(hall: Hall): void {
+    if (jobCounts(population(this.game.zonesOf(hall)), this.jobsOf(hall))[BUILDING] > 0) return;
+    this.toast('Будівельників немає: дайте людям роботу «Будівництво» в ратуші, і вони збудують.', true, 5600);
   }
 
   zoneCancel(): void {
@@ -419,7 +522,7 @@ export class GameUi {
     this.view.refresh();
     if (sameZones(before, grid)) {
       if (drag.erase) return;
-      this.toast(wanted > 0 ? 'Не вистачає золота на дорогу.' : 'Дорогу можна прокласти лише по суші своєї країни, поза ратушею.', true);
+      this.toast(wanted > 0 ? 'Не вистачає золота на дорогу.' : 'Дорогу можна прокласти лише по суші своєї країни, поза ратушею й домівками.', true);
       return;
     }
     if (!this.game.zonesReady) {
@@ -427,10 +530,15 @@ export class GameUi {
       return;
     }
     if (added < wanted) this.toast(`Золота вистачило на ${added} з ${wanted} клітинок дороги.`, true);
-    this.game.saveRoads(hall, grid, added).catch((error) => {
-      console.error(error);
-      this.toast('Сервер не зберіг дорогу: правила бази ще не оновлено, або забракло золота.', true);
-    });
+    this.game.saveRoads(hall, grid, added).then(
+      () => {
+        if (added > 0 && added === wanted) this.needBuilders(hall);
+      },
+      (error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг дорогу: правила бази ще не оновлено, або забракло золота.', true);
+      },
+    );
   }
 
   /** New road cells the treasury pays for. */
@@ -453,6 +561,9 @@ export class GameUi {
     this.zoneMode = kind;
     this.dragZone = null;
     for (const button of this.zoneButtons) button.setAttribute('aria-pressed', String(Number(button.dataset.zone) === kind));
+    // Road has no button of its own in the dock (it comes from the build window), so every tool gets a way out.
+    this.doneButton.hidden = kind === 0;
+    document.body.classList.toggle('laying-road', kind === ROAD);
     document.body.classList.toggle('zoning', kind !== 0);
     this.updateBanner();
     this.view.refresh();
@@ -497,12 +608,12 @@ export class GameUi {
     const me = game.me;
     this.halls = [];
     this.markerList = [];
+    this.sim.keep(new Set(game.halls.keys()));
     for (const hall of game.halls.values()) {
       const country = game.countryOf(hall);
       const outer = country?.color ?? '';
       const inner = country?.inner ?? outer;
-      const jobs = (hall.uid === uid && this.pendingJobs) || country?.jobs || null;
-      this.halls.push({ key: hall.key, col: hall.col, row: hall.row, color: hexToRgb(outer), inner: hexToRgb(inner), zones: game.zonesOf(hall), jobs });
+      this.halls.push({ key: hall.key, col: hall.col, row: hall.row, color: hexToRgb(outer), inner: hexToRgb(inner), zones: game.zonesOf(hall) });
       if (country) {
         this.markerList.push({ col: hall.col, row: hall.row, name: country.name, color: outer, inner, mine: hall.uid === uid });
       }
@@ -552,9 +663,11 @@ export class GameUi {
       const hall = this.game.myHall;
       if (drag && hall && !drag.erase) {
         const n = this.roadsAfterDrag(hall, drag, Infinity).added;
-        text = `Нова дорога: ${n} кл., ${n * ROAD_COST} золота${n > this.roadBudget() ? ' (не вистачає)' : ''}.`;
+        text = `Проєкт дороги: ${n} кл., ${n * ROAD_COST} золота${n > this.roadBudget() ? ' (не вистачає)' : ''}.`;
       } else if (drag) text = 'Прибираєте дорогу.';
-      else text = `Дорога: ведіть по своїй землі клітинка за клітинкою, ${ROAD_COST} золото за клітинку. Почніть на дорозі, щоб прибрати.`;
+      else text = `Дорога: проведіть по своїй землі, щоб позначити проєкт (${ROAD_COST} золото за клітинку). Будівельники його збудують.`;
+    } else if (this.zoneMode === RESIDENTIAL) {
+      text = 'Житлова зона: проведіть по своїй землі. Будівельники зведуть тут домівки на 2 людей. Почніть на зоні, щоб стерти.';
     } else if (this.zoneMode) {
       text = `${ZONE_NAMES[this.zoneMode]} зона: проведіть по своїй землі, щоб позначити клітинки. Почніть на позначеній, щоб стерти.`;
     } else if (this.choosing && this.sheet.hidden) {
@@ -616,11 +729,10 @@ export class GameUi {
     this.closeModal(this.hallModal);
   }
 
-  /** The jobs of a hall's country as the window should show them. */
-  private jobsOf(hall: Hall): Jobs {
+  /** The jobs a hall's country asked for: null until its player first shares them out. */
+  private jobsOf(hall: Hall): Partial<Jobs> | null {
     const mine = hall.uid === this.game.user?.uid;
-    const jobs = (mine && this.pendingJobs) || this.game.countryOf(hall)?.jobs;
-    return { transport: jobs?.transport ?? 0, build: jobs?.build ?? 0, work: jobs?.work ?? 0 };
+    return (mine && this.pendingJobs) || this.game.countryOf(hall)?.jobs || null;
   }
 
   /** Fills the window in for a hall: its people and what they do. */
@@ -633,9 +745,10 @@ export class GameUi {
     byId('hall-pop').textContent = String(total);
     byId('hall-pop-word').textContent = peopleWord(total);
     byId('hall-pop-note').textContent =
-      total >= MAX_PEOPLE
+      (total >= MAX_PEOPLE
         ? `Найбільше людей, що може жити в країні: ${MAX_PEOPLE}.`
-        : `Кожен житловий будинок додає ${PEOPLE_PER_HOME} людей.${mine ? '' : ' Розподіляти людей може лише господар.'}`;
+        : `Кожна домівка дає житло ${PEOPLE_PER_HOME} людям. Будівельники зводять домівки на житловій зоні.`) +
+      (mine ? '' : ' Розподіляти людей може лише господар.');
     const counts = jobCounts(total, this.jobsOf(hall));
     this.hallJobs.forEach(({ input, meter, value }, job) => {
       value.textContent = String(counts[job]);
@@ -654,12 +767,9 @@ export class GameUi {
     const hall = this.hallShown;
     if (!hall || hall.uid !== this.game.user?.uid) return;
     const total = population(this.game.zonesOf(hall));
-    const jobs = { ...this.jobsOf(hall) };
     // Shown counts, so jobs asked for beyond the people there are do not block the others.
-    const counts = jobCounts(total, jobs);
-    jobs.transport = counts[1];
-    jobs.build = counts[2];
-    jobs.work = counts[3];
+    const counts = jobCounts(total, this.jobsOf(hall));
+    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3] };
     const others = jobs.transport + jobs.build + jobs.work - jobs[key];
     const next = Math.max(0, Math.min(Number(input.value), total - others));
     input.value = String(next);
@@ -770,10 +880,97 @@ export class GameUi {
     if (founded) {
       this.nameInput.value = '';
       this.closeSheet();
-      this.toast(`Країну «${name}» засновано. Ратуша вже стоїть!`);
-      this.view.flyTo(place.col, place.row, Math.max(this.view.zoom(), HALL_VIEW_ZOOM), 900);
+      const hall = this.game.myHall;
+      if (hall) this.startCutscene(hall, name);
+      else {
+        this.toast(`Країну «${name}» засновано. Ратуша вже стоїть!`);
+        this.view.flyTo(place.col, place.row, Math.max(this.view.zoom(), HALL_VIEW_ZOOM), 900);
+      }
     }
     this.sync();
+  }
+
+  // The founding cutscene: the camera follows the jeep with the founders to the new town hall.
+
+  /** True while the founding cutscene plays: the camera follows the jeep and the map takes no input. */
+  get directing(): boolean {
+    return this.cutscene !== null;
+  }
+
+  private startCutscene(hall: Hall, name: string): void {
+    this.setZoneMode(0);
+    this.cutscene = { key: hall.key, name, until: this.game.now() + CUTSCENE_MAX_MS };
+    this.cutName.textContent = name;
+    this.cutCaption.textContent = 'Засновники прибувають до ратуші';
+    this.cutBox.classList.remove('leaving');
+    this.cutBox.hidden = false;
+    document.body.classList.add('cutscene');
+    this.toastBox.hidden = true;
+    this.cutSkip.focus({ preventScroll: true });
+    this.view.refresh();
+  }
+
+  private skipCutscene(): void {
+    const cut = this.cutscene;
+    if (!cut) return;
+    const hall = this.game.halls.get(cut.key);
+    if (hall) this.townOf(hall)?.skip(this.game.now());
+    this.endCutscene();
+  }
+
+  private endCutscene(): void {
+    const cut = this.cutscene;
+    if (!cut) return;
+    this.cutscene = null;
+    document.body.classList.remove('cutscene');
+    this.cutBox.classList.add('leaving');
+    window.setTimeout(() => {
+      if (!this.cutscene) this.cutBox.hidden = true;
+    }, 450);
+    if (document.activeElement === this.cutSkip) this.cutSkip.blur();
+    this.toast(`Країну «${cut.name}» засновано! Позначте житлову зону: будівельники зведуть там домівки.`, false, 6500);
+    this.updateBanner();
+    this.view.refresh();
+  }
+
+  /**
+   * Where the camera looks while the cutscene plays, on a screen this big
+   * (CSS pixels): a point in cells and a zoom. Null when none plays (and it
+   * ends the cutscene once the jeep has driven off).
+   */
+  shot(width: number, height: number): { x: number; y: number; zoom: number } | null {
+    const cut = this.cutscene;
+    if (!cut) return null;
+    const now = this.game.now();
+    const hall = this.game.halls.get(cut.key);
+    const town = hall ? this.townOf(hall) : null;
+    const times = town?.jeepTimes ?? null;
+    if (!hall || !town || !times || now >= Math.min(cut.until, times.leave + AFTER_LEAVE_MS)) {
+      this.endCutscene();
+      return null;
+    }
+    const caption = now < times.stop ? 'Засновники прибувають до ратуші' : now < times.leave ? 'Засновники виходять до ратуші' : 'Водій їде далі';
+    if (this.cutCaption.textContent !== caption) this.cutCaption.textContent = caption;
+    // Between the door and the jeep, nearer the door, and far enough out to see both.
+    const doorX = hall.col + DOOR[0];
+    const doorY = hall.row + DOOR[1];
+    let x = doorX;
+    let y = doorY;
+    let reach = 0;
+    const jeep = town.jeepView(now);
+    if (jeep) {
+      const share = now < times.leave ? 0.55 : 0.35;
+      const jx = hall.col + jeep.x - doorX;
+      const jy = hall.row + jeep.y - doorY;
+      x += jx * share;
+      y += jy * share;
+      reach = Math.hypot(jx, jy) * (1 - share);
+    }
+    // The bars at the top and bottom take a quarter of the height.
+    const side = Math.min(width, height * 0.74);
+    const close = Math.min(44, Math.max(18, side / 14));
+    const fit = (side / 2 - 36) / (reach + 2.2);
+    return { x, y, zoom: Math.max(8, Math.min(close, fit)) };
   }
 
   // Build window and wipe
@@ -795,15 +992,31 @@ export class GameUi {
       button.addEventListener('click', () => select(i));
       return button;
     });
+    // Road, the first thing to build, under Логістика.
+    const road = document.createElement('button');
+    road.type = 'button';
+    road.className = 'build-item';
+    road.style.setProperty('--cat', CATEGORIES[LOGISTICS].color);
+    road.innerHTML =
+      `<span class="build-art">${ROAD_ART}</span><span class="build-name">Дорога</span>` +
+      `<span class="build-price">${COIN}${ROAD_COST} за клітинку</span>` +
+      '<span class="build-note">Ви позначаєте проєкт, будівельники його будують.</span>';
+    road.addEventListener('click', () => {
+      this.closeModal(this.buildModal);
+      this.setZoneMode(ROAD);
+    });
     const select = (index: number) => {
       buttons.forEach((b, i) => {
         b.setAttribute('aria-selected', String(i === index));
         b.tabIndex = i === index ? 0 : -1;
       });
-      const empty = document.createElement('p');
-      empty.className = 'build-empty';
-      empty.textContent = `Будівлі категорії «${CATEGORIES[index].name}» з’являться згодом.`;
-      list.replaceChildren(empty);
+      if (index === LOGISTICS) list.replaceChildren(road);
+      else {
+        const empty = document.createElement('p');
+        empty.className = 'build-empty';
+        empty.textContent = `Будівлі категорії «${CATEGORIES[index].name}» з’являться згодом.`;
+        list.replaceChildren(empty);
+      }
       list.setAttribute('aria-label', CATEGORIES[index].name);
       list.style.setProperty('--cat-ring', CATEGORIES[index].ring);
     };
@@ -817,12 +1030,15 @@ export class GameUi {
       select(next);
       buttons[next].focus();
     });
-    select(0);
+    // Opens on Логістика while it is the only category with something to build.
+    select(LOGISTICS);
   }
 
   private openModal(modal: HTMLElement): void {
     if (!modal.hidden) return;
     this.lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // A hint about the map would only cover the window.
+    this.toastBox.hidden = true;
     modal.hidden = false;
     modal.querySelector<HTMLElement>('[aria-selected="true"], .button.secondary, button')?.focus();
   }
@@ -849,7 +1065,7 @@ export class GameUi {
     }
   }
 
-  private toast(text: string, error = false): void {
+  private toast(text: string, error = false, ms = TOAST_MS): void {
     const box = this.toastBox;
     box.textContent = text;
     box.classList.toggle('error', error);
@@ -861,7 +1077,7 @@ export class GameUi {
         this.refused = null;
         this.view.refresh();
       }
-    }, TOAST_MS);
+    }, ms);
   }
 }
 

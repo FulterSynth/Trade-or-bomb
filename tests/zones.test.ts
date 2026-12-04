@@ -7,8 +7,13 @@ import {
   COMMERCIAL,
   decodeZones,
   encodeZones,
+  HOME,
+  inZone,
+  isRoad,
   RESIDENTIAL,
   ROAD,
+  ROAD_PLAN,
+  roadCount,
   sameZones,
   ZONE_CELLS,
   zoneAt,
@@ -23,13 +28,14 @@ const code = (col: number, row: number) => (col >= 1010 ? 0 : row >= 510 ? 4 : 1
 
 describe('zones', () => {
   it('reads back what it writes, and refuses anything else', () => {
-    const grid = new Uint8Array(ZONE_CELLS).map((_, i) => i % 3);
+    const grid = new Uint8Array(ZONE_CELLS).map((_, i) => i % 6);
     const text = encodeZones(grid);
     expect(text).toHaveLength(ZONE_CELLS);
     expect(decodeZones(text)).toEqual(grid);
     expect(decodeZones(text.slice(1))).toBeNull();
-    expect(decodeZones(`4${text.slice(1)}`)).toBeNull();
-    expect(decodeZones(`3${text.slice(1)}`)?.[0]).toBe(3);
+    expect(decodeZones(`6${text.slice(1)}`)).toBeNull();
+    expect(decodeZones(`4${text.slice(1)}`)?.[0]).toBe(ROAD_PLAN);
+    expect(decodeZones(`5${text.slice(1)}`)?.[0]).toBe(HOME);
     expect(decodeZones(42)).toBeNull();
   });
 
@@ -75,7 +81,25 @@ describe('zones', () => {
     expect(sameZones(one, one.slice())).toBe(true);
   });
 
-  it('lays road cell by cell, as far as the gold goes, over zones but not on water or the hall', () => {
+  it('counts a home as residential, and planned road as road', () => {
+    expect(inZone(HOME, RESIDENTIAL)).toBe(true);
+    expect(inZone(HOME, COMMERCIAL)).toBe(false);
+    expect(isRoad(ROAD_PLAN) && isRoad(ROAD) && !isRoad(HOME)).toBe(true);
+  });
+
+  it('clears homes with their residential zone, and never marks zones over homes or road', () => {
+    let grid = applyZones(null, hall, { col0: 1002, row0: 495, col1: 1005, row1: 495 }, RESIDENTIAL, false, code);
+    const i = zoneIndex(hall, 1003, 495);
+    grid[i] = HOME;
+    const shops = applyZones(grid, hall, { col0: 1002, row0: 495, col1: 1005, row1: 495 }, COMMERCIAL, false, code);
+    expect(shops[i]).toBe(HOME);
+    expect(zoneCount(shops, COMMERCIAL)).toBe(3);
+    grid = applyZones(grid, hall, { col0: 1000, row0: 495, col1: 1010, row1: 495 }, RESIDENTIAL, true, code);
+    expect(grid[i]).toBe(0);
+    expect(zoneCount(grid, RESIDENTIAL)).toBe(0);
+  });
+
+  it('plans road cell by cell, as far as the gold goes, over zones but not on water, homes or the hall', () => {
     const zones = applyZones(null, hall, { col0: 1003, row0: 500, col1: 1004, row1: 500 }, RESIDENTIAL, false, code);
     const line = cellsBetween({ col: 995, row: 500 }, { col: 1006, row: 503 });
     // Side by side: every step moves one cell along one axis.
@@ -88,15 +112,28 @@ describe('zones', () => {
     const all = applyRoads(zones, hall, line, false, Infinity, code);
     const under = line.filter((c) => Math.abs(c.col - hall.col) <= 1 && Math.abs(c.row - hall.row) <= 1).length;
     expect(all.added).toBe(line.length - under);
-    expect(zoneAt(applyRoads(zones, hall, [{ col: 1004, row: 500 }], false, 1, code).grid, hall, 1004, 500)).toBe(ROAD);
+    // New road is a plan until builders build it.
+    expect(zoneAt(applyRoads(zones, hall, [{ col: 1004, row: 500 }], false, 1, code).grid, hall, 1004, 500)).toBe(ROAD_PLAN);
+    expect(zoneCount(all.grid, ROAD_PLAN)).toBe(all.added);
+    expect(roadCount(all.grid)).toBe(all.added);
+    // Built road is not planned again, and costs nothing more.
+    const built = all.grid.slice();
+    const at = zoneIndex(hall, 996, 500);
+    built[at] = ROAD;
+    expect(applyRoads(built, hall, line, false, Infinity, code).added).toBe(0);
+    expect(roadCount(built)).toBe(all.added);
+    // No road over a home.
+    const home = zones.slice();
+    home[zoneIndex(hall, 1004, 500)] = HOME;
+    expect(applyRoads(home, hall, [{ col: 1004, row: 500 }], false, 1, code).added).toBe(0);
     expect(applyRoads(zones, hall, [{ col: 1012, row: 500 }], false, 1, code).added).toBe(0);
     const few = applyRoads(zones, hall, line, false, 3, code);
     expect(few.added).toBe(3);
-    const cleared = applyRoads(all.grid, hall, line, true, 0, code);
+    const cleared = applyRoads(built, hall, line, true, 0, code);
     expect(cleared.added).toBe(0);
-    expect(zoneCount(cleared.grid, ROAD)).toBe(0);
+    expect(roadCount(cleared.grid)).toBe(0);
     // Zones are not marked over road.
     const zoned = applyZones(all.grid, hall, { col0: 1003, row0: 500, col1: 1006, row1: 503 }, COMMERCIAL, false, code);
-    expect(zoneCount(zoned, ROAD)).toBe(all.added);
+    expect(zoneCount(zoned, ROAD_PLAN)).toBe(all.added);
   });
 });

@@ -1,18 +1,21 @@
 import { HALL_SIZE, TERRITORY_RADIUS } from './config';
 import { inDisc, wrapDx } from './territory';
 
-// Zones: a country marks cells of its territory for homes (residential) or
-// for shops and offices (commercial). Each town hall keeps one grid of the
-// square around it, a byte per cell, stored in the database as a string of
-// '0', '1', '2' and '3' (zones/<uid>/<hall key>). Roads live in the same
-// grid: a cell holds a zone or a road, never both.
+// Zones, roads and homes: a country marks cells of its territory for homes
+// (residential) or for shops and offices (commercial), and plans roads.
+// Each town hall keeps one grid of the square around it, a byte per cell,
+// stored in the database as a string of digits (zones/<uid>/<hall key>).
+// Builders turn planned road into road, and build a home on each plot of a
+// residential zone; the grid then says what stands there.
 
-/** 0 none, 1 residential, 2 commercial, 3 road. */
-export type ZoneKind = 0 | 1 | 2 | 3;
+/** 0 none, 1 residential plot, 2 commercial, 3 road, 4 planned road, 5 home (built on a residential plot). */
+export type ZoneKind = 0 | 1 | 2 | 3 | 4 | 5;
 export const RESIDENTIAL = 1;
 export const COMMERCIAL = 2;
 export const ROAD = 3;
-/** Gold for one cell of road. */
+export const ROAD_PLAN = 4;
+export const HOME = 5;
+/** Gold for one cell of road, paid when it is planned. */
 export const ROAD_COST = 1;
 
 /** Side of the square around a hall that holds its whole territory. */
@@ -23,6 +26,12 @@ export const ZONE_CELLS = ZONE_SIDE * ZONE_SIDE;
 export type ZoneGrid = Uint8Array;
 
 const HALF = (HALL_SIZE - 1) / 2;
+
+/** Whether a cell kind is road, built or planned. */
+export const isRoad = (kind: number) => kind === ROAD || kind === ROAD_PLAN;
+
+/** Whether a cell kind belongs to the zone `kind` marks: a home stands on a residential plot. */
+export const inZone = (cell: number, kind: 1 | 2) => cell === kind || (kind === RESIDENTIAL && cell === HOME);
 
 /** Index of a cell in a hall's grid, or -1 outside its square. */
 export function zoneIndex(hall: { col: number; row: number }, col: number, row: number): number {
@@ -58,7 +67,7 @@ export function decodeZones(text: unknown): ZoneGrid | null {
   const grid = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const v = text.charCodeAt(i) - 48;
-    if (v < 0 || v > 3) return null;
+    if (v < 0 || v > 5) return null;
     grid[i] = v;
   }
   return grid;
@@ -69,6 +78,11 @@ export function zoneCount(grid: ZoneGrid | null | undefined, kind: ZoneKind): nu
   let n = 0;
   for (let i = 0; i < grid.length; i++) if (grid[i] === kind) n++;
   return n;
+}
+
+/** Cells of road, built or planned: what the treasury has paid for. */
+export function roadCount(grid: ZoneGrid | null | undefined): number {
+  return zoneCount(grid, ROAD) + zoneCount(grid, ROAD_PLAN);
 }
 
 /**
@@ -91,10 +105,10 @@ export interface CellRect {
 }
 
 /**
- * The grid after marking every cell of `rect` that may take a zone as `kind`,
- * (roads stay as they are), or, when `erase` is set, after clearing the
- * cells of `rect` that hold `kind`.
- * The grid passed in is not changed.
+ * The grid after marking every cell of `rect` that may take a zone as `kind`
+ * (roads and homes stay as they are), or, when `erase` is set, after clearing
+ * the cells of `rect` that belong to `kind` (homes on residential plots go
+ * too). The grid passed in is not changed.
  */
 export function applyZones(
   grid: ZoneGrid | null | undefined,
@@ -116,8 +130,8 @@ export function applyZones(
     for (let dc = dc0; dc <= dc1; dc++) {
       const i = (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
       if (erase) {
-        if (out[i] === kind) out[i] = 0;
-      } else if (out[i] !== ROAD && zoneable(hall, hall.col + dc, hall.row + dr, code)) {
+        if (inZone(out[i], kind)) out[i] = 0;
+      } else if (out[i] <= COMMERCIAL && zoneable(hall, hall.col + dc, hall.row + dr, code)) {
         out[i] = kind;
       }
     }
@@ -145,10 +159,11 @@ export function roadable(hall: { col: number; row: number }, col: number, row: n
 }
 
 /**
- * The grid after laying road on `cells` (in the order they were drawn), as
- * many as `budget` new road cells pay for, and how many it laid. A road
- * takes the place of a zone. With `erase`, it clears road from those cells
- * instead and lays none. The grid passed in is not changed.
+ * The grid after planning road on `cells` (in the order they were drawn), as
+ * many as `budget` new road cells pay for, and how many it planned. Planned
+ * road takes the place of an empty plot or a shop zone, never of a home.
+ * With `erase`, it clears road, built or planned, from those cells instead.
+ * The grid passed in is not changed.
  */
 export function applyRoads(
   grid: ZoneGrid | null | undefined,
@@ -164,9 +179,9 @@ export function applyRoads(
     const i = zoneIndex(hall, col, row);
     if (i < 0) continue;
     if (erase) {
-      if (out[i] === ROAD) out[i] = 0;
-    } else if (out[i] !== ROAD && added + 1 <= budget && roadable(hall, col, row, code)) {
-      out[i] = ROAD;
+      if (isRoad(out[i])) out[i] = 0;
+    } else if (!isRoad(out[i]) && out[i] !== HOME && added + 1 <= budget && roadable(hall, col, row, code)) {
+      out[i] = ROAD_PLAN;
       added++;
     }
   }
@@ -175,7 +190,7 @@ export function applyRoads(
 
 /**
  * Cells in a line from one to the next, side by side (never only corner to
- * corner), so a quick swipe still lays a road without gaps.
+ * corner), so a quick swipe still plans a road without gaps.
  */
 export function cellsBetween(a: { col: number; row: number }, b: { col: number; row: number }): { col: number; row: number }[] {
   const out: { col: number; row: number }[] = [];
