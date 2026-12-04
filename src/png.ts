@@ -38,32 +38,47 @@ export function parseGrayPng(png: Uint8Array): { width: number; height: number; 
 
 /** Undoes the PNG row filters of an 8-bit grayscale image (one byte per pixel). */
 export function unfilterGray(raw: Uint8Array, width: number, height: number): Uint8Array {
+  // The whole coarse map (millions of pixels) goes through here at the start,
+  // so each filter has its own tight loop over the row.
   const out = new Uint8Array(width * height);
   for (let y = 0; y < height; y++) {
     const src = y * (width + 1) + 1;
     const filter = raw[src - 1];
     const o = y * width;
     const up = o - width;
-    for (let i = 0; i < width; i++) {
-      const x = raw[src + i];
-      const a = i > 0 ? out[o + i - 1] : 0;
-      const b = y > 0 ? out[up + i] : 0;
-      let v: number;
-      switch (filter) {
-        case 0: v = x; break;
-        case 1: v = x + a; break;
-        case 2: v = x + b; break;
-        case 3: v = x + ((a + b) >> 1); break;
-        case 4: {
+    switch (filter) {
+      case 0:
+        out.set(raw.subarray(src, src + width), o);
+        break;
+      case 1:
+        out[o] = raw[src];
+        for (let i = 1; i < width; i++) out[o + i] = raw[src + i] + out[o + i - 1];
+        break;
+      case 2:
+        if (y === 0) out.set(raw.subarray(src, src + width), o);
+        else for (let i = 0; i < width; i++) out[o + i] = raw[src + i] + out[up + i];
+        break;
+      case 3:
+        for (let i = 0; i < width; i++) {
+          const a = i > 0 ? out[o + i - 1] : 0;
+          const b = y > 0 ? out[up + i] : 0;
+          out[o + i] = raw[src + i] + ((a + b) >> 1);
+        }
+        break;
+      case 4:
+        for (let i = 0; i < width; i++) {
+          const a = i > 0 ? out[o + i - 1] : 0;
+          const b = y > 0 ? out[up + i] : 0;
           const c = i > 0 && y > 0 ? out[up + i - 1] : 0;
           const p = a + b - c;
-          const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
-          v = x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
-          break;
+          const pa = Math.abs(p - a);
+          const pb = Math.abs(p - b);
+          const pc = Math.abs(p - c);
+          out[o + i] = raw[src + i] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
         }
-        default: throw new Error(`Unknown PNG filter ${filter}`);
-      }
-      out[o + i] = v;
+        break;
+      default:
+        throw new Error(`Unknown PNG filter ${filter}`);
     }
   }
   return out;

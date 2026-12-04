@@ -72,6 +72,8 @@ export class LandMask {
   private readonly freeSlots = Array.from({ length: MAX_TILES }, (_, i) => MAX_TILES - 1 - i);
   private uploads = new Set<number>();
   private clock = 0;
+  /** Tiles that arrived or were dropped since takeChanged(), once trackChanges() was called. */
+  private changed: number[] | null = null;
 
   constructor(
     readonly coarse: Uint8Array,
@@ -103,6 +105,37 @@ export class LandMask {
     const tile = this.tiles.get(MID_BASE + mid);
     if (tile) return tile.data[(mr % TILE_SIZE) * TILE_SIZE + (mc - mx * TILE_SIZE)];
     return this.coarse[((row / COARSE_STEP) | 0) * COARSE_COLS + ((col / COARSE_STEP) | 0)];
+  }
+
+  /**
+   * Map byte for a picture with one sample per `step` cells (0 <= col < cols):
+   * from the coarsest level whose cells are no bigger than a sample, so a
+   * zoomed-out picture needs no detailed tiles.
+   */
+  sampleByte(col: number, row: number, step: number): number {
+    if (step >= COARSE_STEP) return this.coarse[((row / COARSE_STEP) | 0) * COARSE_COLS + ((col / COARSE_STEP) | 0)];
+    if (step >= MID_STEP) return this.roughByte(col, row);
+    return this.byte(col, row);
+  }
+
+  /** The cells a tile covers (by id, either level): first column and row, and its side in cells. */
+  static tileArea(id: number): { col: number; row: number; size: number; mid: boolean } {
+    if (id < MID_BASE) return { col: (id % TILE_COLS) * TILE_SIZE, row: ((id / TILE_COLS) | 0) * TILE_SIZE, size: TILE_SIZE, mid: false };
+    const mid = id - MID_BASE;
+    const size = TILE_SIZE * MID_STEP;
+    return { col: (mid % MID_TILE_COLS) * size, row: ((mid / MID_TILE_COLS) | 0) * size, size, mid: true };
+  }
+
+  /** From now on, remember which tiles arrive or are dropped, for renderers that keep pictures of the map. */
+  trackChanges(): void {
+    this.changed ??= [];
+  }
+
+  /** Tiles (by id) that arrived or were dropped since the last call. */
+  takeChanged(): number[] {
+    const out = this.changed ?? [];
+    if (this.changed) this.changed = [];
+    return out;
   }
 
   /** Copies the bytes of `count` cells of a row, from column `col0` on (wrapping), into `out`. */
@@ -250,9 +283,11 @@ export class LandMask {
       if (!oldest) return; // everything cached is on screen: the coarser levels stand in
       this.tiles.delete(oldest[0]);
       this.uploads.delete(oldest[0]);
+      this.changed?.push(oldest[0]);
       slot = oldest[1].slot;
     }
     this.tiles.set(id, { data, slot, used: this.clock });
+    this.changed?.push(id);
     this.uploads.add(id);
     this.version++;
     this.onChange();

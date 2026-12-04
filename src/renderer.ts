@@ -75,8 +75,20 @@ const UNIFORMS = [
 
 type UniformName = (typeof UNIFORMS)[number];
 
+/** What main.ts draws the map with: the 3D WebGL 2 renderer, or the flat one on the 2D canvas. */
+export interface MapPainter {
+  /** Set by the owner: asks for one more frame, for work spread over several frames. */
+  onRedraw: () => void;
+  /** Creates GPU resources again after a lost context is restored. */
+  init(): void;
+  /** Matches the drawing buffer to the canvas' CSS size times the pixel ratio. */
+  resize(cssWidth: number, cssHeight: number, pixelRatio: number): void;
+  render(camera: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene): void;
+}
+
 /** Draws the map with WebGL2: one draw call per frame, whatever the zoom. */
-export class MapRenderer {
+export class MapRenderer implements MapPainter {
+  onRedraw: () => void = () => {};
   private readonly gl: WebGL2RenderingContext;
   private program: WebGLProgram | null = null;
   private vao: WebGLVertexArrayObject | null = null;
@@ -92,9 +104,15 @@ export class MapRenderer {
   private blocks: MountainBlocks | null = null;
   private halls: HallRenderer | null = null;
 
+  /**
+   * Throws when the browser has no WebGL 2, or (unless `allowSoftware`) only
+   * draws it without the graphics card, which is too slow for this map: the
+   * flat 2D map is quicker then.
+   */
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly land: LandMask,
+    allowSoftware = false,
   ) {
     const gl = canvas.getContext('webgl2', {
       alpha: false,
@@ -102,8 +120,9 @@ export class MapRenderer {
       depth: true,
       stencil: false,
       powerPreference: 'high-performance',
+      failIfMajorPerformanceCaveat: !allowSoftware,
     });
-    if (!gl) throw new Error('WebGL2 is not available');
+    if (!gl) throw new Error('WebGL2 is not available, or only without the graphics card');
     this.gl = gl;
     this.init();
   }
@@ -136,23 +155,35 @@ export class MapRenderer {
     const oh = COARSE_ROWS / OVERVIEW_STEP;
     const sums = new Uint16Array(ow * oh * 4);
     const snowLevel = SNOW_SHARE * HEIGHT_LEVELS;
-    for (let r = 0; r < COARSE_ROWS; r++) {
-      const orow = ((r / OVERVIEW_STEP) | 0) * ow;
-      for (let c = 0; c < COARSE_COLS; c++) {
-        const v = coarse[r * COARSE_COLS + c];
-        const code = v % CODES;
-        if (!code) continue;
-        const o = (orow + ((c / OVERVIEW_STEP) | 0)) * 4;
-        // Snowy summits count as tundra, the closest colour; other mountains darken.
-        if (code > 3 && code !== 5 && ((v / CODES) | 0) > snowLevel) sums[o + 2]++;
-        else {
-          sums[o + ((code - 1) % 3)]++;
-          if (code > 3) sums[o + 3]++;
+    // What each map byte adds to its overview texel: the colour channel (0 grass,
+    // 1 desert, 2 tundra), plus 4 for a mountain that darkens; -1 for water.
+    // Snowy summits count as tundra, the closest colour.
+    const kind = new Int8Array(256).map((_, v) => {
+      const code = v % CODES;
+      if (!code) return -1;
+      if (code > 3 && code !== 5 && ((v / CODES) | 0) > snowLevel) return 2;
+      return ((code - 1) % 3) + (code > 3 ? 4 : 0);
+    });
+    // Startup waits for this pass over the coarse map, so it reads every other
+    // row only, four cells (one texel's width) at a time, and skips all-water runs.
+    const words = new Uint32Array(coarse.buffer, coarse.byteOffset, coarse.length >> 2);
+    const rowWords = COARSE_COLS / OVERVIEW_STEP;
+    for (let r = 0; r < COARSE_ROWS; r += 2) {
+      const orow = ((r / OVERVIEW_STEP) | 0) * ow * 4;
+      const line = r * rowWords;
+      for (let oc = 0; oc < ow; oc++) {
+        if (words[line + oc] === 0) continue;
+        const o = orow + oc * 4;
+        for (let c = (line + oc) * 4, end = c + 4; c < end; c++) {
+          const k = kind[coarse[c]];
+          if (k < 0) continue;
+          sums[o + (k & 3)]++;
+          if (k & 4) sums[o + 3]++;
         }
       }
     }
     const overview = new Uint8Array(sums.length);
-    const area = OVERVIEW_STEP * OVERVIEW_STEP;
+    const area = (OVERVIEW_STEP * OVERVIEW_STEP) / 2; // every other row was read
     for (let i = 0; i < sums.length; i++) overview[i] = Math.round((sums[i] * 255) / area);
     this.overviewTexture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.overviewTexture);
@@ -272,11 +303,21 @@ export class MapRenderer {
     gl.uniform3fv(u.uHoverColor, palette.hover);
     gl.uniform3fv(u.uSelectedColor, palette.selected);
 
-    gl.bindVertexArray(this.vao);
+    // Mountain blocks go first, so the ground (the costly shader) then skips
+    // every pixel they cover: it lies at the far end of the depth range.
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
     const viewport: [number, number] = [this.canvas.width, this.canvas.height];
     this.blocks?.draw(camera, scale, viewport, hover, selected, palette, near);
+    gl.useProgram(this.program);
+    gl.bindVertexArray(this.vao);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(false);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.depthMask(true);
+    gl.depthFunc(gl.LESS);
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindVertexArray(null);
     const haze: Rgb = [0, 1, 2].map((k) => palette.sea[k] + (0.97 - palette.sea[k]) * 0.55) as Rgb;
     this.halls?.draw(camera, scale, viewport, near, preview?.valid ? preview : null, haze);
   }

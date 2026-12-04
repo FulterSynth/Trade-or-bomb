@@ -23,6 +23,8 @@ export class Camera {
   width = 1;
   height = 1;
   readonly maxZoom = 96;
+  /** Always straight down: the simple 2D map has no 3D to tilt for. */
+  flat = false;
 
   constructor(
     readonly cols: number,
@@ -39,6 +41,7 @@ export class Camera {
 
   /** Camera tilt in radians for the current zoom. */
   get pitch(): number {
+    if (this.flat) return 0;
     return MAX_PITCH * smoothstep(Math.log(ZOOM_FLAT), Math.log(ZOOM_TILTED), Math.log(this.zoom));
   }
 

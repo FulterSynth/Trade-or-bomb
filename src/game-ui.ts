@@ -1,5 +1,5 @@
 import { ColorWheel } from './color-wheel';
-import { CODES } from './config';
+import { CODES, HALL_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
 import type { Game } from './game';
 import type { Cell } from './grid';
@@ -7,7 +7,7 @@ import type { HallDraw } from './halls';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
 import type { Scene } from './renderer';
-import { type MapLookup, hallAt, ownerOf, placementProblem } from './territory';
+import { type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
 
 /** From this zoom (CSS pixels per cell) on, a tap on the map picks the place for a new country. */
 export const CHOOSE_MIN_ZOOM = 1.5;
@@ -50,6 +50,16 @@ const CATEGORIES: { name: string; color: string; ink: string; ring: string; icon
       '<path d="M5 11.5v5c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-5"/>',
   },
   {
+    name: 'Логістика',
+    color: '#7d8791',
+    ink: '#ffffff',
+    ring: '#7d8791',
+    // A lorry: cargo box, cab and two wheels.
+    icon:
+      '<path d="M2.5 6.5h11v9h-11z"/><path d="M13.5 9.5h3.8l3.2 3.4v2.6h-7"/>' +
+      '<circle cx="7" cy="17.6" r="1.9" fill="currentColor"/><circle cx="17" cy="17.6" r="1.9" fill="currentColor"/>',
+  },
+  {
     name: 'Дипломатія',
     color: '#ffffff',
     ink: '#18324a',
@@ -61,9 +71,11 @@ const CATEGORIES: { name: string; color: string; ink: string; ring: string; icon
     color: '#df4549',
     ink: '#ffffff',
     ring: '#df4549',
+    // A sword, blade up to the right: blade, cross guard, grip and pommel.
     icon:
-      '<circle cx="10" cy="14.5" r="6.5" fill="currentColor" stroke="none"/><path d="M14.3 10.2l2.2-2.2" stroke-width="3.6"/>' +
-      '<path d="M16.8 7.7c.3-2.1 1.8-3.4 3.7-3.2"/><path d="M21.3 1.6v1.2M23 3.3h-1.2M22.5 2.1l-.8.8"/>',
+      '<path d="M20.5 3.5l-1.06 3.18-9.58 9.58-2.12-2.12 9.58-9.58z" fill="currentColor" stroke="none"/>' +
+      '<path d="M6.4 12.8l4.8 4.8" stroke-width="2.2"/><path d="M8.4 15.6l-2.8 2.8" stroke-width="2.4"/>' +
+      '<circle cx="4.6" cy="19.4" r="1.5" fill="currentColor" stroke="none"/>',
   },
   {
     name: 'Наука',
@@ -204,11 +216,23 @@ export class GameUi {
   /** Handles a tap on the map; true if the game used it. */
   tap(cell: Cell | null, x: number, y: number): boolean {
     if (!this.choosing || this.founding) return false;
+    // On a phone, people tap the map to put the keyboard away while naming the
+    // country: that tap only closes the keyboard and leaves the place alone.
+    // (A mouse click has already taken the focus off the field by now.) Only a
+    // text field brings the keyboard up; after the colour wheel or the slider a
+    // tap picks a new place as usual.
+    const focused = document.activeElement;
+    if (!this.sheet.hidden && focused instanceof HTMLInputElement && focused.type === 'text' && this.sheet.contains(focused)) {
+      focused.blur();
+      return true;
+    }
     if (this.view.zoom() < CHOOSE_MIN_ZOOM) {
       this.view.zoomInAt(x, y, CHOOSE_ZOOM);
       return true;
     }
     if (!cell) return true;
+    // A tap on the chosen town hall itself keeps the place as it is.
+    if (this.candidate && onHallFootprint(cell, this.candidate)) return true;
     const problem = this.problemAt(cell);
     if (problem) {
       this.refused = this.candidate ? null : cell;
@@ -510,6 +534,12 @@ export class GameUi {
       }
     }, TOAST_MS);
   }
+}
+
+/** Whether a cell lies under a town hall centred on `hall`. */
+function onHallFootprint(cell: Cell, hall: Cell): boolean {
+  const half = (HALL_SIZE - 1) / 2;
+  return Math.abs(wrapDx(cell.col - hall.col)) <= half && Math.abs(cell.row - hall.row) <= half;
 }
 
 function foundErrorText(error: unknown): string {

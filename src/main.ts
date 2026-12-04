@@ -9,12 +9,13 @@ import { GameUi, type MapView } from './game-ui';
 import { attachMapInput } from './input';
 import { type LandMask, loadLandMask } from './land';
 import { Overlay } from './overlay';
-import { MapRenderer, type Palette, type Rgb } from './renderer';
+import { FlatRenderer } from './flat-renderer';
+import { type MapPainter, MapRenderer, type Palette, type Rgb } from './renderer';
 import { wrapDx } from './territory';
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const canvas = byId<HTMLCanvasElement>('map');
+let canvas = byId<HTMLCanvasElement>('map');
 const statusBox = byId('status');
 const hint = byId('hint');
 const info = byId('info');
@@ -100,20 +101,36 @@ async function main(): Promise<void> {
     return;
   }
 
-  let renderer: MapRenderer;
+  // The 3D map needs WebGL 2 on the graphics card. Without it (old or weak
+  // phones, some browsers) the flat 2D map takes over. ?flat asks for the flat
+  // map, ?gl allows WebGL drawn without the graphics card (slow; for tests).
+  const params = new URLSearchParams(location.search);
+  let painter: MapPainter;
+  let flat = false;
   try {
-    renderer = new MapRenderer(canvas, land);
+    if (params.has('flat')) throw new Error('The flat map was asked for');
+    painter = new MapRenderer(canvas, land, params.has('gl'));
   } catch (error) {
-    console.error(error);
-    showStatus(
-      'Ваш браузер не підтримує WebGL 2, тому мапа не малюється. Спробуйте свіжий Chrome, Firefox, Edge або Safari.',
-      true,
-    );
-    return;
+    console.warn('Using the flat map:', error);
+    // A canvas that has tried WebGL may refuse a 2D context: take a fresh one.
+    const fresh = canvas.cloneNode(false) as HTMLCanvasElement;
+    canvas.replaceWith(fresh);
+    canvas = fresh;
+    try {
+      painter = new FlatRenderer(canvas, land);
+      flat = true;
+    } catch (error2) {
+      console.error(error2);
+      showStatus('Цей браузер не може намалювати мапу. Спробуйте свіжий Chrome, Firefox, Edge або Safari.', true);
+      return;
+    }
+    hint.append(' Мапа спрощена, без 3D: браузер не дає WebGL 2.');
   }
+  document.body.classList.toggle('flat-map', flat);
 
   const overlay = new Overlay(byId<HTMLCanvasElement>('overlay'));
   const camera = new Camera(GRID_COLS, GRID_ROWS);
+  camera.flat = flat;
   // A full-detail tile arrived: redraw, and the cell under the pointer may have changed.
   land.onChange = () => {
     requestFrame();
@@ -146,6 +163,45 @@ async function main(): Promise<void> {
     if (frameId || inFrame) return;
     lastFrame = performance.now();
     frameId = requestAnimationFrame(frame);
+  };
+  painter.onRedraw = () => {
+    if (!inFrame) requestFrame();
+    else wantMore = true;
+  };
+  let wantMore = false;
+
+  // Render scale. When frames come slowly while the map moves, the map is
+  // drawn with fewer pixels (weak phones keep up instead of stuttering);
+  // after a long smooth stretch it goes back up a step.
+  const QUALITY = [1, 0.8, 0.65, 0.5];
+  let quality = 0;
+  let slowFrames = 0;
+  let smoothFrames = 0;
+  let prevFrameAt = 0;
+  /** The camera moved since the last frame: only frames of a movement tell how fast drawing is. */
+  let moving = false;
+  let cssSize = { width: 1, height: 1, dpr: 1 };
+  const applyPixelRatio = () => {
+    const { width, height, dpr } = cssSize;
+    painter.resize(width, height, Math.max(Math.min(dpr, 1), dpr * QUALITY[quality]));
+  };
+  const measureFrame = (now: number) => {
+    const ms = now - prevFrameAt;
+    // Only the second and later frames of one movement count.
+    const counts = moving && prevFrameAt > 0 && ms <= 150;
+    prevFrameAt = moving ? now : 0;
+    moving = false;
+    if (!counts) return;
+    slowFrames = ms > 26 ? slowFrames + 1 : Math.max(0, slowFrames - 2);
+    smoothFrames = ms < 19 ? smoothFrames + 1 : 0;
+    if (slowFrames >= 24 && quality < QUALITY.length - 1) {
+      quality++;
+    } else if (smoothFrames >= 300 && quality > 0) {
+      quality--;
+    } else return;
+    slowFrames = 0;
+    smoothFrames = 0;
+    applyPixelRatio();
   };
 
   // The cell under a screen point. When mountains stand up as blocks, walk back
@@ -228,6 +284,7 @@ async function main(): Promise<void> {
   }
 
   function cameraMoved(): void {
+    moving = true;
     updateHover();
     ui.cameraMoved();
     requestFrame();
@@ -238,6 +295,8 @@ async function main(): Promise<void> {
   function frame(now: number): void {
     frameId = 0;
     inFrame = true;
+    wantMore = false;
+    measureFrame(now);
     const dt = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000));
     lastFrame = now;
     let animating = false;
@@ -273,11 +332,11 @@ async function main(): Promise<void> {
     if (changed) cameraMoved();
     draw();
     inFrame = false;
-    if (animating) frameId = requestAnimationFrame(frame);
+    if (animating || wantMore) frameId = requestAnimationFrame(frame);
   }
 
   function draw(): void {
-    renderer.render(camera, hover, selected, palette, ui.scene(hover));
+    painter.render(camera, hover, selected, palette, ui.scene(hover));
     overlay.draw(camera, ui.markers());
   }
 
@@ -330,7 +389,11 @@ async function main(): Promise<void> {
       const p = camera.worldToScreen(col + 0.5, row + 0.5);
       const margin = Math.min(TERRITORY_RADIUS * camera.zoom + 16, right / 3, bottom / 3);
       if (!p.behind && p.x >= margin && p.x <= right - margin && p.y >= margin && p.y <= bottom - margin) return;
-      const target = camera.screenToWorld(right / 2, bottom / 2);
+      // Move the map as little as it takes: the place goes to the nearest spot
+      // inside the free part, so it does not jump across the screen.
+      const sx = p.behind ? right / 2 : Math.min(right - margin, Math.max(margin, p.x));
+      const sy = p.behind ? bottom / 2 : Math.min(bottom - margin, Math.max(margin, p.y));
+      const target = camera.screenToWorld(sx, sy);
       flyTo(camera.x + wrapDx(col + 0.5 - target.x), camera.y + (row + 0.5 - target.y), camera.zoom);
     },
   };
@@ -370,6 +433,17 @@ async function main(): Promise<void> {
     interact: hideHint,
   });
   window.addEventListener('pointerup', () => canvas.classList.remove('dragging'));
+
+  // iPhone: Safari scrolls the whole page up to keep a text field above the
+  // keyboard, and may leave it scrolled once the keyboard is gone. Taps on the
+  // map would then land off from the finger, so the page goes back in place.
+  const unscroll = () => {
+    const focused = document.activeElement;
+    const typing = focused instanceof HTMLInputElement && focused.type !== 'range';
+    if (!typing && (window.scrollX || window.scrollY)) window.scrollTo(0, 0);
+  };
+  document.addEventListener('focusout', () => setTimeout(unscroll, 100));
+  window.visualViewport?.addEventListener('resize', unscroll);
 
   byId('zoom-in').addEventListener('click', () => zoomBy(2));
   byId('zoom-out').addEventListener('click', () => zoomBy(0.5));
@@ -432,7 +506,7 @@ async function main(): Promise<void> {
 
   canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
   canvas.addEventListener('webglcontextrestored', () => {
-    renderer.init();
+    painter.init();
     requestFrame();
   });
 
@@ -443,7 +517,8 @@ async function main(): Promise<void> {
     const wasFitted = camera.zoom <= camera.minZoom * 1.001;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     camera.resize(width, height);
-    renderer.resize(width, height, dpr);
+    cssSize = { width, height, dpr };
+    applyPixelRatio();
     overlay.resize(width, height, dpr);
     if (firstLayout) {
       firstLayout = false;

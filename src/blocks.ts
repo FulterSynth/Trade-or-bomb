@@ -219,15 +219,22 @@ export class MountainBlocks {
 
   /** Makes sure the blocks around the current view are on the GPU. */
   private update(camera: Camera): void {
-    const corners = [
+    // The ground the screen shows, and the same at the height of the tallest
+    // block (the view rays meet that level nearer the camera): a block can
+    // only show if it stands within the two.
+    const ground = [
       camera.screenToWorld(0, 0),
       camera.screenToWorld(camera.width, 0),
       camera.screenToWorld(0, camera.height),
       camera.screenToWorld(camera.width, camera.height),
     ];
+    const dist = camera.focal / camera.zoom;
+    const eye = { x: camera.x, y: camera.y + dist * Math.sin(camera.pitch), z: dist * Math.cos(camera.pitch) };
+    const k = Math.max(0, (eye.z - MAX_MOUNTAIN_HEIGHT) / eye.z);
+    const corners = [...ground, ...ground.map((c) => ({ x: eye.x + (c.x - eye.x) * k, y: eye.y + (c.y - eye.y) * k }))];
     const xs = corners.map((c) => c.x);
     const ys = corners.map((c) => c.y);
-    const margin = MAX_MOUNTAIN_HEIGHT * 3 + 2;
+    const margin = 2;
     const view = [Math.min(...xs) - margin, Math.max(...xs) + margin, Math.min(...ys) - margin, Math.max(...ys) + margin];
     const c = this.cached;
     const inside = c && view[0] >= c[0] && view[1] <= c[1] && view[2] >= c[2] && view[3] <= c[3];

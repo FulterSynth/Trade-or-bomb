@@ -116,6 +116,8 @@ export class Overlay {
     const cx = m.col + 0.5;
     const cy = m.row + 0.5;
     if (camera.zoom < HALLS_MIN_ZOOM) return camera.worldToScreen(cx, cy);
+    // The flat map draws halls flat on the ground: the label sits over the north edge.
+    if (camera.flat) return camera.worldToScreen(cx, cy - HALL_SIZE / 2);
     // Seen from above the north edge is the top; tilted, the flag on the tower is.
     const flag = camera.worldToScreen(cx, cy + HALL_FLAG_Y, HALL_TOP + 0.1);
     const north = camera.worldToScreen(cx, cy - HALL_SIZE / 2, 0.2);

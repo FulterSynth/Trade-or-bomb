@@ -16,7 +16,7 @@ export const MAX_TERRITORIES = 32;
 export const VERTEX_SHADER = /* glsl */ `#version 300 es
 void main() {
   vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.99999, 1.0);   // behind everything, see MapRenderer.render
 }
 `;
 
@@ -173,33 +173,39 @@ void main() {
   vec3 color = uSpace;
   float worldY = uCenterCell.y + local.y;
   if (worldY >= 0.0 && worldY < float(uGrid.y)) {
-    vec2 grid = vec2(uGrid);
-    vec2 w = vec2(mod(uCenterCell.x + local.x, grid.x), worldY);
-
-    // Far away: smooth blend from the overview mipmaps.
-    vec4 b = textureGrad(uOverview, w / grid, dx / grid, dy / grid);
-    color = uSea * (1.0 - b.r - b.g - b.b) + uGrass * b.r + uDesert * b.g + uTundra * b.b;
-    color = mix(color, color * 0.82, 0.7 * b.a);
+    // Far away: smooth blend from the overview mipmaps, until crisp cells cover it.
+    float crisp = smoothstep(0.7, 1.6, cellPx * float(STEP));
+    if (crisp < 1.0) {
+      vec2 grid = vec2(uGrid);
+      vec2 w = vec2(mod(uCenterCell.x + local.x, grid.x), worldY);
+      vec4 b = textureGrad(uOverview, w / grid, dx / grid, dy / grid);
+      color = uSea * (1.0 - b.r - b.g - b.b) + uGrass * b.r + uDesert * b.g + uTundra * b.b;
+      color = mix(color, color * 0.82, 0.7 * b.a);
+    }
 
     // Closer: crisp cells, from the coarse map, then the middle level, then
-    // full-detail tiles, each where its cells are big enough and once it has arrived.
-    float crisp = smoothstep(0.7, 1.6, cellPx * float(STEP));
+    // full-detail tiles, each where its cells are big enough and once it has
+    // arrived. Each level fades in over the one below it; once a level has
+    // fully faded in, the coarser ones are not looked up at all.
     if (crisp > 0.0) {
       ivec2 cell = cellAt(local);
       bool mid = cellPx > MID_PX;
       bool fine = cellPx > FINE_PX;
-      int coarse = byteIn(uCoarse, cell / STEP);
-      int cellByte = coarse;
-      vec3 c = cellColor(coarse);
-      int middle = mid ? tileByte(uMidTiles, cell / MID) : -1;
-      if (middle >= 0) {
-        cellByte = middle;
-        c = mix(c, cellColor(middle), smoothstep(MID_PX, FADE * MID_PX, cellPx));
-      }
       int detail = fine ? tileByte(uTiles, cell) : -1;
-      if (detail >= 0) {
-        cellByte = detail;
-        c = mix(c, cellColor(detail), smoothstep(FINE_PX, FADE * FINE_PX, cellPx));
+      float fineMix = detail >= 0 ? smoothstep(FINE_PX, FADE * FINE_PX, cellPx) : 0.0;
+      int cellByte = detail;
+      vec3 c = detail >= 0 ? cellColor(detail) : vec3(0.0);
+      if (fineMix < 1.0) {
+        int rough = mid ? tileByte(uMidTiles, cell / MID) : -1;
+        float midMix = rough >= 0 ? smoothstep(MID_PX, FADE * MID_PX, cellPx) : 0.0;
+        vec3 under = rough >= 0 ? cellColor(rough) : vec3(0.0);
+        if (midMix < 1.0) {
+          int coarse = byteIn(uCoarse, cell / STEP);
+          under = mix(cellColor(coarse), under, midMix);
+          if (rough < 0) rough = coarse;
+        }
+        if (detail < 0) cellByte = rough;
+        c = mix(under, c, fineMix);
       }
       vec2 inCell = fract(local);
       float isLand = cellByte % CODES > 0 ? 1.0 : 0.0;
