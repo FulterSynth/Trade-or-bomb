@@ -84,12 +84,15 @@ vec3 cellColor(int b) {
   return c;
 }
 
-// The wrapped cell under a point given relative to the centre cell.
-ivec2 cellAt(vec2 local) {
-  ivec2 c = ivec2(uCenterCell) + ivec2(floor(local));
+ivec2 wrapCell(ivec2 c) {
   c.x -= uGrid.x * int(floor(float(c.x) / float(uGrid.x)));
   c.y = clamp(c.y, 0, uGrid.y - 1);
   return c;
+}
+
+// The wrapped cell under a point given relative to the centre cell.
+ivec2 cellAt(vec2 local) {
+  return wrapCell(ivec2(uCenterCell) + ivec2(floor(local)));
 }
 
 float sdRoundBox(vec2 p, vec2 halfSize, float radius) {
@@ -150,13 +153,39 @@ void main() {
       vec2 inCell = fract(local);
       float isLand = cellByte % CODES > 0 ? 1.0 : 0.0;
 
-      // The sea lies below the land: follow the ray down to the sea surface.
-      // If it ends up inside a land cell there, it hit that cell's shore wall.
+      // The sea lies below the land. Follow the view ray from the land level
+      // down to the sea surface, crossing cell borders one by one: if it runs
+      // into a land cell on the way, it hit that cell's shore wall, which
+      // stands exactly under the cell's edge.
       float sea = smoothstep(2.0, 5.0, cellPx) * step(0.001, sn);
       if (isLand == 0.0 && sea > 0.0) {
-        vec2 relSea = eye + (rel - eye) * (1.0 + uSeaDepth / (dist * cs));
-        int below = bestByte(cellAt(uCenterFrac + relSea), fine);
-        if (below % CODES > 0) c = mix(c, cellColor(below) * 0.72, sea);
+        vec2 dir = (rel - eye) / (dist * cs);       // sideways travel per cell of descent
+        ivec2 cur = ivec2(floor(local));
+        vec2 at = local - vec2(cur);                // position inside the current cell
+        float depth = 0.0;
+        for (int i = 0; i < 8; i++) {
+          float tx = dir.x > 0.0 ? (1.0 - at.x) / dir.x : dir.x < 0.0 ? at.x / -dir.x : 1e9;
+          float ty = dir.y > 0.0 ? (1.0 - at.y) / dir.y : dir.y < 0.0 ? at.y / -dir.y : 1e9;
+          float advance = min(tx, ty);
+          if (depth + advance >= uSeaDepth) break;  // reached the sea surface first
+          depth += advance;
+          at += dir * advance;
+          bool sideways = tx < ty;
+          if (sideways) {
+            cur.x += dir.x > 0.0 ? 1 : -1;
+            at.x = dir.x > 0.0 ? 0.0 : 1.0;
+          } else {
+            cur.y += dir.y > 0.0 ? 1 : -1;
+            at.y = dir.y > 0.0 ? 0.0 : 1.0;
+          }
+          int wall = bestByte(wrapCell(ivec2(uCenterCell) + cur), fine);
+          if (wall % CODES > 0) {
+            // South faces catch more light than the east and west ones, like the mountain blocks.
+            vec3 face = cellColor(wall) * (sideways ? 0.62 : 0.74);
+            c = mix(c, face, sea);
+            break;
+          }
+        }
       }
 
       // Close up: thin grid lines over solid land.

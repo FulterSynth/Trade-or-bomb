@@ -7,7 +7,7 @@
 // Run with `npm run map` after changing the grid settings in src/config.ts.
 // The work is split over worker processes, one band of tile rows each.
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -134,7 +134,10 @@ function runWorker(index: number, total: number): void {
 
 async function runAll(): Promise<void> {
   const started = performance.now();
-  rmSync(outDir + WORLD_DIR, { recursive: true, force: true });
+  // Drop the maps of earlier grid sizes too.
+  for (const name of readdirSync(outDir)) {
+    if (name.startsWith('world-') || name.startsWith('land-')) rmSync(outDir + name, { recursive: true, force: true });
+  }
   rmSync(tmpDir, { recursive: true, force: true });
   mkdirSync(tmpDir, { recursive: true });
   const total = Math.max(1, Math.min(TILE_ROWS, cpus().length));

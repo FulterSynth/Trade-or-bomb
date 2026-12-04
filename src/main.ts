@@ -159,8 +159,31 @@ async function main(): Promise<void> {
       }
     }
     if (!groundCell || land.isLand(groundCell)) return groundCell;
-    const k = 1 + SEA_DEPTH / eye.z;
-    return cellAtWorld(eye.x + (ground.x - eye.x) * k, eye.y + (ground.y - eye.y) * k);
+    // Over water, follow the ray down to the sea as the ground shader does: a
+    // land cell met on the way is the one whose shore wall is under the pointer.
+    const dir = { x: (ground.x - eye.x) / eye.z, y: (ground.y - eye.y) / eye.z };
+    let col = Math.floor(ground.x);
+    let row = Math.floor(ground.y);
+    let at = { x: ground.x - col, y: ground.y - row };
+    let depth = 0;
+    for (let i = 0; i < 8; i++) {
+      const tx = dir.x > 0 ? (1 - at.x) / dir.x : dir.x < 0 ? at.x / -dir.x : Infinity;
+      const ty = dir.y > 0 ? (1 - at.y) / dir.y : dir.y < 0 ? at.y / -dir.y : Infinity;
+      const advance = Math.min(tx, ty);
+      if (depth + advance >= SEA_DEPTH) break;
+      depth += advance;
+      at = { x: at.x + dir.x * advance, y: at.y + dir.y * advance };
+      if (tx < ty) {
+        col += Math.sign(dir.x);
+        at.x = dir.x > 0 ? 0 : 1;
+      } else {
+        row += Math.sign(dir.y);
+        at.y = dir.y > 0 ? 0 : 1;
+      }
+      const cell = cellAtWorld(col, row);
+      if (cell && land.isLand(cell)) return cell;
+    }
+    return cellAtWorld(ground.x + dir.x * SEA_DEPTH, ground.y + dir.y * SEA_DEPTH);
   };
 
   function updateInfo(): void {

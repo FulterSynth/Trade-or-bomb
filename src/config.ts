@@ -1,9 +1,9 @@
 /**
  * Size of one map cell in degrees. This is the single knob for map scale:
- * 0.0125° is about 1.4 km at the equator and gives 28800 × 14400 ≈ 415 million
+ * 0.00625° is about 700 m at the equator and gives 57600 × 28800 ≈ 1.66 billion
  * cells. After changing it, run `npm run map`.
  */
-export const CELL_DEG = 0.0125;
+export const CELL_DEG = 0.00625;
 
 export const GRID_COLS = Math.round(360 / CELL_DEG);
 export const GRID_ROWS = Math.round(180 / CELL_DEG);
@@ -21,7 +21,7 @@ export const TILE_ROWS = GRID_ROWS / TILE_SIZE;
  * cells, is loaded up front: it draws the zoomed-out world and stands in for
  * tiles that are still loading.
  */
-export const COARSE_STEP = 4;
+export const COARSE_STEP = 8;
 export const COARSE_COLS = GRID_COLS / COARSE_STEP;
 export const COARSE_ROWS = GRID_ROWS / COARSE_STEP;
 

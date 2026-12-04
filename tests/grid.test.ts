@@ -3,10 +3,10 @@ import { CELL_DEG, GRID_COLS, GRID_ROWS } from '../src/config';
 import { cellAtLonLat, cellAtWorld, cellCenter, formatLatLon, wrapCol } from '../src/grid';
 
 describe('grid', () => {
-  it('covers the globe with 0.0125° cells', () => {
-    expect(CELL_DEG).toBe(0.0125);
-    expect(GRID_COLS).toBe(28800);
-    expect(GRID_ROWS).toBe(14400);
+  it('covers the globe with 0.00625° cells', () => {
+    expect(CELL_DEG).toBe(0.00625);
+    expect(GRID_COLS).toBe(57600);
+    expect(GRID_ROWS).toBe(28800);
   });
 
   it('maps lon/lat to cells and back to the cell centre', () => {
@@ -18,7 +18,7 @@ describe('grid', () => {
 
   it('puts the corners of the map in the corner cells', () => {
     expect(cellAtLonLat(-180, 90)).toEqual({ col: 0, row: 0 });
-    expect(cellAtLonLat(179.99, -90)).toEqual({ col: GRID_COLS - 1, row: GRID_ROWS - 1 });
+    expect(cellAtLonLat(179.999, -90)).toEqual({ col: GRID_COLS - 1, row: GRID_ROWS - 1 });
     expect(cellAtLonLat(180, 0).col).toBe(0); // 180°E is the same meridian as 180°W
   });
 
