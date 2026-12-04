@@ -13,9 +13,20 @@ import type { Cell } from './grid';
 import { ATLAS_SLOTS_X, ATLAS_SLOTS_Y, type LandMask } from './land';
 import { tilesInView } from './view-tiles';
 import { MountainBlocks } from './blocks';
-import { FRAGMENT_SHADER, SNOW_SHARE, VERTEX_SHADER } from './shaders';
+import { FRAGMENT_SHADER, MAX_TERRITORIES, SNOW_SHARE, VERTEX_SHADER } from './shaders';
+import { HALL_TOP, type HallDraw, HallRenderer } from './halls';
+import { TERRITORY_RADIUS } from './config';
+import { wrapDx } from './territory';
 
 export type Rgb = [number, number, number];
+
+/** What the game puts on the map besides the land itself. */
+export interface Scene {
+  /** Every town hall, with its country's colour. */
+  halls: HallDraw[];
+  /** Where the player is about to found a country, and whether the place is free. */
+  preview: (HallDraw & { valid: boolean }) | null;
+}
 
 export interface Palette {
   space: Rgb;
@@ -41,6 +52,11 @@ const UNIFORMS = [
   'uAtlas',
   'uTiles',
   'uSeaDepth',
+  'uHallCount',
+  'uHallAt',
+  'uHallColor',
+  'uPreview',
+  'uPreviewColor',
   'uHover',
   'uSelected',
   'uSpace',
@@ -67,6 +83,7 @@ export class MapRenderer {
   private tableVersion = -1;
   private uniforms = {} as Record<UniformName, WebGLUniformLocation | null>;
   private blocks: MountainBlocks | null = null;
+  private halls: HallRenderer | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -160,6 +177,8 @@ export class MapRenderer {
 
     if (this.blocks) this.blocks.init();
     else this.blocks = new MountainBlocks(gl, this.land, linkProgram);
+    if (this.halls) this.halls.init();
+    else this.halls = new HallRenderer(gl, linkProgram);
   }
 
   /** Matches the drawing buffer to the canvas' CSS size times the pixel ratio. */
@@ -172,7 +191,7 @@ export class MapRenderer {
     }
   }
 
-  render(camera: Camera, hover: Cell | null, selected: Cell | null, palette: Palette): void {
+  render(camera: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene): void {
     const gl = this.gl;
     if (gl.isContextLost() || !this.program) return;
     const u = this.uniforms;
@@ -207,6 +226,24 @@ export class MapRenderer {
     gl.uniform1i(u.uAtlas, 2);
     gl.uniform1i(u.uTiles, 3);
     gl.uniform1f(u.uSeaDepth, SEA_DEPTH);
+
+    // Territories near the view, nearest first, as cells relative to the centre cell.
+    const near = hallsInView(camera, scene.halls, TERRITORY_RADIUS + HALL_TOP);
+    const count = Math.min(near.length, MAX_TERRITORIES);
+    const at = new Float32Array(MAX_TERRITORIES * 2);
+    const colors = new Float32Array(MAX_TERRITORIES * 3);
+    const rel = (h: HallDraw) => [wrapDx(h.col - cx), h.row - cy];
+    for (let i = 0; i < count; i++) {
+      at.set(rel(near[i]), i * 2);
+      colors.set(near[i].color, i * 3);
+    }
+    gl.uniform1i(u.uHallCount, count);
+    gl.uniform2fv(u.uHallAt, at);
+    gl.uniform3fv(u.uHallColor, colors);
+    const preview = scene.preview;
+    const [px, py] = preview ? rel(preview) : [0, 0];
+    gl.uniform4f(u.uPreview, px, py, preview ? (preview.valid ? 1 : 2) : 0, 0);
+    gl.uniform3fv(u.uPreviewColor, preview?.color ?? [1, 1, 1]);
     gl.uniform2f(u.uHover, hover ? hover.col : -1, hover ? hover.row : -1);
     gl.uniform2f(u.uSelected, selected ? selected.col : -1, selected ? selected.row : -1);
     gl.uniform3fv(u.uSpace, palette.space);
@@ -220,7 +257,10 @@ export class MapRenderer {
     gl.bindVertexArray(this.vao);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    this.blocks?.draw(camera, scale, [this.canvas.width, this.canvas.height], hover, selected, palette);
+    const viewport: [number, number] = [this.canvas.width, this.canvas.height];
+    this.blocks?.draw(camera, scale, viewport, hover, selected, palette, near);
+    const haze: Rgb = [0, 1, 2].map((k) => palette.sea[k] + (0.97 - palette.sea[k]) * 0.55) as Rgb;
+    this.halls?.draw(camera, scale, viewport, near, preview?.valid ? preview : null, haze);
   }
 
   /** Copies newly arrived tiles into the atlas and refreshes the tile table. */
@@ -247,6 +287,32 @@ export class MapRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.tileTable);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TILE_COLS, TILE_ROWS, gl.RGBA, gl.UNSIGNED_BYTE, this.tableData);
   }
+}
+
+/**
+ * Halls whose territory or building may show on screen, nearest to the camera
+ * first. `margin` widens the ground area the screen covers, in cells.
+ */
+export function hallsInView(camera: Camera, halls: HallDraw[], margin: number): HallDraw[] {
+  const corners = [
+    camera.screenToWorld(0, 0),
+    camera.screenToWorld(camera.width, 0),
+    camera.screenToWorld(0, camera.height),
+    camera.screenToWorld(camera.width, camera.height),
+  ];
+  const xs = corners.map((p) => p.x - camera.x);
+  const ys = corners.map((p) => p.y - camera.y);
+  const x0 = Math.min(...xs) - margin;
+  const x1 = Math.max(...xs) + margin;
+  const y0 = Math.min(...ys) - margin;
+  const y1 = Math.max(...ys) + margin;
+  const found: [number, HallDraw][] = [];
+  for (const hall of halls) {
+    const dx = wrapDx(hall.col + 0.5 - camera.x);
+    const dy = hall.row + 0.5 - camera.y;
+    if (dx >= x0 && dx <= x1 && dy >= y0 && dy <= y1) found.push([dx * dx + dy * dy, hall]);
+  }
+  return found.sort((a, b) => a[0] - b[0]).map(([, hall]) => hall);
 }
 
 /** Cells packed into one RGBA texel of the cell texture. */

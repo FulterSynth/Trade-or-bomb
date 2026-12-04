@@ -1,10 +1,13 @@
-import { COARSE_STEP, CODES, HEIGHT_LEVELS, TILE_SIZE } from './config';
+import { COARSE_STEP, CODES, HALL_SIZE, HEIGHT_LEVELS, TERRITORY_R2, TILE_SIZE } from './config';
 import { ATLAS_SLOTS_X } from './land';
 import { FINE_MIN_PX } from './view-tiles';
 
 /** Mountains above this share of the top height have snowy summits (outside deserts). */
 export const SNOW_SHARE = 0.45;
 const SNOW_LEVEL = (SNOW_SHARE * HEIGHT_LEVELS).toFixed(2);
+
+/** Territories passed to the map shaders at once (the ones nearest the camera). */
+export const MAX_TERRITORIES = 32;
 
 // The whole map is one full-screen triangle. The fragment shader casts each
 // pixel onto the (possibly tilted) ground and works out which cell it hits, so
@@ -34,6 +37,11 @@ uniform sampler2D uOverview;        // RGBA: grass, desert, tundra weights; A = 
 uniform highp sampler2D uAtlas;     // loaded tiles' map bytes, four cells per texel
 uniform highp sampler2D uTiles;     // per tile: R 0 missing / 1 in atlas / 2 uniform; G slot or byte
 uniform float uSeaDepth;     // the sea lies this many cells below the land
+uniform int uHallCount;                     // territories in view
+uniform vec2 uHallAt[${MAX_TERRITORIES}];   // their halls' centre cells, relative to the centre cell
+uniform vec3 uHallColor[${MAX_TERRITORIES}];
+uniform vec4 uPreview;       // xy: centre cell of a hall about to be founded, relative; z: 0 none, 1 free, 2 taken
+uniform vec3 uPreviewColor;
 uniform vec2 uHover;         // hovered cell, or (-1, -1)
 uniform vec2 uSelected;      // selected cell, or (-1, -1)
 
@@ -53,6 +61,8 @@ const int TILE = ${TILE_SIZE};
 const int SLOTS_X = ${ATLAS_SLOTS_X};
 const int STEP = ${COARSE_STEP};
 const float FINE_PX = ${FINE_MIN_PX.toFixed(2)};
+const float TERRITORY_R2 = ${TERRITORY_R2.toFixed(1)};
+const float HALL_HALF = ${((HALL_SIZE - 1) / 2).toFixed(1)};
 
 int byteIn(highp sampler2D tex, ivec2 c) {
   return int(texelFetch(tex, ivec2(c.x >> 2, c.y), 0)[c.x & 3] * 255.0 + 0.5);
@@ -93,6 +103,26 @@ ivec2 wrapCell(ivec2 c) {
 // The wrapped cell under a point given relative to the centre cell.
 ivec2 cellAt(vec2 local) {
   return wrapCell(ivec2(uCenterCell) + ivec2(floor(local)));
+}
+
+bool inDisc(ivec2 rel, vec2 hall) {
+  vec2 d = vec2(rel) - hall;
+  return dot(d, d) <= TERRITORY_R2;
+}
+
+// 1 where a pixel at position at inside cell rel lies within w cells of an
+// edge shared with a cell outside the territory (beyond the disc, or water
+// when landOnly is set), else 0.
+float borderEdge(ivec2 rel, vec2 at, float w, vec2 hall, bool landOnly, bool fine) {
+  ivec2 n[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+  float near[4] = float[4](at.x, 1.0 - at.x, at.y, 1.0 - at.y);
+  for (int k = 0; k < 4; k++) {
+    if (near[k] >= w) continue;
+    ivec2 m = rel + n[k];
+    if (!inDisc(m, hall)) return 1.0;
+    if (landOnly && bestByte(wrapCell(ivec2(uCenterCell) + m), fine) % CODES == 0) return 1.0;
+  }
+  return 0.0;
 }
 
 float sdRoundBox(vec2 p, vec2 halfSize, float radius) {
@@ -194,6 +224,32 @@ void main() {
         vec2 edge = min(inCell, 1.0 - inCell) / px;   // distance to the cell border, device px
         float line = 1.0 - smoothstep(0.5 * uDpr - 0.5, 0.5 * uDpr + 0.5, min(edge.x, edge.y));
         c = mix(c, c * 0.86, line * lines * isLand);
+      }
+      // Countries: a light wash of their colour over their land and a solid
+      // border along its edge, the coast included.
+      ivec2 rc = ivec2(floor(local));
+      float bw = clamp(0.14 * cellPx, 1.5 * uDpr, 5.0 * uDpr) * px;   // border width, in cells
+      if (isLand > 0.0) {
+        for (int i = 0; i < ${MAX_TERRITORIES}; i++) {
+          if (i >= uHallCount) break;
+          if (!inDisc(rc, uHallAt[i])) continue;
+          vec3 hc = uHallColor[i];
+          c = mix(c, hc, 0.22);
+          c = mix(c, hc * 0.8, borderEdge(rc, inCell, bw, uHallAt[i], true, fine));
+          break;
+        }
+      }
+      // Where the player is about to found a country: the hall's footprint and
+      // the land it would rule, in red when the place is taken.
+      if (uPreview.z > 0.5) {
+        vec3 pc = uPreview.z < 1.5 ? uPreviewColor : vec3(0.88, 0.22, 0.24);
+        vec2 d = vec2(rc) - uPreview.xy;
+        if (abs(d.x) <= HALL_HALF && abs(d.y) <= HALL_HALF) {
+          c = mix(c, pc, 0.5);
+        } else if (inDisc(rc, uPreview.xy)) {
+          if (isLand > 0.0) c = mix(c, pc, 0.18);
+          c = mix(c, pc, borderEdge(rc, inCell, bw, uPreview.xy, false, fine));
+        }
       }
       if (vec2(cell) == uSelected) c = mix(c, uSelectedColor, 0.35);
       color = mix(color, c, crisp);

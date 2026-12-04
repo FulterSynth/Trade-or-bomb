@@ -52,3 +52,29 @@ export const tileFile = (tx: number, ty: number) => `${WORLD_DIR}/${ty}/${tx}.pn
 export interface TileIndex {
   uniform: number[];
 }
+
+/** A town hall stands on HALL_SIZE × HALL_SIZE cells around the cell the player picks. */
+export const HALL_SIZE = 9;
+/** A town hall rules the land cells within this many cells of its centre. */
+export const TERRITORY_RADIUS = 16;
+/** Squared distance (in cells) within which a cell belongs to a hall: a round disc of radius ~16.5. */
+export const TERRITORY_R2 = TERRITORY_RADIUS * TERRITORY_RADIUS + TERRITORY_RADIUS;
+/**
+ * Halls are indexed in the database by claim chunks of CLAIM_CHUNK × CLAIM_CHUNK
+ * cells, at most one hall per chunk. A chunk is at least as wide as two
+ * territories, so any hall close enough to clash lies in one of the 3 × 3
+ * chunks around a new one, which is all the security rules have to check.
+ */
+export const CLAIM_CHUNK = 36;
+export const CHUNK_COLS = GRID_COLS / CLAIM_CHUNK;
+export const CHUNK_ROWS = GRID_ROWS / CLAIM_CHUNK;
+/** Two halls must be at least this far apart (squared, in cells) so their territories never share a cell. */
+export const MIN_HALL_DIST2 = (2 * TERRITORY_RADIUS + 1) ** 2 + 1;
+/** Gold in a new country's treasury. */
+export const START_GOLD = 1000;
+/** The player who may wipe the whole map. */
+export const ADMIN_NICK = 'Fulter';
+
+if (CLAIM_CHUNK < 2 * TERRITORY_RADIUS + 1 || !Number.isInteger(CHUNK_COLS) || !Number.isInteger(CHUNK_ROWS)) {
+  throw new Error('CLAIM_CHUNK must divide the grid and be wider than two territories');
+}

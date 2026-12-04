@@ -1,12 +1,16 @@
 import './style.css';
 import { Camera } from './camera';
-import { CELL_DEG, GRID_COLS, GRID_ROWS, MAX_MOUNTAIN_HEIGHT, SEA_DEPTH } from './config';
+import { CELL_DEG, GRID_COLS, GRID_ROWS, MAX_MOUNTAIN_HEIGHT, SEA_DEPTH, TERRITORY_RADIUS } from './config';
 import { BLOCKS_MIN_ZOOM } from './blocks';
 import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
 import { setupAuthUi } from './auth-ui';
+import { Game } from './game';
+import { GameUi, type MapView } from './game-ui';
 import { attachMapInput } from './input';
 import { type LandMask, loadLandMask } from './land';
+import { Overlay } from './overlay';
 import { MapRenderer, type Palette, type Rgb } from './renderer';
+import { wrapDx } from './territory';
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -18,6 +22,10 @@ const infoKind = byId('info-kind');
 const infoCoords = byId('info-coords');
 const infoCell = byId('info-cell');
 const infoBadge = byId('info-badge');
+const infoOwner = byId('info-owner');
+const infoOwnerDot = byId('info-owner-dot');
+const infoOwnerName = byId('info-owner-name');
+const authBox = byId('auth');
 
 const BIOME_KEYS = ['sea', 'grass', 'desert', 'tundra'] as const;
 const BIOME_NAMES = ['Вода', 'Земля', 'Пустеля', 'Тундра'] as const;
@@ -104,6 +112,7 @@ async function main(): Promise<void> {
     return;
   }
 
+  const overlay = new Overlay(byId<HTMLCanvasElement>('overlay'));
   const camera = new Camera(GRID_COLS, GRID_ROWS);
   // A full-detail tile arrived: redraw, and the cell under the pointer may have changed.
   land.onChange = () => {
@@ -201,6 +210,12 @@ async function main(): Promise<void> {
     infoCoords.textContent = formatLatLon(lat, lon);
     infoCell.textContent = `Клітинка ${cell.col} : ${cell.row}`;
     infoBadge.hidden = !sameCell(cell, selected);
+    const owner = ui.ownerAt(cell, land.isLand(cell));
+    infoOwner.hidden = owner === null;
+    if (owner) {
+      infoOwnerDot.style.background = owner.color;
+      infoOwnerName.textContent = `${owner.onHall ? 'Ратуша · ' : ''}${owner.name} (${owner.nick})`;
+    }
   }
 
   function updateHover(): void {
@@ -213,6 +228,7 @@ async function main(): Promise<void> {
 
   function cameraMoved(): void {
     updateHover();
+    ui.cameraMoved();
     requestFrame();
     clearTimeout(hashTimer);
     hashTimer = window.setTimeout(() => writeHash(camera), 400);
@@ -254,9 +270,14 @@ async function main(): Promise<void> {
     }
 
     if (changed) cameraMoved();
-    renderer.render(camera, hover, selected, palette);
+    draw();
     inFrame = false;
     if (animating) frameId = requestAnimationFrame(frame);
+  }
+
+  function draw(): void {
+    renderer.render(camera, hover, selected, palette, ui.scene(hover));
+    overlay.draw(camera, ui.markers());
   }
 
   function zoomBy(factor: number, x = camera.width / 2, y = camera.height / 2): void {
@@ -285,6 +306,35 @@ async function main(): Promise<void> {
   }
   window.setTimeout(hideHint, 9000);
 
+  const view: MapView = {
+    zoom: () => camera.zoom,
+    refresh() {
+      updateInfo();
+      requestFrame();
+    },
+    zoomInAt(x, y, zoom) {
+      if (zoom > zoomTarget) zoomBy(zoom / zoomTarget, x, y);
+    },
+    flyTo(col, row, zoom, duration) {
+      flyTo(col + 0.5, row + 0.5, zoom, duration);
+    },
+    reveal(col, row, cover) {
+      // The part of the screen the panel leaves free: left of a side panel, or above a bottom sheet.
+      let right = camera.width;
+      let bottom = camera.height;
+      if (cover.width > 0 && cover.height > 0) {
+        if (cover.left > camera.width * 0.35) right = cover.left;
+        else if (cover.top > camera.height * 0.25) bottom = cover.top;
+      }
+      const p = camera.worldToScreen(col + 0.5, row + 0.5);
+      const margin = Math.min(TERRITORY_RADIUS * camera.zoom + 16, right / 3, bottom / 3);
+      if (!p.behind && p.x >= margin && p.x <= right - margin && p.y >= margin && p.y <= bottom - margin) return;
+      const target = camera.screenToWorld(right / 2, bottom / 2);
+      flyTo(camera.x + wrapDx(col + 0.5 - target.x), camera.y + (row + 0.5 - target.y), camera.zoom);
+    },
+  };
+  const ui = new GameUi(game, land, view);
+
   attachMapInput(canvas, {
     pan(dx, dy, x, y) {
       flight = null;
@@ -311,6 +361,7 @@ async function main(): Promise<void> {
     },
     tap(x, y) {
       const cell = cellUnder(x, y);
+      if (ui.tap(cell, x, y)) return;
       selected = cell && !sameCell(cell, selected) ? cell : null;
       updateInfo();
       requestFrame();
@@ -325,6 +376,13 @@ async function main(): Promise<void> {
 
   window.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Escape' && ui.escape()) {
+      e.preventDefault();
+      return;
+    }
+    // Keys typed into a form or a dialog are not map controls.
+    const target = e.target instanceof Element ? e.target : null;
+    if (ui.modalOpen || !authBox.hidden || target?.closest('input, textarea, select, .sheet, .modal, .auth')) return;
     const step = 140;
     switch (e.key) {
       case '+':
@@ -382,12 +440,14 @@ async function main(): Promise<void> {
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
     const wasFitted = camera.zoom <= camera.minZoom * 1.001;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     camera.resize(width, height);
-    renderer.resize(width, height, Math.min(window.devicePixelRatio || 1, 2));
+    renderer.resize(width, height, dpr);
+    overlay.resize(width, height, dpr);
     if (firstLayout) {
       firstLayout = false;
-      const view = viewFromHash();
-      if (view) camera.set(view.x, view.y, view.zoom);
+      const shared = viewFromHash();
+      if (shared) camera.set(shared.x, shared.y, shared.zoom);
       // Landscape screens start with the whole world; tall phone screens start with it filling the height.
       else camera.set(GRID_COLS / 2, GRID_ROWS / 2, height > width ? height / GRID_ROWS : camera.minZoom);
     } else if (wasFitted) {
@@ -395,12 +455,15 @@ async function main(): Promise<void> {
     }
     zoomTarget = camera.zoom;
     updateHover();
-    renderer.render(camera, hover, selected, palette);
+    ui.cameraMoved();
+    draw();
   };
   new ResizeObserver(resize).observe(canvas);
 
+  ui.start();
   showStatus(null);
 }
 
+const game = new Game();
 setupAuthUi();
 void main();

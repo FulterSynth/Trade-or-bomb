@@ -13,13 +13,27 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-DExRVMiG.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-zLpHJU5X.css">
+    <script type="module" crossorigin src="./assets/index-BIu2biN6.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CoSjWP4T.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
+    <canvas id="overlay" aria-hidden="true"></canvas>
 
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Trade or Bomb</div>
+    <div class="hud-left">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Trade or Bomb</span></div>
+      <div class="gold" id="gold" title="Золото" hidden>
+        <svg class="coin" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <circle cx="12" cy="12" r="10.5" fill="#e9a91f" />
+          <circle cx="12" cy="12" r="8.6" fill="#f7c948" />
+          <circle cx="12" cy="12" r="5.6" fill="none" stroke="#e9a91f" stroke-width="1.8" />
+        </svg>
+        <span class="sr-only">Золото:</span>
+        <span id="gold-amount">0</span>
+      </div>
+    </div>
+
+    <p class="banner" id="banner" role="status" hidden></p>
 
     <p class="hint" id="hint">
       Тягніть мапу, щоб рухатися. Коліщатко або два пальці наближають. Натисніть на клітинку, щоб її обрати.
@@ -33,7 +47,16 @@
       </div>
       <div class="info-coords" id="info-coords"></div>
       <div class="info-cell" id="info-cell"></div>
+      <div class="info-owner" id="info-owner" hidden><span class="owner-dot" id="info-owner-dot"></span><span id="info-owner-name"></span></div>
     </section>
+
+    <div class="dock" id="dock" hidden>
+      <button type="button" class="build-open" id="build-open" title="Будівництво" aria-label="Будівництво">
+        <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true">
+          <path d="M12 4.5v15M4.5 12h15" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" />
+        </svg>
+      </button>
+    </div>
 
     <nav class="zoom" aria-label="Масштаб">
       <button type="button" id="zoom-in" title="Наблизити (+)" aria-label="Наблизити">+</button>
@@ -50,6 +73,7 @@
     <div class="player" id="player" hidden>
       <span class="player-dot" aria-hidden="true"></span>
       <span id="player-nick"></span>
+      <button type="button" class="danger" id="player-wipe" hidden>Вайп</button>
       <button type="button" id="player-logout">Вийти</button>
     </div>
 
@@ -77,6 +101,55 @@
         <button type="submit" class="auth-submit" id="auth-submit">Увійти</button>
       </form>
     </div>
+
+    <form class="sheet" id="found" novalidate hidden>
+      <h2 class="sheet-title">Нова країна</h2>
+      <p class="sheet-lead">
+        Ратуша стане на цьому місці (9×9 клітинок) і дасть владу над землею на 16 клітинок довкола. Можна натиснути
+        інше місце на мапі.
+      </p>
+      <label class="field">
+        <span>Назва країни</span>
+        <input id="found-name" name="name" maxlength="24" autocomplete="off" spellcheck="false" required />
+      </label>
+      <div class="field">
+        <span id="found-palette-label">Колір країни і кордонів</span>
+        <div class="palette" id="found-palette" role="radiogroup" aria-labelledby="found-palette-label"></div>
+      </div>
+      <p class="auth-error" id="found-error" role="alert" hidden></p>
+      <div class="sheet-actions">
+        <button type="button" class="button secondary" id="found-cancel">Скасувати</button>
+        <button type="submit" class="button primary" id="found-submit">Заснувати</button>
+      </div>
+    </form>
+
+    <div class="modal" id="build" hidden>
+      <section class="build-card" role="dialog" aria-modal="true" aria-labelledby="build-title">
+        <header class="build-head">
+          <h2 class="sheet-title" id="build-title">Будівництво</h2>
+          <button type="button" class="icon-button" id="build-close" aria-label="Закрити">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="build-tabs" id="build-tabs" role="tablist"></div>
+        <div class="build-list" id="build-list" role="tabpanel"></div>
+      </section>
+    </div>
+
+    <div class="modal" id="wipe" hidden>
+      <section class="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="wipe-title">
+        <h2 class="sheet-title" id="wipe-title">Скинути всю мапу?</h2>
+        <p class="sheet-lead">Усі країни й ратуші буде видалено для всіх гравців. Скасувати це неможливо.</p>
+        <div class="sheet-actions">
+          <button type="button" class="button secondary" id="wipe-cancel">Скасувати</button>
+          <button type="button" class="button danger" id="wipe-confirm">Вайп</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="toast" id="toast" role="status" hidden></div>
 
     <div class="status" id="status" role="status">Завантаження мапи…</div>
 

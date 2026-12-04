@@ -1,0 +1,473 @@
+import { CODES } from './config';
+import { COUNTRY_COLORS, PALETTE_COLUMNS, hexToRgb, randomCountryColor } from './colors';
+import type { Game } from './game';
+import type { Cell } from './grid';
+import type { HallDraw } from './halls';
+import type { LandMask } from './land';
+import type { Marker } from './overlay';
+import type { Scene } from './renderer';
+import { type MapLookup, hallAt, ownerOf, placementProblem } from './territory';
+
+/** From this zoom (CSS pixels per cell) on, a tap on the map picks the place for a new country. */
+export const CHOOSE_MIN_ZOOM = 1.5;
+/** Farther out, a tap first zooms in to this around the tapped point. */
+const CHOOSE_ZOOM = 3;
+/** Zoom to look at a town hall from. */
+const HALL_VIEW_ZOOM = 6;
+
+// The database rules allow country names of 2 to 24 UTF-16 code units.
+const NAME_MIN = 2;
+const NAME_MAX = 24;
+const TOAST_MS = 3600;
+
+/** Building categories of the build window. Buildings themselves come later. */
+const CATEGORIES: { name: string; icon: string }[] = [
+  {
+    name: 'Економіка',
+    icon:
+      '<ellipse cx="12" cy="6.5" rx="7" ry="2.6"/><path d="M5 6.5v5c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-5"/>' +
+      '<path d="M5 11.5v5c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-5"/>',
+  },
+  { name: 'Торгівля', icon: '<path d="M4 8.5h14M14.5 5l3.5 3.5-3.5 3.5"/><path d="M20 15.5H6M9.5 12L6 15.5 9.5 19"/>' },
+  {
+    name: 'Військо',
+    icon: '<circle cx="10.5" cy="14" r="6"/><path d="M14.8 9.7l1.9-1.9"/><path d="M16.7 7.8c.5-1.9 2.1-2.8 3.8-2.4"/>',
+  },
+  { name: 'Оборона', icon: '<path d="M12 3.5l7 2.8v5.1c0 4.3-2.9 7.5-7 9.1-4.1-1.6-7-4.8-7-9.1V6.3z"/>' },
+];
+
+/** What the game UI needs from the map view. */
+export interface MapView {
+  /** CSS pixels per cell. */
+  zoom(): number;
+  /** Redraws the map and refreshes the info card. */
+  refresh(): void;
+  /** Zooms in to `zoom` around a screen point. */
+  zoomInAt(x: number, y: number, zoom: number): void;
+  /** Flies to a cell's centre at `zoom`. */
+  flyTo(col: number, row: number, zoom: number, duration?: number): void;
+  /** Pans so a cell shows clear of a panel that covers part of the screen. */
+  reveal(col: number, row: number, cover: DOMRect): void;
+}
+
+/** Who holds a cell. */
+export interface Owner {
+  name: string;
+  nick: string;
+  color: string;
+  /** The cell is under the country's town hall. */
+  onHall: boolean;
+}
+
+const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+/**
+ * The game around the map: choosing a place and founding a country, the gold
+ * counter, the build window and the admin's wipe. Map drawing and input stay
+ * in main.ts, which asks this for the scene and passes taps on.
+ */
+export class GameUi {
+  private readonly lookup: MapLookup;
+  private readonly banner = byId('banner');
+  private readonly gold = byId('gold');
+  private readonly goldAmount = byId('gold-amount');
+  private readonly dock = byId('dock');
+  private readonly wipeButton = byId<HTMLButtonElement>('player-wipe');
+  private readonly sheet = byId<HTMLFormElement>('found');
+  private readonly nameInput = byId<HTMLInputElement>('found-name');
+  private readonly foundError = byId('found-error');
+  private readonly foundSubmit = byId<HTMLButtonElement>('found-submit');
+  private readonly buildModal = byId('build');
+  private readonly wipeModal = byId('wipe');
+  private readonly wipeConfirm = byId<HTMLButtonElement>('wipe-confirm');
+  private readonly toastBox = byId('toast');
+  private readonly swatches: HTMLButtonElement[] = [];
+
+  /** Where the new country's hall will stand, while the found sheet is open. */
+  private candidate: Cell | null = null;
+  /** A refused place, shown in red while its toast is up (touch screens have no hover). */
+  private refused: Cell | null = null;
+  private color = randomCountryColor();
+  private halls: HallDraw[] = [];
+  private markerList: Marker[] = [];
+  private founding = false;
+  private uid: string | null = null;
+  private welcomed = false;
+  private toastTimer = 0;
+  private lastFocus: HTMLElement | null = null;
+
+  constructor(
+    private readonly game: Game,
+    land: LandMask,
+    private readonly view: MapView,
+  ) {
+    this.lookup = {
+      code: (col, row) => land.byte(col, row) % CODES,
+      isDetailed: (col, row) => land.isDetailed(col, row),
+    };
+    this.buildPalette();
+    this.buildCategories();
+    this.markColor();
+
+    this.sheet.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void this.found();
+    });
+    byId('found-cancel').addEventListener('click', () => this.closeSheet());
+    this.nameInput.addEventListener('input', () => (this.foundError.hidden = true));
+
+    byId('build-open').addEventListener('click', () => this.openModal(this.buildModal));
+    byId('build-close').addEventListener('click', () => this.closeModal(this.buildModal));
+    this.wipeButton.addEventListener('click', () => this.openModal(this.wipeModal));
+    byId('wipe-cancel').addEventListener('click', () => this.closeModal(this.wipeModal));
+    this.wipeConfirm.addEventListener('click', () => void this.wipe());
+    for (const modal of [this.buildModal, this.wipeModal]) {
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) this.closeModal(modal);
+      });
+    }
+  }
+
+  /** Starts following the game state. */
+  start(): void {
+    this.game.subscribe(() => this.sync());
+    this.sync();
+  }
+
+  /** Signed in, connected, and without a country yet: the next tap picks a place. */
+  get choosing(): boolean {
+    return this.game.status === 'ready' && this.game.me === null;
+  }
+
+  /** A dialog that takes the keyboard is open. */
+  get modalOpen(): boolean {
+    return !this.buildModal.hidden || !this.wipeModal.hidden;
+  }
+
+  /** Handles a tap on the map; true if the game used it. */
+  tap(cell: Cell | null, x: number, y: number): boolean {
+    if (!this.choosing || this.founding) return false;
+    if (this.view.zoom() < CHOOSE_MIN_ZOOM) {
+      this.view.zoomInAt(x, y, CHOOSE_ZOOM);
+      return true;
+    }
+    if (!cell) return true;
+    const problem = this.problemAt(cell);
+    if (problem) {
+      this.refused = this.candidate ? null : cell;
+      this.toast(problem, true);
+      this.view.refresh();
+      return true;
+    }
+    this.openSheet(cell);
+    return true;
+  }
+
+  /** Escape closes the topmost dialog; true if there was one. */
+  escape(): boolean {
+    if (!this.wipeModal.hidden) this.closeModal(this.wipeModal);
+    else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
+    else if (!this.sheet.hidden && !this.founding) this.closeSheet();
+    else return false;
+    return true;
+  }
+
+  /** Town halls to draw, and the place being picked (under the mouse, or chosen). */
+  scene(hover: Cell | null): Scene {
+    let place: Cell | null = null;
+    if (this.choosing) {
+      if (this.candidate) place = this.candidate;
+      else if (this.view.zoom() >= CHOOSE_MIN_ZOOM) place = hover ?? this.refused;
+    }
+    return {
+      halls: this.halls,
+      preview: place && { ...place, color: hexToRgb(this.color), valid: this.problemAt(place) === null },
+    };
+  }
+
+  /** Countries to mark on the overlay. */
+  markers(): Marker[] {
+    return this.markerList;
+  }
+
+  /** The country a cell belongs to, if any. */
+  ownerAt(cell: Cell, isLand: boolean): Owner | null {
+    const halls = this.game.halls;
+    const onHall = hallAt(halls.values(), cell.col, cell.row);
+    const hall = onHall ?? ownerOf(halls.values(), cell.col, cell.row, isLand);
+    const country = hall && this.game.countryOf(hall);
+    return country ? { name: country.name, nick: country.nick, color: country.color, onHall: onHall !== null } : null;
+  }
+
+  /** Keeps the banner in step with the zoom; call when the camera moves. */
+  cameraMoved(): void {
+    this.updateBanner();
+  }
+
+  private problemAt(cell: Cell): string | null {
+    return placementProblem(cell.col, cell.row, this.game.halls.values(), this.lookup);
+  }
+
+  /** Brings everything in line with the game state after any change. */
+  private sync(): void {
+    const { game } = this;
+    const uid = game.user?.uid ?? null;
+    if (uid !== this.uid) {
+      this.uid = uid;
+      this.welcomed = false;
+      this.closeModal(this.buildModal);
+      this.closeModal(this.wipeModal);
+    }
+
+    const me = game.me;
+    this.halls = [];
+    this.markerList = [];
+    for (const hall of game.halls.values()) {
+      const country = game.countryOf(hall);
+      this.halls.push({ col: hall.col, row: hall.row, color: hexToRgb(country?.color ?? '') });
+      if (country) {
+        this.markerList.push({ col: hall.col, row: hall.row, name: country.name, color: country.color, mine: hall.uid === uid });
+      }
+    }
+
+    document.body.classList.toggle('has-country', me !== null);
+    this.gold.hidden = me === null;
+    this.goldAmount.textContent = me ? Math.floor(me.gold).toLocaleString('uk-UA') : '0';
+    this.dock.hidden = me === null;
+    if (me === null) this.closeModal(this.buildModal);
+    this.wipeButton.hidden = !(uid && game.isAdmin);
+    if (this.wipeButton.hidden) this.closeModal(this.wipeModal);
+
+    // The sheet stays open while the founding write is out: the local copy of
+    // the data already shows the new country before the server has said yes.
+    if (!this.choosing && !this.founding) {
+      this.closeSheet();
+      this.refused = null;
+    }
+
+    if (!this.welcomed && game.status === 'ready') {
+      this.welcomed = true;
+      const hall = game.myHall;
+      if (hall && this.view.zoom() < CHOOSE_MIN_ZOOM) this.view.flyTo(hall.col, hall.row, HALL_VIEW_ZOOM, 1400);
+    }
+
+    this.updateBanner();
+    this.view.refresh();
+  }
+
+  private updateBanner(): void {
+    let text = '';
+    let warning = false;
+    if (this.game.status === 'offline') {
+      text = 'Сервер гри не дає доступу до країн. Якщо ви адмін, опублікуйте правила бази даних.';
+      warning = true;
+    } else if (this.choosing && this.sheet.hidden) {
+      text =
+        this.view.zoom() < CHOOSE_MIN_ZOOM
+          ? 'Оберіть, де буде ваша країна: натисніть на мапу, щоб наблизитися.'
+          : 'Натисніть на рівну землю, щоб поставити там ратушу.';
+    }
+    if (this.banner.textContent !== text) this.banner.textContent = text;
+    this.banner.hidden = text === '';
+    this.banner.classList.toggle('warning', warning);
+    document.body.classList.toggle('has-banner', text !== '');
+  }
+
+  // Founding a country
+
+  private buildPalette(): void {
+    const palette = byId('found-palette');
+    for (const { hex, name } of COUNTRY_COLORS) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'radio');
+      button.dataset.color = hex;
+      button.style.background = hex;
+      button.title = name;
+      button.setAttribute('aria-label', name);
+      button.addEventListener('click', () => this.pickColor(hex));
+      this.swatches.push(button);
+    }
+    palette.append(...this.swatches);
+    palette.addEventListener('keydown', (e) => {
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -PALETTE_COLUMNS, ArrowDown: PALETTE_COLUMNS }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const at = COUNTRY_COLORS.findIndex((c) => c.hex === this.color);
+      const next = Math.min(COUNTRY_COLORS.length - 1, Math.max(0, at + step));
+      this.pickColor(COUNTRY_COLORS[next].hex, true);
+    });
+  }
+
+  private pickColor(hex: string, focus = false): void {
+    this.color = hex;
+    this.markColor(focus);
+    this.view.refresh();
+  }
+
+  private markColor(focus = false): void {
+    for (const swatch of this.swatches) {
+      const on = swatch.dataset.color === this.color;
+      swatch.setAttribute('aria-checked', String(on));
+      swatch.tabIndex = on ? 0 : -1;
+      if (on && focus) swatch.focus();
+    }
+  }
+
+  private openSheet(cell: Cell): void {
+    this.candidate = cell;
+    this.refused = null;
+    if (this.sheet.hidden) {
+      this.sheet.hidden = false;
+      this.foundError.hidden = true;
+      // On touch screens the keyboard would cover the map, so it waits for a tap on the field.
+      if (matchMedia('(pointer: fine)').matches) this.nameInput.focus({ preventScroll: true });
+    }
+    this.updateBanner();
+    this.view.reveal(cell.col, cell.row, this.sheet.getBoundingClientRect());
+    this.view.refresh();
+  }
+
+  private closeSheet(): void {
+    if (this.sheet.hidden) return;
+    this.sheet.hidden = true;
+    this.candidate = null;
+    this.updateBanner();
+    this.view.refresh();
+  }
+
+  private showFoundError(text: string): void {
+    this.foundError.textContent = text;
+    this.foundError.hidden = false;
+  }
+
+  private async found(): Promise<void> {
+    const place = this.candidate;
+    if (this.founding || !place) return;
+    const name = this.nameInput.value.trim().replace(/\s+/g, ' ');
+    if (name.length < NAME_MIN || name.length > NAME_MAX) {
+      this.showFoundError(`Назва країни має бути від ${NAME_MIN} до ${NAME_MAX} символів.`);
+      this.nameInput.focus();
+      return;
+    }
+    const problem = this.problemAt(place);
+    if (problem) {
+      this.showFoundError(problem);
+      return;
+    }
+    this.founding = true;
+    this.foundSubmit.disabled = true;
+    this.foundError.hidden = true;
+    let founded = false;
+    try {
+      await this.game.found(place.col, place.row, name, this.color);
+      founded = true;
+    } catch (error) {
+      console.error(error);
+      this.showFoundError(foundErrorText(error));
+    } finally {
+      this.founding = false;
+      this.foundSubmit.disabled = false;
+    }
+    if (founded) {
+      this.nameInput.value = '';
+      this.closeSheet();
+      this.toast(`Країну «${name}» засновано. Ратуша вже стоїть!`);
+      this.view.flyTo(place.col, place.row, Math.max(this.view.zoom(), HALL_VIEW_ZOOM), 900);
+    }
+    this.sync();
+  }
+
+  // Build window and wipe
+
+  private buildCategories(): void {
+    const tabs = byId('build-tabs');
+    const list = byId('build-list');
+    const buttons = CATEGORIES.map(({ name, icon }, i) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.innerHTML =
+        '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" ' +
+        `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg>`;
+      button.append(name);
+      button.addEventListener('click', () => select(i));
+      return button;
+    });
+    const select = (index: number) => {
+      buttons.forEach((b, i) => {
+        b.setAttribute('aria-selected', String(i === index));
+        b.tabIndex = i === index ? 0 : -1;
+      });
+      const empty = document.createElement('p');
+      empty.className = 'build-empty';
+      empty.textContent = `Будівлі категорії «${CATEGORIES[index].name}» з’являться згодом.`;
+      list.replaceChildren(empty);
+      list.setAttribute('aria-label', CATEGORIES[index].name);
+    };
+    tabs.append(...buttons);
+    tabs.addEventListener('keydown', (e) => {
+      const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      if (!step) return;
+      e.preventDefault();
+      const at = buttons.findIndex((b) => b.getAttribute('aria-selected') === 'true');
+      const next = (at + step + buttons.length) % buttons.length;
+      select(next);
+      buttons[next].focus();
+    });
+    select(0);
+  }
+
+  private openModal(modal: HTMLElement): void {
+    if (!modal.hidden) return;
+    this.lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    modal.hidden = false;
+    modal.querySelector<HTMLElement>('[aria-selected="true"], .button.secondary, button')?.focus();
+  }
+
+  private closeModal(modal: HTMLElement): void {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    this.lastFocus?.focus({ preventScroll: true });
+    this.lastFocus = null;
+  }
+
+  private async wipe(): Promise<void> {
+    this.wipeConfirm.disabled = true;
+    try {
+      await this.game.wipe();
+      this.closeModal(this.wipeModal);
+      this.toast('Мапу скинуто: усі країни й ратуші видалено.');
+    } catch (error) {
+      console.error(error);
+      this.closeModal(this.wipeModal);
+      this.toast('Сервер не дозволив скинути мапу.', true);
+    } finally {
+      this.wipeConfirm.disabled = false;
+    }
+  }
+
+  private toast(text: string, error = false): void {
+    const box = this.toastBox;
+    box.textContent = text;
+    box.classList.toggle('error', error);
+    box.hidden = false;
+    clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => {
+      box.hidden = true;
+      if (this.refused) {
+        this.refused = null;
+        this.view.refresh();
+      }
+    }, TOAST_MS);
+  }
+}
+
+function foundErrorText(error: unknown): string {
+  const code = String((error as { code?: string })?.code ?? (error as Error)?.message ?? '').toLowerCase();
+  if (code.includes('permission')) {
+    return 'Сервер не прийняв країну: це місце щойно зайняли, або правила бази ще не оновлені.';
+  }
+  if (code.includes('network') || code.includes('disconnect')) return 'Немає зв’язку із сервером. Перевірте інтернет.';
+  return 'Не вдалося заснувати країну. Спробуйте ще раз.';
+}

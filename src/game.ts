@@ -1,0 +1,136 @@
+import { type User, onAuthStateChanged } from 'firebase/auth';
+import { type Unsubscribe, onValue, ref, serverTimestamp, update } from 'firebase/database';
+import { ADMIN_NICK, START_GOLD } from './config';
+import { auth, db } from './firebase';
+import { emailToNick } from './nick';
+import { type Hall, claimChunk } from './territory';
+
+/** A country as stored in the database under countries/<uid>. */
+export interface Country {
+  uid: string;
+  name: string;
+  color: string;
+  nick: string;
+  gold: number;
+  capital: string;
+}
+
+/**
+ * signed-out: nobody is signed in. loading: waiting for the map's countries.
+ * ready: everything is in. offline: the database refused us (rules not published yet).
+ */
+export type GameStatus = 'signed-out' | 'loading' | 'ready' | 'offline';
+
+/** The shared world as the database has it, kept up to date live. */
+export class Game {
+  user: User | null = null;
+  nick = '';
+  status: GameStatus = 'signed-out';
+  readonly halls = new Map<string, Hall>();
+  readonly countries = new Map<string, Country>();
+  private readonly listeners = new Set<() => void>();
+  private unsubscribers: Unsubscribe[] = [];
+  private loaded = { halls: false, countries: false };
+
+  constructor() {
+    onAuthStateChanged(auth, (user) => this.setUser(user));
+  }
+
+  /** Calls `fn` whenever anything changes. */
+  subscribe(fn: () => void): void {
+    this.listeners.add(fn);
+  }
+
+  /** The signed-in player's country, if they have founded one. */
+  get me(): Country | null {
+    return (this.user && this.countries.get(this.user.uid)) || null;
+  }
+
+  get myHall(): Hall | null {
+    const me = this.me;
+    return (me && this.halls.get(me.capital)) || null;
+  }
+
+  get isAdmin(): boolean {
+    return this.nick.toLowerCase() === ADMIN_NICK.toLowerCase();
+  }
+
+  countryOf(hall: Hall): Country | null {
+    return this.countries.get(hall.uid) ?? null;
+  }
+
+  /** Founds the player's country with its town hall centred on a cell. Rejects if the database says no. */
+  async found(col: number, row: number, name: string, color: string): Promise<void> {
+    const user = this.user;
+    if (!user) throw new Error('Not signed in');
+    const { cx, cy, key } = claimChunk(col, row);
+    await update(ref(db), {
+      [`halls/${key}`]: { uid: user.uid, col, row, cx, cy, at: serverTimestamp() },
+      [`countries/${user.uid}`]: {
+        name,
+        color,
+        nick: user.displayName || this.nick,
+        gold: START_GOLD,
+        capital: key,
+        created: serverTimestamp(),
+      },
+    });
+  }
+
+  /** Removes every country and town hall. Only the admin is allowed to by the database rules. */
+  async wipe(): Promise<void> {
+    await update(ref(db), { halls: null, countries: null });
+  }
+
+  private emit(): void {
+    for (const fn of this.listeners) fn();
+  }
+
+  private setUser(user: User | null): void {
+    for (const unsubscribe of this.unsubscribers) unsubscribe();
+    this.unsubscribers = [];
+    this.halls.clear();
+    this.countries.clear();
+    this.loaded = { halls: false, countries: false };
+    this.user = user;
+    this.nick = user ? user.displayName || emailToNick(user.email) : '';
+    this.status = user ? 'loading' : 'signed-out';
+    this.emit();
+    if (!user) return;
+
+    const failed = (error: Error) => {
+      console.error(error);
+      if (this.user === user) {
+        this.status = 'offline';
+        this.emit();
+      }
+    };
+    const loaded = (part: 'halls' | 'countries') => {
+      this.loaded[part] = true;
+      if (this.loaded.halls && this.loaded.countries) this.status = 'ready';
+      this.emit();
+    };
+    this.unsubscribers.push(
+      onValue(
+        ref(db, 'halls'),
+        (snapshot) => {
+          this.halls.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Omit<Hall, 'key'>>;
+          for (const [key, hall] of Object.entries(value)) this.halls.set(key, { ...hall, key });
+          loaded('halls');
+        },
+        failed,
+      ),
+      onValue(
+        ref(db, 'countries'),
+        (snapshot) => {
+          this.countries.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Omit<Country, 'uid'>>;
+          for (const [uid, country] of Object.entries(value)) this.countries.set(uid, { ...country, uid });
+          loaded('countries');
+        },
+        failed,
+      ),
+    );
+  }
+}

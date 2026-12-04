@@ -23,3 +23,11 @@ export function nickToEmail(nick: string): string {
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   return `p${hex}@players.kovel-game.firebaseapp.com`;
 }
+
+/** The (lower-cased) nickname behind a technical e-mail, or '' for any other address. */
+export function emailToNick(email: string | null | undefined): string {
+  const match = /^p((?:[0-9a-f]{2})+)@players\./.exec(email ?? '');
+  if (!match) return '';
+  const bytes = new Uint8Array(match[1].match(/../g)!.map((h) => parseInt(h, 16)));
+  return new TextDecoder().decode(bytes);
+}

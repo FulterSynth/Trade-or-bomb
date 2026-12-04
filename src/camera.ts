@@ -71,7 +71,8 @@ export class Camera {
     return { x: this.x + o.x, y: this.y + o.y };
   }
 
-  worldToScreen(wx: number, wy: number): { x: number; y: number } {
+  /** Screen position of a world point `wz` cells above the ground; `behind` when it is not in front of the camera. */
+  worldToScreen(wx: number, wy: number, wz = 0): { x: number; y: number; behind: boolean } {
     const pitch = this.pitch;
     const sin = Math.sin(pitch);
     const cos = Math.cos(pitch);
@@ -80,11 +81,12 @@ export class Camera {
     let vx = wx - this.x;
     vx -= this.cols * Math.round(vx / this.cols);
     const vy = wy - (this.y + d * sin);
-    const vz = -d * cos;
+    const vz = wz - d * cos;
     const depth = -vy * sin - vz * cos;
     return {
       x: this.width / 2 + (f * vx) / depth,
       y: this.height / 2 + (f * (vy * cos - vz * sin)) / depth,
+      behind: depth <= 1e-6,
     };
   }
 

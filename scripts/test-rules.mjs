@@ -1,0 +1,100 @@
+// Checks database.rules.json against the Firebase emulators. Start them first:
+//   npx firebase emulators:start --only auth,database --project demo-kovel
+// then run `npm run test:rules`. Nothing here touches the real project.
+import { readFileSync } from 'node:fs';
+
+const AUTH = 'http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1';
+const DB = 'http://127.0.0.1:9000';
+const NS = 'ns=demo-kovel-default-rtdb';
+const CHUNK = 36;
+const ADMIN_EMAIL = `p${Buffer.from('fulter').toString('hex')}@players.kovel-game.firebaseapp.com`;
+
+let failures = 0;
+const check = (name, ok) => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`);
+  if (!ok) failures++;
+};
+
+async function json(url, init) {
+  const res = await fetch(url, init);
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+async function signUp(email) {
+  const { body } = await json(`${AUTH}/accounts:signUp?key=fake`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password: 'secret123', returnSecureToken: true }),
+  });
+  return { uid: body.localId, token: body.idToken };
+}
+
+const write = (user, data) =>
+  json(`${DB}/.json?${NS}${user ? `&auth=${user.token}` : ''}`, { method: 'PATCH', body: JSON.stringify(data) });
+const read = (user, path) => json(`${DB}/${path}.json?${NS}${user ? `&auth=${user.token}` : ''}`);
+
+/** The update a client sends to found a country with its hall centred on (col, row). */
+function founding(user, col, row, over = {}) {
+  const cx = Math.floor(col / CHUNK);
+  const cy = Math.floor(row / CHUNK);
+  const key = over.key ?? `${cx}_${cy}`;
+  return {
+    [`halls/${key}`]: { uid: user.uid, col, row, cx, cy, at: { '.sv': 'timestamp' }, ...over.hall },
+    [`countries/${over.countryUid ?? user.uid}`]: {
+      name: 'Країна',
+      color: '#3366cc',
+      nick: 'player',
+      gold: 1000,
+      capital: key,
+      created: { '.sv': 'timestamp' },
+      ...over.country,
+    },
+  };
+}
+
+// Load the rules and start from an empty database.
+const rules = readFileSync(new URL('../database.rules.json', import.meta.url), 'utf8');
+await fetch(`${DB}/.settings/rules.json?${NS}`, { method: 'PUT', headers: { Authorization: 'Bearer owner' }, body: rules });
+await fetch(`${DB}/.json?${NS}`, { method: 'DELETE', headers: { Authorization: 'Bearer owner' } });
+
+const stamp = Date.now();
+const a = await signUp(`a${stamp}@test.dev`);
+const b = await signUp(`b${stamp}@test.dev`);
+const c = await signUp(`c${stamp}@test.dev`);
+const admin = await signUp(ADMIN_EMAIL).then(async (u) =>
+  u.uid
+    ? u
+    : json(`${AUTH}/accounts:signInWithPassword?key=fake`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: ADMIN_EMAIL, password: 'secret123', returnSecureToken: true }),
+      }).then(({ body }) => ({ uid: body.localId, token: body.idToken })),
+);
+
+check('A founds a country', (await write(a, founding(a, 1000, 400))).status === 200);
+check('A cannot found a second country', (await write(a, founding(a, 5000, 2000))).status !== 200);
+check('B cannot take the same chunk', (await write(b, founding(b, 1001, 401))).status !== 200);
+check('B cannot settle next door too close', (await write(b, founding(b, 1000 + 30, 400))).status !== 200);
+check('B cannot settle diagonally too close', (await write(b, founding(b, 1000 + 23, 400 + 23))).status !== 200);
+check('B can settle just far enough away', (await write(b, founding(b, 1000 + 34, 400))).status === 200);
+check('C cannot lie about the chunk key', (await write(c, founding(c, 3000, 900, { key: '90_20' }))).status !== 200);
+check('C cannot claim a fractional cell', (await write(c, founding(c, 3000.5, 900))).status !== 200);
+check('C cannot start with extra gold', (await write(c, founding(c, 3000, 900, { country: { gold: 99999 } }))).status !== 200);
+check('C cannot pick a bad colour', (await write(c, founding(c, 3000, 900, { country: { color: 'red' } }))).status !== 200);
+check('C cannot add unknown fields', (await write(c, founding(c, 3000, 900, { hall: { hp: 5 } }))).status !== 200);
+check('C cannot found next to the date line', (await write(c, founding(c, 10, 900))).status !== 200);
+check('C cannot found a hall without a country', (await write(c, { [`halls/83_25`]: founding(c, 3000, 900)['halls/83_25'] })).status !== 200);
+check('C cannot found for someone else', (await write(c, founding(c, 3000, 900, { countryUid: a.uid }))).status !== 200);
+check('C founds a country', (await write(c, founding(c, 3000, 900))).status === 200);
+check('C cannot rename a country afterwards', (await write(c, { [`countries/${c.uid}/name`]: 'Інша' })).status !== 200);
+check('C cannot add gold afterwards', (await write(c, { [`countries/${c.uid}/gold`]: 5000 })).status !== 200);
+check('C cannot delete A’s hall', (await write(c, { 'halls/27_11': null })).status !== 200);
+check('Signed-out visitors cannot read', (await read(null, 'halls')).status !== 200);
+check('Players can read the halls', Object.keys((await read(a, 'halls')).body ?? {}).length === 3);
+check('A player cannot wipe the map', (await write(b, { halls: null, countries: null })).status !== 200);
+check('The admin wipes the map', (await write(admin, { halls: null, countries: null })).status === 200);
+check('The map is empty after the wipe', (await read(a, 'halls')).body === null && (await read(a, 'countries')).body === null);
+check('A can found again after the wipe', (await write(a, founding(a, 1000, 400))).status === 200);
+
+console.log(failures ? `\n${failures} rule checks failed` : '\nAll rule checks passed');
+process.exit(failures ? 1 : 0);

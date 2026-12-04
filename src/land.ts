@@ -98,6 +98,13 @@ export class LandMask {
     }
   }
 
+  /** False while the full-detail tile of a cell is still loading (lookups fall back to the coarse map). */
+  isDetailed(col: number, row: number): boolean {
+    col = col < 0 ? col + GRID_COLS : col >= GRID_COLS ? col - GRID_COLS : col;
+    const id = ((row / TILE_SIZE) | 0) * TILE_COLS + ((col / TILE_SIZE) | 0);
+    return this.index.uniform[id] >= 0 || this.tiles.has(id);
+  }
+
   code({ col, row }: Cell): number {
     return this.byte(col, row) % CODES;
   }

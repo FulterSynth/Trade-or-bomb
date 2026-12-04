@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "test": "vitest run",
     "map": "tsx scripts/build-land-mask.ts",
-    "site": "npm run build && node scripts/publish-root.mjs"
+    "site": "npm run build && node scripts/publish-root.mjs",
+    "rules": "tsx scripts/build-rules.ts",
+    "test:rules": "node scripts/test-rules.mjs"
   },
   "devDependencies": {
     "@types/geojson": "^7946.0.16",

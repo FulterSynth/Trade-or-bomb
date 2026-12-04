@@ -1,0 +1,64 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "halls": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$chunk": {
+        ".write": "auth != null && !data.exists() && newData.exists() && !root.child('countries/' + auth.uid).exists()",
+        ".validate": "newData.hasChildren(['uid', 'col', 'row', 'cx', 'cy', 'at']) && newData.child('uid').val() === auth.uid && newData.child('col').val() % 1 === 0 && newData.child('row').val() % 1 === 0 && newData.child('cx').val() % 1 === 0 && newData.child('cy').val() % 1 === 0 && newData.child('cx').val() >= 1 && newData.child('cx').val() <= 1598 && newData.child('cy').val() >= 1 && newData.child('cy').val() <= 798 && newData.child('col').val() >= newData.child('cx').val() * 36 && newData.child('col').val() < newData.child('cx').val() * 36 + 36 && newData.child('row').val() >= newData.child('cy').val() * 36 && newData.child('row').val() < newData.child('cy').val() * 36 + 36 && $chunk === newData.child('cx').val() + '_' + newData.child('cy').val() && newData.parent().parent().child('countries/' + auth.uid + '/capital').val() === $chunk && (!root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + -1)).exists() || (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + -1) + '/col').val() - newData.child('col').val()) * (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + -1) + '/col').val() - newData.child('col').val()) + (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + -1) + '/row').val() - newData.child('row').val()) * (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + -1) + '/row').val() - newData.child('row').val()) >= 1090) && (!root.child('halls/' + (newData.child('cx').val() + 0) + '_' + (newData.child('cy').val() + -1)).exists() || (root.child('halls/' + (newData.child('cx').val() + 0) + '_' + (newData.child('cy').val() + -1) + '/col').val() - newData.child('col').val()) * (root.child('halls/' + (newData.child('cx').val() + 0) + '_' + (newData.child('cy').val() + -1) + '/col').val() - newData.child('col').val()) + (root.child('halls/' + (newData.child('cx').val() + 0) + '_' + (newData.child('cy').val() + -1) + '/row').val() - newData.child('row').val()) * (root.child('halls/' + (newData.child('cx').val() + 0) + '_' + (newData.child('cy').val() + -1) + '/row').val() - newData.child('row').val()) >= 1090) && (!root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + -1)).exists() || (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + -1) + '/col').val() - newData.child('col').val()) * (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + -1) + '/col').val() - newData.child('col').val()) + (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + -1) + '/row').val() - newData.child('row').val()) * (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + -1) + '/row').val() - newData.child('row').val()) >= 1090) && (!root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + 0)).exists() || (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + 0) + '/col').val() - newData.child('col').val()) * (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + 0) + '/col').val() - newData.child('col').val()) + (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + 0) + '/row').val() - newData.child('row').val()) * (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + 0) + '/row').val() - newData.child('row').val()) >= 1090) && (!root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + 0)).exists() || (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + 0) + '/col').val() - newData.child('col').val()) * (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + 0) + '/col').val() - newData.child('col').val()) + (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + 0) + '/row').val() - newData.child('row').val()) * (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + 0) + '/row').val() - newData.child('row').val()) >= 1090) && (!root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + 1)).exists() || (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + 1) + '/col').val() - newData.child('col').val()) * (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + 1) + '/col').val() - newData.child('col').val()) + (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + 1) + '/row').val() - newData.child('row').val()) * (root.child('halls/' + (newData.child('cx').val() + -1) + '_' + (newData.child('cy').val() + 1) + '/row').val() - newData.child('row').val()) >= 1090) && (!root.child('halls/' + (newData.child('cx').val() + 0) + '_' + (newData.child('cy').val() + 1)).exists() || (root.child('halls/' + (newData.child('cx').val() + 0) + '_' + (newData.child('cy').val() + 1) + '/col').val() - newData.child('col').val()) * (root.child('halls/' + (newData.child('cx').val() + 0) + '_' + (newData.child('cy').val() + 1) + '/col').val() - newData.child('col').val()) + (root.child('halls/' + (newData.child('cx').val() + 0) + '_' + (newData.child('cy').val() + 1) + '/row').val() - newData.child('row').val()) * (root.child('halls/' + (newData.child('cx').val() + 0) + '_' + (newData.child('cy').val() + 1) + '/row').val() - newData.child('row').val()) >= 1090) && (!root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + 1)).exists() || (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + 1) + '/col').val() - newData.child('col').val()) * (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + 1) + '/col').val() - newData.child('col').val()) + (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + 1) + '/row').val() - newData.child('row').val()) * (root.child('halls/' + (newData.child('cx').val() + 1) + '_' + (newData.child('cy').val() + 1) + '/row').val() - newData.child('row').val()) >= 1090)",
+        "uid": {
+          ".validate": "newData.isString()"
+        },
+        "col": {
+          ".validate": "newData.isNumber()"
+        },
+        "row": {
+          ".validate": "newData.isNumber()"
+        },
+        "cx": {
+          ".validate": "newData.isNumber()"
+        },
+        "cy": {
+          ".validate": "newData.isNumber()"
+        },
+        "at": {
+          ".validate": "newData.val() === now"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "countries": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.exists()",
+        ".validate": "newData.hasChildren(['name', 'color', 'nick', 'gold', 'capital', 'created']) && newData.parent().parent().child('halls/' + newData.child('capital').val() + '/uid').val() === $uid",
+        "name": {
+          ".validate": "newData.isString() && newData.val().length >= 2 && newData.val().length <= 24"
+        },
+        "color": {
+          ".validate": "newData.isString() && newData.val().matches(/^#[0-9a-f]{6}$/)"
+        },
+        "nick": {
+          ".validate": "newData.isString() && newData.val().length >= 3 && newData.val().length <= 16"
+        },
+        "gold": {
+          ".validate": "newData.val() === 1000"
+        },
+        "capital": {
+          ".validate": "newData.isString()"
+        },
+        "created": {
+          ".validate": "newData.val() === now"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}
