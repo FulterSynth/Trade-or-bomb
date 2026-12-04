@@ -82,6 +82,8 @@ const TERRACE = 3;
 /** The rock along the edge of a mountain range: a thick dark rim around it. */
 const RIM: Rgb = [0.34, 0.31, 0.29];
 const SAND_RIM: Rgb = [0.5, 0.38, 0.26];
+/** Width of that rim, in samples (cells close up). */
+const RIM_WIDTH = 3;
 const HALF = (HALL_SIZE - 1) / 2;
 const RADIUS = Math.floor(Math.sqrt(TERRITORY_R2));
 /** Cells either side of a territory's middle column, for each row from the hall's row - RADIUS down. */
@@ -136,6 +138,8 @@ export class MapRenderer {
   private readonly colors = new Uint32Array(256);
   /** Colours of mountain cells on the edge of their range. */
   private readonly rimColors = new Uint32Array(256);
+  /** Colours of mountain cells in the shadow of a higher terrace to the north or west. */
+  private readonly shadeColors = new Uint32Array(256);
   private readonly people = new People();
   private colorsKey = '';
   private frame = 0;
@@ -190,7 +194,7 @@ export class MapRenderer {
     this.drawLand(camera, zoom, X, Y);
     ctx.restore();
 
-    this.drawRelief(camera, zoom, scale, X, Y);
+    this.smoothEdges(camera, zoom, scale, X, Y);
     this.drawGrid(camera, zoom, scale, X, Y);
     const halls = hallsInView(camera, scene.halls, TERRITORY_RADIUS + 1);
     // Thin two-coloured borders: about 3 CSS pixels close up, never under 2 device pixels.
@@ -254,6 +258,7 @@ export class MapRenderer {
       };
       this.colors[b] = pack(c);
       this.rimColors[b] = code > 3 ? pack(biome === 2 ? SAND_RIM : RIM) : this.colors[b];
+      this.shadeColors[b] = code > 3 ? pack(c.map((v) => v * 0.87) as Rgb) : this.colors[b];
     }
   }
 
@@ -358,15 +363,14 @@ export class MapRenderer {
 
   /** Paints one picture of the land: w × h samples, each the cell `step` apart (or the cell itself at step 1). */
   private paint(step: number, tx: number, ty: number, w: number, h: number, piece?: Piece): Piece {
-    const { pixels, colors, land } = this;
+    const { pixels, land } = this;
     const col0 = tx * PIECE * step;
     const row0 = ty * PIECE * step;
     // Rows are read with `pad` extra samples either side, and `pad` rows above
     // and below are kept, so mountain cells near the edge of their range can
     // take the rim colour: a thick rim three samples wide.
-    const { rimColors } = this;
     const half = step >> 1;
-    const pad = 3;
+    const pad = RIM_WIDTH;
     const read = (r: number, out: Uint8Array) => {
       if (step === 1) {
         land.readRow(Math.min(GRID_ROWS - 1, Math.max(0, row0 + r)), col0 - pad, w + 2 * pad, out);
@@ -382,23 +386,10 @@ export class MapRenderer {
     };
     const ring = this.rows;
     for (let i = -pad; i < pad; i++) read(i, ring[i + pad]);
-    const flat = (b: number) => b % CODES < 4;
     for (let r = 0; r < h; r++) {
       read(r + pad, ring[2 * pad]);
-      const mid = ring[pad];
       const at = r * PIECE;
-      for (let k = 0; k < w; k++) {
-        const b = mid[k + pad];
-        if (flat(b)) {
-          pixels[at + k] = colors[b];
-          continue;
-        }
-        let edge = false;
-        for (let d = 1; d <= pad && !edge; d++) {
-          edge = flat(ring[pad - d][k + pad]) || flat(ring[pad + d][k + pad]) || flat(mid[k + pad - d]) || flat(mid[k + pad + d]);
-        }
-        pixels[at + k] = edge ? rimColors[b] : colors[b];
-      }
+      for (let k = 0; k < w; k++) pixels[at + k] = this.colorAt(ring, pad, k + pad);
       ring.push(ring.shift()!);
     }
     if (!piece) {
@@ -413,6 +404,26 @@ export class MapRenderer {
     return piece;
   }
 
+  /**
+   * The colour a cell is shown in, from its byte and its neighbours
+   * (`rows[r + dr][x + dk]` for steps up to RIM_WIDTH): mountains near their
+   * edge show the dark rim, and mountain cells just below a higher terrace to
+   * the north or west lie in its shadow (light comes from the north-west).
+   */
+  private colorAt(rows: Uint8Array[], r: number, x: number): number {
+    const b = rows[r][x];
+    if (b % CODES < 4) return this.colors[b];
+    const flat = (v: number) => v % CODES < 4;
+    for (let d = 1; d <= RIM_WIDTH; d++) {
+      if (flat(rows[r - d][x]) || flat(rows[r + d][x]) || flat(rows[r][x - d]) || flat(rows[r][x + d])) return this.rimColors[b];
+    }
+    const terrace = Math.floor(b / CODES / TERRACE);
+    const north = rows[r - 1][x];
+    const west = rows[r][x - 1];
+    if (Math.floor(north / CODES / TERRACE) > terrace || Math.floor(west / CODES / TERRACE) > terrace) return this.shadeColors[b];
+    return this.colors[b];
+  }
+
   /** Drops the pictures not drawn for the longest, beyond MAX_PIECES. */
   private evict(): void {
     if (this.pieces.size <= MAX_PIECES) return;
@@ -424,13 +435,14 @@ export class MapRenderer {
   }
 
   /**
-   * Close up, over mountains: a line along every step between height terraces,
-   * lit from the north-west (a step down to the south or east casts a dark
-   * line, one down to the north or west catches a light one), and a dark
-   * line around the range.
+   * Close up: rounds off the steps between areas of different colour, where
+   * water meets land, around mountains and between their terraces. A cell
+   * whose neighbours on two sides at a corner share another colour gets that
+   * corner cut off in their colour, so a staircase of cells reads as a
+   * smooth diagonal edge.
    */
-  private drawRelief(camera: Camera, zoom: number, scale: number, X: (c: number) => number, Y: (r: number) => number): void {
-    const alpha = smoothstep(1.8 * scale, 3.5 * scale, zoom);
+  private smoothEdges(camera: Camera, zoom: number, scale: number, X: (c: number) => number, Y: (r: number) => number): void {
+    const alpha = smoothstep(2.5 * scale, 3.5 * scale, zoom);
     if (alpha <= 0) return;
     const halfW = this.canvas.width / 2 / zoom;
     const halfH = this.canvas.height / 2 / zoom;
@@ -439,68 +451,51 @@ export class MapRenderer {
     const r1 = Math.min(GRID_ROWS - 1, Math.floor(camera.y + halfH) + 1);
     const count = Math.floor(camera.x + halfW) + 1 - c0 + 1;
     const rows = r1 - r0 + 1;
-    if (rows <= 0) return;
-    // Terrace of each cell on screen: -1 off the mountains.
-    const step = new Int8Array(rows * count);
-    const bytes = new Uint8Array(count);
-    let any = false;
-    for (let r = 0; r < rows; r++) {
-      this.land.readRow(r0 + r, c0, count, bytes);
-      for (let k = 0; k < count; k++) {
-        const b = bytes[k];
-        const m = b % CODES > 3;
-        step[r * count + k] = m ? Math.floor(b / CODES / TERRACE) : -1;
-        any ||= m;
-      }
-    }
-    if (!any) return;
-    const dark = new Path2D();
-    const shadow = new Path2D();
-    const light = new Path2D();
-    const rim = new Path2D();
-    const w = Math.min(4 * scale, Math.max(1.5 * scale, 0.2 * zoom));
-    const band = Math.max(w, 0.4 * zoom);
-    // Edges between horizontal neighbours (a vertical line at x) and vertical ones (a horizontal line at y).
-    for (let r = 0; r < rows; r++) {
+    if (rows < 3 || count < 3) return;
+    // Bytes with RIM_WIDTH extra cells all round, then the colour each cell shows.
+    const P = RIM_WIDTH;
+    const lines = Array.from({ length: rows + 2 * P }, (_, i) => {
+      const line = new Uint8Array(count + 2 * P);
+      this.land.readRow(Math.min(GRID_ROWS - 1, Math.max(0, r0 - P + i)), c0 - P, count + 2 * P, line);
+      return line;
+    });
+    const shown = new Uint32Array(rows * count);
+    for (let r = 0; r < rows; r++) for (let k = 0; k < count; k++) shown[r * count + k] = this.colorAt(lines, r + P, k + P);
+    const paths = new Map<number, Path2D>();
+    const half = zoom / 2;
+    for (let r = 1; r < rows - 1; r++) {
       const y = Y(r0 + r);
-      for (let k = 0; k < count; k++) {
-        const s = step[r * count + k];
+      for (let k = 1; k < count - 1; k++) {
+        const i = r * count + k;
+        const own = shown[i];
+        const west = shown[i - 1];
+        const east = shown[i + 1];
+        const north = shown[i - count];
+        const south = shown[i + count];
+        if (west === own && east === own && north === own && south === own) continue;
         const x = X(c0 + k);
-        if (k + 1 < count) {
-          const e = step[r * count + k + 1];
-          if (s !== e) {
-            if (s < 0 || e < 0) rim.rect(x + zoom - w / 2, y, w, zoom);
-            else if (s > e) {
-              // Down to the east: a line at the foot of the step and a soft shadow over the lower terrace.
-              dark.rect(x + zoom, y, w, zoom);
-              shadow.rect(x + zoom, y, band, zoom);
-            }
-            else light.rect(x + zoom - w, y, w, zoom); // down to the west: light on the lower side
-          }
-        }
-        if (r + 1 < rows) {
-          const e = step[(r + 1) * count + k];
-          if (s !== e) {
-            if (s < 0 || e < 0) rim.rect(x, y + zoom - w / 2, zoom, w);
-            else if (s > e) {
-              dark.rect(x, y + zoom, zoom, w); // down to the south
-              shadow.rect(x, y + zoom, zoom, band);
-            }
-            else light.rect(x, y + zoom - w, zoom, w); // down to the north
-          }
+        for (const [side, vert, cx, cy, sx, sy] of [
+          [west, north, x, y, 1, 1],
+          [east, north, x + zoom, y, -1, 1],
+          [west, south, x, y + zoom, 1, -1],
+          [east, south, x + zoom, y + zoom, -1, -1],
+        ] as const) {
+          if (side === own || side !== vert) continue;
+          let path = paths.get(side);
+          if (!path) paths.set(side, (path = new Path2D()));
+          path.moveTo(cx, cy);
+          path.lineTo(cx + sx * half, cy);
+          path.lineTo(cx, cy + sy * half);
+          path.closePath();
         }
       }
     }
     const { ctx } = this;
     ctx.globalAlpha = alpha;
-    ctx.fillStyle = 'rgba(40, 32, 26, 0.2)';
-    ctx.fill(shadow);
-    ctx.fillStyle = 'rgba(40, 32, 26, 0.45)';
-    ctx.fill(dark);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-    ctx.fill(light);
-    ctx.fillStyle = 'rgba(40, 32, 26, 0.6)';
-    ctx.fill(rim);
+    for (const [color, path] of paths) {
+      ctx.fillStyle = `rgb(${color & 255}, ${(color >>> 8) & 255}, ${(color >>> 16) & 255})`;
+      ctx.fill(path);
+    }
     ctx.globalAlpha = 1;
   }
 
