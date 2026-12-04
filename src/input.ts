@@ -1,13 +1,17 @@
 /** Map gestures, in CSS pixels relative to the map element. */
 export interface MapInputHandlers {
-  /** Drag by (dx, dy); the pointer is now at (x, y). */
-  pan(dx: number, dy: number, x: number, y: number): void;
+  /** Drag by (dx, dy). */
+  pan(dx: number, dy: number): void;
   pinch(x: number, y: number, factor: number): void;
   wheel(x: number, y: number, deltaPixels: number, isPinch: boolean): void;
   hover(x: number, y: number): void;
   leave(): void;
   tap(x: number, y: number): void;
   interact(): void;
+  /** True while a one-finger (or left-button) drag picks an area instead of moving the map. */
+  selecting(): boolean;
+  /** Picking an area: it starts, the pointer moves, it ends (a tap is a start and an end), or it is called off. */
+  select(phase: 'start' | 'move' | 'end' | 'cancel', x: number, y: number): void;
 }
 
 // How far a pointer may move and still count as a tap rather than a drag.
@@ -18,6 +22,10 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
   let downX = 0;
   let downY = 0;
   let moved = false;
+  /** The current one-pointer gesture picks an area. */
+  let picking = false;
+  /** The current gesture only moves the map (a right or middle mouse button). */
+  let panOnly = false;
   let pinchDistance = 1;
   let pinchX = 0;
   let pinchY = 0;
@@ -34,8 +42,13 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
     pinchY = (a.y + b.y) / 2;
   };
 
+  // The right button drags the map too (handy while picking areas), so no menu.
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+
   el.addEventListener('pointerdown', (e) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const mouse = e.pointerType === 'mouse';
+    if (mouse && e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+    if (mouse && pointers.size) return; // a second mouse button during a drag
     el.setPointerCapture(e.pointerId);
     const p = local(e);
     pointers.set(e.pointerId, p);
@@ -44,8 +57,15 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
       downX = p.x;
       downY = p.y;
       moved = false;
+      panOnly = mouse && e.button !== 0;
+      picking = !panOnly && h.selecting();
+      if (picking) h.select('start', p.x, p.y);
     } else {
       moved = true; // a second finger turns the gesture into a pinch, never a tap
+      if (picking) {
+        picking = false;
+        h.select('cancel', p.x, p.y);
+      }
       if (pointers.size === 2) startPinch();
     }
   });
@@ -60,14 +80,15 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
     pointers.set(e.pointerId, p);
     if (pointers.size === 1) {
       if (!moved && Math.hypot(p.x - downX, p.y - downY) > (TAP_SLOP[e.pointerType] ?? 6)) moved = true;
-      if (moved) h.pan(p.x - prev.x, p.y - prev.y, p.x, p.y);
+      if (picking) h.select('move', p.x, p.y);
+      else if (moved) h.pan(p.x - prev.x, p.y - prev.y);
       if (e.pointerType === 'mouse') h.hover(p.x, p.y);
     } else if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       const distance = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       const x = (a.x + b.x) / 2;
       const y = (a.y + b.y) / 2;
-      h.pan(x - pinchX, y - pinchY, x, y);
+      h.pan(x - pinchX, y - pinchY);
       h.pinch(x, y, distance / pinchDistance);
       pinchDistance = distance;
       pinchX = x;
@@ -77,8 +98,11 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
 
   const end = (e: PointerEvent, cancelled: boolean) => {
     if (!pointers.delete(e.pointerId)) return;
-    if (pointers.size === 0 && !cancelled && !moved) {
-      const p = local(e);
+    const p = local(e);
+    if (picking && pointers.size === 0) {
+      picking = false;
+      h.select(cancelled ? 'cancel' : 'end', p.x, p.y);
+    } else if (pointers.size === 0 && !cancelled && !moved && !panOnly) {
       h.tap(p.x, p.y);
     }
     if (pointers.size === 2) startPinch();

@@ -1,9 +1,10 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
-import { type Unsubscribe, onValue, ref, serverTimestamp, update } from 'firebase/database';
+import { type Unsubscribe, onValue, ref, serverTimestamp, set, update } from 'firebase/database';
 import { ADMIN_NICK, START_GOLD } from './config';
 import { auth, db } from './firebase';
 import { emailToNick } from './nick';
 import { type Hall, claimChunk } from './territory';
+import { decodeZones, encodeZones, type ZoneGrid } from './zones';
 
 /** A country as stored in the database under countries/<uid>. */
 export interface Country {
@@ -31,6 +32,13 @@ export class Game {
   status: GameStatus = 'signed-out';
   readonly halls = new Map<string, Hall>();
   readonly countries = new Map<string, Country>();
+  /** Zones by `<owner uid>/<hall key>`. */
+  readonly zones = new Map<string, ZoneGrid>();
+  /**
+   * The database lets players read and write zones. False until the rules
+   * with zones are published; the rest of the game works without them.
+   */
+  zonesReady = false;
   private readonly listeners = new Set<() => void>();
   private unsubscribers: Unsubscribe[] = [];
   private loaded = { halls: false, countries: false };
@@ -62,6 +70,18 @@ export class Game {
     return this.countries.get(hall.uid) ?? null;
   }
 
+  /** A hall's zones, if its owner has marked any. */
+  zonesOf(hall: Hall): ZoneGrid | null {
+    return this.zones.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** Stores the zones of one of the player's own halls. Rejects if the database says no. */
+  async saveZones(hall: Hall, grid: ZoneGrid): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    await set(ref(db, `zones/${user.uid}/${hall.key}`), grid.some((v) => v !== 0) ? encodeZones(grid) : null);
+  }
+
   /** Founds the player's country with its town hall centred on a cell. Rejects if the database says no. */
   async found(col: number, row: number, name: string, color: string, inner: string): Promise<void> {
     const user = this.user;
@@ -81,9 +101,9 @@ export class Game {
     });
   }
 
-  /** Removes every country and town hall. Only the admin is allowed to by the database rules. */
+  /** Removes every country and town hall, and their zones. Only the admin is allowed to by the database rules. */
   async wipe(): Promise<void> {
-    await update(ref(db), { halls: null, countries: null });
+    await update(ref(db), this.zonesReady ? { halls: null, countries: null, zones: null } : { halls: null, countries: null });
   }
 
   private emit(): void {
@@ -95,6 +115,8 @@ export class Game {
     this.unsubscribers = [];
     this.halls.clear();
     this.countries.clear();
+    this.zones.clear();
+    this.zonesReady = false;
     this.loaded = { halls: false, countries: false };
     this.user = user;
     this.nick = user ? user.displayName || emailToNick(user.email) : '';
@@ -134,6 +156,29 @@ export class Game {
           loaded('countries');
         },
         failed,
+      ),
+      onValue(
+        ref(db, 'zones'),
+        (snapshot) => {
+          this.zones.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, text] of Object.entries(halls ?? {})) {
+              const grid = decodeZones(text);
+              if (grid) this.zones.set(`${uid}/${key}`, grid);
+            }
+          }
+          this.zonesReady = true;
+          this.emit();
+        },
+        (error) => {
+          // Rules without zones yet: the map simply shows none.
+          console.warn('Zones are not available:', error);
+          if (this.user === user) {
+            this.zonesReady = false;
+            this.emit();
+          }
+        },
       ),
     );
   }

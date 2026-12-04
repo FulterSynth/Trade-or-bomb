@@ -1,0 +1,130 @@
+import { HALL_SIZE, TERRITORY_RADIUS } from './config';
+import { inDisc, wrapDx } from './territory';
+
+// Zones: a country marks cells of its territory for homes (residential) or
+// for shops and offices (commercial). Each town hall keeps one grid of the
+// square around it, a byte per cell, stored in the database as a string of
+// '0', '1' and '2' (zones/<uid>/<hall key>).
+
+/** 0 none, 1 residential, 2 commercial. */
+export type ZoneKind = 0 | 1 | 2;
+export const RESIDENTIAL = 1;
+export const COMMERCIAL = 2;
+
+/** Side of the square around a hall that holds its whole territory. */
+export const ZONE_SIDE = 2 * TERRITORY_RADIUS + 1;
+export const ZONE_CELLS = ZONE_SIDE * ZONE_SIDE;
+
+/** A hall's zones: ZONE_CELLS bytes, row by row from the north-west corner of its square. */
+export type ZoneGrid = Uint8Array;
+
+const HALF = (HALL_SIZE - 1) / 2;
+
+/** Index of a cell in a hall's grid, or -1 outside its square. */
+export function zoneIndex(hall: { col: number; row: number }, col: number, row: number): number {
+  const dc = wrapDx(col - hall.col);
+  const dr = row - hall.row;
+  if (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS) return -1;
+  return (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
+}
+
+/** The cell (column wrapped to the hall's side of the date line) of an index in a hall's grid. */
+export function zoneCell(hall: { col: number; row: number }, index: number): { col: number; row: number } {
+  return {
+    col: hall.col + (index % ZONE_SIDE) - TERRITORY_RADIUS,
+    row: hall.row + Math.floor(index / ZONE_SIDE) - TERRITORY_RADIUS,
+  };
+}
+
+export function zoneAt(grid: ZoneGrid | null | undefined, hall: { col: number; row: number }, col: number, row: number): ZoneKind {
+  if (!grid) return 0;
+  const i = zoneIndex(hall, col, row);
+  return i < 0 ? 0 : (grid[i] as ZoneKind);
+}
+
+export function encodeZones(grid: ZoneGrid): string {
+  let out = '';
+  for (let i = 0; i < grid.length; i++) out += grid[i];
+  return out;
+}
+
+/** A grid from its database string; null when the string is not one. */
+export function decodeZones(text: unknown): ZoneGrid | null {
+  if (typeof text !== 'string' || text.length !== ZONE_CELLS) return null;
+  const grid = new Uint8Array(ZONE_CELLS);
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    const v = text.charCodeAt(i) - 48;
+    if (v < 0 || v > 2) return null;
+    grid[i] = v;
+  }
+  return grid;
+}
+
+export function zoneCount(grid: ZoneGrid | null | undefined, kind: ZoneKind): number {
+  if (!grid) return 0;
+  let n = 0;
+  for (let i = 0; i < grid.length; i++) if (grid[i] === kind) n++;
+  return n;
+}
+
+/**
+ * Whether a cell may take a zone: inside the hall's territory, on flat land
+ * (code 1–3; not water, not mountains), and not under the town hall itself.
+ */
+export function zoneable(hall: { col: number; row: number }, col: number, row: number, code: (col: number, row: number) => number): boolean {
+  if (!inDisc(hall, col, row)) return false;
+  if (Math.abs(wrapDx(col - hall.col)) <= HALF && Math.abs(row - hall.row) <= HALF) return false;
+  const c = code(col, row);
+  return c >= 1 && c <= 3;
+}
+
+/** A rectangle of cells between two corners picked on the map (either order). */
+export interface CellRect {
+  col0: number;
+  row0: number;
+  col1: number;
+  row1: number;
+}
+
+/**
+ * The grid after marking every cell of `rect` that may take a zone as `kind`,
+ * or, when `erase` is set, after clearing the cells of `rect` that hold `kind`.
+ * The grid passed in is not changed.
+ */
+export function applyZones(
+  grid: ZoneGrid | null | undefined,
+  hall: { col: number; row: number },
+  rect: CellRect,
+  kind: 1 | 2,
+  erase: boolean,
+  code: (col: number, row: number) => number,
+): ZoneGrid {
+  const out = grid ? grid.slice() : new Uint8Array(ZONE_CELLS);
+  // Corners relative to the hall, so a rectangle across the date line works too.
+  const a = wrapDx(rect.col0 - hall.col);
+  const b = wrapDx(rect.col1 - hall.col);
+  const dc0 = Math.max(-TERRITORY_RADIUS, Math.min(a, b));
+  const dc1 = Math.min(TERRITORY_RADIUS, Math.max(a, b));
+  const dr0 = Math.max(-TERRITORY_RADIUS, Math.min(rect.row0, rect.row1) - hall.row);
+  const dr1 = Math.min(TERRITORY_RADIUS, Math.max(rect.row0, rect.row1) - hall.row);
+  for (let dr = dr0; dr <= dr1; dr++) {
+    for (let dc = dc0; dc <= dc1; dc++) {
+      const i = (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
+      if (erase) {
+        if (out[i] === kind) out[i] = 0;
+      } else if (zoneable(hall, hall.col + dc, hall.row + dr, code)) {
+        out[i] = kind;
+      }
+    }
+  }
+  return out;
+}
+
+export function sameZones(a: ZoneGrid | null | undefined, b: ZoneGrid | null | undefined): boolean {
+  const n = (g: ZoneGrid | null | undefined) => (g && g.some((v) => v !== 0) ? g : null);
+  const x = n(a);
+  const y = n(b);
+  if (!x || !y) return x === y;
+  for (let i = 0; i < ZONE_CELLS; i++) if (x[i] !== y[i]) return false;
+  return true;
+}

@@ -1,33 +1,50 @@
-import {
-  COARSE_COLS,
-  COARSE_ROWS,
-  CODES,
-  HEIGHT_LEVELS,
-  MID_TILE_COLS,
-  MID_TILE_ROWS,
-  SEA_DEPTH,
-  TILE_COLS,
-  TILE_ROWS,
-  TILE_SIZE,
-} from './config';
+import { css, drawHall, drawPeople, drawZone, roundRect, ZONE_STYLE } from './art';
 import type { Camera } from './camera';
+import {
+  COARSE_STEP,
+  CODES,
+  GRID_COLS,
+  GRID_ROWS,
+  HALL_SIZE,
+  HEIGHT_LEVELS,
+  MID_STEP,
+  TERRITORY_FILL,
+  TERRITORY_R2,
+  TERRITORY_RADIUS,
+} from './config';
 import type { Cell } from './grid';
-import { ATLAS_SLOTS_X, ATLAS_SLOTS_Y, type LandMask, MID_BASE } from './land';
-import { tilesInView } from './view-tiles';
-import { MountainBlocks } from './blocks';
-import { FRAGMENT_SHADER, MAX_TERRITORIES, SNOW_SHARE, VERTEX_SHADER } from './shaders';
-import { HALL_TOP, type HallDraw, HallRenderer } from './halls';
-import { TERRITORY_RADIUS } from './config';
+import { LandMask } from './land';
+import { People } from './people';
 import { wrapDx } from './territory';
+import { tilesInView } from './view-tiles';
+import { type CellRect, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+
+// The map, drawn flat from straight above on the plain 2D canvas. The land is
+// cut into small pictures of 64 × 64 samples, each sample one cell or, zoomed
+// out, one cell out of a block of cells; pictures are kept and reused while
+// the map moves. Countries, zones, town halls and people go on top every frame.
 
 export type Rgb = [number, number, number];
 
+/** A town hall to draw, with its country's colours and zones. */
+export interface HallDraw {
+  key: string;
+  col: number;
+  row: number;
+  /** Outer colour: the border's outer side, the hall's roof, the flag's upper half. */
+  color: Rgb;
+  /** Inner colour: the border's inner side, the faint fill, the dome, the flag's lower half. */
+  inner: Rgb;
+  zones: ZoneGrid | null;
+}
+
 /** What the game puts on the map besides the land itself. */
 export interface Scene {
-  /** Every town hall, with its country's colour. */
   halls: HallDraw[];
   /** Where the player is about to found a country, and whether the place is free. */
-  preview: (HallDraw & { valid: boolean }) | null;
+  preview: { col: number; row: number; color: Rgb; inner: Rgb; valid: boolean } | null;
+  /** A rectangle of cells being marked as a zone (or cleared of it). */
+  selection: (CellRect & { kind: 1 | 2; erase: boolean }) | null;
 }
 
 export interface Palette {
@@ -40,192 +57,87 @@ export interface Palette {
   selected: Rgb;
 }
 
-const UNIFORMS = [
-  'uViewport',
-  'uCenterCell',
-  'uCenterFrac',
-  'uZoom',
-  'uDpr',
-  'uPitch',
-  'uFocal',
-  'uGrid',
-  'uCoarse',
-  'uOverview',
-  'uAtlas',
-  'uTiles',
-  'uMidTiles',
-  'uSeaDepth',
-  'uHallCount',
-  'uHallAt',
-  'uHallColor',
-  'uHallInner',
-  'uPreview',
-  'uPreviewColor',
-  'uPreviewInner',
-  'uHover',
-  'uSelected',
-  'uSpace',
-  'uSea',
-  'uGrass',
-  'uDesert',
-  'uTundra',
-  'uHoverColor',
-  'uSelectedColor',
-] as const;
+/** Below this zoom (CSS pixels per cell) town halls are too small to draw; the overlay marks countries instead. */
+export const HALLS_MIN_ZOOM = 1.5;
+/** From this zoom (CSS pixels per cell) on, people walk the streets. */
+export const PEOPLE_MIN_ZOOM = 2.5;
 
-type UniformName = (typeof UNIFORMS)[number];
+/** Samples along each side of one picture of the land. */
+const PIECE = 64;
+/** Pictures kept at once (about 16 KB each). */
+const MAX_PIECES = 600;
+/** Time per frame for painting pictures; the rest wait for the next frame and show a coarser one meanwhile. */
+const BUDGET_MS = 6;
+/** The coarsest sampling: one sample per this many cells along each side. */
+const MAX_STEP = 512;
+/** Mountains above this share of the height levels are white with snow. */
+const SNOW_SHARE = 0.45;
+const SNOW: Rgb = [0.97, 0.98, 1.0];
+const HALF = (HALL_SIZE - 1) / 2;
+const RADIUS = Math.floor(Math.sqrt(TERRITORY_R2));
+/** Cells either side of a territory's middle column, for each row from the hall's row - RADIUS down. */
+const SPANS = Array.from({ length: 2 * RADIUS + 1 }, (_, i) => Math.floor(Math.sqrt(TERRITORY_R2 - (i - RADIUS) ** 2)));
 
-/** What main.ts draws the map with: the 3D WebGL 2 renderer, or the flat one on the 2D canvas. */
-export interface MapPainter {
-  /** Set by the owner: asks for one more frame, for work spread over several frames. */
-  onRedraw: () => void;
-  /** Creates GPU resources again after a lost context is restored. */
-  init(): void;
-  /** Matches the drawing buffer to the canvas' CSS size times the pixel ratio. */
-  resize(cssWidth: number, cssHeight: number, pixelRatio: number): void;
-  render(camera: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene): void;
+interface Piece {
+  canvas: HTMLCanvasElement;
+  step: number;
+  /** Position in the grid of pictures at this step (columns wrap around the world). */
+  tx: number;
+  ty: number;
+  /** Samples it holds across and down (the last pictures of a row or column are smaller). */
+  w: number;
+  h: number;
+  /** Land changed under it since it was painted: repaint it soon, show it meanwhile. */
+  stale: boolean;
+  used: number;
 }
 
-/** Draws the map with WebGL2: one draw call per frame, whatever the zoom. */
-export class MapRenderer implements MapPainter {
-  onRedraw: () => void = () => {};
-  private readonly gl: WebGL2RenderingContext;
-  private program: WebGLProgram | null = null;
-  private vao: WebGLVertexArrayObject | null = null;
-  private coarseTexture: WebGLTexture | null = null;
-  private overviewTexture: WebGLTexture | null = null;
-  private atlasTexture: WebGLTexture | null = null;
-  private tileTable: WebGLTexture | null = null;
-  private midTable: WebGLTexture | null = null;
-  private readonly tableData = new Uint8Array(TILE_COLS * TILE_ROWS * 4);
-  private readonly midTableData = new Uint8Array(MID_TILE_COLS * MID_TILE_ROWS * 4);
-  private tableVersion = -1;
-  private uniforms = {} as Record<UniformName, WebGLUniformLocation | null>;
-  private blocks: MountainBlocks | null = null;
-  private halls: HallRenderer | null = null;
+const smoothstep = (a: number, b: number, v: number) => {
+  const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
 
-  /**
-   * Throws when the browser has no WebGL 2, or (unless `allowSoftware`) only
-   * draws it without the graphics card, which is too slow for this map: the
-   * flat 2D map is quicker then.
-   */
+/**
+ * Halls whose territory or building may show on screen, nearest to the camera
+ * first. `margin` widens the area the screen covers, in cells.
+ */
+export function hallsInView<T extends { col: number; row: number }>(camera: Camera, halls: T[], margin: number): T[] {
+  const halfW = camera.width / 2 / camera.zoom + margin;
+  const halfH = camera.height / 2 / camera.zoom + margin;
+  const found: [number, T][] = [];
+  for (const hall of halls) {
+    const dx = wrapDx(hall.col + 0.5 - camera.x);
+    const dy = hall.row + 0.5 - camera.y;
+    if (Math.abs(dx) <= halfW && Math.abs(dy) <= halfH) found.push([dx * dx + dy * dy, hall]);
+  }
+  return found.sort((a, b) => a[0] - b[0]).map(([, hall]) => hall);
+}
+
+export class MapRenderer {
+  /** Set by the owner: asks for one more frame, for work spread over several frames. */
+  onRedraw: () => void = () => {};
+  /** The last frame showed people, who keep walking: draw again soon. */
+  animating = false;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly pieces = new Map<string, Piece>();
+  private readonly spare: HTMLCanvasElement[] = [];
+  private readonly image = new ImageData(PIECE, PIECE);
+  private readonly pixels = new Uint32Array(this.image.data.buffer);
+  private readonly row = new Uint8Array(PIECE);
+  private readonly colors = new Uint32Array(256);
+  private readonly people = new People();
+  private colorsKey = '';
+  private frame = 0;
+
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly land: LandMask,
-    allowSoftware = false,
   ) {
-    const gl = canvas.getContext('webgl2', {
-      alpha: false,
-      antialias: false,
-      depth: true,
-      stencil: false,
-      powerPreference: 'high-performance',
-      failIfMajorPerformanceCaveat: !allowSoftware,
-    });
-    if (!gl) throw new Error('WebGL2 is not available, or only without the graphics card');
-    this.gl = gl;
-    this.init();
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('Canvas 2D is not available');
+    this.ctx = ctx;
   }
 
-  /** Creates GPU resources. Called again after a lost WebGL context is restored. */
-  init(): void {
-    const gl = this.gl;
-    this.program = linkProgram(gl, VERTEX_SHADER, FRAGMENT_SHADER);
-    for (const name of UNIFORMS) this.uniforms[name] = gl.getUniformLocation(this.program, name);
-    this.vao = gl.createVertexArray();
-
-    const { coarse, index, midIndex } = this.land;
-    const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
-    if (COARSE_ROWS > limit || ATLAS_SLOTS_Y * TILE_SIZE > limit) {
-      throw new Error(`Відеокарта не тягне мапу (максимум текстури ${limit})`);
-    }
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-
-    // Coarse map: each texel packs four neighbouring map bytes (code plus
-    // height), so the whole Earth fits in one texture no side of which exceeds 4096.
-    this.coarseTexture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.coarseTexture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, COARSE_COLS / CELLS_PER_TEXEL, COARSE_ROWS, 0, gl.RGBA, gl.UNSIGNED_BYTE, coarse);
-    setFilter(gl, gl.NEAREST, gl.NEAREST);
-
-    // Zoomed out: a quarter-size overview of the coarse map with one channel per
-    // biome (R grass, G desert, B tundra) and A for mountains, so mipmaps blend
-    // colours smoothly.
-    const ow = COARSE_COLS / OVERVIEW_STEP;
-    const oh = COARSE_ROWS / OVERVIEW_STEP;
-    const sums = new Uint16Array(ow * oh * 4);
-    const snowLevel = SNOW_SHARE * HEIGHT_LEVELS;
-    // What each map byte adds to its overview texel: the colour channel (0 grass,
-    // 1 desert, 2 tundra), plus 4 for a mountain that darkens; -1 for water.
-    // Snowy summits count as tundra, the closest colour.
-    const kind = new Int8Array(256).map((_, v) => {
-      const code = v % CODES;
-      if (!code) return -1;
-      if (code > 3 && code !== 5 && ((v / CODES) | 0) > snowLevel) return 2;
-      return ((code - 1) % 3) + (code > 3 ? 4 : 0);
-    });
-    // Startup waits for this pass over the coarse map, so it reads every other
-    // row only, four cells (one texel's width) at a time, and skips all-water runs.
-    const words = new Uint32Array(coarse.buffer, coarse.byteOffset, coarse.length >> 2);
-    const rowWords = COARSE_COLS / OVERVIEW_STEP;
-    for (let r = 0; r < COARSE_ROWS; r += 2) {
-      const orow = ((r / OVERVIEW_STEP) | 0) * ow * 4;
-      const line = r * rowWords;
-      for (let oc = 0; oc < ow; oc++) {
-        if (words[line + oc] === 0) continue;
-        const o = orow + oc * 4;
-        for (let c = (line + oc) * 4, end = c + 4; c < end; c++) {
-          const k = kind[coarse[c]];
-          if (k < 0) continue;
-          sums[o + (k & 3)]++;
-          if (k & 4) sums[o + 3]++;
-        }
-      }
-    }
-    const overview = new Uint8Array(sums.length);
-    const area = (OVERVIEW_STEP * OVERVIEW_STEP) / 2; // every other row was read
-    for (let i = 0; i < sums.length; i++) overview[i] = Math.round((sums[i] * 255) / area);
-    this.overviewTexture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.overviewTexture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, ow, oh, 0, gl.RGBA, gl.UNSIGNED_BYTE, overview);
-    setFilter(gl, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
-    gl.generateMipmap(gl.TEXTURE_2D);
-
-    // Tiles near the camera, of both the middle level and full detail, live in
-    // slots of one atlas texture, packed four cells per texel like the coarse map.
-    this.atlasTexture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, (ATLAS_SLOTS_X * TILE_SIZE) / CELLS_PER_TEXEL, ATLAS_SLOTS_Y * TILE_SIZE);
-    setFilter(gl, gl.NEAREST, gl.NEAREST);
-
-    // One texel per tile, a table per level: R = 0 not loaded, 1 in the atlas,
-    // 2 uniform; G = slot or the uniform byte.
-    const table = (data: Uint8Array, uniform: number[], cols: number, rows: number) => {
-      data.fill(0);
-      uniform.forEach((v, id) => {
-        if (v >= 0) {
-          data[id * 4] = 2;
-          data[id * 4 + 1] = v;
-        }
-      });
-      const texture = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
-      setFilter(gl, gl.NEAREST, gl.NEAREST);
-      return texture;
-    };
-    this.tileTable = table(this.tableData, index.uniform, TILE_COLS, TILE_ROWS);
-    this.midTable = table(this.midTableData, midIndex.uniform, MID_TILE_COLS, MID_TILE_ROWS);
-    this.tableVersion = -1;
-    this.land.reuploadAll();
-
-    if (this.blocks) this.blocks.init();
-    else this.blocks = new MountainBlocks(gl, this.land, linkProgram);
-    if (this.halls) this.halls.init();
-    else this.halls = new HallRenderer(gl, linkProgram);
-  }
-
-  /** Matches the drawing buffer to the canvas' CSS size times the pixel ratio. */
   resize(cssWidth: number, cssHeight: number, pixelRatio: number): void {
     const width = Math.max(1, Math.round(cssWidth * pixelRatio));
     const height = Math.max(1, Math.round(cssHeight * pixelRatio));
@@ -235,180 +147,437 @@ export class MapRenderer implements MapPainter {
     }
   }
 
-  render(camera: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene): void {
-    const gl = this.gl;
-    if (gl.isContextLost() || !this.program) return;
-    const u = this.uniforms;
-    const scale = this.canvas.width / camera.width; // device pixels per CSS pixel
-
+  render(camera: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene, now = Date.now()): void {
+    const { ctx, canvas } = this;
+    const scale = canvas.width / camera.width; // device pixels per CSS pixel
+    const zoom = camera.zoom * scale; // device pixels per cell
+    this.frame++;
+    this.animating = false;
     this.land.want(tilesInView(camera, scale));
-    this.syncTiles();
+    this.updateColors(palette);
+    this.markStale();
 
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.useProgram(this.program);
-    gl.bindVertexArray(this.vao);
-    const textures = [this.coarseTexture, this.overviewTexture, this.atlasTexture, this.tileTable, this.midTable];
-    textures.forEach((texture, i) => {
-      gl.activeTexture(gl.TEXTURE0 + i);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-    });
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = css(palette.space);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    gl.uniform2f(u.uViewport, this.canvas.width, this.canvas.height);
-    // The centre is split into a whole cell and a fraction: 32-bit floats on the
-    // GPU are not precise enough for positions on a 28800-cell-wide map.
-    const cx = Math.floor(camera.x);
-    const cy = Math.floor(camera.y);
-    gl.uniform2f(u.uCenterCell, cx, cy);
-    gl.uniform2f(u.uCenterFrac, camera.x - cx, camera.y - cy);
-    gl.uniform1f(u.uZoom, camera.zoom * scale);
-    gl.uniform1f(u.uDpr, scale);
-    gl.uniform1f(u.uPitch, camera.pitch);
-    gl.uniform1f(u.uFocal, camera.focal * scale);
-    gl.uniform2i(u.uGrid, this.land.cols, this.land.rows);
-    gl.uniform1i(u.uCoarse, 0);
-    gl.uniform1i(u.uOverview, 1);
-    gl.uniform1i(u.uAtlas, 2);
-    gl.uniform1i(u.uTiles, 3);
-    gl.uniform1i(u.uMidTiles, 4);
-    gl.uniform1f(u.uSeaDepth, SEA_DEPTH);
+    // Screen position (device pixels) of a world point; columns are taken
+    // relative to the camera, so the copy across the date line nearest to it.
+    const cx = canvas.width / 2;
+    const cy = canvas.height / 2;
+    const X = (col: number) => cx + (col - camera.x) * zoom;
+    const Y = (row: number) => cy + (row - camera.y) * zoom;
+    const near = (col: number) => X(camera.x + wrapDx(col - camera.x));
 
-    // Territories near the view, nearest first, as cells relative to the centre cell.
-    const near = hallsInView(camera, scene.halls, TERRITORY_RADIUS + HALL_TOP);
-    const count = Math.min(near.length, MAX_TERRITORIES);
-    const at = new Float32Array(MAX_TERRITORIES * 2);
-    const colors = new Float32Array(MAX_TERRITORIES * 3);
-    const inners = new Float32Array(MAX_TERRITORIES * 3);
-    const rel = (h: HallDraw) => [wrapDx(h.col - cx), h.row - cy];
-    for (let i = 0; i < count; i++) {
-      at.set(rel(near[i]), i * 2);
-      colors.set(near[i].color, i * 3);
-      inners.set(near[i].inner, i * 3);
+    // The land, clipped to the map between the poles.
+    ctx.save();
+    const top = Math.max(0, Y(0));
+    ctx.beginPath();
+    ctx.rect(0, top, canvas.width, Math.min(canvas.height, Y(GRID_ROWS)) - top);
+    ctx.clip();
+    this.drawLand(camera, zoom, X, Y);
+    ctx.restore();
+
+    this.drawGrid(camera, zoom, scale, X, Y);
+    const halls = hallsInView(camera, scene.halls, TERRITORY_RADIUS + 1);
+    // Thin two-coloured borders: about 3 CSS pixels close up, never under 2 device pixels.
+    const border = Math.min(3.5 * scale, Math.max(2, 0.14 * zoom));
+    // Zoomed far out the overlay marks countries with dots instead.
+    if (TERRITORY_RADIUS * camera.zoom >= 4) {
+      for (const hall of halls) this.fillTerritory(near(hall.col), Y(hall.row), zoom, hall.inner, TERRITORY_FILL);
+      for (const hall of halls) this.drawZones(hall, zoom, scale, near, Y);
+      for (const hall of halls) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, hall.color, hall.inner);
     }
-    gl.uniform1i(u.uHallCount, count);
-    gl.uniform2fv(u.uHallAt, at);
-    gl.uniform3fv(u.uHallColor, colors);
-    gl.uniform3fv(u.uHallInner, inners);
     const preview = scene.preview;
-    const [px, py] = preview ? rel(preview) : [0, 0];
-    gl.uniform4f(u.uPreview, px, py, preview ? (preview.valid ? 1 : 2) : 0, 0);
-    gl.uniform3fv(u.uPreviewColor, preview?.color ?? [1, 1, 1]);
-    gl.uniform3fv(u.uPreviewInner, preview?.inner ?? [1, 1, 1]);
-    gl.uniform2f(u.uHover, hover ? hover.col : -1, hover ? hover.row : -1);
-    gl.uniform2f(u.uSelected, selected ? selected.col : -1, selected ? selected.row : -1);
-    gl.uniform3fv(u.uSpace, palette.space);
-    gl.uniform3fv(u.uSea, palette.sea);
-    gl.uniform3fv(u.uGrass, palette.grass);
-    gl.uniform3fv(u.uDesert, palette.desert);
-    gl.uniform3fv(u.uTundra, palette.tundra);
-    gl.uniform3fv(u.uHoverColor, palette.hover);
-    gl.uniform3fv(u.uSelectedColor, palette.selected);
-
-    // Mountain blocks go first, so the ground (the costly shader) then skips
-    // every pixel they cover: it lies at the far end of the depth range.
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    const viewport: [number, number] = [this.canvas.width, this.canvas.height];
-    this.blocks?.draw(camera, scale, viewport, hover, selected, palette, near);
-    gl.useProgram(this.program);
-    gl.bindVertexArray(this.vao);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LEQUAL);
-    gl.depthMask(false);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.depthMask(true);
-    gl.depthFunc(gl.LESS);
-    gl.disable(gl.DEPTH_TEST);
-    gl.bindVertexArray(null);
-    const haze: Rgb = [0, 1, 2].map((k) => palette.sea[k] + (0.97 - palette.sea[k]) * 0.55) as Rgb;
-    this.halls?.draw(camera, scale, viewport, near, preview?.valid ? preview : null, haze);
-  }
-
-  /** Copies newly arrived tiles into the atlas and refreshes the tile tables. */
-  private syncTiles(): void {
-    const gl = this.gl;
-    const uploads = this.land.takeUploads();
-    if (uploads.length) {
-      gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
-      for (const { slot, data } of uploads) {
-        const x = (slot % ATLAS_SLOTS_X) * (TILE_SIZE / CELLS_PER_TEXEL);
-        const y = ((slot / ATLAS_SLOTS_X) | 0) * TILE_SIZE;
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, TILE_SIZE / CELLS_PER_TEXEL, TILE_SIZE, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    if (preview) {
+      const taken = !preview.valid;
+      const outer: Rgb = taken ? [0.88, 0.22, 0.24] : preview.color;
+      const inner: Rgb = taken ? [1, 0.62, 0.62] : preview.inner;
+      const x = near(preview.col);
+      const y = Y(preview.row);
+      this.fillTerritory(x, y, zoom, inner, 2 * TERRITORY_FILL);
+      this.drawBorder(x, y, zoom, border, outer, inner);
+      if (taken || camera.zoom < HALLS_MIN_ZOOM) {
+        ctx.fillStyle = css(outer, 0.5);
+        ctx.fillRect(x - HALF * zoom, y - HALF * zoom, HALL_SIZE * zoom, HALL_SIZE * zoom);
       }
     }
-    if (this.tableVersion === this.land.version) return;
-    this.tableVersion = this.land.version;
-    const slots = this.land.slots();
-    const update = (texture: WebGLTexture | null, data: Uint8Array, uniform: number[], base: number, cols: number, rows: number) => {
-      uniform.forEach((v, id) => {
-        if (v >= 0) return;
-        const slot = slots.get(base + id);
-        data[id * 4] = slot === undefined ? 0 : 1;
-        data[id * 4 + 1] = slot ?? 0;
-      });
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cols, rows, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    if (selected) {
+      ctx.fillStyle = css(palette.selected, 0.35);
+      ctx.fillRect(near(selected.col), Y(selected.row), zoom, zoom);
+    }
+    if (camera.zoom >= HALLS_MIN_ZOOM) {
+      for (const hall of halls) drawHall(ctx, near(hall.col) - HALF * zoom, Y(hall.row) - HALF * zoom, zoom, hall.color, hall.inner);
+      if (preview?.valid) drawHall(ctx, near(preview.col) - HALF * zoom, Y(preview.row) - HALF * zoom, zoom, preview.color, preview.inner, 0.6);
+    }
+    if (camera.zoom >= PEOPLE_MIN_ZOOM && halls.length) this.drawPeople(halls, zoom, scale, near, Y, now);
+    if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
+    if (hover) this.outline(near(hover.col), Y(hover.row), zoom, scale, 2, css(palette.hover, 0.85));
+    if (selected) this.outline(near(selected.col), Y(selected.row), zoom, scale, 3, css(palette.selected));
+  }
+
+  /** Byte to colour (as one 32-bit RGBA pixel). */
+  private updateColors(palette: Palette): void {
+    const key = [palette.sea, palette.grass, palette.desert, palette.tundra].join();
+    if (key === this.colorsKey) return;
+    this.colorsKey = key;
+    for (const piece of this.pieces.values()) piece.stale = true;
+    const snowLevel = SNOW_SHARE * HEIGHT_LEVELS;
+    for (let b = 0; b < 256; b++) {
+      const code = b % CODES;
+      const biome = code > 3 ? code - 3 : code;
+      let c = biome === 1 ? palette.grass : biome === 2 ? palette.desert : biome === 3 ? palette.tundra : palette.sea;
+      if (code > 3) {
+        c = c.map((v) => v * 0.874) as Rgb; // mountains a shade darker
+        if (biome !== 2 && Math.floor(b / CODES) > snowLevel) c = SNOW; // snowy summits
+      }
+      const [r, g, bl] = c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255));
+      this.colors[b] = ((255 << 24) | (bl << 16) | (g << 8) | r) >>> 0;
+    }
+  }
+
+  /** Marks pictures that show land whose tiles arrived or were dropped. */
+  private markStale(): void {
+    for (const id of this.land.takeChanged()) {
+      const area = LandMask.tileArea(id);
+      for (const piece of this.pieces.values()) {
+        // Pictures sampled coarser than a level's cells never read it.
+        if (piece.step >= (area.mid ? COARSE_STEP : MID_STEP)) continue;
+        const span = PIECE * piece.step;
+        const col = piece.tx * span;
+        const row = piece.ty * span;
+        if (col < area.col + area.size && col + span > area.col && row < area.row + area.size && row + span > area.row) {
+          piece.stale = true;
+        }
+      }
+    }
+  }
+
+  /** Draws the pictures of the land that cover the screen, painting missing ones within the frame budget. */
+  private drawLand(camera: Camera, zoom: number, X: (c: number) => number, Y: (r: number) => number): void {
+    // One sample per (at least) one device pixel, in powers of two so pictures can be reused while zooming.
+    let step = 1;
+    while (step < MAX_STEP && step * zoom < 1) step *= 2;
+    const across = GRID_COLS / step; // samples around the world
+    const down = Math.ceil(GRID_ROWS / step);
+    const piecesDown = Math.ceil(down / PIECE);
+    const halfW = this.canvas.width / 2 / zoom;
+    const halfH = this.canvas.height / 2 / zoom;
+    const s0 = Math.floor((camera.x - halfW) / step);
+    const s1 = Math.floor((camera.x + halfW) / step);
+    const ty0 = Math.max(0, Math.floor((camera.y - halfH) / step / PIECE));
+    const ty1 = Math.min(piecesDown - 1, Math.floor((camera.y + halfH) / step / PIECE));
+
+    // Pictures to draw, nearest the middle of the screen first.
+    const todo: { tx: number; ty: number; start: number; d: number }[] = [];
+    for (let k = Math.floor(s0 / across); k <= Math.floor(s1 / across); k++) {
+      const lo = Math.max(0, s0 - k * across);
+      const hi = Math.min(across - 1, s1 - k * across);
+      for (let tx = Math.floor(lo / PIECE); tx <= Math.floor(hi / PIECE); tx++) {
+        const start = k * across + tx * PIECE; // first sample, counted from the world copy at 0
+        for (let ty = ty0; ty <= ty1; ty++) {
+          const dx = (start + PIECE / 2) * step - camera.x;
+          const dy = (ty + 0.5) * PIECE * step - camera.y;
+          todo.push({ tx, ty, start, d: dx * dx + dy * dy });
+        }
+      }
+    }
+    todo.sort((a, b) => a.d - b.d);
+
+    const until = performance.now() + BUDGET_MS;
+    let waiting = false;
+    for (const { tx, ty, start } of todo) {
+      let piece = this.pieces.get(`${step}/${tx}/${ty}`);
+      if (!piece || piece.stale) {
+        if (performance.now() < until) {
+          piece = this.paint(step, tx, ty, Math.min(PIECE, across - tx * PIECE), Math.min(PIECE, down - ty * PIECE), piece);
+        } else {
+          // Out of time this frame: an out-of-date picture, or a coarser one, stands in until the next.
+          waiting = true;
+          if (!piece && this.fallback(step, tx, ty, start, X, Y)) continue;
+          piece ??= this.paint(step, tx, ty, Math.min(PIECE, across - tx * PIECE), Math.min(PIECE, down - ty * PIECE));
+        }
+      }
+      piece.used = this.frame;
+      this.blit(piece, piece.w, piece.h, 0, 0, start * step, ty * PIECE * step, step, X, Y);
+    }
+    this.evict();
+    if (waiting) this.onRedraw();
+  }
+
+  /** Draws a coarser picture's part in place of a missing one; false if there is none yet. */
+  private fallback(step: number, tx: number, ty: number, start: number, X: (c: number) => number, Y: (r: number) => number): boolean {
+    for (let k = 1, s = step * 2; k <= 3 && s <= MAX_STEP; k++, s *= 2) {
+      const f = 1 << k; // samples of this level per sample of the coarser one, along each side
+      const piece = this.pieces.get(`${s}/${Math.floor(tx / f)}/${Math.floor(ty / f)}`);
+      if (!piece) continue;
+      const sub = PIECE / f;
+      const ox = (tx % f) * sub;
+      const oy = (ty % f) * sub;
+      const w = Math.min(sub, piece.w - ox);
+      const h = Math.min(sub, piece.h - oy);
+      if (w <= 0 || h <= 0) return false;
+      piece.used = this.frame;
+      this.blit(piece, w, h, ox, oy, start * step, ty * PIECE * step, s, X, Y);
+      return true;
+    }
+    return false;
+  }
+
+  /** Draws w × h samples of a picture from (ox, oy), the first landing on the cell (col, row); a sample is `step` cells. */
+  private blit(piece: Piece, w: number, h: number, ox: number, oy: number, col: number, row: number, step: number, X: (c: number) => number, Y: (r: number) => number): void {
+    // Whole device pixels at both edges, so neighbouring pictures meet without seams.
+    const x0 = Math.round(X(col));
+    const y0 = Math.round(Y(row));
+    const x1 = Math.round(X(col + w * step));
+    const y1 = Math.round(Y(row + h * step));
+    if (x1 <= 0 || y1 <= 0 || x0 >= this.canvas.width || y0 >= this.canvas.height) return;
+    this.ctx.drawImage(piece.canvas, ox, oy, w, h, x0, y0, x1 - x0, y1 - y0);
+  }
+
+  /** Paints one picture of the land: w × h samples, each the cell `step` apart (or the cell itself at step 1). */
+  private paint(step: number, tx: number, ty: number, w: number, h: number, piece?: Piece): Piece {
+    const { pixels, colors, land } = this;
+    const col0 = tx * PIECE * step;
+    const row0 = ty * PIECE * step;
+    if (step === 1) {
+      for (let r = 0; r < h; r++) {
+        land.readRow(row0 + r, col0, w, this.row);
+        const at = r * PIECE;
+        for (let k = 0; k < w; k++) pixels[at + k] = colors[this.row[k]];
+      }
+    } else {
+      const half = step >> 1;
+      for (let r = 0; r < h; r++) {
+        const row = Math.min(GRID_ROWS - 1, row0 + r * step + half);
+        const at = r * PIECE;
+        for (let k = 0; k < w; k++) pixels[at + k] = colors[land.sampleByte(col0 + k * step + half, row, step)];
+      }
+    }
+    if (!piece) {
+      const canvas = this.spare.pop() ?? document.createElement('canvas');
+      canvas.width = PIECE;
+      canvas.height = PIECE;
+      piece = { canvas, step, tx, ty, w, h, stale: false, used: this.frame };
+      this.pieces.set(`${step}/${tx}/${ty}`, piece);
+    }
+    piece.canvas.getContext('2d')!.putImageData(this.image, 0, 0);
+    piece.stale = false;
+    return piece;
+  }
+
+  /** Drops the pictures not drawn for the longest, beyond MAX_PIECES. */
+  private evict(): void {
+    if (this.pieces.size <= MAX_PIECES) return;
+    const old = [...this.pieces].filter(([, p]) => p.used < this.frame).sort((a, b) => a[1].used - b[1].used);
+    for (const [key, piece] of old.slice(0, this.pieces.size - MAX_PIECES)) {
+      this.pieces.delete(key);
+      if (this.spare.length < 64) this.spare.push(piece.canvas);
+    }
+  }
+
+  /** Close up: thin darker lines along the edges of land cells, the streets people walk. */
+  private drawGrid(camera: Camera, zoom: number, scale: number, X: (c: number) => number, Y: (r: number) => number): void {
+    const alpha = smoothstep(4 * scale, 10 * scale, zoom);
+    if (alpha <= 0) return;
+    const halfW = this.canvas.width / 2 / zoom;
+    const halfH = this.canvas.height / 2 / zoom;
+    const c0 = Math.floor(camera.x - halfW);
+    const r0 = Math.max(0, Math.floor(camera.y - halfH));
+    const r1 = Math.min(GRID_ROWS - 1, Math.floor(camera.y + halfH));
+    const count = Math.floor(camera.x + halfW) - c0 + 1;
+    const rows = r1 - r0 + 1;
+    if (rows <= 0) return;
+    // Which cells on screen are land.
+    const land = new Uint8Array(rows * count);
+    const bytes = new Uint8Array(count);
+    for (let r = 0; r < rows; r++) {
+      this.land.readRow(r0 + r, c0, count, bytes);
+      for (let k = 0; k < count; k++) land[r * count + k] = bytes[k] % CODES === 0 ? 0 : 1;
+    }
+    const at = (r: number, k: number) => (r >= 0 && r < rows && k >= 0 && k < count ? land[r * count + k] : 0);
+    // Each line runs as far as it can along cell edges that touch land, so a
+    // screen full of land takes one line per row and per column.
+    const path = new Path2D();
+    for (let r = 0; r <= rows; r++) {
+      const y = Y(r0 + r);
+      for (let k = 0, from = -1; k <= count; k++) {
+        const on = k < count && (at(r - 1, k) || at(r, k));
+        if (on && from < 0) from = k;
+        else if (!on && from >= 0) {
+          path.moveTo(X(c0 + from), y);
+          path.lineTo(X(c0 + k), y);
+          from = -1;
+        }
+      }
+    }
+    for (let k = 0; k <= count; k++) {
+      const x = X(c0 + k);
+      for (let r = 0, from = -1; r <= rows; r++) {
+        const on = r < rows && (at(r, k - 1) || at(r, k));
+        if (on && from < 0) from = r;
+        else if (!on && from >= 0) {
+          path.moveTo(x, Y(r0 + from));
+          path.lineTo(x, Y(r0 + r));
+          from = -1;
+        }
+      }
+    }
+    this.ctx.lineWidth = scale;
+    this.ctx.strokeStyle = `rgba(0, 0, 0, ${0.11 * alpha})`;
+    this.ctx.stroke(path);
+  }
+
+  /** The cells of a territory around the hall whose centre cell's corner is at (x, y), as one path. */
+  private territoryPath(x: number, y: number, zoom: number): Path2D {
+    const area = new Path2D();
+    for (let i = 0; i < SPANS.length; i++) {
+      const span = SPANS[i];
+      const top = Math.round(y + (i - RADIUS) * zoom);
+      const bottom = Math.round(y + (i - RADIUS + 1) * zoom);
+      const left = Math.round(x - span * zoom);
+      area.rect(left, top, Math.round(x + (span + 1) * zoom) - left, bottom - top);
+    }
+    return area;
+  }
+
+  /** A faint wash of the inner colour over a territory. */
+  private fillTerritory(x: number, y: number, zoom: number, inner: Rgb, fill: number): void {
+    this.ctx.fillStyle = css(inner, fill);
+    this.ctx.fill(this.territoryPath(x, y, zoom));
+  }
+
+  /** A territory's border in two stripes inside its edge: the outer colour along the edge, the inner one within it. */
+  private drawBorder(x: number, y: number, zoom: number, width: number, outer: Rgb, inner: Rgb): void {
+    const { ctx } = this;
+    // Inner stripe first, then the outer one over it: a point near any edge takes the outer colour.
+    const stripes = (from: number, to: number) => {
+      const a = Math.min(from, zoom);
+      const b = Math.min(to, zoom);
+      if (b <= a) return null;
+      const path = new Path2D();
+      for (let i = 0; i < SPANS.length; i++) {
+        const span = SPANS[i];
+        const above = i > 0 ? SPANS[i - 1] : -1;
+        const below = i + 1 < SPANS.length ? SPANS[i + 1] : -1;
+        const top = y + (i - RADIUS) * zoom;
+        const left = x - span * zoom;
+        const right = x + (span + 1) * zoom;
+        // West and east edges of the row.
+        path.rect(left + a, top, b - a, zoom);
+        path.rect(right - b, top, b - a, zoom);
+        // North edges where the row above is narrower, south edges where the row below is.
+        for (const [next, edge, dir] of [
+          [above, top, 1],
+          [below, top + zoom, -1],
+        ] as const) {
+          if (next >= span) continue;
+          const y0 = dir > 0 ? edge + a : edge - b;
+          if (next < 0) {
+            path.rect(left, y0, right - left, b - a);
+          } else {
+            path.rect(left, y0, (span - next) * zoom, b - a);
+            path.rect(x + (next + 1) * zoom, y0, (span - next) * zoom, b - a);
+          }
+        }
+      }
+      return path;
     };
-    update(this.tileTable, this.tableData, this.land.index.uniform, 0, TILE_COLS, TILE_ROWS);
-    update(this.midTable, this.midTableData, this.land.midIndex.uniform, MID_BASE, MID_TILE_COLS, MID_TILE_ROWS);
+    const innerPath = stripes(width / 2, width);
+    if (innerPath) {
+      ctx.fillStyle = css(inner);
+      ctx.fill(innerPath);
+    }
+    const outerPath = stripes(0, width / 2);
+    if (outerPath) {
+      ctx.fillStyle = css(outer);
+      ctx.fill(outerPath);
+    }
   }
-}
 
-/**
- * Halls whose territory or building may show on screen, nearest to the camera
- * first. `margin` widens the ground area the screen covers, in cells.
- */
-export function hallsInView(camera: Camera, halls: HallDraw[], margin: number): HallDraw[] {
-  const corners = [
-    camera.screenToWorld(0, 0),
-    camera.screenToWorld(camera.width, 0),
-    camera.screenToWorld(0, camera.height),
-    camera.screenToWorld(camera.width, camera.height),
-  ];
-  const xs = corners.map((p) => p.x - camera.x);
-  const ys = corners.map((p) => p.y - camera.y);
-  const x0 = Math.min(...xs) - margin;
-  const x1 = Math.max(...xs) + margin;
-  const y0 = Math.min(...ys) - margin;
-  const y1 = Math.max(...ys) + margin;
-  const found: [number, HallDraw][] = [];
-  for (const hall of halls) {
-    const dx = wrapDx(hall.col + 0.5 - camera.x);
-    const dy = hall.row + 0.5 - camera.y;
-    if (dx >= x0 && dx <= x1 && dy >= y0 && dy <= y1) found.push([dx * dx + dy * dy, hall]);
+  /** A hall's zones: plots, and buildings on them close up. */
+  private drawZones(hall: HallDraw, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const grid = hall.zones;
+    if (!grid) return;
+    const { width, height } = this.canvas;
+    const byKind: Record<1 | 2, { x: number; y: number; col: number; row: number }[]> = { 1: [], 2: [] };
+    const x0 = near(hall.col);
+    const y0 = Y(hall.row);
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const kind = grid[i];
+      if (kind !== 1 && kind !== 2) continue;
+      const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
+      const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+      const x = x0 + dc * zoom;
+      const y = y0 + dr * zoom;
+      if (x + zoom < 0 || y + zoom < 0 || x > width || y > height) continue;
+      byKind[kind].push({ x, y, col: hall.col + dc, row: hall.row + dr });
+    }
+    drawZone(this.ctx, 1, byKind[1], zoom, scale);
+    drawZone(this.ctx, 2, byKind[2], zoom, scale);
   }
-  return found.sort((a, b) => a[0] - b[0]).map(([, hall]) => hall);
-}
 
-/** Cells packed into one RGBA texel of the cell texture. */
-const CELLS_PER_TEXEL = 4;
-/** The overview texture is this many times smaller than the coarse map on each side. */
-const OVERVIEW_STEP = 4;
-
-function setFilter(gl: WebGL2RenderingContext, min: number, mag: number): void {
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mag);
-}
-
-function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
-  const shader = gl.createShader(type);
-  if (!shader) throw new Error('Could not create shader');
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
-    throw new Error(`Shader compile error: ${gl.getShaderInfoLog(shader)}`);
+  /** People on the streets of every country in view. */
+  private drawPeople(halls: HallDraw[], zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number, now: number): void {
+    const land = this.land;
+    const walkable = (col: number, row: number) => {
+      const code = land.byte(col, row) % CODES;
+      return code >= 1 && code <= 3;
+    };
+    const points: { x: number; y: number }[] = [];
+    const { width, height } = this.canvas;
+    for (const hall of halls) {
+      const x0 = near(hall.col);
+      const y0 = Y(hall.row);
+      // Territory off screen: nobody to show there.
+      const reach = (TERRITORY_RADIUS + 1) * zoom;
+      if (x0 + reach < 0 || y0 + reach < 0 || x0 - reach > width || y0 - reach > height) continue;
+      this.animating = true;
+      for (const w of this.people.walkers(hall, hall.zones, walkable, now, land.version)) {
+        points.push({ x: x0 + (w.x - hall.col) * zoom, y: y0 + (w.y - hall.row) * zoom });
+      }
+    }
+    // Fade in as they come into view, so they do not pop up.
+    this.ctx.globalAlpha = smoothstep(2.5 * scale, 4 * scale, zoom);
+    drawPeople(this.ctx, points, Math.min(3.2 * scale, Math.max(1.6 * scale, 0.12 * zoom)));
+    this.ctx.globalAlpha = 1;
   }
-  return shader;
-}
 
-function linkProgram(gl: WebGL2RenderingContext, vertex: string, fragment: string): WebGLProgram {
-  const program = gl.createProgram();
-  if (!program) throw new Error('Could not create program');
-  gl.attachShader(program, compileShader(gl, gl.VERTEX_SHADER, vertex));
-  gl.attachShader(program, compileShader(gl, gl.FRAGMENT_SHADER, fragment));
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
-    throw new Error(`Program link error: ${gl.getProgramInfoLog(program)}`);
+  /** The rectangle being marked as a zone: a dashed frame in the zone's colour. */
+  private drawSelection(sel: NonNullable<Scene['selection']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const { ctx } = this;
+    const a = near(sel.col0);
+    const b = a + wrapDx(sel.col1 - sel.col0) * zoom;
+    const x = Math.min(a, b);
+    const w = Math.abs(b - a) + zoom;
+    const y = Y(Math.min(sel.row0, sel.row1));
+    const h = (Math.abs(sel.row1 - sel.row0) + 1) * zoom;
+    const color = ZONE_STYLE[sel.kind].edge;
+    // Just outside the cells, so the frame does not hide the plots' own edges.
+    const pad = 2 * scale;
+    ctx.beginPath();
+    roundRect(ctx, x - pad, y - pad, w + 2 * pad, h + 2 * pad, Math.min(0.2 * zoom, 6 * scale) + pad);
+    ctx.fillStyle = sel.erase ? 'rgba(255, 255, 255, 0.3)' : `${color}2e`;
+    ctx.fill();
+    ctx.lineWidth = 4 * scale;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.stroke();
+    ctx.setLineDash([6 * scale, 4 * scale]);
+    ctx.lineWidth = 2 * scale;
+    ctx.strokeStyle = sel.erase ? '#c0392b' : color;
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
-  return program;
+
+  /** A rounded square around a cell, big enough to see when zoomed out. */
+  private outline(x: number, y: number, zoom: number, scale: number, thickness: number, color: string): void {
+    const half = Math.max(zoom / 2, 6 * scale) + (thickness * scale) / 2;
+    const { ctx } = this;
+    ctx.beginPath();
+    roundRect(ctx, x + zoom / 2 - half, y + zoom / 2 - half, 2 * half, 2 * half, half * 0.4);
+    ctx.lineWidth = thickness * scale;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
 }

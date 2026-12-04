@@ -46,7 +46,7 @@ describe('tiles in view', () => {
     expect(midCols).toContain(MID_TILE_COLS - 1);
   });
 
-  it('keeps the list short for a tilted view', () => {
+  it('keeps the list short close up', () => {
     const ids = tilesInView(camera(5000, 3000, 40), 2);
     expect(fineOf(ids).length).toBeGreaterThan(0);
     expect(fineOf(ids).length).toBeLessThanOrEqual(12);

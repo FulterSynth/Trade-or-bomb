@@ -62,6 +62,16 @@
           ".validate": false
         }
       }
+    },
+    "zones": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$uid": {
+        "$hall": {
+          ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid",
+          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[012]+$/)"
+        }
+      }
     }
   }
 }

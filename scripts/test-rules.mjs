@@ -7,6 +7,8 @@ const AUTH = 'http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1';
 const DB = 'http://127.0.0.1:9000';
 const NS = 'ns=demo-kovel-default-rtdb';
 const CHUNK = 36;
+const ZONE_CELLS = 33 * 33;
+const zones = (fill = '0', last = '1') => fill.repeat(ZONE_CELLS - 1) + last;
 const ADMIN_EMAIL = `p${Buffer.from('fulter').toString('hex')}@players.kovel-game.firebaseapp.com`;
 
 let failures = 0;
@@ -96,9 +98,22 @@ check('C cannot add gold afterwards', (await write(c, { [`countries/${c.uid}/gol
 check('C cannot delete A’s hall', (await write(c, { 'halls/27_11': null })).status !== 200);
 check('Signed-out visitors cannot read', (await read(null, 'halls')).status !== 200);
 check('Players can read the halls', Object.keys((await read(a, 'halls')).body ?? {}).length === 3);
-check('A player cannot wipe the map', (await write(b, { halls: null, countries: null })).status !== 200);
-check('The admin wipes the map', (await write(admin, { halls: null, countries: null })).status === 200);
-check('The map is empty after the wipe', (await read(a, 'halls')).body === null && (await read(a, 'countries')).body === null);
+check('A marks zones around their town hall', (await write(a, { [`zones/${a.uid}/27_11`]: zones() })).status === 200);
+check('Players can read the zones', typeof (await read(b, 'zones')).body?.[a.uid]?.['27_11'] === 'string');
+check('A cannot mark zones around B’s town hall', (await write(a, { [`zones/${a.uid}/28_11`]: zones() })).status !== 200);
+check('A cannot mark zones for B', (await write(a, { [`zones/${b.uid}/28_11`]: zones() })).status !== 200);
+check('A cannot store zones of the wrong size', (await write(a, { [`zones/${a.uid}/27_11`]: '0101' })).status !== 200);
+check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', '3') })).status !== 200);
+check('A clears their zones', (await write(a, { [`zones/${a.uid}/27_11`]: null })).status === 200);
+check('B marks zones too', (await write(b, { [`zones/${b.uid}/28_11`]: zones('2', '1') })).status === 200);
+check('A cannot clear B’s zones', (await write(a, { [`zones/${b.uid}/28_11`]: null })).status !== 200);
+check('Signed-out visitors cannot read the zones', (await read(null, 'zones')).status !== 200);
+check('A player cannot wipe the map', (await write(b, { halls: null, countries: null, zones: null })).status !== 200);
+check('The admin wipes the map', (await write(admin, { halls: null, countries: null, zones: null })).status === 200);
+check(
+  'The map is empty after the wipe',
+  (await read(a, 'halls')).body === null && (await read(a, 'countries')).body === null && (await read(a, 'zones')).body === null,
+);
 check('A can found again after the wipe', (await write(a, founding(a, 1000, 400))).status === 200);
 
 console.log(failures ? `\n${failures} rule checks failed` : '\nAll rule checks passed');

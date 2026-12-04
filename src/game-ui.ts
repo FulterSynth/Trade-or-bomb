@@ -3,11 +3,11 @@ import { CODES, HALL_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
 import type { Game } from './game';
 import type { Cell } from './grid';
-import type { HallDraw } from './halls';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
-import type { Scene } from './renderer';
-import { type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
+import type { HallDraw, Scene } from './renderer';
+import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
+import { applyZones, COMMERCIAL, RESIDENTIAL, sameZones, type ZoneGrid, zoneAt } from './zones';
 
 /** From this zoom (CSS pixels per cell) on, a tap on the map picks the place for a new country. */
 export const CHOOSE_MIN_ZOOM = 1.5;
@@ -20,6 +20,8 @@ const HALL_VIEW_ZOOM = 12;
 const NAME_MIN = 2;
 const NAME_MAX = 24;
 const TOAST_MS = 3600;
+
+const ZONE_NAMES = { [RESIDENTIAL]: 'Житлова', [COMMERCIAL]: 'Комерційна' } as const;
 
 /**
  * Building categories of the build window, each with its own colour that its
@@ -142,6 +144,7 @@ export class GameUi {
   private readonly wipeModal = byId('wipe');
   private readonly wipeConfirm = byId<HTMLButtonElement>('wipe-confirm');
   private readonly toastBox = byId('toast');
+  private readonly zoneButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-zone]')];
 
   /** Where the new country's hall will stand, while the found sheet is open. */
   private candidate: Cell | null = null;
@@ -157,6 +160,10 @@ export class GameUi {
   private welcomed = false;
   private toastTimer = 0;
   private lastFocus: HTMLElement | null = null;
+  /** Which zone a drag on the map marks, or 0 when the map moves as usual. */
+  private zoneMode: 0 | 1 | 2 = 0;
+  /** The rectangle being dragged out, and whether it clears the zone (it started on a cell that has it). */
+  private dragZone: { start: Cell; end: Cell; erase: boolean } | null = null;
 
   constructor(
     private readonly game: Game,
@@ -185,7 +192,14 @@ export class GameUi {
     byId('found-cancel').addEventListener('click', () => this.closeSheet());
     this.nameInput.addEventListener('input', () => (this.foundError.hidden = true));
 
-    byId('build-open').addEventListener('click', () => this.openModal(this.buildModal));
+    byId('build-open').addEventListener('click', () => {
+      this.setZoneMode(0);
+      this.openModal(this.buildModal);
+    });
+    for (const button of this.zoneButtons) {
+      const kind = Number(button.dataset.zone) as 1 | 2;
+      button.addEventListener('click', () => this.setZoneMode(this.zoneMode === kind ? 0 : kind));
+    }
     byId('build-close').addEventListener('click', () => this.closeModal(this.buildModal));
     this.wipeButton.addEventListener('click', () => this.openModal(this.wipeModal));
     byId('wipe-cancel').addEventListener('click', () => this.closeModal(this.wipeModal));
@@ -249,6 +263,10 @@ export class GameUi {
     if (!this.wipeModal.hidden) this.closeModal(this.wipeModal);
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
     else if (!this.sheet.hidden && !this.founding) this.closeSheet();
+    else if (this.dragZone) {
+      this.dragZone = null;
+      this.view.refresh();
+    } else if (this.zoneMode) this.setZoneMode(0);
     else return false;
     return true;
   }
@@ -260,15 +278,93 @@ export class GameUi {
       if (this.candidate) place = this.candidate;
       else if (this.view.zoom() >= CHOOSE_MIN_ZOOM) place = hover ?? this.refused;
     }
+    // While a zone rectangle is dragged out, the player's hall shows the zones as they would be.
+    const drag = this.dragZone;
+    const hall = this.game.myHall;
+    let halls = this.halls;
+    if (drag && hall && this.zoneMode) {
+      const grid = this.zonesAfterDrag(hall, drag);
+      halls = halls.map((h) => (h.key === hall.key ? { ...h, zones: grid } : h));
+    }
     return {
-      halls: this.halls,
+      halls,
       preview: place && {
         ...place,
         color: hexToRgb(this.colors.outer),
         inner: hexToRgb(this.colors.inner),
         valid: this.problemAt(place) === null,
       },
+      selection:
+        drag && this.zoneMode
+          ? { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row, kind: this.zoneMode, erase: drag.erase }
+          : null,
     };
+  }
+
+  // Zones
+
+  /** True while a drag on the map marks a zone instead of moving the map. */
+  get zoning(): boolean {
+    return this.zoneMode !== 0;
+  }
+
+  /** A drag (or a tap) on the map starts marking a zone from a cell. */
+  zoneStart(cell: Cell | null): void {
+    const hall = this.game.myHall;
+    if (!cell || !hall || !this.zoneMode) return;
+    this.dragZone = { start: cell, end: cell, erase: zoneAt(this.game.zonesOf(hall), hall, cell.col, cell.row) === this.zoneMode };
+    this.view.refresh();
+  }
+
+  zoneMove(cell: Cell | null): void {
+    if (!this.dragZone || !cell) return;
+    if (cell.col === this.dragZone.end.col && cell.row === this.dragZone.end.row) return;
+    this.dragZone = { ...this.dragZone, end: cell };
+    this.view.refresh();
+  }
+
+  /** The drag ended: mark (or clear) the zone and store it. */
+  zoneEnd(): void {
+    const drag = this.dragZone;
+    this.dragZone = null;
+    const hall = this.game.myHall;
+    if (!drag || !hall || !this.zoneMode) return;
+    const before = this.game.zonesOf(hall);
+    const after = this.zonesAfterDrag(hall, drag);
+    this.view.refresh();
+    if (sameZones(before, after)) {
+      if (!drag.erase) this.toast('Зону можна позначити лише на рівній землі своєї країни, поза ратушею.', true);
+      return;
+    }
+    if (!this.game.zonesReady) {
+      this.toast('Зони поки не зберігаються: сервер гри ще не оновлено.', true);
+      return;
+    }
+    this.game.saveZones(hall, after).catch((error) => {
+      console.error(error);
+      this.toast('Сервер не зберіг зону. Спробуйте ще раз.', true);
+    });
+  }
+
+  zoneCancel(): void {
+    if (!this.dragZone) return;
+    this.dragZone = null;
+    this.view.refresh();
+  }
+
+  private zonesAfterDrag(hall: Hall, drag: { start: Cell; end: Cell; erase: boolean }): ZoneGrid {
+    const rect = { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row };
+    return applyZones(this.game.zonesOf(hall), hall, rect, this.zoneMode as 1 | 2, drag.erase, this.lookup.code);
+  }
+
+  private setZoneMode(kind: 0 | 1 | 2): void {
+    if (kind === this.zoneMode) return;
+    this.zoneMode = kind;
+    this.dragZone = null;
+    for (const button of this.zoneButtons) button.setAttribute('aria-pressed', String(Number(button.dataset.zone) === kind));
+    document.body.classList.toggle('zoning', kind !== 0);
+    this.updateBanner();
+    this.view.refresh();
   }
 
   /** Countries to mark on the overlay. */
@@ -313,7 +409,7 @@ export class GameUi {
       const country = game.countryOf(hall);
       const outer = country?.color ?? '';
       const inner = country?.inner ?? outer;
-      this.halls.push({ col: hall.col, row: hall.row, color: hexToRgb(outer), inner: hexToRgb(inner) });
+      this.halls.push({ key: hall.key, col: hall.col, row: hall.row, color: hexToRgb(outer), inner: hexToRgb(inner), zones: game.zonesOf(hall) });
       if (country) {
         this.markerList.push({ col: hall.col, row: hall.row, name: country.name, color: outer, inner, mine: hall.uid === uid });
       }
@@ -323,7 +419,10 @@ export class GameUi {
     this.gold.hidden = me === null;
     this.goldAmount.textContent = me ? Math.floor(me.gold).toLocaleString('uk-UA') : '0';
     this.dock.hidden = me === null;
-    if (me === null) this.closeModal(this.buildModal);
+    if (me === null) {
+      this.closeModal(this.buildModal);
+      this.setZoneMode(0);
+    }
     this.wipeButton.hidden = !(uid && game.isAdmin);
     if (this.wipeButton.hidden) this.closeModal(this.wipeModal);
 
@@ -350,6 +449,8 @@ export class GameUi {
     if (this.game.status === 'offline') {
       text = 'Сервер гри не дає доступу до країн. Якщо ви адмін, опублікуйте правила бази даних.';
       warning = true;
+    } else if (this.zoneMode) {
+      text = `${ZONE_NAMES[this.zoneMode]} зона: проведіть по своїй землі, щоб позначити клітинки. Почніть на позначеній, щоб стерти.`;
     } else if (this.choosing && this.sheet.hidden) {
       text =
         this.view.zoom() < CHOOSE_MIN_ZOOM
@@ -510,7 +611,7 @@ export class GameUi {
     try {
       await this.game.wipe();
       this.closeModal(this.wipeModal);
-      this.toast('Мапу скинуто: усі країни й ратуші видалено.');
+      this.toast('Мапу скинуто: усі країни, ратуші й зони видалено.');
     } catch (error) {
       console.error(error);
       this.closeModal(this.wipeModal);

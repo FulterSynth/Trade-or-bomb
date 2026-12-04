@@ -1,7 +1,6 @@
 import './style.css';
 import { Camera } from './camera';
-import { CELL_DEG, GRID_COLS, GRID_ROWS, MAX_MOUNTAIN_HEIGHT, SEA_DEPTH, TERRITORY_RADIUS } from './config';
-import { BLOCKS_MIN_ZOOM } from './blocks';
+import { CELL_DEG, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
 import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
 import { setupAuthUi } from './auth-ui';
 import { Game } from './game';
@@ -9,13 +8,12 @@ import { GameUi, type MapView } from './game-ui';
 import { attachMapInput } from './input';
 import { type LandMask, loadLandMask } from './land';
 import { Overlay } from './overlay';
-import { FlatRenderer } from './flat-renderer';
-import { type MapPainter, MapRenderer, type Palette, type Rgb } from './renderer';
+import { MapRenderer, type Palette, type Rgb } from './renderer';
 import { wrapDx } from './territory';
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-let canvas = byId<HTMLCanvasElement>('map');
+const canvas = byId<HTMLCanvasElement>('map');
 const statusBox = byId('status');
 const hint = byId('hint');
 const info = byId('info');
@@ -101,36 +99,17 @@ async function main(): Promise<void> {
     return;
   }
 
-  // The 3D map needs WebGL 2 on the graphics card. Without it (old or weak
-  // phones, some browsers) the flat 2D map takes over. ?flat asks for the flat
-  // map, ?gl allows WebGL drawn without the graphics card (slow; for tests).
-  const params = new URLSearchParams(location.search);
-  let painter: MapPainter;
-  let flat = false;
+  let painter: MapRenderer;
   try {
-    if (params.has('flat')) throw new Error('The flat map was asked for');
-    painter = new MapRenderer(canvas, land, params.has('gl'));
+    painter = new MapRenderer(canvas, land);
   } catch (error) {
-    console.warn('Using the flat map:', error);
-    // A canvas that has tried WebGL may refuse a 2D context: take a fresh one.
-    const fresh = canvas.cloneNode(false) as HTMLCanvasElement;
-    canvas.replaceWith(fresh);
-    canvas = fresh;
-    try {
-      painter = new FlatRenderer(canvas, land);
-      flat = true;
-    } catch (error2) {
-      console.error(error2);
-      showStatus('Цей браузер не може намалювати мапу. Спробуйте свіжий Chrome, Firefox, Edge або Safari.', true);
-      return;
-    }
-    hint.append(' Мапа спрощена, без 3D: браузер не дає WebGL 2.');
+    console.error(error);
+    showStatus('Цей браузер не може намалювати мапу. Спробуйте свіжий Chrome, Firefox, Edge або Safari.', true);
+    return;
   }
-  document.body.classList.toggle('flat-map', flat);
 
-  const overlay = new Overlay(byId<HTMLCanvasElement>('overlay'));
+  const overlay = new Overlay(canvas);
   const camera = new Camera(GRID_COLS, GRID_ROWS);
-  camera.flat = flat;
   // A full-detail tile arrived: redraw, and the cell under the pointer may have changed.
   land.onChange = () => {
     requestFrame();
@@ -169,6 +148,7 @@ async function main(): Promise<void> {
     else wantMore = true;
   };
   let wantMore = false;
+  let peopleTimer = 0;
 
   // Render scale. When frames come slowly while the map moves, the map is
   // drawn with fewer pixels (weak phones keep up instead of stuttering);
@@ -204,51 +184,9 @@ async function main(): Promise<void> {
     applyPixelRatio();
   };
 
-  // The cell under a screen point. When mountains stand up as blocks, walk back
-  // along the view ray from the ground and take the first block it passes through.
-  // Over water the ray goes on down to the sea, or into a shore wall.
   const cellUnder = (x: number, y: number) => {
-    const ground = camera.screenToWorld(x, y);
-    const groundCell = cellAtWorld(ground.x, ground.y);
-    if (camera.pitch === 0) return groundCell;
-    const dist = camera.focal / camera.zoom;
-    const eye = { x: camera.x, y: camera.y + dist * Math.sin(camera.pitch), z: dist * Math.cos(camera.pitch) };
-    if (camera.zoom >= BLOCKS_MIN_ZOOM) {
-      const sMax = Math.min(1, MAX_MOUNTAIN_HEIGHT / eye.z);
-      const span = Math.hypot(eye.x - ground.x, eye.y - ground.y) * sMax;
-      const steps = Math.min(4000, Math.ceil(span / 0.2) + 1);
-      for (let i = steps; i > 0; i--) {
-        const s = (sMax * i) / steps;
-        const cell = cellAtWorld(ground.x + s * (eye.x - ground.x), ground.y + s * (eye.y - ground.y));
-        if (cell && land.height(cell) > 0 && land.height(cell) >= s * eye.z) return cell;
-      }
-    }
-    if (!groundCell || land.isLand(groundCell)) return groundCell;
-    // Over water, follow the ray down to the sea as the ground shader does: a
-    // land cell met on the way is the one whose shore wall is under the pointer.
-    const dir = { x: (ground.x - eye.x) / eye.z, y: (ground.y - eye.y) / eye.z };
-    let col = Math.floor(ground.x);
-    let row = Math.floor(ground.y);
-    let at = { x: ground.x - col, y: ground.y - row };
-    let depth = 0;
-    for (let i = 0; i < 8; i++) {
-      const tx = dir.x > 0 ? (1 - at.x) / dir.x : dir.x < 0 ? at.x / -dir.x : Infinity;
-      const ty = dir.y > 0 ? (1 - at.y) / dir.y : dir.y < 0 ? at.y / -dir.y : Infinity;
-      const advance = Math.min(tx, ty);
-      if (depth + advance >= SEA_DEPTH) break;
-      depth += advance;
-      at = { x: at.x + dir.x * advance, y: at.y + dir.y * advance };
-      if (tx < ty) {
-        col += Math.sign(dir.x);
-        at.x = dir.x > 0 ? 0 : 1;
-      } else {
-        row += Math.sign(dir.y);
-        at.y = dir.y > 0 ? 0 : 1;
-      }
-      const cell = cellAtWorld(col, row);
-      if (cell && land.isLand(cell)) return cell;
-    }
-    return cellAtWorld(ground.x + dir.x * SEA_DEPTH, ground.y + dir.y * SEA_DEPTH);
+    const p = camera.screenToWorld(x, y);
+    return cellAtWorld(p.x, p.y);
   };
 
   function updateInfo(): void {
@@ -333,6 +271,13 @@ async function main(): Promise<void> {
     draw();
     inFrame = false;
     if (animating || wantMore) frameId = requestAnimationFrame(frame);
+    else if (painter.animating && !peopleTimer) {
+      // People keep walking: thirty frames a second is plenty for them.
+      peopleTimer = window.setTimeout(() => {
+        peopleTimer = 0;
+        requestFrame();
+      }, 33);
+    }
   }
 
   function draw(): void {
@@ -388,11 +333,11 @@ async function main(): Promise<void> {
       }
       const p = camera.worldToScreen(col + 0.5, row + 0.5);
       const margin = Math.min(TERRITORY_RADIUS * camera.zoom + 16, right / 3, bottom / 3);
-      if (!p.behind && p.x >= margin && p.x <= right - margin && p.y >= margin && p.y <= bottom - margin) return;
+      if (p.x >= margin && p.x <= right - margin && p.y >= margin && p.y <= bottom - margin) return;
       // Move the map as little as it takes: the place goes to the nearest spot
       // inside the free part, so it does not jump across the screen.
-      const sx = p.behind ? right / 2 : Math.min(right - margin, Math.max(margin, p.x));
-      const sy = p.behind ? bottom / 2 : Math.min(bottom - margin, Math.max(margin, p.y));
+      const sx = Math.min(right - margin, Math.max(margin, p.x));
+      const sy = Math.min(bottom - margin, Math.max(margin, p.y));
       const target = camera.screenToWorld(sx, sy);
       flyTo(camera.x + wrapDx(col + 0.5 - target.x), camera.y + (row + 0.5 - target.y), camera.zoom);
     },
@@ -400,9 +345,9 @@ async function main(): Promise<void> {
   const ui = new GameUi(game, land, view);
 
   attachMapInput(canvas, {
-    pan(dx, dy, x, y) {
+    pan(dx, dy) {
       flight = null;
-      camera.panBy(dx, dy, x, y);
+      camera.panBy(dx, dy);
       canvas.classList.add('dragging');
       cameraMoved();
     },
@@ -431,6 +376,16 @@ async function main(): Promise<void> {
       requestFrame();
     },
     interact: hideHint,
+    selecting: () => ui.zoning,
+    select(phase, x, y) {
+      const cell = cellUnder(x, y);
+      if (phase === 'start') ui.zoneStart(cell);
+      else if (phase === 'move') ui.zoneMove(cell);
+      else if (phase === 'end') {
+        ui.zoneMove(cell);
+        ui.zoneEnd();
+      } else ui.zoneCancel();
+    },
   });
   window.addEventListener('pointerup', () => canvas.classList.remove('dragging'));
 
@@ -504,12 +459,6 @@ async function main(): Promise<void> {
     attributeFilter: ['data-theme'],
   });
 
-  canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
-  canvas.addEventListener('webglcontextrestored', () => {
-    painter.init();
-    requestFrame();
-  });
-
   let firstLayout = true;
   const resize = () => {
     const width = canvas.clientWidth;
@@ -519,7 +468,6 @@ async function main(): Promise<void> {
     camera.resize(width, height);
     cssSize = { width, height, dpr };
     applyPixelRatio();
-    overlay.resize(width, height, dpr);
     if (firstLayout) {
       firstLayout = false;
       const shared = viewFromHash();

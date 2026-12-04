@@ -8,11 +8,13 @@
 // - a hall's claim chunk key matches its position, and no other hall stands in
 //   the same chunk or close enough in the 8 chunks around it for territories
 //   to touch;
+// - a player marks zones only around their own town halls;
 // - only the admin player may wipe the map.
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ADMIN_NICK, CHUNK_COLS, CHUNK_ROWS, CLAIM_CHUNK, MIN_HALL_DIST2, START_GOLD } from '../src/config';
 import { nickToEmail } from '../src/nick';
+import { ZONE_CELLS } from '../src/zones';
 
 const C = CLAIM_CHUNK;
 const admin = `auth != null && auth.token.email === '${nickToEmail(ADMIN_NICK)}'`;
@@ -87,6 +89,17 @@ const rules = {
         capital: { '.validate': 'newData.isString()' },
         created: { '.validate': 'newData.val() === now' },
         $other: { '.validate': false },
+      },
+    },
+    // zones/<uid>/<hall key>: one character per cell of the square around the hall, 0 none, 1 homes, 2 shops.
+    zones: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': `auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid`,
+          '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[012]+$/)`,
+        },
       },
     },
   },

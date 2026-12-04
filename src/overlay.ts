@@ -1,6 +1,6 @@
 import type { Camera } from './camera';
 import { HALL_SIZE, TERRITORY_RADIUS } from './config';
-import { HALL_FLAG_Y, HALL_TOP, HALLS_MIN_ZOOM } from './halls';
+import { HALLS_MIN_ZOOM } from './renderer';
 
 /** A country to mark on the map. */
 export interface Marker {
@@ -19,13 +19,12 @@ const DOT_UNTIL = 14;
 const LABEL_FROM = 9;
 
 /**
- * Text and markers over the map, on a 2D canvas: zoomed out, every country is
- * a dot in its colour; closer in, its name floats above its town hall.
+ * Text and markers over the map, drawn on the map's canvas after the map:
+ * zoomed out, every country is a dot in its colour; closer in, its name
+ * floats above its town hall.
  */
 export class Overlay {
   private readonly ctx: CanvasRenderingContext2D;
-  private dpr = 1;
-  private dirty = false;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext('2d');
@@ -33,26 +32,18 @@ export class Overlay {
     this.ctx = ctx;
   }
 
-  resize(width: number, height: number, dpr: number): void {
-    this.dpr = dpr;
-    this.canvas.width = Math.max(1, Math.round(width * dpr));
-    this.canvas.height = Math.max(1, Math.round(height * dpr));
-  }
-
   draw(camera: Camera, markers: Marker[]): void {
-    const { ctx, dpr } = this;
-    if (!markers.length && !this.dirty) return;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    this.dirty = markers.length > 0;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const { ctx } = this;
+    if (!markers.length) return;
+    // CSS pixels, whatever resolution the map is drawn at.
+    const scale = this.canvas.width / camera.width;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
 
     const radius = TERRITORY_RADIUS * camera.zoom;
     const dotAlpha = 1 - smooth(LABEL_FROM, DOT_UNTIL, radius);
     const labelAlpha = smooth(LABEL_FROM, DOT_UNTIL, radius);
     const pad = 40;
-    const visible = (p: { x: number; y: number; behind: boolean }) =>
-      !p.behind && p.x > -pad && p.y > -pad && p.x < camera.width + pad && p.y < camera.height + pad;
+    const visible = (p: { x: number; y: number }) => p.x > -pad && p.y > -pad && p.x < camera.width + pad && p.y < camera.height + pad;
 
     if (dotAlpha > 0) {
       ctx.globalAlpha = dotAlpha;
@@ -109,19 +100,14 @@ export class Overlay {
       }
     }
     ctx.globalAlpha = 1;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
-  /** Where a country's label sits: just above the highest point of its town hall on screen. */
-  private labelAnchor(camera: Camera, m: Marker): { x: number; y: number; behind: boolean } {
+  /** Where a country's label sits: over the north edge of its town hall. */
+  private labelAnchor(camera: Camera, m: Marker): { x: number; y: number } {
     const cx = m.col + 0.5;
     const cy = m.row + 0.5;
-    if (camera.zoom < HALLS_MIN_ZOOM) return camera.worldToScreen(cx, cy);
-    // The flat map draws halls flat on the ground: the label sits over the north edge.
-    if (camera.flat) return camera.worldToScreen(cx, cy - HALL_SIZE / 2);
-    // Seen from above the north edge is the top; tilted, the flag on the tower is.
-    const flag = camera.worldToScreen(cx, cy + HALL_FLAG_Y, HALL_TOP + 0.1);
-    const north = camera.worldToScreen(cx, cy - HALL_SIZE / 2, 0.2);
-    return flag.y < north.y ? flag : north;
+    return camera.worldToScreen(cx, camera.zoom < HALLS_MIN_ZOOM ? cy : cy - HALL_SIZE / 2);
   }
 }
 

@@ -6,8 +6,6 @@ import {
   CODES,
   GRID_COLS,
   GRID_ROWS,
-  HEIGHT_LEVELS,
-  MAX_MOUNTAIN_HEIGHT,
   MID_INDEX_FILE,
   MID_STEP,
   MID_TILE_COLS,
@@ -24,13 +22,8 @@ import { fetchGrayPng } from './png';
 
 export type Biome = 0 | 1 | 2 | 3; // water, grass, desert, tundra
 
-/** Mountain height in cells for one height level. */
-export const CELLS_PER_LEVEL = MAX_MOUNTAIN_HEIGHT / HEIGHT_LEVELS;
-
-/** Tiles kept in memory and on the GPU at once (the atlas has this many slots). */
-export const ATLAS_SLOTS_X = 16;
-export const ATLAS_SLOTS_Y = 8;
-const MAX_TILES = ATLAS_SLOTS_X * ATLAS_SLOTS_Y;
+/** Tiles (of both levels) kept in memory at once. */
+const MAX_TILES = 128;
 const PARALLEL_LOADS = 8;
 /** A tile that has not arrived after this long is given up on and asked for again. */
 const LOAD_TIMEOUT_MS = 20000;
@@ -43,7 +36,6 @@ export const MID_BASE = TILE_COLS * TILE_ROWS;
 
 interface Tile {
   data: Uint8Array;
-  slot: number;
   used: number;
 }
 
@@ -69,11 +61,9 @@ export class LandMask {
   private readonly tries = new Map<number, number>();
   private queue: number[] = [];
   private wanted = new Set<number>();
-  private readonly freeSlots = Array.from({ length: MAX_TILES }, (_, i) => MAX_TILES - 1 - i);
-  private uploads = new Set<number>();
   private clock = 0;
-  /** Tiles that arrived or were dropped since takeChanged(), once trackChanges() was called. */
-  private changed: number[] | null = null;
+  /** Tiles that arrived or were dropped since takeChanged(). */
+  private changed: number[] = [];
 
   constructor(
     readonly coarse: Uint8Array,
@@ -126,15 +116,10 @@ export class LandMask {
     return { col: (mid % MID_TILE_COLS) * size, row: ((mid / MID_TILE_COLS) | 0) * size, size, mid: true };
   }
 
-  /** From now on, remember which tiles arrive or are dropped, for renderers that keep pictures of the map. */
-  trackChanges(): void {
-    this.changed ??= [];
-  }
-
-  /** Tiles (by id) that arrived or were dropped since the last call. */
+  /** Tiles (by id) that arrived or were dropped since the last call, for the renderer's cached pictures. */
   takeChanged(): number[] {
-    const out = this.changed ?? [];
-    if (this.changed) this.changed = [];
+    const out = this.changed;
+    this.changed = [];
     return out;
   }
 
@@ -171,11 +156,6 @@ export class LandMask {
     return this.byte(col, row) % CODES;
   }
 
-  /** Mountain height in cells, 0 for flat land and water. */
-  height({ col, row }: Cell): number {
-    return Math.floor(this.byte(col, row) / CODES) * CELLS_PER_LEVEL;
-  }
-
   biome(cell: Cell): Biome {
     const code = this.code(cell);
     return (code > 3 ? code - 3 : code) as Biome;
@@ -205,26 +185,6 @@ export class LandMask {
       else if (this.uniformOf(id) < 0 && !this.loading.has(id) && !this.failed.has(id)) this.queue.push(id);
     }
     this.pump();
-  }
-
-  /** GPU slot of every loaded tile (by id, either level), for the renderer's tile tables. */
-  slots(): Map<number, number> {
-    return new Map([...this.tiles].map(([id, t]) => [id, t.slot]));
-  }
-
-  /** Tiles that still have to be copied to the GPU, with their data and slot. */
-  takeUploads(): { slot: number; data: Uint8Array }[] {
-    const out = [...this.uploads].flatMap((id) => {
-      const tile = this.tiles.get(id);
-      return tile ? [{ slot: tile.slot, data: tile.data }] : [];
-    });
-    this.uploads.clear();
-    return out;
-  }
-
-  /** After the GPU lost its memory: every loaded tile has to be uploaded again. */
-  reuploadAll(): void {
-    this.uploads = new Set(this.tiles.keys());
   }
 
   private urlOf(id: number): string {
@@ -272,8 +232,7 @@ export class LandMask {
   }
 
   private store(id: number, data: Uint8Array): void {
-    let slot = this.freeSlots.pop();
-    if (slot === undefined) {
+    if (this.tiles.size >= MAX_TILES) {
       // Drop the least recently wanted tile that is not on screen now.
       let oldest: [number, Tile] | null = null;
       for (const entry of this.tiles) {
@@ -282,13 +241,10 @@ export class LandMask {
       }
       if (!oldest) return; // everything cached is on screen: the coarser levels stand in
       this.tiles.delete(oldest[0]);
-      this.uploads.delete(oldest[0]);
-      this.changed?.push(oldest[0]);
-      slot = oldest[1].slot;
+      this.changed.push(oldest[0]);
     }
-    this.tiles.set(id, { data, slot, used: this.clock });
-    this.changed?.push(id);
-    this.uploads.add(id);
+    this.tiles.set(id, { data, used: this.clock });
+    this.changed.push(id);
     this.version++;
     this.onChange();
   }
