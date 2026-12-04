@@ -13,8 +13,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-EHIEiUm7.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DsTTqBcp.css">
+    <script type="module" crossorigin src="./assets/index-DhNtF9Rd.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-Ru2PArNR.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -67,11 +67,11 @@
           <path d="M8 10.2h8l-.8-2.4H8.8zM9 10.2v5.6h6v-5.6M11 15.8v-2.6h2v2.6" stroke-width="1.8" />
         </svg>
       </button>
-      <button type="button" class="zone-button" id="road-tool" data-zone="3" aria-pressed="false" title="Дорога: 1 золото за клітинку" aria-label="Дорога">
-        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M7.5 21L10 3M16.5 21L14 3" stroke-width="2.2" />
-          <path d="M12 5.5v2.2M12 10.9v2.2M12 16.3v2.2" stroke-width="2" />
+      <button type="button" class="done-button" id="mode-done" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 12.5l4.5 4.5L19 7.5" />
         </svg>
+        Готово
       </button>
     </div>
 
@@ -198,7 +198,7 @@
             <strong id="hall-pop">0</strong>
             <span id="hall-pop-word">людей</span>
           </div>
-          <p class="hall-pop-note" id="hall-pop-note">Кожен житловий будинок додає 2 людей.</p>
+          <p class="hall-pop-note" id="hall-pop-note">Кожна домівка дає житло 2 людям.</p>
         </div>
         <div class="jobs" id="hall-jobs"></div>
       </section>
@@ -216,6 +216,21 @@
     </div>
 
     <div class="toast" id="toast" role="status" hidden></div>
+
+    <div class="cut" id="cut" hidden>
+      <div class="cut-bar cut-top">
+        <p class="cut-title"><span class="cut-kicker">Нова країна</span><strong id="cut-name"></strong></p>
+      </div>
+      <div class="cut-bar cut-bottom">
+        <p class="cut-caption" id="cut-caption" aria-live="polite"></p>
+        <button type="button" class="cut-skip" id="cut-skip">
+          Пропустити
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 6l6 6-6 6M13 6l6 6-6 6" />
+          </svg>
+        </button>
+      </div>
+    </div>
 
     <div class="status" id="status" role="status">Завантаження мапи…</div>
 
