@@ -13,23 +13,22 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-BNwq_yxi.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-BQzQzXN0.css">
+    <script type="module" crossorigin src="./assets/index-ASAGTlqk.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DktvySxj.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
 
     <div class="hud-left">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Trade or Bomb</span></div>
-      <div class="gold" id="gold" title="Золото" hidden>
-        <svg class="coin" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-          <circle cx="12" cy="12" r="10.5" fill="#e9a91f" />
-          <circle cx="12" cy="12" r="8.6" fill="#f7c948" />
-          <circle cx="12" cy="12" r="5.6" fill="none" stroke="#e9a91f" stroke-width="1.8" />
+      <button type="button" class="pop" id="pop" title="Населення" aria-label="Населення" hidden>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <circle cx="12" cy="12" r="11" fill="#3a4652" />
+          <circle cx="12" cy="9" r="3.3" fill="#ffffff" />
+          <path d="M5.8 18.6c0.6-3.4 3.1-5.5 6.2-5.5s5.6 2.1 6.2 5.5z" fill="#ffffff" />
         </svg>
-        <span class="sr-only">Золото:</span>
-        <span id="gold-amount">0</span>
-      </div>
+        <span id="pop-count">0</span>
+      </button>
     </div>
 
     <p class="banner" id="banner" role="status" hidden></p>
@@ -221,6 +220,10 @@
           <p class="hall-pop-note" id="hall-pop-note">У домівці клітинка на людину.</p>
         </div>
         <div class="jobs" id="hall-jobs"></div>
+        <div class="posts" id="hall-posts" hidden>
+          <h3 class="posts-title">Робочі будівлі</h3>
+          <div class="posts-list" id="hall-posts-list"></div>
+        </div>
       </section>
     </div>
 
@@ -244,7 +247,7 @@
     <div class="modal" id="wipe" hidden>
       <section class="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="wipe-title">
         <h2 class="sheet-title" id="wipe-title">Скинути всю мапу?</h2>
-        <p class="sheet-lead">Усі країни, ратуші й зони буде видалено для всіх гравців. Скасувати це неможливо.</p>
+        <p class="sheet-lead">Усі країни, ратуші, зони й речі на землі буде видалено для всіх гравців. Скасувати це неможливо.</p>
         <div class="sheet-actions">
           <button type="button" class="button secondary" id="wipe-cancel">Скасувати</button>
           <button type="button" class="button danger" id="wipe-confirm">Вайп</button>

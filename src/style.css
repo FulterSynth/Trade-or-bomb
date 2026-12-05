@@ -1384,6 +1384,12 @@ body.has-banner .hint {
   font-size: 14px;
 }
 
+/* On a row's grey, a button stands out in white. */
+.place-row .place-action {
+  background: var(--ui-solid);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08), 0 0 0 1px var(--ui-border);
+}
+
 .place-body > .place-action {
   justify-self: start;
 }
