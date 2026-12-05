@@ -1,0 +1,447 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { frontOf } from '../src/buildings';
+import { TERRITORY_R2 } from '../src/config';
+import { itemCount, itemKind, type Items, itemValue, LOG, STACK } from '../src/items';
+import { catchUp } from '../src/offline';
+import { setCrowd, Town, type TownData } from '../src/people';
+import { cellAt, cellIndex, COST_ITEMS, groundOf, route, underHall } from '../src/routes';
+import { STORE_GROUND } from '../src/stock';
+import { CLEARING } from '../src/trees';
+import {
+  applyFarm,
+  applyFields,
+  applyRoads,
+  applySawmill,
+  applySow,
+  applyZones,
+  farmWorked,
+  FIELD,
+  FIELD_SOWN,
+  FIELD_TILLED,
+  FIELD_TO_SOW,
+  gapTo,
+  isHome,
+  layoutOf,
+  RESIDENTIAL,
+  ROAD,
+  ROAD_PLAN,
+  SAWMILL,
+  WAREHOUSE,
+  ZONE_CELLS,
+  zoneCount,
+  type ZoneGrid,
+  zoneIndex,
+} from '../src/zones';
+
+const hall = { key: '27_13', col: 1000, row: 500 };
+// Flat land with a sea east of column 1008.
+const code = (col: number) => (col < 1008 ? 1 : 0);
+const T0 = 1_800_000_000_000;
+const OLD = T0 - 3_600_000;
+/** Trees: three on every cell east of column 1003 and north of row 500, inside the territory. */
+const woodsGrown = (col: number, row: number) => (col >= 1003 && row <= 499 ? 3 : 0);
+
+function run(town: Town, from: number, seconds: number, each?: (now: number) => void): number {
+  let now = from;
+  for (let k = 0; k < seconds * 10; k++) {
+    now += 100;
+    town.advance(now);
+    each?.(now);
+  }
+  return now;
+}
+
+/** A town whose finished work, felled trees and things moved go straight into its data, as the database would have them. */
+function liveTown(zones: ZoneGrid, jobs: TownData['jobs'], over: { items?: Items; staff?: Map<number, number>; felled?: Uint8Array } = {}) {
+  const state = {
+    zones,
+    felled: over.felled ?? new Uint8Array(ZONE_CELLS),
+    items: over.items ?? new Uint8Array(ZONE_CELLS),
+    staff: over.staff ?? new Map<number, number>(),
+    jobs,
+    cut: [] as number[],
+    reported: 0,
+  };
+  let version = 0;
+  const data = (): TownData => ({ zones: state.zones, jobs: state.jobs, founded: OLD, felled: state.felled, staff: state.staff, items: over.items ?? null });
+  const town: Town = new Town(
+    hall,
+    true,
+    code,
+    (changes) => {
+      const next = state.zones.slice();
+      for (const { index, from, to } of changes) {
+        expect(next[index]).toBe(from);
+        next[index] = to;
+      }
+      state.zones = next;
+      town.sync(data(), version);
+    },
+    {
+      grown: woodsGrown,
+      felled: (index, grown) => {
+        expect(state.felled[index]).toBeLessThan(grown);
+        const next = state.felled.slice();
+        next[index]++;
+        state.felled = next;
+        state.cut.push(index);
+        town.sync(data(), version);
+      },
+    },
+    {
+      onItems: (items) => {
+        state.items = items;
+        state.reported++;
+      },
+    },
+  );
+  town.sync(data(), version);
+  return { town, state, resync: () => town.sync(data(), ++version) };
+}
+
+/** Things lying about in a town now, and what its people carry. */
+function count(town: Town): { lying: number; carried: number; cells: number[] } {
+  const view = town.view(T0);
+  let lying = 0;
+  const cells: number[] = [];
+  let bad = 0;
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    const v = view.items[i];
+    if (!v) continue;
+    const n = itemCount(v);
+    if (n > STACK || itemKind(v) !== LOG) bad++;
+    lying += n;
+    cells.push(i);
+  }
+  if (bad) expect(bad, 'cells with more than a stack, or something else than logs').toBe(0);
+  return { lying, carried: view.walkers.filter((w) => w.load).length, cells };
+}
+
+const at = (col: number, row: number) => zoneIndex(hall, col, row);
+/** The map cell of a cell of the hall's square. */
+const colRow = (i: number): [number, number] => {
+  const [dc, dr] = cellAt(i);
+  return [hall.col + dc, hall.row + dr];
+};
+
+afterEach(() => setCrowd(null));
+
+describe('things on the ground', () => {
+  it('builders fell the trees where a home is to stand and leave the logs lying close by, then build', () => {
+    // Four plots in the woods: room for the four founders' home of 2 × 2.
+    const zones = applyZones(null, hall, { col0: 1004, row0: 496, col1: 1005, row1: 497 }, RESIDENTIAL, false, code);
+    const site = [at(1004, 496), at(1005, 496), at(1004, 497), at(1005, 497)];
+    const { town, state } = liveTown(zones, { build: 2 });
+    // The trees on the plots stand until they are felled.
+    expect(site.every((i) => town.treesAt(i) === 3)).toBe(true);
+    let felledFirst = true;
+    let worst = 0;
+    run(town, T0, 600, () => {
+      const things = count(town);
+      worst = Math.max(worst, things.lying + things.carried - state.cut.length);
+      // Nothing is built while a tree still stands there.
+      if (zoneCount(state.zones, RESIDENTIAL) < 4 && site.some((i) => state.felled[i] < 3)) felledFirst = false;
+    });
+    expect(felledFirst).toBe(true);
+    // Every log of the twelve trees is there, none lost and none made up.
+    expect(worst).toBe(0);
+    expect(site.map((i) => state.felled[i])).toEqual([3, 3, 3, 3]);
+    expect(layoutOf(state.zones).buildings.some((b) => b.kind === 'home' && b.w === 2 && b.h === 2)).toBe(true);
+    const { lying, carried, cells } = count(town);
+    expect(lying + carried).toBe(12);
+    // The logs lie close by: off the home, off the trees, a few cells away at most.
+    for (const i of cells) {
+      expect(isHome(state.zones[i])).toBe(false);
+      expect(town.treesAt(i)).toBe(0);
+      const [dc, dr] = cellAt(i);
+      expect(Math.max(Math.abs(dc - 4.5), Math.abs(dr + 3.5))).toBeLessThan(6);
+    }
+  });
+
+  it('carriers take the logs lying about to the warehouse, one at a time, six to a cell', () => {
+    let zones = applyZones(null, hall, { col0: 994, row0: 504, col1: 995, row1: 505 }, WAREHOUSE, false, code);
+    zones = applyZones(zones, hall, { col0: 994, row0: 504, col1: 994, row1: 504 }, WAREHOUSE, false, code);
+    const items = new Uint8Array(ZONE_CELLS);
+    items[at(1004, 504)] = itemValue(LOG, 5);
+    items[at(1005, 505)] = itemValue(LOG, 6);
+    items[at(996, 495)] = itemValue(LOG, 2);
+    const { town, state } = liveTown(zones, { transport: 2 }, { items });
+    let most = 0;
+    let lost = 0;
+    run(town, T0, 400, () => {
+      const things = count(town);
+      most = Math.max(most, things.carried);
+      if (things.lying + things.carried !== 13) lost++;
+    });
+    expect(lost).toBe(0);
+    expect(most).toBeGreaterThan(0);
+    const { lying, carried, cells } = count(town);
+    expect(carried).toBe(0);
+    expect(lying).toBe(13);
+    // All on the warehouse's four cells: two full stacks and one of one.
+    expect(cells.every((i) => state.zones[i] === WAREHOUSE)).toBe(true);
+    expect(cells).toHaveLength(3);
+    // The owner's browser reported the things moved, and what it reported is what lies there.
+    expect(state.reported).toBeGreaterThan(0);
+    expect([...state.items]).toEqual([...town.view(T0).items]);
+  });
+
+  it('a sawmill lays its logs down by it, and its work waits while there is no room left there', () => {
+    const zones = applySawmill(null, hall, 1003, 501, code)!;
+    const anchor = at(1003, 501);
+    zones[anchor] = SAWMILL;
+    const mill = layoutOf(zones).buildings[0];
+    // Its yard cleared of trees already, and full of logs but for two places.
+    const felled = new Uint8Array(ZONE_CELLS);
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const gap = gapTo(mill, i);
+      if (gap >= 1 && gap <= 2) felled[i] = 3;
+    }
+    const town0 = liveTown(zones, null, { felled }).town;
+    const items = new Uint8Array(ZONE_CELLS);
+    let left = 2;
+    const door = cellIndex(Math.floor(frontOf(mill)[0]), mill.dr + mill.h);
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const gap = gapTo(mill, i);
+      if (gap < 1 || gap > 2 || town0.treesAt(i) > 0 || zones[i] !== 0 || i === door || underHall(...cellAt(i))) continue;
+      items[i] = itemValue(LOG, STACK - Math.min(left, 1));
+      left -= Math.min(left, 1);
+    }
+    const before = items.reduce((n, v) => n + itemCount(v), 0);
+    const { town, state, resync } = liveTown(zones, { work: 2 }, { items, staff: new Map([[anchor, 2]]), felled });
+    let now = run(town, T0, 240);
+    // Two trees felled, their logs laid down by the sawmill, and nothing more.
+    expect(state.cut).toHaveLength(2);
+    const lying = count(town).lying;
+    expect(lying).toBe(before + 2);
+    now = run(town, now, 120);
+    expect(state.cut).toHaveLength(2);
+    // Carriers and a warehouse: logs go, and the work goes on.
+    state.zones = applyZones(state.zones, hall, { col0: 994, row0: 504, col1: 997, row1: 507 }, WAREHOUSE, false, code);
+    state.jobs = { transport: 2, work: 2 };
+    resync();
+    run(town, now, 300);
+    expect(state.cut.length).toBeGreaterThan(4);
+    const after = count(town);
+    expect(after.lying + after.carried).toBe(before + state.cut.length);
+    expect(after.cells.filter((i) => state.zones[i] === WAREHOUSE).length).toBeGreaterThan(0);
+  });
+
+  it('a sawmill in thick woods first clears its own yard of trees, so its work never gets stuck', () => {
+    // Deep in the woods: trees on every cell round it (the sawmill's own cells were cleared by its builders).
+    const zones = applySawmill(null, hall, 1004, 495, code)!;
+    const anchor = at(1004, 495);
+    zones[anchor] = SAWMILL;
+    const mill = layoutOf(zones).buildings[0];
+    const yard: number[] = [];
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const gap = gapTo(mill, i);
+      if (gap >= 1 && gap <= 2 && zones[i] === 0 && woodsGrown(...colRow(i)) > 0) yard.push(i);
+    }
+    expect(yard.length).toBeGreaterThan(8);
+    const { town, state } = liveTown(zones, { work: 2 }, { staff: new Map([[anchor, 2]]) });
+    let lost = 0;
+    run(town, T0, 300, () => {
+      const things = count(town);
+      if (things.lying + things.carried !== state.cut.length) lost++;
+    });
+    expect(lost).toBe(0);
+    expect(state.cut.length).toBeGreaterThan(10);
+    // Some of its yard is clear of trees now, and logs lie there.
+    const clear = yard.filter((i) => town.treesAt(i) === 0);
+    expect(clear.length).toBeGreaterThan(0);
+    expect(clear.some((i) => town.itemsAt(i) > 0)).toBe(true);
+    expect(town.posts()[0].stalled).toBe(false);
+  });
+
+  it('people go round things lying on the ground when there is a way round', () => {
+    const items = new Uint8Array(ZONE_CELLS);
+    // A wall of logs from row -6 to row 6 at column 5, but for a gap at row 3.
+    for (let dr = -6; dr <= 6; dr++) if (dr !== 3) items[cellIndex(5, dr)] = itemValue(LOG, 3);
+    const ground = groundOf(hall, null, code, () => 0, (i) => itemCount(items[i]));
+    expect(ground.cost[cellIndex(5, 0)]).toBe(COST_ITEMS);
+    const cells = route(ground.cost, cellIndex(3, 0), cellIndex(7, 0))!;
+    expect(cells.some((i) => i === cellIndex(5, 3))).toBe(true);
+    expect(cells.some((i) => itemCount(items[i]) > 0)).toBe(false);
+  });
+
+  it('a farm’s workers till its marked fields, felling the trees on them first, and sow those marked to sow', () => {
+    let zones = applyFarm(null, hall, 1003, 501, true, code)!;
+    const anchor = at(1003, 501);
+    zones[anchor] = farmWorked(zones[anchor] + 2, false);
+    // Fields north of it, in the woods.
+    zones = applyFields(zones, hall, { col0: 1003, row0: 499, col1: 1005, row1: 500 }, anchor, false, code);
+    expect(zoneCount(zones, FIELD)).toBe(6);
+    const { town, state, resync } = liveTown(zones, { work: 2 }, { staff: new Map([[anchor, 2]]) });
+    let now = run(town, T0, 360);
+    expect(zoneCount(state.zones, FIELD_TILLED)).toBe(6);
+    // The three wooded field cells had their trees felled, and the logs lie about.
+    expect(state.cut).toHaveLength(9);
+    expect(count(town).lying + count(town).carried).toBe(9);
+    state.zones = applySow(state.zones, hall, { col0: 1003, row0: 499, col1: 1004, row1: 500 }, anchor, false);
+    expect(zoneCount(state.zones, FIELD_TO_SOW)).toBe(4);
+    resync();
+    now = run(town, now, 120);
+    expect(zoneCount(state.zones, FIELD_SOWN)).toBe(4);
+    expect(zoneCount(state.zones, FIELD_TILLED)).toBe(2);
+  });
+
+  it('builders clear the trees off planned road, and then it is trodden into road', () => {
+    const road = [];
+    for (let col = 1003; col <= 1006; col++) road.push({ col, row: 498 });
+    const zones = applyRoads(null, hall, road, false, code).grid;
+    const { town, state } = liveTown(zones, { build: 2 });
+    run(town, T0, 900);
+    expect(road.every(({ col, row }) => state.felled[at(col, row)] === 3)).toBe(true);
+    expect(zoneCount(state.zones, ROAD)).toBe(4);
+    expect(zoneCount(state.zones, ROAD_PLAN)).toBe(0);
+  });
+});
+
+describe('time away', () => {
+  /** What a town left alone for `seconds` gets done, from the start. */
+  function away(zones: ZoneGrid, jobs: TownData['jobs'], seconds: number, over: { items?: Items; staff?: Map<number, number>; people?: number } = {}) {
+    const grown = new Uint8Array(ZONE_CELLS);
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const [dc, dr] = cellAt(i);
+      grown[i] = dc * dc + dr * dr <= TERRITORY_R2 ? woodsGrown(hall.col + dc, hall.row + dr) : 0;
+    }
+    return catchUp(
+      {
+        zones,
+        felled: null,
+        items: over.items ?? null,
+        staff: over.staff ?? null,
+        jobs,
+        people: over.people ?? 4,
+        seed: 7,
+        grown,
+        flat: (i) => code(hall.col + cellAt(i)[0]) === 1,
+        door: cellIndex(0, 2),
+      },
+      seconds,
+    );
+  }
+  const total = (items: Items) => items.reduce((n, v) => n + itemCount(v), 0);
+
+  it('a sawmill fells while its yard has room, and carriers stack the logs in the warehouse', () => {
+    let zones = applySawmill(null, hall, 1003, 501, code)!;
+    const anchor = at(1003, 501);
+    zones[anchor] = SAWMILL;
+    zones = applyZones(zones, hall, { col0: 994, row0: 504, col1: 997, row1: 507 }, WAREHOUSE, false, code);
+    const after = away(zones, { transport: 1, work: 2 }, 3600, { staff: new Map([[anchor, 2]]) });
+    const felled = after.felled.reduce((n, v) => n + v, 0);
+    expect(felled).toBeGreaterThan(40);
+    // Every log is somewhere, most of them in the warehouse.
+    expect(total(after.items)).toBe(felled);
+    let kept = 0;
+    for (let i = 0; i < ZONE_CELLS; i++) if (after.zones[i] === WAREHOUSE) kept += itemCount(after.items[i]);
+    expect(kept).toBeGreaterThan(felled / 2);
+    expect(after.changed).toEqual({ zones: false, felled: true, items: true });
+  });
+
+  it('with no room anywhere the sawmill stops, and the reckoning ends early', () => {
+    const zones = applySawmill(null, hall, 1003, 501, code)!;
+    const anchor = at(1003, 501);
+    zones[anchor] = SAWMILL;
+    const after = away(zones, { work: 3 }, 7 * 24 * 3600, { staff: new Map([[anchor, 3]]) });
+    expect(after.seconds).toBeLessThan(24 * 3600);
+    const mill = layoutOf(zones).buildings[0];
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (!after.items[i]) continue;
+      const gap = gapTo(mill, i);
+      expect(gap >= 1 && gap <= 2).toBe(true);
+    }
+  });
+
+  it('builders clear and build homes, farm workers till and sow, and planned road is trodden', () => {
+    let zones = applyZones(null, hall, { col0: 1004, row0: 496, col1: 1005, row1: 497 }, RESIDENTIAL, false, code);
+    zones = applyFarm(zones, hall, 990, 502, true, code)!;
+    const farm = at(990, 502);
+    zones = applyFields(zones, hall, { col0: 990, row0: 504, col1: 992, row1: 505 }, farm, false, code);
+    // Three of the six already tilled, and marked to sow.
+    for (let col = 990; col <= 992; col++) zones[at(col, 504)] = FIELD_TILLED;
+    zones = applySow(zones, hall, { col0: 990, row0: 504, col1: 992, row1: 504 }, farm, false);
+    expect(zoneCount(zones, FIELD_TO_SOW)).toBe(3);
+    const road = [];
+    for (let col = 993; col <= 999; col++) road.push({ col, row: 507 });
+    zones = applyRoads(zones, hall, road, false, code).grid;
+    // The farm is still to be built: builders build it, and then its workers work its fields.
+    const after = away(zones, { build: 2, work: 2 }, 2 * 3600, { staff: new Map([[farm, 2]]) });
+    expect(layoutOf(after.zones).buildings.some((b) => b.kind === 'home' && b.w === 2 && b.h === 2)).toBe(true);
+    expect(layoutOf(after.zones).buildings.find((b) => b.kind === 'farm')!.planned).toBe(false);
+    expect(zoneCount(after.zones, FIELD)).toBe(0);
+    expect(zoneCount(after.zones, FIELD_TILLED)).toBe(3);
+    expect(zoneCount(after.zones, FIELD_SOWN)).toBe(3);
+    expect(zoneCount(after.zones, ROAD)).toBe(7);
+    // The home's twelve trees lie about as logs.
+    expect(total(after.items)).toBe(12);
+  });
+
+  it('a big country a week away is reckoned in well under half a second', () => {
+    let zones = applySawmill(null, hall, 1003, 501, code)!;
+    const anchor = at(1003, 501);
+    zones[anchor] = SAWMILL;
+    zones = applyZones(zones, hall, { col0: 990, row0: 504, col1: 997, row1: 508 }, WAREHOUSE, false, code);
+    zones = applyZones(zones, hall, { col0: 988, row0: 494, col1: 995, row1: 499 }, RESIDENTIAL, false, code);
+    const t = performance.now();
+    const after = away(zones, { transport: 150, build: 150, work: 3 }, 7 * 24 * 3600, { staff: new Map([[anchor, 3]]), people: 400 });
+    expect(performance.now() - t).toBeLessThan(500);
+    expect(after.changed.zones).toBe(true);
+  });
+
+  it('the owner’s browser catches up on the time since the country was last stored, once everything has loaded', () => {
+    const zones = applyZones(null, hall, { col0: 1004, row0: 496, col1: 1005, row1: 497 }, RESIDENTIAL, false, code);
+    let caught: ReturnType<typeof catchUp> | null = null;
+    let clocks = 0;
+    const town = new Town(hall, true, code, () => {}, { grown: woodsGrown, felled: () => {} }, { onCatchUp: (a) => (caught = a), onClock: () => clocks++ });
+    const data: TownData = { zones, jobs: { build: 2 }, founded: OLD, felled: null, items: null, staff: null, clock: T0 - 3_600_000, ready: false };
+    town.sync(data, 0);
+    run(town, T0, 5);
+    expect(caught).toBeNull();
+    town.sync({ ...data, ready: true }, 0);
+    run(town, T0 + 5000, 1);
+    expect(caught).not.toBeNull();
+    expect(clocks).toBe(1);
+    expect(caught!.changed.zones).toBe(true);
+    // Once the home stands, nothing is left to do: a long gap (a hidden tab) changes nothing.
+    town.sync({ ...data, zones: caught!.zones, felled: caught!.felled, items: caught!.items, ready: true }, 0);
+    caught = null;
+    run(town, T0 + 600_000, 1);
+    expect(caught).toBeNull();
+    // With road planned, the next long gap treads it.
+    const road = [];
+    for (let col = 993; col <= 996; col++) road.push({ col, row: 507 });
+    town.sync({ ...data, zones: applyRoads(zones, hall, road, false, code).grid, ready: true }, 0);
+    run(town, T0 + 1_800_000, 1);
+    expect(caught).not.toBeNull();
+  });
+});
+
+describe('crowds', () => {
+  it('hundreds of people step along quickly', () => {
+    setCrowd(400);
+    let zones = applyZones(null, hall, { col0: 988, row0: 494, col1: 995, row1: 499 }, RESIDENTIAL, false, code);
+    zones = applyZones(zones, hall, { col0: 990, row0: 504, col1: 997, row1: 508 }, WAREHOUSE, false, code);
+    const sawmill = applySawmill(zones, hall, 1003, 501, code)!;
+    sawmill[at(1003, 501)] = SAWMILL;
+    const { town } = liveTown(sawmill, { transport: 100, build: 100, work: 3 }, { staff: new Map([[at(1003, 501), 3]]) });
+    let now = run(town, T0, 20);
+    expect(town.count).toBe(400);
+    const t = performance.now();
+    now = run(town, now, 20);
+    const perStep = (performance.now() - t) / 200;
+    console.log(`400 people: ${perStep.toFixed(2)} ms a step`);
+    expect(perStep).toBeLessThan(8);
+    // Nobody stands on anybody.
+    const drawn = town.drawn();
+    let overlaps = 0;
+    for (let a = 0; a < drawn.length; a++) {
+      for (let b = a + 1; b < drawn.length; b++) if (Math.hypot(drawn[a][0] - drawn[b][0], drawn[a][1] - drawn[b][1]) < 0.05) overlaps++;
+    }
+    expect(overlaps).toBeLessThan(40);
+  });
+});
+
+void CLEARING;
+void STORE_GROUND;

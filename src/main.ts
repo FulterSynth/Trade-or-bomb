@@ -3,6 +3,7 @@ import { Camera } from './camera';
 import { CELL_DEG, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
 import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
 import { setupAuthUi } from './auth-ui';
+import { useEmulator } from './firebase';
 import { Game } from './game';
 import { GameUi, type MapView } from './game-ui';
 import { attachMapInput } from './input';
@@ -10,6 +11,13 @@ import { type LandMask, loadLandMask } from './land';
 import { Overlay } from './overlay';
 import { MapRenderer, type Palette, type Rgb } from './renderer';
 import { wrapDx } from './territory';
+import { setCrowd } from './work';
+
+// Testing against the emulators, `&crowd=400` gives every country that many people (to see how the game copes with crowds).
+if (useEmulator) {
+  const crowd = Number(new URLSearchParams(location.search).get('crowd'));
+  if (crowd > 0) setCrowd(crowd);
+}
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 

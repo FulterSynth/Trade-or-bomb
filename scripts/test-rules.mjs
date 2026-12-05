@@ -47,7 +47,6 @@ function founding(user, col, row, over = {}) {
       color: '#3366cc',
       inner: '#99bbee',
       nick: 'player',
-      gold: 1000,
       capital: key,
       created: { '.sv': 'timestamp' },
       ...over.country,
@@ -82,7 +81,7 @@ check('B cannot settle diagonally too close', (await write(b, founding(b, 1000 +
 check('B can settle just far enough away', (await write(b, founding(b, 1000 + 34, 400))).status === 200);
 check('C cannot lie about the chunk key', (await write(c, founding(c, 3000, 900, { key: '90_20' }))).status !== 200);
 check('C cannot claim a fractional cell', (await write(c, founding(c, 3000.5, 900))).status !== 200);
-check('C cannot start with extra gold', (await write(c, founding(c, 3000, 900, { country: { gold: 99999 } }))).status !== 200);
+check('C cannot found with gold, which left the game', (await write(c, founding(c, 3000, 900, { country: { gold: 1000 } }))).status !== 200);
 check('C cannot pick a bad colour', (await write(c, founding(c, 3000, 900, { country: { color: 'red' } }))).status !== 200);
 check('C cannot pick a bad inner colour', (await write(c, founding(c, 3000, 900, { country: { inner: '#FFF' } }))).status !== 200);
 check('C cannot add unknown fields', (await write(c, founding(c, 3000, 900, { hall: { hp: 5 } }))).status !== 200);
@@ -103,61 +102,55 @@ check('Players can read the zones', typeof (await read(b, 'zones')).body?.[a.uid
 check('A cannot mark zones around B’s town hall', (await write(a, { [`zones/${a.uid}/28_11`]: zones() })).status !== 200);
 check('A cannot mark zones for B', (await write(a, { [`zones/${b.uid}/28_11`]: zones() })).status !== 200);
 check('A cannot store zones of the wrong size', (await write(a, { [`zones/${a.uid}/27_11`]: '0101' })).status !== 200);
-check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'l') })).status !== 200);
+check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'o') })).status !== 200);
 check('A cannot store a capital letter', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'A') })).status !== 200);
-// Planned road ('4'), built road ('3') and homes ('5') at the start of the string, the rest empty.
-const roadZones = (plan, built = 0, homes = 0, plots = 0) =>
-  '3'.repeat(built) + '4'.repeat(plan) + '5'.repeat(homes) + '1'.repeat(plots) + '0'.repeat(ZONE_CELLS - built - plan - homes - plots);
 const zonesOfA = (text) => ({ [`zones/${a.uid}/27_11`]: text });
-check('A cannot plan road without paying', (await write(a, zonesOfA(roadZones(5)))).status !== 200);
-check('A cannot pay too little for road', (await write(a, { ...zonesOfA(roadZones(5)), [`countries/${a.uid}/gold`]: 996 })).status !== 200);
-check('A cannot store built road without builders', (await write(a, { ...zonesOfA(roadZones(0, 5)), [`countries/${a.uid}/gold`]: 995 })).status !== 200);
-check('A plans 5 cells of road for 5 gold', (await write(a, { ...zonesOfA(roadZones(5)), [`countries/${a.uid}/gold`]: 995 })).status === 200);
-check('A plans 3 more for 3 gold', (await write(a, { ...zonesOfA(roadZones(8)), [`countries/${a.uid}/gold`]: 992 })).status === 200);
-check('Builders finish a cell of road, free', (await write(a, zonesOfA(roadZones(7, 1)))).status === 200);
-check('Builders finish one cell at a time', (await write(a, zonesOfA(roadZones(5, 3)))).status !== 200);
-check('Builders finish another', (await write(a, zonesOfA(roadZones(6, 2)))).status === 200);
-check('A marks a residential zone', (await write(a, zonesOfA(roadZones(6, 2, 0, 4)))).status === 200);
-check('Builders put up a home', (await write(a, zonesOfA(roadZones(6, 2, 1, 3)))).status === 200);
-check('Homes go up one at a time', (await write(a, zonesOfA(roadZones(6, 2, 3, 1)))).status !== 200);
-check('A clears road for free', (await write(a, zonesOfA(roadZones(1, 1, 1, 3)))).status === 200);
-// Homes of more than one cell, farms and fields, after the road part of the string: `tail` is what follows it.
-const withTail = (tail) => roadZones(1, 1, 1, 3).slice(0, 6) + tail + '0'.repeat(ZONE_CELLS - 6 - tail.length);
-check('A marks more residential plots', (await write(a, zonesOfA(withTail('1111' + '1111')))).status === 200);
-check('Builders put up a 2 × 2 home in one go', (await write(a, zonesOfA(withTail('8999' + '1111')))).status === 200);
-check('Two homes do not go up at once', (await write(a, zonesOfA(withTail('8999' + '6956')))).status !== 200);
-check('Builders put up a 2 × 1 home', (await write(a, zonesOfA(withTail('8999' + '6911')))).status === 200);
-check('No home of five cells', (await write(a, zonesOfA(withTail('8999' + '6999' + '99')))).status !== 200);
-check('A plans a farm, free', (await write(a, zonesOfA(withTail('8999' + '6911' + 'biiiii')))).status === 200);
-check('Gold is unchanged by the farm', (await read(a, `countries/${a.uid}/gold`)).body === 992);
-check('Builders finish the farm', (await write(a, zonesOfA(withTail('8999' + '6911' + 'diiiii')))).status === 200);
-check('A puts a worker on the farm', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii')))).status === 200);
-check('A plans a second farm', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii' + 'aiiiii')))).status === 200);
-check('Two farms are not finished in one go', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii' + 'ciiiii' + 'ciiiii')))).status !== 200);
-check('A marks fields by the farm', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii' + 'aiiiii' + 'gggggg')))).status === 200);
-check('The worker sows a field', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii' + 'aiiiii' + 'hggggg')))).status === 200);
-check('Fields are sown one at a time', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii' + 'aiiiii' + 'hhhggg')))).status !== 200);
-check('A takes the worker off the farm', (await write(a, zonesOfA(withTail('8999' + '6911' + 'diiiii' + 'aiiiii' + 'hggggg')))).status === 200);
-check('A clears a home and the fields', (await write(a, zonesOfA(withTail('1111' + '6911' + 'diiiii' + 'aiiiii' + '000000')))).status === 200);
-// Sawmills, felled trees and slots.
+const square = (head, fill = '0') => head + fill.repeat(ZONE_CELLS - head.length);
+check('A plans road, free', (await write(a, zonesOfA(square('44444')))).status === 200);
+check('People tread road, several cells at once', (await write(a, zonesOfA(square('33344')))).status === 200);
+check('A marks warehouse ground', (await write(a, zonesOfA(square('33344' + 'llll')))).status === 200);
+check('A marks fields to sow and they get sown', (await write(a, zonesOfA(square('33344' + 'llll' + 'diiiii' + 'ghmn')))).status === 200);
+check('Time away is caught up on: homes, farms and a sawmill at once', (await write(a, zonesOfA(square('33333' + 'llll' + 'fiiiii' + 'hhnn' + '8999' + '5' + 'kiii')))).status === 200);
+check('Nothing was paid in gold', (await read(a, `countries/${a.uid}/gold`)).body === null);
+check('C starts with what they like in their zones', (await write(c, { [`zones/${c.uid}/83_25`]: zones('0', 'k') })).status === 200);
+// Felled trees: by builders, farm hands and sawmill workers, many at once after time away, never back.
 const forestOfA = (text) => ({ [`forest/${a.uid}/27_11`]: text });
-const felledText = (digits) => digits + '0'.repeat(ZONE_CELLS - digits.length);
-check('No trees are felled without a sawmill', (await write(a, forestOfA(felledText('1')))).status !== 200);
-check('A plans a sawmill, free', (await write(a, zonesOfA(withTail('1111' + '6911' + 'diiiii' + 'aiiiii' + 'jiii')))).status === 200);
-check('No trees are felled by a sawmill still to be built', (await write(a, forestOfA(felledText('1')))).status !== 200);
-check('A sawmill is not built together with a farm', (await write(a, zonesOfA(withTail('1111' + '6911' + 'diiiii' + 'ciiiii' + 'kiii')))).status !== 200);
-check('Builders finish the sawmill', (await write(a, zonesOfA(withTail('1111' + '6911' + 'diiiii' + 'aiiiii' + 'kiii')))).status === 200);
-check('C cannot start with a built sawmill', (await write(c, { [`zones/${c.uid}/83_25`]: zones('0', 'k') })).status !== 200);
-check('A worker fells a tree', (await write(a, forestOfA(felledText('1')))).status === 200);
+check('A fells a tree', (await write(a, forestOfA(square('1')))).status === 200);
 check('Players can read the felled trees', typeof (await read(b, 'forest')).body?.[a.uid]?.['27_11'] === 'string');
-check('Another tree on the same cell', (await write(a, forestOfA(felledText('2')))).status === 200);
-check('Trees are felled one at a time', (await write(a, forestOfA(felledText('22')))).status !== 200);
-check('Felled trees do not come back', (await write(a, forestOfA(felledText('1')))).status !== 200);
-check('A tree on another cell', (await write(a, forestOfA(felledText('21')))).status === 200);
-check('No more than four trees a cell', (await write(a, forestOfA(felledText('51')))).status !== 200);
+check('Many trees at once after time away', (await write(a, forestOfA(square('4432')))).status === 200);
+check('Felled trees do not come back', (await write(a, forestOfA(square('4431')))).status !== 200);
+check('No more than four trees a cell', (await write(a, forestOfA(square('5432')))).status !== 200);
 check('Felled trees are a string of the square', (await write(a, forestOfA('21'))).status !== 200);
-check('B cannot fell A’s trees', (await write(b, forestOfA(felledText('31')))).status !== 200);
-check('B cannot fell trees without a sawmill of their own', (await write(b, { [`forest/${b.uid}/28_11`]: felledText('1') })).status !== 200);
+check('B cannot fell A’s trees', (await write(b, forestOfA(square('4444')))).status !== 200);
+// Things on the ground.
+const itemsOfA = (text) => ({ [`items/${a.uid}/27_11`]: text });
+check('A stores things on the ground', (await write(a, itemsOfA(square('abcdef')))).status === 200);
+check('Players can read the things', typeof (await read(b, 'items')).body?.[a.uid]?.['27_11'] === 'string');
+check('Things are a string of the square', (await write(a, itemsOfA('abc'))).status !== 200);
+check('No unknown letters among things', (await write(a, itemsOfA(square('y')))).status !== 200);
+check('No capital letters among things', (await write(a, itemsOfA(square('A')))).status !== 200);
+check('B cannot move A’s things', (await write(b, itemsOfA(square('f')))).status !== 200);
+check('B cannot store things around A’s hall', (await write(b, { [`items/${b.uid}/27_11`]: square('a') })).status !== 200);
+// The work time.
+const clockOfA = (at) => ({ [`clock/${a.uid}/27_11`]: at });
+check('A stores the work time as the server’s time', (await write(a, clockOfA({ '.sv': 'timestamp' }))).status === 200);
+check('Players can read the work time', typeof (await read(b, `clock/${a.uid}/27_11`)).body === 'number');
+check('A cannot set an earlier work time', (await write(a, clockOfA(Date.now() - 3600_000))).status !== 200);
+check('A cannot set a later work time', (await write(a, clockOfA(Date.now() + 3600_000))).status !== 200);
+check('B cannot set A’s work time', (await write(b, clockOfA({ '.sv': 'timestamp' }))).status !== 200);
+check(
+  'Catching up on time away is one write',
+  (
+    await write(a, {
+      ...zonesOfA(square('33333' + 'llll' + 'fiiiii' + 'nnnn' + '8999' + '5' + 'kiii')),
+      ...forestOfA(square('4444')),
+      ...itemsOfA(square('ffff')),
+      ...clockOfA({ '.sv': 'timestamp' }),
+    })
+  ).status === 200,
+);
+check('A clears the things', (await write(a, itemsOfA(null))).status === 200);
+// Worker slots.
 const slotOfA = (anchor, n) => ({ [`staff/${a.uid}/27_11/a${anchor}`]: n });
 check('A wants two workers at the farm', (await write(a, slotOfA(1062, 2))).status === 200);
 check('Players can read the slots', (await read(b, `staff/${a.uid}/27_11/a1062`)).body === 2);
@@ -169,14 +162,11 @@ check('Slots are numbers', (await write(a, slotOfA(1062, 'two'))).status !== 200
 check('A clears a slot', (await write(a, slotOfA(1062, null))).status === 200);
 check('B cannot set A’s slots', (await write(b, slotOfA(1060, 1))).status !== 200);
 check('B cannot set slots around A’s hall', (await write(b, { [`staff/${b.uid}/27_11/a1060`]: 1 })).status !== 200);
-check('C cannot start with sown fields', (await write(c, { [`zones/${c.uid}/83_25`]: zones('0', 'h') })).status !== 200);
-check('C cannot start with a built farm', (await write(c, { [`zones/${c.uid}/83_25`]: zones('0', 'c') })).status !== 200);
-check('C cannot start with a home', (await write(c, { [`zones/${c.uid}/83_25`]: zones('0', '8') })).status !== 200);
-check('C can start with a planned farm and fields', (await write(c, { [`zones/${c.uid}/83_25`]: 'aiiiiigg' + '0'.repeat(ZONE_CELLS - 8) })).status === 200);
 check('A cannot add gold', (await write(a, { [`countries/${a.uid}/gold`]: 2000 })).status !== 200);
-check('A cannot touch B’s gold', (await write(a, { [`countries/${b.uid}/gold`]: 10 })).status !== 200);
-check('Gold is 992 after the roads', (await read(a, `countries/${a.uid}/gold`)).body === 992);
+check('A cannot touch B’s country', (await write(a, { [`countries/${b.uid}/gold`]: 10 })).status !== 200);
 check('A sets jobs', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 2, work: 0 } })).status === 200);
+check('A sets jobs for hundreds of people', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 300, build: 200, work: 400 } })).status === 200);
+check('A cannot set more than 999 people to a job', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1000, build: 0, work: 0 } })).status !== 200);
 check('A cannot set fractional jobs', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1.5, build: 2, work: 0 } })).status !== 200);
 check('A cannot set unknown jobs', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 2, work: 0, spy: 1 } })).status !== 200);
 check('A cannot set B’s jobs', (await write(a, { [`countries/${b.uid}/jobs`]: { transport: 1, build: 0, work: 0 } })).status !== 200);
@@ -184,16 +174,24 @@ check('A clears their zones', (await write(a, { [`zones/${a.uid}/27_11`]: null }
 check('B marks zones too', (await write(b, { [`zones/${b.uid}/28_11`]: zones('2', '1') })).status === 200);
 check('A cannot clear B’s zones', (await write(a, { [`zones/${b.uid}/28_11`]: null })).status !== 200);
 check('Signed-out visitors cannot read the zones', (await read(null, 'zones')).status !== 200);
+check('Signed-out visitors cannot read the things', (await read(null, 'items')).status !== 200);
 check('A sets a slot again before the wipe', (await write(a, slotOfA(1062, 1))).status === 200);
-check('A player cannot wipe the map', (await write(b, { halls: null, countries: null, zones: null, forest: null, staff: null })).status !== 200);
+check('A stores things again before the wipe', (await write(a, { ...itemsOfA(square('a')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);
+const everything = { halls: null, countries: null, zones: null, forest: null, staff: null, items: null, clock: null };
+check('A player cannot wipe the map', (await write(b, everything)).status !== 200);
 check('A player cannot wipe the felled trees', (await write(b, { forest: null })).status !== 200);
-check('The admin wipes the map', (await write(admin, { halls: null, countries: null, zones: null, forest: null, staff: null })).status === 200);
-check('Felled trees and slots are gone too', (await read(a, 'forest')).body === null && (await read(a, 'staff')).body === null);
+check('A player cannot wipe the things', (await write(b, { items: null })).status !== 200);
+check('The admin wipes the map', (await write(admin, everything)).status === 200);
+check(
+  'Felled trees, slots, things and work times are gone too',
+  (await read(a, 'forest')).body === null && (await read(a, 'staff')).body === null && (await read(a, 'items')).body === null && (await read(a, 'clock')).body === null,
+);
 check(
   'The map is empty after the wipe',
   (await read(a, 'halls')).body === null && (await read(a, 'countries')).body === null && (await read(a, 'zones')).body === null,
 );
 check('A can found again after the wipe', (await write(a, founding(a, 1000, 400))).status === 200);
+check('Things of a hall that is gone cannot be stored', (await write(b, { [`items/${b.uid}/28_11`]: square('a') })).status !== 200);
 
 console.log(failures ? `\n${failures} rule checks failed` : '\nAll rule checks passed');
 process.exit(failures ? 1 : 0);

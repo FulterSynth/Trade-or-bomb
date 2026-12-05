@@ -85,13 +85,16 @@ export function doorSide(hall: { col: number; row: number }, code: (col: number,
 
 /** Cost of crossing a cell on foot: roads are much the easiest way, buildings are walked round when it is not far. */
 export const COST_ROAD = 2;
-const COST_PLAN = 5;
+/** Planned road is the way people mean to go: they take it, and tread it into road. */
+export const COST_PLAN = 3;
 const COST_LAND = 6;
 /** Among trees: a little harder going than open land, so people keep to the open when it is no longer. */
 export const COST_WOOD = 7;
 /** Fields: people go round them rather than over the crops, when it is not far. */
 const COST_FIELD = 8;
 const COST_SLOPE = 9;
+/** Things lying on a cell: people go well round them, and step onto them only to reach them. */
+export const COST_ITEMS = 40;
 const COST_BUILT = 12;
 
 /** What the ground of a country is like. */
@@ -106,15 +109,16 @@ export interface Ground {
 
 /**
  * The ground of the square around a hall: `zones` says what stands where,
- * `code` what the land is (0 water, 1–3 flat land, 4–6 mountains), and
- * `wood` how many trees stand on a cell (by index; a car cannot get through
- * them).
+ * `code` what the land is (0 water, 1–3 flat land, 4–6 mountains), `wood`
+ * how many trees stand on a cell and `items` how many things lie on it (by
+ * index; a car gets through neither).
  */
 export function groundOf(
   hall: { col: number; row: number },
   zones: ZoneGrid | null,
   code: (col: number, row: number) => number,
   wood: (i: number) => number = () => 0,
+  items: (i: number) => number = () => 0,
 ): Ground {
   const cost = new Uint8Array(ZONE_CELLS);
   const drive = new Uint8Array(ZONE_CELLS);
@@ -125,21 +129,24 @@ export function groundOf(
     const zone = zones ? zones[i] : 0;
     const land = code(hall.col + dc, hall.row + dr);
     const flat = land >= 1 && land <= 3;
+    const trees = wood(i);
+    const things = items(i);
     if (zone === ROAD) {
       cost[i] = COST_ROAD;
       drive[i] = 1;
     } else if (zone === ROAD_PLAN) {
-      // Builders have to get onto planned road, even up a mountain.
-      cost[i] = flat ? COST_PLAN : COST_SLOPE;
-      drive[i] = flat ? 1 : 0;
+      // People have to get onto planned road, even up a mountain, and through the trees still on it.
+      cost[i] = !flat ? COST_SLOPE : trees ? COST_WOOD : things ? COST_ITEMS : COST_PLAN;
+      drive[i] = flat && !trees && !things ? 1 : 0;
     } else if (flat) {
       const b = layout.at[i] >= 0 ? layout.buildings[layout.at[i]] : null;
-      const trees = zone === 0 ? wood(i) : 0;
       if (b && !b.planned) cost[i] = COST_BUILT;
+      else if (things) cost[i] = COST_ITEMS;
+      else if (trees) cost[i] = COST_WOOD;
       else if (isField(zone)) cost[i] = COST_FIELD;
-      else cost[i] = trees ? COST_WOOD : COST_LAND;
+      else cost[i] = COST_LAND;
       // Residential plots are open land until a home stands on them; a planned farm's ground is already taken.
-      drive[i] = (zone === 0 && !trees) || zone === RESIDENTIAL ? 1 : 0;
+      drive[i] = (zone === 0 || zone === RESIDENTIAL) && !trees && !things ? 1 : 0;
     }
   }
   return { cost, drive, door: DOORS[doorSide(hall, code)] };

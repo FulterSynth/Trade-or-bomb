@@ -66,7 +66,7 @@ body {
 }
 
 .brand,
-.gold,
+.pop,
 .hint,
 .banner,
 .info,
@@ -157,7 +157,8 @@ body {
 }
 
 .banner[hidden],
-.gold[hidden],
+.pop[hidden],
+.posts[hidden],
 .dock[hidden],
 .sheet[hidden],
 .modal[hidden],
@@ -167,15 +168,23 @@ body {
   display: none;
 }
 
-.gold {
+/* The population counter under the brand: a tap opens the town hall. */
+.pop {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 6px 16px 6px 8px;
   border-radius: 999px;
-  font-weight: 800;
-  font-size: 18px;
+  color: var(--ui-text);
+  font: 800 18px/1 'Nunito', system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.pop:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
 }
 
 .hint.gone {
@@ -1151,7 +1160,7 @@ body.has-banner .hint {
     bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px);
   }
 
-  /* Below the gold counter, which a country adds under the brand. */
+  /* Below the population counter, which a country adds under the brand. */
   body.has-country .banner {
     top: calc(max(16px, env(safe-area-inset-top)) + 104px);
   }
@@ -1192,6 +1201,94 @@ body.has-banner .hint {
 /* Town hall window: the population and a slider per job, in the job's colour. */
 .hall-card {
   width: min(440px, 100%);
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+}
+
+/* The working buildings in the town hall window: workers now and wanted, a tap opens the building. */
+.posts {
+  display: grid;
+  gap: 8px;
+}
+
+.posts-title {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.posts-list {
+  display: grid;
+  gap: 8px;
+}
+
+.post {
+  display: grid;
+  grid-template-columns: 34px 1fr auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px 8px 8px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--ui-chip);
+  color: var(--ui-text);
+  font: 700 15px/1.2 'Nunito', system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.post:hover {
+  filter: brightness(0.97);
+}
+
+.post:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}
+
+.post-name {
+  display: grid;
+  font-weight: 800;
+}
+
+.post-name small {
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.post-dots {
+  display: flex;
+  gap: 4px;
+}
+
+.post-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px dashed color-mix(in srgb, var(--job) 50%, transparent);
+}
+
+.post-dot.filled {
+  border: none;
+  background: var(--job);
+}
+
+.post-dot.waiting {
+  border-style: solid;
+  border-color: #d9661a;
+}
+
+.post-count {
+  min-width: 2.6em;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--job);
+  color: #ffffff;
+  font-weight: 800;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .hall-country {
@@ -1289,6 +1386,22 @@ body.has-banner .hint {
 
 .place-body > .place-action {
   justify-self: start;
+}
+
+/* Buttons under a window's rows. */
+.place-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* A row about work that waits. */
+.place-row.alert {
+  background: var(--ui-error-bg);
+}
+
+.place-row.alert strong {
+  color: var(--ui-error);
 }
 
 .place-action:disabled {

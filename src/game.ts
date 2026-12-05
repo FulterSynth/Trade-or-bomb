@@ -1,11 +1,16 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
 import { type Unsubscribe, onValue, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database';
-import { ADMIN_NICK, START_GOLD } from './config';
+import { ADMIN_NICK } from './config';
 import { auth, db } from './firebase';
+import { decodeItems, encodeItems, type Items } from './items';
 import { emailToNick } from './nick';
+import type { CaughtUp } from './offline';
 import { type Hall, claimChunk } from './territory';
 import type { CellChange, Jobs } from './people';
-import { decodeZones, encodeZones, kindChar, ROAD_COST, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
+import { decodeZones, encodeZones, kindChar, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
+
+/** The database string of felled trees per cell. */
+export const encodeFelled = (felled: Uint8Array) => Array.from(felled, (v) => String(Math.min(4, v))).join('');
 
 /** Felled trees per cell of a hall's square from their database string ('0'-'4' a cell); null when it is not one. */
 export function decodeFelled(text: unknown): Uint8Array | null {
@@ -43,7 +48,8 @@ export interface Country {
   /** Colour of the inner side of the border and of the faint fill; countries founded before it existed have none. */
   inner?: string;
   nick: string;
-  gold: number;
+  /** Gold of countries founded before gold left the game; nothing reads it any more. */
+  gold?: number;
   capital: string;
   /** How many people do each job; missing until the player first sets them. */
   jobs?: Jobs;
@@ -81,6 +87,20 @@ export class Game {
   /** The rules let players keep felled trees and slots (false until published, like zonesReady). */
   forestReady = false;
   staffReady = false;
+  /** Things lying on the ground of each hall's square, by `<owner uid>/<hall key>`, and when its owner's browser last stored its work. */
+  readonly items = new Map<string, Items>();
+  private itemTexts = new Map<string, string>();
+  readonly clocks = new Map<string, number>();
+  /** The rules let players keep things and the time worked up to (false until published). */
+  itemsReady = false;
+  clockReady = false;
+  /** Each part of the data has answered once (with data or a refusal): what the player's own people need before they work. */
+  private heard = { zones: false, forest: false, staff: false, items: false, clock: false };
+  /** Bumped per hall when the things stored for it were replaced by catching up on time away. */
+  private epochs = new Map<string, number>();
+  /** Things moved about by the player's people, waiting to be stored, per hall key, and the timer that stores them. */
+  private itemsOut = new Map<string, Items>();
+  private itemsTimer = 0;
   /** How far the server's clock is ahead of this device's, in milliseconds. */
   private serverOffset = 0;
   private readonly listeners = new Set<() => void>();
@@ -137,6 +157,82 @@ export class Game {
     return this.staff.get(`${hall.uid}/${hall.key}`) ?? NO_STAFF;
   }
 
+  /** What lies on each cell of a hall's square: undefined until the database has answered, null for nothing. */
+  itemsOf(hall: Hall): Items | null | undefined {
+    if (!this.heard.items) return undefined;
+    return this.items.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** When the owner's browser last stored a hall's work (server milliseconds): undefined until the database has answered, null for never. */
+  clockOf(hall: Hall): number | null | undefined {
+    if (!this.heard.clock) return undefined;
+    return this.clocks.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** Changes when the things stored for a hall were replaced by catching up on time away. */
+  itemsEpochOf(hall: Hall): number {
+    return this.epochs.get(hall.key) ?? 0;
+  }
+
+  /** Everything stored about the player's countries has answered, so their people may work and time away be caught up on. */
+  get settled(): boolean {
+    const h = this.heard;
+    return h.zones && h.forest && h.staff && h.items && h.clock;
+  }
+
+  /**
+   * The player's people moved things about around one of their halls: stored
+   * a little later, together with the time worked up to (only the latest
+   * reaches the database).
+   */
+  saveItems(hall: Hall, items: Items): void {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.itemsReady) return;
+    this.itemsOut.set(hall.key, items);
+    if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
+  }
+
+  /** Stores the things waiting to be stored now. */
+  flushItems(): void {
+    clearTimeout(this.itemsTimer);
+    this.itemsTimer = 0;
+    const user = this.user;
+    if (!user || !this.itemsOut.size) return;
+    const changes: Record<string, unknown> = {};
+    for (const [key, items] of this.itemsOut) {
+      changes[`items/${user.uid}/${key}`] = items.some((v) => v !== 0) ? encodeItems(items) : null;
+      if (this.clockReady) changes[`clock/${user.uid}/${key}`] = serverTimestamp();
+    }
+    this.itemsOut.clear();
+    update(ref(db), changes).catch((error) => console.error(error));
+  }
+
+  /** The player's people worked on one of their halls up to now. */
+  saveClock(hall: Hall): void {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.clockReady) return;
+    set(ref(db, `clock/${user.uid}/${hall.key}`), serverTimestamp()).catch((error) => console.error(error));
+  }
+
+  /**
+   * Time away from one of the player's halls was caught up on: everything it
+   * changed is stored in one write, with the time it is worked up to.
+   */
+  saveCatchUp(hall: Hall, after: CaughtUp): void {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) return;
+    const changes: Record<string, unknown> = {};
+    if (after.changed.zones && this.zonesReady) changes[`zones/${user.uid}/${hall.key}`] = encodeZones(after.zones);
+    if (after.changed.felled && this.forestReady) changes[`forest/${user.uid}/${hall.key}`] = encodeFelled(after.felled);
+    if (this.itemsReady) {
+      this.itemsOut.delete(hall.key);
+      changes[`items/${user.uid}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
+    }
+    if (this.clockReady) changes[`clock/${user.uid}/${hall.key}`] = serverTimestamp();
+    this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
+    update(ref(db), changes).catch((error) => console.error(error));
+  }
+
   /** Sets how many workers one of the player's working buildings wants (0 to SLOTS). */
   async setStaff(hall: Hall, anchor: number, count: number): Promise<void> {
     const user = this.user;
@@ -166,22 +262,6 @@ export class Game {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
     await set(ref(db, `zones/${user.uid}/${hall.key}`), grid.some((v) => v !== 0) ? encodeZones(grid) : null);
-  }
-
-  /**
-   * Lays (or clears) road around one of the player's own halls: stores the
-   * new grid and pays ROAD_COST gold for each of the `added` new road cells
-   * in the same write. Rejects if the database says no.
-   */
-  async saveRoads(hall: Hall, grid: ZoneGrid, added: number): Promise<void> {
-    const user = this.user;
-    const me = this.me;
-    if (!user || !me || hall.uid !== user.uid) throw new Error('Not your town hall');
-    const changes: Record<string, unknown> = {
-      [`zones/${user.uid}/${hall.key}`]: grid.some((v) => v !== 0) ? encodeZones(grid) : null,
-    };
-    if (added > 0) changes[`countries/${user.uid}/gold`] = me.gold - ROAD_COST * added;
-    await update(ref(db), changes);
   }
 
   /**
@@ -223,19 +303,21 @@ export class Game {
         color,
         inner,
         nick: user.displayName || this.nick,
-        gold: START_GOLD,
         capital: key,
         created: serverTimestamp(),
       },
     });
   }
 
-  /** Removes every country and town hall, and their zones, felled trees and slots. Only the admin is allowed to by the database rules. */
+  /** Removes every country and town hall, and their zones, felled trees, slots, things and times. Only the admin is allowed to by the database rules. */
   async wipe(): Promise<void> {
     const all: Record<string, null> = { halls: null, countries: null };
     if (this.zonesReady) all.zones = null;
     if (this.forestReady) all.forest = null;
     if (this.staffReady) all.staff = null;
+    if (this.itemsReady) all.items = null;
+    if (this.clockReady) all.clock = null;
+    this.itemsOut.clear();
     await update(ref(db), all);
   }
 
@@ -256,6 +338,13 @@ export class Game {
     this.staff.clear();
     this.forestReady = false;
     this.staffReady = false;
+    this.items.clear();
+    this.itemTexts.clear();
+    this.clocks.clear();
+    this.itemsReady = false;
+    this.clockReady = false;
+    this.heard = { zones: false, forest: false, staff: false, items: false, clock: false };
+    this.itemsOut.clear();
     this.loaded = { halls: false, countries: false };
     this.user = user;
     this.nick = user ? user.displayName || emailToNick(user.email) : '';
@@ -315,6 +404,7 @@ export class Game {
           }
           this.zoneTexts = texts;
           this.zonesReady = true;
+          this.heard.zones = true;
           this.emit();
         },
         (error) => {
@@ -322,6 +412,7 @@ export class Game {
           console.warn('Zones are not available:', error);
           if (this.user === user) {
             this.zonesReady = false;
+            this.heard.zones = true;
             this.emit();
           }
         },
@@ -346,12 +437,14 @@ export class Game {
           }
           this.forestTexts = texts;
           this.forestReady = true;
+          this.heard.forest = true;
           this.emit();
         },
         (error) => {
           console.warn('Felled trees are not available:', error);
           if (this.user === user) {
             this.forestReady = false;
+            this.heard.forest = true;
             this.emit();
           }
         },
@@ -365,12 +458,67 @@ export class Game {
             for (const [key, slots] of Object.entries(halls ?? {})) this.staff.set(`${uid}/${key}`, decodeStaff(slots));
           }
           this.staffReady = true;
+          this.heard.staff = true;
           this.emit();
         },
         (error) => {
           console.warn('Worker slots are not available:', error);
           if (this.user === user) {
             this.staffReady = false;
+            this.heard.staff = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'items'),
+        (snapshot) => {
+          const before = new Map(this.items);
+          const texts = new Map<string, string>();
+          this.items.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, text] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const old = before.get(id);
+              // An unchanged hall keeps its array, so other players' towns only take things up when they change.
+              const items = old && this.itemTexts.get(id) === text ? old : decodeItems(text);
+              if (!items) continue;
+              this.items.set(id, items);
+              texts.set(id, text as string);
+            }
+          }
+          this.itemTexts = texts;
+          this.itemsReady = true;
+          this.heard.items = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Things on the ground are not available:', error);
+          if (this.user === user) {
+            this.itemsReady = false;
+            this.heard.items = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'clock'),
+        (snapshot) => {
+          this.clocks.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, at] of Object.entries(halls ?? {})) if (typeof at === 'number') this.clocks.set(`${uid}/${key}`, at);
+          }
+          this.clockReady = true;
+          this.heard.clock = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Work times are not available:', error);
+          if (this.user === user) {
+            this.clockReady = false;
+            this.heard.clock = true;
             this.emit();
           }
         },

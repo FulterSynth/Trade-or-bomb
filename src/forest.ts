@@ -3,7 +3,7 @@ import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
 import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn } from './trees';
-import { ZONE_SIDE } from './zones';
+import { keepsTrees, treeMask, ZONE_SIDE } from './zones';
 
 // The trees, drawn close up. Painting thousands of little trees every frame
 // would be far too slow, so they are painted once into square pictures of
@@ -277,6 +277,7 @@ export class TreeLayer {
     const col0 = wtx * n;
     const row0 = ty * n;
     const near = halls.filter((h) => deps.includes(h.key));
+    const masks = near.map((h) => treeMask(h.zones));
     const painter = new TreePainter();
     for (let r = Math.max(0, row0 - 1); r <= Math.min(GRID_ROWS - 1, row0 + n); r++) {
       for (let c = col0 - 1; c <= col0 + n; c++) {
@@ -286,12 +287,13 @@ export class TreeLayer {
         const grown = treeCount(col, r, byte);
         if (!grown) continue;
         let count = grown;
-        for (const hall of near) {
+        for (let k = 0; k < near.length; k++) {
+          const hall = near[k];
           const dc = wrapDx(col - hall.col);
           const dr = r - hall.row;
           if (Math.abs(dc) > R || Math.abs(dr) > R) continue;
           const i = (dr + R) * ZONE_SIDE + dc + R;
-          count = standing(grown, dc, dr, hall.zones ? hall.zones[i] : 0, hall.felled ? hall.felled[i] : 0);
+          count = standing(grown, dc, dr, keepsTrees(masks[k], i), hall.felled ? hall.felled[i] : 0);
           break;
         }
         const k = treesOn(col, r, byte, grown, count, trees);

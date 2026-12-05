@@ -292,11 +292,12 @@ export function treesOn(col: number, row: number, byte: number, grown: number, c
 
 /**
  * Trees left standing on a cell of a country, at (dc, dr) from its hall's
- * middle cell: none where a zone, road or building is (`zone` not 0) or in
- * the clearing round the hall, and fewer where some were felled.
+ * middle cell: none where something was built (`keeps` false, see
+ * treeMask) or in the clearing round the hall, and fewer where some were
+ * felled.
  */
-export function standing(grown: number, dc: number, dr: number, zone: number, felled: number): number {
-  if (zone !== 0 || (Math.abs(dc) <= CLEARING && Math.abs(dr) <= CLEARING)) return 0;
+export function standing(grown: number, dc: number, dr: number, keeps: boolean, felled: number): number {
+  if (!keeps || (Math.abs(dc) <= CLEARING && Math.abs(dr) <= CLEARING)) return 0;
   return Math.max(0, grown - felled);
 }
 

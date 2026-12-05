@@ -20,7 +20,7 @@ const firebaseConfig = {
  * (`npx firebase emulators:start --only auth,database --project demo-kovel`)
  * instead of the real game.
  */
-const useEmulator =
+export const useEmulator =
   ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).has('emulator');
 
 export const app = initializeApp(

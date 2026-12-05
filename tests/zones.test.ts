@@ -18,7 +18,7 @@ import {
   farmOf,
   farmWorked,
   FIELD,
-  FIELD_SOWN,
+  FIELD_TILLED,
   fieldsOf,
   HOME,
   HOME_BIG,
@@ -56,18 +56,18 @@ describe('zones', () => {
     const grid = new Uint8Array(ZONE_CELLS).map((_, i) => i % ZONE_KINDS);
     const text = encodeZones(grid);
     expect(text).toHaveLength(ZONE_CELLS);
-    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghijk');
+    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghijklmn');
     expect(decodeZones(text)).toEqual(grid);
     expect(decodeZones(text.slice(1))).toBeNull();
     for (const bad of ['A', '-', ' ']) expect(decodeZones(`${bad}${text.slice(1)}`)).toBeNull();
     // A kind from a newer version of the game reads as empty, and the rest of the grid stays.
-    const newer = decodeZones(`m${text.slice(1)}`);
+    const newer = decodeZones(`o${text.slice(1)}`);
     expect(newer?.[0]).toBe(0);
     expect(newer?.slice(1)).toEqual(grid.slice(1));
     expect(decodeZones(`k${text.slice(1)}`)?.[0]).toBe(SAWMILL);
     expect(decodeZones(`4${text.slice(1)}`)?.[0]).toBe(ROAD_PLAN);
     expect(decodeZones(`5${text.slice(1)}`)?.[0]).toBe(HOME);
-    expect(decodeZones(`h${text.slice(1)}`)?.[0]).toBe(FIELD_SOWN);
+    expect(decodeZones(`h${text.slice(1)}`)?.[0]).toBe(FIELD_TILLED);
     expect(decodeZones(42)).toBeNull();
   });
 
@@ -134,7 +134,7 @@ describe('zones', () => {
     expect(zoneCount(withoutFarm(farm, anchor), FARM_PART)).toBe(0);
     expect(withoutFarm(built, anchor)).toEqual(built);
     // No road through a farm.
-    expect(applyRoads(built, hall, [{ col: 1003, row: 495 }], false, 9, code).added).toBe(0);
+    expect(applyRoads(built, hall, [{ col: 1003, row: 495 }], false, code).added).toBe(0);
   });
 
   it('plans a sawmill of 2 × 2 on open flat land, builds it, and fells trees around it', () => {
@@ -185,11 +185,11 @@ describe('zones', () => {
     // Clearing them from B's window leaves A's fields alone; from A's window they go.
     expect(applyFields(fields, hall, { col0: 990, row0: 480, col1: 1010, row1: 500 }, b, true, code)).toEqual(fields);
     const sown = fields.slice();
-    sown[near[0]] = FIELD_SOWN;
+    sown[near[0]] = FIELD_TILLED;
     expect(fieldsOf(sown, a)).toHaveLength(near.length);
-    expect(zoneCount(applyFields(sown, hall, { col0: 990, row0: 480, col1: 1010, row1: 500 }, a, true, code), FIELD_SOWN)).toBe(0);
+    expect(zoneCount(applyFields(sown, hall, { col0: 990, row0: 480, col1: 1010, row1: 500 }, a, true, code), FIELD_TILLED)).toBe(0);
     // No road over fields.
-    expect(applyRoads(fields, hall, [{ col: 999, row: 490 }], false, 9, code).added).toBe(0);
+    expect(applyRoads(fields, hall, [{ col: 999, row: 490 }], false, code).added).toBe(0);
   });
 
   it('marks only flat land of the territory, around the town hall', () => {
@@ -252,7 +252,7 @@ describe('zones', () => {
     expect(zoneCount(grid, RESIDENTIAL)).toBe(0);
   });
 
-  it('plans road cell by cell, as far as the gold goes, over zones but not on water, homes or the hall', () => {
+  it('plans road cell by cell, over zones but not on water, homes or the hall', () => {
     const zones = applyZones(null, hall, { col0: 1003, row0: 500, col1: 1004, row1: 500 }, RESIDENTIAL, false, code);
     const line = cellsBetween({ col: 995, row: 500 }, { col: 1006, row: 503 });
     // Side by side: every step moves one cell along one axis.
@@ -262,27 +262,25 @@ describe('zones', () => {
       prev = c;
     }
     expect(prev).toEqual({ col: 1006, row: 503 });
-    const all = applyRoads(zones, hall, line, false, Infinity, code);
+    const all = applyRoads(zones, hall, line, false, code);
     const under = line.filter((c) => Math.abs(c.col - hall.col) <= 1 && Math.abs(c.row - hall.row) <= 1).length;
     expect(all.added).toBe(line.length - under);
-    // New road is a plan until builders build it.
-    expect(zoneAt(applyRoads(zones, hall, [{ col: 1004, row: 500 }], false, 1, code).grid, hall, 1004, 500)).toBe(ROAD_PLAN);
+    // New road is a plan until people tread it.
+    expect(zoneAt(applyRoads(zones, hall, [{ col: 1004, row: 500 }], false, code).grid, hall, 1004, 500)).toBe(ROAD_PLAN);
     expect(zoneCount(all.grid, ROAD_PLAN)).toBe(all.added);
     expect(roadCount(all.grid)).toBe(all.added);
-    // Built road is not planned again, and costs nothing more.
+    // Built road is not planned again.
     const built = all.grid.slice();
     const at = zoneIndex(hall, 996, 500);
     built[at] = ROAD;
-    expect(applyRoads(built, hall, line, false, Infinity, code).added).toBe(0);
+    expect(applyRoads(built, hall, line, false, code).added).toBe(0);
     expect(roadCount(built)).toBe(all.added);
     // No road over a home.
     const home = zones.slice();
     home[zoneIndex(hall, 1004, 500)] = HOME;
-    expect(applyRoads(home, hall, [{ col: 1004, row: 500 }], false, 1, code).added).toBe(0);
-    expect(applyRoads(zones, hall, [{ col: 1012, row: 500 }], false, 1, code).added).toBe(0);
-    const few = applyRoads(zones, hall, line, false, 3, code);
-    expect(few.added).toBe(3);
-    const cleared = applyRoads(built, hall, line, true, 0, code);
+    expect(applyRoads(home, hall, [{ col: 1004, row: 500 }], false, code).added).toBe(0);
+    expect(applyRoads(zones, hall, [{ col: 1012, row: 500 }], false, code).added).toBe(0);
+    const cleared = applyRoads(built, hall, line, true, code);
     expect(cleared.added).toBe(0);
     expect(roadCount(cleared.grid)).toBe(0);
     // Zones are not marked over road.

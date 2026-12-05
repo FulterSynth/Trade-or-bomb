@@ -1,0 +1,304 @@
+import { itemCount, type Items, LOG } from './items';
+import { cellAt, middle } from './routes';
+import { planSites, siteChanges, siteKey, type SitePlan } from './sites';
+import { doorCells, Stock, STORE_GROUND } from './stock';
+import { standing } from './trees';
+import { CHOP_TREE, jobCounts, type Jobs, PACE } from './work';
+import { type Building, keepsTrees, layoutOf, ROAD, ROAD_PLAN, sawReach, SLOTS, treeMask, ZONE_CELLS, type ZoneGrid } from './zones';
+
+// While nobody watches a country (its player away, their browser closed or
+// the tab hidden) its people go on working. Walking every step of every
+// person for hours would take far too long, so when the player is back
+// their browser reckons what got done meanwhile, job by job: builders clear
+// the ground and build, the workers of farms and sawmills till, sow and
+// fell, carriers stack things in the warehouses, and everyone treads the
+// planned road. It keeps to the rules the people themselves follow (what
+// gets built first, where things go down, that a full yard stops the work)
+// in steps of a few seconds of work, and stops as soon as there is nothing
+// left to do.
+
+/** The longest time away that is caught up on: a week. */
+export const MAX_AWAY = 7 * 24 * 3600;
+/** Share of a builder's or farm worker's time spent at work, the rest walking to it. */
+const EFF = 0.75;
+/** Cells of planned road one person treads into road a second, on average. */
+const TREAD_RATE = 0.005;
+/** Seconds to pick something up, and to put it down. */
+const HANDLE = 1;
+/** Most milliseconds the reckoning may take; whatever is left after that is not caught up on. */
+const BUDGET_MS = 400;
+
+/** A country as it was left. */
+export interface Away {
+  zones: ZoneGrid | null;
+  felled: Uint8Array | null;
+  items: Items | null;
+  /** Workers wanted in each working building's slots, by its north-west cell. */
+  staff: Map<number, number> | null;
+  jobs: Partial<Jobs> | null;
+  people: number;
+  /** Decides how people pair up into households (see planHomes). */
+  seed: number;
+  /** Trees growing on each cell, by index: before any were felled or cleared away, none outside the territory. */
+  grown: Uint8Array;
+  /** Open flat land, by index. */
+  flat: (i: number) => boolean;
+  /** The cell in front of the town hall's door. */
+  door: number;
+}
+
+/** The country after the time away. */
+export interface CaughtUp {
+  zones: ZoneGrid;
+  felled: Uint8Array;
+  items: Items;
+  changed: { zones: boolean; felled: boolean; items: boolean };
+  /** Seconds reckoned: the time away, or less when everything was done before it was over. */
+  seconds: number;
+  /** The time away (seconds, at most MAX_AWAY). */
+  away: number;
+}
+
+const dist = (a: number, b: number) => {
+  const [ax, ay] = middle(a);
+  const [bx, by] = middle(b);
+  return Math.hypot(ax - bx, ay - by);
+};
+
+/** What the people of a country got done in `seconds` while nobody watched. */
+export function catchUp(away: Away, seconds: number): CaughtUp {
+  const zones = away.zones ? away.zones.slice() : new Uint8Array(ZONE_CELLS);
+  const felled = away.felled ? away.felled.slice() : new Uint8Array(ZONE_CELLS);
+  const stock = new Stock();
+  if (away.items) stock.items = away.items.slice();
+  const [, carriers, builders, workers] = jobCounts(away.people, away.jobs);
+  const total = Math.max(0, Math.min(seconds, MAX_AWAY));
+  const tick = Math.max(5, Math.min(60, total / 3000));
+  const dcs = new Int8Array(ZONE_CELLS);
+  const drs = new Int8Array(ZONE_CELLS);
+  for (let i = 0; i < ZONE_CELLS; i++) [dcs[i], drs[i]] = cellAt(i);
+  let mask = treeMask(zones);
+  const trees = (i: number) => standing(away.grown[i], dcs[i], drs[i], keepsTrees(mask, i), felled[i]);
+  const things = (i: number) => itemCount(stock.items[i]);
+  const changed = { zones: false, felled: false, items: false };
+
+  let sites: SitePlan[] = [];
+  let mills: { b: Building; hands: number; reach: number[] }[] = [];
+  let farms: { b: Building; hands: number }[] = [];
+  let stores: number[] = [];
+  /** Seconds of work put in and not yet used up, by site (or `mill:<anchor>`, `carry`). */
+  const banks = new Map<string, number>();
+  /** Seconds of building done on each site whose ground is clear. */
+  const built = new Map<string, number>();
+  let dirty = true;
+  let treadBank = 0;
+
+  const refresh = () => {
+    dirty = false;
+    const layout = layoutOf(zones);
+    mask = treeMask(zones);
+    stock.lay(zones, away.flat, doorCells(layout, away.door));
+    stores = [];
+    for (let i = 0; i < ZONE_CELLS; i++) if (stock.ground[i] === STORE_GROUND) stores.push(i);
+    const going = sites
+      .filter((s) => s.kind === 'home' && built.has(siteKey(s.kind, s.anchor, s.w, s.h)))
+      .map((s) => ({ ...s, progress: (built.get(siteKey(s.kind, s.anchor, s.w, s.h)) ?? 0) / s.seconds }));
+    sites = planSites(zones, layout, away.people, away.flat, trees, things, away.seed, going);
+    // Builders start from the town hall: the nearest work first.
+    sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door));
+    // Workers fill the slots building by building.
+    let left = workers;
+    mills = [];
+    farms = [];
+    for (const b of layout.buildings) {
+      if ((b.kind !== 'farm' && b.kind !== 'sawmill') || b.planned) continue;
+      const hands = Math.min(left, SLOTS, away.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+      left -= hands;
+      if (!hands) continue;
+      if (b.kind === 'sawmill') mills.push({ b, hands, reach: sawReach(zones, b) });
+      else farms.push({ b, hands });
+    }
+  };
+
+  /** Puts `budget` seconds of work into a site: how many it took (none when nothing can be done there now). */
+  const workOn = (site: SitePlan, budget: number): number => {
+    const key = siteKey(site.kind, site.anchor, site.w, site.h);
+    let bank = (banks.get(key) ?? 0) + budget;
+    let did = false;
+    for (;;) {
+      // The ground first: trees felled, their logs and whatever lies there put down nearby.
+      const tree = site.cells.find((i) => trees(i) > 0);
+      const thing = tree === undefined ? site.cells.find((i) => things(i) > 0) : undefined;
+      const from = tree ?? thing;
+      if (from !== undefined) {
+        const kind = tree !== undefined ? LOG : stock.kind(from);
+        const [x, y] = middle(from);
+        const to = stock.dropNear(x, y, kind, trees, (i) => !site.cells.includes(i));
+        if (to < 0) break;
+        did = true;
+        const cost = (tree !== undefined ? CHOP_TREE : 0) + (2 * dist(from, to)) / PACE + 2 * HANDLE;
+        if (bank < cost) break;
+        bank -= cost;
+        if (tree !== undefined) {
+          felled[tree]++;
+          changed.felled = true;
+        } else stock.take(from);
+        stock.put(to, kind);
+        changed.items = true;
+        continue;
+      }
+      if (site.kind === 'clear') break;
+      did = true;
+      const done = built.get(key) ?? 0;
+      if (bank < site.seconds - done) {
+        built.set(key, done + bank);
+        bank = 0;
+        break;
+      }
+      for (const c of siteChanges(zones, site)) zones[c.index] = c.to;
+      changed.zones = true;
+      built.delete(key);
+      banks.delete(key);
+      dirty = true;
+      return budget;
+    }
+    banks.set(key, did ? bank : 0);
+    return did ? budget : 0;
+  };
+
+  /** The standing tree nearest a sawmill within its reach, or -1. */
+  const nearestTree = (mill: { b: Building; reach: number[] }, yardOnly: boolean): number => {
+    const x = mill.b.dc + mill.b.w / 2;
+    const y = mill.b.dr + mill.b.h / 2;
+    let best = -1;
+    let bestD = Infinity;
+    for (const i of mill.reach) {
+      if (trees(i) <= 0 || (yardOnly && !stock.inYard(mill.b, i))) continue;
+      const [mx, my] = middle(i);
+      const d = Math.hypot(mx - x, my - y);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  };
+
+  const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let t = 0;
+  for (; t < total; t += tick) {
+    if (dirty) refresh();
+    const h = Math.min(tick, total - t);
+    let busy = false;
+
+    // Builders: the nearest site with room first, a few on each.
+    let hands = builders * h * EFF;
+    for (const site of sites) {
+      if (hands <= 1e-6 || dirty) break;
+      if (site.kind === 'field' || site.kind === 'sow') continue;
+      const used = workOn(site, Math.min(hands, Math.min(site.room, builders) * h * EFF));
+      hands -= used;
+      if (used) busy = true;
+    }
+
+    // Farm workers: their own farm's fields, one each at a time.
+    for (const farm of farms) {
+      let left = farm.hands * h * EFF;
+      for (const site of sites) {
+        if (left <= 1e-6 || dirty) break;
+        if (site.farm !== farm.b.anchor) continue;
+        const used = workOn(site, Math.min(left, h * EFF));
+        left -= used;
+        if (used) busy = true;
+      }
+    }
+
+    // Sawmills: the nearest tree, its log laid down by the sawmill while there is room.
+    for (const mill of mills) {
+      const key = `mill:${mill.b.anchor}`;
+      let bank = (banks.get(key) ?? 0) + mill.hands * h;
+      let did = false;
+      for (;;) {
+        // With the yard full, its own trees are cleared first and those logs go wherever there is room.
+        let to = stock.yardOf(mill.b, LOG, trees);
+        const tree = nearestTree(mill, to < 0);
+        if (tree >= 0 && to < 0) to = stock.dropNear(middle(tree)[0], middle(tree)[1], LOG, trees, (i) => i !== tree);
+        if (tree < 0 || to < 0) break;
+        did = true;
+        const cost = CHOP_TREE + (2 * dist(tree, to)) / PACE + 2 * HANDLE;
+        if (bank < cost) break;
+        bank -= cost;
+        felled[tree]++;
+        stock.put(to, LOG);
+        changed.felled = changed.items = true;
+      }
+      banks.set(key, did ? bank : 0);
+      if (did) busy = true;
+    }
+
+    // Carriers: whatever lies nearest a warehouse with room goes there.
+    if (carriers > 0 && stores.length) {
+      let bank = (banks.get('carry') ?? 0) + carriers * h;
+      let did = false;
+      for (;;) {
+        let from = -1;
+        let to = -1;
+        let bestD = Infinity;
+        for (let i = 0; i < ZONE_CELLS; i++) {
+          if (!stock.items[i] || stock.ground[i] === STORE_GROUND) continue;
+          const kind = stock.kind(i);
+          for (const j of stores) {
+            if (stock.room(j, kind, trees(j)) <= 0) continue;
+            const d = dist(i, j) - (stock.items[j] ? 1.2 : 0);
+            if (d < bestD) {
+              bestD = d;
+              from = i;
+              to = j;
+            }
+          }
+        }
+        if (from < 0) break;
+        did = true;
+        const kind = stock.kind(from);
+        const cost = (2 * dist(from, to)) / PACE + 2 * HANDLE;
+        const n = Math.min(stock.count(from), stock.room(to, kind, 0), Math.floor(bank / cost));
+        if (n <= 0) break;
+        for (let k = 0; k < n; k++) stock.put(to, stock.take(from));
+        bank -= n * cost;
+        changed.items = true;
+      }
+      banks.set('carry', did ? bank : 0);
+      if (did) busy = true;
+    }
+
+    // Planned road clear of trees and things is trodden into road, nearest the town hall first.
+    const road = () => {
+      let best = -1;
+      let bestD = Infinity;
+      for (let i = 0; i < ZONE_CELLS; i++) {
+        if (zones[i] !== ROAD_PLAN || trees(i) || things(i)) continue;
+        const d = dist(i, away.door);
+        if (d < bestD) {
+          bestD = d;
+          best = i;
+        }
+      }
+      return best;
+    };
+    if (away.people > 0 && road() >= 0) {
+      busy = true;
+      treadBank += away.people * h * TREAD_RATE;
+      for (let i = road(); treadBank >= 1 && i >= 0; i = road()) {
+        treadBank -= 1;
+        zones[i] = ROAD;
+        changed.zones = true;
+        dirty = true;
+      }
+    } else treadBank = 0;
+
+    if (!busy) break;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - started > BUDGET_MS) break;
+  }
+  return { zones, felled, items: stock.items, changed, seconds: Math.min(total, t), away: total };
+}

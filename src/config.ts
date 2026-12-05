@@ -87,8 +87,6 @@ export const CHUNK_COLS = GRID_COLS / CLAIM_CHUNK;
 export const CHUNK_ROWS = GRID_ROWS / CLAIM_CHUNK;
 /** Two halls must be at least this far apart (squared, in cells) so their territories never share a cell. */
 export const MIN_HALL_DIST2 = (2 * TERRITORY_RADIUS + 1) ** 2 + 1;
-/** Gold in a new country's treasury. */
-export const START_GOLD = 1000;
 /** The player who may wipe the whole map. */
 export const ADMIN_NICK = 'Fulter';
 

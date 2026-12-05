@@ -12,9 +12,11 @@ import {
   spotIn,
   workSpot,
 } from './buildings';
-import { TERRITORY_R2 } from './config';
-import { planHomes, random } from './homes';
+import { TERRITORY_R2, TERRITORY_RADIUS } from './config';
+import { random } from './homes';
+import { itemCount, itemKind, type Items, LOG, STACK } from './items';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
+import { type CaughtUp, catchUp } from './offline';
 import {
   cellAt,
   cellIndex,
@@ -31,78 +33,78 @@ import {
   smooth,
   underHall,
 } from './routes';
+import { type CellChange, planSites, siteChanges, siteKey, type SitePlan } from './sites';
+import { doorCells, Stock, STORE_GROUND } from './stock';
 import { standing } from './trees';
+import { BUILDING, CHOP_TREE, hashString, type Job, jobCounts, PACE, population, TRANSPORT, TREADS, UNEMPLOYED, WORKERS } from './work';
 import {
   type Building,
   farmOf,
-  FIELD,
   FIELD_SOWN,
-  footprint,
-  HOME_PART,
-  homeKind,
-  homeRoom,
+  keepsTrees,
   type Layout,
   layoutOf,
-  RESIDENTIAL,
   ROAD,
   ROAD_PLAN,
-  SAWMILL,
-  SAWMILL_PLAN,
   sawReach,
   SLOTS,
+  treeMask,
   ZONE_CELLS,
   type ZoneGrid,
 } from './zones';
 
+export {
+  BASE_PEOPLE,
+  BUILD_CELL,
+  BUILDING,
+  CHOP_TREE,
+  hashString,
+  type Job,
+  jobCounts,
+  type Jobs,
+  MAX_PEOPLE,
+  population,
+  setCrowd,
+  SOW_FIELD,
+  TILL_FIELD,
+  TRANSPORT,
+  TREADS,
+  UNEMPLOYED,
+  WORKERS,
+} from './work';
+export type { CellChange } from './sites';
+
 // People: the population of a country, each one walking about on their own.
 // The four founders arrive in a jeep with no job. The player gives jobs in the
 // town hall window, and people take a new job on in the town hall itself:
-// they walk in and come out as builders, carriers or workers. Builders build
-// planned road and farms, and homes on residential plots for whoever has no
-// home yet; carriers take goods from the town hall to shops and building
-// sites; workers work in shops (or in the town hall), or in the slots of a
-// farm (tilling its fields) or a sawmill (felling the trees around it and
-// carrying the logs in); the unemployed stroll about. They cross open land
-// and woods wherever they like, but take roads when they have somewhere to
-// be, and go inside buildings, where they are hidden under the roof. They
+// they walk in and come out as builders, carriers or workers. Builders fell
+// the trees and carry off whatever lies where something is to stand, then
+// build planned farms and sawmills, and homes on residential plots for
+// whoever has no home yet; carriers take what lies about to the warehouses;
+// workers work in shops (or in the town hall), or in the slots of a farm
+// (tilling its fields, sowing those marked to sow) or a sawmill (felling the
+// trees around it and laying the logs down by it). Everything is carried one
+// thing at a time and goes down on the ground, up to six on a cell: a
+// workplace keeps nothing inside, and with no room left by it its work waits
+// for the carriers. The unemployed stroll about. Planned road becomes road as
+// people tread it. They cross open land and woods wherever they like, but
+// take roads when they have somewhere to be, go round whatever lies on the
+// ground, and go inside buildings, where they are hidden under the roof. They
 // see each other coming: they keep to the right of someone coming the other
 // way, go round whoever stands in their way or walks slower, let those
 // coming from their right go first, and wait for whoever is coming out of a
 // door before they go in.
 //
 // Every player's browser runs its own copy, so people only look the same
-// for everyone in broad strokes; what lasts (a finished road, a new home, a
-// sown field) is stored by the owner's browser and reaches everyone through
-// the database.
+// for everyone in broad strokes; what lasts (a finished building, a trodden
+// road, a felled tree, things moved about) is stored by the owner's browser
+// and reaches everyone through the database. While the owner is away their
+// browser catches up on the work when they come back (see offline.ts).
 
-/** Jobs, in the order of the town hall window: 0 unemployed, 1 transport, 2 building, 3 workers. */
-export type Job = 0 | 1 | 2 | 3;
-export const UNEMPLOYED = 0;
-export const TRANSPORT = 1;
-export const BUILDING = 2;
-export const WORKERS = 3;
-
-/** How many people the player has put to each job (the rest are unemployed). */
-export interface Jobs {
-  transport: number;
-  build: number;
-  work: number;
-}
-
-/** A new country's four founders. */
-export const BASE_PEOPLE = 4;
-/** The most people the database lets a job have. */
-export const MAX_PEOPLE = 60;
 /** The town hall, as somebody's home or a building to be inside. */
 export const HALL = -1;
 /** Not inside any building. */
 const NOWHERE = -2;
-/** Seconds of one person's work: a cell of road, a cell of a building (a home or a farm), and a field. */
-export const BUILD_ROAD = 10;
-export const BUILD_CELL = 15;
-export const TILL_FIELD = 10;
-/** Seconds of one person's work to fell a tree. */
-export const CHOP_TREE = 10;
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
 export const PERSON_RADIUS = 0.115;
 /** How close two people come before they step out of each other's way. */
@@ -110,6 +112,8 @@ const PERSONAL_SPACE = 2 * PERSON_RADIUS + 0.03;
 /** How far apart people mean to pass each other, and how far ahead (seconds) they look for whoever they would run into. */
 const PASSING = PERSONAL_SPACE + 0.05;
 const LOOK_AHEAD = 1.6;
+/** How far off (squared, cells) people look out for others at all. */
+const SEE2 = 2.6;
 /** How far out of doors people step off the line they walk to get by (cells either side), and how fast they step aside (cells a second). */
 const SIDE_ROOM = 0.36;
 const SIDE_PACE = 0.9;
@@ -120,61 +124,33 @@ const INDOOR_ROOM = 0.2;
 /** How far before a door whoever goes in waits while someone comes out of it, and for how long at most (seconds). */
 const DOOR_WAIT = 0.6;
 const DOOR_PATIENCE = 10;
-/** Walking pace in cells a second: on open land, on a road (a tenth faster), and indoors. */
-const PACE = 1;
+/** Walking pace in cells a second: on a road (a tenth faster), and indoors. */
 const ROAD_PACE = 1.1 * PACE;
 const INDOOR_PACE = 0.6 * PACE;
 /** Ways planned per country per step, so a busy moment is spread over a few frames. */
-const PLANS_PER_STEP = 6;
+const PLANS_PER_STEP = 5;
 /** A finished building site waits this long for the database to say so before builders take it on again. */
 const CONFIRM_SECONDS = 30;
-/** Most builders on one building site. */
-const MAX_CREW = 4;
-
-/**
- * People in a country: its four founders. Homes give them somewhere to live;
- * they do not bring more people.
- */
-export function population(): number {
-  return BASE_PEOPLE;
-}
-
-/**
- * How many of `total` people do each job: [unemployed, transport, building,
- * workers]. Jobs asked for beyond the people there are go unfilled, the last
- * ones first. Until the player shares jobs out, everyone is unemployed.
- */
-export function jobCounts(total: number, jobs: Partial<Jobs> | null | undefined): [number, number, number, number] {
-  let left = total;
-  const take = (n: unknown) => {
-    const want = typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
-    const got = Math.min(left, want);
-    left -= got;
-    return got;
-  };
-  const transport = take(jobs?.transport);
-  const build = take(jobs?.build);
-  const work = take(jobs?.work);
-  return [left, transport, build, work];
-}
-
-export function hashString(text: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
+/** Seconds a cell that could not be reached is left alone. */
+const SKIP_SECONDS = 20;
+/** People are sorted into squares this many cells wide, to find who is near someone without looking at everyone. */
+const BUCKET = 1.7;
+const MARGIN = TERRITORY_RADIUS + 5;
+const BUCKETS = Math.ceil((2 * MARGIN + 1) / BUCKET);
+/** The owner's browser: time away (seconds) from when the country was last stored, and between two steps (a hidden tab), worth catching up on. */
+const AWAY_SECONDS = 60;
+const HIDDEN_SECONDS = 15;
+/** The owner's browser stores things moved about at most this often, and the time worked up to this often (seconds). */
+const ITEMS_EVERY = 2;
+const CLOCK_EVERY = 30;
 
 /** A person to draw: where (cells, relative to the hall's centre cell's corner), their job, what they do. */
 export interface Walker {
   x: number;
   y: number;
   job: Job;
-  /** Carrying goods, or a log. */
-  carry: boolean;
-  log: boolean;
+  /** What they carry (a kind of thing, 0 nothing). */
+  load: number;
   /** Building, working a field or felling a tree. */
   work: boolean;
   /** Fades in when they first appear. */
@@ -193,11 +169,22 @@ export interface HomeSite {
   progress: number;
 }
 
+/** A working building's slots: its north-west cell and size, the workers there now and those wanted, and whether its work waits for room to put things down. */
+export interface Post {
+  anchor: number;
+  kind: 'farm' | 'sawmill';
+  w: number;
+  h: number;
+  workers: number;
+  want: number;
+  stalled: boolean;
+}
+
 /** A country as it should be drawn at a moment. */
 export interface TownView {
   /** Everyone, out of doors and in. */
   walkers: Walker[];
-  /** Work under way: a cell of road or a field by its cell, a farm or sawmill by its north-west cell → share done (0–1). */
+  /** Work under way: a field or a cell of planned road being trodden by its cell, a farm or sawmill by its north-west cell → share done (0–1). */
   progress: Map<number, number>;
   /** Homes the builders will put up, and how far along they are. */
   homeSites: HomeSite[];
@@ -205,13 +192,10 @@ export interface TownView {
   jeep: JeepView | null;
   /** Which side of the town hall its door is on. */
   door: Side;
-}
-
-/** A change to a hall's grid: cell `index` turns from `from` to `to`. */
-export interface CellChange {
-  index: number;
-  from: number;
-  to: number;
+  /** What lies on each cell. */
+  items: Items;
+  /** The working buildings and their workers. */
+  posts: Post[];
 }
 
 type Then =
@@ -221,8 +205,8 @@ type Then =
   | { kind: 'build'; site: string }
   | { kind: 'idle'; stay: number }
   | { kind: 'tend'; stay: number }
-  | { kind: 'pickup' }
-  | { kind: 'drop' }
+  | { kind: 'pickup'; cell: number }
+  | { kind: 'drop'; cell: number }
   | { kind: 'chop'; cell: number };
 
 interface Walk {
@@ -281,46 +265,57 @@ interface Person {
   /** The building they are in or going into, and their place in it. */
   place: number;
   spot: number;
-  carry: boolean;
-  /** Carrying a log from a tree they felled to their sawmill. */
-  log: boolean;
+  /** What they carry (a kind of thing, 0 nothing), and the cells held for them to take it from and to put it down on (-1: none). */
+  load: number;
+  from: number;
+  to: number;
+  /** The cell they last stepped onto (they tread planned road). */
+  cell: number;
   /** Trips since they last rested (carriers), and whether they come from work (workers). */
   loops: number;
   worked: boolean;
   alpha: number;
 }
 
-interface Site {
-  kind: 'road' | 'home' | 'farm' | 'sawmill' | 'field';
-  /** The cell (road, a field) or the north-west cell (a building), and its size in cells. */
-  anchor: number;
-  dc: number;
-  dr: number;
-  w: number;
-  h: number;
-  /** Seconds of one person's work it takes, and the share done. */
-  seconds: number;
+/** A piece of work on the ground as it goes. */
+interface Site extends SitePlan {
+  /** Share done once the ground is clear. */
   progress: number;
-  /** Who works on it, and how many can at once. */
+  /** Who works on it. */
   by: number[];
-  room: number;
   /** When it was finished here (0: not yet), and until when nobody takes it on (it could not be reached). */
   doneAt: number;
   skipUntil: number;
-  /** A field: the farm (its north-west cell) whose worker tills it; -1 for anything else. */
-  farm: number;
 }
 
 /** What a Town needs to know about its country. */
 export interface TownData {
   zones: ZoneGrid | null;
-  jobs: Partial<Jobs> | null;
+  jobs: Partial<import('./work').Jobs> | null;
   /** When the country was founded (server milliseconds), if known. */
   founded: number | null;
   /** Trees felled on each cell of the hall's square, if any were. */
   felled?: Uint8Array | null;
   /** Workers wanted in each working building's slots, by its north-west cell. */
   staff?: Map<number, number> | null;
+  /** What lies on each cell (undefined: not known yet; null: nothing anywhere). */
+  items?: Items | null;
+  /** Changes when the owner's browser has to take up the stored things again (after catching up on time away). */
+  itemsEpoch?: number;
+  /** When the owner's browser last stored the country's work (server milliseconds; null: never; undefined: not known yet). */
+  clock?: number | null;
+  /** False until everything stored about the country has loaded: until then nobody touches things or trees. */
+  ready?: boolean;
+}
+
+/** What the owner's browser does with the work of its people besides finished sites and felled trees. */
+export interface TownHooks {
+  /** Things were moved about: what lies where now. */
+  onItems?: (items: Items) => void;
+  /** The work is done up to now (stored as the time the country was last worked on). */
+  onClock?: () => void;
+  /** Time away was caught up on: all it changed, to store in one go. */
+  onCatchUp?: (after: CaughtUp) => void;
 }
 
 /** Where trees grow: how many on a cell of the map, and what the owner's browser does when one is felled. */
@@ -330,27 +325,28 @@ export interface Woods {
 }
 const NO_WOODS: Woods = { grown: () => 0, felled: () => {} };
 
-const siteKey = (kind: Site['kind'], anchor: number, w = 1, h = 1) => `${kind}:${anchor}:${w}x${h}`;
-
 /**
  * The people of one country, stepped forward in time as it is drawn. `owner`
- * is set in the browser of the country's player: only there do finished
- * building sites get stored, through `onComplete`.
+ * is set in the browser of the country's player: only there does their work
+ * get stored, through `onComplete`, `woods` and `hooks`.
  */
 export class Town {
   private people: Person[] = [];
   private data: TownData = { zones: null, jobs: null, founded: null };
   private ground: Ground;
+  /** Trees were felled or things moved: the ground is worked out again before the next step (ways already planned stay). */
+  private groundStale = false;
   private layout: Layout = layoutOf(null);
   private landVersion = -1;
-  /** Changes with the ground; walks planned on an older one are planned again. */
+  /** Changes with the zones; walks planned on an older one are planned again. */
   private version = 0;
   private sites = new Map<string, Site>();
   private homes: Building[] = [];
   private shops: Building[] = [];
-  private roads: number[] = [];
-  /** Each farm's fields (by the farm's north-west cell): marked and sown. */
-  private fields = new Map<number, { marked: number[]; sown: number[] }>();
+  /** Cells of planned road, for people to tread. */
+  private planned: number[] = [];
+  /** Each farm's sown fields (by the farm's north-west cell), to tend. */
+  private fields = new Map<number, number[]>();
   private clock = 0;
   private lastMs = 0;
   private started = false;
@@ -358,14 +354,41 @@ export class Town {
   private rand: () => number;
   private jeep: JeepPlan | null = null;
   private skipped = false;
+  /** Per cell: open flat land, and the trees growing there before any were cleared away or felled (none outside the territory). */
+  private flat = new Uint8Array(ZONE_CELLS);
+  private rawGrown = new Uint8Array(ZONE_CELLS);
   /** Trees per cell: how many grow there (where nothing is built), and how many still stand. */
   private grownAt = new Uint8Array(ZONE_CELLS);
   private wood = new Uint8Array(ZONE_CELLS);
   /** Trees felled here and not yet in the database: per cell, how many, the database's count then, and when. */
   private cuts = new Map<number, { n: number; base: number; at: number }>();
-  /** Tree cells a sawmill worker is felling (or on the way to), by who; and cells left for a while, out of reach. */
+  /** Tree cells someone is felling (or on the way to), by who; and cells left for a while, out of reach. */
   private chops = new Map<number, number>();
-  private skipTrees = new Map<number, number>();
+  private skipCells = new Map<number, number>();
+  /** What lies on the ground, and what is on its way. */
+  private readonly stock = new Stock();
+  private itemsEpoch = -1;
+  private lastItems: Items | null | undefined = undefined;
+  /** The owner's browser: things moved since they were last reported, and when they were. */
+  private itemsDirty = false;
+  private itemsReported = 0;
+  /** Steps onto each cell of planned road, and the cells trodden into road waiting for the database to say so (when they were). */
+  private treads = new Uint8Array(ZONE_CELLS);
+  private trodden = new Map<number, number>();
+  /** The owner's browser: time away caught up on, and when the time worked up to was last stored. */
+  private caught = false;
+  private clockAt = 0;
+  /** Jobs and slots are shared out again at the latest by then, or at once when something changed. */
+  private settleAt = 0;
+  private unsettled = true;
+  /** Per person (by id) each step: how far inside a building, and how much they are held up by others (1: not at all). */
+  private depths = new Float32Array(0);
+  private slows = new Float32Array(0);
+  /** People by square: the first in each, and the next in the same one. */
+  private readonly head = new Int32Array(BUCKETS * BUCKETS);
+  private next = new Int32Array(0);
+  private nearby = new Int32Array(64);
+  private readonly treesFn = (i: number) => this.treesAt(i);
 
   constructor(
     readonly hall: { key: string; col: number; row: number },
@@ -373,6 +396,7 @@ export class Town {
     private readonly code: (col: number, row: number) => number,
     private readonly onComplete: (changes: CellChange[]) => void = () => {},
     private readonly woods: Woods = NO_WOODS,
+    private readonly hooks: TownHooks = {},
   ) {
     this.rand = random(hashString(hall.key));
     this.ground = groundOf(hall, null, code);
@@ -385,77 +409,105 @@ export class Town {
 
   /** Brings the town in line with its country's data and the land under it. */
   sync(data: TownData, landVersion: number): void {
-    const changed = data.zones !== this.data.zones || (data.felled ?? null) !== (this.data.felled ?? null) || landVersion !== this.landVersion;
+    const before = this.data;
     this.data = data;
-    if (!changed) return;
+    if (data.jobs !== before.jobs || data.staff !== before.staff) this.unsettled = true;
+    this.takeItems();
+    const land = landVersion !== this.landVersion;
+    const zonesChanged = data.zones !== before.zones || land;
+    if (!zonesChanged && (data.felled ?? null) === (before.felled ?? null)) return;
     this.landVersion = landVersion;
-    this.countTrees();
-    this.ground = groundOf(this.hall, data.zones, this.code, (i) => this.wood[i]);
+    this.countTrees(land);
+    if (!zonesChanged) {
+      // Only trees were felled: the ground under them changes, and the ways people walk stay as planned.
+      this.groundStale = true;
+      return;
+    }
+    this.ground = this.groundNow();
+    this.groundStale = false;
     this.version++;
+    this.unsettled = true;
     const zones = data.zones;
     const layout = (this.layout = layoutOf(zones));
     this.homes = layout.buildings.filter((b) => b.kind === 'home');
     this.shops = layout.buildings.filter((b) => b.kind === 'shop');
-    this.roads = [];
+    this.stock.lay(zones, (i) => this.flat[i] === 1, doorCells(layout, this.ground.door.cell));
+    this.planned = [];
     this.fields = new Map();
-    const sites = new Map<string, Site>();
-    const keep = (kind: Site['kind'], anchor: number, w: number, h: number, seconds: number, room: number, farm = -1) => {
-      const key = siteKey(kind, anchor, w, h);
-      const [dc, dr] = cellAt(anchor);
-      sites.set(key, this.sites.get(key) ?? { kind, anchor, dc, dr, w, h, seconds, progress: 0, by: [], room, doneAt: 0, skipUntil: 0, farm });
-    };
-    for (const b of layout.buildings) {
-      if (b.kind === 'sawmill' && b.planned) keep('sawmill', b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
-      if (b.kind !== 'farm') continue;
-      if (b.planned) keep('farm', b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
-      else this.fields.set(b.anchor, { marked: [], sown: [] });
-    }
-    const free = new Uint8Array(ZONE_CELLS);
+    for (const b of layout.buildings) if (b.kind === 'farm' && !b.planned) this.fields.set(b.anchor, []);
     for (let i = 0; i < ZONE_CELLS; i++) {
       const kind = zones ? zones[i] : 0;
-      if (kind === ROAD) this.roads.push(i);
-      else if (kind === ROAD_PLAN) keep('road', i, 1, 1, BUILD_ROAD, 1);
-      else if (kind === RESIDENTIAL && this.ground.cost[i]) free[i] = 1;
-      else if (kind === FIELD || kind === FIELD_SOWN) {
-        const farm = farmOf(layout, i);
-        const field = farm >= 0 ? this.fields.get(layout.buildings[farm].anchor) : undefined;
-        if (!field) continue;
-        if (kind === FIELD_SOWN) field.sown.push(i);
-        else {
-          field.marked.push(i);
-          keep('field', i, 1, 1, TILL_FIELD, 1, layout.buildings[farm].anchor);
-        }
+      if (kind === ROAD_PLAN) this.planned.push(i);
+      else {
+        this.treads[i] = 0;
+        if (kind !== ROAD) this.trodden.delete(i);
+      }
+      if (kind === FIELD_SOWN) {
+        const k = farmOf(layout, i);
+        if (k >= 0) this.fields.get(layout.buildings[k].anchor)?.push(i);
       }
     }
-    // Homes go up for whoever has none: those under way carry on while they
-    // are still needed and their plots are still open, and the rest are
-    // planned on the plots nearest the town hall.
-    let need = Math.max(0, population() - this.homes.reduce((n, b) => n + homeRoom(b), 0));
-    const going = [...this.sites.values()].filter((s) => s.kind === 'home' && s.progress > 0).sort((a, b) => b.progress - a.progress);
-    for (const s of going) {
-      const cells = footprint(s.anchor, s.w, s.h);
-      if (!cells || s.w * s.h > need || cells.some((i) => !free[i])) continue;
-      for (const i of cells) free[i] = 0;
-      need -= s.w * s.h;
-      sites.set(siteKey('home', s.anchor, s.w, s.h), s);
-    }
-    for (const plan of planHomes(free, need, hashString(this.hall.key))) {
-      keep('home', plan.anchor, plan.w, plan.h, BUILD_CELL * plan.w * plan.h, Math.min(MAX_CREW, plan.w * plan.h));
+    for (const [i] of this.trodden) if (zones?.[i] === ROAD) this.trodden.delete(i);
+    const going = [...this.sites.values()].filter((s) => s.kind === 'home' && s.progress > 0);
+    const plans = planSites(
+      zones,
+      layout,
+      population(),
+      (i) => this.ground.cost[i] > 0,
+      this.treesFn,
+      (i) => this.stock.count(i),
+      hashString(this.hall.key),
+      going,
+    );
+    const sites = new Map<string, Site>();
+    for (const plan of plans) {
+      const key = siteKey(plan.kind, plan.anchor, plan.w, plan.h);
+      sites.set(key, this.sites.get(key) ?? { ...plan, progress: 0, by: [], doneAt: 0, skipUntil: 0 });
     }
     this.sites = sites;
     this.house();
   }
 
-  /** How many trees grow and stand on each cell, from the land, the zones and the felled trees. */
-  private countTrees(): void {
+  /** The ground as it is now: the zones, the trees standing and the things lying about. */
+  private groundNow(): Ground {
+    return groundOf(this.hall, this.data.zones, this.code, this.treesFn, (i) => this.stock.count(i));
+  }
+
+  /**
+   * Takes up the things stored in the database: in the owner's browser once
+   * (and again after catching up on time away), since from then on its own
+   * people move them; elsewhere whenever they change.
+   */
+  private takeItems(): void {
+    const items = this.data.items;
+    if (items === undefined) return;
+    if (this.owner) {
+      const epoch = this.data.itemsEpoch ?? 0;
+      if (epoch === this.itemsEpoch) return;
+      this.itemsEpoch = epoch;
+    } else if (items === this.lastItems) return;
+    this.lastItems = items;
+    this.stock.items = items ? items.slice() : new Uint8Array(ZONE_CELLS);
+    this.groundStale = true;
+  }
+
+  /** How many trees grow and stand on each cell, from the land, the zones and the felled trees (`land`: the land changed too). */
+  private countTrees(land: boolean): void {
     const zones = this.data.zones;
     const felled = this.data.felled ?? null;
+    const mask = treeMask(zones);
     for (let i = 0; i < ZONE_CELLS; i++) {
       const [dc, dr] = cellAt(i);
-      const zone = zones ? zones[i] : 0;
-      const grown = zone === 0 && dc * dc + dr * dr <= TERRITORY_R2 ? this.woods.grown(this.hall.col + dc, this.hall.row + dr) : 0;
-      this.grownAt[i] = standing(grown, dc, dr, zone, 0);
-      this.wood[i] = standing(grown, dc, dr, zone, felled ? felled[i] : 0);
+      if (land) {
+        const col = this.hall.col + dc;
+        const row = this.hall.row + dr;
+        this.rawGrown[i] = dc * dc + dr * dr <= TERRITORY_R2 ? this.woods.grown(col, row) : 0;
+        const code = this.code(col, row);
+        this.flat[i] = code >= 1 && code <= 3 ? 1 : 0;
+      }
+      const keeps = keepsTrees(mask, i);
+      this.grownAt[i] = standing(this.rawGrown[i], dc, dr, keeps, 0);
+      this.wood[i] = standing(this.rawGrown[i], dc, dr, keeps, felled ? felled[i] : 0);
     }
     // Trees felled here that the database has counted by now.
     for (const [i, cut] of this.cuts) if ((felled ? felled[i] : 0) >= cut.base + cut.n) this.cuts.delete(i);
@@ -479,6 +531,59 @@ export class Town {
     return n;
   }
 
+  /** Things lying on a cell. */
+  itemsAt(i: number): number {
+    return this.stock.count(i);
+  }
+
+  /** Things of each kind kept in the warehouses and lying about elsewhere, and how many more the warehouses take. */
+  stores(): { kept: number[]; loose: number[]; room: number } {
+    const { kept, loose } = this.stock.totals();
+    let room = 0;
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.stock.ground[i] === STORE_GROUND && !this.treesAt(i)) room += STACK - this.stock.count(i);
+    return { kept, loose, room };
+  }
+
+  /** Things lying round a working building (on its yard, two cells deep). */
+  yardCount(anchor: number): number {
+    const b = this.building(anchor);
+    if (!b) return 0;
+    let n = 0;
+    for (let dr = b.dr - 2; dr < b.dr + b.h + 2; dr++) {
+      for (let dc = b.dc - 2; dc < b.dc + b.w + 2; dc++) {
+        const i = cellIndex(dc, dr);
+        if (i >= 0 && this.layout.at[i] < 0) n += this.stock.count(i);
+      }
+    }
+    return n;
+  }
+
+  /** No room left round the sawmill at `anchor` for one more log, and no trees there to clear for some (with trees left to fell): its work waits for the carriers. */
+  yardFull(anchor: number): boolean {
+    const b = this.building(anchor);
+    return !!b && this.stalled(b);
+  }
+
+  /** A sawmill's yard is full of logs while there are trees left to fell. */
+  private stalled(b: Building): boolean {
+    if (this.stock.yardOf(b, LOG, this.treesFn) >= 0) return false;
+    let yardTrees = false;
+    let trees = false;
+    for (const i of sawReach(this.data.zones, b)) {
+      if (this.treesAt(i) <= 0) continue;
+      trees = true;
+      if (this.stock.inYard(b, i)) yardTrees = true;
+    }
+    return trees && !yardTrees;
+  }
+
+  /** People who carry things for a living now. */
+  get carriers(): number {
+    let n = 0;
+    for (const p of this.people) if (p.job === TRANSPORT) n++;
+    return n;
+  }
+
   /** Steps the town forward to `nowMs` (server milliseconds). */
   advance(nowMs: number): void {
     if (!this.started) {
@@ -488,19 +593,27 @@ export class Town {
       this.settle(nowMs);
       return;
     }
-    // Long gaps (a hidden tab, a country out of view) are not caught up on.
-    let dt = Math.min(2, Math.max(0, (nowMs - this.lastMs) / 1000));
+    const gap = Math.max(0, (nowMs - this.lastMs) / 1000);
     this.lastMs = nowMs;
+    if (this.owner) this.catchUpIfDue(nowMs, gap);
+    // Long gaps elsewhere (a country out of view) are not caught up on.
+    let dt = Math.min(2, gap);
     while (dt > 1e-4) {
       const h = Math.min(0.1, dt);
       dt -= h;
       this.clock += h;
       this.plans = 0;
+      if (this.groundStale) {
+        this.ground = this.groundNow();
+        this.groundStale = false;
+      }
       this.settle(nowMs);
       for (const p of this.people) this.step(p, h);
+      this.measure();
       this.steer(h);
       this.makeRoom(h);
     }
+    if (this.owner) this.report();
   }
 
   /** The founding is cut short: the jeep is gone and its passengers stand by the door. */
@@ -533,8 +646,7 @@ export class Town {
         x: p.x + p.ox + p.cx,
         y: p.y + p.oy + p.cy,
         job: p.job,
-        carry: p.carry,
-        log: p.log,
+        load: p.load,
         work: p.doing.kind === 'build' || p.doing.kind === 'tend' || p.doing.kind === 'chop',
         alpha: p.alpha,
         inside: Math.min(1, this.depth(p.x, p.y) / 0.12),
@@ -547,7 +659,8 @@ export class Town {
       if (site.kind === 'home') homeSites.push({ anchor: site.anchor, w: site.w, h: site.h, progress: site.progress });
       else if (site.progress > 0) progress.set(site.anchor, site.progress);
     }
-    return { walkers, progress, homeSites, jeep: this.jeepView(nowMs), door: this.ground.door.side };
+    for (const i of this.planned) if (this.treads[i]) progress.set(i, Math.min(1, this.treads[i] / TREADS));
+    return { walkers, progress, homeSites, jeep: this.jeepView(nowMs), door: this.ground.door.side, items: this.stock.items, posts: this.posts() };
   }
 
   /** How many people live here now. */
@@ -574,8 +687,24 @@ export class Town {
     return n;
   }
 
-  /** Everyone by id: where they are, their job and the one they are given, their home and workplace, and whether they are indoors (for tests). */
-  snapshot(): { id: number; x: number; y: number; job: Job; want: Job; home: number; farm: number; inside: boolean; work: boolean; chop: number; log: boolean }[] {
+  /** Every working building with the workers in its slots now and those wanted, in building order. */
+  posts(): Post[] {
+    const workers = new Map<number, number>();
+    for (const p of this.people) if (p.farm >= 0 && p.job === WORKERS) workers.set(p.farm, (workers.get(p.farm) ?? 0) + 1);
+    const staff = this.data.staff;
+    const out: Post[] = [];
+    for (const b of this.layout.buildings) {
+      if ((b.kind !== 'farm' && b.kind !== 'sawmill') || b.planned) continue;
+      const want = Math.min(SLOTS, staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+      // A sawmill with trees to fell and no room left round it for the logs.
+      const stalled = b.kind === 'sawmill' && want > 0 && this.stalled(b);
+      out.push({ anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled });
+    }
+    return out;
+  }
+
+  /** Everyone by id: where they are, their job and the one they are given, their home and workplace, what they do and carry (for tests). */
+  snapshot(): { id: number; x: number; y: number; job: Job; want: Job; home: number; farm: number; inside: boolean; work: boolean; chop: number; load: number }[] {
     return this.people.map((p) => ({
       id: p.id,
       x: p.x,
@@ -587,7 +716,7 @@ export class Town {
       inside: this.depth(p.x, p.y) > 0,
       work: p.doing.kind === 'build' || p.doing.kind === 'tend' || p.doing.kind === 'chop',
       chop: p.doing.kind === 'chop' ? p.doing.cell : -1,
-      log: p.log,
+      load: p.load,
     }));
   }
 
@@ -623,6 +752,74 @@ export class Town {
     return b ? roomOf(b.dc, b.dr, boxOf(b)) : null;
   };
 
+  // Time away, and storing what was done
+
+  /**
+   * In the owner's browser: once everything stored has loaded, the time since
+   * the country was last worked on is caught up on, and so is any long gap
+   * between two steps (a hidden tab).
+   */
+  private catchUpIfDue(nowMs: number, gap: number): void {
+    if (!this.caught) {
+      if (this.data.ready === false) return;
+      this.caught = true;
+      const clock = this.data.clock;
+      const away = typeof clock === 'number' ? (nowMs - clock) / 1000 : 0;
+      if (away > AWAY_SECONDS) this.catchUp(away);
+      this.clockAt = this.clock;
+      this.hooks.onClock?.();
+      return;
+    }
+    if (gap > HIDDEN_SECONDS) this.catchUp(gap);
+  }
+
+  /** Works out what got done in `seconds` while nobody watched, and starts everyone afresh on the country as it is now. */
+  private catchUp(seconds: number): void {
+    const felled = this.data.felled ? this.data.felled.slice() : new Uint8Array(ZONE_CELLS);
+    for (const [i, cut] of this.cuts) felled[i] = Math.max(felled[i], Math.min(4, cut.base + cut.n));
+    const after = catchUp(
+      {
+        zones: this.data.zones,
+        felled,
+        items: this.stock.items,
+        staff: this.data.staff ?? null,
+        jobs: this.data.jobs,
+        people: population(),
+        seed: hashString(this.hall.key),
+        grown: this.rawGrown,
+        flat: (i) => this.flat[i] === 1,
+        door: this.ground.door.cell,
+      },
+      seconds,
+    );
+    if (!after.changed.zones && !after.changed.felled && !after.changed.items) return;
+    this.stock.items = after.items;
+    this.stock.forget();
+    this.chops.clear();
+    for (const p of this.people) {
+      p.from = -1;
+      p.to = -1;
+      this.release(p);
+    }
+    this.groundStale = true;
+    this.itemsDirty = false;
+    this.hooks.onCatchUp?.(after);
+  }
+
+  /** In the owner's browser: things moved about are reported now and then, and so is the time worked up to. */
+  private report(): void {
+    if (!this.caught) return;
+    if (this.itemsDirty && this.clock - this.itemsReported >= ITEMS_EVERY) {
+      this.itemsDirty = false;
+      this.itemsReported = this.clock;
+      this.hooks.onItems?.(this.stock.items.slice());
+    }
+    if (this.clock - this.clockAt >= CLOCK_EVERY) {
+      this.clockAt = this.clock;
+      this.hooks.onClock?.();
+    }
+  }
+
   // Population, homes and jobs
 
   private planJeep(nowMs: number): void {
@@ -643,7 +840,14 @@ export class Town {
       this.people.push(p);
       added = true;
     }
-    if (added) this.house();
+    if (added) {
+      this.house();
+      this.unsettled = true;
+    }
+    // Jobs and slots change rarely: shared out again when they do, and once a second besides.
+    if (!this.unsettled && this.clock < this.settleAt) return;
+    this.unsettled = false;
+    this.settleAt = this.clock + 1;
     this.assign(jobCounts(target, this.data.jobs));
     this.staffing();
     for (const p of this.people) {
@@ -661,7 +865,7 @@ export class Town {
       } else if (d.kind === 'walk' && d.goal < 0) {
         // Out of the jeep or through a doorway: they carry on, and do not stay long where they are going.
         if (d.then.kind === 'stay') d.then.stay = Math.min(d.then.stay, 0.4 + this.rand());
-      } else {
+      } else if (!p.load) {
         this.release(p);
         this.think(p);
       }
@@ -717,9 +921,10 @@ export class Town {
         filled.set(p.farm, n + 1);
       }
     }
+    let k = 0;
     for (const post of posts) {
-      for (const p of workers) {
-        if ((filled.get(post.anchor) ?? 0) >= post.want) break;
+      for (; k < workers.length && (filled.get(post.anchor) ?? 0) < post.want; k++) {
+        const p = workers[k];
         if (hands.has(p)) continue;
         hands.set(p, post.anchor);
         filled.set(post.anchor, (filled.get(post.anchor) ?? 0) + 1);
@@ -729,23 +934,24 @@ export class Town {
       const farm = hands.get(p) ?? -1;
       if (farm === p.farm) continue;
       p.farm = farm;
-      p.log = false;
-      // Off a field of another farm or a tree of another sawmill, or off to the new workplace.
+      // Off a field of another farm or a tree of another sawmill, or off to the new workplace (with whatever they carry put down first).
       const d = p.doing;
       const site = d.kind === 'build' ? this.sites.get(d.site) : d.kind === 'walk' && d.then.kind === 'build' ? this.sites.get(d.then.site) : undefined;
       const chopping = d.kind === 'chop' || (d.kind === 'walk' && d.then.kind === 'chop');
-      if (site?.kind === 'field' || chopping || d.kind === 'tend' || (d.kind === 'idle' && p.job === WORKERS)) {
-        this.release(p);
-        this.idle(p, 0.2 + this.rand() * 0.5);
-      }
+      if (site?.farm !== undefined && site.farm >= 0) this.drop(p);
+      else if (chopping || d.kind === 'tend' || (d.kind === 'idle' && p.job === WORKERS)) this.drop(p);
     }
+  }
+
+  /** Lets go of what a person was at and has them decide again in a moment. */
+  private drop(p: Person): void {
+    this.release(p);
+    this.idle(p, 0.2 + this.rand() * 0.5);
   }
 
   /** Takes on the job they are given (in the town hall). */
   private change(p: Person): void {
     p.job = p.want;
-    p.carry = false;
-    p.log = false;
     p.loops = 0;
     p.worked = false;
     this.release(p);
@@ -754,16 +960,18 @@ export class Town {
   /** Who lives where: everyone keeps their home while it stands, and those without one move into homes with room. */
   private house(): void {
     const room = new Map<number, number>();
-    for (const h of this.homes) room.set(h.anchor, homeRoom(h));
+    for (const h of this.homes) room.set(h.anchor, homeRoomOf(h));
     for (const p of this.people) {
       const left = room.get(p.home);
       if (left) room.set(p.home, left - 1);
       else p.home = HALL;
     }
+    let k = 0;
     for (const p of this.people) {
       if (p.home !== HALL) continue;
-      const home = this.homes.find((h) => (room.get(h.anchor) ?? 0) > 0);
-      if (!home) break;
+      while (k < this.homes.length && !room.get(this.homes[k].anchor)) k++;
+      if (k >= this.homes.length) break;
+      const home = this.homes[k];
       room.set(home.anchor, room.get(home.anchor)! - 1);
       p.home = home.anchor;
     }
@@ -793,8 +1001,10 @@ export class Town {
       doing: { kind: 'idle', until: 0 },
       place: NOWHERE,
       spot: -1,
-      carry: false,
-      log: false,
+      load: 0,
+      from: -1,
+      to: -1,
+      cell: -1,
       loops: 0,
       worked: false,
       alpha: 1,
@@ -818,13 +1028,21 @@ export class Town {
     return p;
   }
 
-  /** Lets go of the building site, field or tree a person had. */
+  /** Lets go of the building site, field or tree a person had, and of the things and places held for them. */
   private release(p: Person): void {
     for (const site of this.sites.values()) {
       const k = site.by.indexOf(p.id);
       if (k >= 0) site.by.splice(k, 1);
     }
     for (const [cell, id] of this.chops) if (id === p.id) this.chops.delete(cell);
+    if (p.from >= 0) {
+      this.stock.unclaim(p.from);
+      p.from = -1;
+    }
+    if (p.to >= 0) {
+      this.stock.unhold(p.to);
+      p.to = -1;
+    }
   }
 
   // What people do
@@ -878,7 +1096,7 @@ export class Town {
     p.oy += (ty - p.oy) * k;
   }
 
-  /** A sawmill worker felled the tree they were at: counted (by the owner's browser), and the log goes to the sawmill. */
+  /** Someone felled the tree they were at: counted (by the owner's browser), and they pick up its log to put it down. */
   private fell(p: Person, cell: number): void {
     this.chops.delete(cell);
     const felled = this.data.felled ? this.data.felled[cell] : 0;
@@ -888,7 +1106,8 @@ export class Town {
       cut.at = this.clock;
     } else this.cuts.set(cell, { n: 1, base: felled, at: this.clock });
     if (this.owner) this.woods.felled(cell, this.grownAt[cell]);
-    p.log = true;
+    p.load = LOG;
+    this.groundStale = true;
     this.think(p);
   }
 
@@ -898,17 +1117,8 @@ export class Town {
     site.doneAt = this.clock;
     const zones = this.data.zones;
     if (!this.owner || !zones) return;
-    const changes: CellChange[] = [];
-    if (site.kind === 'road') changes.push({ index: site.anchor, from: ROAD_PLAN, to: ROAD });
-    else if (site.kind === 'field') changes.push({ index: site.anchor, from: FIELD, to: FIELD_SOWN });
-    else if (site.kind === 'farm') changes.push({ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 2 });
-    else if (site.kind === 'sawmill') changes.push({ index: site.anchor, from: SAWMILL_PLAN, to: SAWMILL });
-    else {
-      for (const i of footprint(site.anchor, site.w, site.h) ?? []) {
-        changes.push({ index: i, from: RESIDENTIAL, to: i === site.anchor ? homeKind(site.w, site.h) : HOME_PART });
-      }
-    }
-    this.onComplete(changes);
+    const changes = siteChanges(zones, site);
+    if (changes.length) this.onComplete(changes);
   }
 
   private move(p: Person, walk: Walk, h: number): void {
@@ -918,10 +1128,11 @@ export class Town {
     // Easing off over the last few steps, and speeding up gently from a standstill.
     target *= Math.min(1, 0.35 + this.toGo(p, walk) / 0.5);
     // Slower, or waiting, for whoever is in the way (see steer).
-    target *= this.slow.get(p.id) ?? 1;
+    const slow = this.slows[p.id] ?? 1;
+    target *= slow;
     p.speed += (target - p.speed) * Math.min(1, h * 5);
     // Creeping on at the least, unless they wait for someone.
-    let left = Math.max((this.slow.get(p.id) ?? 1) < 0.05 ? 0 : 0.05, p.speed) * h;
+    let left = Math.max(slow < 0.05 ? 0 : 0.05, p.speed) * h;
     while (left > 1e-6 && walk.at < walk.path.length) {
       const [x, y] = walk.path[walk.at];
       const dx = x - p.x;
@@ -955,11 +1166,70 @@ export class Town {
         left = 0;
       }
     }
+    // Planned road is trodden into road by the people walking it.
+    const now = cellOfPoint(p.x, p.y);
+    if (now !== p.cell) {
+      p.cell = now;
+      if (now >= 0 && !indoors) this.tread(now);
+    }
     if (walk.at >= walk.path.length) this.arrive(p, walk.then);
   }
 
-  /** How much each walker is held up by others, by id (missing: not at all): set by steer, used by move. */
-  private readonly slow = new Map<number, number>();
+  /** Someone stepped onto a cell: planned road clear of trees and things counts the step, and enough of them make it road (stored by the owner's browser). */
+  private tread(i: number): void {
+    const zones = this.data.zones;
+    if (!zones || zones[i] !== ROAD_PLAN || this.treesAt(i) > 0 || this.stock.count(i) > 0) return;
+    if (this.treads[i] < 255) this.treads[i]++;
+    if (this.treads[i] < TREADS || !this.owner) return;
+    const at = this.trodden.get(i);
+    if (at !== undefined && this.clock - at < CONFIRM_SECONDS) return;
+    this.trodden.set(i, this.clock);
+    this.onComplete([{ index: i, from: ROAD_PLAN, to: ROAD }]);
+  }
+
+  /** Works out, before people make way for each other, how far inside a building each one is and which square they are in. */
+  private measure(): void {
+    const n = this.people.length;
+    if (this.depths.length !== n) {
+      this.depths = new Float32Array(n);
+      this.slows = new Float32Array(n).fill(1);
+      this.next = new Int32Array(n);
+    }
+    this.head.fill(-1);
+    for (let i = 0; i < n; i++) {
+      const p = this.people[i];
+      this.depths[i] = this.depth(p.x, p.y);
+      const b = this.bucket(p.x + p.ox + p.cx, p.y + p.oy + p.cy);
+      this.next[i] = this.head[b];
+      this.head[b] = i;
+    }
+  }
+
+  private bucket(x: number, y: number): number {
+    const bx = Math.max(0, Math.min(BUCKETS - 1, Math.floor((x + MARGIN) / BUCKET)));
+    const by = Math.max(0, Math.min(BUCKETS - 1, Math.floor((y + MARGIN) / BUCKET)));
+    return by * BUCKETS + bx;
+  }
+
+  /** The people in the squares around a point (into `this.nearby`): how many. */
+  private around(x: number, y: number): number {
+    const bx = Math.max(0, Math.min(BUCKETS - 1, Math.floor((x + MARGIN) / BUCKET)));
+    const by = Math.max(0, Math.min(BUCKETS - 1, Math.floor((y + MARGIN) / BUCKET)));
+    let n = 0;
+    for (let yy = Math.max(0, by - 1); yy <= Math.min(BUCKETS - 1, by + 1); yy++) {
+      for (let xx = Math.max(0, bx - 1); xx <= Math.min(BUCKETS - 1, bx + 1); xx++) {
+        for (let j = this.head[yy * BUCKETS + xx]; j >= 0; j = this.next[j]) {
+          if (n >= this.nearby.length) {
+            const more = new Int32Array(this.nearby.length * 2);
+            more.set(this.nearby);
+            this.nearby = more;
+          }
+          this.nearby[n++] = j;
+        }
+      }
+    }
+    return n;
+  }
 
   /**
    * People see each other coming and make way, each by what they see, the
@@ -975,9 +1245,9 @@ export class Town {
    */
   private steer(h: number): void {
     const people = this.people;
-    this.slow.clear();
     const n = people.length;
-    const depth = people.map((p) => this.depth(p.x, p.y));
+    const depth = this.depths;
+    this.slows.fill(1);
     // Who is coming out of a door: the point in front of it their walk ends at.
     const leaving: Point[] = [];
     for (const q of people) if (q.doing.kind === 'walk' && q.doing.then.kind === 'out' && q.alpha >= 0.05) leaving.push(q.doing.end);
@@ -1016,13 +1286,15 @@ export class Town {
       let want = habit;
       let kWay = 1;
       let soonest = Infinity;
-      for (let j = 0; j < n; j++) {
+      const count = this.around(px, py);
+      for (let m = 0; m < count; m++) {
+        const j = this.nearby[m];
         const q = people[j];
         if (j === i || q.alpha < 0.05 || depth[j] > 0 !== inside) continue;
         const qx = q.x + q.ox + q.cx - px;
         const qy = q.y + q.oy + q.cy - py;
         const d2 = qx * qx + qy * qy;
-        if (d2 > 2.6) continue;
+        if (d2 > SEE2) continue;
         const ahead = qx * ux + qy * uy;
         // Whoever is behind them minds them, not the other way round.
         if (ahead < -0.05) continue;
@@ -1077,7 +1349,7 @@ export class Town {
         k = 1;
         if (p.held > patience + 1.5) p.held = 0;
       }
-      if (k < 1) this.slow.set(p.id, k);
+      this.slows[p.id] = k;
       want = Math.max(-room, Math.min(room, want));
       // No room (a doorway): straight onto the line they walk.
       p.side = Math.max(-room, Math.min(room, p.side));
@@ -1102,7 +1374,7 @@ export class Town {
   private makeRoom(h: number): void {
     const n = this.people.length;
     if (n < 2) return;
-    const inside = this.people.map((p) => this.depth(p.x, p.y) > 0);
+    const inside = this.depths;
     const touching = new Uint8Array(n);
     const k = Math.min(1, h * 12);
     // Twice over, so a crowd sorts itself out too.
@@ -1110,9 +1382,14 @@ export class Town {
       for (let i = 0; i < n; i++) {
         const a = this.people[i];
         if (a.alpha < 0.05) continue;
-        for (let j = i + 1; j < n; j++) {
+        const ax = a.x + a.ox + a.cx;
+        const ay = a.y + a.oy + a.cy;
+        const count = this.around(ax, ay);
+        for (let m = 0; m < count; m++) {
+          const j = this.nearby[m];
+          if (j <= i) continue;
           const b = this.people[j];
-          if (b.alpha < 0.05 || inside[i] !== inside[j]) continue;
+          if (b.alpha < 0.05 || inside[i] > 0 !== inside[j] > 0) continue;
           let dx = a.x + a.ox + a.cx - (b.x + b.ox + b.cx);
           let dy = a.y + a.oy + a.cy - (b.y + b.oy + b.cy);
           const d2 = dx * dx + dy * dy;
@@ -1151,7 +1428,7 @@ export class Town {
         p.cy -= p.cy * back;
       }
       // Indoors there is little room to step aside.
-      const most = inside[i] ? 0.06 : 0.36;
+      const most = inside[i] > 0 ? 0.06 : 0.36;
       const len = Math.hypot(p.cx, p.cy);
       if (len > most) {
         p.cx *= most / len;
@@ -1168,8 +1445,6 @@ export class Town {
           this.idle(p, 1);
           break;
         }
-        // A log brought to the sawmill goes on its pile.
-        if (b?.kind === 'sawmill') p.log = false;
         // In through the door to a free place inside.
         const spot = this.takeSpot(p, then.building);
         let path: Point[];
@@ -1210,16 +1485,59 @@ export class Town {
           this.think(p);
         }
         break;
-      case 'pickup':
-        p.carry = true;
-        this.idle(p, 0.8);
+      case 'pickup': {
+        p.speed = 0;
+        const cell = then.cell;
+        const mine = p.from === cell;
+        if (mine) {
+          this.stock.unclaim(cell);
+          p.from = -1;
+        }
+        // Their own thing, or one nobody else has come for.
+        const kind = !p.load && (mine || this.stock.free(cell) > 0) ? this.stock.take(cell) : 0;
+        if (kind) {
+          p.load = kind;
+          this.moved();
+        } else if (p.to >= 0) {
+          this.stock.unhold(p.to);
+          p.to = -1;
+        }
+        this.idle(p, kind ? 0.5 : 0.3);
         break;
-      case 'drop':
-        p.carry = false;
-        p.loops++;
-        this.idle(p, 0.8);
+      }
+      case 'drop': {
+        p.speed = 0;
+        const cell = then.cell;
+        const held = p.to === cell;
+        const put = p.load > 0 && this.fits(cell, p.load, held) && this.stock.put(cell, p.load);
+        if (held) {
+          this.stock.unhold(cell);
+          p.to = -1;
+        }
+        if (put) {
+          p.load = 0;
+          p.loops++;
+          this.moved();
+        }
+        this.idle(p, put ? 0.5 : 0.3);
         break;
+      }
     }
+  }
+
+  /** Something was picked up or put down: the owner's browser reports it, and people go round it from now on. */
+  private moved(): void {
+    this.itemsDirty = true;
+    this.groundStale = true;
+  }
+
+  /** Whether one more thing of `kind` still goes down on a cell, a place held there for it (`held`) or not. */
+  private fits(i: number, kind: number, held: boolean): boolean {
+    const s = this.stock;
+    if (!s.ground[i] || this.treesAt(i) > 0) return false;
+    const v = s.items[i];
+    if (itemCount(v) && itemKind(v) !== kind) return false;
+    return itemCount(v) + s.incoming[i] - (held ? 1 : 0) < STACK;
   }
 
   /** Out of a building through its door, to stand in front of it. */
@@ -1258,6 +1576,15 @@ export class Town {
     p.doing = { kind: 'idle', until: this.clock + seconds };
   }
 
+  /** Whether a cell is left alone for now (it could not be reached). */
+  private skipping(i: number): boolean {
+    const until = this.skipCells.get(i);
+    if (until === undefined) return false;
+    if (until > this.clock) return true;
+    this.skipCells.delete(i);
+    return false;
+  }
+
   /** Decides what a person does next. */
   private think(p: Person): void {
     p.place = NOWHERE;
@@ -1267,18 +1594,33 @@ export class Town {
       this.idle(p, 0.1 + this.rand() * 0.2);
       return;
     }
+    // Whatever they carry, they put down first.
+    if (p.load) {
+      this.deliver(p);
+      return;
+    }
+    // Places held for a plan that came to nothing are let go.
+    if (p.from >= 0) {
+      this.stock.unclaim(p.from);
+      p.from = -1;
+    }
+    if (p.to >= 0) {
+      this.stock.unhold(p.to);
+      p.to = -1;
+    }
     if (p.want !== p.job) {
       // Off to the town hall to take on the new job; with no way in, they take it on where they are.
       if (this.enterHall(p, 1 + this.rand() * 1.2)) return;
       this.change(p);
     }
     const r = this.rand();
-    switch (p.job) {
+    // Until everything stored about the country has loaded, nobody touches the trees or the things lying about.
+    const job = this.data.ready === false ? UNEMPLOYED : p.job;
+    switch (job) {
       case BUILDING: {
-        const claimed = this.claim(p, false);
-        if (claimed) {
-          if (this.goWork(p, claimed)) return;
-          this.idle(p, 1);
+        const site = this.claim(p, -1);
+        if (site) {
+          if (!this.goWork(p, site)) this.idle(p, 1);
           return;
         }
         if (r < 0.6) this.rest(p, 4 + this.rand() * 6);
@@ -1286,34 +1628,15 @@ export class Town {
         return;
       }
       case TRANSPORT: {
-        if (p.loops >= 3 + (p.id % 3)) {
+        if (p.loops >= 8 + (p.id % 4)) {
           p.loops = 0;
-          this.rest(p, 5 + this.rand() * 5);
+          this.rest(p, 4 + this.rand() * 4);
           return;
         }
-        if (!p.carry) {
-          const door = this.ground.door;
-          if (!this.go(p, door.cell, door.out, { kind: 'pickup' })) this.stroll(p, 3);
-          return;
-        }
-        // Goods for the shops, or for builders at work.
-        const busy = [...this.sites.values()].filter((s) => s.by.length && s.kind !== 'field');
-        let ok = false;
-        if (this.shops.length) {
-          const shop = this.shops[Math.floor(r * this.shops.length)];
-          ok = this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'drop' });
-        } else if (busy.length) {
-          const site = busy[Math.floor(r * busy.length)];
-          const at: Point = site.kind === 'road' ? middle(site.anchor) : [site.dc + site.w / 2, site.dr + site.h - 0.3];
-          ok = this.go(p, cellOfPoint(at[0], at[1]), at, { kind: 'drop' });
-        } else {
-          const to = this.roads.length ? this.roads[Math.floor(r * this.roads.length)] : this.near(p, 6);
-          ok = to >= 0 && this.go(p, to, middle(to), { kind: 'drop' });
-        }
-        if (!ok) {
-          p.carry = false;
-          this.idle(p, 1);
-        }
+        if (this.haul(p)) return;
+        // Nothing to carry: a rest, or a look around.
+        if (r < 0.4) this.rest(p, 4 + this.rand() * 4);
+        else this.stroll(p, 3);
         return;
       }
       case WORKERS: {
@@ -1336,9 +1659,11 @@ export class Town {
         return;
       }
       default: {
-        if (r < 0.5) this.stroll(p, 6);
-        else if (r < 0.72) this.rest(p, 6 + this.rand() * 6);
-        else if (r < 0.86) {
+        // Planned road is walked, and so trodden into road.
+        if (r < 0.35 && this.walkRoad(p)) return;
+        if (r < 0.6) this.stroll(p, 6);
+        else if (r < 0.76) this.rest(p, 6 + this.rand() * 6);
+        else if (r < 0.88) {
           // Over to the town hall square.
           const spot = this.near(p, 0, 3);
           if (spot < 0 || !this.go(p, spot, jitter(middle(spot), this.rand), { kind: 'idle', stay: 3 + this.rand() * 3 })) this.stroll(p, 6);
@@ -1350,18 +1675,98 @@ export class Town {
     }
   }
 
+  /** Puts down what a person carries: held a place for and walking there, or waiting with it while there is none. */
+  private deliver(p: Person): void {
+    let to = p.to;
+    if (to >= 0 && !this.fits(to, p.load, true)) {
+      this.stock.unhold(to);
+      to = p.to = -1;
+    }
+    if (to < 0) {
+      to = this.placeFor(p);
+      if (to >= 0) {
+        this.stock.hold(to, p.load);
+        p.to = to;
+      }
+    }
+    if (to >= 0 && this.goNextTo(p, to, { kind: 'drop', cell: to })) return;
+    if (to >= 0) {
+      this.stock.unhold(to);
+      p.to = -1;
+      this.skipCells.set(to, this.clock + SKIP_SECONDS);
+    }
+    // Nowhere to put it down for now: they wait with it, and try again.
+    this.idle(p, 1.5 + this.rand());
+  }
+
   /**
-   * A day on the farm: tilling and sowing the farm's marked fields one by
-   * one, and once they are all sown, tending the crops and working in the
-   * barn, with a rest at home now and then. False when there is no farm.
+   * Where a person puts down what they carry: a carrier on a warehouse's
+   * ground, a sawmill's worker by the sawmill (nowhere when that is full:
+   * the work waits), anyone else on the nearest open ground.
+   */
+  private placeFor(p: Person): number {
+    const open = (i: number) => !this.skipping(i);
+    if (p.job === TRANSPORT) {
+      const to = this.stock.nearest(p.x, p.y, p.load, this.treesFn, (i) => this.stock.ground[i] === STORE_GROUND && open(i), 1.2);
+      if (to >= 0) return to;
+    }
+    const mill = p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
+    if (mill?.kind === 'sawmill') {
+      // By the sawmill; a log from clearing its yard of trees, when the yard is full, goes wherever there is room.
+      const to = this.stock.yardOf(mill, p.load, this.treesFn);
+      if (to >= 0) return to;
+    }
+    return this.stock.dropNear(p.x, p.y, p.load, this.treesFn, open);
+  }
+
+  /** A carrier sets off for the nearest thing lying about that a warehouse has room for; false when there is none. */
+  private haul(p: Person): boolean {
+    const skip = (i: number) => this.skipping(i);
+    for (let tries = 0; tries < 3; tries++) {
+      const from = this.stock.looseNear(p.x, p.y, skip);
+      if (from < 0) return false;
+      const kind = this.stock.kind(from);
+      const [x, y] = middle(from);
+      const to = this.stock.nearest(x, y, kind, this.treesFn, (i) => this.stock.ground[i] === STORE_GROUND && !skip(i), 1.2);
+      if (to < 0) return false;
+      this.stock.claim(from);
+      p.from = from;
+      this.stock.hold(to, kind);
+      p.to = to;
+      if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
+      this.release(p);
+      this.skipCells.set(from, this.clock + SKIP_SECONDS);
+    }
+    return false;
+  }
+
+  /** An unemployed person walks to somewhere on the planned road, treading it as they go; false when there is none to walk. */
+  private walkRoad(p: Person): boolean {
+    const n = this.planned.length;
+    if (!n) return false;
+    for (let tries = 0; tries < 4; tries++) {
+      const i = this.planned[Math.floor(this.rand() * n)];
+      if (this.treesAt(i) > 0 || this.stock.count(i) > 0) continue;
+      const [x, y] = middle(i);
+      if (Math.hypot(x - p.x, y - p.y) > 14) continue;
+      return this.go(p, i, jitter(middle(i), this.rand, 0.3), { kind: 'idle', stay: 0.5 + this.rand() * 1.5 });
+    }
+    return false;
+  }
+
+  /**
+   * A day on the farm: tilling the farm's marked fields and sowing those
+   * marked to sow, one by one (felling the trees on them and carrying off
+   * whatever lies there first), and once that is done, tending the crops and
+   * working in the barn, with a rest at home now and then. False when there
+   * is no farm.
    */
   private farmWork(p: Person, r: number): boolean {
     const farm = this.building(p.farm);
     if (!farm) return false;
-    const field = this.claim(p, true);
+    const field = this.claim(p, farm.anchor);
     if (field) {
-      if (this.goWork(p, field)) return true;
-      this.idle(p, 1);
+      if (!this.goWork(p, field)) this.idle(p, 1);
       return true;
     }
     if (p.worked) {
@@ -1370,7 +1775,7 @@ export class Town {
       return true;
     }
     p.worked = true;
-    const sown = this.fields.get(farm.anchor)?.sown ?? [];
+    const sown = this.fields.get(farm.anchor) ?? [];
     if (sown.length && r < 0.65) {
       const cell = sown[Math.floor(this.rand() * sown.length)];
       if (this.go(p, cell, jitter(middle(cell), this.rand), { kind: 'tend', stay: 4 + this.rand() * 3 })) return true;
@@ -1381,22 +1786,40 @@ export class Town {
 
   /**
    * A day at the sawmill: felling the trees around it one by one, nearest
-   * first, and carrying each log in; once none are left in reach, working in
-   * the shed, with a rest at home now and then.
+   * first, and laying each log down by it. With no room left there, they
+   * first clear the sawmill's yard of trees (those logs go wherever there is
+   * room), and once it is all logs they wait by the door for the carriers;
+   * once no trees are left in reach, they work in the shed, with a rest at
+   * home now and then.
    */
   private sawWork(p: Person, mill: Building): void {
-    if (p.log) {
-      if (this.go(p, this.doorCell(mill), frontOf(mill), { kind: 'enter', building: mill.anchor, stay: 2 + this.rand() * 2 })) return;
-      p.log = false;
-    }
-    const tree = this.pickTree(p, mill);
+    const yard = this.stock.yardOf(mill, LOG, this.treesFn);
+    const room = yard >= 0;
+    const tree = this.pickTree(p, mill, !room);
     if (tree >= 0) {
       this.chops.set(tree, p.id);
+      // The place by the sawmill for this log is held from now on, so two workers never count on the same one.
+      if (room) {
+        this.stock.hold(yard, LOG);
+        p.to = yard;
+      }
       if (this.go(p, tree, jitter(middle(tree), this.rand, 0.3), { kind: 'chop', cell: tree })) return;
       // No way there: left for a while.
       this.chops.delete(tree);
-      this.skipTrees.set(tree, this.clock + 20);
+      if (room) {
+        this.stock.unhold(yard);
+        p.to = -1;
+      }
+      this.skipCells.set(tree, this.clock + SKIP_SECONDS);
       this.idle(p, 0.5);
+      return;
+    }
+    if (!room && this.treesNear(mill.anchor) > 0) {
+      // Logs all round the sawmill: the work waits until the carriers take some away.
+      const [x] = frontOf(mill);
+      const at: Point = [x + (this.rand() - 0.5) * 0.8, mill.dr + mill.h + 0.3];
+      const cell = cellOfPoint(at[0], at[1]);
+      if (cell < 0 || !this.go(p, cell, at, { kind: 'idle', stay: 3 + this.rand() * 2 })) this.idle(p, 3);
       return;
     }
     if (p.worked) {
@@ -1408,17 +1831,17 @@ export class Town {
     if (!this.go(p, this.doorCell(mill), frontOf(mill), { kind: 'enter', building: mill.anchor, stay: 10 + this.rand() * 6 })) this.stroll(p, 3);
   }
 
-  /** The cell of standing trees nearest a sawmill that no other worker has taken, or -1. */
-  private pickTree(p: Person, mill: Building): number {
+  /** The cell of standing trees nearest a sawmill that nobody else has taken (with `yardOnly`, in its yard), or -1. */
+  private pickTree(p: Person, mill: Building, yardOnly = false): number {
     const cx = mill.dc + mill.w / 2;
     const cy = mill.dr + mill.h / 2;
     let best = -1;
     let bestD = Infinity;
     for (const i of sawReach(this.data.zones, mill)) {
-      if (this.treesAt(i) <= 0) continue;
+      if (this.treesAt(i) <= 0 || (yardOnly && !this.stock.inYard(mill, i))) continue;
       const by = this.chops.get(i);
       if (by !== undefined && by !== p.id) continue;
-      if ((this.skipTrees.get(i) ?? 0) > this.clock) continue;
+      if (this.skipping(i)) continue;
       const [x, y] = middle(i);
       // Nearest the sawmill, and a little nearer the worker.
       const d = Math.hypot(x - cx, y - cy) + 0.3 * Math.hypot(x - p.x, y - p.y);
@@ -1430,15 +1853,81 @@ export class Town {
     return best;
   }
 
-  /** Sets off to work on a site just taken; false (and the site left for a while) when it cannot be reached. */
+  /** A tree on a site's ground that nobody else is felling, nearest the person; -1 when there is none. */
+  private treeOn(site: Site, p: Person): number {
+    let best = -1;
+    let bestD = Infinity;
+    for (const i of site.cells) {
+      if (this.treesAt(i) <= 0 || this.skipping(i)) continue;
+      const by = this.chops.get(i);
+      if (by !== undefined && by !== p.id) continue;
+      const [x, y] = middle(i);
+      const d = (x - p.x) ** 2 + (y - p.y) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /** A cell of a site's ground with something on it that nobody has come for yet; -1 when there is none. */
+  private thingOn(site: Site): number {
+    for (const i of site.cells) if (this.stock.free(i) > 0 && !this.skipping(i)) return i;
+    return -1;
+  }
+
+  /** Whether there are trees still standing or things still lying on a site's ground (others may be at them). */
+  private uncleared(site: Site): boolean {
+    for (const i of site.cells) if ((this.treesAt(i) > 0 || this.stock.count(i) > 0) && !this.skipping(i)) return true;
+    return false;
+  }
+
+  /**
+   * Sets off to work on a site just taken: first its ground is cleared (its
+   * trees felled, and their logs and whatever else lies there put down
+   * nearby), then it is built, tilled or sown. False (and the site left for
+   * a while) when there is nothing to do there or it cannot be reached.
+   */
   private goWork(p: Person, site: Site): boolean {
+    const tree = this.treeOn(site, p);
+    if (tree >= 0) {
+      this.chops.set(tree, p.id);
+      if (this.go(p, tree, jitter(middle(tree), this.rand, 0.3), { kind: 'chop', cell: tree })) return true;
+      this.chops.delete(tree);
+      this.skipCells.set(tree, this.clock + SKIP_SECONDS);
+      return this.leaveSite(p, site);
+    }
+    const thing = this.thingOn(site);
+    if (thing >= 0) {
+      this.stock.claim(thing);
+      p.from = thing;
+      if (this.goNextTo(p, thing, { kind: 'pickup', cell: thing })) return true;
+      this.skipCells.set(thing, this.clock + SKIP_SECONDS);
+      return this.leaveSite(p, site);
+    }
+    if (this.uncleared(site)) {
+      // Others are still at it: a moment's wait.
+      this.idle(p, 1 + this.rand());
+      return true;
+    }
+    if (site.kind === 'clear') {
+      // All clear: nothing more to do here.
+      site.doneAt = this.clock;
+      this.release(p);
+      return false;
+    }
     const k = Math.max(0, site.by.indexOf(p.id));
-    // Road is built and fields tilled standing on them; a building from along its edges.
-    const at: Point = site.kind === 'road' || site.kind === 'field' ? jitter(middle(site.anchor), this.rand, 0.3) : workSpot(site, k);
+    // Fields are worked standing on them; a building from along its edges.
+    const at: Point = site.kind === 'field' || site.kind === 'sow' ? jitter(middle(site.anchor), this.rand, 0.3) : workSpot(site, k);
     if (this.go(p, cellOfPoint(at[0], at[1]), at, { kind: 'build', site: siteKey(site.kind, site.anchor, site.w, site.h) })) return true;
-    // Cannot get there: leave it for a while.
+    return this.leaveSite(p, site);
+  }
+
+  /** Cannot get to a site: it is left for a while. */
+  private leaveSite(p: Person, site: Site): false {
     this.release(p);
-    site.skipUntil = this.clock + 20;
+    site.skipUntil = this.clock + SKIP_SECONDS;
     return false;
   }
 
@@ -1479,32 +1968,35 @@ export class Town {
       const dr = cy + Math.floor(this.rand() * (2 * span + 1)) - span;
       if (underHall(dc, dr)) continue;
       const i = cellIndex(dc, dr);
-      // Open ground or road, not into a building or over the fields.
+      // Open ground or road, not into a building, over the fields or onto things lying about.
       if (i >= 0 && this.ground.cost[i] && this.ground.cost[i] <= 6) return i;
     }
     return -1;
   }
 
   /**
-   * Takes the nearest building site with room for one more builder (or, for
-   * a farm's worker, the nearest field of their farm still to till); null
-   * when there is none. Sites others already work on come a little first, so
-   * homes get finished one by one.
+   * Takes the nearest piece of work with room for one more: for a builder
+   * (`farm` -1) a building site or ground to clear, for a farm's worker one
+   * of that farm's fields to till or sow; null when there is none. Sites
+   * others already work on come a little first, so homes get finished one by
+   * one.
    */
-  private claim(p: Person, field: boolean): Site | null {
+  private claim(p: Person, farm: number): Site | null {
     let best: Site | null = null;
     let bestD = Infinity;
     for (const site of this.sites.values()) {
-      if ((site.kind === 'field') !== field || (field && site.farm !== p.farm)) continue;
+      if (site.farm !== farm) continue;
       const mine = site.by.includes(p.id);
       if (!mine && site.by.length >= site.room) continue;
       if (site.doneAt && this.clock - site.doneAt < CONFIRM_SECONDS) continue;
       if (site.skipUntil > this.clock) continue;
+      // Ground to clear only while something is left on it for them to do.
+      if (site.kind === 'clear' && !mine && this.treeOn(site, p) < 0 && this.thingOn(site) < 0) continue;
       const x = site.dc + site.w / 2;
       const y = site.dr + site.h / 2;
       let d = (x - p.x) ** 2 + (y - p.y) ** 2;
       // Planned road a little before homes: the player drew it to be used.
-      if (site.kind === 'road') d *= 0.7;
+      if (site.kind === 'clear') d *= 0.7;
       if (site.by.length && !mine) d *= 0.6;
       if (d < bestD) {
         bestD = d;
@@ -1528,6 +2020,33 @@ export class Town {
     return true;
   }
 
+  /**
+   * Sets a person walking up to the edge of a cell, on the side they come
+   * from, to pick something up there or put it down; false when there is no
+   * way.
+   */
+  private goNextTo(p: Person, cell: number, then: Then): boolean {
+    this.plans++;
+    const from = this.startCell(p);
+    if (from < 0) return false;
+    const cells = from === cell ? [cell] : route(this.ground.cost, from, cell);
+    if (!cells) return false;
+    const [bx, by] = middle(cell);
+    let end: Point;
+    if (cells.length > 1) {
+      const [ax, ay] = middle(cells[cells.length - 2]);
+      end = [bx + (ax - bx) * 0.42, by + (ay - by) * 0.42];
+      cells.pop();
+    } else {
+      const dx = p.x - bx;
+      const dy = p.y - by;
+      const d = Math.hypot(dx, dy) || 1;
+      end = [bx + (dx / d) * 0.42, by + (dy / d) * 0.42];
+    }
+    p.doing = this.walk(this.pathOf(p, cells, end), cells[cells.length - 1], end, then);
+    return true;
+  }
+
   private walk(path: Point[], goal: number, end: Point, then: Then): Walk {
     return { kind: 'walk', path, tail: tailOf(path), at: 1, version: this.version, goal, end, then };
   }
@@ -1541,6 +2060,12 @@ export class Town {
     if (from < 0 || goal < 0) return null;
     const cells = from === goal ? [goal] : route(this.ground.cost, from, goal);
     if (!cells) return null;
+    return this.pathOf(p, cells, end);
+  }
+
+  /** A walk over `cells` from where a person is, on to `end`, smoothed. */
+  private pathOf(p: Person, cells: number[], end: Point): Point[] {
+    const goal = cells[cells.length - 1];
     const path = cells.length > 1 ? smooth(this.ground.cost, cells) : [middle(goal)];
     path[0] = [p.x, p.y];
     // The middle of a building's cell may be inside it: they go straight to its door instead.
@@ -1574,24 +2099,50 @@ export class Town {
   }
 }
 
+/** What the browser does with the work of the people in the countries it shows (only for the player's own). */
+export interface SimHooks {
+  /** A building site, field or road was finished. */
+  complete: (hallKey: string, changes: CellChange[]) => void;
+  /** Trees growing on a cell of the map. */
+  grown?: (col: number, row: number) => number;
+  /** A tree was felled on a cell (which grows `grown`). */
+  fell?: (hallKey: string, index: number, grown: number) => void;
+  /** Things were moved about. */
+  items?: (hallKey: string, items: Items) => void;
+  /** The work is done up to now. */
+  clock?: (hallKey: string) => void;
+  /** Time away was caught up on. */
+  caughtUp?: (hallKey: string, after: CaughtUp) => void;
+}
+
 /** Every country's town, made the first time it is needed. */
 export class Sim {
   private towns = new Map<string, Town>();
+  private readonly hooks: SimHooks;
 
   constructor(
     private readonly code: (col: number, row: number) => number,
-    private readonly onComplete: (hallKey: string, changes: CellChange[]) => void,
-    private readonly grown: (col: number, row: number) => number = () => 0,
-    private readonly onFell: (hallKey: string, index: number, grown: number) => void = () => {},
-  ) {}
+    hooks: SimHooks | SimHooks['complete'],
+  ) {
+    this.hooks = typeof hooks === 'function' ? { complete: hooks } : hooks;
+  }
 
   town(hall: { key: string; col: number; row: number }, owner: boolean): Town {
     let town = this.towns.get(hall.key);
     if (!town || town.owner !== owner || town.hall.col !== hall.col || town.hall.row !== hall.row) {
-      town = new Town(hall, owner, this.code, (changes) => this.onComplete(hall.key, changes), {
-        grown: this.grown,
-        felled: (index, grown) => this.onFell(hall.key, index, grown),
-      });
+      const hooks = this.hooks;
+      town = new Town(
+        hall,
+        owner,
+        this.code,
+        (changes) => hooks.complete(hall.key, changes),
+        { grown: hooks.grown ?? (() => 0), felled: (index, grown) => hooks.fell?.(hall.key, index, grown) },
+        {
+          onItems: (items) => hooks.items?.(hall.key, items),
+          onClock: () => hooks.clock?.(hall.key),
+          onCatchUp: (after) => hooks.caughtUp?.(hall.key, after),
+        },
+      );
       this.towns.set(hall.key, town);
     }
     return town;
@@ -1607,6 +2158,9 @@ export class Sim {
     for (const key of this.towns.keys()) if (!keys.has(key)) this.towns.delete(key);
   }
 }
+
+/** People a home has room for (one a cell). */
+const homeRoomOf = (b: Building) => b.w * b.h;
 
 /** Per point of a line: how far it is from there to its end. */
 function tailOf(path: Point[]): Float32Array {

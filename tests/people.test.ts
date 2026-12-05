@@ -6,7 +6,6 @@ import { jeepAt, planJeep } from '../src/jeep';
 import {
   BASE_PEOPLE,
   BUILD_CELL,
-  BUILD_ROAD,
   BUILDING,
   CHOP_TREE,
   HALL,
@@ -32,7 +31,7 @@ import {
   COMMERCIAL,
   farmWorked,
   FIELD,
-  FIELD_SOWN,
+  FIELD_TILLED,
   fieldsOf,
   footprint,
   homeRoom,
@@ -225,7 +224,7 @@ describe('people', () => {
     for (const row of [497, 504]) {
       const cells = [];
       for (let col = 990; col <= 1006; col++) cells.push({ col, row });
-      state.zones = applyRoads(state.zones, hall, cells, false, Infinity, code).grid;
+      state.zones = applyRoads(state.zones, hall, cells, false, code).grid;
       town.sync({ zones: state.zones, jobs: { transport: 2, build: 2, work: 0 }, founded: OLD }, 0);
       now = run(town, now, 15, () => jumps.check());
     }
@@ -236,11 +235,11 @@ describe('people', () => {
     expect(jumps.worst).toBeLessThan(0.25);
   });
 
-  it('build planned road and only the homes people need, then live in them', () => {
+  it('tread planned road into road and build only the homes people need, then live in them', () => {
     let zones = applyZones(null, hall, { col0: 994, row0: 504, col1: 995, row1: 505 }, RESIDENTIAL, false, code);
     const road = [];
     for (let col = 994; col <= 1004; col++) road.push({ col, row: 503 });
-    zones = applyRoads(zones, hall, road, false, Infinity, code).grid;
+    zones = applyRoads(zones, hall, road, false, code).grid;
     const planned = zoneCount(zones, ROAD_PLAN);
     expect(planned).toBe(11);
     const { town, state } = liveTown(zones, { build: 2 });
@@ -267,16 +266,33 @@ describe('people', () => {
   });
 
   it('do nothing to building sites without builders, and only the owner stores what is built', () => {
-    const zones = applyRoads(null, hall, [{ col: 995, row: 503 }], false, Infinity, code).grid;
+    const zones = applyZones(null, hall, { col0: 995, row0: 503, col1: 996, row1: 504 }, RESIDENTIAL, false, code);
     const idle = liveTown(zones, null);
     run(idle.town, T0, 60);
     expect(idle.state.done).toBe(0);
     let calls = 0;
     const viewer = new Town(hall, false, code, () => calls++);
     viewer.sync({ zones, jobs: { build: 4 }, founded: OLD }, 0);
-    run(viewer, T0, 60);
+    run(viewer, T0, 120);
     expect(calls).toBe(0);
-    expect(viewer.view(T0 + 60_000).progress.size).toBeGreaterThanOrEqual(0);
+    expect(viewer.view(T0 + 60_000).homeSites.some((s) => s.progress > 0)).toBe(true);
+  });
+
+  it('tread planned road into road just by walking it, with nobody given a job', () => {
+    const road = [];
+    for (let col = 995; col <= 1003; col++) road.push({ col, row: 504 });
+    const zones = applyRoads(null, hall, road, false, code).grid;
+    const { town, state } = liveTown(zones, null);
+    let now = run(town, T0, 30);
+    // Steps on it show as road being trodden, before it is road.
+    const seen = new Map<number, number>();
+    now = run(town, now, 30, (t) => {
+      for (const [i, share] of town.view(t).progress) if (zones[i] === ROAD_PLAN) seen.set(i, Math.max(seen.get(i) ?? 0, share));
+    });
+    expect(seen.size).toBeGreaterThan(0);
+    run(town, now, 400);
+    expect(zoneCount(state.zones, ROAD)).toBe(road.length);
+    expect(zoneCount(state.zones, ROAD_PLAN)).toBe(0);
   });
 
   it('keep to roads when they have somewhere to be', () => {
@@ -286,7 +302,7 @@ describe('people', () => {
     for (let i = 0; i < zones.length; i++) if (zones[i] === RESIDENTIAL) zones[i] = 5; // 1 × 1 homes
     const cells = [];
     for (let col = 988; col <= 1006; col++) cells.push({ col, row: 505 });
-    zones = applyRoads(zones, hall, cells, false, Infinity, code).grid;
+    zones = applyRoads(zones, hall, cells, false, code).grid;
     for (let i = 0; i < zones.length; i++) if (zones[i] === ROAD_PLAN) zones[i] = ROAD;
     const town = new Town(hall, true, code);
     town.sync({ zones, jobs: { transport: 2, build: 0, work: 2 }, founded: OLD }, 0);
@@ -473,8 +489,7 @@ describe('people', () => {
     for (let seed = 0; seed < 20; seed++) expect(households(4, random(seed)).reduce((a, b) => a + b, 0)).toBe(4);
   });
 
-  it('build road at 10 seconds a cell and buildings at 15 seconds a cell of one builder’s work', () => {
-    expect(BUILD_ROAD).toBe(10);
+  it('build at 15 seconds a cell of one builder’s work', () => {
     expect(BUILD_CELL).toBe(15);
     // Builder-seconds of work until each thing is done.
     const workFor = (zones: ZoneGrid, builders: number, seconds: number) => {
@@ -488,8 +503,6 @@ describe('people', () => {
       });
       return done;
     };
-    const road = applyRoads(null, hall, [{ col: 1004, row: 503 }], false, 1, code).grid;
-    expect(workFor(road, 1, 60)).toBeCloseTo(10, 0);
     // Two plots side by side: the four founders get one home of 2 × 1 there (the rest split up and find no room).
     const pair = applyZones(null, hall, { col0: 1004, row0: 503, col1: 1005, row1: 503 }, RESIDENTIAL, false, code);
     expect(workFor(pair, 1, 90)).toBeCloseTo(30, 0);
@@ -522,14 +535,14 @@ describe('people', () => {
     run(town, now, 6 * TILL_FIELD + 80, () => {
       for (const p of town.snapshot()) {
         const i = cellOfPoint(p.x, p.y);
-        if (!p.work || i < 0 || (next[i] !== FIELD && next[i] !== FIELD_SOWN) || layout.at[i] >= 0) continue;
+        if (!p.work || i < 0 || (next[i] !== FIELD && next[i] !== FIELD_TILLED) || layout.at[i] >= 0) continue;
         expect(p.farm).toBe(anchor);
         tilling++;
       }
     });
     expect(tilling).toBeGreaterThan(TILL_FIELD * 10);
     expect(zoneCount(state.zones, FIELD)).toBe(0);
-    expect(zoneCount(state.zones, FIELD_SOWN)).toBe(6);
+    expect(zoneCount(state.zones, FIELD_TILLED)).toBe(6);
   });
 
   it('step out of each other’s way', () => {
@@ -833,7 +846,7 @@ describe('sawmills and slots', () => {
           expect(p.farm).toBe(anchor);
           expect(reach.has(p.chop)).toBe(true);
         }
-        if (p.log) logs++;
+        if (p.load) logs++;
       }
     });
     expect(chopping).toBeGreaterThan(CHOP_TREE * 10);
