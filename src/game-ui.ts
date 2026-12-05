@@ -1,4 +1,4 @@
-import { JOB_COLORS } from './art';
+import { JOB_COLORS, ZONE_STYLE } from './art';
 import { ColorWheel } from './color-wheel';
 import { CODES, HALL_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
@@ -7,22 +7,36 @@ import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
 import type { HallDraw, Scene } from './renderer';
-import { BUILDING, type Jobs, jobCounts, PEOPLE_PER_HOME, population, Sim, type Town } from './people';
+import { BUILD_CELL, BUILDING, type Jobs, jobCounts, population, Sim, TILL_FIELD, type Town, WORKERS } from './people';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
 import {
+  applyFarm,
+  applyFields,
   applyRoads,
   applyZones,
+  type Building,
   cellsBetween,
   COMMERCIAL,
-  HOME,
+  farmOf,
+  farmSize,
+  farmWorked,
+  FIELD_REACH,
+  FIELD_SOWN,
+  fieldsOf,
+  homeRoom,
   inZone,
+  isField,
   isRoad,
+  layoutOf,
   RESIDENTIAL,
   ROAD,
   ROAD_COST,
   sameZones,
+  withoutFarm,
   type ZoneGrid,
   zoneAt,
+  zoneCell,
+  zoneIndex,
 } from './zones';
 
 /** From this zoom (CSS pixels per cell) on, a tap on the map picks the place for a new country. */
@@ -41,6 +55,12 @@ const AFTER_LEAVE_MS = 3200;
 const CUTSCENE_MAX_MS = 25_000;
 
 const ZONE_NAMES = { [RESIDENTIAL]: 'Житлова', [COMMERCIAL]: 'Комерційна' } as const;
+/** Tools besides the zones and road: placing a farm, and marking a farm's fields. */
+const FARM_MODE = 4;
+const FIELD_MODE = 5;
+type Mode = 0 | 1 | 2 | 3 | 4 | 5;
+/** Colour of fields being marked, like their soil. */
+const FIELD_COLOR = '#9a6b45';
 
 /** Jobs in the town hall window, in the order of JOB_COLORS; the first is whoever is left over. */
 const JOBS: { name: string; key: keyof Jobs | null; icon: string }[] = [
@@ -144,8 +164,9 @@ const CATEGORIES: { name: string; color: string; ink: string; ring: string; icon
   },
 ];
 
-/** The Логістика category, where the road is. */
+/** The Логістика category, where the road is, and Ріст, where the farm is. */
 const LOGISTICS = CATEGORIES.findIndex((c) => c.name === 'Логістика');
+const GROWTH = CATEGORIES.findIndex((c) => c.name === 'Ріст');
 
 /** A small gold coin, as on the gold counter. */
 const COIN =
@@ -166,6 +187,26 @@ const ROAD_ART =
   '</g>' +
   '<ellipse cx="21.6" cy="36.4" rx="4.2" ry="2" fill="rgba(0,0,0,0.16)"/>' +
   '<circle cx="21" cy="33" r="3.7" fill="#ef8a1f" stroke="#ffffff" stroke-width="1.7"/>' +
+  '</svg>';
+
+/**
+ * The farm card's picture, in the map's own colours: a red barn with a white
+ * ridge beside a sown field.
+ */
+const FARM_ART =
+  '<svg viewBox="0 0 64 48" aria-hidden="true">' +
+  '<rect width="64" height="48" rx="9" fill="#a3cf7d"/>' +
+  '<rect x="35" y="7" width="23" height="34" rx="3" fill="#b5814f"/>' +
+  '<path d="M37 13.5h19M37 20.5h19M37 27.5h19M37 34.5h19" stroke="#946535" stroke-width="1.6"/>' +
+  '<g fill="#5fae4f"><circle cx="40" cy="11" r="1.4"/><circle cx="46" cy="11" r="1.4"/><circle cx="52" cy="11" r="1.4"/>' +
+  '<circle cx="43" cy="18" r="1.4"/><circle cx="49" cy="18" r="1.4"/><circle cx="40" cy="25" r="1.4"/><circle cx="46" cy="25" r="1.4"/>' +
+  '<circle cx="52" cy="25" r="1.4"/><circle cx="43" cy="32" r="1.4"/><circle cx="49" cy="32" r="1.4"/></g>' +
+  '<rect x="7" y="10" width="23" height="30" fill="#7a2f22"/>' +
+  '<rect x="7" y="7" width="11.5" height="30" fill="#c4473a"/><rect x="18.5" y="7" width="11.5" height="30" fill="#a63a2f"/>' +
+  '<rect x="7" y="7" width="23" height="30" fill="none" stroke="#f4efe6" stroke-width="1.6"/>' +
+  '<path d="M18.5 7v30" stroke="#f4efe6" stroke-width="1.6"/>' +
+  '<rect x="14.5" y="37" width="8" height="3.4" fill="#8f3a2e" stroke="#f4efe6" stroke-width="0.9"/>' +
+  '<circle cx="9.5" cy="43.5" r="2.6" fill="#e8c35a" stroke="#c49a3a"/><circle cx="27.5" cy="43.5" r="2.6" fill="#e8c35a" stroke="#c49a3a"/>' +
   '</svg>';
 
 /** What the game UI needs from the map view. */
@@ -226,6 +267,12 @@ export class GameUi {
   private readonly cutCaption = byId('cut-caption');
   private readonly cutSkip = byId<HTMLButtonElement>('cut-skip');
   private readonly roofsButton = byId<HTMLButtonElement>('roofs');
+  private readonly rotateButton = byId<HTMLButtonElement>('farm-rotate');
+  private readonly placeButton = byId<HTMLButtonElement>('farm-place');
+  private readonly placeModal = byId('place');
+  private readonly placeTitle = byId('place-title');
+  private readonly placeSub = byId('place-sub');
+  private readonly placeBody = byId('place-body');
   /** Roofs on (the usual), or off to see who is inside the buildings. */
   private roofs = readRoofs();
   /** Everyone's people, walking about. */
@@ -252,8 +299,19 @@ export class GameUi {
   private welcomed = false;
   private toastTimer = 0;
   private lastFocus: HTMLElement | null = null;
-  /** Which zone a drag on the map marks (3: lays road), or 0 when the map moves as usual. */
-  private zoneMode: 0 | 1 | 2 | 3 = 0;
+  /**
+   * The tool in hand: which zone a drag on the map marks (3 lays road, 5
+   * marks a farm's fields), 4 when a tap places a farm, or 0 when the map
+   * moves as usual.
+   */
+  private zoneMode: Mode = 0;
+  /** The farm being placed: lying wide (3 × 2) or standing tall (2 × 3), and the cell picked for its middle. */
+  private farmWide = false;
+  private farmAt: Cell | null = null;
+  /** The farm (its north-west cell, around the player's hall) whose fields are being marked. */
+  private fieldFarm = -1;
+  /** The home or farm whose window is open: its hall and north-west cell. */
+  private placeShown: { key: string; anchor: number } | null = null;
   /**
    * The rectangle being dragged out, and whether it clears the zone (it
    * started on a cell that has it); for road, every cell the drag went over.
@@ -270,9 +328,9 @@ export class GameUi {
       isDetailed: (col, row) => land.isDetailed(col, row),
     };
     // Finished building sites are stored by their owner's browser.
-    this.sim = new Sim(this.lookup.code, (key, index, from, to) => {
+    this.sim = new Sim(this.lookup.code, (key, changes) => {
       const hall = this.game.halls.get(key);
-      if (hall) this.game.completeSite(hall, index, from, to).catch((error) => console.error(error));
+      if (hall) this.game.completeSite(hall, changes).catch((error) => console.error(error));
     });
     this.wheel = new ColorWheel(byId<HTMLCanvasElement>('found-wheel'), byId<HTMLInputElement>('found-light'), (hsv) => {
       this.colors = { ...this.colors, [this.editing]: hsvToHex(hsv) };
@@ -300,7 +358,21 @@ export class GameUi {
       const kind = Number(button.dataset.zone) as 1 | 2;
       button.addEventListener('click', () => this.setZoneMode(this.zoneMode === kind ? 0 : kind));
     }
-    this.doneButton.addEventListener('click', () => this.setZoneMode(0));
+    this.doneButton.addEventListener('click', () => {
+      // Done marking fields: back to the farm's window.
+      const farm = this.zoneMode === FIELD_MODE ? this.fieldFarm : -1;
+      this.setZoneMode(0);
+      const hall = this.game.myHall;
+      if (farm >= 0 && hall) this.openPlace(hall, farm);
+    });
+    this.rotateButton.addEventListener('click', () => {
+      this.farmWide = !this.farmWide;
+      this.updateFarmTools();
+      this.updateBanner();
+      this.view.refresh();
+    });
+    this.placeButton.addEventListener('click', () => this.placeFarm());
+    byId('place-close').addEventListener('click', () => this.closePlace());
     this.roofsButton.addEventListener('click', () => this.toggleRoofs());
     this.showRoofs();
     this.cutSkip.addEventListener('click', () => this.skipCutscene());
@@ -316,11 +388,14 @@ export class GameUi {
     window.setInterval(() => {
       const hall = this.game.myHall;
       if (hall && this.game.status === 'ready') this.townOf(hall);
+      // Who is at home, and how the work goes, changes as people come and go.
+      if (this.placeShown && !this.placeModal.hidden) this.showPlace();
     }, 250);
-    for (const modal of [this.buildModal, this.wipeModal, this.hallModal]) {
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.placeModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal === this.hallModal) this.closeHall();
+        else if (modal === this.placeModal) this.closePlace();
         else this.closeModal(modal);
       });
     }
@@ -339,17 +414,32 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.placeModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
   tap(cell: Cell | null, x: number, y: number): boolean {
     if (this.cutscene) return true;
+    if (this.zoneMode === FARM_MODE) {
+      // Placing a farm: a tap puts it there (to look at, before it is placed).
+      if (cell) {
+        this.farmAt = cell;
+        this.updateFarmTools();
+        this.updateBanner();
+        this.view.refresh();
+      }
+      return true;
+    }
     if (!this.choosing && cell && this.game.status === 'ready' && !this.zoneMode) {
-      // A tap on a town hall opens its window.
+      // A tap on a town hall opens its window, and so does a tap on a home or a farm (or a farm's field).
       const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
       if (hall && this.game.countryOf(hall)) {
         this.openHall(hall);
+        return true;
+      }
+      const place = this.placeAt(cell);
+      if (place) {
+        this.openPlace(place.hall, place.building.anchor);
         return true;
       }
     }
@@ -386,6 +476,7 @@ export class GameUi {
   escape(): boolean {
     if (this.cutscene) this.skipCutscene();
     else if (!this.wipeModal.hidden) this.closeModal(this.wipeModal);
+    else if (!this.placeModal.hidden) this.closePlace();
     else if (!this.hallModal.hidden) this.closeHall();
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
     else if (!this.sheet.hidden && !this.founding) this.closeSheet();
@@ -412,6 +503,12 @@ export class GameUi {
       const grid = this.zonesAfterDrag(hall, drag);
       halls = halls.map((h) => (h.key === hall.key ? { ...h, zones: grid } : h));
     }
+    const mode = this.zoneMode;
+    let selection: Scene['selection'] = null;
+    if (drag && mode && mode !== ROAD && mode !== FARM_MODE) {
+      const color = mode === FIELD_MODE ? FIELD_COLOR : ZONE_STYLE[mode as 1 | 2].edge;
+      selection = { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row, color, erase: drag.erase };
+    }
     return {
       halls,
       preview: place && {
@@ -420,10 +517,9 @@ export class GameUi {
         inner: hexToRgb(this.colors.inner),
         valid: this.problemAt(place) === null,
       },
-      selection:
-        drag && this.zoneMode && this.zoneMode !== ROAD
-          ? { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row, kind: this.zoneMode as 1 | 2, erase: drag.erase }
-          : null,
+      selection,
+      ghost: mode === FARM_MODE ? this.farmGhost(hover) : null,
+      reach: mode === FIELD_MODE ? this.fieldReach() : null,
       roofs: this.roofs,
       town: (draw) => {
         const hall = this.game.halls.get(draw.key);
@@ -455,17 +551,18 @@ export class GameUi {
 
   /** True while a drag on the map marks a zone instead of moving the map. */
   get zoning(): boolean {
-    return this.zoneMode !== 0;
+    // Placing a farm takes taps (to put it down) and leaves drags to move the map.
+    return this.zoneMode !== 0 && this.zoneMode !== FARM_MODE;
   }
 
   /** A drag (or a tap) on the map starts marking a zone from a cell. */
   zoneStart(cell: Cell | null): void {
     const hall = this.game.myHall;
     const mode = this.zoneMode;
-    if (!cell || !hall || !mode) return;
-    // Starting on what the tool makes clears it instead (a home counts as residential).
+    if (!cell || !hall || !mode || mode === FARM_MODE) return;
+    // Starting on what the tool makes clears it instead (a home counts as residential, any field of the farm as its field).
     const here = zoneAt(this.game.zonesOf(hall), hall, cell.col, cell.row);
-    const erase = mode === ROAD ? isRoad(here) : inZone(here, mode);
+    const erase = mode === ROAD ? isRoad(here) : mode === FIELD_MODE ? isField(here) : inZone(here, mode as 1 | 2);
     this.dragZone = { start: cell, end: cell, erase, cells: [cell] };
     this.updateBanner();
     this.view.refresh();
@@ -490,6 +587,10 @@ export class GameUi {
     if (!drag || !hall || !this.zoneMode) return;
     if (this.zoneMode === ROAD) {
       this.roadEnd(hall, drag);
+      return;
+    }
+    if (this.zoneMode === FIELD_MODE) {
+      this.fieldEnd(hall, drag);
       return;
     }
     const before = this.game.zonesOf(hall);
@@ -568,20 +669,269 @@ export class GameUi {
   private zonesAfterDrag(hall: Hall, drag: { start: Cell; end: Cell; erase: boolean; cells: Cell[] }): ZoneGrid {
     if (this.zoneMode === ROAD) return this.roadsAfterDrag(hall, drag, this.roadBudget()).grid;
     const rect = { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row };
-    return applyZones(this.game.zonesOf(hall), hall, rect, this.zoneMode as 1 | 2, drag.erase, this.lookup.code);
+    const grid = this.game.zonesOf(hall);
+    if (this.zoneMode === FIELD_MODE) return grid ? applyFields(grid, hall, rect, this.fieldFarm, drag.erase, this.lookup.code) : new Uint8Array(0);
+    if (this.zoneMode !== RESIDENTIAL && this.zoneMode !== COMMERCIAL) return grid ?? new Uint8Array(0);
+    return applyZones(grid, hall, rect, this.zoneMode, drag.erase, this.lookup.code);
   }
 
-  private setZoneMode(kind: 0 | 1 | 2 | 3): void {
+  private setZoneMode(kind: Mode): void {
     if (kind === this.zoneMode) return;
     this.zoneMode = kind;
     this.dragZone = null;
+    if (kind !== FARM_MODE) this.farmAt = null;
+    if (kind !== FIELD_MODE) this.fieldFarm = -1;
     for (const button of this.zoneButtons) button.setAttribute('aria-pressed', String(Number(button.dataset.zone) === kind));
-    // Road has no button of its own in the dock (it comes from the build window), so every tool gets a way out.
+    // Road, farms and fields have no button of their own in the dock (they come from windows), so every tool gets a way out.
     this.doneButton.hidden = kind === 0;
+    this.doneButton.lastChild!.textContent = kind === FARM_MODE ? ' Скасувати' : ' Готово';
+    this.doneButton.classList.toggle('cancel', kind === FARM_MODE);
     document.body.classList.toggle('laying-road', kind === ROAD);
+    document.body.classList.toggle('placing-farm', kind === FARM_MODE);
     document.body.classList.toggle('zoning', kind !== 0);
+    this.updateFarmTools();
     this.updateBanner();
     this.view.refresh();
+  }
+
+  // Farms and fields
+
+  /** The farm being placed, as the cells it would take around `centre`: north-west cell and size. */
+  private farmCells(centre: Cell): { col: number; row: number; w: number; h: number } {
+    const [w, h] = farmSize(this.farmWide);
+    return { col: centre.col - Math.floor((w - 1) / 2), row: centre.row - Math.floor((h - 1) / 2), w, h };
+  }
+
+  /** The grid with the farm planned where it is being placed, or null where it does not fit. */
+  private farmGrid(centre: Cell): ZoneGrid | null {
+    const hall = this.game.myHall;
+    if (!hall) return null;
+    const { col, row } = this.farmCells(centre);
+    return applyFarm(this.game.zonesOf(hall), hall, col, row, this.farmWide, this.lookup.code);
+  }
+
+  /** The farm being placed, to draw: where it was tapped, or under the mouse until then. */
+  private farmGhost(hover: Cell | null): Scene['ghost'] {
+    const at = this.farmAt ?? hover;
+    if (!at) return null;
+    return { ...this.farmCells(at), valid: this.farmGrid(at) !== null };
+  }
+
+  /** Shows the farm tools in the dock while a farm is being placed. */
+  private updateFarmTools(): void {
+    const placing = this.zoneMode === FARM_MODE;
+    this.rotateButton.hidden = !placing;
+    this.placeButton.hidden = !placing;
+    this.placeButton.disabled = !(placing && this.farmAt && this.farmGrid(this.farmAt));
+    this.rotateButton.setAttribute('aria-label', this.farmWide ? 'Поставити ферму вертикально (2×3)' : 'Покласти ферму горизонтально (3×2)');
+  }
+
+  /** Plans the farm where it was put: builders will build it. */
+  private placeFarm(): void {
+    const hall = this.game.myHall;
+    const at = this.farmAt;
+    const grid = at && this.farmGrid(at);
+    if (!hall || !grid) {
+      this.toast('Ферму можна поставити лише на вільній рівній землі своєї країни, поза ратушею, дорогами й будинками.', true);
+      return;
+    }
+    if (!this.game.zonesReady) {
+      this.toast('Будівлі поки не зберігаються: сервер гри ще не оновлено.', true);
+      return;
+    }
+    this.setZoneMode(0);
+    this.game.saveZones(hall, grid).then(
+      () => {
+        this.toast(`Ферму позначено. Будівельники зведуть її: ${BUILD_CELL} с на клітинку.`);
+        this.needBuilders(hall);
+      },
+      (error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг ферму: правила бази ще не оновлено.', true);
+      },
+    );
+  }
+
+  /** The cells round the farm whose fields are being marked, as far as fields may go. */
+  private fieldReach(): Scene['reach'] {
+    const hall = this.game.myHall;
+    const b = hall ? this.buildingOf(hall, this.fieldFarm) : null;
+    if (!hall || !b) return null;
+    return {
+      col0: hall.col + b.dc - FIELD_REACH,
+      row0: hall.row + b.dr - FIELD_REACH,
+      col1: hall.col + b.dc + b.w - 1 + FIELD_REACH,
+      row1: hall.row + b.dr + b.h - 1 + FIELD_REACH,
+    };
+  }
+
+  /** A field drag ended: mark (or clear) the farm's fields and store them. */
+  private fieldEnd(hall: Hall, drag: { start: Cell; end: Cell; erase: boolean; cells: Cell[] }): void {
+    const before = this.game.zonesOf(hall);
+    const after = this.zonesAfterDrag(hall, drag);
+    this.updateBanner();
+    this.view.refresh();
+    if (!before || sameZones(before, after)) {
+      if (!drag.erase) this.toast(`Поле можна позначити лише на вільній рівній землі поруч із фермою (до ${FIELD_REACH} клітинок від неї).`, true);
+      return;
+    }
+    const farm = this.fieldFarm;
+    this.game.saveZones(hall, after).then(
+      () => {
+        const b = this.buildingOf(hall, farm);
+        if (!drag.erase && b && !b.worked) this.toast('Призначте на ферму робітника, і він обробить поле.', false, 5000);
+      },
+      (error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг поле: правила бази ще не оновлено.', true);
+      },
+    );
+  }
+
+  /** The building whose north-west cell is `anchor` around a hall, if it stands there. */
+  private buildingOf(hall: Hall, anchor: number): Building | null {
+    if (anchor < 0) return null;
+    const layout = layoutOf(this.game.zonesOf(hall));
+    const k = layout.at[anchor];
+    const b = k >= 0 ? layout.buildings[k] : null;
+    return b && b.anchor === anchor ? b : null;
+  }
+
+  /** The home or farm on a cell of anyone's country (a field counts as its farm's), with its hall. */
+  private placeAt(cell: Cell): { hall: Hall; building: Building } | null {
+    const hall = ownerOf(this.game.halls.values(), cell.col, cell.row);
+    if (!hall || !this.game.countryOf(hall)) return null;
+    const grid = this.game.zonesOf(hall);
+    const i = zoneIndex(hall, cell.col, cell.row);
+    if (!grid || i < 0) return null;
+    const layout = layoutOf(grid);
+    let k = layout.at[i];
+    if (k < 0 && isField(grid[i])) k = farmOf(layout, i);
+    const b = k >= 0 ? layout.buildings[k] : null;
+    return b && b.kind !== 'shop' ? { hall, building: b } : null;
+  }
+
+  // Home and farm windows
+
+  private openPlace(hall: Hall, anchor: number): void {
+    this.setZoneMode(0);
+    this.placeShown = { key: hall.key, anchor };
+    this.showPlace();
+    this.openModal(this.placeModal);
+  }
+
+  private closePlace(): void {
+    this.placeShown = null;
+    this.closeModal(this.placeModal);
+  }
+
+  /** Fills the window in for a home (who lives there, who is in) or a farm (the work, its worker and fields). */
+  private showPlace(): void {
+    const shown = this.placeShown;
+    const hall = shown && this.game.halls.get(shown.key);
+    const country = hall && this.game.countryOf(hall);
+    const b = hall && country ? this.buildingOf(hall, shown.anchor) : null;
+    if (!hall || !country || !b) {
+      this.closePlace();
+      return;
+    }
+    const mine = hall.uid === this.game.user?.uid;
+    const town = this.townOf(hall);
+    const { col, row } = zoneCell(hall, b.anchor);
+    const land = this.lookup.code(col, row);
+    this.placeSub.textContent = `${b.w}×${b.h} · ${country.name} (${country.nick})`;
+    if (b.kind === 'home') {
+      this.placeTitle.textContent = homeName(b, land);
+      const room = homeRoom(b);
+      const people = town?.residents(b.anchor) ?? { living: 0, in: 0 };
+      this.placeBody.className = 'place-body';
+      this.placeBody.innerHTML =
+        '<div class="hall-pop"><span class="hall-pop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">' +
+        '<circle cx="12" cy="7.5" r="3.6"/><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z"/></svg></span>' +
+        `<div class="hall-pop-text"><strong>${people.living}/${room}</strong><span>мешканців</span></div>` +
+        `<p class="hall-pop-note">Зараз удома: ${people.in}. Домівка дає місце ${room} ${room === 1 ? 'людині' : 'людям'}: одна клітинка на людину.</p></div>`;
+      return;
+    }
+    this.placeTitle.textContent = 'Ферма';
+    const fields = fieldsOf(this.game.zonesOf(hall), b.anchor);
+    const grid = this.game.zonesOf(hall)!;
+    const sown = fields.filter((i) => grid[i] === FIELD_SOWN).length;
+    const rows: string[] = [];
+    if (b.planned) {
+      const progress = town?.view(this.game.now()).progress.get(b.anchor) ?? 0;
+      rows.push(
+        `<div class="place-row"><div class="place-text"><strong>${progress > 0 ? `Будується: ${Math.floor(progress * 100)}%` : 'Чекає на будівельників'}</strong>` +
+          `<span>Будівельники зводять ферму: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи. Коли вона буде готова, сюди можна призначити робітника й позначити поле.</span></div></div>`,
+      );
+      if (mine) rows.push('<button type="button" class="button secondary place-action" data-act="cancel">Скасувати будівництво</button>');
+    } else {
+      const working = town?.farmWorker(b.anchor) ?? false;
+      const free = this.freeWorkers(hall, b.anchor);
+      let worker: string;
+      if (b.worked) worker = working ? 'Працює на фермі.' : 'Призначено, але зараз вільного робітника немає.';
+      else worker = free > 0 ? `Немає. Вільних робітників: ${free}.` : 'Немає. Вільних робітників немає: дайте людям роботу «Робітники» в ратуші.';
+      rows.push(
+        `<div class="place-row"><span class="job-icon" style="--job:${JOB_COLORS[WORKERS]}" aria-hidden="true">` +
+          '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
+          '<path d="M4 20V11l5 3v-3l5 3V8h2V4h3v16z"/></svg></span>' +
+          `<div class="place-text"><strong>Робітник</strong><span>${worker}</span></div>` +
+          (mine
+            ? b.worked
+              ? '<button type="button" class="button secondary place-action" data-act="unassign">Зняти</button>'
+              : `<button type="button" class="button primary place-action" data-act="assign"${free > 0 ? '' : ' disabled'}>Призначити</button>`
+            : '') +
+          '</div>',
+      );
+      const fieldText = fields.length ? `${fields.length} ${cellsWord(fields.length)}, оброблено ${sown}.` : 'Ще не позначено.';
+      rows.push(
+        '<div class="place-row"><span class="job-icon" style="--job:#9a6b45" aria-hidden="true">' +
+          '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">' +
+          '<path d="M4 7h16M4 12h16M4 17h16"/></svg></span>' +
+          `<div class="place-text"><strong>Поле</strong><span>${fieldText} Робітник ферми обробляє позначене поле: ${TILL_FIELD} с на клітинку.</span></div>` +
+          (mine ? '<button type="button" class="button secondary place-action" data-act="fields">Позначити поле</button>' : '') +
+          '</div>',
+      );
+    }
+    this.placeBody.className = 'place-body farm';
+    this.placeBody.innerHTML = rows.join('');
+    for (const button of this.placeBody.querySelectorAll<HTMLButtonElement>('[data-act]')) {
+      button.addEventListener('click', () => this.placeAction(hall, b, button.dataset.act ?? ''));
+    }
+  }
+
+  /** Workers of a country not yet on a farm (the farm at `except` aside). */
+  private freeWorkers(hall: Hall, except: number): number {
+    const workers = jobCounts(population(), this.jobsOf(hall))[WORKERS];
+    const busy = layoutOf(this.game.zonesOf(hall)).buildings.filter((b) => b.kind === 'farm' && b.worked && !b.planned && b.anchor !== except).length;
+    return Math.max(0, workers - busy);
+  }
+
+  /** A button in the farm window. */
+  private placeAction(hall: Hall, b: Building, act: string): void {
+    const grid = this.game.zonesOf(hall);
+    if (!grid || hall.uid !== this.game.user?.uid) return;
+    const failed = (error: unknown) => {
+      console.error(error);
+      this.toast('Сервер не зберіг зміну: правила бази ще не оновлено.', true);
+    };
+    if (act === 'fields') {
+      this.closePlace();
+      this.setZoneMode(FIELD_MODE);
+      this.fieldFarm = b.anchor;
+      this.updateBanner();
+      this.view.flyTo(hall.col + b.dc + b.w / 2 - 0.5, hall.row + b.dr + b.h / 2 - 0.5, Math.max(this.view.zoom(), HALL_VIEW_ZOOM), 500);
+    } else if (act === 'cancel') {
+      this.closePlace();
+      this.game.saveZones(hall, withoutFarm(grid, b.anchor)).catch(failed);
+    } else if (act === 'assign' || act === 'unassign') {
+      const from = grid[b.anchor];
+      this.game
+        .setFarmWorker(hall, b.anchor, from, farmWorked(from, act === 'assign'))
+        .then(() => {
+          if (act === 'assign') this.toast('Робітник іде на ферму.');
+        })
+        .catch(failed);
+    }
   }
 
   /** Countries to mark on the overlay. */
@@ -682,9 +1032,17 @@ export class GameUi {
       } else if (drag) text = 'Прибираєте дорогу.';
       else text = `Дорога: проведіть по своїй землі, щоб позначити проєкт (${ROAD_COST} золото за клітинку). Будівельники його збудують.`;
     } else if (this.zoneMode === RESIDENTIAL) {
-      text = 'Житлова зона: проведіть по своїй землі. Будівельники зведуть тут домівки на 2 людей. Почніть на зоні, щоб стерти.';
+      text = 'Житлова зона: проведіть по своїй землі. Будівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину. Почніть на зоні, щоб стерти.';
+    } else if (this.zoneMode === FARM_MODE) {
+      const [w, h] = farmSize(this.farmWide);
+      const ok = this.farmAt && this.farmGrid(this.farmAt);
+      if (!this.farmAt) text = `Ферма ${w}×${h}: натисніть на вільну рівну землю своєї країни, де вона стоятиме.`;
+      else if (ok) text = `Ферма ${w}×${h}: натисніть «Поставити», або оберіть інше місце. «Повернути» кладе її інакше.`;
+      else text = 'Тут ферма не вміщається: потрібна вільна рівна земля своєї країни, без доріг і будинків.';
+    } else if (this.zoneMode === FIELD_MODE) {
+      text = `Поле ферми: проведіть по вільній землі поруч із фермою (до ${FIELD_REACH} клітинок від неї). Почніть на полі, щоб стерти.`;
     } else if (this.zoneMode) {
-      text = `${ZONE_NAMES[this.zoneMode]} зона: проведіть по своїй землі, щоб позначити клітинки. Почніть на позначеній, щоб стерти.`;
+      text = `${ZONE_NAMES[this.zoneMode as 1 | 2]} зона: проведіть по своїй землі, щоб позначити клітинки. Почніть на позначеній, щоб стерти.`;
     } else if (this.choosing && this.sheet.hidden) {
       text =
         this.view.zoom() < CHOOSE_MIN_ZOOM
@@ -756,15 +1114,13 @@ export class GameUi {
     const country = this.game.countryOf(hall);
     const mine = hall.uid === this.game.user?.uid;
     const total = population();
-    const zones = this.game.zonesOf(hall);
-    let homes = 0;
-    if (zones) for (let i = 0; i < zones.length; i++) if (zones[i] === HOME) homes++;
-    const housed = Math.min(total, homes * PEOPLE_PER_HOME);
+    const room = layoutOf(this.game.zonesOf(hall)).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) : 0), 0);
+    const housed = Math.min(total, room);
     byId('hall-country').textContent = country ? `${country.name} (${country.nick})` : '';
     byId('hall-pop').textContent = String(total);
     byId('hall-pop-word').textContent = peopleWord(total);
     byId('hall-pop-note').textContent =
-      `Мають домівку: ${housed} з ${total}. Домівка дає житло ${PEOPLE_PER_HOME} людям, решта живе в ратуші. ` +
+      `Мають домівку: ${housed} з ${total}. У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ` +
       (mine ? 'Нову роботу люди беруть тут, у ратуші: прийдуть і вийдуть уже з нею.' : 'Розподіляти людей може лише господар.');
     const counts = jobCounts(total, this.jobsOf(hall));
     this.hallJobs.forEach(({ input, meter, value }, job) => {
@@ -1044,12 +1400,27 @@ export class GameUi {
       this.closeModal(this.buildModal);
       this.setZoneMode(ROAD);
     });
+    // The farm, under Ріст.
+    const farm = document.createElement('button');
+    farm.type = 'button';
+    farm.className = 'build-item';
+    farm.style.setProperty('--cat', CATEGORIES[GROWTH].color);
+    farm.innerHTML =
+      `<span class="build-art">${FARM_ART}</span><span class="build-name">Ферма 2×3</span>` +
+      `<span class="build-price free">Безкоштовно</span>` +
+      `<span class="build-note">Будівельники зводять її (${BUILD_CELL} с на клітинку). Потім призначте робітника й позначте поле поруч.</span>`;
+    farm.addEventListener('click', () => {
+      this.closeModal(this.buildModal);
+      this.farmWide = false;
+      this.setZoneMode(FARM_MODE);
+    });
     const select = (index: number) => {
       buttons.forEach((b, i) => {
         b.setAttribute('aria-selected', String(i === index));
         b.tabIndex = i === index ? 0 : -1;
       });
       if (index === LOGISTICS) list.replaceChildren(road);
+      else if (index === GROWTH) list.replaceChildren(farm);
       else {
         const empty = document.createElement('p');
         empty.className = 'build-empty';
@@ -1069,8 +1440,8 @@ export class GameUi {
       select(next);
       buttons[next].focus();
     });
-    // Opens on Логістика while it is the only category with something to build.
-    select(LOGISTICS);
+    // Opens on Ріст, with the farm.
+    select(GROWTH);
   }
 
   private openModal(modal: HTMLElement): void {
@@ -1118,6 +1489,23 @@ export class GameUi {
       }
     }, ms);
   }
+}
+
+/** What a home is called, by the land it stands on and its size: huts on grass, sandstone in the desert, ice in the tundra. */
+function homeName(b: Building, land: number): string {
+  const one = b.w === 1 && b.h === 1;
+  if (land === 2) return 'Дім з піщанику';
+  if (land === 3) return one ? 'Іглу' : 'Крижане бунгало';
+  return one ? 'Кругла хатина' : 'Хатина';
+}
+
+/** Ukrainian word for "cells" after a number. */
+function cellsWord(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'клітинка';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'клітинки';
+  return 'клітинок';
 }
 
 /** Whether a cell lies under a town hall centred on `hall`. */

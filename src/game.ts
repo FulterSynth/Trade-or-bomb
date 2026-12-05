@@ -4,8 +4,8 @@ import { ADMIN_NICK, START_GOLD } from './config';
 import { auth, db } from './firebase';
 import { emailToNick } from './nick';
 import { type Hall, claimChunk } from './territory';
-import type { Jobs } from './people';
-import { decodeZones, encodeZones, ROAD_COST, type ZoneGrid } from './zones';
+import type { CellChange, Jobs } from './people';
+import { decodeZones, encodeZones, kindChar, ROAD_COST, type ZoneGrid } from './zones';
 
 /** A country as stored in the database under countries/<uid>. */
 export interface Country {
@@ -116,17 +116,28 @@ export class Game {
   }
 
   /**
-   * A builder finished a building site around one of the player's own halls:
-   * the cell `index` turns from `from` (planned road, a plot) to `to` (road, a
-   * home), unless something else changed it meanwhile.
+   * Builders finished a building site (or a worker sowed a field) around one
+   * of the player's own halls: each changed cell turns from what it was to
+   * what now stands there, all in one write, unless something else changed
+   * one of them meanwhile.
    */
-  async completeSite(hall: Hall, index: number, from: number, to: number): Promise<void> {
+  async completeSite(hall: Hall, changes: CellChange[]): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.zonesReady) return;
+    if (!user || hall.uid !== user.uid || !this.zonesReady || !changes.length) return;
     await runTransaction(ref(db, `zones/${user.uid}/${hall.key}`), (text: unknown) => {
-      if (typeof text !== 'string' || text.charCodeAt(index) - 48 !== from) return undefined;
-      return text.slice(0, index) + to + text.slice(index + 1);
+      if (typeof text !== 'string') return undefined;
+      const chars = text.split('');
+      for (const { index, from, to } of changes) {
+        if (chars[index] !== kindChar(from)) return undefined;
+        chars[index] = kindChar(to);
+      }
+      return chars.join('');
     });
+  }
+
+  /** Puts a worker on one of the player's farms, or takes them off, by changing the farm's cell. */
+  async setFarmWorker(hall: Hall, anchor: number, from: number, to: number): Promise<void> {
+    await this.completeSite(hall, [{ index: anchor, from, to }]);
   }
 
   /** Stores how many of the player's people do each job. */

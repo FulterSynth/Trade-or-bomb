@@ -1,4 +1,4 @@
-import { HALL_TABLE, HOME_BOX, TABLE_RADIUS } from './buildings';
+import { bedOf, farmBox, HALL_TABLE, homeBox, TABLE_RADIUS } from './buildings';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -177,13 +177,6 @@ export const ZONE_STYLE = {
   2: { plot: '#dfeaf9', edge: '#3f86de', far: '#5c9be8', name: 'commercial' },
 } as const;
 
-/** Roof colours of homes, picked per cell. */
-const ROOFS: Rgb[] = [
-  [0.85, 0.5, 0.37],
-  [0.84, 0.63, 0.37],
-  [0.78, 0.5, 0.48],
-];
-
 /** A small number from a cell, the same every time. */
 export function cellHash(col: number, row: number): number {
   let h = Math.imul(col, 0x27d4eb2d) ^ Math.imul(row, 0x165667b1);
@@ -200,9 +193,9 @@ export interface CellSpot {
 }
 
 /**
- * Plots of one zone kind and, close up, the buildings on some of them:
- * `built` are the plots with a building (homes on residential plots, shops
- * on commercial ones). Far away the zone is a patch of colour.
+ * Plots of one zone kind and, close up, the shops on commercial plots
+ * (`built`; homes are drawn on their own). Far away the zone is a patch of
+ * colour.
  */
 export function drawZone(
   ctx: CanvasRenderingContext2D,
@@ -247,72 +240,16 @@ export function drawZone(
   ctx.fill(edges);
   ctx.fillStyle = style.plot;
   ctx.fill(inner);
-  if (!built.length) return;
+  if (!built.length || kind !== 2) return;
   if (cell < 10 * scale) {
-    // Middling distance: one block per building.
+    // Middling distance: one block per shop.
     const blocks = new Path2D();
     for (const c of built) blocks.rect(c.x + 0.28 * cell, c.y + 0.28 * cell, 0.44 * cell, 0.44 * cell);
-    ctx.fillStyle = kind === 1 ? css(ROOFS[0]) : '#9cbbe0';
+    ctx.fillStyle = '#9cbbe0';
     ctx.fill(blocks);
     return;
   }
-  if (kind === 1) drawHomes(ctx, built, cell, open);
-  else drawShops(ctx, built, cell, open);
-}
-
-/**
- * Level 1 homes: a small block with a plain roof in a warm colour and a ridge
- * along it. With `open` the roof is off: two beds along the back wall and a
- * doorway in the front one.
- */
-function drawHomes(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: number, open: boolean): void {
-  const edges = new Path2D();
-  const roofs = ROOFS.map(() => new Path2D());
-  const ridges = new Path2D();
-  const floors = new Path2D();
-  const pillows = new Path2D();
-  const { x: bx, y: by, w, h, edge } = HOME_BOX;
-  const wall = 0.045 * cell;
-  for (const c of cells) {
-    const x = c.x + bx * cell;
-    const y = c.y + by * cell;
-    edges.rect(x, y + edge * cell, w * cell, h * cell);
-    if (!open) {
-      roundRect(roofs[cellHash(c.col, c.row) % ROOFS.length], x, y, w * cell, h * cell, 0.06 * cell);
-      ridges.rect(x + 0.06 * cell, y + (h / 2 - 0.02) * cell, (w - 0.12) * cell, 0.04 * cell);
-      continue;
-    }
-    floors.rect(x + wall, y + wall, w * cell - 2 * wall, h * cell - 2 * wall);
-    floors.rect(c.x + 0.43 * cell, y + h * cell - wall - 1, 0.14 * cell, wall + 2);
-    // Two beds under blankets in the roof's colour, pillows at the wall.
-    const blankets = roofs[cellHash(c.col, c.row) % ROOFS.length];
-    for (const left of [0.29, 0.55]) {
-      roundRect(blankets, c.x + left * cell, c.y + 0.27 * cell, 0.16 * cell, 0.15 * cell, 0.03 * cell);
-      pillows.rect(c.x + (left + 0.02) * cell, c.y + 0.28 * cell, 0.12 * cell, 0.04 * cell);
-    }
-  }
-  ctx.fillStyle = 'rgba(70, 52, 40, 0.55)';
-  ctx.fill(edges);
-  if (open) {
-    // The walls, then the floor inside them.
-    const walls = new Path2D();
-    for (const c of cells) walls.rect(c.x + bx * cell, c.y + by * cell, w * cell, h * cell);
-    ctx.fillStyle = '#9b6f52';
-    ctx.fill(walls);
-    ctx.fillStyle = FLOOR;
-    ctx.fill(floors);
-  }
-  roofs.forEach((roof, i) => {
-    ctx.fillStyle = css(ROOFS[i]);
-    ctx.fill(roof);
-  });
-  if (open) {
-    ctx.fillStyle = '#ffffff';
-    ctx.fill(pillows);
-    return;
-  }
-  ctx.fillStyle = 'rgba(80, 40, 25, 0.28)';
-  ctx.fill(ridges);
+  drawShops(ctx, built, cell, open);
 }
 
 /**
@@ -363,32 +300,639 @@ function drawShops(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: numbe
   ctx.fill(units);
 }
 
+/** Land a home stands on, which decides how it is built: grass, desert (sandstone) or tundra (ice). */
+export const GRASS = 1;
+export const DESERT = 2;
+export const TUNDRA = 3;
+
+/** A home on screen: its north-west corner in device pixels, its size in cells, the land under it, and a number to vary its look. */
+export interface HomeSpot {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  biome: number;
+  seed: number;
+}
+
+/** How each kind of home looks: roofs, its dark south side, and with the roof off its walls, floor and blankets. */
+const HOME_STYLES = {
+  [GRASS]: { far: '#d9a957', edge: '#7a5236', wall: '#8f6446', floor: '#f3e3c3', blankets: ['#d9805e', '#d6a15e', '#c97f78'], door: '#4a3020' },
+  [DESERT]: { far: '#e2b77d', edge: '#a86f3e', wall: '#cf9a5f', floor: '#f6e6c8', blankets: ['#c0563b', '#2f7f8a', '#d08a2e'], door: '#6b4423' },
+  [TUNDRA]: { far: '#e4f3fb', edge: '#8fb4cc', wall: '#b9dcef', floor: '#f4fafd', blankets: ['#b49a82', '#9c8572', '#c7b39d'], door: '#4f7389' },
+} as const;
+
+const styleOf = (biome: number) => HOME_STYLES[biome === DESERT || biome === TUNDRA ? biome : GRASS];
+
 /**
- * Homes being built on residential plots: the frame of the home, filling in
- * as the work goes on, and a bar of how far along it is.
+ * Homes, built the way of their land: thatched huts on grass (round ones of
+ * one cell, longhouses with a hipped roof), houses of sandstone with a flat
+ * roof in the desert, and ice in the tundra (an igloo, or a bungalow of ice
+ * blocks). With `open` the roof is off: a bed for everyone who lives there.
  */
-export function drawHomeSites(ctx: CanvasRenderingContext2D, sites: (CellSpot & { progress: number })[], cell: number, scale: number): void {
-  if (!sites.length || cell < 6 * scale) return;
-  const { x: bx, y: by, w, h } = HOME_BOX;
-  ctx.lineWidth = Math.max(scale, 0.05 * cell);
-  for (const s of sites) {
-    const x = s.x + bx * cell;
-    const y = s.y + by * cell;
-    // The walls going up, in light timber, and the frame around them.
-    ctx.fillStyle = 'rgba(214, 178, 128, 0.85)';
-    ctx.fillRect(x, y + h * cell * (1 - s.progress), w * cell, h * cell * s.progress);
-    ctx.strokeStyle = '#9a6b45';
-    ctx.setLineDash([0.08 * cell, 0.06 * cell]);
-    ctx.strokeRect(x, y, w * cell, h * cell);
-    ctx.setLineDash([]);
-    if (cell < 10 * scale) continue;
-    // Above the site: the builder works in front of it.
-    const barY = s.y + 0.09 * cell;
-    ctx.fillStyle = 'rgba(40, 50, 60, 0.25)';
-    ctx.fillRect(x, barY, w * cell, 0.07 * cell);
-    ctx.fillStyle = '#45a85a';
-    ctx.fillRect(x, barY, w * cell * s.progress, 0.07 * cell);
+export function drawHomes(ctx: CanvasRenderingContext2D, homes: HomeSpot[], cell: number, scale: number, open: boolean): void {
+  if (!homes.length) return;
+  const u = cell;
+  if (cell < 10 * scale) {
+    // Middling distance: one block per home in the colour of its roof.
+    for (const biome of [GRASS, DESERT, TUNDRA]) {
+      const blocks = new Path2D();
+      for (const h of homes) {
+        if ((h.biome === DESERT || h.biome === TUNDRA ? h.biome : GRASS) !== biome) continue;
+        const b = homeBox(h.w, h.h);
+        blocks.rect(h.x + b.x * u, h.y + b.y * u, b.w * u, b.h * u);
+      }
+      ctx.fillStyle = styleOf(biome).far;
+      ctx.fill(blocks);
+    }
+    return;
   }
+  // The dark south side of every home first, then each kind's roof (or its insides).
+  for (const biome of [GRASS, DESERT, TUNDRA]) {
+    const mine = homes.filter((h) => (h.biome === DESERT || h.biome === TUNDRA ? h.biome : GRASS) === biome);
+    if (!mine.length) continue;
+    const style = styleOf(biome);
+    const edges = new Path2D();
+    for (const h of mine) {
+      const b = homeBox(h.w, h.h);
+      const x = h.x + b.x * u;
+      const y = h.y + b.y * u;
+      if (round(h, biome)) {
+        const r = Math.min(b.w, b.h) * u * 0.5;
+        edges.moveTo(x + b.w * u * 0.5 + r, y + b.h * u * 0.5 + 0.08 * u);
+        edges.arc(x + b.w * u * 0.5, y + b.h * u * 0.5 + 0.08 * u, r, 0, Math.PI * 2);
+      } else roundRect(edges, x, y + 0.08 * u, b.w * u, b.h * u, biome === DESERT ? 0.04 * u : 0.14 * u);
+    }
+    ctx.fillStyle = style.edge;
+    ctx.fill(edges);
+    if (open) drawRooms(ctx, mine, u, biome);
+    else if (biome === GRASS) drawHuts(ctx, mine, u);
+    else if (biome === DESERT) drawSandstone(ctx, mine, u);
+    else drawIce(ctx, mine, u);
+  }
+}
+
+/** One-cell huts and igloos are round. */
+const round = (h: HomeSpot, biome: number) => h.w === 1 && h.h === 1 && biome !== DESERT;
+
+/** Thatched huts: a round one with a cone of straw, or a longhouse with a hipped roof, its sunny north side lighter. */
+function drawHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): void {
+  const rims = new Path2D();
+  const facets = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+  const lines = new Path2D();
+  const tips = new Path2D();
+  const doors = new Path2D();
+  for (const h of homes) {
+    const b = homeBox(h.w, h.h);
+    const x = h.x + b.x * u;
+    const y = h.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    const cx = x + w / 2;
+    if (round(h, GRASS)) {
+      const cy = y + d / 2;
+      const r = Math.min(w, d) / 2;
+      rims.moveTo(cx + r, cy);
+      rims.arc(cx, cy, r, 0, Math.PI * 2);
+      // The cone: lit to the north-west, in shade to the south-east, straw running down from the top.
+      const k = r - 0.035 * u;
+      facets[0].moveTo(cx, cy);
+      facets[0].arc(cx, cy, k, Math.PI * 0.75, Math.PI * 1.75);
+      facets[0].closePath();
+      facets[2].moveTo(cx, cy);
+      facets[2].arc(cx, cy, k, -Math.PI * 0.25, Math.PI * 0.75);
+      facets[2].closePath();
+      for (let a = 0; a < 8; a++) {
+        const t = (a / 8) * Math.PI * 2 + 0.2;
+        lines.moveTo(cx + Math.cos(t) * 0.07 * u, cy + Math.sin(t) * 0.07 * u);
+        lines.lineTo(cx + Math.cos(t) * k * 0.92, cy + Math.sin(t) * k * 0.92);
+      }
+      tips.moveTo(cx + 0.06 * u, cy);
+      tips.arc(cx, cy, 0.06 * u, 0, Math.PI * 2);
+      doors.rect(cx - 0.065 * u, cy + r - 0.02 * u, 0.13 * u, 0.1 * u);
+      continue;
+    }
+    roundRect(rims, x, y, w, d, 0.14 * u);
+    const i = 0.035 * u;
+    hipRoof(facets, lines, x + i, y + i, w - 2 * i, d - 2 * i);
+    doors.rect(cx - 0.07 * u, y + d - 0.01 * u, 0.14 * u, 0.09 * u);
+  }
+  ctx.fillStyle = '#b4843c';
+  ctx.fill(rims);
+  ['#efca7b', '#dfb465', '#cf9f50', '#e6bd6e'].forEach((color, k) => {
+    ctx.fillStyle = color;
+    ctx.fill(facets[k]);
+  });
+  ctx.lineWidth = Math.max(1, 0.03 * u);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(150, 105, 40, 0.55)';
+  ctx.stroke(lines);
+  ctx.lineCap = 'butt';
+  ctx.fillStyle = '#9c6f2c';
+  ctx.fill(tips);
+  ctx.fillStyle = HOME_STYLES[GRASS].door;
+  ctx.fill(doors);
+}
+
+/**
+ * A hipped roof over a rectangle seen from above: a ridge along its longer
+ * side and four slopes down to the eaves, into `facets` (north, east, south,
+ * west), with the ridge and hips as `lines`.
+ */
+function hipRoof(facets: Path2D[], lines: Path2D, x: number, y: number, w: number, d: number): void {
+  const poly = (path: Path2D, points: number[]) => {
+    path.moveTo(points[0], points[1]);
+    for (let k = 2; k < points.length; k += 2) path.lineTo(points[k], points[k + 1]);
+    path.closePath();
+  };
+  let a: [number, number];
+  let b: [number, number];
+  if (w >= d) {
+    a = [x + d / 2, y + d / 2];
+    b = [x + w - d / 2, y + d / 2];
+  } else {
+    a = [x + w / 2, y + w / 2];
+    b = [x + w / 2, y + d - w / 2];
+  }
+  const [nw, ne, se, sw] = [
+    [x, y],
+    [x + w, y],
+    [x + w, y + d],
+    [x, y + d],
+  ];
+  if (w >= d) {
+    poly(facets[0], [...nw, ...ne, ...b, ...a]);
+    poly(facets[1], [...ne, ...se, ...b]);
+    poly(facets[2], [...sw, ...se, ...b, ...a]);
+    poly(facets[3], [...nw, ...sw, ...a]);
+  } else {
+    poly(facets[0], [...nw, ...ne, ...a]);
+    poly(facets[1], [...ne, ...se, ...b, ...a]);
+    poly(facets[2], [...sw, ...se, ...b]);
+    poly(facets[3], [...nw, ...sw, ...b, ...a]);
+  }
+  lines.moveTo(...a);
+  lines.lineTo(...b);
+  for (const [p, q] of [
+    [nw, a],
+    [sw, w >= d ? a : b],
+    [ne, w >= d ? b : a],
+    [se, b],
+  ] as [number[], [number, number]][]) {
+    lines.moveTo(p[0], p[1]);
+    lines.lineTo(q[0], q[1]);
+  }
+}
+
+/** Sandstone houses: a flat roof inside a low parapet, a hatch onto it, and on the biggest a small dome. */
+function drawSandstone(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): void {
+  const walls = new Path2D();
+  const roofs = new Path2D();
+  const upper = new Path2D();
+  const upperEdge = new Path2D();
+  const hatches = new Path2D();
+  const domes = new Path2D();
+  const domeShade = new Path2D();
+  const doors = new Path2D();
+  for (const h of homes) {
+    const b = homeBox(h.w, h.h);
+    const x = h.x + b.x * u;
+    const y = h.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    const p = 0.06 * u;
+    roundRect(walls, x, y, w, d, 0.04 * u);
+    roundRect(roofs, x + p, y + p, w - 2 * p, d - 2 * p, 0.02 * u);
+    if (h.w === 2 && h.h === 2) {
+      // A dome over the main room.
+      const cx = x + w * (h.seed & 1 ? 0.3 : 0.7);
+      const cy = y + d * 0.34;
+      const r = 0.26 * u;
+      domeShade.moveTo(cx + r, cy + 0.05 * u);
+      domeShade.arc(cx, cy + 0.05 * u, r, 0, Math.PI * 2);
+      domes.moveTo(cx + r, cy);
+      domes.arc(cx, cy, r, 0, Math.PI * 2);
+    } else if (h.w + h.h === 3) {
+      // A raised room at one end of the longer houses.
+      const s = 0.42 * u;
+      const ux = h.w === 2 ? (h.seed & 1 ? x + p : x + w - p - s) : x + (w - s) / 2;
+      const uy = h.h === 2 ? (h.seed & 1 ? y + p : y + d * 0.45) : y + p;
+      upperEdge.rect(ux, uy + 0.06 * u, s, s);
+      upper.rect(ux, uy, s, s);
+    }
+    const hx = h.seed & 2 ? x + p + 0.04 * u : x + w - p - 0.18 * u;
+    hatches.rect(hx, y + d - p - 0.18 * u, 0.14 * u, 0.12 * u);
+    doors.moveTo(x + w / 2 - 0.07 * u, y + d + 0.08 * u);
+    doors.lineTo(x + w / 2 - 0.07 * u, y + d + 0.01 * u);
+    doors.arc(x + w / 2, y + d + 0.01 * u, 0.07 * u, Math.PI, 0);
+    doors.lineTo(x + w / 2 + 0.07 * u, y + d + 0.08 * u);
+    doors.closePath();
+  }
+  ctx.fillStyle = '#d29c62';
+  ctx.fill(walls);
+  ctx.fillStyle = '#efcf9f';
+  ctx.fill(roofs);
+  ctx.fillStyle = '#b98249';
+  ctx.fill(upperEdge);
+  ctx.fillStyle = '#e4ba80';
+  ctx.fill(upper);
+  ctx.fillStyle = '#c99256';
+  ctx.fill(domeShade);
+  ctx.fillStyle = '#f5ddb5';
+  ctx.fill(domes);
+  ctx.fillStyle = '#b07a44';
+  ctx.fill(hatches);
+  ctx.fillStyle = HOME_STYLES[DESERT].door;
+  ctx.fill(doors);
+}
+
+/** Ice: an igloo of snow blocks, or a bungalow of ice blocks with a skylight, a tunnel to the door on the south side. */
+function drawIce(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): void {
+  const tops = new Path2D();
+  const shades = new Path2D();
+  const joints = new Path2D();
+  const shine = new Path2D();
+  const tunnels = new Path2D();
+  const holes = new Path2D();
+  const lights = new Path2D();
+  for (const h of homes) {
+    const b = homeBox(h.w, h.h);
+    const x = h.x + b.x * u;
+    const y = h.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    const cx = x + w / 2;
+    if (round(h, TUNDRA)) {
+      const cy = y + d / 2;
+      const r = Math.min(w, d) / 2;
+      tops.moveTo(cx + r, cy);
+      tops.arc(cx, cy, r, 0, Math.PI * 2);
+      shades.moveTo(cx, cy);
+      shades.arc(cx, cy, r, -Math.PI * 0.15, Math.PI * 0.85);
+      shades.closePath();
+      // Rings of blocks, their joints staggered.
+      for (const k of [0.38, 0.7]) {
+        joints.moveTo(cx + r * k, cy);
+        joints.arc(cx, cy, r * k, 0, Math.PI * 2);
+      }
+      for (let a = 0; a < 10; a++) {
+        const t = (a / 10) * Math.PI * 2 + (a % 2) * 0.3;
+        const [k0, k1] = a % 2 ? [0.38, 0.7] : [0.7, 0.98];
+        joints.moveTo(cx + Math.cos(t) * r * k0, cy + Math.sin(t) * r * k0);
+        joints.lineTo(cx + Math.cos(t) * r * k1, cy + Math.sin(t) * r * k1);
+      }
+      shine.moveTo(cx - r * 0.35 + r * 0.2, cy - r * 0.38);
+      shine.ellipse(cx - r * 0.35, cy - r * 0.38, r * 0.2, r * 0.12, -0.6, 0, Math.PI * 2);
+      roundRect(tunnels, cx - 0.1 * u, cy + r * 0.62, 0.2 * u, r * 0.38 + 0.12 * u, 0.06 * u);
+      holes.rect(cx - 0.055 * u, cy + r + 0.03 * u, 0.11 * u, 0.07 * u);
+      continue;
+    }
+    roundRect(tops, x, y, w, d, 0.14 * u);
+    shades.rect(x + 0.06 * u, y + d * 0.62, w - 0.12 * u, d * 0.38 - 0.04 * u);
+    // Courses of ice blocks, every other one shifted by half a block.
+    const course = 0.19 * u;
+    const block = 0.3 * u;
+    for (let k = 1, cy = y + course; cy < y + d - 0.05 * u; k++, cy += course) {
+      joints.moveTo(x + 0.04 * u, cy);
+      joints.lineTo(x + w - 0.04 * u, cy);
+    }
+    for (let k = 0, cy = y; cy < y + d - 0.05 * u; k++, cy += course) {
+      for (let jx = x + (k % 2 ? block / 2 : block); jx < x + w - 0.08 * u; jx += block) {
+        joints.moveTo(jx, cy + 0.02 * u);
+        joints.lineTo(jx, Math.min(y + d - 0.04 * u, cy + course - 0.02 * u));
+      }
+    }
+    roundRect(shine, x + 0.08 * u, y + 0.06 * u, w * 0.45, 0.07 * u, 0.035 * u);
+    const lx = x + w * (h.seed & 1 ? 0.72 : 0.28);
+    const ly = y + d * 0.36;
+    lights.moveTo(lx + 0.08 * u, ly);
+    lights.arc(lx, ly, 0.08 * u, 0, Math.PI * 2);
+    roundRect(tunnels, cx - 0.1 * u, y + d - 0.06 * u, 0.2 * u, 0.18 * u, 0.06 * u);
+    holes.rect(cx - 0.055 * u, y + d + 0.04 * u, 0.11 * u, 0.07 * u);
+  }
+  ctx.fillStyle = '#eef8fd';
+  ctx.fill(tops);
+  ctx.fillStyle = '#d6eaf6';
+  ctx.fill(shades);
+  ctx.lineWidth = Math.max(1, 0.022 * u);
+  ctx.strokeStyle = '#bcd9ea';
+  ctx.stroke(joints);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+  ctx.fill(shine);
+  ctx.fillStyle = '#9fd0ea';
+  ctx.fill(lights);
+  ctx.fillStyle = '#e3f2fa';
+  ctx.fill(tunnels);
+  ctx.lineWidth = Math.max(1, 0.02 * u);
+  ctx.strokeStyle = '#9fc3d8';
+  ctx.stroke(tunnels);
+  ctx.fillStyle = HOME_STYLES[TUNDRA].door;
+  ctx.fill(holes);
+}
+
+/** Homes with the roof off: the walls, the floor inside them, the doorway, and a bed under a blanket for each who lives there. */
+function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, biome: number): void {
+  const style = styleOf(biome);
+  const walls = new Path2D();
+  const floors = new Path2D();
+  const blankets = style.blankets.map(() => new Path2D());
+  const pillows = new Path2D();
+  const wall = 0.045 * u;
+  for (const h of homes) {
+    const b = homeBox(h.w, h.h);
+    const x = h.x + b.x * u;
+    const y = h.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    if (round(h, biome)) {
+      const cx = x + w / 2;
+      const cy = y + d / 2;
+      const r = Math.min(w, d) / 2;
+      walls.moveTo(cx + r, cy);
+      walls.arc(cx, cy, r, 0, Math.PI * 2);
+      floors.moveTo(cx + r - wall, cy);
+      floors.arc(cx, cy, r - wall, 0, Math.PI * 2);
+      floors.rect(cx - 0.07 * u, cy + r - wall - 1, 0.14 * u, wall + 2);
+    } else {
+      roundRect(walls, x, y, w, d, biome === DESERT ? 0.04 * u : 0.12 * u);
+      roundRect(floors, x + wall, y + wall, w - 2 * wall, d - 2 * wall, biome === DESERT ? 0.02 * u : 0.09 * u);
+      floors.rect(x + w / 2 - 0.07 * u, y + d - wall - 1, 0.14 * u, wall + 2);
+    }
+    for (let k = 0; k < h.w * h.h; k++) {
+      const [bx, by, bw, bh] = bedOf(h.w, h.h, k);
+      roundRect(blankets[(h.seed + k) % blankets.length], h.x + bx * u, h.y + by * u, bw * u, bh * u, 0.03 * u);
+      pillows.rect(h.x + (bx + 0.02) * u, h.y + (by + 0.01) * u, (bw - 0.04) * u, 0.04 * u);
+    }
+  }
+  ctx.fillStyle = style.wall;
+  ctx.fill(walls);
+  ctx.fillStyle = style.floor;
+  ctx.fill(floors);
+  blankets.forEach((path, k) => {
+    ctx.fillStyle = style.blankets[k];
+    ctx.fill(path);
+  });
+  ctx.fillStyle = '#ffffff';
+  ctx.fill(pillows);
+}
+
+/** A home being built, or waiting for builders: where it goes on screen, its size in cells, and how far along it is (0–1). */
+export interface HomeSiteSpot {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  progress: number;
+}
+
+/**
+ * Homes the builders are to put up: a dashed frame where each will stand
+ * (faint while nobody works on it), its walls rising in light timber as the
+ * work goes on, and a bar of how far along it is.
+ */
+export function drawHomeSites(ctx: CanvasRenderingContext2D, sites: HomeSiteSpot[], cell: number, scale: number): void {
+  if (!sites.length || cell < 6 * scale) return;
+  const u = cell;
+  ctx.lineWidth = Math.max(scale, 0.045 * u);
+  for (const s of sites) {
+    const b = homeBox(s.w, s.h);
+    const x = s.x + b.x * u;
+    const y = s.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    if (s.progress > 0) {
+      ctx.fillStyle = 'rgba(214, 178, 128, 0.85)';
+      ctx.fillRect(x, y + d * (1 - s.progress), w, d * s.progress);
+    }
+    ctx.globalAlpha = s.progress > 0 ? 1 : 0.55;
+    ctx.strokeStyle = '#9a6b45';
+    ctx.setLineDash([0.08 * u, 0.06 * u]);
+    ctx.strokeRect(x, y, w, d);
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+    if (s.progress <= 0 || cell < 10 * scale) continue;
+    const barY = s.y + 0.04 * u;
+    ctx.fillStyle = 'rgba(40, 50, 60, 0.25)';
+    ctx.fillRect(x, barY, w, 0.06 * u);
+    ctx.fillStyle = '#45a85a';
+    ctx.fillRect(x, barY, w * s.progress, 0.06 * u);
+  }
+}
+
+/** A farm on screen: its north-west corner in device pixels and size in cells; `progress` while it is being built (0–1), or -1 once it stands. */
+export interface FarmSpot {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  progress: number;
+}
+
+/**
+ * Farms: a red barn with a gabled roof along its length, white trim on the
+ * ridge, a barn door in the south wall and hay bales in the yard. Being
+ * built, its frame fills in as the work goes on. With `open` the roof is
+ * off: the barn floor, hay along the back wall, and the stalls.
+ */
+export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell: number, scale: number, open: boolean): void {
+  if (!farms.length) return;
+  const u = cell;
+  const far = cell < 10 * scale;
+  for (const f of farms) {
+    const b = farmBox(f.w, f.h);
+    const x = f.x + b.x * u;
+    const y = f.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    if (f.progress >= 0) {
+      // Being built: the frame, filling in.
+      if (f.progress > 0) {
+        ctx.fillStyle = 'rgba(196, 92, 72, 0.55)';
+        ctx.fillRect(x, y + d * (1 - f.progress), w, d * f.progress);
+      }
+      ctx.lineWidth = Math.max(scale, 0.05 * u);
+      ctx.strokeStyle = '#8f3f32';
+      ctx.setLineDash([0.1 * u, 0.07 * u]);
+      ctx.strokeRect(x, y, w, d);
+      ctx.setLineDash([]);
+      if (!far && f.progress > 0) {
+        ctx.fillStyle = 'rgba(40, 50, 60, 0.25)';
+        ctx.fillRect(x, f.y + 0.03 * u, w, 0.07 * u);
+        ctx.fillStyle = '#45a85a';
+        ctx.fillRect(x, f.y + 0.03 * u, w * f.progress, 0.07 * u);
+      }
+      continue;
+    }
+    ctx.fillStyle = '#7a2f22';
+    ctx.fillRect(x, y + 0.1 * u, w, d);
+    if (far) {
+      ctx.fillStyle = '#b8463a';
+      ctx.fillRect(x, y, w, d);
+      continue;
+    }
+    // Square hay bales in the yard by the door (oblong, with a band, so they never pass for people).
+    ctx.lineWidth = Math.max(1, 0.03 * u);
+    for (const bx of [f.x + 0.16 * u, f.x + f.w * u - 0.44 * u]) {
+      const by = f.y + f.h * u - 0.24 * u;
+      ctx.fillStyle = '#e8c35a';
+      ctx.strokeStyle = '#b98f34';
+      ctx.beginPath();
+      roundRect(ctx, bx, by, 0.28 * u, 0.17 * u, 0.03 * u);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(bx + 0.14 * u, by);
+      ctx.lineTo(bx + 0.14 * u, by + 0.17 * u);
+      ctx.stroke();
+    }
+    const wide = w >= d;
+    if (open) {
+      const wall = 0.06 * u;
+      ctx.fillStyle = '#9c4a3a';
+      ctx.fillRect(x, y, w, d);
+      ctx.fillStyle = '#eadbb8';
+      ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
+      ctx.fillRect(x + w / 2 - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
+      // Hay stacked along the back wall, and stalls down the sides.
+      ctx.fillStyle = '#e8c35a';
+      roundRectFill(ctx, x + wall + 0.06 * u, y + wall + 0.06 * u, w - 2 * wall - 0.12 * u, 0.22 * u, 0.06 * u);
+      ctx.strokeStyle = '#a0765a';
+      ctx.lineWidth = Math.max(1, 0.035 * u);
+      ctx.beginPath();
+      const stalls = Math.max(1, Math.round((wide ? w : d) / u) - 1);
+      for (let k = 1; k <= stalls; k++) {
+        if (wide) {
+          const sx = x + (w * k) / (stalls + 1);
+          ctx.moveTo(sx, y + wall + 0.34 * u);
+          ctx.lineTo(sx, y + d * 0.55);
+        } else {
+          const sy = y + wall + 0.34 * u + ((d - 0.5 * u) * k) / (stalls + 1);
+          ctx.moveTo(x + wall, sy);
+          ctx.lineTo(x + wall + 0.3 * u, sy);
+          ctx.moveTo(x + w - wall, sy);
+          ctx.lineTo(x + w - wall - 0.3 * u, sy);
+        }
+      }
+      ctx.stroke();
+      continue;
+    }
+    // The roof: two slopes either side of the ridge, the sunny one lighter.
+    ctx.fillStyle = '#c4473a';
+    if (wide) ctx.fillRect(x, y, w, d / 2);
+    else ctx.fillRect(x, y, w / 2, d);
+    ctx.fillStyle = '#a63a2f';
+    if (wide) ctx.fillRect(x, y + d / 2, w, d / 2);
+    else ctx.fillRect(x + w / 2, y, w / 2, d);
+    // Roof boards, the white ridge and eaves, and a vent on the ridge.
+    ctx.strokeStyle = 'rgba(90, 20, 14, 0.25)';
+    ctx.lineWidth = Math.max(1, 0.025 * u);
+    ctx.beginPath();
+    const step = 0.22 * u;
+    if (wide) for (let bx = x + step; bx < x + w - 0.05 * u; bx += step) ctx.moveTo(bx, y), ctx.lineTo(bx, y + d);
+    else for (let by = y + step; by < y + d - 0.05 * u; by += step) ctx.moveTo(x, by), ctx.lineTo(x + w, by);
+    ctx.stroke();
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = Math.max(1, 0.05 * u);
+    ctx.strokeRect(x, y, w, d);
+    ctx.beginPath();
+    if (wide) ctx.moveTo(x, y + d / 2), ctx.lineTo(x + w, y + d / 2);
+    else ctx.moveTo(x + w / 2, y), ctx.lineTo(x + w / 2, y + d);
+    ctx.stroke();
+    ctx.fillStyle = '#f4efe6';
+    ctx.fillRect(x + w / 2 - 0.12 * u, y + d / 2 - 0.12 * u, 0.24 * u, 0.24 * u);
+    ctx.fillStyle = '#7a2f22';
+    ctx.fillRect(x + w / 2 - 0.07 * u, y + d / 2 - 0.07 * u, 0.14 * u, 0.14 * u);
+    // The barn door on the dark south side: white frame and cross.
+    const dx = x + w / 2 - 0.18 * u;
+    const dy = y + d;
+    ctx.fillStyle = '#8f3a2e';
+    ctx.fillRect(dx, dy, 0.36 * u, 0.1 * u);
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = Math.max(1, 0.025 * u);
+    ctx.strokeRect(dx, dy, 0.36 * u, 0.1 * u);
+    ctx.beginPath();
+    ctx.moveTo(dx, dy);
+    ctx.lineTo(dx + 0.36 * u, dy + 0.1 * u);
+    ctx.moveTo(dx + 0.36 * u, dy);
+    ctx.lineTo(dx, dy + 0.1 * u);
+    ctx.stroke();
+  }
+}
+
+function roundRectFill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.beginPath();
+  roundRect(ctx, x, y, w, h, r);
+  ctx.fill();
+}
+
+/** A field on screen: its north-west corner, whether it is sown, and how far the tilling has come (0–1). */
+export interface FieldSpot {
+  x: number;
+  y: number;
+  sown: boolean;
+  progress: number;
+}
+
+/**
+ * Fields by the farms: marked ones are grass inside a dashed edge of soil
+ * colour; tilled and sown ones are brown soil in furrows with rows of green
+ * shoots. A field being tilled turns brown as the work goes on.
+ */
+export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], cell: number, scale: number): void {
+  if (!fields.length) return;
+  const u = cell;
+  const inset = 0.04 * u;
+  const soil = new Path2D();
+  const marked = new Path2D();
+  for (const f of fields) {
+    if (f.sown) soil.rect(f.x + inset, f.y + inset, u - 2 * inset, u - 2 * inset);
+    else marked.rect(f.x + 0.08 * u, f.y + 0.08 * u, u - 0.16 * u, u - 0.16 * u);
+  }
+  if (cell < 6 * scale) {
+    ctx.fillStyle = '#b5814f';
+    ctx.fill(soil);
+    ctx.globalAlpha = 0.5;
+    ctx.fill(marked);
+    ctx.globalAlpha = 1;
+    return;
+  }
+  ctx.fillStyle = 'rgba(181, 129, 79, 0.18)';
+  ctx.fill(marked);
+  ctx.lineWidth = Math.max(scale, 0.04 * u);
+  ctx.setLineDash([0.1 * u, 0.07 * u]);
+  ctx.strokeStyle = '#9a6b45';
+  ctx.stroke(marked);
+  ctx.setLineDash([]);
+  // Tilling under way.
+  for (const f of fields) {
+    if (f.sown || f.progress <= 0) continue;
+    ctx.globalAlpha = f.progress;
+    ctx.fillStyle = '#b5814f';
+    ctx.fillRect(f.x + inset, f.y + inset, u - 2 * inset, u - 2 * inset);
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#b5814f';
+  ctx.fill(soil);
+  if (cell < 10 * scale) return;
+  const furrows = new Path2D();
+  const shoots = new Path2D();
+  const r = Math.max(scale * 0.8, 0.035 * u);
+  for (const f of fields) {
+    if (!f.sown) continue;
+    for (let k = 0; k < 4; k++) {
+      const fy = f.y + (0.16 + k * 0.23) * u;
+      furrows.rect(f.x + inset, fy + 0.07 * u, u - 2 * inset, 0.035 * u);
+      for (let m = 0; m < 4; m++) {
+        const sx = f.x + (0.17 + m * 0.22 + (k % 2) * 0.05) * u;
+        shoots.moveTo(sx + r, fy);
+        shoots.arc(sx, fy, r, 0, Math.PI * 2);
+      }
+    }
+  }
+  ctx.fillStyle = '#946535';
+  ctx.fill(furrows);
+  ctx.fillStyle = '#5fae4f';
+  ctx.fill(shoots);
 }
 
 /** Colours of people by job (unemployed, transport, building, workers); the town hall window uses the same. */
@@ -402,16 +946,15 @@ export interface PersonSpot {
   carry: boolean;
   work: boolean;
   alpha: number;
-  /** How big, as a share of the usual (smaller indoors), and how high in their step (0–1) while walking. */
-  size: number;
+  /** How high they are in their step (0–1) while walking. */
   bob: number;
 }
 
 /**
  * People: round figures in their job's colour, ringed in white, with a soft
- * shadow under each, `r` device pixels in radius. They bob along as they
- * walk, carriers hold a crate, builders at work hammer away. `time` is in
- * seconds.
+ * shadow under each, all `r` device pixels in radius wherever they are. They
+ * bob along as they walk, carriers hold a crate, builders and farm hands at
+ * work hammer away. `time` is in seconds.
  */
 export function drawPeople(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: number, time: number, fade = 1): void {
   if (!people.length) return;
@@ -431,7 +974,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const byJob = JOB_COLORS.map(() => new Path2D());
   const crates = new Path2D();
   for (const p of people) {
-    const s = r * p.size;
+    const s = r;
     // A hop with every step; builders hammer away with a quicker one.
     const lift = p.work ? Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * s : p.bob * 0.32 * s;
     const y = p.y - lift;
@@ -558,11 +1101,16 @@ export function drawRoads(ctx: CanvasRenderingContext2D, built: RoadSpot[], plan
   ctx.fill(roadShape(built, cell, 0.5 * cell, true));
 }
 
+/** A layer to draw the jeep on while it fades in or out. */
+let jeepLayer: HTMLCanvasElement | null = null;
+
 /**
  * The founding jeep, seen from above: an open-top army off-roader in olive,
  * at (x, y) device pixels facing (dx, dy), `cell` device pixels per cell and
  * `size` cells to its unit, with a figure on each taken seat (seat places in
- * cells; `r` is the radius of people out walking, those sitting are smaller).
+ * cells), as big as people anywhere else (`r`). Its shadow falls to the
+ * south, as the buildings' do, whichever way it faces. While it fades in or
+ * out it is drawn whole first, so its parts do not show through each other.
  */
 export function drawJeep(
   ctx: CanvasRenderingContext2D,
@@ -576,16 +1124,52 @@ export function drawJeep(
   r: number,
   alpha: number,
 ): void {
-  ctx.save();
+  if (alpha <= 0) return;
+  if (alpha >= 0.999) {
+    jeepBody(ctx, x, y, dx, dy, cell, size, seats, r);
+    return;
+  }
+  const side = Math.ceil(2 * (0.85 * cell * size + r) + 8);
+  jeepLayer ??= document.createElement('canvas');
+  if (jeepLayer.width < side || jeepLayer.height < side) {
+    jeepLayer.width = side;
+    jeepLayer.height = side;
+  }
+  const layer = jeepLayer.getContext('2d');
+  if (!layer) return;
+  layer.setTransform(1, 0, 0, 1, 0, 0);
+  layer.clearRect(0, 0, side, side);
+  jeepBody(layer, side / 2, side / 2, dx, dy, cell, size, seats, r);
   ctx.globalAlpha = alpha;
-  ctx.translate(x, y);
-  ctx.rotate(Math.atan2(dy, dx));
+  ctx.drawImage(jeepLayer, 0, 0, side, side, x - side / 2, y - side / 2, side, side);
+  ctx.globalAlpha = 1;
+}
+
+function jeepBody(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  cell: number,
+  size: number,
+  seats: { u: number; v: number; taken: boolean }[],
+  r: number,
+): void {
   const u = cell * size;
-  // Shadow.
-  ctx.fillStyle = 'rgba(20, 24, 16, 0.3)';
+  const angle = Math.atan2(dy, dx);
+  // Shadow, a little to the south of the body.
+  ctx.save();
+  ctx.translate(x, y + 0.1 * u);
+  ctx.rotate(angle);
+  ctx.fillStyle = 'rgba(20, 24, 16, 0.26)';
   ctx.beginPath();
-  roundRect(ctx, -0.6 * u, -0.3 * u + 0.1 * u, 1.24 * u, 0.7 * u, 0.12 * u);
+  roundRect(ctx, -0.64 * u, -0.38 * u, 1.28 * u, 0.76 * u, 0.14 * u);
   ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
   // Wheels, standing out a little at the sides.
   ctx.fillStyle = '#2b2f33';
   for (const [wx, wy] of [
@@ -651,15 +1235,14 @@ export function drawJeep(
   ctx.beginPath();
   ctx.arc(0.19 * u, -0.15 * u, 0.06 * u, 0, Math.PI * 2);
   ctx.stroke();
-  // The people on board, sitting down: smaller than when they walk, so all five fit.
-  const sit = Math.max(1.5, Math.min(r * 0.8, 0.1 * cell));
+  // The people on board, as big as anywhere else.
   const dots = new Path2D();
   for (const s of seats) {
     if (!s.taken) continue;
-    dots.moveTo(s.u * cell + sit, s.v * cell);
-    dots.arc(s.u * cell, s.v * cell, sit, 0, Math.PI * 2);
+    dots.moveTo(s.u * cell + r, s.v * cell);
+    dots.arc(s.u * cell, s.v * cell, r, 0, Math.PI * 2);
   }
-  ctx.lineWidth = Math.max(1, sit * 0.42);
+  ctx.lineWidth = Math.max(1, r * 0.42);
   ctx.strokeStyle = '#ffffff';
   ctx.stroke(dots);
   ctx.fillStyle = JOB_COLORS[0];

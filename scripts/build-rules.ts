@@ -10,7 +10,8 @@
 //   to touch;
 // - a player marks zones and plans roads only around their own town halls,
 //   paying ROAD_COST gold for each new cell of road in the same write;
-// - builders finish planned road and homes one cell at a time;
+// - builders finish planned road, homes and farms one at a time, and a farm's
+//   worker sows its fields one cell at a time;
 // - gold only ever goes down (by building), and jobs are whole numbers;
 // - only the admin player may wipe the map.
 import { writeFileSync } from 'node:fs';
@@ -62,17 +63,25 @@ const countryValidate = [
 
 /** How often a character comes up in a zones string: its length less the length without it (replace() replaces them all). */
 const count = (s: string, c: string) => `(${s}.length - ${s}.replace('${c}', '').length)`;
+/** How often any of some characters comes up in a zones string. */
+const countAll = (s: string, chars: string[]) => `(${chars.map((c) => count(s, c)).join(' + ')})`;
 /** Road cells, built ('3') and planned ('4'). */
 const roads = (s: string) => `(${count(s, '3')} + ${count(s, '4')})`;
 const newRoads = roads('newData.val()');
 const oldRoads = roads('data.val()');
 /**
- * Built road ('3') and homes ('5') come from builders, one cell at a time:
- * at most one more of each per write, and none in a new zones string.
+ * What builders build and farm workers sow comes one at a time: none in a new
+ * zones string, and per write at most one more cell of built road ('3'), one
+ * more home ('5'–'8', by the cell in its north-west corner) with up to three
+ * more cells of homes ('9', the rest of a 2 × 2 home), one more built farm
+ * ('c'–'f', with its worker or without) and one more sown field ('h').
  */
-const builtOneByOne = ['3', '5']
-  .map((c) => `((!data.exists() && ${count('newData.val()', c)} === 0) || (data.exists() && ${count('newData.val()', c)} <= ${count('data.val()', c)} + 1))`)
-  .join(' && ');
+const grows = (chars: string[], most: number) => {
+  const now = countAll('newData.val()', chars);
+  const before = countAll('data.val()', chars);
+  return `((!data.exists() && ${now} === 0) || (data.exists() && ${now} <= ${before} + ${most}))`;
+};
+const builtOneByOne = [grows(['3'], 1), grows(['5', '6', '7', '8'], 1), grows(['9'], 3), grows(['c', 'd', 'e', 'f'], 1), grows(['h'], 1)].join(' && ');
 const newGold = "newData.parent().parent().parent().child('countries/' + $uid + '/gold').val()";
 const oldGold = "root.child('countries/' + $uid + '/gold').val()";
 /** New road is paid for in the same write: gold goes down by ROAD_COST a cell. Clearing road gives nothing back. */
@@ -133,14 +142,17 @@ const rules = {
       },
     },
     // zones/<uid>/<hall key>: one character per cell of the square around the hall:
-    // 0 none, 1 residential, 2 commercial, 3 road, 4 planned road, 5 home.
+    // 0 none, 1 residential, 2 commercial, 3 road, 4 planned road, 5–8 a home of
+    // 1 × 1, 2 × 1, 1 × 2 or 2 × 2 (its north-west cell), 9 the rest of a home,
+    // a–b a planned farm, c–f a built farm (without or with its worker), g a
+    // marked field, h a sown field, i the rest of a farm.
     zones: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $uid: {
         $hall: {
           '.write': `auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid`,
-          '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-5]+$/) && (${roadsPaid}) && ${builtOneByOne}`,
+          '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-9a-i]+$/) && (${roadsPaid}) && ${builtOneByOne}`,
         },
       },
     },

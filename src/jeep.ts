@@ -42,7 +42,13 @@ const SPOTS: Point[] = [
 ];
 /** How far out from the door's side the jeep drives past, clear of the people getting out. */
 const LANE = 2.7;
-const SPEED = 3.4;
+/** Cruising speed in cells a second, how far it takes to brake to a stop and to get up to speed again, and its speed backing out. */
+const SPEED = 3.2;
+const BRAKE = 2.6;
+const PULL = 2;
+const BACK_SPEED = 1.4;
+/** Half the distance between its axles, in cells: it turns along the road like a car, not on the spot. */
+const AXLES = 0.5;
 
 export interface JeepPlan {
   /** The whole drive, from outside the country to outside it again (or, backing out, only the way in). */
@@ -131,16 +137,45 @@ export function planJeep(ground: Ground, seed: number): JeepPlan | null {
   return there && timetable(there, stop, true, exits);
 }
 
-/** The drive along `points` with its times: to the stop, a wait while four get out, and away. */
+/** The drive along `points` with its times: in at a steady speed, braking to the stop, a wait while four get out, and away. */
 function timetable(points: Point[], stop: Point, back: boolean, spots: Point[]): JeepPlan {
-  const path = rounded(tighten(dedupe(points), stop), 2);
+  const path = rounded(tighten(dedupe(points), stop), 3);
   const length = lengthOf(path);
   const stopAt = back ? length : nearestAlong(path, stop);
-  const tStop = clamp((stopAt / SPEED) * 1.6, 2.4, 6.5);
+  const tStop = approach(stopAt, Infinity).t;
   const exits = [1, 2, 3, 4].map((seat, k) => ({ t: tStop + 0.45 + 0.5 * k, seat, spot: spots[k] }));
   const tLeave = tStop + 2.9;
-  const tEnd = tLeave + clamp(((back ? stopAt : length - stopAt) / SPEED) * 1.6, 2.4, 6.5);
+  const tEnd = tLeave + away(back ? stopAt : length - stopAt, back, Infinity).t;
   return { path, length, stopAt, back, tStop, tLeave, tEnd, exits };
+}
+
+/**
+ * Driving `dist` cells up to a stop: at cruising speed, then braking evenly
+ * to a standstill (a short way in starts slower). How far it has come
+ * `t` seconds in, and how long it takes in all.
+ */
+function approach(dist: number, t: number): { s: number; t: number } {
+  if (dist <= 1e-6) return { s: 0, t: 0 };
+  const brake = Math.min(BRAKE, dist);
+  const v = SPEED * Math.sqrt(brake / BRAKE);
+  const cruise = (dist - brake) / v;
+  const stopping = v > 0 ? (2 * brake) / v : 0;
+  if (t <= cruise) return { s: v * t, t: cruise + stopping };
+  const u = Math.min(t - cruise, stopping);
+  return { s: dist - brake + v * u - (v / stopping) * u * u * 0.5, t: cruise + stopping };
+}
+
+/** Driving off from a standstill for `dist` cells: speeding up evenly, then at cruising speed (slower backing out). */
+function away(dist: number, back: boolean, t: number): { s: number; t: number } {
+  if (dist <= 1e-6) return { s: 0, t: 0 };
+  const top = back ? BACK_SPEED : SPEED;
+  const pull = back ? 0.8 : PULL;
+  const a = (top * top) / (2 * pull);
+  const reach = Math.min(pull, dist);
+  const speeding = Math.sqrt((2 * reach) / a);
+  const total = speeding + (dist - reach) / top;
+  if (t <= speeding) return { s: 0.5 * a * t * t, t: total };
+  return { s: Math.min(dist, reach + top * (t - speeding)), t: total };
 }
 
 /**
@@ -188,20 +223,29 @@ function turnAt(points: Point[], at: Point): number {
 export function jeepAt(plan: JeepPlan, t: number): JeepView | null {
   if (t < 0 || t >= plan.tEnd) return null;
   let s: number;
-  if (t < plan.tStop) {
-    // Slowing down to a stop.
-    const u = t / plan.tStop;
-    s = plan.stopAt * (1 - (1 - u) * (1 - u));
-  } else if (t < plan.tLeave) {
-    s = plan.stopAt;
-  } else {
-    // Speeding up again: on, or back the way it came (still facing the town hall).
-    const u = (t - plan.tLeave) / (plan.tEnd - plan.tLeave);
-    s = plan.back ? plan.stopAt * (1 - u * u) : plan.stopAt + (plan.length - plan.stopAt) * u * u;
+  if (t < plan.tStop) s = approach(plan.stopAt, t).s;
+  else if (t < plan.tLeave) s = plan.stopAt;
+  else {
+    // On, or back the way it came (still facing the town hall).
+    const gone = away(plan.back ? plan.stopAt : plan.length - plan.stopAt, plan.back, t - plan.tLeave).s;
+    s = plan.back ? plan.stopAt - gone : plan.stopAt + gone;
   }
   const p = along(plan.path, s);
+  // It faces from its back axle to its front one, so it turns smoothly through a bend.
+  const rear = along(plan.path, s - AXLES);
+  const front = along(plan.path, s + AXLES);
+  let dx = front.x - rear.x;
+  let dy = front.y - rear.y;
+  const len = Math.hypot(dx, dy);
+  if (len > 1e-6) {
+    dx /= len;
+    dy /= len;
+  } else {
+    dx = p.dx;
+    dy = p.dy;
+  }
   const seated = SEATS.map((_, seat) => !plan.exits.some((e) => e.seat === seat && t >= e.t));
-  return { x: p.x, y: p.y, dx: p.dx, dy: p.dy, seated, alpha: Math.max(0, Math.min(1, t / 0.6, (plan.tEnd - t) / 0.8)) };
+  return { x: p.x, y: p.y, dx, dy, seated, alpha: Math.max(0, Math.min(1, t / 0.6, (plan.tEnd - t) / 0.8)) };
 }
 
 /** Where a seat is when the jeep stands at (x, y) facing (dx, dy). */
@@ -288,4 +332,3 @@ function nearestAlong(path: Point[], p: Point): number {
   return best;
 }
 
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));

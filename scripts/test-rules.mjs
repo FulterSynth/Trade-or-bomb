@@ -103,7 +103,8 @@ check('Players can read the zones', typeof (await read(b, 'zones')).body?.[a.uid
 check('A cannot mark zones around B’s town hall', (await write(a, { [`zones/${a.uid}/28_11`]: zones() })).status !== 200);
 check('A cannot mark zones for B', (await write(a, { [`zones/${b.uid}/28_11`]: zones() })).status !== 200);
 check('A cannot store zones of the wrong size', (await write(a, { [`zones/${a.uid}/27_11`]: '0101' })).status !== 200);
-check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', '6') })).status !== 200);
+check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'j') })).status !== 200);
+check('A cannot store a capital letter', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'A') })).status !== 200);
 // Planned road ('4'), built road ('3') and homes ('5') at the start of the string, the rest empty.
 const roadZones = (plan, built = 0, homes = 0, plots = 0) =>
   '3'.repeat(built) + '4'.repeat(plan) + '5'.repeat(homes) + '1'.repeat(plots) + '0'.repeat(ZONE_CELLS - built - plan - homes - plots);
@@ -120,6 +121,28 @@ check('A marks a residential zone', (await write(a, zonesOfA(roadZones(6, 2, 0, 
 check('Builders put up a home', (await write(a, zonesOfA(roadZones(6, 2, 1, 3)))).status === 200);
 check('Homes go up one at a time', (await write(a, zonesOfA(roadZones(6, 2, 3, 1)))).status !== 200);
 check('A clears road for free', (await write(a, zonesOfA(roadZones(1, 1, 1, 3)))).status === 200);
+// Homes of more than one cell, farms and fields, after the road part of the string: `tail` is what follows it.
+const withTail = (tail) => roadZones(1, 1, 1, 3).slice(0, 6) + tail + '0'.repeat(ZONE_CELLS - 6 - tail.length);
+check('A marks more residential plots', (await write(a, zonesOfA(withTail('1111' + '1111')))).status === 200);
+check('Builders put up a 2 × 2 home in one go', (await write(a, zonesOfA(withTail('8999' + '1111')))).status === 200);
+check('Two homes do not go up at once', (await write(a, zonesOfA(withTail('8999' + '6956')))).status !== 200);
+check('Builders put up a 2 × 1 home', (await write(a, zonesOfA(withTail('8999' + '6911')))).status === 200);
+check('No home of five cells', (await write(a, zonesOfA(withTail('8999' + '6999' + '99')))).status !== 200);
+check('A plans a farm, free', (await write(a, zonesOfA(withTail('8999' + '6911' + 'biiiii')))).status === 200);
+check('Gold is unchanged by the farm', (await read(a, `countries/${a.uid}/gold`)).body === 992);
+check('Builders finish the farm', (await write(a, zonesOfA(withTail('8999' + '6911' + 'diiiii')))).status === 200);
+check('A puts a worker on the farm', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii')))).status === 200);
+check('A plans a second farm', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii' + 'aiiiii')))).status === 200);
+check('Two farms are not finished in one go', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii' + 'ciiiii' + 'ciiiii')))).status !== 200);
+check('A marks fields by the farm', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii' + 'aiiiii' + 'gggggg')))).status === 200);
+check('The worker sows a field', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii' + 'aiiiii' + 'hggggg')))).status === 200);
+check('Fields are sown one at a time', (await write(a, zonesOfA(withTail('8999' + '6911' + 'fiiiii' + 'aiiiii' + 'hhhggg')))).status !== 200);
+check('A takes the worker off the farm', (await write(a, zonesOfA(withTail('8999' + '6911' + 'diiiii' + 'aiiiii' + 'hggggg')))).status === 200);
+check('A clears a home and the fields', (await write(a, zonesOfA(withTail('1111' + '6911' + 'diiiii' + 'aiiiii' + '000000')))).status === 200);
+check('C cannot start with sown fields', (await write(c, { [`zones/${c.uid}/83_25`]: zones('0', 'h') })).status !== 200);
+check('C cannot start with a built farm', (await write(c, { [`zones/${c.uid}/83_25`]: zones('0', 'c') })).status !== 200);
+check('C cannot start with a home', (await write(c, { [`zones/${c.uid}/83_25`]: zones('0', '8') })).status !== 200);
+check('C can start with a planned farm and fields', (await write(c, { [`zones/${c.uid}/83_25`]: 'aiiiiigg' + '0'.repeat(ZONE_CELLS - 8) })).status === 200);
 check('A cannot add gold', (await write(a, { [`countries/${a.uid}/gold`]: 2000 })).status !== 200);
 check('A cannot touch B’s gold', (await write(a, { [`countries/${b.uid}/gold`]: 10 })).status !== 200);
 check('Gold is 992 after the roads', (await read(a, `countries/${a.uid}/gold`)).body === 992);

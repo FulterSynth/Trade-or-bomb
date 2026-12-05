@@ -1,6 +1,6 @@
 import { HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS } from './config';
 import type { Point } from './buildings';
-import { COMMERCIAL, HOME, ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { isField, layoutOf, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Ways across a country: what each cell of the square around a town hall is
 // like to walk or drive on, the cheapest way between two cells, and turning
@@ -87,6 +87,8 @@ export function doorSide(hall: { col: number; row: number }, code: (col: number,
 export const COST_ROAD = 2;
 const COST_PLAN = 5;
 const COST_LAND = 6;
+/** Fields: people go round them rather than over the crops, when it is not far. */
+const COST_FIELD = 8;
 const COST_SLOPE = 9;
 const COST_BUILT = 12;
 
@@ -107,6 +109,7 @@ export interface Ground {
 export function groundOf(hall: { col: number; row: number }, zones: ZoneGrid | null, code: (col: number, row: number) => number): Ground {
   const cost = new Uint8Array(ZONE_CELLS);
   const drive = new Uint8Array(ZONE_CELLS);
+  const layout = layoutOf(zones);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const [dc, dr] = cellAt(i);
     if (dc * dc + dr * dr > TERRITORY_R2 || underHall(dc, dr)) continue;
@@ -121,10 +124,12 @@ export function groundOf(hall: { col: number; row: number }, zones: ZoneGrid | n
       cost[i] = flat ? COST_PLAN : COST_SLOPE;
       drive[i] = flat ? 1 : 0;
     } else if (flat) {
-      const built = zone === HOME || zone === COMMERCIAL;
-      cost[i] = built ? COST_BUILT : COST_LAND;
-      // Plain residential plots are open land until a home stands on them.
-      drive[i] = built ? 0 : 1;
+      const b = layout.at[i] >= 0 ? layout.buildings[layout.at[i]] : null;
+      if (b && !b.planned) cost[i] = COST_BUILT;
+      else if (isField(zone)) cost[i] = COST_FIELD;
+      else cost[i] = COST_LAND;
+      // Residential plots are open land until a home stands on them; a planned farm's ground is already taken.
+      drive[i] = zone === 0 || zone === RESIDENTIAL ? 1 : 0;
     }
   }
   return { cost, drive, door: DOORS[doorSide(hall, code)] };
@@ -231,7 +236,7 @@ export function clear(
   b: Point,
   startCell: number,
   endCell: number,
-  open: (c: number) => boolean = (c) => c === COST_LAND || c === COST_PLAN,
+  open: (c: number) => boolean = (c) => c === COST_LAND || c === COST_PLAN || c === COST_FIELD,
 ): boolean {
   const dx = b[0] - a[0];
   const dy = b[1] - a[1];

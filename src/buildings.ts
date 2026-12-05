@@ -4,7 +4,7 @@
 
 export type Point = [number, number];
 
-/** A building's walls on its cell, in fractions of the cell. */
+/** A building's walls, in cells from the north-west corner of its north-west cell. */
 export interface Box {
   x: number;
   y: number;
@@ -12,11 +12,24 @@ export interface Box {
   h: number;
 }
 
-/** A level 1 home on its cell: a small block, a touch north of the middle; `edge` is the dark side below it. */
-export const HOME_BOX = { x: 0.23, y: 0.2, w: 0.54, h: 0.5, edge: 0.08 };
+/** A building on a hall's grid, as far as walls and doors go: its north-west cell (relative to the hall's centre cell) and its size in cells. */
+export interface Footprint {
+  kind: 'home' | 'shop' | 'farm';
+  dc: number;
+  dr: number;
+  w: number;
+  h: number;
+}
+
+/** The walls of a home of w × h cells: a little in from the edges of its cells, with room in front of its door on the south side. */
+export const homeBox = (w: number, h: number): Box => ({ x: 0.15, y: 0.14, w: w - 0.3, h: h - 0.44 });
+/** A 1 × 1 home. */
+export const HOME_BOX: Box = homeBox(1, 1);
 /** Where every shop stands on its cell (the biggest kind; some are a little smaller). */
 export const SHOP_BOX: Box = { x: 0.14, y: 0.15, w: 0.72, h: 0.6 };
-/** The dark side shown below a home or shop, part of the room it takes. */
+/** The barn of a farm of w × h cells. */
+export const farmBox = (w: number, h: number): Box => ({ x: 0.12, y: 0.12, w: w - 0.24, h: h - 0.42 });
+/** The dark side shown below a building, part of the room it takes. */
 export const BUILDING_EDGE = 0.08;
 /** The town hall building on its stone square, in cells from its centre cell's corner. */
 export const HALL_BOX: Box = { x: -0.62, y: -0.68, w: 2.24, h: 2.04 };
@@ -24,6 +37,11 @@ export const HALL_BOX: Box = { x: -0.62, y: -0.68, w: 2.24, h: 2.04 };
 export const HALL_TABLE: Point = [0.5, 0.34];
 export const TABLE_RADIUS = 0.3;
 const TABLE_CLEAR = TABLE_RADIUS + 0.14;
+
+/** The walls of a building. */
+export function boxOf(b: Footprint): Box {
+  return b.kind === 'shop' ? SHOP_BOX : b.kind === 'farm' ? farmBox(b.w, b.h) : homeBox(b.w, b.h);
+}
 
 /** Places inside the town hall, around the table. */
 const HALL_SPOTS: Point[] = [
@@ -39,12 +57,6 @@ const HALL_SPOTS: Point[] = [
   [1.28, 1.04],
 ];
 
-/** Places inside a home: its two people side by side, below their beds. */
-const HOME_SPOTS: Point[] = [
-  [0.37, 0.5],
-  [0.63, 0.5],
-];
-
 /** Places inside a shop, in front of the counter along its back wall. */
 const SHOP_SPOTS: Point[] = [
   [0.32, 0.46],
@@ -54,28 +66,65 @@ const SHOP_SPOTS: Point[] = [
   [0.7, 0.6],
 ];
 
+/** Places inside a barn, as shares of its walls: by the door first, then further in. */
+const FARM_SPOTS: Point[] = [
+  [0.32, 0.74],
+  [0.68, 0.74],
+  [0.5, 0.5],
+  [0.25, 0.42],
+  [0.75, 0.42],
+];
+
 /** A little way off a place, for the k-th person when every place is taken. */
 const crowd = ([x, y]: Point, k: number, spread: number): Point => [x + (((k * 37) % 7) - 3) * spread, y + (((k * 53) % 5) - 2) * spread];
 
 /** The k-th place inside the town hall. */
 export const hallSpot = (k: number): Point => (k < HALL_SPOTS.length ? HALL_SPOTS[k] : crowd(HALL_SPOTS[k % HALL_SPOTS.length], k, 0.05));
 
-/** The k-th place inside the home on cell (dc, dr). */
-export function homeSpot(dc: number, dr: number, k: number): Point {
-  const [x, y] = k < HOME_SPOTS.length ? HOME_SPOTS[k] : crowd(HOME_SPOTS[k % 2], k, 0.025);
-  return [dc + x, dr + y];
+/** Where the bed of the k-th person of a home is (one a cell, row by row): x, y, width, height in cells from its north-west corner. */
+export function bedOf(w: number, h: number, k: number): [number, number, number, number] {
+  const cx = k % w;
+  const cy = Math.floor(k / w) % h;
+  return [cx + 0.41, cy + (cy > 0 ? 0.02 : h === 1 ? 0.24 : 0.2), 0.18, 0.17];
 }
 
-/** The k-th place inside the shop on cell (dc, dr). */
-export function shopSpot(dc: number, dr: number, k: number): Point {
-  const [x, y] = k < SHOP_SPOTS.length ? SHOP_SPOTS[k] : crowd(SHOP_SPOTS[k % SHOP_SPOTS.length], k, 0.03);
-  return [dc + x, dr + y];
+/** The k-th place inside a building: in a home, below that person's bed. */
+export function spotIn(b: Footprint, k: number): Point {
+  if (b.kind === 'home') {
+    const room = b.w * b.h;
+    const [bx, by, bw, bh] = bedOf(b.w, b.h, k % room);
+    const [x, y] = [b.dc + bx + bw / 2, b.dr + by + bh + 0.15];
+    return k < room ? [x, y] : crowd([x, y], k, 0.025);
+  }
+  if (b.kind === 'shop') {
+    const [x, y] = k < SHOP_SPOTS.length ? SHOP_SPOTS[k] : crowd(SHOP_SPOTS[k % SHOP_SPOTS.length], k, 0.03);
+    return [b.dc + x, b.dr + y];
+  }
+  const box = farmBox(b.w, b.h);
+  const [u, v] = FARM_SPOTS[k % FARM_SPOTS.length];
+  const [x, y] = [b.dc + box.x + u * box.w, b.dr + box.y + v * box.h];
+  return k < FARM_SPOTS.length ? [x, y] : crowd([x, y], k, 0.04);
 }
 
-/** Where people stand in front of the home or shop on cell (dc, dr): below its door, in the south wall. */
-export const frontOf = (dc: number, dr: number): Point => [dc + 0.5, dr + 0.93];
-/** Just inside the door of a home or shop. */
-export const doorwayOf = (dc: number, dr: number, box: Box): Point => [dc + 0.5, dr + box.y + box.h - 0.07];
+/** Where people stand in front of a building: below its door, in the middle of its south wall. */
+export function frontOf(b: Footprint): Point {
+  const box = boxOf(b);
+  return [b.dc + box.x + box.w / 2, b.dr + b.h - 0.07];
+}
+
+/** Just inside the door of a building. */
+export function doorwayOf(b: Footprint): Point {
+  const box = boxOf(b);
+  return [b.dc + box.x + box.w / 2, b.dr + box.y + box.h - 0.07];
+}
+
+/** Where the k-th builder of a building site works: along the inside of its south edge, then its west and east sides. */
+export function workSpot(b: { dc: number; dr: number; w: number; h: number }, k: number): Point {
+  if (k < b.w) return [b.dc + k + 0.5, b.dr + b.h - 0.12];
+  const side = (k - b.w) % 2;
+  const up = Math.floor((k - b.w) / 2);
+  return [side ? b.dc + b.w - 0.12 : b.dc + 0.12, b.dr + Math.max(0.5, b.h - 1.4 - up)];
+}
 
 /**
  * How far a point is inside a box (cells, 0 outside it): the distance to its
@@ -89,7 +138,7 @@ export function depthIn(box: Box, ox: number, oy: number, x: number, y: number):
 /** Room a building takes on the ground, in cells: west, north, east and south edges. */
 export type Rect = [number, number, number, number];
 
-/** The room the home or shop on cell (dc, dr) takes, walls and dark side, with a little space round it to walk by. */
+/** The room a building with walls `box` and its north-west cell at (dc, dr) takes, walls and dark side, with a little space round it to walk by. */
 export function roomOf(dc: number, dr: number, box: Box, space = 0.09): Rect {
   return [dc + box.x - space, dr + box.y - space, dc + box.x + box.w + space, dr + box.y + box.h + BUILDING_EDGE + space];
 }

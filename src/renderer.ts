@@ -1,4 +1,24 @@
-import { type CellSpot, css, drawHall, drawHomeSites, drawJeep, drawPeople, drawRoads, drawZone, type PersonSpot, type RoadSpot, roundRect, ZONE_STYLE } from './art';
+import {
+  type CellSpot,
+  cellHash,
+  css,
+  drawFarms,
+  drawFields,
+  drawHall,
+  drawHomes,
+  drawHomeSites,
+  drawJeep,
+  drawPeople,
+  drawRoads,
+  drawZone,
+  type FarmSpot,
+  type FieldSpot,
+  type HomeSiteSpot,
+  type HomeSpot,
+  type PersonSpot,
+  type RoadSpot,
+  roundRect,
+} from './art';
 import type { Camera } from './camera';
 import {
   COARSE_STEP,
@@ -15,11 +35,11 @@ import {
 import type { Cell } from './grid';
 import { LandMask } from './land';
 import { JEEP_SIZE, SEATS } from './jeep';
-import type { TownView } from './people';
+import { PERSON_RADIUS, type TownView } from './people';
 import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
 import { tilesInView } from './view-tiles';
-import { type CellRect, COMMERCIAL, HOME, isRoad, RESIDENTIAL, ROAD, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { type CellRect, COMMERCIAL, FIELD_SOWN, isField, isHome, isRoad, layoutOf, RESIDENTIAL, ROAD, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // The map, drawn flat from straight above on the plain 2D canvas. The land is
 // cut into small pictures of 64 × 64 samples, each sample one cell or, zoomed
@@ -45,8 +65,12 @@ export interface Scene {
   halls: HallDraw[];
   /** Where the player is about to found a country, and whether the place is free. */
   preview: { col: number; row: number; color: Rgb; inner: Rgb; valid: boolean } | null;
-  /** A rectangle of cells being marked as a zone (or cleared of it). */
-  selection: (CellRect & { kind: 1 | 2; erase: boolean }) | null;
+  /** A rectangle of cells being marked as a zone or a field (or cleared of it), in the colour of what it marks. */
+  selection: (CellRect & { color: string; erase: boolean }) | null;
+  /** A building being placed: its north-west cell, size in cells, and whether it fits there. */
+  ghost: { col: number; row: number; w: number; h: number; valid: boolean } | null;
+  /** Where fields may go while they are being marked: a rectangle of cells shown dashed. */
+  reach: CellRect | null;
   /** Roofs on the buildings; off, the insides show and who is in them. */
   roofs: boolean;
   /** The people, building sites and founding jeep of a country at `now` (milliseconds), stepped forward to then. */
@@ -253,7 +277,9 @@ export class MapRenderer {
       }
     }
     if (views.size) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs);
+    if (scene.reach) this.drawReach(scene.reach, zoom, scale, near, Y);
     if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
+    if (scene.ghost) this.drawGhost(scene.ghost, zoom, scale, near, Y);
     if (hover) this.outline(near(hover.col), Y(hover.row), zoom, scale, 2, css(palette.hover, 0.85));
     if (selected) this.outline(near(selected.col), Y(selected.row), zoom, scale, 3, css(palette.selected));
   }
@@ -638,8 +664,9 @@ export class MapRenderer {
   }
 
   /**
-   * A hall's zones, roads and buildings: roads first, then plots, homes and
-   * shops (with `open`, their roofs off), and homes being built.
+   * A hall's zones, roads and buildings: roads first, then plots and shops,
+   * fields, the homes the builders are to put up, homes and farms (with
+   * `open`, their roofs off).
    */
   private drawZones(
     hall: HallDraw,
@@ -654,12 +681,13 @@ export class MapRenderer {
     if (!grid) return;
     const { width, height } = this.canvas;
     const plots: Record<1 | 2, CellSpot[]> = { 1: [], 2: [] };
-    const built: Record<1 | 2, CellSpot[]> = { 1: [], 2: [] };
+    const shops: CellSpot[] = [];
     const roads: RoadSpot[] = [];
     const planned: (RoadSpot & { progress: number })[] = [];
-    const sites: (CellSpot & { progress: number })[] = [];
+    const fields: FieldSpot[] = [];
     const x0 = near(hall.col);
     const y0 = Y(hall.row);
+    const onScreen = (x: number, y: number, w: number, h: number) => x + w * zoom >= 0 && y + h * zoom >= 0 && x <= width && y <= height;
     // Road (built or planned), or the town hall's square, which roads lead into.
     const leads = (dc: number, dr: number) => {
       if (Math.abs(dc) <= HALF && Math.abs(dr) <= HALF) return true;
@@ -673,32 +701,54 @@ export class MapRenderer {
       const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
       const x = x0 + dc * zoom;
       const y = y0 + dr * zoom;
-      if (x + zoom < 0 || y + zoom < 0 || x > width || y > height) continue;
+      if (!onScreen(x, y, 1, 1)) continue;
       if (isRoad(kind)) {
         const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
         if (kind === ROAD) roads.push({ x, y, sides });
         else planned.push({ x, y, sides, progress: view?.progress.get(i) ?? 0 });
-        continue;
-      }
-      const zone = kind === COMMERCIAL ? 2 : 1;
-      const spot = { x, y, col: hall.col + dc, row: hall.row + dr };
-      plots[zone].push(spot);
-      if (kind === HOME || kind === COMMERCIAL) built[zone].push(spot);
-      if (kind === RESIDENTIAL) {
-        const progress = view?.progress.get(i);
-        if (progress) sites.push({ ...spot, progress });
+      } else if (kind === RESIDENTIAL || isHome(kind)) {
+        // The zone shows under its homes too.
+        plots[1].push({ x, y, col: hall.col + dc, row: hall.row + dr });
+      } else if (kind === COMMERCIAL) {
+        const spot = { x, y, col: hall.col + dc, row: hall.row + dr };
+        plots[2].push(spot);
+        shops.push(spot);
+      } else if (isField(kind)) {
+        fields.push({ x, y, sown: kind === FIELD_SOWN, progress: view?.progress.get(i) ?? 0 });
       }
     }
+    const homes: HomeSpot[] = [];
+    const farms: FarmSpot[] = [];
+    for (const b of layoutOf(grid).buildings) {
+      const x = x0 + b.dc * zoom;
+      const y = y0 + b.dr * zoom;
+      if (b.kind === 'shop' || !onScreen(x, y, b.w, b.h)) continue;
+      const col = hall.col + b.dc;
+      const row = hall.row + b.dr;
+      if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, seed: cellHash(col, row) });
+      else farms.push({ x, y, w: b.w, h: b.h, progress: b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1 });
+    }
+    const sites: HomeSiteSpot[] = [];
+    for (const site of view?.homeSites ?? []) {
+      const dc = (site.anchor % ZONE_SIDE) - TERRITORY_RADIUS;
+      const dr = Math.floor(site.anchor / ZONE_SIDE) - TERRITORY_RADIUS;
+      const x = x0 + dc * zoom;
+      const y = y0 + dr * zoom;
+      if (onScreen(x, y, site.w, site.h)) sites.push({ x, y, w: site.w, h: site.h, progress: site.progress });
+    }
     drawRoads(this.ctx, roads, planned, zoom, scale);
-    drawZone(this.ctx, 1, plots[1], built[1], zoom, scale, open);
-    drawZone(this.ctx, 2, plots[2], built[2], zoom, scale, open);
+    drawZone(this.ctx, 1, plots[1], [], zoom, scale, open);
+    drawZone(this.ctx, 2, plots[2], shops, zoom, scale, open);
+    drawFields(this.ctx, fields, zoom, scale);
     drawHomeSites(this.ctx, sites, zoom, scale);
+    drawHomes(this.ctx, homes, zoom, scale, open);
+    drawFarms(this.ctx, farms, zoom, scale, open);
   }
 
   /**
    * People in every country in view, and the jeep of a country being founded.
-   * Under the roofs nobody shows (they fade as they go in); with the roofs off
-   * those inside show, a little smaller.
+   * Everyone is the same size, out of doors, indoors and in the jeep. Under
+   * the roofs nobody inside shows (they fade as they go in).
    */
   private drawPeople(
     halls: HallDraw[],
@@ -711,7 +761,8 @@ export class MapRenderer {
     roofs: boolean,
   ): void {
     const people: PersonSpot[] = [];
-    const r = Math.min(9 * scale, Math.max(2.8 * scale, 0.25 * zoom));
+    // Their size in cells, but never too small to make out.
+    const r = Math.max(1.6 * scale, PERSON_RADIUS * zoom);
     // Fade in as they come into view, so they do not pop up.
     const fade = smoothstep(2.5 * scale, 4 * scale, zoom);
     for (const hall of halls) {
@@ -722,8 +773,7 @@ export class MapRenderer {
       for (const w of view.walkers) {
         const alpha = roofs ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
-        const size = 1 - (roofs ? 0.3 : 0.4) * w.inside;
-        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, carry: w.carry, work: w.work, alpha, size, bob: w.bob });
+        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, carry: w.carry, work: w.work, alpha, bob: w.bob });
       }
     }
     drawPeople(this.ctx, people, r, now / 1000, fade);
@@ -744,7 +794,7 @@ export class MapRenderer {
     const w = Math.abs(b - a) + zoom;
     const y = Y(Math.min(sel.row0, sel.row1));
     const h = (Math.abs(sel.row1 - sel.row0) + 1) * zoom;
-    const color = ZONE_STYLE[sel.kind].edge;
+    const color = sel.color;
     // Just outside the cells, so the frame does not hide the plots' own edges.
     const pad = 2 * scale;
     ctx.beginPath();
@@ -757,6 +807,42 @@ export class MapRenderer {
     ctx.setLineDash([6 * scale, 4 * scale]);
     ctx.lineWidth = 2 * scale;
     ctx.strokeStyle = sel.erase ? '#c0392b' : color;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  /** Where a farm's fields may go: a dashed frame around the cells, with a faint wash. */
+  private drawReach(rect: CellRect, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const { ctx } = this;
+    const x = near(rect.col0);
+    const y = Y(rect.row0);
+    const w = (wrapDx(rect.col1 - rect.col0) + 1) * zoom;
+    const h = (rect.row1 - rect.row0 + 1) * zoom;
+    ctx.fillStyle = 'rgba(181, 129, 79, 0.1)';
+    ctx.fillRect(x, y, w, h);
+    ctx.setLineDash([5 * scale, 4 * scale]);
+    ctx.lineWidth = 2 * scale;
+    ctx.strokeStyle = 'rgba(122, 82, 46, 0.75)';
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+  }
+
+  /** A building being placed: its cells washed in green where it fits, red where it does not, with a frame. */
+  private drawGhost(g: NonNullable<Scene['ghost']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const { ctx } = this;
+    const x = near(g.col);
+    const y = Y(g.row);
+    const color = g.valid ? '#45a85a' : '#df4549';
+    ctx.beginPath();
+    roundRect(ctx, x, y, g.w * zoom, g.h * zoom, Math.min(0.2 * zoom, 8 * scale));
+    ctx.fillStyle = g.valid ? 'rgba(69, 168, 90, 0.3)' : 'rgba(223, 69, 73, 0.3)';
+    ctx.fill();
+    ctx.lineWidth = 4 * scale;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.stroke();
+    ctx.setLineDash([6 * scale, 4 * scale]);
+    ctx.lineWidth = 2 * scale;
+    ctx.strokeStyle = color;
     ctx.stroke();
     ctx.setLineDash([]);
   }

@@ -1,10 +1,53 @@
 import { describe, expect, it } from 'vitest';
-import { avoidBuildings, type Box, depthIn, HALL_BOX, HOME_BOX, roomOf, SHOP_BOX } from '../src/buildings';
+import { avoidBuildings, type Box, boxOf, depthIn, HALL_BOX, roomOf, SHOP_BOX } from '../src/buildings';
 import { TERRITORY_R2 } from '../src/config';
+import { households, planHomes, random } from '../src/homes';
 import { jeepAt, planJeep } from '../src/jeep';
-import { BASE_PEOPLE, BUILDING, HALL, jobCounts, population, Sim, Town, TRANSPORT, type TownData, UNEMPLOYED } from '../src/people';
-import { cellAt, cellOfPoint, DOORS, doorSide, groundOf } from '../src/routes';
-import { applyRoads, applyZones, COMMERCIAL, HOME, RESIDENTIAL, ROAD, ROAD_PLAN, zoneCount, type ZoneGrid } from '../src/zones';
+import {
+  BASE_PEOPLE,
+  BUILD_CELL,
+  BUILD_ROAD,
+  BUILDING,
+  HALL,
+  jobCounts,
+  PERSON_RADIUS,
+  population,
+  Sim,
+  TILL_FIELD,
+  Town,
+  TRANSPORT,
+  type TownData,
+  UNEMPLOYED,
+  WORKERS,
+} from '../src/people';
+import { cellAt, cellIndex, cellOfPoint, DOORS, doorSide, groundOf } from '../src/routes';
+import {
+  applyFarm,
+  applyFields,
+  applyRoads,
+  applyZones,
+  COMMERCIAL,
+  farmWorked,
+  FIELD,
+  FIELD_SOWN,
+  fieldsOf,
+  footprint,
+  homeRoom,
+  isHome,
+  layoutOf,
+  RESIDENTIAL,
+  ROAD,
+  ROAD_PLAN,
+  ZONE_CELLS,
+  zoneCount,
+  type ZoneGrid,
+  zoneIndex,
+} from '../src/zones';
+
+/** People homes have room for. */
+const homeRoomOf = (zones: ZoneGrid | null) => layoutOf(zones).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) : 0), 0);
+/** Cells taken by homes. */
+const homeCells = (zones: ZoneGrid | null) => (zones ? zones.filter((k) => isHome(k)).length : 0);
 
 const hall = { key: '27_13', col: 1000, row: 500 };
 // Flat land with a sea east of column 1008.
@@ -28,10 +71,12 @@ function run(town: Town, from: number, seconds: number, each?: (now: number) => 
 function liveTown(zones: ZoneGrid | null, jobs: TownData['jobs'], founded = OLD, land: (col: number, row: number) => number = code) {
   const state = { zones, done: 0 };
   let version = 0;
-  const town: Town = new Town(hall, true, land, (index, from, to) => {
+  const town: Town = new Town(hall, true, land, (changes) => {
     const next = state.zones!.slice();
-    expect(next[index]).toBe(from);
-    next[index] = to;
+    for (const { index, from, to } of changes) {
+      expect(next[index]).toBe(from);
+      next[index] = to;
+    }
     state.zones = next;
     state.done++;
     town.sync({ zones: state.zones, jobs, founded }, version);
@@ -68,9 +113,11 @@ function watchJumps(town: Town) {
 function watchDoors(town: Town, zones: () => ZoneGrid | null, hallDoor: [number, number]) {
   const outside = new Map<number, [number, number]>();
   let entries = 0;
-  const box = (i: number): Box | null => {
-    const kind = zones()?.[i];
-    return kind === HOME ? HOME_BOX : kind === COMMERCIAL ? SHOP_BOX : null;
+  const building = (i: number) => {
+    const layout = layoutOf(zones());
+    const k = layout.at[i];
+    const b = k >= 0 ? layout.buildings[k] : null;
+    return b && !b.planned ? b : null;
   };
   return {
     check() {
@@ -80,11 +127,11 @@ function watchDoors(town: Town, zones: () => ZoneGrid | null, hallDoor: [number,
         if (depth > 0) door = hallDoor;
         else {
           const i = cellOfPoint(p.x, p.y);
-          const b = i >= 0 ? box(i) : null;
+          const b = i >= 0 ? building(i) : null;
           if (b) {
-            const [dc, dr] = cellAt(i);
-            depth = depthIn(b, dc, dr, p.x, p.y);
-            door = [dc + 0.5, dr + b.y + b.h];
+            const box: Box = boxOf(b);
+            depth = depthIn(box, b.dc, b.dr, p.x, p.y);
+            door = [b.dc + box.x + box.w / 2, b.dr + box.y + box.h];
           }
         }
         if (depth === 0) {
@@ -132,7 +179,9 @@ describe('people', () => {
       }
     });
     expect(seen).toBeGreaterThan(1000);
-    expect(state.done).toBe(2); // two homes for four people
+    // Homes for all four: a cell each.
+    expect(homeRoomOf(state.zones)).toBe(4);
+    expect(homeCells(state.zones)).toBe(4);
     expect(doors.entries).toBeGreaterThan(5);
     expect(jumps.worst).toBeLessThan(0.25);
   });
@@ -192,16 +241,20 @@ describe('people', () => {
     let now = run(town, T0, 240);
     expect(zoneCount(state.zones, ROAD_PLAN)).toBe(0);
     expect(zoneCount(state.zones, ROAD)).toBe(planned);
-    // Two homes house all four; the other two plots stay empty.
-    expect(zoneCount(state.zones, HOME)).toBe(2);
-    expect(zoneCount(state.zones, RESIDENTIAL)).toBe(2);
+    // Homes with room for all four take the four plots: a cell a person.
+    expect(homeRoomOf(state.zones)).toBe(4);
+    expect(zoneCount(state.zones, RESIDENTIAL)).toBe(0);
     expect(town.count).toBe(4);
     const people = town.snapshot();
     expect(people.every((p) => p.home !== HALL)).toBe(true);
     // Homes give nobody new, and their people go home now and then.
     let atHome = 0;
     now = run(town, now, 120, () => {
-      for (const p of town.snapshot()) if (p.inside && cellOfPoint(p.x, p.y) === p.home) atHome++;
+      const layout = layoutOf(state.zones);
+      for (const p of town.snapshot()) {
+        const k = layout.at[cellOfPoint(p.x, p.y)];
+        if (p.inside && k >= 0 && layout.buildings[k].anchor === p.home) atHome++;
+      }
     });
     expect(town.count).toBe(4);
     expect(atHome).toBeGreaterThan(0);
@@ -224,7 +277,7 @@ describe('people', () => {
     // Homes to the west, shops to the east, a road along their south side past the town hall door.
     let zones = applyZones(null, hall, { col0: 988, row0: 502, col1: 990, row1: 504 }, RESIDENTIAL, false, code);
     zones = applyZones(zones, hall, { col0: 1004, row0: 502, col1: 1006, row1: 504 }, COMMERCIAL, false, code);
-    for (let i = 0; i < zones.length; i++) if (zones[i] === RESIDENTIAL) zones[i] = HOME;
+    for (let i = 0; i < zones.length; i++) if (zones[i] === RESIDENTIAL) zones[i] = 5; // 1 × 1 homes
     const cells = [];
     for (let col = 988; col <= 1006; col++) cells.push({ col, row: 505 });
     zones = applyRoads(zones, hall, cells, false, Infinity, code).grid;
@@ -372,6 +425,174 @@ describe('people', () => {
     run(town, T0, 120, () => doors.check());
     expect(town.count).toBe(4);
     expect(doors.entries).toBeGreaterThan(0);
+  });
+
+  it('plan homes for households of one, two and four: a cell a person, every shape, nearest the town hall', () => {
+    const free = new Uint8Array(ZONE_CELLS);
+    for (let dr = 2; dr <= 4; dr++) for (let dc = 3; dc <= 6; dc++) free[cellIndex(dc, dr)] = 1;
+    const shapes = new Set<string>();
+    for (let seed = 0; seed < 60; seed++) {
+      const plans = planHomes(free, 4, seed);
+      const used = new Set<number>();
+      let room = 0;
+      for (const p of plans) {
+        for (const i of footprint(p.anchor, p.w, p.h)!) {
+          expect(free[i]).toBe(1);
+          expect(used.has(i)).toBe(false);
+          used.add(i);
+        }
+        expect([1, 2, 4]).toContain(p.w * p.h);
+        room += p.w * p.h;
+        shapes.add(`${p.w}x${p.h}`);
+      }
+      expect(room).toBe(4);
+      // The plots nearest the hall go first: nothing on the far column while the near one has room.
+      expect([...used].some((i) => i % 33 === 16 + 6) && [...used].filter((i) => i % 33 === 16 + 3).length < 3).toBe(false);
+    }
+    expect(shapes).toEqual(new Set(['1x1', '2x1', '1x2', '2x2']));
+    expect(planHomes(free, 4, 7)).toEqual(planHomes(free, 4, 7));
+    // A strip one cell wide has no room for a 2 × 2 home or one standing up: households split up to fit.
+    const strip = new Uint8Array(ZONE_CELLS);
+    for (let dc = 3; dc <= 8; dc++) strip[cellIndex(dc, 4)] = 1;
+    for (let seed = 0; seed < 20; seed++) {
+      const plans = planHomes(strip, 4, seed);
+      expect(plans.reduce((n, p) => n + p.w * p.h, 0)).toBe(4);
+      expect(plans.every((p) => p.h === 1)).toBe(true);
+    }
+    // Room for two only: as many as fit.
+    const two = new Uint8Array(ZONE_CELLS);
+    two[cellIndex(3, 3)] = 1;
+    two[cellIndex(9, 9)] = 1;
+    expect(planHomes(two, 4, 1).reduce((n, p) => n + p.w * p.h, 0)).toBe(2);
+    for (let seed = 0; seed < 20; seed++) expect(households(4, random(seed)).reduce((a, b) => a + b, 0)).toBe(4);
+  });
+
+  it('build road at 10 seconds a cell and buildings at 15 seconds a cell of one builder’s work', () => {
+    expect(BUILD_ROAD).toBe(10);
+    expect(BUILD_CELL).toBe(15);
+    // Builder-seconds of work until each thing is done.
+    const workFor = (zones: ZoneGrid, builders: number, seconds: number) => {
+      const { town, state } = liveTown(zones, { build: builders });
+      let work = 0;
+      let done = -1;
+      run(town, T0, seconds, () => {
+        if (done >= 0) return;
+        work += town.snapshot().filter((p) => p.work && p.job === BUILDING).length * 0.1;
+        if (state.done) done = work;
+      });
+      return done;
+    };
+    const road = applyRoads(null, hall, [{ col: 1004, row: 503 }], false, 1, code).grid;
+    expect(workFor(road, 1, 60)).toBeCloseTo(10, 0);
+    // Two plots side by side: the four founders get one home of 2 × 1 there (the rest split up and find no room).
+    const pair = applyZones(null, hall, { col0: 1004, row0: 503, col1: 1005, row1: 503 }, RESIDENTIAL, false, code);
+    expect(workFor(pair, 1, 90)).toBeCloseTo(30, 0);
+    // A farm, 2 × 3 cells, with two builders on it at once.
+    const farm = applyFarm(null, hall, 1003, 503, false, code)!;
+    expect(workFor(farm, 2, 150)).toBeCloseTo(90, 0);
+  });
+
+  it('build a farm, then its worker tills and sows the fields marked by it', () => {
+    const anchor = zoneIndex(hall, 1002, 502);
+    const zones = applyFarm(null, hall, 1002, 502, false, code)!;
+    const jobs = { transport: 0, build: 2, work: 1 };
+    const { town, state } = liveTown(zones, jobs);
+    let now = run(town, T0, 150);
+    expect(layoutOf(state.zones).buildings[0]).toMatchObject({ kind: 'farm', planned: false, worked: false });
+    expect(town.snapshot().every((p) => p.farm === -1)).toBe(true);
+    // Six cells of field east of it, and the worker put on it.
+    const next = applyFields(state.zones!, hall, { col0: 1004, row0: 502, col1: 1006, row1: 503 }, anchor, false, code);
+    expect(fieldsOf(next, anchor)).toHaveLength(6);
+    next[anchor] = farmWorked(next[anchor], true);
+    state.zones = next;
+    town.sync({ zones: next, jobs, founded: OLD }, 7);
+    now = run(town, now, 40);
+    const hands = town.snapshot().filter((p) => p.farm === anchor);
+    expect(hands).toHaveLength(1);
+    expect(hands[0].job).toBe(WORKERS);
+    // Nobody but the farm's worker works on the fields.
+    const layout = layoutOf(next);
+    let tilling = 0;
+    run(town, now, 6 * TILL_FIELD + 80, () => {
+      for (const p of town.snapshot()) {
+        const i = cellOfPoint(p.x, p.y);
+        if (!p.work || i < 0 || (next[i] !== FIELD && next[i] !== FIELD_SOWN) || layout.at[i] >= 0) continue;
+        expect(p.farm).toBe(anchor);
+        tilling++;
+      }
+    });
+    expect(tilling).toBeGreaterThan(TILL_FIELD * 10);
+    expect(zoneCount(state.zones, FIELD)).toBe(0);
+    expect(zoneCount(state.zones, FIELD_SOWN)).toBe(6);
+  });
+
+  it('step out of each other’s way', () => {
+    const town = new Town(hall, true, code);
+    town.sync({ zones: null, jobs: null, founded: OLD }, 0);
+    town.advance(T0);
+    // All four put on the same spot out of doors, standing about.
+    const people = (town as unknown as { people: { x: number; y: number; doing: unknown; alpha: number }[] }).people;
+    for (const p of people) {
+      p.x = 4.5;
+      p.y = 4.5;
+      p.doing = { kind: 'idle', until: 1e9 };
+    }
+    let now = run(town, T0, 3);
+    const drawn = town.drawn();
+    for (let i = 0; i < drawn.length; i++) {
+      for (let j = i + 1; j < drawn.length; j++) {
+        expect(Math.hypot(drawn[i][0] - drawn[j][0], drawn[i][1] - drawn[j][1])).toBeGreaterThan(2 * PERSON_RADIUS);
+      }
+    }
+    // Their own places stay where they were; only where they are drawn moves aside, and not far.
+    for (const p of town.snapshot()) expect([p.x, p.y]).toEqual([4.5, 4.5]);
+    for (const [x, y] of drawn) expect(Math.hypot(x - 4.5, y - 4.5)).toBeLessThan(0.37);
+    // Walking about, people out of doors hardly ever overlap.
+    for (const p of people) p.doing = { kind: 'idle', until: 0 };
+    let close = 0;
+    let pairs = 0;
+    now = run(town, now, 300, () => {
+      const at = town.drawn();
+      const inside = town.snapshot().map((p) => p.inside);
+      for (let i = 0; i < at.length; i++) {
+        for (let j = i + 1; j < at.length; j++) {
+          if (inside[i] || inside[j]) continue;
+          pairs++;
+          if (Math.hypot(at[i][0] - at[j][0], at[i][1] - at[j][1]) < 1.4 * PERSON_RADIUS) close++;
+        }
+      }
+    });
+    expect(pairs).toBeGreaterThan(1000);
+    expect(close / pairs).toBeLessThan(0.002);
+  });
+
+  it('drive the jeep like a car: at a steady speed, braking to the stop, turning smoothly', () => {
+    for (const seed of [1, 7, 12]) {
+      const plan = planJeep(groundOf(hall, null, code), seed)!;
+      const dt = 0.05;
+      let prev = jeepAt(plan, 0)!;
+      let prevSpeed = -1;
+      let worstTurn = 0;
+      let worstChange = 0;
+      for (let t = dt; t < plan.tEnd - dt; t += dt) {
+        const v = jeepAt(plan, t)!;
+        worstTurn = Math.max(worstTurn, Math.acos(Math.min(1, prev.dx * v.dx + prev.dy * v.dy)));
+        const speed = Math.hypot(v.x - prev.x, v.y - prev.y) / dt;
+        if (prevSpeed >= 0) worstChange = Math.max(worstChange, Math.abs(speed - prevSpeed));
+        prevSpeed = speed;
+        prev = v;
+      }
+      // No sudden turns or jolts.
+      expect(worstTurn).toBeLessThan(0.3);
+      expect(worstChange).toBeLessThan(0.4);
+      // Well before the stop it still cruises; just before it, it has nearly stopped.
+      const a = jeepAt(plan, plan.tStop * 0.3)!;
+      const b = jeepAt(plan, plan.tStop * 0.3 + dt)!;
+      expect(Math.hypot(b.x - a.x, b.y - a.y) / dt).toBeGreaterThan(3);
+      const c = jeepAt(plan, plan.tStop - 0.1)!;
+      const d = jeepAt(plan, plan.tStop - 0.05)!;
+      expect(Math.hypot(d.x - c.x, d.y - c.y) / 0.05).toBeLessThan(0.4);
+    }
   });
 
   it('keeps one town per hall', () => {

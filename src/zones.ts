@@ -1,22 +1,49 @@
 import { HALL_SIZE, TERRITORY_RADIUS } from './config';
 import { inDisc, wrapDx } from './territory';
 
-// Zones, roads and homes: a country marks cells of its territory for homes
-// (residential) or for shops and offices (commercial), and plans roads.
-// Each town hall keeps one grid of the square around it, a byte per cell,
-// stored in the database as a string of digits (zones/<uid>/<hall key>).
-// Builders turn planned road into road, and build a home on each plot of a
-// residential zone; the grid then says what stands there.
+// Zones, roads and buildings: a country marks cells of its territory for
+// homes (residential) or for shops and offices (commercial), plans roads and
+// farms, and marks fields by its farms. Each town hall keeps one grid of the
+// square around it, a byte per cell, stored in the database as a string of
+// one character per cell (zones/<uid>/<hall key>): '0'-'9', then 'a'-'i'.
+// Builders turn planned road into road, put up homes on residential plots
+// and build planned farms; a farm's worker tills its fields. The grid then
+// says what stands where.
+//
+// A building that takes more than one cell is stored at its north-west cell
+// (its anchor), whose kind says its shape; its other cells are parts.
 
-/** 0 none, 1 residential plot, 2 commercial, 3 road, 4 planned road, 5 home (built on a residential plot). */
-export type ZoneKind = 0 | 1 | 2 | 3 | 4 | 5;
+/** What a cell holds: see the constants below (0 none). */
+export type ZoneKind = number;
 export const RESIDENTIAL = 1;
 export const COMMERCIAL = 2;
 export const ROAD = 3;
 export const ROAD_PLAN = 4;
+/** Homes, by their anchor: 1 × 1, 2 × 1 (two cells across), 1 × 2 (two down) and 2 × 2 cells; one person a cell. */
 export const HOME = 5;
+export const HOME_WIDE = 6;
+export const HOME_TALL = 7;
+export const HOME_BIG = 8;
+/** A cell of a home other than its anchor. */
+export const HOME_PART = 9;
+/** Farms, by their anchor: planned (waiting for builders) or built, 3 × 2 (wide) or 2 × 3 (tall) cells, built ones with or without their worker. */
+export const FARM_PLAN_WIDE = 10;
+export const FARM_PLAN_TALL = 11;
+export const FARM_WIDE = 12;
+export const FARM_TALL = 13;
+export const FARM_WIDE_WORKED = 14;
+export const FARM_TALL_WORKED = 15;
+/** A field by a farm: marked, and tilled and sown by the farm's worker. */
+export const FIELD = 16;
+export const FIELD_SOWN = 17;
+/** A cell of a farm other than its anchor. */
+export const FARM_PART = 18;
+/** How many kinds there are: the database takes '0'-'9' and 'a'-'i'. */
+export const ZONE_KINDS = 19;
 /** Gold for one cell of road, paid when it is planned. */
 export const ROAD_COST = 1;
+/** How far from its farm (in cells beyond its walls' cells) a field may be. */
+export const FIELD_REACH = 3;
 
 /** Side of the square around a hall that holds its whole territory. */
 export const ZONE_SIDE = 2 * TERRITORY_RADIUS + 1;
@@ -29,9 +56,27 @@ const HALF = (HALL_SIZE - 1) / 2;
 
 /** Whether a cell kind is road, built or planned. */
 export const isRoad = (kind: number) => kind === ROAD || kind === ROAD_PLAN;
+/** Whether a cell is part of a home (its anchor or another of its cells). */
+export const isHome = (kind: number) => kind >= HOME && kind <= HOME_PART;
+/** Whether a cell is part of a farm, planned or built. */
+export const isFarm = (kind: number) => (kind >= FARM_PLAN_WIDE && kind <= FARM_TALL_WORKED) || kind === FARM_PART;
+export const isField = (kind: number) => kind === FIELD || kind === FIELD_SOWN;
+/** Whether a cell is open to build on: empty, or a zone with nothing on it yet. */
+export const isFree = (kind: number) => kind <= COMMERCIAL;
 
-/** Whether a cell kind belongs to the zone `kind` marks: a home stands on a residential plot. */
-export const inZone = (cell: number, kind: 1 | 2) => cell === kind || (kind === RESIDENTIAL && cell === HOME);
+/** Whether a cell kind belongs to the zone `kind` marks: homes stand on residential plots. */
+export const inZone = (cell: number, kind: 1 | 2) => cell === kind || (kind === RESIDENTIAL && isHome(cell));
+
+/** Cells across and down of a home of a kind (its anchor), and the kind of a home of a size. */
+export function homeSize(kind: number): [number, number] {
+  return kind === HOME_WIDE ? [2, 1] : kind === HOME_TALL ? [1, 2] : kind === HOME_BIG ? [2, 2] : [1, 1];
+}
+export function homeKind(w: number, h: number): number {
+  return w === 2 ? (h === 2 ? HOME_BIG : HOME_WIDE) : h === 2 ? HOME_TALL : HOME;
+}
+/** Cells across and down of a farm: 3 × 2 lying wide, 2 × 3 standing tall. */
+export const farmSize = (wide: boolean): [number, number] => (wide ? [3, 2] : [2, 3]);
+const farmWide = (kind: number) => kind === FARM_PLAN_WIDE || kind === FARM_WIDE || kind === FARM_WIDE_WORKED;
 
 /** Index of a cell in a hall's grid, or -1 outside its square. */
 export function zoneIndex(hall: { col: number; row: number }, col: number, row: number): number {
@@ -52,12 +97,15 @@ export function zoneCell(hall: { col: number; row: number }, index: number): { c
 export function zoneAt(grid: ZoneGrid | null | undefined, hall: { col: number; row: number }, col: number, row: number): ZoneKind {
   if (!grid) return 0;
   const i = zoneIndex(hall, col, row);
-  return i < 0 ? 0 : (grid[i] as ZoneKind);
+  return i < 0 ? 0 : grid[i];
 }
+
+/** The character a kind is stored as. */
+export const kindChar = (kind: number) => (kind < 10 ? String(kind) : String.fromCharCode(87 + kind));
 
 export function encodeZones(grid: ZoneGrid): string {
   let out = '';
-  for (let i = 0; i < grid.length; i++) out += grid[i];
+  for (let i = 0; i < grid.length; i++) out += kindChar(grid[i]);
   return out;
 }
 
@@ -66,8 +114,9 @@ export function decodeZones(text: unknown): ZoneGrid | null {
   if (typeof text !== 'string' || text.length !== ZONE_CELLS) return null;
   const grid = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
-    const v = text.charCodeAt(i) - 48;
-    if (v < 0 || v > 5) return null;
+    const c = text.charCodeAt(i);
+    const v = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c < 87 + ZONE_KINDS ? c - 87 : -1;
+    if (v < 0) return null;
     grid[i] = v;
   }
   return grid;
@@ -83,6 +132,142 @@ export function zoneCount(grid: ZoneGrid | null | undefined, kind: ZoneKind): nu
 /** Cells of road, built or planned: what the treasury has paid for. */
 export function roadCount(grid: ZoneGrid | null | undefined): number {
   return zoneCount(grid, ROAD) + zoneCount(grid, ROAD_PLAN);
+}
+
+// Buildings
+
+/** A building on a hall's grid: a home, a shop (one per commercial cell) or a farm. */
+export interface Building {
+  kind: 'home' | 'shop' | 'farm';
+  /** Its north-west cell, and that cell relative to the hall's centre cell. */
+  anchor: number;
+  dc: number;
+  dr: number;
+  /** Cells across and down. */
+  w: number;
+  h: number;
+  /** A farm still to be built. */
+  planned: boolean;
+  /** A farm with its worker. */
+  worked: boolean;
+  cells: number[];
+}
+
+/** The buildings on a grid, and which one stands on each cell. */
+export interface Layout {
+  buildings: Building[];
+  /** Per cell: the index in `buildings` of what stands there, or -1. */
+  at: Int16Array;
+}
+
+/** Layouts already read, by grid, with a checksum of the grid they were read from (in case a grid is changed in place). */
+const layouts = new WeakMap<ZoneGrid, { sum: number; layout: Layout }>();
+const EMPTY: Layout = { buildings: [], at: new Int16Array(ZONE_CELLS).fill(-1) };
+
+function checksum(grid: ZoneGrid): number {
+  let h = 2166136261;
+  for (let i = 0; i < grid.length; i++) h = Math.imul(h ^ grid[i], 16777619);
+  return h;
+}
+
+/**
+ * The buildings on a grid, read from their anchors. A building whose cells
+ * are not all its parts (a broken grid) does not count; a home that lost a
+ * part stands as a 1 × 1 home.
+ */
+export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
+  if (!grid) return EMPTY;
+  const sum = checksum(grid);
+  const known = layouts.get(grid);
+  if (known && known.sum === sum) return known.layout;
+  const buildings: Building[] = [];
+  const at = new Int16Array(ZONE_CELLS).fill(-1);
+  const take = (b: Omit<Building, 'cells'>, part: number): boolean => {
+    const x = b.anchor % ZONE_SIDE;
+    const y = (b.anchor - x) / ZONE_SIDE;
+    if (x + b.w > ZONE_SIDE || y + b.h > ZONE_SIDE) return false;
+    const cells: number[] = [];
+    for (let r = 0; r < b.h; r++) {
+      for (let c = 0; c < b.w; c++) {
+        const i = b.anchor + r * ZONE_SIDE + c;
+        if (i !== b.anchor && (grid[i] !== part || at[i] >= 0)) return false;
+        cells.push(i);
+      }
+    }
+    for (const i of cells) at[i] = buildings.length;
+    buildings.push({ ...b, cells });
+    return true;
+  };
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    const kind = grid[i];
+    const x = i % ZONE_SIDE;
+    const base = { anchor: i, dc: x - TERRITORY_RADIUS, dr: (i - x) / ZONE_SIDE - TERRITORY_RADIUS, planned: false, worked: false };
+    if (kind >= HOME && kind <= HOME_BIG) {
+      const [w, h] = homeSize(kind);
+      if (!take({ ...base, kind: 'home', w, h }, HOME_PART)) take({ ...base, kind: 'home', w: 1, h: 1 }, HOME_PART);
+    } else if (kind === COMMERCIAL) {
+      take({ ...base, kind: 'shop', w: 1, h: 1 }, -1);
+    } else if (kind >= FARM_PLAN_WIDE && kind <= FARM_TALL_WORKED) {
+      const [w, h] = farmSize(farmWide(kind));
+      take({ ...base, kind: 'farm', w, h, planned: kind <= FARM_PLAN_TALL, worked: kind >= FARM_WIDE_WORKED }, FARM_PART);
+    }
+  }
+  const layout = { buildings, at };
+  layouts.set(grid, { sum, layout });
+  return layout;
+}
+
+/** People a home has room for: one a cell. */
+export const homeRoom = (b: Building) => b.w * b.h;
+
+/** The cells a building of `w` × `h` cells with its north-west cell at `anchor` would take, or null where it would not fit in the square. */
+export function footprint(anchor: number, w: number, h: number): number[] | null {
+  const x = anchor % ZONE_SIDE;
+  const y = (anchor - x) / ZONE_SIDE;
+  if (anchor < 0 || x + w > ZONE_SIDE || y + h > ZONE_SIDE) return null;
+  const cells: number[] = [];
+  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) cells.push(anchor + r * ZONE_SIDE + c);
+  return cells;
+}
+
+/** The grid with a finished home of `w` × `h` cells on the residential plots from `anchor`. */
+export function withHome(grid: ZoneGrid, anchor: number, w: number, h: number): ZoneGrid {
+  const out = grid.slice();
+  for (const i of footprint(anchor, w, h) ?? []) out[i] = i === anchor ? homeKind(w, h) : HOME_PART;
+  return out;
+}
+
+/** How far a cell is from a building, in cells beyond the building's own cells (0 on it). */
+export function gapTo(b: Building, index: number): number {
+  const x = (index % ZONE_SIDE) - TERRITORY_RADIUS;
+  const y = Math.floor(index / ZONE_SIDE) - TERRITORY_RADIUS;
+  return Math.max(0, b.dc - x, x - (b.dc + b.w - 1), b.dr - y, y - (b.dr + b.h - 1));
+}
+
+/** The farm a field cell belongs to: the nearest one within FIELD_REACH (the first, when two are as near), or -1. */
+export function farmOf(layout: Layout, index: number): number {
+  let best = -1;
+  let bestGap = FIELD_REACH + 1;
+  layout.buildings.forEach((b, k) => {
+    if (b.kind !== 'farm') return;
+    const gap = gapTo(b, index);
+    if (gap < bestGap) {
+      bestGap = gap;
+      best = k;
+    }
+  });
+  return best;
+}
+
+/** The field cells of the farm at `anchor`: marked and sown. */
+export function fieldsOf(grid: ZoneGrid | null | undefined, anchor: number): number[] {
+  if (!grid) return [];
+  const layout = layoutOf(grid);
+  const farm = layout.at[anchor];
+  if (farm < 0) return [];
+  const out: number[] = [];
+  for (let i = 0; i < ZONE_CELLS; i++) if (isField(grid[i]) && farmOf(layout, i) === farm) out.push(i);
+  return out;
 }
 
 /**
@@ -104,11 +289,28 @@ export interface CellRect {
   row1: number;
 }
 
+/** The cells of a rectangle, relative to the hall and cut to its square: each as its index and cell. */
+function rectCells(hall: { col: number; row: number }, rect: CellRect): { i: number; col: number; row: number }[] {
+  // Corners relative to the hall, so a rectangle across the date line works too.
+  const a = wrapDx(rect.col0 - hall.col);
+  const b = wrapDx(rect.col1 - hall.col);
+  const dc0 = Math.max(-TERRITORY_RADIUS, Math.min(a, b));
+  const dc1 = Math.min(TERRITORY_RADIUS, Math.max(a, b));
+  const dr0 = Math.max(-TERRITORY_RADIUS, Math.min(rect.row0, rect.row1) - hall.row);
+  const dr1 = Math.min(TERRITORY_RADIUS, Math.max(rect.row0, rect.row1) - hall.row);
+  const out: { i: number; col: number; row: number }[] = [];
+  for (let dr = dr0; dr <= dr1; dr++) {
+    for (let dc = dc0; dc <= dc1; dc++) out.push({ i: (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS, col: hall.col + dc, row: hall.row + dr });
+  }
+  return out;
+}
+
 /**
  * The grid after marking every cell of `rect` that may take a zone as `kind`
- * (roads and homes stay as they are), or, when `erase` is set, after clearing
- * the cells of `rect` that belong to `kind` (homes on residential plots go
- * too). The grid passed in is not changed.
+ * (what stands or is planned there stays as it is), or, when `erase` is set,
+ * after clearing the cells of `rect` that belong to `kind`: a home there goes
+ * too, and the rest of its plot stays residential. The grid passed in is not
+ * changed.
  */
 export function applyZones(
   grid: ZoneGrid | null | undefined,
@@ -119,23 +321,20 @@ export function applyZones(
   code: (col: number, row: number) => number,
 ): ZoneGrid {
   const out = grid ? grid.slice() : new Uint8Array(ZONE_CELLS);
-  // Corners relative to the hall, so a rectangle across the date line works too.
-  const a = wrapDx(rect.col0 - hall.col);
-  const b = wrapDx(rect.col1 - hall.col);
-  const dc0 = Math.max(-TERRITORY_RADIUS, Math.min(a, b));
-  const dc1 = Math.min(TERRITORY_RADIUS, Math.max(a, b));
-  const dr0 = Math.max(-TERRITORY_RADIUS, Math.min(rect.row0, rect.row1) - hall.row);
-  const dr1 = Math.min(TERRITORY_RADIUS, Math.max(rect.row0, rect.row1) - hall.row);
-  for (let dr = dr0; dr <= dr1; dr++) {
-    for (let dc = dc0; dc <= dc1; dc++) {
-      const i = (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
-      if (erase) {
-        if (inZone(out[i], kind)) out[i] = 0;
-      } else if (out[i] <= COMMERCIAL && zoneable(hall, hall.col + dc, hall.row + dr, code)) {
-        out[i] = kind;
+  const cells = rectCells(hall, rect);
+  if (erase) {
+    if (kind === RESIDENTIAL) {
+      // Homes partly in the rectangle are pulled down to their plots first.
+      const layout = layoutOf(grid);
+      for (const { i } of cells) {
+        const b = layout.at[i] >= 0 ? layout.buildings[layout.at[i]] : null;
+        if (b?.kind === 'home') for (const j of b.cells) out[j] = RESIDENTIAL;
       }
     }
+    for (const { i } of cells) if (inZone(out[i], kind)) out[i] = 0;
+    return out;
   }
+  for (const { i, col, row } of cells) if (isFree(out[i]) && zoneable(hall, col, row, code)) out[i] = kind;
   return out;
 }
 
@@ -161,9 +360,9 @@ export function roadable(hall: { col: number; row: number }, col: number, row: n
 /**
  * The grid after planning road on `cells` (in the order they were drawn), as
  * many as `budget` new road cells pay for, and how many it planned. Planned
- * road takes the place of an empty plot or a shop zone, never of a home.
- * With `erase`, it clears road, built or planned, from those cells instead.
- * The grid passed in is not changed.
+ * road takes the place of an empty plot or a shop zone, never of a building
+ * or a field. With `erase`, it clears road, built or planned, from those
+ * cells instead. The grid passed in is not changed.
  */
 export function applyRoads(
   grid: ZoneGrid | null | undefined,
@@ -180,12 +379,89 @@ export function applyRoads(
     if (i < 0) continue;
     if (erase) {
       if (isRoad(out[i])) out[i] = 0;
-    } else if (!isRoad(out[i]) && out[i] !== HOME && added + 1 <= budget && roadable(hall, col, row, code)) {
+    } else if (isFree(out[i]) && added + 1 <= budget && roadable(hall, col, row, code)) {
       out[i] = ROAD_PLAN;
       added++;
     }
   }
   return { grid: out, added };
+}
+
+/**
+ * A farm of 3 × 2 (`wide`) or 2 × 3 cells planned with its north-west cell
+ * at (col, row): the grid with it, or null where it does not fit (every cell
+ * has to be open flat land of the territory, or a zone with nothing on it).
+ */
+export function applyFarm(
+  grid: ZoneGrid | null | undefined,
+  hall: { col: number; row: number },
+  col: number,
+  row: number,
+  wide: boolean,
+  code: (col: number, row: number) => number,
+): ZoneGrid | null {
+  const out = grid ? grid.slice() : new Uint8Array(ZONE_CELLS);
+  const [w, h] = farmSize(wide);
+  const anchor = zoneIndex(hall, col, row);
+  const cells = footprint(anchor, w, h);
+  if (!cells) return null;
+  for (const i of cells) {
+    const { col: c, row: r } = zoneCell(hall, i);
+    if (!isFree(out[i]) || !zoneable(hall, c, r, code)) return null;
+  }
+  for (const i of cells) out[i] = i === anchor ? (wide ? FARM_PLAN_WIDE : FARM_PLAN_TALL) : FARM_PART;
+  return out;
+}
+
+/** The grid without the farm at `anchor` (only a planned one can go), its fields left as they are. */
+export function withoutFarm(grid: ZoneGrid, anchor: number): ZoneGrid {
+  const layout = layoutOf(grid);
+  const b = layout.at[anchor] >= 0 ? layout.buildings[layout.at[anchor]] : null;
+  const out = grid.slice();
+  if (b?.kind === 'farm' && b.planned) for (const i of b.cells) out[i] = 0;
+  return out;
+}
+
+/** The grid once the planned farm at `anchor` is built. */
+export function withFarmBuilt(grid: ZoneGrid, anchor: number): ZoneGrid {
+  const out = grid.slice();
+  if (out[anchor] === FARM_PLAN_WIDE) out[anchor] = FARM_WIDE;
+  else if (out[anchor] === FARM_PLAN_TALL) out[anchor] = FARM_TALL;
+  return out;
+}
+
+/** The kind of a built farm's anchor with or without its worker. */
+export function farmWorked(kind: number, worked: boolean): number {
+  if (kind < FARM_WIDE || kind > FARM_TALL_WORKED) return kind;
+  const wide = farmWide(kind);
+  return worked ? (wide ? FARM_WIDE_WORKED : FARM_TALL_WORKED) : wide ? FARM_WIDE : FARM_TALL;
+}
+
+/**
+ * The grid after marking the cells of `rect` as fields of the farm at
+ * `anchor`: each open cell of flat land of the territory within FIELD_REACH
+ * of that farm and nearer to it than to any other. With `erase`, it clears
+ * that farm's fields in `rect` instead. The grid passed in is not changed.
+ */
+export function applyFields(
+  grid: ZoneGrid,
+  hall: { col: number; row: number },
+  rect: CellRect,
+  anchor: number,
+  erase: boolean,
+  code: (col: number, row: number) => number,
+): ZoneGrid {
+  const layout = layoutOf(grid);
+  const farm = layout.at[anchor];
+  const out = grid.slice();
+  if (farm < 0 || layout.buildings[farm].kind !== 'farm') return out;
+  for (const { i, col, row } of rectCells(hall, rect)) {
+    if (farmOf(layout, i) !== farm) continue;
+    if (erase) {
+      if (isField(out[i])) out[i] = 0;
+    } else if (isFree(out[i]) && zoneable(hall, col, row, code)) out[i] = FIELD;
+  }
+  return out;
 }
 
 /**

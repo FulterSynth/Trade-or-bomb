@@ -1,21 +1,41 @@
 import { describe, expect, it } from 'vitest';
 import { TERRITORY_RADIUS } from '../src/config';
 import {
+  applyFarm,
+  applyFields,
   applyRoads,
   applyZones,
   cellsBetween,
   COMMERCIAL,
   decodeZones,
   encodeZones,
+  FARM_PART,
+  FARM_PLAN_TALL,
+  FARM_PLAN_WIDE,
+  FARM_TALL,
+  FARM_TALL_WORKED,
+  farmOf,
+  farmWorked,
+  FIELD,
+  FIELD_SOWN,
+  fieldsOf,
   HOME,
+  HOME_BIG,
+  HOME_PART,
+  HOME_WIDE,
   inZone,
   isRoad,
+  layoutOf,
   RESIDENTIAL,
   ROAD,
   ROAD_PLAN,
   roadCount,
   sameZones,
+  withFarmBuilt,
+  withHome,
+  withoutFarm,
   ZONE_CELLS,
+  ZONE_KINDS,
   zoneAt,
   zoneCount,
   zoneIndex,
@@ -28,15 +48,111 @@ const code = (col: number, row: number) => (col >= 1010 ? 0 : row >= 510 ? 4 : 1
 
 describe('zones', () => {
   it('reads back what it writes, and refuses anything else', () => {
-    const grid = new Uint8Array(ZONE_CELLS).map((_, i) => i % 6);
+    const grid = new Uint8Array(ZONE_CELLS).map((_, i) => i % ZONE_KINDS);
     const text = encodeZones(grid);
     expect(text).toHaveLength(ZONE_CELLS);
+    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghi');
     expect(decodeZones(text)).toEqual(grid);
     expect(decodeZones(text.slice(1))).toBeNull();
-    expect(decodeZones(`6${text.slice(1)}`)).toBeNull();
+    for (const bad of ['j', 'A', '-', ' ']) expect(decodeZones(`${bad}${text.slice(1)}`)).toBeNull();
     expect(decodeZones(`4${text.slice(1)}`)?.[0]).toBe(ROAD_PLAN);
     expect(decodeZones(`5${text.slice(1)}`)?.[0]).toBe(HOME);
+    expect(decodeZones(`h${text.slice(1)}`)?.[0]).toBe(FIELD_SOWN);
     expect(decodeZones(42)).toBeNull();
+  });
+
+  it('reads homes of every size and farms from their north-west cells', () => {
+    let grid = applyZones(null, hall, { col0: 1002, row0: 495, col1: 1006, row1: 496 }, RESIDENTIAL, false, code);
+    const a = zoneIndex(hall, 1002, 495);
+    const b = zoneIndex(hall, 1004, 495);
+    grid = withHome(grid, a, 2, 2);
+    grid = withHome(grid, b, 2, 1);
+    expect(grid[a]).toBe(HOME_BIG);
+    expect(grid[b]).toBe(HOME_WIDE);
+    expect(zoneCount(grid, HOME_PART)).toBe(4);
+    const layout = layoutOf(grid);
+    expect(layout.buildings.map((x) => [x.kind, x.w, x.h])).toEqual([
+      ['home', 2, 2],
+      ['home', 2, 1],
+    ]);
+    expect(layout.at[zoneIndex(hall, 1003, 496)]).toBe(0);
+    expect(layout.at[zoneIndex(hall, 1005, 495)]).toBe(1);
+    expect(layout.at[zoneIndex(hall, 1006, 495)]).toBe(-1);
+    // The same grid gives the same layout back, without reading it again.
+    expect(layoutOf(grid)).toBe(layout);
+    // A home that lost a part stands as a 1 × 1 home; the lone part counts for nothing.
+    const broken = grid.slice();
+    broken[zoneIndex(hall, 1003, 496)] = RESIDENTIAL;
+    expect(layoutOf(broken).buildings[0]).toMatchObject({ kind: 'home', w: 1, h: 1 });
+    // Homes count as the residential zone.
+    expect(inZone(HOME_PART, RESIDENTIAL) && inZone(HOME_BIG, RESIDENTIAL) && !inZone(HOME_PART, COMMERCIAL)).toBe(true);
+  });
+
+  it('pulls a home down whole when part of its plot is cleared, and leaves the rest of the plot', () => {
+    let grid = applyZones(null, hall, { col0: 1002, row0: 495, col1: 1004, row1: 496 }, RESIDENTIAL, false, code);
+    grid = withHome(grid, zoneIndex(hall, 1002, 495), 2, 2);
+    const erased = applyZones(grid, hall, { col0: 1003, row0: 495, col1: 1004, row1: 496 }, RESIDENTIAL, true, code);
+    expect(layoutOf(erased).buildings).toHaveLength(0);
+    expect(zoneAt(erased, hall, 1002, 495)).toBe(RESIDENTIAL);
+    expect(zoneAt(erased, hall, 1002, 496)).toBe(RESIDENTIAL);
+    expect(zoneAt(erased, hall, 1003, 495)).toBe(0);
+    expect(zoneCount(erased, RESIDENTIAL)).toBe(2);
+  });
+
+  it('plans a farm only on open flat land of the territory, and builds it, with and without its worker', () => {
+    expect(applyFarm(null, hall, 999, 499, true, code)).toBeNull(); // over the town hall
+    expect(applyFarm(null, hall, 1008, 495, true, code)).toBeNull(); // into the lake
+    expect(applyFarm(null, hall, 1000, 509, false, code)).toBeNull(); // onto the mountains
+    const zoned = applyZones(null, hall, { col0: 1002, row0: 495, col1: 1004, row1: 495 }, RESIDENTIAL, false, code);
+    const farm = applyFarm(zoned, hall, 1002, 494, true, code)!;
+    expect(farm).not.toBeNull();
+    const anchor = zoneIndex(hall, 1002, 494);
+    expect(farm[anchor]).toBe(FARM_PLAN_WIDE);
+    expect(zoneCount(farm, FARM_PART)).toBe(5);
+    expect(layoutOf(farm).buildings[0]).toMatchObject({ kind: 'farm', w: 3, h: 2, planned: true, worked: false });
+    // Not over another farm, a home or road.
+    expect(applyFarm(farm, hall, 1003, 494, false, code)).toBeNull();
+    const built = withFarmBuilt(farm, anchor);
+    expect(layoutOf(built).buildings[0]).toMatchObject({ planned: false, worked: false });
+    const worked = built.slice();
+    worked[anchor] = farmWorked(built[anchor], true);
+    expect(layoutOf(worked).buildings[0].worked).toBe(true);
+    expect(farmWorked(worked[anchor], false)).toBe(built[anchor]);
+    expect(farmWorked(FARM_PLAN_TALL, true)).toBe(FARM_PLAN_TALL);
+    expect(farmWorked(FARM_TALL, true)).toBe(FARM_TALL_WORKED);
+    // A planned farm can be called off; a built one stays.
+    expect(zoneCount(withoutFarm(farm, anchor), FARM_PART)).toBe(0);
+    expect(withoutFarm(built, anchor)).toEqual(built);
+    // No road through a farm.
+    expect(applyRoads(built, hall, [{ col: 1003, row: 495 }], false, 9, code).added).toBe(0);
+  });
+
+  it('marks fields only near their farm, nearer to it than to any other', () => {
+    let grid = applyFarm(null, hall, 1002, 490, false, code)!; // 2 × 3: columns 1002–1003, rows 490–492
+    grid = withFarmBuilt(grid, zoneIndex(hall, 1002, 490));
+    grid = withFarmBuilt(applyFarm(grid, hall, 992, 490, false, code)!, zoneIndex(hall, 992, 490));
+    const a = zoneIndex(hall, 1002, 490);
+    const b = zoneIndex(hall, 992, 490);
+    const fields = applyFields(grid, hall, { col0: 995, row0: 488, col1: 1009, row1: 494 }, a, false, code);
+    // Within three cells of farm A (columns 999–1006, rows 487–495), not on it, not nearer to B.
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (fields[i] !== FIELD) continue;
+      expect(farmOf(layoutOf(fields), i)).toBe(layoutOf(fields).at[a]);
+    }
+    const near = fieldsOf(fields, a);
+    expect(near.length).toBeGreaterThan(20);
+    expect(zoneAt(fields, hall, 1008, 490)).toBe(0); // too far
+    expect(zoneAt(fields, hall, 997, 490)).toBe(0); // nearer to B
+    expect(zoneAt(fields, hall, 999, 490)).toBe(FIELD);
+    expect(fieldsOf(fields, b)).toHaveLength(0);
+    // Clearing them from B's window leaves A's fields alone; from A's window they go.
+    expect(applyFields(fields, hall, { col0: 990, row0: 480, col1: 1010, row1: 500 }, b, true, code)).toEqual(fields);
+    const sown = fields.slice();
+    sown[near[0]] = FIELD_SOWN;
+    expect(fieldsOf(sown, a)).toHaveLength(near.length);
+    expect(zoneCount(applyFields(sown, hall, { col0: 990, row0: 480, col1: 1010, row1: 500 }, a, true, code), FIELD_SOWN)).toBe(0);
+    // No road over fields.
+    expect(applyRoads(fields, hall, [{ col: 999, row: 490 }], false, 9, code).added).toBe(0);
   });
 
   it('marks only flat land of the territory, around the town hall', () => {

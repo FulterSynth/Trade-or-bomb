@@ -65,6 +65,18 @@
           <path d="M8 10.2h8l-.8-2.4H8.8zM9 10.2v5.6h6v-5.6M11 15.8v-2.6h2v2.6" stroke-width="1.8" />
         </svg>
       </button>
+      <button type="button" class="tool-button" id="farm-rotate" hidden title="Повернути ферму" aria-label="Покласти ферму горизонтально (3×2)">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" />
+          <path d="M19.8 3.8v4.4h-4.4" />
+        </svg>
+      </button>
+      <button type="button" class="done-button place-button" id="farm-place" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        Поставити
+      </button>
       <button type="button" class="done-button" id="mode-done" hidden>
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M5 12.5l4.5 4.5L19 7.5" />
@@ -204,9 +216,26 @@
             <strong id="hall-pop">0</strong>
             <span id="hall-pop-word">людей</span>
           </div>
-          <p class="hall-pop-note" id="hall-pop-note">Кожна домівка дає житло 2 людям.</p>
+          <p class="hall-pop-note" id="hall-pop-note">У домівці клітинка на людину.</p>
         </div>
         <div class="jobs" id="hall-jobs"></div>
+      </section>
+    </div>
+
+    <div class="modal" id="place" hidden>
+      <section class="hall-card" role="dialog" aria-modal="true" aria-labelledby="place-title">
+        <header class="build-head">
+          <div>
+            <h2 class="sheet-title" id="place-title">Домівка</h2>
+            <p class="hall-country" id="place-sub"></p>
+          </div>
+          <button type="button" class="icon-button" id="place-close" aria-label="Закрити">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="place-body" id="place-body"></div>
       </section>
     </div>
 
