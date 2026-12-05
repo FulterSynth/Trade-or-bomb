@@ -2,10 +2,10 @@ import type { Camera } from './camera';
 import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
-import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn } from './trees';
+import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn, wheatTufts, wildWheat } from './trees';
 import { keepsTrees, treeMask, ZONE_SIDE } from './zones';
 
-// The trees, drawn close up. Painting thousands of little trees every frame
+// The trees (and wild wheat), drawn close up. Painting thousands of little trees every frame
 // would be far too slow, so they are painted once into square pictures of
 // TILE × TILE device pixels at a few fixed scales (device pixels per cell,
 // powers of two) and the pictures are drawn, scaled a little, every frame.
@@ -55,12 +55,17 @@ const LIGHTS: Record<number, string> = {
   [SNOWY_FIR]: '#f2f7f5',
 };
 const SHADOW = 'rgba(28, 52, 30, 0.2)';
+/** Wild wheat: the grass of each tuft, and its ears. */
+const WHEAT_GRASS = '#93b852';
+const WHEAT_EARS = '#d9b84f';
 
 /** Collects the shapes of many trees, one path per colour, and fills them in one go. */
 class TreePainter {
   private shadow = new Path2D();
   private crowns: Path2D[] = [];
   private lights: Path2D[] = [];
+  private ears = new Path2D();
+  private hearts = new Path2D();
   private any = false;
 
   constructor() {
@@ -120,7 +125,28 @@ class TreePainter {
     }
   }
 
+  /** A tuft of wild wheat with its middle at (x, y), `r` from its middle to the tips of its ears, in device pixels: long ears leaning out of a clump of grass. */
+  wheat(x: number, y: number, r: number, turn: number): void {
+    this.any = true;
+    if (r < 2) {
+      circle(this.ears, x, y, Math.max(0.7, 0.6 * r));
+      return;
+    }
+    circle(this.hearts, x, y, 0.42 * r);
+    for (let k = 0; k < 5; k++) {
+      const a = turn + (k * 2 * Math.PI) / 5;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      this.ears.moveTo(x + c * r, y + s * r);
+      this.ears.ellipse(x + c * 0.58 * r, y + s * 0.58 * r, 0.42 * r, 0.15 * r, a, 0, 2 * Math.PI);
+    }
+  }
+
   fill(ctx: CanvasRenderingContext2D): void {
+    ctx.fillStyle = WHEAT_GRASS;
+    ctx.fill(this.hearts);
+    ctx.fillStyle = WHEAT_EARS;
+    ctx.fill(this.ears);
     ctx.fillStyle = SHADOW;
     ctx.fill(this.shadow);
     for (const kind of [BROADLEAF, FIR, PALM, SNOWY_FIR]) {
@@ -285,8 +311,10 @@ export class TreeLayer {
         const byte = land.byte(col, r);
         if (byte % CODES === 0) continue;
         const grown = treeCount(col, r, byte);
-        if (!grown) continue;
+        const wild = wildWheat(col, r, byte, grown);
+        if (!grown && !wild) continue;
         let count = grown;
+        let zoned = false;
         for (let k = 0; k < near.length; k++) {
           const hall = near[k];
           const dc = wrapDx(col - hall.col);
@@ -294,8 +322,14 @@ export class TreeLayer {
           if (Math.abs(dc) > R || Math.abs(dr) > R) continue;
           const i = (dr + R) * ZONE_SIDE + dc + R;
           count = standing(grown, dc, dr, keepsTrees(masks[k], i), hall.felled ? hall.felled[i] : 0);
+          // Wild wheat goes where a country marks anything, and under its town hall.
+          zoned = (Math.abs(dc) <= 1 && Math.abs(dr) <= 1) || (hall.zones !== null && hall.zones[i] !== 0);
           break;
         }
+        if (wild && !zoned) {
+          for (const [u, v] of wheatTufts(col, r)) painter.wheat((c - col0 + u) * scale, (r - row0 + v) * scale, 0.13 * scale, (u + v) * 7);
+        }
+        if (!count) continue;
         const k = treesOn(col, r, byte, grown, count, trees);
         for (let j = 0; j < k; j++) {
           const t = trees[j];

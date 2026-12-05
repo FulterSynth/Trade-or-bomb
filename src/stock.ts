@@ -2,6 +2,7 @@ import { frontOf } from './buildings';
 import { TERRITORY_R2 } from './config';
 import { itemCount, itemKind, type Items, itemValue, STACK } from './items';
 import { cellAt, cellIndex, middle, underHall } from './routes';
+import type { Quotas } from './stores';
 import { type Building, gapTo, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // Things lying on the ground of a country, per cell (see items.ts), and the
@@ -17,9 +18,30 @@ export const STORE_GROUND = 2;
 /** How deep a working building's yard is: the cells right around it where its workers lay down what they make. */
 export const YARD = 2;
 
+/** What a warehouse holds: its cells, and per kind of thing the cells it takes up (or is on its way to) and how many there are. */
+export interface StoreUse {
+  cells: number;
+  used: number[];
+  count: number[];
+}
+
 export class Stock {
+  private lying: Items = new Uint8Array(ZONE_CELLS);
+  /** Per cell: the warehouse it belongs to (0: none), and the cells each warehouse keeps for kinds of things. */
+  readonly storeId = new Uint8Array(ZONE_CELLS);
+  quotas: Quotas = new Map();
+  /** What each warehouse holds, worked out when first needed after a change. */
+  private use: Map<number, StoreUse> | null = null;
+
   /** What lies on each cell: kind * 8 + how many. */
-  items: Items = new Uint8Array(ZONE_CELLS);
+  get items(): Items {
+    return this.lying;
+  }
+
+  set items(items: Items) {
+    this.lying = items;
+    this.use = null;
+  }
   /** Things on their way to a cell, and their kind; things someone is on the way to take from a cell. */
   readonly incoming = new Uint8Array(ZONE_CELLS);
   readonly inKind = new Uint8Array(ZONE_CELLS);
@@ -39,6 +61,54 @@ export class Stock {
       this.ground[i] = !ok ? NO_GROUND : zone === WAREHOUSE ? STORE_GROUND : OPEN_GROUND;
     }
     for (const i of doors) if (i >= 0) this.ground[i] = NO_GROUND;
+    this.use = null;
+  }
+
+  /** Which warehouse each cell belongs to, and the cells each keeps for kinds of things. */
+  layStores(ids: Uint8Array, quotas: Quotas): void {
+    this.storeId.set(ids);
+    this.quotas = quotas;
+    this.use = null;
+  }
+
+  /** What a warehouse holds now (counting what is on its way there). */
+  storeUse(id: number): StoreUse {
+    if (!this.use) {
+      const all = new Map<number, StoreUse>();
+      for (let i = 0; i < ZONE_CELLS; i++) {
+        if (this.ground[i] !== STORE_GROUND) continue;
+        const w = this.storeId[i];
+        let u = all.get(w);
+        if (!u) all.set(w, (u = { cells: 0, used: [], count: [] }));
+        u.cells++;
+        const v = this.lying[i];
+        const kind = itemCount(v) ? itemKind(v) : this.incoming[i] ? this.inKind[i] : 0;
+        if (!kind) continue;
+        u.used[kind] = (u.used[kind] ?? 0) + 1;
+        if (itemCount(v)) u.count[kind] = (u.count[kind] ?? 0) + itemCount(v);
+      }
+      this.use = all;
+    }
+    return this.use.get(id) ?? { cells: 0, used: [], count: [] };
+  }
+
+  /**
+   * Whether an empty cell of a warehouse may start a stack of `kind`: while
+   * the kind has fewer cells than the warehouse keeps for it, or some of the
+   * cells kept for anything are free.
+   */
+  private opens(i: number, kind: number): boolean {
+    const id = this.storeId[i];
+    const quota = this.quotas.get(id);
+    if (!quota || !quota.size) return true;
+    const use = this.storeUse(id);
+    const own = quota.get(kind) ?? 0;
+    if ((use.used[kind] ?? 0) < own) return true;
+    let kept = 0;
+    for (const n of quota.values()) kept += n;
+    let over = 0;
+    for (let k = 1; k < use.used.length; k++) over += Math.max(0, (use.used[k] ?? 0) - (quota.get(k) ?? 0));
+    return use.cells - kept - over > 0;
   }
 
   count(i: number): number {
@@ -61,6 +131,7 @@ export class Stock {
     const has = itemCount(v);
     if (has && itemKind(v) !== kind) return 0;
     if (this.incoming[i] && this.inKind[i] !== kind) return 0;
+    if (!has && !this.incoming[i] && this.ground[i] === STORE_GROUND && !this.opens(i, kind)) return 0;
     return Math.max(0, STACK - has - this.incoming[i]);
   }
 
@@ -68,10 +139,12 @@ export class Stock {
   hold(i: number, kind: number): void {
     if (!this.incoming[i]) this.inKind[i] = kind;
     this.incoming[i]++;
+    this.use = null;
   }
 
   unhold(i: number): void {
     if (this.incoming[i]) this.incoming[i]--;
+    this.use = null;
   }
 
   /** Holds one thing on a cell for whoever comes to take it, and lets it go. */
@@ -89,6 +162,7 @@ export class Stock {
     const has = itemCount(v);
     if ((has && itemKind(v) !== kind) || has >= STACK) return false;
     this.items[i] = itemValue(kind, has + 1);
+    this.use = null;
     return true;
   }
 
@@ -98,6 +172,7 @@ export class Stock {
     const has = itemCount(v);
     if (!has) return 0;
     this.items[i] = has > 1 ? itemValue(itemKind(v), has - 1) : 0;
+    this.use = null;
     return itemKind(v);
   }
 
@@ -105,6 +180,31 @@ export class Stock {
   forget(): void {
     this.incoming.fill(0);
     this.outgoing.fill(0);
+    this.use = null;
+  }
+
+  /** The cell with a thing of `kind` nobody has come for, anywhere (warehouses too), nearest (x, y); -1 when there is none. */
+  freeNear(x: number, y: number, kind: number, skip: (i: number) => boolean = () => false): number {
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const v = this.lying[i];
+      if (!v || itemKind(v) !== kind || this.free(i) <= 0 || skip(i)) continue;
+      const [mx, my] = middle(i);
+      const d = Math.hypot(mx - x, my - y);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /** Things of `kind` lying anywhere that nobody has come for. */
+  freeCount(kind: number): number {
+    let n = 0;
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.lying[i] && itemKind(this.lying[i]) === kind) n += this.free(i);
+    return n;
   }
 
   /**

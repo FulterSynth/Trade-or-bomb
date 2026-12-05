@@ -243,7 +243,7 @@ describe('people', () => {
     const planned = zoneCount(zones, ROAD_PLAN);
     expect(planned).toBe(11);
     const { town, state } = liveTown(zones, { build: 2 });
-    let now = run(town, T0, 300);
+    let now = run(town, T0, 420);
     expect(zoneCount(state.zones, ROAD_PLAN)).toBe(0);
     expect(zoneCount(state.zones, ROAD)).toBe(planned);
     // Homes with room for all four take the four plots: a cell a person.

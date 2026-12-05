@@ -9,7 +9,7 @@
 //   the same chunk or close enough in the 8 chunks around it for territories
 //   to touch;
 // - a player writes the zones, felled trees, worker slots, things on the
-//   ground and work time only of their own town halls (their browser runs
+//   ground, crops, warehouses and work time only of their own town halls (their browser runs
 //   their people, and catches up on the work done while they were away in
 //   one write, so the rules check the shape of what is stored, not how fast
 //   it grows);
@@ -23,6 +23,8 @@ import { ADMIN_NICK, CHUNK_COLS, CHUNK_ROWS, CLAIM_CHUNK, MIN_HALL_DIST2 } from 
 import { nickToEmail } from '../src/nick';
 import { MAX_PEOPLE } from '../src/people';
 import { ITEM_KINDS, STACK } from '../src/items';
+import { MAX_UNITS } from '../src/crops';
+import { MAX_STORES } from '../src/stores';
 import { SLOTS, ZONE_CELLS, ZONE_KINDS, kindChar } from '../src/zones';
 
 const C = CLAIM_CHUNK;
@@ -80,6 +82,11 @@ const zoneChars = `0-9a-${kindChar(ZONE_KINDS - 1)}`;
 const itemChars = `0a-${String.fromCharCode(96 + ITEM_KINDS * STACK)}`;
 /** A string of one character per cell of a hall's square, of these characters. */
 const square = (chars: string) => `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[${chars}]+$/)`;
+
+/** What grows on a cell: '0' nothing, '1'-'9' growing, then a letter per thing left to cut on a ripe cell. */
+const cropChars = `0-9a-${String.fromCharCode(96 + MAX_UNITS)}`;
+/** Warehouse numbers: '1'-'9', then letters. */
+const storeChars = `1-9a-${String.fromCharCode(87 + MAX_STORES)}`;
 
 /** A job count: a whole number of people. */
 const jobCount = { '.validate': `newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= ${MAX_PEOPLE}` };
@@ -180,6 +187,41 @@ const rules = {
         $hall: {
           '.write': ownHall,
           '.validate': 'newData.val() === now',
+        },
+      },
+    },
+    // crops/<uid>/<hall key>: per cell of the square around the hall, the wheat
+    // growing there: '0' none, '1'-'9' growing (ninths of the way), 'a'-'f' ripe
+    // with 1 to 6 sheaves and seed left to cut.
+    crops: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          '.validate': square(cropChars),
+        },
+      },
+    },
+    // stores/<uid>/<hall key>: which warehouse each cell of warehouse ground
+    // belongs to (cells: '0' none, '1'-'9', 'a'-'z' the warehouse), and the
+    // cells each warehouse keeps for a kind of thing (q/<warehouse>/k<kind>).
+    stores: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          cells: { '.validate': square(`0${storeChars}`) },
+          q: {
+            $store: {
+              '.validate': `$store.matches(/^[${storeChars}]$/)`,
+              $kind: {
+                '.validate': `$kind.matches(/^k[1-${ITEM_KINDS}]$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= ${ZONE_CELLS}`,
+              },
+            },
+          },
+          $other: { '.validate': false },
         },
       },
     },

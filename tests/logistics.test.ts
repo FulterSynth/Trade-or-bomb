@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { frontOf } from '../src/buildings';
 import { TERRITORY_R2 } from '../src/config';
-import { itemCount, itemKind, type Items, itemValue, LOG, STACK } from '../src/items';
+import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STACK, WHEAT } from '../src/items';
 import { catchUp } from '../src/offline';
 import { setCrowd, Town, type TownData } from '../src/people';
 import { cellAt, cellIndex, COST_ITEMS, groundOf, route, underHall } from '../src/routes';
@@ -99,8 +99,8 @@ function liveTown(zones: ZoneGrid, jobs: TownData['jobs'], over: { items?: Items
   return { town, state, resync: () => town.sync(data(), ++version) };
 }
 
-/** Things lying about in a town now, and what its people carry. */
-function count(town: Town): { lying: number; carried: number; cells: number[] } {
+/** Things of a kind (logs unless said) lying about in a town now, and how many of them its people carry. */
+function count(town: Town, kind = LOG): { lying: number; carried: number; cells: number[] } {
   const view = town.view(T0);
   let lying = 0;
   const cells: number[] = [];
@@ -109,12 +109,13 @@ function count(town: Town): { lying: number; carried: number; cells: number[] } 
     const v = view.items[i];
     if (!v) continue;
     const n = itemCount(v);
-    if (n > STACK || itemKind(v) !== LOG) bad++;
+    if (n > STACK) bad++;
+    if (itemKind(v) !== kind) continue;
     lying += n;
     cells.push(i);
   }
-  if (bad) expect(bad, 'cells with more than a stack, or something else than logs').toBe(0);
-  return { lying, carried: view.walkers.filter((w) => w.load).length, cells };
+  if (bad) expect(bad, 'cells with more than a stack').toBe(0);
+  return { lying, carried: view.walkers.filter((w) => w.load === kind).length, cells };
 }
 
 const at = (col: number, row: number) => zoneIndex(hall, col, row);
@@ -265,25 +266,62 @@ describe('things on the ground', () => {
     expect(cells.some((i) => itemCount(items[i]) > 0)).toBe(false);
   });
 
-  it('a farm’s workers till its marked fields, felling the trees on them first, and sow those marked to sow', () => {
+  it('a farm’s workers till its marked fields, felling the trees on them first, and sow those marked to sow with seed fetched from where it lies', () => {
     let zones = applyFarm(null, hall, 1003, 501, true, code)!;
     const anchor = at(1003, 501);
     zones[anchor] = farmWorked(zones[anchor] + 2, false);
     // Fields north of it, in the woods.
     zones = applyFields(zones, hall, { col0: 1003, row0: 499, col1: 1005, row1: 500 }, anchor, false, code);
     expect(zoneCount(zones, FIELD)).toBe(6);
-    const { town, state, resync } = liveTown(zones, { work: 2 }, { staff: new Map([[anchor, 2]]) });
+    // Three sacks of seed lie west of the town hall (no wild wheat grows this far north to gather more).
+    const items = new Uint8Array(ZONE_CELLS);
+    items[at(996, 503)] = itemValue(SEED, 3);
+    const { town, state, resync } = liveTown(zones, { work: 2 }, { staff: new Map([[anchor, 2]]), items });
+    expect(town.wildCount).toBe(0);
     let now = run(town, T0, 360);
     expect(zoneCount(state.zones, FIELD_TILLED)).toBe(6);
     // The three wooded field cells had their trees felled, and the logs lie about.
     expect(state.cut).toHaveLength(9);
     expect(count(town).lying + count(town).carried).toBe(9);
+    // Nothing is marked to sow yet: the seed stays where it lies.
+    expect(count(town, SEED).lying).toBe(3);
     state.zones = applySow(state.zones, hall, { col0: 1003, row0: 499, col1: 1004, row1: 500 }, anchor, false);
     expect(zoneCount(state.zones, FIELD_TO_SOW)).toBe(4);
     resync();
-    now = run(town, now, 120);
-    expect(zoneCount(state.zones, FIELD_SOWN)).toBe(4);
+    now = run(town, now, 140);
+    // Three sacks for four cells: three are sown, one waits for seed.
+    expect(zoneCount(state.zones, FIELD_SOWN)).toBe(3);
+    expect(zoneCount(state.zones, FIELD_TO_SOW)).toBe(1);
     expect(zoneCount(state.zones, FIELD_TILLED)).toBe(2);
+    expect(count(town, SEED).lying + count(town, SEED).carried).toBe(0);
+  });
+
+  it('sown wheat ripens, its sheaves and seed are cut and laid by the farm, and the seed sows the field again', () => {
+    let zones = applyFarm(null, hall, 990, 502, true, code)!;
+    const farm = at(990, 502);
+    zones[farm] = farmWorked(zones[farm] + 2, false);
+    zones = applyFields(zones, hall, { col0: 990, row0: 504, col1: 992, row1: 504 }, farm, false, code);
+    for (let col = 990; col <= 992; col++) zones[at(col, 504)] = FIELD_SOWN;
+    const { town, state } = liveTown(zones, { work: 2 }, { staff: new Map([[farm, 2]]) });
+    const fields = [990, 991, 992].map((col) => at(col, 504));
+    // So far north the land is poor: a sheaf a cell, and the seed.
+    expect(fields.every((i) => town.fertilityAt(i) < 0.5)).toBe(true);
+    let now = run(town, T0, 140);
+    expect(fields.every((i) => town.cropState.units[i] === 0 && town.cropState.growth[i] > 0.85)).toBe(true);
+    let seedKept = true;
+    now = run(town, now, 80, () => {
+      // Seed is never lost: sacks lying about or carried, and the cells sown with it.
+      const seed = count(town, SEED);
+      if (seed.lying + seed.carried + zoneCount(state.zones, FIELD_SOWN) !== 3) seedKept = false;
+    });
+    expect(seedKept).toBe(true);
+    // All three were cut: a sheaf each lies by the farm, and they are sown again with their own seed.
+    const wheat = count(town, WHEAT);
+    expect(wheat.lying + wheat.carried).toBe(3);
+    const mill = layoutOf(state.zones).buildings.find((b) => b.kind === 'farm')!;
+    expect(wheat.cells.every((i) => gapTo(mill, i) <= 2)).toBe(true);
+    expect(zoneCount(state.zones, FIELD_SOWN)).toBe(3);
+    run(town, now, 10);
   });
 
   it('builders clear the trees off planned road, and then it is trodden into road', () => {
@@ -323,6 +361,7 @@ describe('time away', () => {
     );
   }
   const total = (items: Items) => items.reduce((n, v) => n + itemCount(v), 0);
+  const kindTotal = (items: Items, kind: number) => items.reduce((n, v) => n + (v && itemKind(v) === kind ? itemCount(v) : 0), 0);
 
   it('a sawmill fells while its yard has room, and carriers stack the logs in the warehouse', () => {
     let zones = applySawmill(null, hall, 1003, 501, code)!;
@@ -337,7 +376,7 @@ describe('time away', () => {
     let kept = 0;
     for (let i = 0; i < ZONE_CELLS; i++) if (after.zones[i] === WAREHOUSE) kept += itemCount(after.items[i]);
     expect(kept).toBeGreaterThan(felled / 2);
-    expect(after.changed).toEqual({ zones: false, felled: true, items: true });
+    expect(after.changed).toEqual({ zones: false, felled: true, items: true, crops: false });
   });
 
   it('with no room anywhere the sawmill stops, and the reckoning ends early', () => {
@@ -354,7 +393,7 @@ describe('time away', () => {
     }
   });
 
-  it('builders clear and build homes, farm workers till and sow, and planned road is trodden', () => {
+  it('builders clear and build homes, farm workers till, sow, cut and sow again, and planned road is trodden', () => {
     let zones = applyZones(null, hall, { col0: 1004, row0: 496, col1: 1005, row1: 497 }, RESIDENTIAL, false, code);
     zones = applyFarm(zones, hall, 990, 502, true, code)!;
     const farm = at(990, 502);
@@ -366,16 +405,24 @@ describe('time away', () => {
     const road = [];
     for (let col = 993; col <= 999; col++) road.push({ col, row: 507 });
     zones = applyRoads(zones, hall, road, false, code).grid;
+    // Three sacks of seed lie by the town hall.
+    const items = new Uint8Array(ZONE_CELLS);
+    items[at(996, 503)] = itemValue(SEED, 3);
     // The farm is still to be built: builders build it, and then its workers work its fields.
-    const after = away(zones, { build: 2, work: 2 }, 2 * 3600, { staff: new Map([[farm, 2]]) });
+    const after = away(zones, { build: 2, work: 2 }, 2 * 3600, { staff: new Map([[farm, 2]]), items });
     expect(layoutOf(after.zones).buildings.some((b) => b.kind === 'home' && b.w === 2 && b.h === 2)).toBe(true);
     expect(layoutOf(after.zones).buildings.find((b) => b.kind === 'farm')!.planned).toBe(false);
     expect(zoneCount(after.zones, FIELD)).toBe(0);
     expect(zoneCount(after.zones, FIELD_TILLED)).toBe(3);
-    expect(zoneCount(after.zones, FIELD_SOWN)).toBe(3);
+    // The three were sown, cut and sown again, over and over.
+    expect(zoneCount(after.zones, FIELD_SOWN) + zoneCount(after.zones, FIELD_TO_SOW)).toBe(3);
+    expect(kindTotal(after.items, WHEAT)).toBeGreaterThan(9);
+    // Seed is never lost: what lies about and what the sown cells were sown with.
+    expect(kindTotal(after.items, SEED) + zoneCount(after.zones, FIELD_SOWN)).toBe(3);
+    expect(after.changed.crops).toBe(true);
     expect(zoneCount(after.zones, ROAD)).toBe(7);
     // The home's twelve trees lie about as logs.
-    expect(total(after.items)).toBe(12);
+    expect(kindTotal(after.items, LOG)).toBe(12);
   });
 
   it('a big country a week away is reckoned in well under half a second', () => {

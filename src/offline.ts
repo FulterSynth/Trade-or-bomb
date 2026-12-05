@@ -1,18 +1,35 @@
-import { itemCount, type Items, LOG } from './items';
+import { type Crops, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, unitsOf, WILD_REGROW } from './crops';
+import { itemCount, type Items, LOG, SEED, WHEAT } from './items';
 import { cellAt, middle } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { standing } from './trees';
-import { CHOP_TREE, jobCounts, type Jobs, PACE } from './work';
-import { type Building, keepsTrees, layoutOf, ROAD, ROAD_PLAN, sawReach, SLOTS, treeMask, ZONE_CELLS, type ZoneGrid } from './zones';
+import type { Quotas } from './stores';
+import { CHOP_TREE, jobCounts, type Jobs, PACE, SOW_FIELD } from './work';
+import {
+  type Building,
+  farmOf,
+  FIELD_SOWN,
+  FIELD_TO_SOW,
+  keepsTrees,
+  layoutOf,
+  ROAD,
+  ROAD_PLAN,
+  sawReach,
+  SLOTS,
+  treeMask,
+  ZONE_CELLS,
+  type ZoneGrid,
+} from './zones';
 
 // While nobody watches a country (its player away, their browser closed or
 // the tab hidden) its people go on working. Walking every step of every
 // person for hours would take far too long, so when the player is back
 // their browser reckons what got done meanwhile, job by job: builders clear
-// the ground and build, the workers of farms and sawmills till, sow and
-// fell, carriers stack things in the warehouses, and everyone treads the
-// planned road. It keeps to the rules the people themselves follow (what
+// the ground and build, the workers of farms till, sow (with seed from where
+// it lies or from wild wheat) and cut the ripe wheat, the wheat grows,
+// sawmills' workers fell, carriers stack things in the warehouses, and
+// everyone treads the planned road. It keeps to the rules the people themselves follow (what
 // gets built first, where things go down, that a full yard stops the work)
 // in steps of a few seconds of work, and stops as soon as there is nothing
 // left to do.
@@ -45,6 +62,11 @@ export interface Away {
   flat: (i: number) => boolean;
   /** The cell in front of the town hall's door. */
   door: number;
+  /** What grows on the fields; per cell how good it is for wheat, and where wild wheat grows; which warehouse each cell belongs to and what each keeps cells for. */
+  crops?: Crops | null;
+  fert?: Float32Array;
+  wild?: Uint8Array;
+  stores?: { ids: Uint8Array; quotas: Quotas };
 }
 
 /** The country after the time away. */
@@ -52,7 +74,8 @@ export interface CaughtUp {
   zones: ZoneGrid;
   felled: Uint8Array;
   items: Items;
-  changed: { zones: boolean; felled: boolean; items: boolean };
+  crops: Crops;
+  changed: { zones: boolean; felled: boolean; items: boolean; crops: boolean };
   /** Seconds reckoned: the time away, or less when everything was done before it was over. */
   seconds: number;
   /** The time away (seconds, at most MAX_AWAY). */
@@ -80,11 +103,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let mask = treeMask(zones);
   const trees = (i: number) => standing(away.grown[i], dcs[i], drs[i], keepsTrees(mask, i), felled[i]);
   const things = (i: number) => itemCount(stock.items[i]);
-  const changed = { zones: false, felled: false, items: false };
+  const changed = { zones: false, felled: false, items: false, crops: false };
+  const crops: Crops = away.crops ? { growth: away.crops.growth.slice(), units: away.crops.units.slice() } : noCrops();
+  /** Wild wheat picked during the time away: until when (seconds into it). */
+  const picked = new Map<number, number>();
 
   let sites: SitePlan[] = [];
   let mills: { b: Building; hands: number; reach: number[] }[] = [];
-  let farms: { b: Building; hands: number }[] = [];
+  let farms: { b: Building; hands: number; fields: number[] }[] = [];
   let stores: number[] = [];
   /** Seconds of work put in and not yet used up, by site (or `mill:<anchor>`, `carry`). */
   const banks = new Map<string, number>();
@@ -98,6 +124,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const layout = layoutOf(zones);
     mask = treeMask(zones);
     stock.lay(zones, away.flat, doorCells(layout, away.door));
+    if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas);
     stores = [];
     for (let i = 0; i < ZONE_CELLS; i++) if (stock.ground[i] === STORE_GROUND) stores.push(i);
     const going = sites
@@ -116,8 +143,36 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       left -= hands;
       if (!hands) continue;
       if (b.kind === 'sawmill') mills.push({ b, hands, reach: sawReach(zones, b) });
-      else farms.push({ b, hands });
+      else farms.push({ b, hands, fields: [] });
     }
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (zones[i] !== FIELD_SOWN && zones[i] !== FIELD_TO_SOW) continue;
+      const k = farmOf(layout, i);
+      const farm = k >= 0 ? farms.find((f) => f.b === layout.buildings[k]) : undefined;
+      farm?.fields.push(i);
+    }
+  };
+
+  /** Where a farm's worker lays down what they cut: by the farm, or anywhere with room. */
+  const farmDrop = (b: Building, kind: number, from: number): number => {
+    const yard = stock.yardOf(b, kind, trees);
+    return yard >= 0 ? yard : stock.dropNear(middle(from)[0], middle(from)[1], kind, trees);
+  };
+
+  /** The nearest wild wheat that gives seed at `t` seconds into the time away, or -1. */
+  const wildNear = (cell: number, t: number): number => {
+    if (!away.wild) return -1;
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (!away.wild[i] || zones[i] !== 0 || (picked.get(i) ?? -1) > t) continue;
+      const d = dist(i, cell);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
   };
 
   /** Puts `budget` seconds of work into a site: how many it took (none when nothing can be done there now). */
@@ -201,16 +256,66 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (used) busy = true;
     }
 
-    // Farm workers: their own farm's fields, one each at a time.
+    // The wheat grows, and ripens.
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (zones[i] !== FIELD_SOWN || crops.units[i] > 0) continue;
+      busy = true;
+      crops.growth[i] = Math.min(1, crops.growth[i] + h / GROW_SECONDS);
+      if (crops.growth[i] >= 1) crops.units[i] = unitsOf(away.fert?.[i] || 1);
+      changed.crops = true;
+    }
+
+    // Farm workers: ripe wheat cut and laid by the farm, marked fields tilled, ground to sow sown with seed fetched or gathered.
     for (const farm of farms) {
-      let left = farm.hands * h * EFF;
-      for (const site of sites) {
-        if (left <= 1e-6 || dirty) break;
-        if (site.farm !== farm.b.anchor) continue;
-        const used = workOn(site, Math.min(left, h * EFF));
-        left -= used;
-        if (used) busy = true;
+      const key = `farm:${farm.b.anchor}`;
+      let bank = (banks.get(key) ?? 0) + farm.hands * h * EFF;
+      let did = false;
+      for (const i of farm.fields) {
+        while (crops.units[i] > 0 && zones[i] === FIELD_SOWN) {
+          const kind = crops.units[i] > 1 ? WHEAT : SEED;
+          const to = farmDrop(farm.b, kind, i);
+          if (to < 0) break;
+          did = true;
+          const cost = HARVEST_UNIT + (2 * dist(i, to)) / PACE + 2 * HANDLE;
+          if (bank < cost) break;
+          bank -= cost;
+          stock.put(to, kind);
+          crops.units[i]--;
+          changed.items = changed.crops = true;
+          if (!crops.units[i]) {
+            crops.growth[i] = 0;
+            zones[i] = FIELD_TO_SOW;
+            changed.zones = true;
+          }
+        }
       }
+      for (const site of sites) {
+        if (bank <= 1e-6 || dirty) break;
+        if (site.farm !== farm.b.anchor || site.kind !== 'field') continue;
+        const used = workOn(site, Math.min(bank, h * EFF));
+        bank -= used;
+        if (used) did = true;
+      }
+      for (const i of farm.fields) {
+        if (zones[i] !== FIELD_TO_SOW || dirty) continue;
+        const seed = stock.freeNear(middle(i)[0], middle(i)[1], SEED);
+        const wild = seed < 0 ? wildNear(i, t) : -1;
+        if (seed < 0 && wild < 0) break;
+        did = true;
+        const cost = SOW_FIELD + (seed >= 0 ? (2 * dist(seed, i)) / PACE + HANDLE : GATHER_SEED + (2 * dist(wild, i)) / PACE);
+        if (bank < cost) break;
+        bank -= cost;
+        if (seed >= 0) {
+          stock.take(seed);
+          changed.items = true;
+        } else picked.set(wild, t + WILD_REGROW);
+        zones[i] = FIELD_SOWN;
+        crops.growth[i] = 0;
+        crops.units[i] = 0;
+        changed.zones = changed.crops = true;
+      }
+      banks.set(key, did ? bank : 0);
+      if (did) busy = true;
     }
 
     // Sawmills: the nearest tree, its log laid down by the sawmill while there is room.
@@ -300,5 +405,5 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (now - started > BUDGET_MS) break;
   }
-  return { zones, felled, items: stock.items, changed, seconds: Math.min(total, t), away: total };
+  return { zones, felled, items: stock.items, crops, changed, seconds: Math.min(total, t), away: total };
 }

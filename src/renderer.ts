@@ -2,6 +2,10 @@ import {
   type BadgeSpot,
   type CellSpot,
   cellHash,
+  CORNER_NE,
+  CORNER_NW,
+  CORNER_SE,
+  CORNER_SW,
   css,
   drawArea,
   drawBadges,
@@ -17,13 +21,20 @@ import {
   drawSawmills,
   drawStores,
   drawZone,
+  drawFertility,
+  EDGE_E,
+  EDGE_N,
+  EDGE_S,
+  EDGE_W,
   type FarmSpot,
+  type FertilitySpot,
   type FieldSpot,
   type HomeSiteSpot,
   type HomeSpot,
   type ItemSpot,
   MARKED,
   type PersonSpot,
+  type RegionSpot,
   type RoadSpot,
   roundRect,
   type SawmillSpot,
@@ -92,6 +103,8 @@ export interface HallDraw {
   zones: ZoneGrid | null;
   /** How many trees were felled on each cell of the hall's square (ZONE_CELLS), if any were. */
   felled: Uint8Array | null;
+  /** Which warehouse each cell of its warehouse ground belongs to (0: none), so warehouses side by side show apart. */
+  stores?: Uint8Array | null;
 }
 
 /** What the game puts on the map besides the land itself. */
@@ -105,6 +118,8 @@ export interface Scene {
   ghost: { col: number; row: number; w: number; h: number; valid: boolean } | null;
   /** Where fields may go while they are being marked: a rectangle of cells shown dashed. */
   reach: CellRect | null;
+  /** How much wheat the land there would give, per cell, while fields are marked or sown: sheaves a cell, and fertility (1: ordinary). */
+  fertility?: { col: number; row: number; sheaves: number; value: number }[] | null;
   /** Where a working building works (shown on request): its cells, its colour, and the building itself. */
   area: { cells: { col: number; row: number }[]; color: string; building: { col: number; row: number; w: number; h: number } } | null;
   /** Roofs on the buildings; off, the insides show and who is in them. */
@@ -339,6 +354,7 @@ export class MapRenderer {
     if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
     if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
     if (scene.reach) this.drawReach(scene.reach, zoom, scale, near, Y);
+    if (scene.fertility?.length) this.drawFertility(scene.fertility, zoom, scale, near, Y);
     if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
     if (scene.ghost) this.drawGhost(scene.ghost, zoom, scale, near, Y);
     if (hover) this.outline(near(hover.col), Y(hover.row), zoom, scale, 2, css(palette.hover, 0.85));
@@ -791,12 +807,38 @@ export class MapRenderer {
     const grid = hall.zones;
     if (!grid) return;
     const { width, height } = this.canvas;
-    const plots: Record<1 | 2, CellSpot[]> = { 1: [], 2: [] };
+    const plots: Record<1 | 2, RegionSpot[]> = { 1: [], 2: [] };
     const shops: CellSpot[] = [];
     const roads: RoadSpot[] = [];
     const planned: (RoadSpot & { progress: number })[] = [];
     const fields: FieldSpot[] = [];
-    const stores: CellSpot[] = [];
+    const stores: RegionSpot[] = [];
+    const ids = hall.stores ?? null;
+    // Which patch of zone a cell is in: residential, commercial, or one warehouse or another (0: none).
+    const regionAt = (dc: number, dr: number) => {
+      if (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS) return 0;
+      const k = (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
+      const z = grid[k];
+      if (z === RESIDENTIAL || isHome(z)) return 1;
+      if (z === COMMERCIAL) return 2;
+      return z === WAREHOUSE ? 100 + (ids ? ids[k] : 0) : 0;
+    };
+    // Where a patch ends round a cell: its outer sides, and inner corners it goes round.
+    const edgesOf = (dc: number, dr: number) => {
+      const me = regionAt(dc, dr);
+      const other = (x: number, y: number) => regionAt(x, y) !== me;
+      const n = other(dc, dr - 1);
+      const e = other(dc + 1, dr);
+      const s = other(dc, dr + 1);
+      const w = other(dc - 1, dr);
+      let bits = (n ? EDGE_N : 0) | (e ? EDGE_E : 0) | (s ? EDGE_S : 0) | (w ? EDGE_W : 0);
+      if (!n && !e && other(dc + 1, dr - 1)) bits |= CORNER_NE;
+      if (!s && !e && other(dc + 1, dr + 1)) bits |= CORNER_SE;
+      if (!s && !w && other(dc - 1, dr + 1)) bits |= CORNER_SW;
+      if (!n && !w && other(dc - 1, dr - 1)) bits |= CORNER_NW;
+      return bits;
+    };
+    const crops = view?.crops;
     const x0 = near(hall.col);
     const y0 = Y(hall.row);
     const onScreen = (x: number, y: number, w: number, h: number) => x + w * zoom >= 0 && y + h * zoom >= 0 && x <= width && y <= height;
@@ -820,16 +862,17 @@ export class MapRenderer {
         else planned.push({ x, y, sides, progress: view?.progress.get(i) ?? 0 });
       } else if (kind === RESIDENTIAL || isHome(kind)) {
         // The zone shows under its homes too.
-        plots[1].push({ x, y, col: hall.col + dc, row: hall.row + dr });
+        plots[1].push({ x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) });
       } else if (kind === COMMERCIAL) {
-        const spot = { x, y, col: hall.col + dc, row: hall.row + dr };
+        const spot = { x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) };
         plots[2].push(spot);
         shops.push(spot);
       } else if (isField(kind)) {
         const stage = kind === FIELD ? MARKED : kind === FIELD_TILLED ? TILLED : kind === FIELD_TO_SOW ? TO_SOW : kind === FIELD_SOWN ? SOWN : MARKED;
-        fields.push({ x, y, stage, progress: view?.progress.get(i) ?? 0 });
+        const sown = kind === FIELD_SOWN && crops;
+        fields.push({ x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0 });
       } else if (kind === WAREHOUSE) {
-        stores.push({ x, y, col: hall.col + dc, row: hall.row + dr });
+        stores.push({ x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) });
       }
     }
     // Things on the ground, as the people there have them.
@@ -984,6 +1027,19 @@ export class MapRenderer {
     ctx.strokeStyle = 'rgba(122, 82, 46, 0.75)';
     ctx.strokeRect(x, y, w, h);
     ctx.setLineDash([]);
+  }
+
+  /** How much wheat each cell would give: a small tag with its sheaves, from orange (poor land) to green (rich). */
+  private drawFertility(cells: NonNullable<Scene['fertility']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const { width, height } = this.canvas;
+    const spots: FertilitySpot[] = [];
+    for (const c of cells) {
+      const x = near(c.col);
+      const y = Y(c.row);
+      if (x + zoom < 0 || y + zoom < 0 || x > width || y > height) continue;
+      spots.push({ x, y, sheaves: c.sheaves, value: c.value });
+    }
+    drawFertility(this.ctx, spots, zoom, scale);
   }
 
   /** A building being placed: its cells washed in green where it fits, red where it does not, with a frame. */

@@ -2,13 +2,15 @@ import { JOB_COLORS, ZONE_STYLE } from './art';
 import { ColorWheel } from './color-wheel';
 import { CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
+import { fertility, fertilityText, GROW_SECONDS, sheavesOf } from './crops';
 import type { Country, Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
 import type { HallDraw, Scene } from './renderer';
 import { BUILD_CELL, BUILDING, CHOP_TREE, type Jobs, jobCounts, population, type Post, Sim, SOW_FIELD, TILL_FIELD, type Town, type TownState, TRANSPORT, TREADS, WORKERS } from './people';
-import { itemsText, LOG, STACK } from './items';
+import { ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, SEED, STACK, WHEAT } from './items';
+import { newStoreId, storeCells, storeIds, type StoreData } from './stores';
 import { treeCount, wrapCol } from './trees';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
 import {
@@ -48,6 +50,7 @@ import {
   zoneAt,
   zoneCell,
   zoneIndex,
+  ZONE_CELLS,
   ZONE_SIDE,
 } from './zones';
 
@@ -279,6 +282,20 @@ const TREE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="current
 const LOG_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="3" y="6" width="15" height="5" rx="2.5"/><rect x="6" y="13" width="15" height="5" rx="2.5"/></svg>';
 const FIELD_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
+const SEED_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M9 3h6l-1.6 3.2C17 7.6 19 11 19 14.5 19 18.6 16 21 12 21s-7-2.4-7-6.5C5 11 7 7.6 10.6 6.2z"/></svg>';
+const WHEAT_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="11.1" y="9" width="1.8" height="13" rx="0.9"/><ellipse cx="12" cy="4.4" rx="1.8" ry="2.6"/>' +
+  '<ellipse cx="9.4" cy="8.2" rx="1.6" ry="2.5" transform="rotate(-32 9.4 8.2)"/><ellipse cx="14.6" cy="8.2" rx="1.6" ry="2.5" transform="rotate(32 14.6 8.2)"/>' +
+  '<ellipse cx="9.4" cy="12.6" rx="1.6" ry="2.5" transform="rotate(-32 9.4 12.6)"/><ellipse cx="14.6" cy="12.6" rx="1.6" ry="2.5" transform="rotate(32 14.6 12.6)"/></svg>';
+const STORE_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M4 9.5l8-5 8 5V20H4z"/><path d="M8 20v-6.5h8V20"/></svg>';
+/** Each kind of thing: its icon and colour in the windows. */
+const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
+  [LOG]: { icon: LOG_ICON, color: '#8a5a34' },
+  [SEED]: { icon: SEED_ICON, color: '#b0924a' },
+  [WHEAT]: { icon: WHEAT_ICON, color: '#dca12a' },
+};
 const TRUCK_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
   '<path d="M4 8h10v8H4z"/><path d="M14 11h3.5l2.5 2.8V16h-6"/><circle cx="7.5" cy="17.5" r="1.6" fill="currentColor"/><circle cx="16.5" cy="17.5" r="1.6" fill="currentColor"/></svg>';
@@ -393,6 +410,10 @@ export class GameUi {
   private fieldFarm = -1;
   /** The working building whose bounds are shown on the map: its hall and north-west cell. */
   private areaOf: { key: string; anchor: number } | null = null;
+  /** The warehouse the warehouse tool makes bigger (its number), or 0 when it marks a new one. */
+  private storeTarget = 0;
+  /** Which warehouse each cell of a hall's warehouse ground belongs to, worked out once per change of its zones or warehouses. */
+  private storeIdCache = new Map<string, { zones: ZoneGrid | null; stores: StoreData | null; ids: Uint8Array }>();
   /** The home or farm whose window is open: its hall and north-west cell. */
   private placeShown: { key: string; anchor: number } | null = null;
   /**
@@ -430,6 +451,10 @@ export class GameUi {
       clock: (key) => {
         const hall = hallOf(key);
         if (hall) this.game.saveClock(hall);
+      },
+      crops: (key, text) => {
+        const hall = hallOf(key);
+        if (hall) this.game.saveCrops(hall, text);
       },
       caughtUp: (key, after) => {
         const hall = hallOf(key);
@@ -636,7 +661,8 @@ export class GameUi {
     let halls = this.halls;
     if (drag && hall && this.zoneMode) {
       const grid = this.zonesAfterDrag(hall, drag);
-      halls = halls.map((h) => (h.key === hall.key ? { ...h, zones: grid } : h));
+      const stores = this.zoneMode === STORE_MODE ? this.storeIdsAfter(hall, grid).ids : undefined;
+      halls = halls.map((h) => (h.key === hall.key ? { ...h, zones: grid, ...(stores ? { stores } : {}) } : h));
     }
     const mode = this.zoneMode;
     let selection: Scene['selection'] = null;
@@ -655,6 +681,7 @@ export class GameUi {
       selection,
       ghost: placing(mode) ? this.farmGhost(hover) : null,
       reach: mode === FIELD_MODE || mode === SOW_MODE ? this.fieldReach() : mode === SAWMILL_MODE ? this.sawGhostReach(hover) : null,
+      fertility: mode === FIELD_MODE || mode === SOW_MODE ? this.fertilityCells(mode === SOW_MODE) : null,
       area: mode === AREA_MODE ? this.areaCells() : null,
       roofs: this.roofs,
       keep: this.keepTiles(),
@@ -682,6 +709,8 @@ export class GameUi {
         items: this.game.itemsOf(hall),
         itemsEpoch: this.game.itemsEpochOf(hall),
         clock: this.game.clockOf(hall),
+        crops: this.game.cropsOf(hall),
+        stores: this.game.storesOf(hall),
         // The player's own people wait until everything stored about the country, and its land, is in.
         ready: mine ? this.game.settled && this.landAround(hall) : undefined,
       },
@@ -782,7 +811,8 @@ export class GameUi {
     const after = this.zonesAfterDrag(hall, drag);
     this.view.refresh();
     if (sameZones(before, after)) {
-      if (!drag.erase) {
+      if (!drag.erase && store && this.storeTarget) this.toast('Розширення має торкатися складу: проведіть від його краю по вільній рівній землі.', true);
+      else if (!drag.erase) {
         const what = store ? 'Склад' : 'Зону';
         this.toast(`${what} можна позначити лише на вільній рівній землі своєї країни, поза ратушею, дорогами й будинками.`, true);
       }
@@ -794,10 +824,13 @@ export class GameUi {
     }
     const homes = this.zoneMode === RESIDENTIAL && !drag.erase;
     const stores = store && !drag.erase;
-    this.game.saveZones(hall, after).then(
+    const extended = stores && this.storeTarget > 0;
+    const numbered = store ? this.storeIdsAfter(hall, after) : null;
+    this.game.saveZones(hall, after, numbered?.ids, numbered?.gone).then(
       () => {
         if (homes) this.needBuilders(hall);
-        if (stores) this.needCarriers(hall);
+        if (extended) this.toast(`Склад розширено: тепер у ньому ${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}.`, false, 4200);
+        else if (stores) this.needCarriers(hall);
       },
       (error) => {
         console.error(error);
@@ -815,7 +848,7 @@ export class GameUi {
   /** Tells the player when nobody will carry things to the warehouse they have just marked. */
   private needCarriers(hall: Hall): void {
     if (jobCounts(population(), this.jobsOf(hall))[TRANSPORT] > 0) {
-      this.toast(`Склад позначено. Транспортувальники зноситимуть сюди все, що лежить, по ${STACK} на клітинку.`, false, 5200);
+      this.toast(`Новий склад позначено. Транспортувальники зноситимуть сюди все, що лежить, по ${STACK} на клітинку. Розподілити місце під ресурси можна у вікні складу.`, false, 5600);
       return;
     }
     this.toast('Транспортувальників немає: дайте людям роботу «Транспортування» в ратуші, і вони зноситимуть речі на склад.', true, 5600);
@@ -863,12 +896,108 @@ export class GameUi {
     const grid = this.game.zonesOf(hall);
     if (this.zoneMode === FIELD_MODE) return grid ? applyFields(grid, hall, rect, this.fieldFarm, drag.erase, this.lookup.code) : new Uint8Array(0);
     if (this.zoneMode === SOW_MODE) return grid ? applySow(grid, hall, rect, this.fieldFarm, drag.erase) : new Uint8Array(0);
-    if (this.zoneMode === STORE_MODE) return applyZones(grid, hall, rect, WAREHOUSE, drag.erase, this.lookup.code);
+    if (this.zoneMode === STORE_MODE) {
+      const after = applyZones(grid, hall, rect, WAREHOUSE, drag.erase, this.lookup.code);
+      return drag.erase || !this.storeTarget ? after : this.joinedToStore(hall, grid, after);
+    }
     if (this.zoneMode !== RESIDENTIAL && this.zoneMode !== COMMERCIAL) return grid ?? new Uint8Array(0);
     return applyZones(grid, hall, rect, this.zoneMode, drag.erase, this.lookup.code);
   }
 
+  /**
+   * Which warehouse each cell of a hall's warehouse ground belongs to: as
+   * stored, and for ground marked before warehouses had numbers, each patch
+   * of it that touches together.
+   */
+  private storeIdsOf(hall: Hall): Uint8Array {
+    const zones = this.game.zonesOf(hall);
+    const stores = this.game.storesOf(hall);
+    const cached = this.storeIdCache.get(hall.key);
+    if (cached && cached.zones === zones && cached.stores === stores) return cached.ids;
+    const ids = storeIds(zones, stores?.cells ?? null);
+    this.storeIdCache.set(hall.key, { zones, stores, ids });
+    return ids;
+  }
+
+  /**
+   * The warehouse numbers once `after` is stored: new warehouse ground is a
+   * warehouse of its own (even right next to another), or part of the one
+   * being made bigger; `gone`: warehouses with no ground left.
+   */
+  private storeIdsAfter(hall: Hall, after: ZoneGrid): { ids: Uint8Array; gone: number[] } {
+    const before = this.storeIdsOf(hall);
+    const ids = new Uint8Array(ZONE_CELLS);
+    const fresh: number[] = [];
+    for (let i = 0; i < ZONE_CELLS && i < after.length; i++) {
+      if (after[i] !== WAREHOUSE) continue;
+      if (before[i]) ids[i] = before[i];
+      else fresh.push(i);
+    }
+    if (fresh.length) {
+      const target = this.storeTarget && before.includes(this.storeTarget) ? this.storeTarget : 0;
+      const id = target || newStoreId(ids);
+      for (const i of fresh) ids[i] = id;
+    }
+    const kept = new Set(ids);
+    const gone = [...new Set(before)].filter((id) => id > 0 && !kept.has(id));
+    return { ids, gone };
+  }
+
+  /** `after` with only the new warehouse ground that joins up with the warehouse being made bigger (through other new ground). */
+  private joinedToStore(hall: Hall, before: ZoneGrid | null, after: ZoneGrid): ZoneGrid {
+    const ids = this.storeIdsOf(hall);
+    const fresh = (i: number) => after[i] === WAREHOUSE && (!before || before[i] !== WAREHOUSE);
+    const joined = new Uint8Array(ZONE_CELLS);
+    const todo: number[] = [];
+    for (let i = 0; i < ZONE_CELLS; i++) if (ids[i] === this.storeTarget && after[i] === WAREHOUSE) todo.push(i);
+    while (todo.length) {
+      const i = todo.pop()!;
+      const dc = i % ZONE_SIDE;
+      const near = [dc > 0 ? i - 1 : -1, dc < ZONE_SIDE - 1 ? i + 1 : -1, i - ZONE_SIDE, i + ZONE_SIDE];
+      for (const k of near) {
+        if (k < 0 || k >= ZONE_CELLS || joined[k] || !fresh(k)) continue;
+        joined[k] = 1;
+        todo.push(k);
+      }
+    }
+    const out = after.slice();
+    for (let i = 0; i < ZONE_CELLS; i++) if (fresh(i) && !joined[i]) out[i] = before ? before[i] : 0;
+    return out;
+  }
+
+  /** Cells of one of a hall's warehouses. */
+  private storeSize(hall: Hall, id: number): number {
+    let n = 0;
+    for (const v of this.storeIdsOf(hall)) if (v === id) n++;
+    return n;
+  }
+
+  /**
+   * How much wheat the land round the farm whose fields are being marked (or
+   * sown) would give per cell: its fields' cells, and with `sowing` false
+   * the free flat land within its reach too.
+   */
+  private fertilityCells(sowing: boolean): Scene['fertility'] {
+    const hall = this.game.myHall;
+    const grid = hall ? this.game.zonesOf(hall) : null;
+    const b = hall && grid ? this.buildingOf(hall, this.fieldFarm) : null;
+    if (!hall || !grid || !b) return null;
+    const out: NonNullable<Scene['fertility']> = [];
+    const code = this.lookup.code;
+    for (const i of workArea(grid, b)) {
+      const z = grid[i];
+      if (sowing ? !isField(z) || z === FIELD : !isField(z) && z !== 0) continue;
+      const { col, row } = zoneCell(hall, i);
+      const c = code(col, row);
+      if (c < 1 || c > 3) continue;
+      const value = fertility(col, row, code);
+      out.push({ col, row, sheaves: sheavesOf(value), value });
+    }
+    return out;
+  }
+
   private setZoneMode(kind: Mode): void {
+    if (kind !== STORE_MODE) this.storeTarget = 0;
     if (kind === this.zoneMode) return;
     this.zoneMode = kind;
     this.dragZone = null;
@@ -1092,7 +1221,7 @@ export class GameUi {
     const country = hall && this.game.countryOf(hall);
     const grid = hall ? this.game.zonesOf(hall) : null;
     if (shown && hall && country && grid && grid[shown.anchor] === WAREHOUSE) {
-      this.showStore(hall, country, grid);
+      this.showStore(hall, country, shown.anchor);
       return;
     }
     const b = hall && country ? this.buildingOf(hall, shown.anchor) : null;
@@ -1158,7 +1287,9 @@ export class GameUi {
         const fieldText = fields.length ? `${fields.length} ${cellsWord(fields.length)}: ${parts.join(', ')}.` : 'Ще не позначено.';
         rows.push(
           `<div class="place-row"><span class="job-icon" style="--job:#9a6b45" aria-hidden="true">${FIELD_ICON}</span>` +
-            `<div class="place-text"><strong>Поле</strong><span>${fieldText} Робітники ферми спершу зрубують дерева на полі, тоді обробляють його (${TILL_FIELD} с на клітинку), а позначене «Засіяти» засівають (${SOW_FIELD} с).</span></div></div>`,
+            `<div class="place-text"><strong>Поле</strong><span>${fieldText} Робітники ферми спершу зрубують дерева на полі, тоді обробляють його (${TILL_FIELD} с на клітинку), а позначене «Засіяти» засівають насінням (${SOW_FIELD} с).</span></div></div>`,
+          this.wheatRow(hall, grid, b, fields, town),
+          this.seedRow(town),
         );
         const buttons: string[] = [];
         if (mine) buttons.push('<button type="button" class="button secondary place-action" data-act="fields">Позначити поле</button>');
@@ -1197,35 +1328,158 @@ export class GameUi {
   }
 
   /**
-   * The warehouse window: how much ground the country keeps things on, what
-   * lies there and how much more it takes, and what still lies about for
-   * the carriers to bring in.
+   * A warehouse's window: how much room it has and how much of it each kind
+   * of thing takes, the room kept for each kind (the owner splits it with
+   * "−" and "+", a cell at a time), what still lies about for the carriers to
+   * bring in, and the tools to make it bigger or mark another one.
    */
-  private showStore(hall: Hall, country: Country, grid: ZoneGrid): void {
+  private showStore(hall: Hall, country: Country, anchor: number): void {
     const mine = hall.uid === this.game.user?.uid;
     const town = this.townOf(hall);
-    let cells = 0;
-    for (let i = 0; i < grid.length; i++) if (grid[i] === WAREHOUSE) cells++;
-    const stores = town?.stores() ?? { kept: [], loose: [], room: 0 };
-    const kept = stores.kept[LOG] ?? 0;
-    const loose = stores.loose[LOG] ?? 0;
-    const carriers = town?.carriers ?? 0;
-    this.placeTitle.textContent = 'Склад';
+    const ids = this.storeIdsOf(hall);
+    const id = ids[anchor];
+    const numbers = [...storeCells(ids).keys()].sort((a, b) => a - b);
+    const cells = this.storeSize(hall, id);
+    const use = town?.storeUse(id) ?? { cells, used: [], count: [] };
+    const room = use.cells * STACK;
+    const quotas = this.game.storesOf(hall)?.quotas.get(id);
+    let held = 0;
+    let kept = 0;
+    for (const kind of KNOWN_ITEMS) {
+      held += use.count[kind] ?? 0;
+      kept += quotas?.get(kind) ?? 0;
+    }
+    this.placeTitle.textContent = numbers.length > 1 ? `Склад ${numbers.indexOf(id) + 1}` : 'Склад';
     this.placeSub.textContent = `${cells} ${cellsWord(cells)} · ${country.name} (${country.nick})`;
+    const bar = KNOWN_ITEMS.map((kind) => {
+      const n = use.count[kind] ?? 0;
+      return n && room ? `<span style="width:${((100 * n) / room).toFixed(1)}%;background:${ITEM_LOOKS[kind].color}"></span>` : '';
+    }).join('');
     const rows = [
-      `<div class="place-row"><span class="job-icon" style="--job:#d9a514" aria-hidden="true">${LOG_ICON}</span>` +
-        `<div class="place-text"><strong>На складі: ${itemsText(LOG, kept)}</strong>` +
-        `<span>Місця ще на ${stores.room}. На клітинці лежить до ${STACK} речей одного виду, одна біля одної.</span></div></div>`,
-      `<div class="place-row${loose && !carriers ? ' alert' : ''}"><span class="job-icon" style="--job:${JOB_COLORS[TRANSPORT]}" aria-hidden="true">${TRUCK_ICON}</span>` +
-        `<div class="place-text"><strong>Лежить поза складом: ${itemsText(LOG, loose)}</strong>` +
-        `<span>${carriers ? `Транспортувальники (${carriers}) зносять речі сюди, по одній.` : 'Транспортувальників немає: дайте людям роботу «Транспортування» в ратуші.'}</span></div></div>`,
+      `<div class="place-row"><span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
+        `<div class="place-text"><strong>Місткість: ${room} ${placesWord(room)}</strong>` +
+        `<span>Зайнято ${held} з ${room}: ${use.cells} ${cellsWord(use.cells)}, на кожній до ${STACK} речей одного виду.</span>` +
+        `<div class="store-bar" aria-hidden="true">${bar}</div></div></div>`,
     ];
-    if (mine) rows.push('<div class="place-actions"><button type="button" class="button secondary place-action" data-act="store">Позначити ще склад</button></div>');
-    this.setPlaceBody('place-body farm', rows.join(''), (body) =>
-      body.querySelector<HTMLButtonElement>('[data-act="store"]')?.addEventListener('click', () => {
-        this.closePlace();
-        this.setZoneMode(STORE_MODE);
-      }),
+    for (const kind of KNOWN_ITEMS) {
+      const q = quotas?.get(kind) ?? 0;
+      const n = use.count[kind] ?? 0;
+      const look = ITEM_LOOKS[kind];
+      const note = q ? `Відведено ${q * STACK} ${placesWord(q * STACK)} (${q} ${cellsWord(q)}).` : 'Окремого місця немає: лежать на вільному.';
+      const stepper = mine
+        ? `<div class="quota" role="group" aria-label="Місце під ${ITEM_TITLES[kind].toLowerCase()}">` +
+          `<button type="button" class="quota-button" data-act="less" data-kind="${kind}" aria-label="Менше місця"${q > 0 ? '' : ' disabled'}>−</button>` +
+          `<span class="quota-value">${q * STACK}</span>` +
+          `<button type="button" class="quota-button" data-act="more" data-kind="${kind}" aria-label="Більше місця"${kept < use.cells ? '' : ' disabled'}>+</button></div>`
+        : '';
+      rows.push(
+        `<div class="place-row"><span class="job-icon" style="--job:${look.color}" aria-hidden="true">${look.icon}</span>` +
+          `<div class="place-text"><strong>${ITEM_TITLES[kind]}: ${n}</strong><span>${note}</span></div>${stepper}</div>`,
+      );
+    }
+    const free = Math.max(0, use.cells - kept);
+    rows.push(
+      `<div class="place-row"><div class="place-text"><strong>Під будь-що: ${free * STACK} ${placesWord(free * STACK)}</strong>` +
+        `<span>${mine ? 'Розподіліть місткість кнопками «−» і «+»: тоді кожен ресурс має своє місце, і склад не забивається одним. ' : ''}Що вже лежить, лишається, доки його не заберуть.</span></div></div>`,
+    );
+    const loose = town?.stores().loose ?? [];
+    const lying = KNOWN_ITEMS.filter((kind) => (loose[kind] ?? 0) > 0).map((kind) => itemsText(kind, loose[kind]));
+    const carriers = town?.carriers ?? 0;
+    rows.push(
+      `<div class="place-row${lying.length && !carriers ? ' alert' : ''}"><span class="job-icon" style="--job:${JOB_COLORS[TRANSPORT]}" aria-hidden="true">${TRUCK_ICON}</span>` +
+        `<div class="place-text"><strong>Поза складами: ${lying.length ? lying.join(', ') : 'нічого'}</strong>` +
+        `<span>${carriers ? `Транспортувальники (${carriers}) зносять речі на склади, по одній.` : 'Транспортувальників немає: дайте людям роботу «Транспортування» в ратуші.'}</span></div></div>`,
+    );
+    if (mine) {
+      rows.push(
+        '<div class="place-actions"><button type="button" class="button secondary place-action" data-act="extend">Розширити склад</button>' +
+          '<button type="button" class="button secondary place-action" data-act="new">Новий склад</button></div>',
+      );
+    }
+    this.setPlaceBody('place-body farm', rows.join(''), (body) => {
+      for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
+        button.addEventListener('click', () => this.storeAction(hall, id, button.dataset.act ?? '', Number(button.dataset.kind)));
+      }
+    });
+  }
+
+  /** A button in a warehouse's window: room kept for a kind of thing, or the tool to make it bigger or mark a new one. */
+  private storeAction(hall: Hall, id: number, act: string, kind: number): void {
+    if (hall.uid !== this.game.user?.uid) return;
+    if (act === 'extend' || act === 'new') {
+      const cells = storeCells(this.storeIdsOf(hall)).get(id) ?? [];
+      this.closePlace();
+      this.storeTarget = act === 'extend' ? id : 0;
+      this.setZoneMode(STORE_MODE);
+      this.updateBanner();
+      if (act === 'extend' && cells.length) {
+        const { col, row } = zoneCell(hall, cells[Math.floor(cells.length / 2)]);
+        this.view.flyTo(col, row, Math.max(this.view.zoom(), HALL_VIEW_ZOOM), 500);
+      }
+      this.view.refresh();
+      return;
+    }
+    if (act !== 'more' && act !== 'less') return;
+    if (!this.game.storesReady) {
+      this.toast('Розподіл місця поки не зберігається: сервер гри ще не оновлено.', true);
+      return;
+    }
+    const q = this.game.storesOf(hall)?.quotas.get(id)?.get(kind) ?? 0;
+    this.game.setQuota(hall, id, kind, act === 'more' ? q + 1 : q - 1, this.storeIdsOf(hall)).catch((error) => {
+      console.error(error);
+      this.toast('Сервер не зберіг розподіл місця. Спробуйте ще раз.', true);
+    });
+  }
+
+  /**
+   * A farm's wheat: how much its land gives (sheaves a cell, from how good
+   * the land is for wheat there), how much it grows now and how much is
+   * ripe.
+   */
+  private wheatRow(hall: Hall, grid: ZoneGrid, b: Building, fields: number[], town: Town | null): string {
+    const code = this.lookup.code;
+    // Its fields, or the free land round it while it has none.
+    const cells = fields.length ? fields : workArea(grid, b).filter((i) => grid[i] === 0);
+    let sum = 0;
+    let sheaves = 0;
+    let n = 0;
+    for (const i of cells) {
+      const { col, row } = zoneCell(hall, i);
+      const c = code(col, row);
+      if (c < 1 || c > 3) continue;
+      const f = fertility(col, row, code);
+      sum += f;
+      sheaves += sheavesOf(f);
+      n++;
+    }
+    const avg = n ? sum / n : 0;
+    const crops = town?.cropState;
+    let growing = 0;
+    let ripe = 0;
+    for (const i of fields) {
+      if (grid[i] !== FIELD_SOWN || !crops) continue;
+      if (crops.units[i] > 0) ripe++;
+      else growing++;
+    }
+    const per = n ? Math.round((sheaves / n) * 10) / 10 : 0;
+    const head = n ? `Урожайність ${fertilityText(avg)}: ${decimal(per)} ${sheafWord(per)} з клітинки` : 'Урожайність: немає землі для поля';
+    const potential = fields.length ? `Усе поле дасть ${sheaves} ${sheafWord(sheaves)} за врожай, і з кожної клітинки ще мішок насіння.` : 'Так родить вільна земля поруч.';
+    const state = growing || ripe ? ` Росте: ${growing} ${cellsWord(growing)}, достигло: ${ripe}.` : '';
+    return (
+      `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[WHEAT].color}" aria-hidden="true">${WHEAT_ICON}</span>` +
+      `<div class="place-text"><strong>${head}</strong><span>${potential}${state} Пшениця достигає за ${decimal(Math.round((GROW_SECONDS / 60) * 10) / 10)} хв. Найкраще родить рівнина з травою біля води, гірше на півночі, у тундрі й пустелі.</span></div></div>`
+    );
+  }
+
+  /** Seed for the fields: sacks lying about and wild wheat to gather more from. */
+  private seedRow(town: Town | null): string {
+    const seed = town?.seedCount ?? 0;
+    const wild = town?.wildCount ?? 0;
+    const none = !seed && !wild;
+    return (
+      `<div class="place-row${none ? ' alert' : ''}"><span class="job-icon" style="--job:${ITEM_LOOKS[SEED].color}" aria-hidden="true">${SEED_ICON}</span>` +
+      `<div class="place-text"><strong>Насіння: ${seed} ${sacksWord(seed)}</strong>` +
+      `<span>Дикої пшениці у країні: ${wild} ${cellsWord(wild)}. Робітники збирають з неї насіння й засівають ним поле${none ? '. Без насіння засіяти нічим' : ''}.</span></div></div>`
     );
   }
 
@@ -1365,6 +1619,7 @@ export class GameUi {
         inner: hexToRgb(inner),
         zones: game.zonesOf(hall),
         felled: game.felledOf(hall),
+        stores: this.storeIdsOf(hall),
       });
       if (country) {
         this.markerList.push({ col: hall.col, row: hall.row, name: country.name, color: outer, inner, mine: hall.uid === uid });
@@ -1419,7 +1674,11 @@ export class GameUi {
       } else if (drag) text = 'Прибираєте дорогу.';
       else text = 'Дорога: проведіть по своїй землі, щоб позначити шлях. Люди витопчуть його в дорогу, ходячи ним. Почніть на дорозі, щоб стерти.';
     } else if (this.zoneMode === STORE_MODE) {
-      text = `Склад: проведіть по вільній рівній землі своєї країни. Транспортувальники зноситимуть сюди речі, по ${STACK} на клітинку. Почніть на складі, щоб стерти.`;
+      const hall = this.game.myHall;
+      text =
+        this.storeTarget && hall
+          ? `Розширення складу (${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}): проведіть від його краю по вільній рівній землі. Почніть на складі, щоб стерти.`
+          : `Новий склад: проведіть по вільній рівній землі своєї країни. Він буде окремим, навіть поруч з іншим. По ${STACK} речей на клітинку. Почніть на складі, щоб стерти.`;
     } else if (this.zoneMode === SOW_MODE) {
       text = 'Засіяти: проведіть по обробленому полю ферми. Робітник ферми засіє його. Почніть на засіяному, щоб скасувати.';
     } else if (this.zoneMode === AREA_MODE) {
@@ -1547,8 +1806,6 @@ export class GameUi {
     const town = this.sim.peek(hall.key);
     const grid = this.game.zonesOf(hall);
     const posts: Post[] = town?.posts() ?? [];
-    let store = -1;
-    if (grid) for (let i = 0; i < grid.length && store < 0; i++) if (grid[i] === WAREHOUSE) store = i;
     const rows: string[] = [];
     const seen = { farm: 0, sawmill: 0 };
     for (const post of posts) {
@@ -1562,16 +1819,24 @@ export class GameUi {
           `<span class="job-icon" aria-hidden="true">${post.kind === 'farm' ? FIELD_ICON : TREE_ICON}</span>` +
           `<span class="post-name">${name}${full ? '<small>робота стоїть: немає місця для колод</small>' : ''}</span>` +
           `<span class="post-dots" aria-hidden="true">${dots}</span>` +
-          `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers}/${post.want}</span></button>`,
+          `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers}</span></button>`,
       );
     }
-    if (store >= 0 && town) {
-      const { kept, room } = town.stores();
-      rows.push(
-        `<button type="button" class="post" data-anchor="${store}" style="--job:#d9a514">` +
-          `<span class="job-icon" aria-hidden="true">${LOG_ICON}</span>` +
-          `<span class="post-name">Склад<small>${itemsText(LOG, kept[LOG] ?? 0)}, місця ще на ${room}</small></span><span></span><span></span></button>`,
-      );
+    if (grid && town) {
+      const stores = [...storeCells(this.storeIdsOf(hall))].sort((a, b) => a[0] - b[0]);
+      stores.forEach(([id, cells], k) => {
+        const use = town.storeUse(id);
+        const held = KNOWN_ITEMS.filter((kind) => (use.count[kind] ?? 0) > 0).map((kind) => itemsText(kind, use.count[kind]));
+        let n = 0;
+        for (const kind of KNOWN_ITEMS) n += use.count[kind] ?? 0;
+        const room = use.cells * STACK;
+        rows.push(
+          `<button type="button" class="post" data-anchor="${cells[0]}" style="--job:${STORE_COLOR}">` +
+            `<span class="job-icon" aria-hidden="true">${STORE_ICON}</span>` +
+            `<span class="post-name">Склад${stores.length > 1 ? ` ${k + 1}` : ''}<small>${held.length ? held.join(', ') : 'порожній'}</small></span><span></span>` +
+            `<span class="post-count" aria-label="Зайнято ${n} з ${room}">${n}/${room}</span></button>`,
+        );
+      });
     }
     const html = rows.join('');
     const box = byId('hall-posts');
@@ -1884,10 +2149,12 @@ export class GameUi {
     store.innerHTML =
       `<span class="build-art">${WAREHOUSE_ART}</span><span class="build-name">Склад</span>` +
       '<span class="build-price free">Безкоштовно</span>' +
-      `<span class="build-note">Позначте територію складу. Транспортувальники зносять на неї все, що лежить: по ${STACK} речей на клітинку.</span>`;
+      `<span class="build-note">Позначте територію нового складу: він буде окремим, навіть поруч з іншим. Транспортувальники зносять на нього все, що лежить, по ${STACK} речей на клітинку. Розширити склад і розподілити місце під ресурси можна в його вікні.</span>`;
     store.addEventListener('click', () => {
       this.closeModal(this.buildModal);
+      this.storeTarget = 0;
       this.setZoneMode(STORE_MODE);
+      this.updateBanner();
     });
     // The farm, under Ріст.
     const farm = document.createElement('button');
@@ -2017,6 +2284,37 @@ function awayText(seconds: number): string {
 }
 
 /** Ukrainian word for "cells" after a number. */
+/** A number as Ukrainian writes it: "2,5". */
+const decimal = (n: number) => String(n).replace('.', ',');
+
+/** Ukrainian word for places (in a warehouse) after a number. */
+function placesWord(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'місце';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'місця';
+  return 'місць';
+}
+
+/** Ukrainian word for sacks after a number. */
+function sacksWord(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'мішок';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'мішки';
+  return 'мішків';
+}
+
+/** Ukrainian word for sheaves after a number (a fraction takes "снопа"). */
+function sheafWord(n: number): string {
+  if (!Number.isInteger(n)) return 'снопа';
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'сніп';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'снопи';
+  return 'снопів';
+}
+
 function cellsWord(n: number): string {
   const d = n % 10;
   const dd = n % 100;

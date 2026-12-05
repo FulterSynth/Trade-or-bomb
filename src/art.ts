@@ -1,5 +1,5 @@
 import { bedOf, farmBox, HALL_TABLE, homeBox, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
-import { LOG, STACK } from './items';
+import { LOG, SEED, STACK, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -193,55 +193,117 @@ export interface CellSpot {
   row: number;
 }
 
+/** Sides of a cell where its zone ends (bits: 1 north, 2 east, 4 south, 8 west), and inner corners where it goes round a cell that is not in it (16 north-east, 32 south-east, 64 south-west, 128 north-west). */
+export const EDGE_N = 1;
+export const EDGE_E = 2;
+export const EDGE_S = 4;
+export const EDGE_W = 8;
+export const CORNER_NE = 16;
+export const CORNER_SE = 32;
+export const CORNER_SW = 64;
+export const CORNER_NW = 128;
+
+/** A cell of a zone on screen, with the sides and corners where the zone ends (see EDGE_N). */
+export interface RegionSpot extends CellSpot {
+  edges: number;
+}
+
+/** A rectangle with its own radius at each corner (north-west, north-east, south-east, south-west). */
+function cornerRect(path: Path2D, x: number, y: number, w: number, h: number, nw: number, ne: number, se: number, sw: number): void {
+  path.moveTo(x + nw, y);
+  path.lineTo(x + w - ne, y);
+  if (ne > 0) path.arcTo(x + w, y, x + w, y + ne, ne);
+  path.lineTo(x + w, y + h - se);
+  if (se > 0) path.arcTo(x + w, y + h, x + w - se, y + h, se);
+  path.lineTo(x + sw, y + h);
+  if (sw > 0) path.arcTo(x, y + h, x, y + h - sw, sw);
+  path.lineTo(x, y + nw);
+  if (nw > 0) path.arcTo(x, y, x + nw, y, nw);
+  path.closePath();
+}
+
 /**
- * Plots of one zone kind and, close up, the shops on commercial plots
- * (`built`; homes are drawn on their own). Far away the zone is a patch of
- * colour.
+ * Patches of a zone as whole areas: the zone's colour over all their cells,
+ * with one edge line round the outside of each patch (and its outer corners
+ * rounded once they show), not round every cell. Far away a patch of colour.
+ * `planks`: board lines across the cells (warehouse ground).
  */
-export function drawZone(
-  ctx: CanvasRenderingContext2D,
-  kind: 1 | 2,
-  plots: CellSpot[],
-  built: CellSpot[],
-  cell: number,
-  scale: number,
-  open = false,
-): void {
-  if (!plots.length) return;
-  const style = ZONE_STYLE[kind];
+function drawRegion(ctx: CanvasRenderingContext2D, cells: RegionSpot[], cell: number, scale: number, style: { plot: string; edge: string; far: string }, far: number, planks?: string): void {
+  if (!cells.length) return;
   if (cell < 6 * scale) {
     const patch = new Path2D();
-    for (const c of plots) patch.rect(Math.round(c.x), Math.round(c.y), Math.round(c.x + cell) - Math.round(c.x), Math.round(c.y + cell) - Math.round(c.y));
+    for (const c of cells) patch.rect(Math.round(c.x), Math.round(c.y), Math.round(c.x + cell) - Math.round(c.x), Math.round(c.y + cell) - Math.round(c.y));
     ctx.fillStyle = style.far;
-    ctx.globalAlpha = 0.8;
+    ctx.globalAlpha = far;
     ctx.fill(patch);
     ctx.globalAlpha = 1;
     return;
   }
-  // Plots: the edge colour, and the plot's own colour a line width inside it.
-  // Two fills draw faster than a stroke; corners are rounded once they show.
-  const inset = 0.06 * cell;
-  const line = Math.max(scale, 0.05 * cell);
-  const round = cell >= 14 * scale;
+  // The edge colour over the whole patch, then the zone's own colour a line
+  // width in from its outer sides: two fills, faster than strokes. Inner
+  // corners get a square of edge colour so the line goes on round them.
+  const line = Math.max(1.2 * scale, 0.06 * cell);
+  const r = cell >= 14 * scale ? 0.16 * cell : 0;
   const edges = new Path2D();
   const inner = new Path2D();
-  for (const c of plots) {
-    const x = c.x + inset;
-    const y = c.y + inset;
-    const w = cell - 2 * inset;
-    if (round) {
-      roundRect(edges, x, y, w, w, 0.14 * cell);
-      roundRect(inner, x + line, y + line, w - 2 * line, w - 2 * line, 0.14 * cell - line);
-    } else {
-      edges.rect(x, y, w, w);
-      inner.rect(x + line, y + line, w - 2 * line, w - 2 * line);
+  const corners = new Path2D();
+  const boards = new Path2D();
+  for (const c of cells) {
+    const x0 = Math.round(c.x);
+    const y0 = Math.round(c.y);
+    const x1 = Math.round(c.x + cell);
+    const y1 = Math.round(c.y + cell);
+    const e = c.edges;
+    const n = e & EDGE_N;
+    const east = e & EDGE_E;
+    const s = e & EDGE_S;
+    const w = e & EDGE_W;
+    const round = (a: number, b: number, k: number) => (a && b ? k : 0);
+    cornerRect(edges, x0, y0, x1 - x0, y1 - y0, round(n, w, r), round(n, east, r), round(s, east, r), round(s, w, r));
+    const ix0 = x0 + (w ? line : 0);
+    const iy0 = y0 + (n ? line : 0);
+    const ix1 = x1 - (east ? line : 0);
+    const iy1 = y1 - (s ? line : 0);
+    const ir = Math.max(0, r - line);
+    if (ix1 > ix0 && iy1 > iy0) cornerRect(inner, ix0, iy0, ix1 - ix0, iy1 - iy0, round(n, w, ir), round(n, east, ir), round(s, east, ir), round(s, w, ir));
+    if (e & CORNER_NE) corners.rect(x1 - line, y0, line, line);
+    if (e & CORNER_SE) corners.rect(x1 - line, y1 - line, line, line);
+    if (e & CORNER_SW) corners.rect(x0, y1 - line, line, line);
+    if (e & CORNER_NW) corners.rect(x0, y0, line, line);
+    if (planks && cell >= 12 * scale) {
+      const t = Math.max(1, 0.02 * cell);
+      for (let k = 1; k < 4; k++) boards.rect(ix0, Math.round(y0 + (k * (y1 - y0)) / 4), ix1 - ix0, t);
     }
   }
   ctx.fillStyle = style.edge;
   ctx.fill(edges);
   ctx.fillStyle = style.plot;
   ctx.fill(inner);
-  if (!built.length || kind !== 2) return;
+  if (planks) {
+    ctx.fillStyle = planks;
+    ctx.fill(boards);
+  }
+  ctx.fillStyle = style.edge;
+  ctx.fill(corners);
+}
+
+/**
+ * Plots of one zone kind, as whole areas with one edge round each, and,
+ * close up, the shops on commercial plots (`built`; homes are drawn on their
+ * own). Far away the zone is a patch of colour.
+ */
+export function drawZone(
+  ctx: CanvasRenderingContext2D,
+  kind: 1 | 2,
+  plots: RegionSpot[],
+  built: CellSpot[],
+  cell: number,
+  scale: number,
+  open = false,
+): void {
+  if (!plots.length) return;
+  drawRegion(ctx, plots, cell, scale, ZONE_STYLE[kind], 0.8);
+  if (cell < 6 * scale || !built.length || kind !== 2) return;
   if (cell < 10 * scale) {
     // Middling distance: one block per shop.
     const blocks = new Path2D();
@@ -1016,19 +1078,37 @@ export const TILLED = 1;
 export const TO_SOW = 2;
 export const SOWN = 3;
 
-/** A field on screen: its north-west corner, its stage, and how far the work on it (tilling, or sowing) has come (0–1). */
+/**
+ * A field on screen: its north-west corner, its stage, how far the work on
+ * it (tilling, or sowing) has come (0–1), and once sown how far the wheat has
+ * grown (0–1) and, when ripe, the things left to cut off it.
+ */
 export interface FieldSpot {
   x: number;
   y: number;
   stage: number;
   progress: number;
+  growth?: number;
+  units?: number;
 }
+
+/** Wheat as it grows: shoots, young green, tall and yellowing; and ripe, golden. */
+const WHEAT_STAGES = [
+  { color: '#7cc35f', size: 0.8 },
+  { color: '#5fae4f', size: 1.15 },
+  { color: '#8aa944', size: 1.45 },
+  { color: '#e3b84c', size: 1.6 },
+];
+/** Things a ripe cell gives at most (see crops.ts MAX_UNITS): a full cell of golden wheat. */
+const FULL_UNITS = 6;
 
 /**
  * Fields by the farms: marked ones are grass inside a dashed edge of soil
  * colour; tilled ones are brown soil in furrows; those marked to sow have a
- * dashed green edge round the soil; sown ones grow rows of green shoots. A
- * field being tilled turns brown, one being sown sprouts, as the work goes on.
+ * dashed green edge round the soil; sown ones grow rows of wheat, from green
+ * shoots to tall and yellowing, and ripe ones are golden, thicker on better
+ * land, thinning as they are cut. A field being tilled turns brown, one being
+ * sown sprouts, as the work goes on.
  */
 export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], cell: number, scale: number): void {
   if (!fields.length) return;
@@ -1048,6 +1128,10 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
     ctx.globalAlpha = 0.5;
     ctx.fill(marked);
     ctx.globalAlpha = 1;
+    const ripe = new Path2D();
+    for (const f of fields) if (f.stage === SOWN && (f.units ?? 0) > 0) ripe.rect(f.x + inset, f.y + inset, u - 2 * inset, u - 2 * inset);
+    ctx.fillStyle = '#d9b04a';
+    ctx.fill(ripe);
     return;
   }
   ctx.fillStyle = 'rgba(181, 129, 79, 0.18)';
@@ -1076,29 +1160,40 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
     ctx.fillStyle = '#946535';
     ctx.fill(furrows);
   }
-  // Shoots: in full on sown fields, coming up on those being sown.
+  // Wheat: shoots coming up on those being sown, growing on sown fields, golden once ripe.
   const r = Math.max(scale * 0.8, 0.035 * u);
-  const shootsOf = (f: FieldSpot, share: number) => {
-    const path = new Path2D();
+  const plants = WHEAT_STAGES.map(() => new Path2D());
+  const straw = new Path2D();
+  // Round shoots while the wheat grows; once ripe, heavy ears leaning over.
+  const shoots = (path: Path2D, f: FieldSpot, share: number, size: number, ears = false) => {
     let n = 0;
     const total = Math.round(16 * share);
+    const pr = r * size;
     for (let k = 0; k < 4 && n < total; k++) {
       const fy = f.y + (0.16 + k * 0.23) * u;
       for (let m = 0; m < 4 && n < total; m++, n++) {
         const sx = f.x + (0.17 + m * 0.22 + (k % 2) * 0.05) * u;
-        path.moveTo(sx + r, fy);
-        path.arc(sx, fy, r, 0, Math.PI * 2);
+        path.moveTo(sx + pr, fy);
+        if (ears) path.ellipse(sx, fy, 0.72 * pr, 1.3 * pr, 0.45, 0, Math.PI * 2);
+        else path.arc(sx, fy, pr, 0, Math.PI * 2);
       }
     }
-    return path;
   };
-  ctx.fillStyle = '#5fae4f';
-  const sown = new Path2D();
   for (const f of fields) {
-    if (f.stage === SOWN) sown.addPath(shootsOf(f, 1));
-    else if (f.stage === TO_SOW && f.progress > 0) sown.addPath(shootsOf(f, f.progress));
+    if (f.stage === TO_SOW && f.progress > 0) shoots(plants[0], f, f.progress, WHEAT_STAGES[0].size);
+    if (f.stage !== SOWN) continue;
+    const units = f.units ?? 0;
+    const k = units > 0 ? 3 : Math.min(2, Math.floor((f.growth ?? 0) * 3));
+    if (units > 0) straw.rect(f.x + inset, f.y + inset, u - 2 * inset, u - 2 * inset);
+    shoots(plants[k], f, units > 0 ? Math.max(0.15, Math.min(1, units / FULL_UNITS)) : 1, WHEAT_STAGES[k].size, units > 0);
   }
-  ctx.fill(sown);
+  // Ripe fields go straw-coloured under the ears.
+  ctx.fillStyle = 'rgba(214, 170, 72, 0.45)';
+  ctx.fill(straw);
+  WHEAT_STAGES.forEach((stage, k) => {
+    ctx.fillStyle = stage.color;
+    ctx.fill(plants[k]);
+  });
   // Marked to sow: a dashed edge in the shoots' green.
   ctx.lineWidth = Math.max(scale, 0.045 * u);
   ctx.setLineDash([0.09 * u, 0.06 * u]);
@@ -1107,46 +1202,59 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   ctx.setLineDash([]);
 }
 
+/** A cell's yield on screen while fields are marked or sown: its north-west corner, the sheaves it would give, and its fertility (1: ordinary). */
+export interface FertilitySpot {
+  x: number;
+  y: number;
+  sheaves: number;
+  value: number;
+}
+
+/** From poor land to rich: orange, straw yellow, green. */
+function fertilityColor(value: number): string {
+  const t = Math.max(0, Math.min(1, (value - 0.2) / 1.6));
+  const [a, b, k] = t < 0.5 ? [[224, 123, 57], [222, 186, 64], t / 0.5] : [[222, 186, 64], [79, 168, 61], (t - 0.5) / 0.5];
+  const c = a.map((v, i) => Math.round(v + (b[i] - v) * (k as number)));
+  return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+}
+
+/**
+ * How much wheat each cell would give: close up a round tag with the number
+ * of sheaves, in a colour from orange (poor land) to green (rich); further
+ * out just a dot of that colour.
+ */
+export function drawFertility(ctx: CanvasRenderingContext2D, cells: FertilitySpot[], cell: number, scale: number): void {
+  if (!cells.length || cell < 3 * scale) return;
+  const big = cell >= 16 * scale;
+  const r = big ? Math.min(0.24 * cell, 10 * scale) : Math.max(1.5 * scale, 0.16 * cell);
+  ctx.font = `800 ${Math.round(r * 1.25)}px Nunito, system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const c of cells) {
+    const x = c.x + cell / 2;
+    const y = c.y + cell / 2;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = fertilityColor(c.value);
+    ctx.globalAlpha = 0.92;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    if (!big) continue;
+    ctx.lineWidth = Math.max(1, 1.2 * scale);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(String(c.sheaves), x, y + 0.5 * scale);
+  }
+  ctx.textAlign = 'left';
+}
+
 /** Warehouse ground: straw-coloured plots edged in the Економіка yellow, with plank lines close up. */
 export const STORE_STYLE = { plot: '#f6ebc8', edge: '#d9a514', far: '#e2b63c', planks: 'rgba(170, 128, 40, 0.22)' } as const;
 
-/** Cells of warehouse ground, on screen. */
-export function drawStores(ctx: CanvasRenderingContext2D, cells: { x: number; y: number }[], cell: number, scale: number): void {
-  if (!cells.length) return;
-  if (cell < 6 * scale) {
-    const patch = new Path2D();
-    for (const c of cells) patch.rect(Math.round(c.x), Math.round(c.y), Math.round(c.x + cell) - Math.round(c.x), Math.round(c.y + cell) - Math.round(c.y));
-    ctx.fillStyle = STORE_STYLE.far;
-    ctx.globalAlpha = 0.85;
-    ctx.fill(patch);
-    ctx.globalAlpha = 1;
-    return;
-  }
-  const inset = 0.05 * cell;
-  const line = Math.max(scale, 0.055 * cell);
-  const round = cell >= 14 * scale;
-  const edges = new Path2D();
-  const inner = new Path2D();
-  const planks = new Path2D();
-  for (const c of cells) {
-    const x = c.x + inset;
-    const y = c.y + inset;
-    const w = cell - 2 * inset;
-    if (round) {
-      roundRect(edges, x, y, w, w, 0.12 * cell);
-      roundRect(inner, x + line, y + line, w - 2 * line, w - 2 * line, 0.12 * cell - line);
-    } else {
-      edges.rect(x, y, w, w);
-      inner.rect(x + line, y + line, w - 2 * line, w - 2 * line);
-    }
-    if (cell >= 12 * scale) for (let k = 1; k < 4; k++) planks.rect(x + line, y + (k * w) / 4, w - 2 * line, Math.max(1, 0.02 * cell));
-  }
-  ctx.fillStyle = STORE_STYLE.edge;
-  ctx.fill(edges);
-  ctx.fillStyle = STORE_STYLE.plot;
-  ctx.fill(inner);
-  ctx.fillStyle = STORE_STYLE.planks;
-  ctx.fill(planks);
+/** Warehouse ground, each warehouse a whole area with one edge round it (two side by side keep an edge each). */
+export function drawStores(ctx: CanvasRenderingContext2D, cells: RegionSpot[], cell: number, scale: number): void {
+  drawRegion(ctx, cells, cell, scale, STORE_STYLE, 0.85, STORE_STYLE.planks);
 }
 
 /** Things lying on a cell, on screen: the cell's north-west corner, their kind and how many (up to STACK). */
@@ -1157,51 +1265,72 @@ export interface ItemSpot {
   count: number;
 }
 
+/** Colours of things: logs, sacks of seed, sheaves of wheat (fill, edge, and the detail on them). */
+const LOG_LOOK = { fill: '#8a5a34', edge: '#5c3b22', detail: '#e7c48d' };
+const SEED_LOOK = { fill: '#eadcae', edge: '#9c7b3c', detail: '#9c7b3c' };
+const WHEAT_LOOK = { fill: '#e8c35a', edge: '#a8842c', detail: '#9a6f1e' };
+const lookOf = (kind: number) => (kind === SEED ? SEED_LOOK : kind === WHEAT ? WHEAT_LOOK : LOG_LOOK);
+
 /**
  * Things on the ground, each in its own place on its cell (three across,
  * two deep, as in itemSpot) so none lies on another: logs with their cut
- * ends to the east. Far away, a block per cell that grows with the stack.
+ * ends to the east, sacks of seed tied at the top, sheaves of wheat bound in
+ * the middle with their ears to the west. Far away, a block per cell that
+ * grows with the stack, in the colour of what lies there.
  */
 export function drawItems(ctx: CanvasRenderingContext2D, items: ItemSpot[], cell: number, scale: number): void {
   if (!items.length || cell < 2 * scale) return;
   const u = cell;
   if (cell < 8 * scale) {
-    const blocks = new Path2D();
-    for (const it of items) {
-      const h = (0.2 + (0.5 * it.count) / STACK) * u;
-      blocks.rect(it.x + 0.2 * u, it.y + 0.8 * u - h, 0.6 * u, h);
+    for (const look of [LOG_LOOK, SEED_LOOK, WHEAT_LOOK]) {
+      const blocks = new Path2D();
+      for (const it of items) {
+        if (lookOf(it.kind) !== look) continue;
+        const h = (0.2 + (0.5 * it.count) / STACK) * u;
+        blocks.rect(it.x + 0.2 * u, it.y + 0.8 * u - h, 0.6 * u, h);
+      }
+      ctx.fillStyle = look === SEED_LOOK ? '#cdb878' : look.fill;
+      ctx.fill(blocks);
     }
-    ctx.fillStyle = '#8a5a34';
-    ctx.fill(blocks);
     return;
   }
-  const bark = new Path2D();
-  const ends = new Path2D();
-  const crates = new Path2D();
+  const bodies = [new Path2D(), new Path2D(), new Path2D()];
+  const details = [new Path2D(), new Path2D(), new Path2D()];
   const w = 0.25 * u;
   const h = 0.12 * u;
   for (const it of items) {
     for (let k = 0; k < it.count && k < STACK; k++) {
       const cx = it.x + (0.22 + (k % 3) * 0.28) * u;
       const cy = it.y + (0.36 + Math.floor(k / 3) * 0.3) * u;
-      if (it.kind === LOG) {
-        roundRect(bark, cx - w / 2, cy - h / 2, w, h, h / 2);
-        ends.moveTo(cx + w / 2 - h * 0.5 + h * 0.36, cy);
-        ends.arc(cx + w / 2 - h * 0.5, cy, h * 0.36, 0, Math.PI * 2);
-      } else crates.rect(cx - h, cy - h, 2 * h, 2 * h);
+      if (it.kind === SEED) {
+        // A plump sack, its tied neck a knot at the top.
+        roundRect(bodies[1], cx - 0.09 * u, cy - 0.08 * u, 0.18 * u, 0.18 * u, 0.07 * u);
+        details[1].moveTo(cx + 0.035 * u, cy - 0.1 * u);
+        details[1].arc(cx, cy - 0.1 * u, 0.035 * u, 0, Math.PI * 2);
+      } else if (it.kind === WHEAT) {
+        // A sheaf lying down: stalks bound in the middle, ears fanned out to the west.
+        roundRect(bodies[2], cx - w / 2, cy - h / 2, w, h, h / 2);
+        details[2].rect(cx - 0.015 * u, cy - h / 2, 0.03 * u, h);
+        for (const dy of [-0.32, 0, 0.32]) {
+          details[2].moveTo(cx - w / 2 + 0.05 * u, cy + dy * h);
+          details[2].arc(cx - w / 2 + 0.035 * u, cy + dy * h, 0.018 * u, 0, Math.PI * 2);
+        }
+      } else {
+        roundRect(bodies[0], cx - w / 2, cy - h / 2, w, h, h / 2);
+        details[0].moveTo(cx + w / 2 - h * 0.5 + h * 0.36, cy);
+        details[0].arc(cx + w / 2 - h * 0.5, cy, h * 0.36, 0, Math.PI * 2);
+      }
     }
   }
   ctx.lineWidth = Math.max(1, 0.022 * u);
-  ctx.strokeStyle = '#5c3b22';
-  ctx.fillStyle = '#8a5a34';
-  ctx.fill(bark);
-  ctx.stroke(bark);
-  ctx.fillStyle = '#e7c48d';
-  ctx.fill(ends);
-  ctx.fillStyle = '#e8b85a';
-  ctx.fill(crates);
-  ctx.strokeStyle = '#7a5a2e';
-  ctx.stroke(crates);
+  [LOG_LOOK, SEED_LOOK, WHEAT_LOOK].forEach((look, k) => {
+    ctx.strokeStyle = look.edge;
+    ctx.fillStyle = look.fill;
+    ctx.fill(bodies[k]);
+    ctx.stroke(bodies[k]);
+    ctx.fillStyle = look.detail;
+    ctx.fill(details[k]);
+  });
 }
 
 /** A working building's workers on screen: the middle of its top edge, the workers there now and those wanted, and whether its work waits. */
@@ -1215,8 +1344,8 @@ export interface BadgeSpot {
 
 /**
  * Small white tags over working buildings: a worker figure in the workers'
- * colour and "now/wanted", in orange while workers are still missing; red
- * with a "!" when the work waits for room to put things down.
+ * colour and how many work there now, in orange while workers are still
+ * missing; red with a "!" when the work waits for room to put things down.
  */
 export function drawBadges(ctx: CanvasRenderingContext2D, badges: BadgeSpot[], scale: number): void {
   if (!badges.length) return;
@@ -1225,7 +1354,7 @@ export function drawBadges(ctx: CanvasRenderingContext2D, badges: BadgeSpot[], s
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
   for (const b of badges) {
-    const text = `${b.workers}/${b.want}`;
+    const text = String(b.workers);
     const tw = ctx.measureText(text).width;
     const w = h + tw + (b.stalled ? 14 * scale : 6 * scale);
     const x = b.x - w / 2;
@@ -1338,6 +1467,9 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const crates = new Path2D();
   const logs = new Path2D();
   const logEnds = new Path2D();
+  const sacks = new Path2D();
+  const sheaves = new Path2D();
+  const bands = new Path2D();
   for (const p of people) {
     const s = r;
     // A hop with every step; builders hammer away with a quicker one.
@@ -1350,7 +1482,11 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     const dots = byJob[p.job] ?? byJob[0];
     dots.moveTo(p.x + s, y);
     dots.arc(p.x, y, s, 0, Math.PI * 2);
-    if (p.load && p.load !== LOG) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
+    if (p.load === SEED) roundRect(sacks, p.x + 0.3 * s, y - 1.4 * s, 1.15 * s, 1.15 * s, 0.45 * s);
+    else if (p.load === WHEAT) {
+      roundRect(sheaves, p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
+      bands.rect(p.x - 0.1 * s, y - 1.15 * s, 0.2 * s, 0.62 * s);
+    } else if (p.load && p.load !== LOG) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
     if (p.load === LOG) {
       roundRect(logs, p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
       logEnds.moveTo(p.x + 1.15 * s, y - 0.84 * s);
@@ -1377,9 +1513,19 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.stroke(logs);
   ctx.fillStyle = '#e7c48d';
   ctx.fill(logEnds);
+  ctx.strokeStyle = SEED_LOOK.edge;
+  ctx.fillStyle = SEED_LOOK.fill;
+  ctx.fill(sacks);
+  ctx.stroke(sacks);
+  ctx.strokeStyle = WHEAT_LOOK.edge;
+  ctx.fillStyle = WHEAT_LOOK.fill;
+  ctx.fill(sheaves);
+  ctx.stroke(sheaves);
+  ctx.fillStyle = WHEAT_LOOK.detail;
+  ctx.fill(bands);
 }
 
-/** Road colours: the kerb, the road itself, the line down planned road, and the line it is from far away. */
+/** Road colours: the kerb, the road itself, and the line it is from far away. */
 const ROAD_EDGE = '#a39274';
 const ROAD_TOP = '#e3d8c0';
 const ROAD_FAR = '#9c8b6c';
@@ -1412,8 +1558,8 @@ function roadShape(cells: RoadSpot[], cell: number, width: number, rounded: bool
 }
 
 /**
- * Roads: built road, and planned road waiting for builders, drawn faint with
- * a dashed line down the middle and filling in as it is built (`progress`).
+ * Roads: built road, and planned road waiting to be trodden, drawn faint and
+ * filling in as it is built (`progress`).
  * Each cell draws a middle and an arm to every side that leads on, so roads
  * join up as they are laid.
  */
@@ -1437,28 +1583,6 @@ export function drawRoads(ctx: CanvasRenderingContext2D, built: RoadSpot[], plan
     ctx.fillStyle = ROAD_TOP;
     ctx.fill(roadShape(planned, cell, 0.5 * cell, true));
     ctx.globalAlpha = 1;
-    // A dashed line down the middle: the plan.
-    const line = new Path2D();
-    for (const { x, y, sides } of planned) {
-      const mx = x + cell / 2;
-      const my = y + cell / 2;
-      const arm = (tx: number, ty: number) => {
-        line.moveTo(mx, my);
-        line.lineTo(tx, ty);
-      };
-      arm(mx, my);
-      if (sides & 1) arm(mx, y);
-      if (sides & 2) arm(x + cell, my);
-      if (sides & 4) arm(mx, y + cell);
-      if (sides & 8) arm(x, my);
-    }
-    ctx.lineWidth = Math.max(scale, 0.06 * cell);
-    ctx.lineCap = 'round';
-    ctx.setLineDash([0.12 * cell, 0.12 * cell]);
-    ctx.strokeStyle = 'rgba(122, 102, 70, 0.8)';
-    ctx.stroke(line);
-    ctx.setLineDash([]);
-    ctx.lineCap = 'butt';
   }
   // Road being built shows more solid as the work goes on.
   for (const p of planned) {

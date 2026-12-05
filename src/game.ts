@@ -1,10 +1,12 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
 import { type Unsubscribe, onValue, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import { ADMIN_NICK } from './config';
+import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
 import { decodeItems, encodeItems, type Items } from './items';
 import { emailToNick } from './nick';
 import type { CaughtUp } from './offline';
+import { decodeStores, encodeStoreCells, kindKey, type StoreData, storeKey } from './stores';
 import { type Hall, claimChunk } from './territory';
 import type { CellChange, Jobs } from './people';
 import { decodeZones, encodeZones, kindChar, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -94,12 +96,23 @@ export class Game {
   /** The rules let players keep things and the time worked up to (false until published). */
   itemsReady = false;
   clockReady = false;
+  /** What grows on each hall's fields, by `<owner uid>/<hall key>`. */
+  readonly crops = new Map<string, Crops>();
+  private cropTexts = new Map<string, string>();
+  /** Each hall's warehouses (which cell is whose, cells kept for kinds of things), by `<owner uid>/<hall key>`. */
+  readonly stores = new Map<string, StoreData>();
+  private storeTexts = new Map<string, string>();
+  /** The rules let players keep what grows and their warehouses (false until published). */
+  cropsReady = false;
+  storesReady = false;
   /** Each part of the data has answered once (with data or a refusal): what the player's own people need before they work. */
-  private heard = { zones: false, forest: false, staff: false, items: false, clock: false };
+  private heard = { ...NOT_HEARD };
   /** Bumped per hall when the things stored for it were replaced by catching up on time away. */
   private epochs = new Map<string, number>();
   /** Things moved about by the player's people, waiting to be stored, per hall key, and the timer that stores them. */
   private itemsOut = new Map<string, Items>();
+  /** What grows on the player's fields, waiting to be stored with the things, per hall key. */
+  private cropsOut = new Map<string, string>();
   private itemsTimer = 0;
   /** How far the server's clock is ahead of this device's, in milliseconds. */
   private serverOffset = 0;
@@ -169,6 +182,17 @@ export class Game {
     return this.clocks.get(`${hall.uid}/${hall.key}`) ?? null;
   }
 
+  /** What grows on a hall's fields: undefined until the database has answered, null for nothing. */
+  cropsOf(hall: Hall): Crops | null | undefined {
+    if (!this.heard.crops) return undefined;
+    return this.crops.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** A hall's warehouses as stored, if anything is (the same object until they change). */
+  storesOf(hall: Hall): StoreData | null {
+    return this.stores.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
   /** Changes when the things stored for a hall were replaced by catching up on time away. */
   itemsEpochOf(hall: Hall): number {
     return this.epochs.get(hall.key) ?? 0;
@@ -176,8 +200,7 @@ export class Game {
 
   /** Everything stored about the player's countries has answered, so their people may work and time away be caught up on. */
   get settled(): boolean {
-    const h = this.heard;
-    return h.zones && h.forest && h.staff && h.items && h.clock;
+    return Object.values(this.heard).every(Boolean);
   }
 
   /**
@@ -192,18 +215,31 @@ export class Game {
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
-  /** Stores the things waiting to be stored now. */
+  /** The wheat on the fields round one of the player's halls changed: stored with the things moved about. */
+  saveCrops(hall: Hall, text: string): void {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.cropsReady) return;
+    this.cropsOut.set(hall.key, text);
+    if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
+  }
+
+  /** Stores the things (and what grows) waiting to be stored now. */
   flushItems(): void {
     clearTimeout(this.itemsTimer);
     this.itemsTimer = 0;
     const user = this.user;
-    if (!user || !this.itemsOut.size) return;
+    if (!user || (!this.itemsOut.size && !this.cropsOut.size)) return;
     const changes: Record<string, unknown> = {};
     for (const [key, items] of this.itemsOut) {
       changes[`items/${user.uid}/${key}`] = items.some((v) => v !== 0) ? encodeItems(items) : null;
       if (this.clockReady) changes[`clock/${user.uid}/${key}`] = serverTimestamp();
     }
+    for (const [key, text] of this.cropsOut) {
+      changes[`crops/${user.uid}/${key}`] = GROWING.test(text) ? text : null;
+      if (this.clockReady) changes[`clock/${user.uid}/${key}`] = serverTimestamp();
+    }
     this.itemsOut.clear();
+    this.cropsOut.clear();
     update(ref(db), changes).catch((error) => console.error(error));
   }
 
@@ -227,6 +263,11 @@ export class Game {
     if (this.itemsReady) {
       this.itemsOut.delete(hall.key);
       changes[`items/${user.uid}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
+    }
+    if (this.cropsReady && after.changed.crops) {
+      this.cropsOut.delete(hall.key);
+      const text = encodeCrops(after.crops, after.zones);
+      changes[`crops/${user.uid}/${hall.key}`] = GROWING.test(text) ? text : null;
     }
     if (this.clockReady) changes[`clock/${user.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
@@ -257,11 +298,42 @@ export class Game {
     return result.committed;
   }
 
-  /** Stores the zones of one of the player's own halls. Rejects if the database says no. */
-  async saveZones(hall: Hall, grid: ZoneGrid): Promise<void> {
+  /**
+   * Stores the zones of one of the player's own halls, and with them, when
+   * given, which warehouse each cell of warehouse ground belongs to (and the
+   * kept cells of warehouses no longer there, `gone`). Rejects if the
+   * database says no.
+   */
+  async saveZones(hall: Hall, grid: ZoneGrid, storeIds?: Uint8Array, gone: number[] = []): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    await set(ref(db, `zones/${user.uid}/${hall.key}`), grid.some((v) => v !== 0) ? encodeZones(grid) : null);
+    const zones = grid.some((v) => v !== 0) ? encodeZones(grid) : null;
+    if (!storeIds || !this.storesReady) {
+      await set(ref(db, `zones/${user.uid}/${hall.key}`), zones);
+      return;
+    }
+    const base = `stores/${user.uid}/${hall.key}`;
+    const changes: Record<string, unknown> = {
+      [`zones/${user.uid}/${hall.key}`]: zones,
+      [`${base}/cells`]: storeIds.some((v) => v !== 0) ? encodeStoreCells(storeIds) : null,
+    };
+    for (const id of gone) changes[`${base}/q/${storeKey(id)}`] = null;
+    await update(ref(db), changes);
+  }
+
+  /**
+   * Keeps `cells` cells of one of the player's warehouses for one kind of
+   * thing (0: none kept). `ids`: which warehouse each cell belongs to, to
+   * store with it when that was never stored (so the numbers stay put).
+   */
+  async setQuota(hall: Hall, store: number, kind: number, cells: number, ids?: Uint8Array): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    const n = Math.max(0, Math.min(ZONE_CELLS, Math.floor(cells)));
+    const base = `stores/${user.uid}/${hall.key}`;
+    const changes: Record<string, unknown> = { [`${base}/q/${storeKey(store)}/${kindKey(kind)}`]: n > 0 ? n : null };
+    if (ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
+    await update(ref(db), changes);
   }
 
   /**
@@ -317,7 +389,10 @@ export class Game {
     if (this.staffReady) all.staff = null;
     if (this.itemsReady) all.items = null;
     if (this.clockReady) all.clock = null;
+    if (this.cropsReady) all.crops = null;
+    if (this.storesReady) all.stores = null;
     this.itemsOut.clear();
+    this.cropsOut.clear();
     await update(ref(db), all);
   }
 
@@ -343,8 +418,15 @@ export class Game {
     this.clocks.clear();
     this.itemsReady = false;
     this.clockReady = false;
-    this.heard = { zones: false, forest: false, staff: false, items: false, clock: false };
+    this.crops.clear();
+    this.cropTexts.clear();
+    this.stores.clear();
+    this.storeTexts.clear();
+    this.cropsReady = false;
+    this.storesReady = false;
+    this.heard = { ...NOT_HEARD };
     this.itemsOut.clear();
+    this.cropsOut.clear();
     this.loaded = { halls: false, countries: false };
     this.user = user;
     this.nick = user ? user.displayName || emailToNick(user.email) : '';
@@ -523,8 +605,73 @@ export class Game {
           }
         },
       ),
+      onValue(
+        ref(db, 'crops'),
+        (snapshot) => {
+          const before = new Map(this.crops);
+          const texts = new Map<string, string>();
+          this.crops.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, text] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const old = before.get(id);
+              const crops = old && this.cropTexts.get(id) === text ? old : decodeCrops(text);
+              if (!crops) continue;
+              this.crops.set(id, crops);
+              texts.set(id, text as string);
+            }
+          }
+          this.cropTexts = texts;
+          this.cropsReady = true;
+          this.heard.crops = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Crops are not available:', error);
+          if (this.user === user) {
+            this.cropsReady = false;
+            this.heard.crops = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'stores'),
+        (snapshot) => {
+          const before = new Map(this.stores);
+          const texts = new Map<string, string>();
+          this.stores.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, stored] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const text = JSON.stringify(stored);
+              const old = before.get(id);
+              // Unchanged warehouses keep their object, so towns only lay them out again when they change.
+              this.stores.set(id, old && this.storeTexts.get(id) === text ? old : decodeStores(stored));
+              texts.set(id, text);
+            }
+          }
+          this.storeTexts = texts;
+          this.storesReady = true;
+          this.heard.stores = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Warehouses are not available:', error);
+          if (this.user === user) {
+            this.storesReady = false;
+            this.heard.stores = true;
+            this.emit();
+          }
+        },
+      ),
     );
   }
 }
 
 const NO_STAFF: Map<number, number> = new Map();
+const NOT_HEARD = { zones: false, forest: false, staff: false, items: false, clock: false, crops: false, stores: false };
+/** A crops string with anything growing on it (one with nothing is not stored). */
+const GROWING = /[^0]/;

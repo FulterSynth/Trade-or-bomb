@@ -301,5 +301,35 @@ export function standing(grown: number, dc: number, dr: number, keeps: boolean, 
   return Math.max(0, grown - felled);
 }
 
+/**
+ * Wild wheat: patches of it on open grassland (among a lone tree at most),
+ * the same for everyone, where seed for the fields is gathered. `grown` is
+ * the cell's treeCount.
+ */
+export function wildWheat(col: number, row: number, byte: number, grown: number): boolean {
+  if (byte % CODES !== 1 || grown > 1) return false;
+  const lat = latOf(row);
+  if (lat > 62 || lat < -50) return false;
+  const n = 0.7 * noise(col / 6, row / 6, 41) + 0.3 * noise(col / 2.5, row / 2.5, 43);
+  return n > 0.73 && unit(hash(col, row, 59)) < 0.8;
+}
+
+/** Where tufts of wild wheat stand on a cell (0–1 across it), the same every time: 3 to 5 of them, apart from each other. */
+export function wheatTufts(col: number, row: number): [number, number][] {
+  const n = 3 + (hash(col, row, 83) % 3);
+  const out: [number, number][] = [];
+  for (let k = 0; out.length < n && k < 12; k++) {
+    const u = 0.16 + 0.68 * unit(hash(col, row, 90 + k));
+    const v = 0.16 + 0.68 * unit(hash(row, col, 110 + k));
+    if (out.every(([a, b]) => (a - u) ** 2 + (b - v) ** 2 > 0.06)) out.push([u, v]);
+  }
+  return out;
+}
+
+/** Soil that is a little better or worse from place to place (-1 to 1), in patches a few cells across. */
+export function soil(col: number, row: number): number {
+  return 2 * (0.65 * noise(col / 5, row / 5, 67) + 0.35 * unit(hash(col, row, 71))) - 1;
+}
+
 /** Columns wrap around the world. */
 export const wrapCol = (col: number) => ((col % GRID_COLS) + GRID_COLS) % GRID_COLS;

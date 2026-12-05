@@ -2,7 +2,7 @@ import type { Point } from './buildings';
 import { TERRITORY_RADIUS } from './config';
 import { ZONE_CELLS, ZONE_SIDE } from './zones';
 
-// Things people make and carry: logs for now. A person carries one at a
+// Things people make and carry: logs, sacks of seed and sheaves of wheat. A person carries one at a
 // time. Each cell of a hall's square holds up to STACK things of one kind,
 // lying side by side in their own places so none lies on another; people
 // walk round cells with things on them. Stored per hall as a string of one
@@ -11,6 +11,10 @@ import { ZONE_CELLS, ZONE_SIDE } from './zones';
 
 /** Kinds of things (0: nothing). */
 export const LOG = 1;
+export const SEED = 2;
+export const WHEAT = 3;
+/** The kinds this version knows, in the order the windows list them. */
+export const KNOWN_ITEMS = [LOG, SEED, WHEAT];
 /** Kinds the stored letters leave room for: 'a'-'x'. */
 export const ITEM_KINDS = 4;
 /** Things one cell holds. */
@@ -26,7 +30,12 @@ export const itemValue = (kind: number, count: number) => (count > 0 ? kind * 8 
 /** Names for the place windows. */
 export const ITEM_NAMES: Record<number, { one: string; few: string; many: string }> = {
   [LOG]: { one: 'колода', few: 'колоди', many: 'колод' },
+  [SEED]: { one: 'мішок насіння', few: 'мішки насіння', many: 'мішків насіння' },
+  [WHEAT]: { one: 'сніп пшениці', few: 'снопи пшениці', many: 'снопів пшениці' },
 };
+
+/** What a kind of thing is called on its own, for lists. */
+export const ITEM_TITLES: Record<number, string> = { [LOG]: 'Колоди', [SEED]: 'Насіння', [WHEAT]: 'Пшениця' };
 
 /** "1 колода", "3 колоди", "5 колод". */
 export function itemsText(kind: number, n: number): string {
@@ -47,7 +56,7 @@ export function decodeItems(text: unknown): Items | null {
     const v = c - 97;
     if (v < 0 || v >= ITEM_KINDS * STACK) return null;
     const kind = Math.floor(v / STACK) + 1;
-    out[i] = kind === LOG ? itemValue(kind, (v % STACK) + 1) : 0;
+    out[i] = KNOWN_ITEMS.includes(kind) ? itemValue(kind, (v % STACK) + 1) : 0;
   }
   return out;
 }

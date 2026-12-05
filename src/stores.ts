@@ -1,0 +1,131 @@
+import { KNOWN_ITEMS } from './items';
+import { cellAt, cellIndex } from './routes';
+import { WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
+
+// Warehouses. The zones say which cells are warehouse ground; which
+// warehouse each of them belongs to is stored apart (stores/<uid>/<hall
+// key>/cells: one character per cell, '0' none, '1'-'9' and 'a'-'z' the
+// warehouse), so that a new warehouse marked right next to an old one stays a
+// warehouse of its own, and an old one can be made bigger. Each warehouse can
+// keep some of its cells for one kind of thing (stores/.../q/<warehouse>/k<kind>:
+// how many cells); the rest take anything. Warehouse ground marked before
+// warehouses had numbers gets them here: each patch of it that touches
+// together is one warehouse.
+
+/** Warehouses a hall can have: '1'-'9' and 'a'-'z'. */
+export const MAX_STORES = 35;
+
+/** Cells kept for kinds of things, per warehouse: warehouse → kind → cells. */
+export type Quotas = Map<number, Map<number, number>>;
+
+/** A hall's warehouses as stored: which cell is whose (null: never stored), and the cells kept for kinds of things. */
+export interface StoreData {
+  cells: Uint8Array | null;
+  quotas: Quotas;
+}
+
+export const NO_STORES: StoreData = { cells: null, quotas: new Map() };
+
+const idChar = (id: number) => (id < 10 ? String(id) : String.fromCharCode(87 + id));
+const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122 ? c - 87 : -1);
+
+/** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
+export function decodeStores(value: unknown): StoreData {
+  if (!value || typeof value !== 'object') return NO_STORES;
+  const v = value as { cells?: unknown; q?: unknown };
+  let cells: Uint8Array | null = null;
+  if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
+    cells = new Uint8Array(ZONE_CELLS);
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const c = v.cells.charCodeAt(i);
+      if (c === 48) continue;
+      const id = charId(c);
+      if (id < 1) {
+        cells = null;
+        break;
+      }
+      cells[i] = id;
+    }
+  }
+  const quotas: Quotas = new Map();
+  if (v.q && typeof v.q === 'object') {
+    for (const [key, kinds] of Object.entries(v.q as Record<string, unknown>)) {
+      const id = key.length === 1 ? charId(key.charCodeAt(0)) : -1;
+      if (id < 1 || !kinds || typeof kinds !== 'object') continue;
+      const map = new Map<number, number>();
+      for (const [k, n] of Object.entries(kinds as Record<string, unknown>)) {
+        const kind = Number(k.slice(1));
+        if (k[0] !== 'k' || !KNOWN_ITEMS.includes(kind) || typeof n !== 'number' || !(n > 0)) continue;
+        map.set(kind, Math.floor(n));
+      }
+      if (map.size) quotas.set(id, map);
+    }
+  }
+  return { cells, quotas };
+}
+
+export function encodeStoreCells(ids: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < ZONE_CELLS; i++) out += ids[i] ? idChar(ids[i]) : '0';
+  return out;
+}
+
+/** The database key of a warehouse, and of a kind of thing in its quotas. */
+export const storeKey = (id: number) => idChar(id);
+export const kindKey = (kind: number) => `k${kind}`;
+
+/**
+ * Which warehouse each cell of warehouse ground belongs to: as stored, and
+ * for ground without a number, each patch that touches together a new one.
+ */
+export function storeIds(zones: ZoneGrid | null, cells: Uint8Array | null): Uint8Array {
+  const ids = new Uint8Array(ZONE_CELLS);
+  if (!zones) return ids;
+  let next = 1;
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    if (zones[i] !== WAREHOUSE) continue;
+    const id = cells ? cells[i] : 0;
+    if (id > 0) {
+      ids[i] = id;
+      next = Math.max(next, id + 1);
+    }
+  }
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    if (zones[i] !== WAREHOUSE || ids[i]) continue;
+    const id = Math.min(next++, MAX_STORES);
+    const todo = [i];
+    ids[i] = id;
+    while (todo.length) {
+      const j = todo.pop()!;
+      const [dc, dr] = cellAt(j);
+      for (const [x, y] of [[dc + 1, dr], [dc - 1, dr], [dc, dr + 1], [dc, dr - 1]]) {
+        const k = cellIndex(x, y);
+        if (k >= 0 && zones[k] === WAREHOUSE && !ids[k] && !(cells && cells[k])) {
+          ids[k] = id;
+          todo.push(k);
+        }
+      }
+    }
+  }
+  return ids;
+}
+
+/** Each warehouse's cells, by its number. */
+export function storeCells(ids: Uint8Array): Map<number, number[]> {
+  const out = new Map<number, number[]>();
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    const id = ids[i];
+    if (!id) continue;
+    let list = out.get(id);
+    if (!list) out.set(id, (list = []));
+    list.push(i);
+  }
+  return out;
+}
+
+/** The number for a new warehouse: the lowest one not in use, or 0 when they have all been taken. */
+export function newStoreId(ids: Uint8Array): number {
+  const used = new Set(ids);
+  for (let id = 1; id <= MAX_STORES; id++) if (!used.has(id)) return id;
+  return 0;
+}
