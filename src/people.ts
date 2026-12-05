@@ -381,6 +381,8 @@ export class Town {
   /** Jobs and slots are shared out again at the latest by then, or at once when something changed. */
   private settleAt = 0;
   private unsettled = true;
+  /** People of a country founded a while ago are spread out to their work once, when the page opens, instead of all starting in the town hall. */
+  private scatterDue = true;
   /** Per person (by id) each step: how far inside a building, and how much they are held up by others (1: not at all). */
   private depths = new Float32Array(0);
   private slows = new Float32Array(0);
@@ -869,6 +871,37 @@ export class Town {
         this.release(p);
         this.think(p);
       }
+    }
+    if (this.scatterDue && this.data.ready !== false) {
+      this.scatterDue = false;
+      const founded = this.data.founded;
+      if (founded === null || nowMs - founded > 60_000) this.scatter();
+    }
+  }
+
+  /**
+   * The page has just opened on a town that has been going for a while: its
+   * people are out at their work already, not all in the town hall. Workers
+   * start in their workplace, some of the jobless at home, the rest out on
+   * open ground round the town, and each carries on from there.
+   */
+  private scatter(): void {
+    for (const p of this.people) {
+      if (p.doing.kind !== 'inside' || p.place !== HALL || p.load) continue;
+      const post = p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
+      const home = p.job === UNEMPLOYED && p.home !== HALL && this.rand() < 0.5 ? this.building(p.home) : null;
+      const inside = post ?? home;
+      if (inside) {
+        [p.x, p.y] = this.takeSpot(p, inside === post ? p.farm : p.home);
+        p.doing = { kind: 'inside', building: p.place, until: this.clock + this.rand() * 3 };
+        continue;
+      }
+      const cell = this.near(p, 0, 9);
+      if (cell < 0) continue;
+      p.place = NOWHERE;
+      p.spot = -1;
+      [p.x, p.y] = jitter(middle(cell), this.rand);
+      this.idle(p, this.rand() * 2);
     }
   }
 

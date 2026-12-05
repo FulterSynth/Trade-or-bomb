@@ -243,7 +243,7 @@ describe('people', () => {
     const planned = zoneCount(zones, ROAD_PLAN);
     expect(planned).toBe(11);
     const { town, state } = liveTown(zones, { build: 2 });
-    let now = run(town, T0, 240);
+    let now = run(town, T0, 300);
     expect(zoneCount(state.zones, ROAD_PLAN)).toBe(0);
     expect(zoneCount(state.zones, ROAD)).toBe(planned);
     // Homes with room for all four take the four plots: a cell a person.
@@ -263,6 +263,14 @@ describe('people', () => {
     });
     expect(town.count).toBe(4);
     expect(atHome).toBeGreaterThan(0);
+  });
+
+  it('are out at their work at once when the page opens on a country founded a while ago', () => {
+    const { town } = liveTown(null, { build: 2, transport: 1 });
+    run(town, T0, 0.3);
+    const people = town.snapshot();
+    expect(people.length).toBe(4);
+    expect(people.filter((p) => p.inside).length).toBeLessThan(2);
   });
 
   it('do nothing to building sites without builders, and only the owner stores what is built', () => {
