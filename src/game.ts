@@ -288,14 +288,19 @@ export class Game {
   async fellTree(hall: Hall, index: number, grown: number): Promise<boolean> {
     const user = this.user;
     if (!user || hall.uid !== user.uid || !this.forestReady) return false;
-    const result = await runTransaction(ref(db, `forest/${user.uid}/${hall.key}`), (text: unknown) => {
-      const chars = typeof text === 'string' && text.length === ZONE_CELLS ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
-      const felled = Number(chars[index]) || 0;
-      if (felled >= grown || felled >= 4) return undefined;
-      chars[index] = String(felled + 1);
-      return chars.join('');
-    });
-    return result.committed;
+    try {
+      const result = await runTransaction(ref(db, `forest/${user.uid}/${hall.key}`), (text: unknown) => {
+        const chars = typeof text === 'string' && text.length === ZONE_CELLS ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
+        const felled = Number(chars[index]) || 0;
+        if (felled >= grown || felled >= 4) return undefined;
+        chars[index] = String(felled + 1);
+        return chars.join('');
+      });
+      return result.committed;
+    } catch (error) {
+      if (storedOver(error)) return false;
+      throw error;
+    }
   }
 
   /**
@@ -345,15 +350,19 @@ export class Game {
   async completeSite(hall: Hall, changes: CellChange[]): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid || !this.zonesReady || !changes.length) return;
-    await runTransaction(ref(db, `zones/${user.uid}/${hall.key}`), (text: unknown) => {
-      if (typeof text !== 'string') return undefined;
-      const chars = text.split('');
-      for (const { index, from, to } of changes) {
-        if (chars[index] !== kindChar(from)) return undefined;
-        chars[index] = kindChar(to);
-      }
-      return chars.join('');
-    });
+    try {
+      await runTransaction(ref(db, `zones/${user.uid}/${hall.key}`), (text: unknown) => {
+        if (typeof text !== 'string') return undefined;
+        const chars = text.split('');
+        for (const { index, from, to } of changes) {
+          if (chars[index] !== kindChar(from)) return undefined;
+          chars[index] = kindChar(to);
+        }
+        return chars.join('');
+      });
+    } catch (error) {
+      if (!storedOver(error)) throw error;
+    }
   }
 
   /** Stores how many of the player's people do each job. */
@@ -675,3 +684,10 @@ const NO_STAFF: Map<number, number> = new Map();
 const NOT_HEARD = { zones: false, forest: false, staff: false, items: false, clock: false, crops: false, stores: false };
 /** A crops string with anything growing on it (one with nothing is not stored). */
 const GROWING = /[^0]/;
+
+/**
+ * A transaction the database dropped because the whole of its place was
+ * stored over meanwhile: time away caught up on stores everything the town
+ * did, this too, in one go.
+ */
+const storedOver = (error: unknown) => error instanceof Error && error.message === 'set';

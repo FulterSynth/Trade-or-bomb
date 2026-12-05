@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { frontOf } from '../src/buildings';
 import { TERRITORY_R2 } from '../src/config';
 import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STACK, WHEAT } from '../src/items';
-import { catchUp } from '../src/offline';
+import { decodeCrops, GROW_SECONDS } from '../src/crops';
+import { type CaughtUp, catchUp } from '../src/offline';
 import { setCrowd, Town, type TownData } from '../src/people';
 import { cellAt, cellIndex, COST_ITEMS, groundOf, route, underHall } from '../src/routes';
 import { STORE_GROUND } from '../src/stock';
@@ -462,6 +463,77 @@ describe('time away', () => {
     town.sync({ ...data, zones: applyRoads(zones, hall, road, false, code).grid, ready: true }, 0);
     run(town, T0 + 1_800_000, 1);
     expect(caught).not.toBeNull();
+  });
+});
+
+describe('the owner’s people while the page is closed', () => {
+  /** A farm whose three sown fields nobody works (the wheat just grows), homes to build, and its fields. */
+  function country(): { zones: ZoneGrid; fields: number[] } {
+    let zones = applyFarm(null, hall, 990, 502, true, code)!;
+    const farm = at(990, 502);
+    zones[farm] = farmWorked(zones[farm] + 2, false);
+    zones = applyFields(zones, hall, { col0: 990, row0: 504, col1: 992, row1: 504 }, farm, false, code);
+    const fields = [990, 991, 992].map((col) => at(col, 504));
+    for (const i of fields) zones[i] = FIELD_SOWN;
+    zones = applyZones(zones, hall, { col0: 995, row0: 503, col1: 996, row1: 504 }, RESIDENTIAL, false, code);
+    return { zones, fields };
+  }
+  const data = (zones: ZoneGrid, clock: number): TownData => ({ zones, jobs: { build: 2, transport: 1 }, founded: OLD, felled: null, items: null, staff: null, clock, ready: true });
+
+  it('live through a short time away step by step, from where the page left them', () => {
+    const { zones, fields } = country();
+    const town = new Town(hall, true, code, () => {});
+    town.sync(data(zones, T0), 0);
+    let now = run(town, T0, 30);
+    const saved = town.state()!;
+    // Closed for 45 seconds, then opened again.
+    now += 45_000;
+    let away = 0;
+    let coarse = 0;
+    const again = new Town(hall, true, code, () => {}, undefined, { saved: () => saved, onAway: (s) => (away = s), onCatchUp: () => coarse++ });
+    again.sync(data(zones, saved.at - 5000), 0);
+    again.advance(now);
+    again.advance(now + 100);
+    expect(away).toBeCloseTo(45.1, 1);
+    expect(coarse).toBe(0);
+    // The wheat grew all that while, from just as far along as it was...
+    const kept = decodeCrops(saved.crops)!;
+    for (const [i, g] of saved.growth!) kept.growth[i] = g;
+    for (const i of fields) expect(again.cropState.growth[i] - kept.growth[i]).toBeCloseTo(45.1 / GROW_SECONDS, 3);
+    // ...and everyone went on with what they were at: hardly anyone is where the page left them.
+    expect(again.count).toBe(saved.people.length);
+    const moved = again.snapshot().filter((p) => {
+      const [x, y] = saved.people[p.id];
+      return Math.hypot(p.x - x, p.y - y) > 0.5;
+    });
+    expect(moved.length).toBeGreaterThanOrEqual(saved.people.length / 2);
+  });
+
+  it('live through a gap of a few seconds between two steps (a hidden tab) in full', () => {
+    const { zones, fields } = country();
+    const town = new Town(hall, true, code, () => {});
+    town.sync(data(zones, T0), 0);
+    let now = run(town, T0, 5);
+    const before = town.cropState.growth[fields[0]];
+    town.advance((now += 10_000));
+    expect(town.cropState.growth[fields[0]] - before).toBeCloseTo(10 / GROW_SECONDS, 4);
+  });
+
+  it('a long time away is reckoned in broad strokes before its last minutes are lived step by step', () => {
+    const { zones, fields } = country();
+    let away = 0;
+    let coarse: CaughtUp | null = null;
+    let done = 0;
+    const town = new Town(hall, true, code, () => done++, undefined, { onAway: (s) => (away = s), onCatchUp: (a) => (coarse ??= a) });
+    town.sync(data(zones, T0 - 2 * 3_600_000), 0);
+    run(town, T0, 0.2);
+    expect(away).toBeCloseTo(7200.1, 0);
+    // Two hours less the last two minutes in broad strokes: the homes stand and the wheat is ripe...
+    expect(coarse!.away).toBeCloseTo(7080.1, 0);
+    expect(coarse!.changed.zones).toBe(true);
+    expect(fields.every((i) => town.cropState.units[i] > 0)).toBe(true);
+    // ...and the builders, with nothing left to build, did not build the same homes again meanwhile.
+    expect(done).toBe(0);
   });
 });
 

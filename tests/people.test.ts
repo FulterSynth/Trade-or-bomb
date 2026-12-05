@@ -276,13 +276,12 @@ describe('people', () => {
   it('carry on from exactly where they were when the page opens again', () => {
     const jobs = { build: 1, transport: 1 };
     const { town } = liveTown(null, jobs);
-    let now = run(town, T0, 40);
+    const now = run(town, T0, 40);
     const saved = town.state()!;
     expect(saved.people.length).toBe(4);
     const outdoors = saved.people.filter((q) => q[7] === -2);
     expect(outdoors.length).toBeGreaterThan(0);
-    // The page opens again a few seconds later: nobody shows until the country's data is in, then everyone is back as they were.
-    now += 3000;
+    // The page opens again at once: nobody shows until the country's data is in, then everyone is back as they were (a fifth of a second on).
     const again = new Town(hall, true, code, () => {}, undefined, { saved: () => saved });
     again.sync({ zones: null, jobs, founded: OLD, clock: saved.at - 20_000, items: null, ready: false }, 0);
     again.advance(now);
@@ -290,7 +289,6 @@ describe('people', () => {
     expect(again.count).toBe(0);
     again.sync({ zones: null, jobs, founded: OLD, clock: saved.at - 20_000, items: null, ready: true }, 0);
     again.advance(now + 200);
-    again.advance(now + 300);
     const back = again.snapshot();
     expect(back.length).toBe(4);
     for (const p of back) {
@@ -298,7 +296,7 @@ describe('people', () => {
       expect(p.job).toBe(job);
       expect(p.want).toBe(want);
       expect(p.load).toBe(load);
-      if (place === -2) expect(Math.hypot(p.x - x, p.y - y)).toBeLessThan(0.1);
+      if (place === -2) expect(Math.hypot(p.x - x, p.y - y)).toBeLessThan(0.25);
     }
     // A page kept from before the country was worked on elsewhere is not taken up: they come out to their work instead.
     const elsewhere = new Town(hall, true, code, () => {}, undefined, { saved: () => saved });

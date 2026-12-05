@@ -8,7 +8,7 @@ import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
 import type { HallDraw, Scene } from './renderer';
-import { BUILD_CELL, BUILDING, CHOP_TREE, type Jobs, jobCounts, population, type Post, Sim, SOW_FIELD, TILL_FIELD, type Town, type TownState, TRANSPORT, TREADS, WORKERS } from './people';
+import { BUILD_CELL, BUILDING, CHOP_TREE, type Jobs, jobCounts, population, type Post, Sim, SOW_FIELD, TILL_FIELD, type Town, type TownData, type TownState, TRANSPORT, TREADS, WORKERS } from './people';
 import { ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, SEED, STACK, WHEAT } from './items';
 import { newStoreId, storeCells, storeIds, type StoreData } from './stores';
 import { treeCount, wrapCol } from './trees';
@@ -458,9 +458,16 @@ export class GameUi {
       },
       caughtUp: (key, after) => {
         const hall = hallOf(key);
-        if (!hall) return;
-        this.game.saveCatchUp(hall, after);
-        if (after.away >= 60) this.toast(`Поки вас не було (${awayText(after.away)}), люди працювали далі.`, false, 5200);
+        if (hall) this.game.saveCatchUp(hall, after);
+      },
+      // While time away is lived through, the town takes up what its people just stored, as it would between frames.
+      data: (key) => {
+        const hall = hallOf(key);
+        const data = hall ? this.townData(hall) : null;
+        return data ? { data, land: this.land.version } : null;
+      },
+      away: (_key, seconds) => {
+        if (seconds >= 60) this.toast(`Поки вас не було (${awayText(seconds)}), люди працювали далі.`, false, 5200);
       },
       // Where everyone was when this page last closed, so they carry on from there.
       saved: (key) => {
@@ -695,29 +702,33 @@ export class GameUi {
 
   /** A country's people, brought in line with its data and stepped forward to now; null for a hall without a country. */
   private townOf(hall: Hall): Town | null {
+    const data = this.townData(hall);
+    if (!data) return null;
+    const town = this.sim.town(hall, hall.uid === this.game.user?.uid);
+    town.sync(data, this.land.version);
+    town.advance(this.game.now());
+    return town;
+  }
+
+  /** What a country's people go by: its zones, jobs, felled trees and the rest as stored; null for a hall without a country. */
+  private townData(hall: Hall): TownData | null {
     const country = this.game.countryOf(hall);
     if (!country) return null;
     const mine = hall.uid === this.game.user?.uid;
-    const town = this.sim.town(hall, mine);
-    town.sync(
-      {
-        zones: this.game.zonesOf(hall),
-        jobs: (mine && this.pendingJobs) || country.jobs || null,
-        founded: typeof country.created === 'number' ? country.created : null,
-        felled: this.game.felledOf(hall),
-        staff: this.game.staffOf(hall),
-        items: this.game.itemsOf(hall),
-        itemsEpoch: this.game.itemsEpochOf(hall),
-        clock: this.game.clockOf(hall),
-        crops: this.game.cropsOf(hall),
-        stores: this.game.storesOf(hall),
-        // The player's own people wait until everything stored about the country, and its land, is in.
-        ready: mine ? this.game.settled && this.landAround(hall) : undefined,
-      },
-      this.land.version,
-    );
-    town.advance(this.game.now());
-    return town;
+    return {
+      zones: this.game.zonesOf(hall),
+      jobs: (mine && this.pendingJobs) || country.jobs || null,
+      founded: typeof country.created === 'number' ? country.created : null,
+      felled: this.game.felledOf(hall),
+      staff: this.game.staffOf(hall),
+      items: this.game.itemsOf(hall),
+      itemsEpoch: this.game.itemsEpochOf(hall),
+      clock: this.game.clockOf(hall),
+      crops: this.game.cropsOf(hall),
+      stores: this.game.storesOf(hall),
+      // The player's own people wait until everything stored about the country, and its land, is in.
+      ready: mine ? this.game.settled && this.landAround(hall) : undefined,
+    };
   }
 
   /** Keeps where the player's own people are and what lies where in the browser, for the page to carry on from when it opens again. */

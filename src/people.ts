@@ -135,17 +135,29 @@ const WOOD_PACE = 0.9 * PACE;
 const INDOOR_PACE = 0.6 * PACE;
 /** Ways planned per country per step, so a busy moment is spread over a few frames. */
 const PLANS_PER_STEP = 5;
-/** A finished building site waits this long for the database to say so before builders take it on again. */
-const CONFIRM_SECONDS = 30;
+/** A finished building site (a felled tree, trodden road) waits this long for the database to say so before it counts as not done after all: real time, since it is the database that is waited for. */
+const CONFIRM_MS = 30_000;
 /** Seconds a cell that could not be reached is left alone. */
 const SKIP_SECONDS = 20;
 /** People are sorted into squares this many cells wide, to find who is near someone without looking at everyone. */
 const BUCKET = 1.7;
 const MARGIN = TERRITORY_RADIUS + 5;
 const BUCKETS = Math.ceil((2 * MARGIN + 1) / BUCKET);
-/** The owner's browser: time away (seconds) from when the country was last stored, and between two steps (a hidden tab), worth catching up on. */
-const AWAY_SECONDS = 60;
-const HIDDEN_SECONDS = 15;
+/**
+ * The owner's browser: its people live through time away (the page closed,
+ * the tab hidden) of up to this many seconds step by step, just as if the
+ * page had stayed open; of a longer time away only the last this many, the
+ * rest reckoned in broad strokes before (see offline.ts). They go in steps of
+ * this many seconds (what they stored is taken up between them, as between
+ * two frames), and take at most this many milliseconds: whatever there was
+ * no time for is reckoned in broad strokes too.
+ */
+const LIVE_AWAY = 600;
+const LIVE_TAIL = 120;
+const LIVE_CHUNK = 0.5;
+const LIVE_AWAY_MS = 250;
+/** Gaps between two steps (seconds) longer than this are lived through as time away; shorter ones are stepped through at once. */
+const GAP_SECONDS = 2;
 /** The owner's browser stores things moved about at most this often, and the time worked up to this often (seconds). */
 const ITEMS_EVERY = 2;
 const CLOCK_EVERY = 30;
@@ -299,7 +311,7 @@ interface Site extends SitePlan {
   progress: number;
   /** Who works on it. */
   by: number[];
-  /** When it was finished here (0: not yet), and until when nobody takes it on (it could not be reached). */
+  /** When it was finished here (server milliseconds; 0: not yet), and until when nobody takes it on (it could not be reached). */
   doneAt: number;
   skipUntil: number;
 }
@@ -340,6 +352,10 @@ export interface TownHooks {
   saved?: () => TownState | null;
   /** How the wheat grows changed: what grows where now, in the database's form. */
   onCrops?: (crops: string) => void;
+  /** Takes up what the database has now (what was just stored included), as between two frames: while time away is lived through. */
+  refresh?: () => void;
+  /** Time away was lived through (seconds), to tell the player. */
+  onAway?: (seconds: number) => void;
 }
 
 /**
@@ -360,8 +376,9 @@ export interface TownState {
   treads: [number, number][];
   /** What lies where, in the database's form (what people carry is not in it). */
   items: string;
-  /** What grows on the fields, in the database's form. */
+  /** What grows on the fields, in the database's form; and, closer than that keeps it, how far along the wheat growing on each sown cell is. */
   crops?: string;
+  growth?: [number, number][];
 }
 
 /** Where trees grow: how many on a cell of the map, and what the owner's browser does when one is felled. */
@@ -406,7 +423,7 @@ export class Town {
   /** Trees per cell: how many grow there (where nothing is built), and how many still stand. */
   private grownAt = new Uint8Array(ZONE_CELLS);
   private wood = new Uint8Array(ZONE_CELLS);
-  /** Trees felled here and not yet in the database: per cell, how many, the database's count then, and when. */
+  /** Trees felled here and not yet in the database: per cell, how many, the database's count then, and when (server milliseconds). */
   private cuts = new Map<number, { n: number; base: number; at: number }>();
   /** Tree cells someone is felling (or on the way to), by who; and cells left for a while, out of reach. */
   private chops = new Map<number, number>();
@@ -431,7 +448,7 @@ export class Town {
   /** The owner's browser: things moved since they were last reported, and when they were. */
   private itemsDirty = false;
   private itemsReported = 0;
-  /** Steps onto each cell of planned road, and the cells trodden into road waiting for the database to say so (when they were). */
+  /** Steps onto each cell of planned road, and the cells trodden into road waiting for the database to say so (when they were, server milliseconds). */
   private treads = new Uint8Array(ZONE_CELLS);
   private trodden = new Map<number, number>();
   /** The owner's browser: time away caught up on, and when the time worked up to was last stored. */
@@ -608,7 +625,7 @@ export class Town {
   /** Trees standing on a cell now, the ones just felled here aside. */
   treesAt(i: number): number {
     const cut = this.cuts.get(i);
-    if (cut && this.clock - cut.at > CONFIRM_SECONDS) this.cuts.delete(i);
+    if (cut && this.lastMs - cut.at > CONFIRM_MS) this.cuts.delete(i);
     const felled = this.data.felled ? this.data.felled[i] : 0;
     const pending = cut && this.cuts.has(i) ? Math.max(0, cut.base + cut.n - felled) : 0;
     return Math.max(0, this.wood[i] - pending);
@@ -687,9 +704,14 @@ export class Town {
     }
     const gap = Math.max(0, (nowMs - this.lastMs) / 1000);
     this.lastMs = nowMs;
-    if (this.owner) this.catchUpIfDue(nowMs, gap);
-    // Long gaps elsewhere (a country out of view) are not caught up on.
-    let dt = Math.min(2, gap);
+    // The owner's people live through any time away; long gaps elsewhere (a country out of view) are not caught up on.
+    if (!this.owner || !this.catchUpIfDue(nowMs, gap)) this.run(Math.min(GAP_SECONDS, gap), nowMs);
+    if (this.owner) this.report();
+  }
+
+  /** Steps everyone forward `seconds` up to `endMs` (server milliseconds), a tenth of a second at a time. */
+  private run(seconds: number, endMs: number): void {
+    let dt = seconds;
     while (dt > 1e-4) {
       const h = Math.min(0.1, dt);
       dt -= h;
@@ -699,14 +721,13 @@ export class Town {
         this.ground = this.groundNow();
         this.groundStale = false;
       }
-      this.settle(nowMs);
+      this.settle(endMs - dt * 1000);
       for (const p of this.people) this.step(p, h);
       this.grow(h);
       this.measure();
       this.steer(h);
       this.makeRoom(h);
     }
-    if (this.owner) this.report();
   }
 
   /** The founding is cut short: the jeep is gone and its passengers stand by the door. */
@@ -848,13 +869,15 @@ export class Town {
   // Time away, and storing what was done
 
   /**
-   * In the owner's browser: once everything stored has loaded, the time since
-   * the country was last worked on is caught up on, and so is any long gap
-   * between two steps (a hidden tab).
+   * In the owner's browser: once everything stored has loaded, its people
+   * live through the time since the country was last worked on (from where
+   * the page left them, when it kept that), and through any gap between two
+   * steps longer than a moment (a hidden tab). True when that stepped the
+   * town up to `nowMs`.
    */
-  private catchUpIfDue(nowMs: number, gap: number): void {
+  private catchUpIfDue(nowMs: number, gap: number): boolean {
     if (!this.caught) {
-      if (this.data.ready === false) return;
+      if (this.data.ready === false) return false;
       this.caught = true;
       const clock = this.data.clock;
       let since = typeof clock === 'number' ? clock : null;
@@ -865,13 +888,40 @@ export class Town {
         since = saved.at;
         this.scatterDue = false;
       } else this.resumeData = null;
-      const away = since !== null ? (nowMs - since) / 1000 : 0;
-      if (away > AWAY_SECONDS) this.catchUp(away);
+      this.goOn(Math.max(Math.min(GAP_SECONDS, gap), since !== null ? (nowMs - since) / 1000 : 0), nowMs);
       this.clockAt = this.clock;
       this.hooks.onClock?.();
-      return;
+      return true;
     }
-    if (gap > HIDDEN_SECONDS) this.catchUp(gap);
+    if (gap <= GAP_SECONDS) return false;
+    this.goOn(gap, nowMs);
+    return true;
+  }
+
+  /**
+   * The owner's people live through `seconds` gone by unseen, up to `nowMs`:
+   * the most recent of it step by step, just as if the page had stayed open
+   * (so everyone is where they would be, at what they would be doing), and
+   * anything before that in broad strokes (see offline.ts); in broad strokes
+   * too whatever there was no time left for.
+   */
+  private goOn(seconds: number, nowMs: number): void {
+    const live = seconds <= LIVE_AWAY ? seconds : LIVE_TAIL;
+    if (seconds - live > 1) {
+      this.catchUp(seconds - live);
+      this.hooks.refresh?.();
+    }
+    const started = performance.now();
+    let left = live;
+    while (left > 1e-4) {
+      const h = Math.min(LIVE_CHUNK, left);
+      left -= h;
+      this.run(h, nowMs - left * 1000);
+      this.hooks.refresh?.();
+      if (performance.now() - started > LIVE_AWAY_MS) break;
+    }
+    if (left > 1) this.catchUp(left);
+    if (seconds >= 1) this.hooks.onAway?.(seconds);
   }
 
   /** Works out what got done in `seconds` while nobody watched, and starts everyone afresh on the country as it is now. */
@@ -913,6 +963,11 @@ export class Town {
     }
     this.groundStale = true;
     this.itemsDirty = false;
+    // Everyone carries on in the country as it now is, with what got built and felled meanwhile (the database has it too once that is stored).
+    if (after.changed.zones || after.changed.felled) {
+      const zones = after.changed.zones ? after.zones : this.data.zones;
+      this.sync({ ...this.data, zones, felled: after.changed.felled ? after.felled : this.data.felled }, this.landVersion);
+    }
     this.hooks.onCatchUp?.(after);
   }
 
@@ -1012,6 +1067,7 @@ export class Town {
       treads: this.planned.filter((i) => this.treads[i] > 0).map((i) => [i, this.treads[i]]),
       items: encodeItems(this.stock.items),
       crops: encodeCrops(this.crops, this.data.zones),
+      growth: this.sown.filter((i) => !this.crops.units[i]).map((i) => [i, r(this.crops.growth[i])]),
     };
   }
 
@@ -1040,6 +1096,7 @@ export class Town {
     const zones = this.data.zones;
     for (const [i, n] of saved.treads) if (zones?.[i] === ROAD_PLAN) this.treads[i] = Math.max(this.treads[i], Math.min(n, TREADS - 1));
     const crops = saved.crops ? decodeCrops(saved.crops) : null;
+    if (crops) for (const [i, g] of saved.growth ?? []) if (!crops.units[i]) crops.growth[i] = Math.max(crops.growth[i], Math.min(g, 0.999));
     if (crops) {
       for (const i of this.sown) {
         // As far along as either the page or the database had it.
@@ -1360,8 +1417,8 @@ export class Town {
     const cut = this.cuts.get(cell);
     if (cut) {
       cut.n++;
-      cut.at = this.clock;
-    } else this.cuts.set(cell, { n: 1, base: felled, at: this.clock });
+      cut.at = this.lastMs;
+    } else this.cuts.set(cell, { n: 1, base: felled, at: this.lastMs });
     if (this.owner) this.woods.felled(cell, this.grownAt[cell]);
     p.load = LOG;
     this.groundStale = true;
@@ -1371,7 +1428,7 @@ export class Town {
   /** A building site or field is done: the owner's browser stores what now stands there. */
   private finish(site: Site): void {
     site.by = [];
-    site.doneAt = this.clock;
+    site.doneAt = this.lastMs;
     const zones = this.data.zones;
     if (!this.owner || !zones) return;
     const changes = siteChanges(zones, site);
@@ -1439,8 +1496,8 @@ export class Town {
     if (this.treads[i] < 255) this.treads[i]++;
     if (this.treads[i] < TREADS || !this.owner) return;
     const at = this.trodden.get(i);
-    if (at !== undefined && this.clock - at < CONFIRM_SECONDS) return;
-    this.trodden.set(i, this.clock);
+    if (at !== undefined && this.lastMs - at < CONFIRM_MS) return;
+    this.trodden.set(i, this.lastMs);
     this.onComplete([{ index: i, from: ROAD_PLAN, to: ROAD }]);
   }
 
@@ -2347,7 +2404,7 @@ export class Town {
     }
     if (site.kind === 'clear') {
       // All clear: nothing more to do here.
-      site.doneAt = this.clock;
+      site.doneAt = this.lastMs;
       this.release(p);
       return false;
     }
@@ -2422,7 +2479,7 @@ export class Town {
       if (site.farm !== farm || (only && site.kind !== only)) continue;
       const mine = site.by.includes(p.id);
       if (!mine && site.by.length >= site.room) continue;
-      if (site.doneAt && this.clock - site.doneAt < CONFIRM_SECONDS) continue;
+      if (site.doneAt && this.lastMs - site.doneAt < CONFIRM_MS) continue;
       if (site.skipUntil > this.clock) continue;
       // Ground to clear only while something is left on it for them to do.
       if (site.kind === 'clear' && !mine && this.treeOn(site, p) < 0 && this.thingOn(site) < 0) continue;
@@ -2551,6 +2608,10 @@ export interface SimHooks {
   saved?: (hallKey: string) => TownState | null;
   /** How the wheat grows on a hall's fields changed (its database string). */
   crops?: (hallKey: string, crops: string) => void;
+  /** What is known of a hall's country now, as a town is given it every frame (and the land's version): taken up again while time away is lived through. */
+  data?: (hallKey: string) => { data: TownData; land: number } | null;
+  /** Time away (seconds) was lived through in the player's own country. */
+  away?: (hallKey: string, seconds: number) => void;
 }
 
 /** Every country's town, made the first time it is needed. */
@@ -2569,7 +2630,7 @@ export class Sim {
     let town = this.towns.get(hall.key);
     if (!town || town.owner !== owner || town.hall.col !== hall.col || town.hall.row !== hall.row) {
       const hooks = this.hooks;
-      town = new Town(
+      const made: Town = new Town(
         hall,
         owner,
         this.code,
@@ -2581,8 +2642,14 @@ export class Sim {
           onCatchUp: (after) => hooks.caughtUp?.(hall.key, after),
           saved: () => hooks.saved?.(hall.key) ?? null,
           onCrops: (crops) => hooks.crops?.(hall.key, crops),
+          refresh: () => {
+            const now = hooks.data?.(hall.key);
+            if (now) made.sync(now.data, now.land);
+          },
+          onAway: (seconds) => hooks.away?.(hall.key, seconds),
         },
       );
+      town = made;
       this.towns.set(hall.key, town);
     }
     return town;
@@ -2618,6 +2685,7 @@ function validState(s: TownState): boolean {
   for (const q of s.sites) if (!Array.isArray(q) || typeof q[0] !== 'string' || !ok(q[1], 0, 1)) return false;
   for (const q of s.treads) if (!Array.isArray(q) || !ok(q[0], 0, ZONE_CELLS - 1) || !ok(q[1], 0, 255)) return false;
   if (s.crops !== undefined && typeof s.crops !== 'string') return false;
+  if (s.growth !== undefined && (!Array.isArray(s.growth) || !s.growth.every((q) => Array.isArray(q) && ok(q[0], 0, ZONE_CELLS - 1) && Number.isInteger(q[0]) && ok(q[1], 0, 1)))) return false;
   return true;
 }
 

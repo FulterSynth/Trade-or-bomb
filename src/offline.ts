@@ -23,16 +23,17 @@ import {
 } from './zones';
 
 // While nobody watches a country (its player away, their browser closed or
-// the tab hidden) its people go on working. Walking every step of every
-// person for hours would take far too long, so when the player is back
-// their browser reckons what got done meanwhile, job by job: builders clear
-// the ground and build, the workers of farms till, sow (with seed from where
-// it lies or from wild wheat) and cut the ripe wheat, the wheat grows,
-// sawmills' workers fell, carriers stack things in the warehouses, and
-// everyone treads the planned road. It keeps to the rules the people themselves follow (what
-// gets built first, where things go down, that a full yard stops the work)
-// in steps of a few seconds of work, and stops as soon as there is nothing
-// left to do.
+// the tab hidden) its people go on working. When the player is back, their
+// people live through the last few minutes of it step by step (see
+// Town.goOn), but walking every step of every person for hours would take
+// far too long, so for anything before that their browser reckons what got
+// done meanwhile, job by job: builders clear the ground and build, the
+// workers of farms till, sow (with seed from where it lies or from wild
+// wheat) and cut the ripe wheat, the wheat grows, sawmills' workers fell,
+// carriers stack things in the warehouses, and everyone treads the planned
+// road. It keeps to the rules the people themselves follow (what gets built
+// first, where things go down, that a full yard stops the work) in steps of
+// a few seconds of work, and stops as soon as there is nothing left to do.
 
 /** The longest time away that is caught up on: a week. */
 export const MAX_AWAY = 7 * 24 * 3600;
