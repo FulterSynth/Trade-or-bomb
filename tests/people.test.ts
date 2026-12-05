@@ -8,6 +8,7 @@ import {
   BUILD_CELL,
   BUILD_ROAD,
   BUILDING,
+  CHOP_TREE,
   HALL,
   jobCounts,
   PERSON_RADIUS,
@@ -20,11 +21,13 @@ import {
   UNEMPLOYED,
   WORKERS,
 } from '../src/people';
+import { CLEARING } from '../src/trees';
 import { cellAt, cellIndex, cellOfPoint, DOORS, doorSide, groundOf } from '../src/routes';
 import {
   applyFarm,
   applyFields,
   applyRoads,
+  applySawmill,
   applyZones,
   COMMERCIAL,
   farmWorked,
@@ -38,6 +41,9 @@ import {
   RESIDENTIAL,
   ROAD,
   ROAD_PLAN,
+  SAW_REACH,
+  SAWMILL,
+  sawReach,
   ZONE_CELLS,
   zoneCount,
   type ZoneGrid,
@@ -602,5 +608,295 @@ describe('people', () => {
     expect(sim.town(hall, false)).not.toBe(a);
     sim.keep(new Set());
     expect(sim.town(hall, false)).not.toBe(a);
+  });
+});
+
+/** People by their inside: for tests that move them about by hand. */
+type Inner = {
+  people: { id: number; x: number; y: number; cx: number; cy: number; ox: number; oy: number; side: number; speed: number; doing: unknown; alpha: number; dx: number; dy: number }[];
+  walk: (path: [number, number][], goal: number, end: [number, number], then: unknown) => unknown;
+};
+
+/** A town of four founders standing about far apart, idle for ever, for moving them by hand. */
+function quietTown(): { town: Town; inner: Inner; now: number } {
+  const town = new Town(hall, true, code);
+  town.sync({ zones: null, jobs: null, founded: OLD }, 0);
+  town.advance(T0);
+  const inner = town as unknown as Inner;
+  inner.people.forEach((p, k) => {
+    p.x = -10 + k * 0.5;
+    p.y = -10.5;
+    p.doing = { kind: 'idle', until: 1e9 };
+  });
+  return { town, inner, now: T0 };
+}
+
+/** Sends person `id` along a line of points out of doors, to stand there for a long while at its end. */
+function sendAlong(inner: Inner, id: number, path: [number, number][]): void {
+  const p = inner.people[id];
+  [p.x, p.y] = path[0];
+  p.cx = p.cy = p.ox = p.oy = p.side = 0;
+  p.speed = 1;
+  const end = path[path.length - 1];
+  p.doing = inner.walk(path, cellOfPoint(end[0], end[1]), end, { kind: 'idle', stay: 1e6 });
+}
+
+/** Puts person `id` standing still at a point. */
+function standAt(inner: Inner, id: number, x: number, y: number): void {
+  const p = inner.people[id];
+  p.x = x;
+  p.y = y;
+  p.cx = p.cy = p.ox = p.oy = p.side = 0;
+  p.speed = 0;
+  p.doing = { kind: 'idle', until: 1e9 };
+}
+
+/** The least distance between two people as drawn, over a run. */
+function closest(town: Town, a: number, b: number, from: number, seconds: number): { least: number; now: number } {
+  let least = Infinity;
+  const now = run(town, from, seconds, () => {
+    const at = town.drawn();
+    least = Math.min(least, Math.hypot(at[a][0] - at[b][0], at[a][1] - at[b][1]));
+  });
+  return { least, now };
+}
+
+describe('people finding their way', () => {
+  it('coming head on, both keep right and pass without bumping', () => {
+    const { town, inner, now } = quietTown();
+    sendAlong(inner, 0, [[-4.5, 6.5], [4.5, 6.5]]);
+    sendAlong(inner, 1, [[4.5, 6.5], [-4.5, 6.5]]);
+    const { least } = closest(town, 0, 1, now, 12);
+    expect(least).toBeGreaterThan(2 * PERSON_RADIUS);
+    const [a, b] = town.snapshot();
+    expect(Math.hypot(a.x - 4.5, a.y - 6.5)).toBeLessThan(0.05);
+    expect(Math.hypot(b.x + 4.5, b.y - 6.5)).toBeLessThan(0.05);
+  });
+
+  it('go round someone standing in the way, early, and get there', () => {
+    const { town, inner, now } = quietTown();
+    standAt(inner, 1, 0.5, 6.5);
+    sendAlong(inner, 0, [[-4.5, 6.5], [5.5, 6.5]]);
+    let leastAhead = Infinity;
+    const end = run(town, now, 14, () => {
+      const at = town.drawn();
+      const d = Math.hypot(at[0][0] - at[1][0], at[0][1] - at[1][1]);
+      leastAhead = Math.min(leastAhead, d);
+    });
+    expect(leastAhead).toBeGreaterThan(2 * PERSON_RADIUS);
+    // The one standing hardly had to move.
+    const [x, y] = town.drawn()[1];
+    expect(Math.hypot(x - 0.5, y - 6.5)).toBeLessThan(0.1);
+    expect(Math.hypot(town.snapshot()[0].x - 5.5, town.snapshot()[0].y - 6.5)).toBeLessThan(0.05);
+    expect(end).toBeGreaterThan(now);
+  });
+
+  it('at a crossing, the one with the other on their right lets them go first', () => {
+    const { town, inner, now } = quietTown();
+    // 0 walks east, 1 walks south: 1 comes from 0's left, so 0 has the right of way... and 1 has 0 on its right.
+    sendAlong(inner, 0, [[-4.5, 6.5], [5.5, 6.5]]);
+    sendAlong(inner, 1, [[0.5, 1.5], [0.5, 11.5]]);
+    const { least } = closest(town, 0, 1, now, 16);
+    expect(least).toBeGreaterThan(2 * PERSON_RADIUS);
+    // Both get where they were going.
+    const [a, b] = town.snapshot();
+    expect(Math.hypot(a.x - 5.5, a.y - 6.5)).toBeLessThan(0.05);
+    expect(Math.hypot(b.x - 0.5, b.y - 11.5)).toBeLessThan(0.05);
+  });
+
+  it('overtake someone slower going the same way', () => {
+    const { town, inner, now } = quietTown();
+    sendAlong(inner, 1, [[-3.5, 6.5], [7.5, 6.5]]);
+    sendAlong(inner, 0, [[-5.5, 6.5], [7.5, 6.5]]);
+    // The one ahead dawdles, at about a third of the pace.
+    const slow = inner.people[1];
+    let least = Infinity;
+    let x = slow.x;
+    run(town, now, 6, () => {
+      x += 0.035;
+      slow.x = Math.min(slow.x, x);
+      slow.speed = 0.35;
+      const at = town.drawn();
+      least = Math.min(least, Math.hypot(at[0][0] - at[1][0], at[0][1] - at[1][1]));
+    });
+    expect(least).toBeGreaterThan(2 * PERSON_RADIUS);
+    // Past them by now, and not held up behind them for long.
+    expect(town.snapshot()[0].x).toBeGreaterThan(town.snapshot()[1].x + 0.5);
+  });
+
+  it('a crowd crossing a square in all directions hardly ever touches, and nobody stalls', () => {
+    const { town, inner, now } = quietTown();
+    sendAlong(inner, 0, [[-4.5, 6.5], [5.5, 6.5]]);
+    sendAlong(inner, 1, [[5.5, 6.8], [-4.5, 6.8]]);
+    sendAlong(inner, 2, [[0.5, 1.5], [0.8, 11.5]]);
+    sendAlong(inner, 3, [[0.8, 11.5], [0.2, 1.5]]);
+    let touching = 0;
+    let steps = 0;
+    run(town, now, 20, () => {
+      const at = town.drawn();
+      for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) if (Math.hypot(at[i][0] - at[j][0], at[i][1] - at[j][1]) < 1.8 * PERSON_RADIUS) touching++;
+      steps++;
+    });
+    expect(touching / steps).toBeLessThan(0.02);
+    const ends: [number, number][] = [[5.5, 6.5], [-4.5, 6.8], [0.8, 11.5], [0.2, 1.5]];
+    town.snapshot().forEach((p, k) => expect(Math.hypot(p.x - ends[k][0], p.y - ends[k][1]), `person ${k}`).toBeLessThan(0.05));
+  });
+
+  it('wait at the door for whoever is coming out', () => {
+    const { town, inner, now } = quietTown();
+    const t = town as unknown as { enterHall: (p: unknown, s: number) => boolean; leave: (p: unknown, b: number) => void; takeSpot: (p: unknown, b: number) => [number, number] };
+    const door = DOORS[0];
+    // One inside by the door, about to come out; one outside, about to go in.
+    const out = inner.people[0];
+    [out.x, out.y] = t.takeSpot(out, HALL);
+    t.leave(out, HALL);
+    standAt(inner, 1, door.out[0] + 0.1, door.out[1] + 1.2);
+    expect(t.enterHall(inner.people[1], 30)).toBe(true);
+    const p = inner.people as unknown as { doing: { kind: string; then?: { kind: string } } }[];
+    let least = Infinity;
+    let outAt = -1;
+    let inAt = -1;
+    run(town, now, 10, (t) => {
+      const at = town.drawn();
+      least = Math.min(least, Math.hypot(at[0][0] - at[1][0], at[0][1] - at[1][1]));
+      if (outAt < 0 && p[0].doing.then?.kind !== 'out') outAt = t;
+      if (inAt < 0 && town.snapshot()[1].inside) inAt = t;
+    });
+    expect(least).toBeGreaterThan(1.8 * PERSON_RADIUS);
+    // The one coming out got out first; the other went in after, and is in.
+    expect(outAt).toBeGreaterThan(0);
+    expect(inAt).toBeGreaterThan(outAt);
+    expect(p[1].doing.kind === 'inside' || p[1].doing.then?.kind === 'stay').toBe(true);
+  });
+});
+
+/** Trees for the tests: three on every cell east of column 1003 and north of row 500, inside the territory. */
+const woodsGrown = (col: number, row: number) => (col >= 1003 && row <= 499 ? 3 : 0);
+
+/** A town with woods, whose felled trees and finished sites go straight into its data, as the database would have them. */
+function woodTown(zones: ZoneGrid, jobs: TownData['jobs'], staff: Map<number, number>) {
+  const state = { zones, felled: new Uint8Array(ZONE_CELLS), staff, cut: [] as number[] };
+  let version = 0;
+  const data = () => ({ zones: state.zones, jobs, founded: OLD, felled: state.felled, staff: state.staff });
+  const town: Town = new Town(
+    hall,
+    true,
+    code,
+    (changes) => {
+      const next = state.zones.slice();
+      for (const { index, from, to } of changes) {
+        expect(next[index]).toBe(from);
+        next[index] = to;
+      }
+      state.zones = next;
+      town.sync(data(), version);
+    },
+    {
+      grown: woodsGrown,
+      felled: (index, grown) => {
+        expect(state.felled[index]).toBeLessThan(grown);
+        const next = state.felled.slice();
+        next[index]++;
+        state.felled = next;
+        state.cut.push(index);
+        town.sync(data(), version);
+      },
+    },
+  );
+  town.sync(data(), version);
+  return { town, state, resync: () => town.sync(data(), ++version) };
+}
+
+describe('sawmills and slots', () => {
+  it('builders build a sawmill; the workers in its slots fell the trees near it one by one and carry the logs in', () => {
+    const zones = applySawmill(null, hall, 1003, 501, code)!;
+    const anchor = zoneIndex(hall, 1003, 501);
+    const jobs = { transport: 0, build: 2, work: 2 };
+    const { town, state, resync } = woodTown(zones, jobs, new Map());
+    let now = run(town, T0, 120);
+    expect(state.zones[anchor]).toBe(SAWMILL);
+    // Nobody fells anything until the player puts workers in its slots.
+    now = run(town, now, 20);
+    expect(state.cut).toHaveLength(0);
+    state.staff = new Map([[anchor, 2]]);
+    resync();
+    now = run(town, now, 5);
+    expect(town.workersAt(anchor)).toBe(2);
+    let chopping = 0;
+    let logs = 0;
+    const mill = layoutOf(state.zones).buildings.find((b) => b.kind === 'sawmill')!;
+    const reach = new Set(sawReach(state.zones, mill));
+    run(town, now, 12 * CHOP_TREE, () => {
+      for (const p of town.snapshot()) {
+        if (p.chop >= 0) {
+          chopping++;
+          expect(p.farm).toBe(anchor);
+          expect(reach.has(p.chop)).toBe(true);
+        }
+        if (p.log) logs++;
+      }
+    });
+    expect(chopping).toBeGreaterThan(CHOP_TREE * 10);
+    expect(logs).toBeGreaterThan(10);
+    // Two workers for two minutes: a good few trees, each on a cell within reach that grows them, never more than grow there.
+    expect(state.cut.length).toBeGreaterThanOrEqual(8);
+    for (const i of state.cut) {
+      expect(reach.has(i)).toBe(true);
+      const [dc, dr] = cellAt(i);
+      expect(woodsGrown(hall.col + dc, hall.row + dr)).toBe(3);
+      expect(Math.max(Math.abs(dc), Math.abs(dr))).toBeGreaterThan(CLEARING);
+    }
+    expect(Math.max(...state.felled)).toBeLessThanOrEqual(3);
+    expect(town.treesNear(anchor)).toBe([...reach].reduce((n, i) => n + town.treesAt(i), 0));
+    // Nearest first: the trees felled are on cells next to the sawmill before those further off.
+    const gaps = state.cut.map((i) => {
+      const [dc, dr] = cellAt(i);
+      return Math.max(mill.dc - dc, dc - (mill.dc + 1), mill.dr - dr, dr - (mill.dr + 1), 0);
+    });
+    expect(gaps[0]).toBe(Math.min(...gaps));
+    expect(gaps.slice(0, 4).every((g) => g <= gaps[0] + 1)).toBe(true);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(SAW_REACH);
+  });
+
+  it('fill each building’s slots with the workers there are, and let them go when a slot is emptied', () => {
+    let zones = applySawmill(null, hall, 1003, 501, code)!;
+    const mill = zoneIndex(hall, 1003, 501);
+    zones[mill] = SAWMILL;
+    zones = applyFarm(zones, hall, 994, 502, true, code)!;
+    const farm = zoneIndex(hall, 994, 502);
+    zones = zones.slice();
+    zones[farm] = farmWorked(zones[farm] + 2, true); // built, with its worker the old way
+    expect(layoutOf(zones).buildings.find((b) => b.kind === 'farm')).toMatchObject({ planned: false, worked: true });
+    const jobs = { transport: 0, build: 0, work: 3 };
+    const { town, state, resync } = woodTown(zones, jobs, new Map());
+    let now = run(town, T0, 5);
+    // The farm given its worker the old way has one; the sawmill none yet.
+    expect(town.workersAt(farm)).toBe(1);
+    expect(town.workersAt(mill)).toBe(0);
+    state.staff = new Map([
+      [mill, 3],
+      [farm, 0],
+    ]);
+    resync();
+    now = run(town, now, 3);
+    expect(town.workersAt(farm)).toBe(0);
+    expect(town.workersAt(mill)).toBe(3);
+    // More wanted than there are workers: the first building gets them, in order.
+    state.staff = new Map([
+      [mill, 3],
+      [farm, 2],
+    ]);
+    resync();
+    now = run(town, now, 3);
+    expect(town.workersAt(farm) + town.workersAt(mill)).toBe(3);
+    state.staff = new Map([
+      [mill, 1],
+      [farm, 2],
+    ]);
+    resync();
+    now = run(town, now, 3);
+    expect(town.workersAt(mill)).toBe(1);
+    expect(town.workersAt(farm)).toBe(2);
+    expect(town.snapshot().filter((p) => p.job === WORKERS && p.farm < 0)).toHaveLength(0);
   });
 });

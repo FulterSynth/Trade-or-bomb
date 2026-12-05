@@ -1,14 +1,14 @@
-import { HALL_SIZE, TERRITORY_RADIUS } from './config';
+import { HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS } from './config';
 import { inDisc, wrapDx } from './territory';
 
 // Zones, roads and buildings: a country marks cells of its territory for
 // homes (residential) or for shops and offices (commercial), plans roads and
 // farms, and marks fields by its farms. Each town hall keeps one grid of the
 // square around it, a byte per cell, stored in the database as a string of
-// one character per cell (zones/<uid>/<hall key>): '0'-'9', then 'a'-'i'.
+// one character per cell (zones/<uid>/<hall key>): '0'-'9', then 'a'-'k'.
 // Builders turn planned road into road, put up homes on residential plots
-// and build planned farms; a farm's worker tills its fields. The grid then
-// says what stands where.
+// and build planned farms and sawmills; a farm's workers till its fields, a
+// sawmill's fell the trees around it. The grid then says what stands where.
 //
 // A building that takes more than one cell is stored at its north-west cell
 // (its anchor), whose kind says its shape; its other cells are parts.
@@ -36,14 +36,23 @@ export const FARM_TALL_WORKED = 15;
 /** A field by a farm: marked, and tilled and sown by the farm's worker. */
 export const FIELD = 16;
 export const FIELD_SOWN = 17;
-/** A cell of a farm other than its anchor. */
+/** A cell of a farm or a sawmill other than its anchor. */
 export const FARM_PART = 18;
-/** How many kinds there are: the database takes '0'-'9' and 'a'-'i'. */
-export const ZONE_KINDS = 19;
+/** A sawmill of 2 × 2 cells, by its anchor: planned, and built. */
+export const SAWMILL_PLAN = 19;
+export const SAWMILL = 20;
+/** How many kinds there are: the database takes '0'-'9' and 'a'-'k'. */
+export const ZONE_KINDS = 21;
 /** Gold for one cell of road, paid when it is planned. */
 export const ROAD_COST = 1;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
 export const FIELD_REACH = 3;
+/** How far from its sawmill (in cells beyond its own cells) its workers fell trees. */
+export const SAW_REACH = 4;
+/** Cells across and down of a sawmill. */
+export const SAWMILL_SIZE = 2;
+/** Workers a working building (a farm, a sawmill) takes at most: its slots. */
+export const SLOTS = 3;
 
 /** Side of the square around a hall that holds its whole territory. */
 export const ZONE_SIDE = 2 * TERRITORY_RADIUS + 1;
@@ -58,7 +67,7 @@ const HALF = (HALL_SIZE - 1) / 2;
 export const isRoad = (kind: number) => kind === ROAD || kind === ROAD_PLAN;
 /** Whether a cell is part of a home (its anchor or another of its cells). */
 export const isHome = (kind: number) => kind >= HOME && kind <= HOME_PART;
-/** Whether a cell is part of a farm, planned or built. */
+/** Whether a cell is part of a farm, planned or built (a farm's other cells are shared with sawmills). */
 export const isFarm = (kind: number) => (kind >= FARM_PLAN_WIDE && kind <= FARM_TALL_WORKED) || kind === FARM_PART;
 export const isField = (kind: number) => kind === FIELD || kind === FIELD_SOWN;
 /** Whether a cell is open to build on: empty, or a zone with nothing on it yet. */
@@ -109,13 +118,16 @@ export function encodeZones(grid: ZoneGrid): string {
   return out;
 }
 
-/** A grid from its database string; null when the string is not one. */
+/**
+ * A grid from its database string; null when the string is not one. A
+ * kind this version does not know yet (from a newer one) reads as empty.
+ */
 export function decodeZones(text: unknown): ZoneGrid | null {
   if (typeof text !== 'string' || text.length !== ZONE_CELLS) return null;
   const grid = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const c = text.charCodeAt(i);
-    const v = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c < 87 + ZONE_KINDS ? c - 87 : -1;
+    const v = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c < 87 + ZONE_KINDS ? c - 87 : c >= 97 && c <= 122 ? 0 : -1;
     if (v < 0) return null;
     grid[i] = v;
   }
@@ -136,9 +148,9 @@ export function roadCount(grid: ZoneGrid | null | undefined): number {
 
 // Buildings
 
-/** A building on a hall's grid: a home, a shop (one per commercial cell) or a farm. */
+/** A building on a hall's grid: a home, a shop (one per commercial cell), a farm or a sawmill. */
 export interface Building {
-  kind: 'home' | 'shop' | 'farm';
+  kind: 'home' | 'shop' | 'farm' | 'sawmill';
   /** Its north-west cell, and that cell relative to the hall's centre cell. */
   anchor: number;
   dc: number;
@@ -146,9 +158,9 @@ export interface Building {
   /** Cells across and down. */
   w: number;
   h: number;
-  /** A farm still to be built. */
+  /** A farm or sawmill still to be built. */
   planned: boolean;
-  /** A farm with its worker. */
+  /** A farm given its worker the old way (before slots): one worker unless its slots say otherwise. */
   worked: boolean;
   cells: number[];
 }
@@ -210,6 +222,8 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
     } else if (kind >= FARM_PLAN_WIDE && kind <= FARM_TALL_WORKED) {
       const [w, h] = farmSize(farmWide(kind));
       take({ ...base, kind: 'farm', w, h, planned: kind <= FARM_PLAN_TALL, worked: kind >= FARM_WIDE_WORKED }, FARM_PART);
+    } else if (kind === SAWMILL_PLAN || kind === SAWMILL) {
+      take({ ...base, kind: 'sawmill', w: SAWMILL_SIZE, h: SAWMILL_SIZE, planned: kind === SAWMILL_PLAN }, FARM_PART);
     }
   }
   const layout = { buildings, at };
@@ -413,12 +427,58 @@ export function applyFarm(
   return out;
 }
 
-/** The grid without the farm at `anchor` (only a planned one can go), its fields left as they are. */
+/** The grid without the farm or sawmill at `anchor` (only a planned one can go), a farm's fields left as they are. */
 export function withoutFarm(grid: ZoneGrid, anchor: number): ZoneGrid {
   const layout = layoutOf(grid);
   const b = layout.at[anchor] >= 0 ? layout.buildings[layout.at[anchor]] : null;
   const out = grid.slice();
-  if (b?.kind === 'farm' && b.planned) for (const i of b.cells) out[i] = 0;
+  if ((b?.kind === 'farm' || b?.kind === 'sawmill') && b.planned) for (const i of b.cells) out[i] = 0;
+  return out;
+}
+
+/**
+ * A sawmill of 2 × 2 cells planned with its north-west cell at (col, row):
+ * the grid with it, or null where it does not fit (like a farm, on open flat
+ * land of the territory).
+ */
+export function applySawmill(
+  grid: ZoneGrid | null | undefined,
+  hall: { col: number; row: number },
+  col: number,
+  row: number,
+  code: (col: number, row: number) => number,
+): ZoneGrid | null {
+  const out = grid ? grid.slice() : new Uint8Array(ZONE_CELLS);
+  const anchor = zoneIndex(hall, col, row);
+  const cells = footprint(anchor, SAWMILL_SIZE, SAWMILL_SIZE);
+  if (!cells) return null;
+  for (const i of cells) {
+    const { col: c, row: r } = zoneCell(hall, i);
+    if (!isFree(out[i]) || !zoneable(hall, c, r, code)) return null;
+  }
+  for (const i of cells) out[i] = i === anchor ? SAWMILL_PLAN : FARM_PART;
+  return out;
+}
+
+/**
+ * The cells whose trees a sawmill's workers fell: within SAW_REACH of it, in
+ * the territory, with nothing built or marked on them.
+ */
+export function sawReach(grid: ZoneGrid | null | undefined, b: Building): number[] {
+  const out: number[] = [];
+  const x0 = Math.max(0, b.dc + TERRITORY_RADIUS - SAW_REACH);
+  const x1 = Math.min(ZONE_SIDE - 1, b.dc + TERRITORY_RADIUS + b.w - 1 + SAW_REACH);
+  const y0 = Math.max(0, b.dr + TERRITORY_RADIUS - SAW_REACH);
+  const y1 = Math.min(ZONE_SIDE - 1, b.dr + TERRITORY_RADIUS + b.h - 1 + SAW_REACH);
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const dc = x - TERRITORY_RADIUS;
+      const dr = y - TERRITORY_RADIUS;
+      const i = y * ZONE_SIDE + x;
+      if (dc * dc + dr * dr > TERRITORY_R2 || (grid && grid[i] !== 0)) continue;
+      out.push(i);
+    }
+  }
   return out;
 }
 

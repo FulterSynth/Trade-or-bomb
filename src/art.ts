@@ -1,4 +1,4 @@
-import { bedOf, farmBox, HALL_TABLE, homeBox, TABLE_RADIUS } from './buildings';
+import { bedOf, farmBox, HALL_TABLE, homeBox, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -859,6 +859,172 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
   }
 }
 
+/** A sawmill on screen: its north-west corner in device pixels; `progress` while it is being built (0–1), or -1 once it stands; logs in its yard. */
+export interface SawmillSpot {
+  x: number;
+  y: number;
+  progress: number;
+  logs: number;
+}
+
+/** Logs lying side by side, `w` long and `r` thick, cut ends to the east: their bark and their ends, as paths. */
+function logPile(bark: Path2D, ends: Path2D, x: number, y: number, w: number, r: number, count: number): void {
+  for (let k = 0; k < count; k++) {
+    const ly = y + k * r * 1.1;
+    roundRect(bark, x, ly, w, r, r / 2);
+    ends.moveTo(x + w - r / 2 + r * 0.42, ly + r / 2);
+    ends.arc(x + w - r / 2, ly + r / 2, r * 0.42, 0, Math.PI * 2);
+  }
+}
+
+/**
+ * Sawmills: a timber shed with a plank roof along its length, its door to
+ * the south onto the log yard, where the logs the workers bring in pile up
+ * by the saw horse. Being built, its frame fills in. With `open` the roof
+ * is off: the floor, the saw bench with its round blade and a log on it.
+ */
+export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[], cell: number, scale: number, open: boolean): void {
+  if (!mills.length) return;
+  const u = cell;
+  const far = cell < 10 * scale;
+  const b = SAWMILL_BOX;
+  for (const m of mills) {
+    const x = m.x + b.x * u;
+    const y = m.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    if (m.progress >= 0) {
+      if (m.progress > 0) {
+        ctx.fillStyle = 'rgba(176, 122, 72, 0.6)';
+        ctx.fillRect(x, y + d * (1 - m.progress), w, d * m.progress);
+      }
+      ctx.lineWidth = Math.max(scale, 0.05 * u);
+      ctx.strokeStyle = '#6e4a2a';
+      ctx.setLineDash([0.1 * u, 0.07 * u]);
+      ctx.strokeRect(x, y, w, d);
+      ctx.setLineDash([]);
+      if (!far && m.progress > 0) {
+        ctx.fillStyle = 'rgba(40, 50, 60, 0.25)';
+        ctx.fillRect(x, m.y + 0.03 * u, w, 0.07 * u);
+        ctx.fillStyle = '#45a85a';
+        ctx.fillRect(x, m.y + 0.03 * u, w * m.progress, 0.07 * u);
+      }
+      continue;
+    }
+    // The dark south side.
+    ctx.fillStyle = '#5c3b22';
+    ctx.fillRect(x, y + 0.1 * u, w, d);
+    if (far) {
+      ctx.fillStyle = '#a5713f';
+      ctx.fillRect(x, y, w, d);
+      continue;
+    }
+    // The log yard: a saw horse with a log across it, and the pile, bigger as the wood comes in.
+    const yardY = m.y + 1.42 * u;
+    const bark = new Path2D();
+    const ends = new Path2D();
+    logPile(bark, ends, m.x + 1.1 * u, yardY, 0.72 * u, 0.12 * u, Math.min(4, 1 + Math.floor(m.logs / 4)));
+    ctx.fillStyle = '#8a5a34';
+    ctx.fill(bark);
+    ctx.lineWidth = Math.max(1, 0.025 * u);
+    ctx.strokeStyle = '#5c3b22';
+    ctx.stroke(bark);
+    ctx.fillStyle = '#e7c48d';
+    ctx.fill(ends);
+    ctx.stroke(ends);
+    // Saw horse: two crossed legs, a log on top.
+    ctx.strokeStyle = '#6e4a2a';
+    ctx.lineWidth = Math.max(1, 0.04 * u);
+    ctx.beginPath();
+    for (const hx of [m.x + 0.3 * u, m.x + 0.62 * u]) {
+      ctx.moveTo(hx - 0.07 * u, yardY + 0.02 * u);
+      ctx.lineTo(hx + 0.07 * u, yardY + 0.3 * u);
+      ctx.moveTo(hx + 0.07 * u, yardY + 0.02 * u);
+      ctx.lineTo(hx - 0.07 * u, yardY + 0.3 * u);
+    }
+    ctx.stroke();
+    ctx.fillStyle = '#9b6a3e';
+    ctx.beginPath();
+    roundRect(ctx, m.x + 0.16 * u, yardY + 0.1 * u, 0.62 * u, 0.11 * u, 0.05 * u);
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, 0.025 * u);
+    ctx.strokeStyle = '#5c3b22';
+    ctx.stroke();
+    if (open) {
+      const wall = 0.06 * u;
+      ctx.fillStyle = '#7a5232';
+      ctx.fillRect(x, y, w, d);
+      ctx.fillStyle = '#e9d6b0';
+      ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
+      ctx.fillRect(x + w / 2 - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
+      // Sawdust, the bench along the back wall, its round blade and a log on it.
+      ctx.fillStyle = 'rgba(214, 176, 112, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(x + w * 0.5, y + d * 0.42, 0.42 * u, 0.2 * u, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#9b6a3e';
+      ctx.fillRect(x + 0.18 * u, y + wall + 0.12 * u, w - 0.36 * u, 0.24 * u);
+      ctx.fillStyle = '#c7a06a';
+      roundRectFill(ctx, x + 0.26 * u, y + wall + 0.17 * u, 0.7 * u, 0.14 * u, 0.06 * u);
+      ctx.fillStyle = '#b8c2cc';
+      ctx.strokeStyle = '#6b7782';
+      ctx.lineWidth = Math.max(1, 0.025 * u);
+      ctx.beginPath();
+      star(ctx, x + w * 0.68, y + wall + 0.24 * u, 0.15 * u, 0.12 * u, 12);
+      ctx.fill();
+      ctx.stroke();
+      continue;
+    }
+    // The plank roof, gabled along its length, the sunny side lighter.
+    ctx.fillStyle = '#b8824e';
+    ctx.fillRect(x, y, w, d / 2);
+    ctx.fillStyle = '#986537';
+    ctx.fillRect(x, y + d / 2, w, d / 2);
+    ctx.strokeStyle = 'rgba(70, 40, 16, 0.3)';
+    ctx.lineWidth = Math.max(1, 0.025 * u);
+    ctx.beginPath();
+    for (let bx = x + 0.2 * u; bx < x + w - 0.05 * u; bx += 0.2 * u) ctx.moveTo(bx, y), ctx.lineTo(bx, y + d);
+    ctx.stroke();
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = Math.max(1, 0.05 * u);
+    ctx.strokeRect(x, y, w, d);
+    ctx.beginPath();
+    ctx.moveTo(x, y + d / 2);
+    ctx.lineTo(x + w, y + d / 2);
+    ctx.stroke();
+    // A round saw blade on the gable, the sawmill's sign.
+    ctx.fillStyle = '#d5dde4';
+    ctx.strokeStyle = '#6b7782';
+    ctx.lineWidth = Math.max(1, 0.025 * u);
+    ctx.beginPath();
+    star(ctx, x + w / 2, y + d / 2, 0.2 * u, 0.16 * u, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#6b7782';
+    ctx.beginPath();
+    ctx.arc(x + w / 2, y + d / 2, 0.05 * u, 0, Math.PI * 2);
+    ctx.fill();
+    // The door onto the yard.
+    const dx = x + w / 2 - 0.18 * u;
+    ctx.fillStyle = '#5c3b22';
+    ctx.fillRect(dx, y + d, 0.36 * u, 0.1 * u);
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = Math.max(1, 0.025 * u);
+    ctx.strokeRect(dx, y + d, 0.36 * u, 0.1 * u);
+  }
+}
+
+/** A star (a saw blade's teeth) round (x, y): `points` points out to `outer`, in to `inner`. */
+function star(ctx: CanvasRenderingContext2D, x: number, y: number, outer: number, inner: number, points: number): void {
+  for (let k = 0; k < 2 * points; k++) {
+    const a = (k * Math.PI) / points;
+    const r = k % 2 ? inner : outer;
+    if (k) ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+    else ctx.moveTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+  }
+  ctx.closePath();
+}
+
 function roundRectFill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   ctx.beginPath();
   roundRect(ctx, x, y, w, h, r);
@@ -944,6 +1110,8 @@ export interface PersonSpot {
   y: number;
   job: number;
   carry: boolean;
+  /** Carrying a log on their shoulder. */
+  log: boolean;
   work: boolean;
   alpha: number;
   /** How high they are in their step (0–1) while walking. */
@@ -973,6 +1141,8 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const shadows = new Path2D();
   const byJob = JOB_COLORS.map(() => new Path2D());
   const crates = new Path2D();
+  const logs = new Path2D();
+  const logEnds = new Path2D();
   for (const p of people) {
     const s = r;
     // A hop with every step; builders hammer away with a quicker one.
@@ -986,6 +1156,11 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     dots.moveTo(p.x + s, y);
     dots.arc(p.x, y, s, 0, Math.PI * 2);
     if (p.carry) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
+    if (p.log) {
+      roundRect(logs, p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
+      logEnds.moveTo(p.x + 1.15 * s, y - 0.84 * s);
+      logEnds.arc(p.x + 0.89 * s, y - 0.84 * s, 0.24 * s, 0, Math.PI * 2);
+    }
   }
   ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
   ctx.fill(shadows);
@@ -1001,6 +1176,12 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.fillStyle = '#e8b85a';
   ctx.fill(crates);
   ctx.stroke(crates);
+  ctx.strokeStyle = '#5c3b22';
+  ctx.fillStyle = '#8a5a34';
+  ctx.fill(logs);
+  ctx.stroke(logs);
+  ctx.fillStyle = '#e7c48d';
+  ctx.fill(logEnds);
 }
 
 /** Road colours: the kerb, the road itself, the line down planned road, and the line it is from far away. */

@@ -1296,6 +1296,69 @@ body.has-banner .hint {
   cursor: default;
 }
 
+/* Worker slots of a farm or sawmill: round cells, a worker in each filled one. */
+.slots {
+  display: flex;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+
+.slot {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  border: 2.5px dashed color-mix(in srgb, var(--job) 55%, transparent);
+  background: var(--ui-bg);
+  color: color-mix(in srgb, var(--job) 70%, #ffffff);
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.slot.filled {
+  border: none;
+  background: var(--job);
+  color: #ffffff;
+  box-shadow: 0 0 0 2.5px #ffffff, 0 2px 0 2.5px rgba(0, 0, 0, 0.12);
+}
+
+.slot.waiting {
+  border-style: solid;
+  color: var(--job);
+  animation: slot-wait 1.6s ease-in-out infinite;
+}
+
+.slot:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+.slot:not(:disabled):active {
+  transform: scale(0.94);
+}
+
+.slot:disabled {
+  cursor: default;
+}
+
+.slot:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}
+
+@keyframes slot-wait {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slot.waiting {
+    animation: none;
+  }
+}
+
 @media (max-width: 420px) {
   .place-row {
     grid-template-columns: 34px 1fr;

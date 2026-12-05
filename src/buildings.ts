@@ -14,7 +14,7 @@ export interface Box {
 
 /** A building on a hall's grid, as far as walls and doors go: its north-west cell (relative to the hall's centre cell) and its size in cells. */
 export interface Footprint {
-  kind: 'home' | 'shop' | 'farm';
+  kind: 'home' | 'shop' | 'farm' | 'sawmill';
   dc: number;
   dr: number;
   w: number;
@@ -29,6 +29,8 @@ export const HOME_BOX: Box = homeBox(1, 1);
 export const SHOP_BOX: Box = { x: 0.14, y: 0.15, w: 0.72, h: 0.6 };
 /** The barn of a farm of w × h cells. */
 export const farmBox = (w: number, h: number): Box => ({ x: 0.12, y: 0.12, w: w - 0.24, h: h - 0.42 });
+/** The shed of a sawmill (2 × 2 cells), with its log yard in front, on the south side. */
+export const SAWMILL_BOX: Box = { x: 0.14, y: 0.12, w: 1.72, h: 1.2 };
 /** The dark side shown below a building, part of the room it takes. */
 export const BUILDING_EDGE = 0.08;
 /** The town hall building on its stone square, in cells from its centre cell's corner. */
@@ -40,6 +42,7 @@ const TABLE_CLEAR = TABLE_RADIUS + 0.14;
 
 /** The walls of a building. */
 export function boxOf(b: Footprint): Box {
+  if (b.kind === 'sawmill') return SAWMILL_BOX;
   return b.kind === 'shop' ? SHOP_BOX : b.kind === 'farm' ? farmBox(b.w, b.h) : homeBox(b.w, b.h);
 }
 
@@ -100,7 +103,7 @@ export function spotIn(b: Footprint, k: number): Point {
     const [x, y] = k < SHOP_SPOTS.length ? SHOP_SPOTS[k] : crowd(SHOP_SPOTS[k % SHOP_SPOTS.length], k, 0.03);
     return [b.dc + x, b.dr + y];
   }
-  const box = farmBox(b.w, b.h);
+  const box = boxOf(b);
   const [u, v] = FARM_SPOTS[k % FARM_SPOTS.length];
   const [x, y] = [b.dc + box.x + u * box.w, b.dr + box.y + v * box.h];
   return k < FARM_SPOTS.length ? [x, y] : crowd([x, y], k, 0.04);

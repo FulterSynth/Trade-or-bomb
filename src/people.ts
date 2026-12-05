@@ -12,6 +12,7 @@ import {
   spotIn,
   workSpot,
 } from './buildings';
+import { TERRITORY_R2 } from './config';
 import { planHomes, random } from './homes';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import {
@@ -30,6 +31,7 @@ import {
   smooth,
   underHall,
 } from './routes';
+import { standing } from './trees';
 import {
   type Building,
   farmOf,
@@ -44,6 +46,10 @@ import {
   RESIDENTIAL,
   ROAD,
   ROAD_PLAN,
+  SAWMILL,
+  SAWMILL_PLAN,
+  sawReach,
+  SLOTS,
   ZONE_CELLS,
   type ZoneGrid,
 } from './zones';
@@ -54,11 +60,15 @@ import {
 // they walk in and come out as builders, carriers or workers. Builders build
 // planned road and farms, and homes on residential plots for whoever has no
 // home yet; carriers take goods from the town hall to shops and building
-// sites; workers work in shops (or in the town hall), or on a farm when the
-// player puts one there, tilling its fields; the unemployed stroll about.
-// They cross open land wherever they like, but take roads when they have
-// somewhere to be, go inside buildings, where they are hidden under the
-// roof, and step out of each other's way.
+// sites; workers work in shops (or in the town hall), or in the slots of a
+// farm (tilling its fields) or a sawmill (felling the trees around it and
+// carrying the logs in); the unemployed stroll about. They cross open land
+// and woods wherever they like, but take roads when they have somewhere to
+// be, and go inside buildings, where they are hidden under the roof. They
+// see each other coming: they keep to the right of someone coming the other
+// way, go round whoever stands in their way or walks slower, let those
+// coming from their right go first, and wait for whoever is coming out of a
+// door before they go in.
 //
 // Every player's browser runs its own copy, so people only look the same
 // for everyone in broad strokes; what lasts (a finished road, a new home, a
@@ -91,10 +101,25 @@ const NOWHERE = -2;
 export const BUILD_ROAD = 10;
 export const BUILD_CELL = 15;
 export const TILL_FIELD = 10;
+/** Seconds of one person's work to fell a tree. */
+export const CHOP_TREE = 10;
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
 export const PERSON_RADIUS = 0.115;
 /** How close two people come before they step out of each other's way. */
 const PERSONAL_SPACE = 2 * PERSON_RADIUS + 0.03;
+/** How far apart people mean to pass each other, and how far ahead (seconds) they look for whoever they would run into. */
+const PASSING = PERSONAL_SPACE + 0.05;
+const LOOK_AHEAD = 1.6;
+/** How far out of doors people step off the line they walk to get by (cells either side), and how fast they step aside (cells a second). */
+const SIDE_ROOM = 0.36;
+const SIDE_PACE = 0.9;
+/** Seconds of being held up before someone goes on anyway, so nobody waits for ever. */
+const PATIENCE = 2.5;
+/** How far indoors people can step aside at most (less near a wall, none in a doorway). */
+const INDOOR_ROOM = 0.2;
+/** How far before a door whoever goes in waits while someone comes out of it, and for how long at most (seconds). */
+const DOOR_WAIT = 0.6;
+const DOOR_PATIENCE = 10;
 /** Walking pace in cells a second: on open land, on a road (a tenth faster), and indoors. */
 const PACE = 1;
 const ROAD_PACE = 1.1 * PACE;
@@ -147,9 +172,10 @@ export interface Walker {
   x: number;
   y: number;
   job: Job;
-  /** Carrying goods. */
+  /** Carrying goods, or a log. */
   carry: boolean;
-  /** Building, or working a field. */
+  log: boolean;
+  /** Building, working a field or felling a tree. */
   work: boolean;
   /** Fades in when they first appear. */
   alpha: number;
@@ -171,7 +197,7 @@ export interface HomeSite {
 export interface TownView {
   /** Everyone, out of doors and in. */
   walkers: Walker[];
-  /** Work under way: a cell of road or a field by its cell, a farm by its north-west cell → share done (0–1). */
+  /** Work under way: a cell of road or a field by its cell, a farm or sawmill by its north-west cell → share done (0–1). */
   progress: Map<number, number>;
   /** Homes the builders will put up, and how far along they are. */
   homeSites: HomeSite[];
@@ -196,7 +222,8 @@ type Then =
   | { kind: 'idle'; stay: number }
   | { kind: 'tend'; stay: number }
   | { kind: 'pickup' }
-  | { kind: 'drop' };
+  | { kind: 'drop' }
+  | { kind: 'chop'; cell: number };
 
 interface Walk {
   kind: 'walk';
@@ -218,6 +245,7 @@ type Doing =
   | { kind: 'inside'; building: number; until: number }
   | { kind: 'idle'; until: number }
   | { kind: 'tend'; until: number }
+  | { kind: 'chop'; cell: number; until: number }
   | { kind: 'build'; site: string };
 
 interface Person {
@@ -228,15 +256,21 @@ interface Person {
   seen: Job;
   /** A home (its north-west cell), or HALL. */
   home: number;
-  /** The farm (its north-west cell) a worker works on, or -1. */
+  /** The farm or sawmill (its north-west cell) whose slot a worker fills, or -1. */
   farm: number;
   x: number;
   y: number;
-  /** Way they face, and their drawn sideways step off the line they walk (to the right, so people pass each other). */
+  /**
+   * Way they face; how far they keep to the side of the line they walk
+   * (right of it positive), to pass others; and that step drawn.
+   */
   dx: number;
   dy: number;
+  side: number;
   ox: number;
   oy: number;
+  /** Seconds they have been held up by others. */
+  held: number;
   /** How far others have pushed them aside (drawn only). */
   cx: number;
   cy: number;
@@ -248,6 +282,8 @@ interface Person {
   place: number;
   spot: number;
   carry: boolean;
+  /** Carrying a log from a tree they felled to their sawmill. */
+  log: boolean;
   /** Trips since they last rested (carriers), and whether they come from work (workers). */
   loops: number;
   worked: boolean;
@@ -255,7 +291,7 @@ interface Person {
 }
 
 interface Site {
-  kind: 'road' | 'home' | 'farm' | 'field';
+  kind: 'road' | 'home' | 'farm' | 'sawmill' | 'field';
   /** The cell (road, a field) or the north-west cell (a building), and its size in cells. */
   anchor: number;
   dc: number;
@@ -281,7 +317,18 @@ export interface TownData {
   jobs: Partial<Jobs> | null;
   /** When the country was founded (server milliseconds), if known. */
   founded: number | null;
+  /** Trees felled on each cell of the hall's square, if any were. */
+  felled?: Uint8Array | null;
+  /** Workers wanted in each working building's slots, by its north-west cell. */
+  staff?: Map<number, number> | null;
 }
+
+/** Where trees grow: how many on a cell of the map, and what the owner's browser does when one is felled. */
+export interface Woods {
+  grown(col: number, row: number): number;
+  felled(index: number, grown: number): void;
+}
+const NO_WOODS: Woods = { grown: () => 0, felled: () => {} };
 
 const siteKey = (kind: Site['kind'], anchor: number, w = 1, h = 1) => `${kind}:${anchor}:${w}x${h}`;
 
@@ -311,12 +358,21 @@ export class Town {
   private rand: () => number;
   private jeep: JeepPlan | null = null;
   private skipped = false;
+  /** Trees per cell: how many grow there (where nothing is built), and how many still stand. */
+  private grownAt = new Uint8Array(ZONE_CELLS);
+  private wood = new Uint8Array(ZONE_CELLS);
+  /** Trees felled here and not yet in the database: per cell, how many, the database's count then, and when. */
+  private cuts = new Map<number, { n: number; base: number; at: number }>();
+  /** Tree cells a sawmill worker is felling (or on the way to), by who; and cells left for a while, out of reach. */
+  private chops = new Map<number, number>();
+  private skipTrees = new Map<number, number>();
 
   constructor(
     readonly hall: { key: string; col: number; row: number },
     readonly owner: boolean,
     private readonly code: (col: number, row: number) => number,
     private readonly onComplete: (changes: CellChange[]) => void = () => {},
+    private readonly woods: Woods = NO_WOODS,
   ) {
     this.rand = random(hashString(hall.key));
     this.ground = groundOf(hall, null, code);
@@ -329,11 +385,12 @@ export class Town {
 
   /** Brings the town in line with its country's data and the land under it. */
   sync(data: TownData, landVersion: number): void {
-    const changed = data.zones !== this.data.zones || landVersion !== this.landVersion;
+    const changed = data.zones !== this.data.zones || (data.felled ?? null) !== (this.data.felled ?? null) || landVersion !== this.landVersion;
     this.data = data;
     if (!changed) return;
     this.landVersion = landVersion;
-    this.ground = groundOf(this.hall, data.zones, this.code);
+    this.countTrees();
+    this.ground = groundOf(this.hall, data.zones, this.code, (i) => this.wood[i]);
     this.version++;
     const zones = data.zones;
     const layout = (this.layout = layoutOf(zones));
@@ -348,6 +405,7 @@ export class Town {
       sites.set(key, this.sites.get(key) ?? { kind, anchor, dc, dr, w, h, seconds, progress: 0, by: [], room, doneAt: 0, skipUntil: 0, farm });
     };
     for (const b of layout.buildings) {
+      if (b.kind === 'sawmill' && b.planned) keep('sawmill', b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
       if (b.kind !== 'farm') continue;
       if (b.planned) keep('farm', b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
       else this.fields.set(b.anchor, { marked: [], sown: [] });
@@ -388,6 +446,39 @@ export class Town {
     this.house();
   }
 
+  /** How many trees grow and stand on each cell, from the land, the zones and the felled trees. */
+  private countTrees(): void {
+    const zones = this.data.zones;
+    const felled = this.data.felled ?? null;
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const [dc, dr] = cellAt(i);
+      const zone = zones ? zones[i] : 0;
+      const grown = zone === 0 && dc * dc + dr * dr <= TERRITORY_R2 ? this.woods.grown(this.hall.col + dc, this.hall.row + dr) : 0;
+      this.grownAt[i] = standing(grown, dc, dr, zone, 0);
+      this.wood[i] = standing(grown, dc, dr, zone, felled ? felled[i] : 0);
+    }
+    // Trees felled here that the database has counted by now.
+    for (const [i, cut] of this.cuts) if ((felled ? felled[i] : 0) >= cut.base + cut.n) this.cuts.delete(i);
+  }
+
+  /** Trees standing on a cell now, the ones just felled here aside. */
+  treesAt(i: number): number {
+    const cut = this.cuts.get(i);
+    if (cut && this.clock - cut.at > CONFIRM_SECONDS) this.cuts.delete(i);
+    const felled = this.data.felled ? this.data.felled[i] : 0;
+    const pending = cut && this.cuts.has(i) ? Math.max(0, cut.base + cut.n - felled) : 0;
+    return Math.max(0, this.wood[i] - pending);
+  }
+
+  /** Trees still standing within reach of the sawmill at `anchor`. */
+  treesNear(anchor: number): number {
+    const mill = this.building(anchor);
+    if (!mill || mill.kind !== 'sawmill') return 0;
+    let n = 0;
+    for (const i of sawReach(this.data.zones, mill)) n += this.treesAt(i);
+    return n;
+  }
+
   /** Steps the town forward to `nowMs` (server milliseconds). */
   advance(nowMs: number): void {
     if (!this.started) {
@@ -407,6 +498,7 @@ export class Town {
       this.plans = 0;
       this.settle(nowMs);
       for (const p of this.people) this.step(p, h);
+      this.steer(h);
       this.makeRoom(h);
     }
   }
@@ -442,7 +534,8 @@ export class Town {
         y: p.y + p.oy + p.cy,
         job: p.job,
         carry: p.carry,
-        work: p.doing.kind === 'build' || p.doing.kind === 'tend',
+        log: p.log,
+        work: p.doing.kind === 'build' || p.doing.kind === 'tend' || p.doing.kind === 'chop',
         alpha: p.alpha,
         inside: Math.min(1, this.depth(p.x, p.y) / 0.12),
         bob: moving ? Math.abs(Math.sin(p.walked * Math.PI * 2.4)) * Math.min(1, p.speed / PACE) : 0,
@@ -474,13 +567,15 @@ export class Town {
     return { living, in: inside };
   }
 
-  /** Whether someone works on the farm at `anchor` now. */
-  farmWorker(anchor: number): boolean {
-    return this.people.some((p) => p.farm === anchor && p.job === WORKERS);
+  /** How many workers fill the slots of the farm or sawmill at `anchor` now. */
+  workersAt(anchor: number): number {
+    let n = 0;
+    for (const p of this.people) if (p.farm === anchor && p.job === WORKERS) n++;
+    return n;
   }
 
-  /** Everyone by id: where they are, their job and the one they are given, their home and farm, and whether they are indoors (for tests). */
-  snapshot(): { id: number; x: number; y: number; job: Job; want: Job; home: number; farm: number; inside: boolean; work: boolean }[] {
+  /** Everyone by id: where they are, their job and the one they are given, their home and workplace, and whether they are indoors (for tests). */
+  snapshot(): { id: number; x: number; y: number; job: Job; want: Job; home: number; farm: number; inside: boolean; work: boolean; chop: number; log: boolean }[] {
     return this.people.map((p) => ({
       id: p.id,
       x: p.x,
@@ -490,7 +585,9 @@ export class Town {
       home: p.home,
       farm: p.farm,
       inside: this.depth(p.x, p.y) > 0,
-      work: p.doing.kind === 'build' || p.doing.kind === 'tend',
+      work: p.doing.kind === 'build' || p.doing.kind === 'tend' || p.doing.kind === 'chop',
+      chop: p.doing.kind === 'chop' ? p.doing.cell : -1,
+      log: p.log,
     }));
   }
 
@@ -531,7 +628,8 @@ export class Town {
   private planJeep(nowMs: number): void {
     const founded = this.data.founded;
     if (founded === null || nowMs - founded > 30_000) return;
-    this.jeep = planJeep(this.ground, hashString(this.hall.key));
+    // Through the woods if there is no other way.
+    this.jeep = planJeep(this.ground, hashString(this.hall.key)) ?? planJeep(groundOf(this.hall, this.data.zones, this.code), hashString(this.hall.key));
   }
 
   /** Brings in the founders as they arrive, has people take on the jobs they are given, and sends workers to the farms that want them. */
@@ -547,7 +645,7 @@ export class Town {
     }
     if (added) this.house();
     this.assign(jobCounts(target, this.data.jobs));
-    this.farmHands();
+    this.staffing();
     for (const p of this.people) {
       if (p.want === p.seen) continue;
       p.seen = p.want;
@@ -589,32 +687,54 @@ export class Town {
     }
   }
 
-  /** Workers for the farms the player gave one: the first workers there are, one a farm, those already on a farm staying there. */
-  private farmHands(): void {
-    const farms = this.layout.buildings.filter((b) => b.kind === 'farm' && b.worked && !b.planned).map((b) => b.anchor);
+  /** Workers wanted in the slots of each built farm and sawmill: as the player set them, or one on a farm given its worker the old way. */
+  private slots(): { anchor: number; want: number }[] {
+    const staff = this.data.staff;
+    const out: { anchor: number; want: number }[] = [];
+    for (const b of this.layout.buildings) {
+      if ((b.kind !== 'farm' && b.kind !== 'sawmill') || b.planned) continue;
+      const want = Math.min(SLOTS, staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+      if (want > 0) out.push({ anchor: b.anchor, want });
+    }
+    return out;
+  }
+
+  /**
+   * Fills the slots of the farms and sawmills with workers: those already in
+   * a slot stay there while it is wanted, and the rest go to the slots still
+   * empty, building by building.
+   */
+  private staffing(): void {
+    const posts = this.slots();
+    const want = new Map(posts.map((s) => [s.anchor, s.want]));
+    const filled = new Map<number, number>();
     const workers = this.people.filter((p) => p.job === WORKERS);
-    const left = new Set(farms);
     const hands = new Map<Person, number>();
     for (const p of workers) {
-      if (left.has(p.farm)) {
+      const n = filled.get(p.farm) ?? 0;
+      if (n < (want.get(p.farm) ?? 0)) {
         hands.set(p, p.farm);
-        left.delete(p.farm);
+        filled.set(p.farm, n + 1);
       }
     }
-    for (const p of workers) {
-      if (hands.has(p) || !left.size) continue;
-      const farm = left.values().next().value as number;
-      hands.set(p, farm);
-      left.delete(farm);
+    for (const post of posts) {
+      for (const p of workers) {
+        if ((filled.get(post.anchor) ?? 0) >= post.want) break;
+        if (hands.has(p)) continue;
+        hands.set(p, post.anchor);
+        filled.set(post.anchor, (filled.get(post.anchor) ?? 0) + 1);
+      }
     }
     for (const p of this.people) {
       const farm = hands.get(p) ?? -1;
       if (farm === p.farm) continue;
       p.farm = farm;
-      // Off a field of another farm, or off to the new one.
+      p.log = false;
+      // Off a field of another farm or a tree of another sawmill, or off to the new workplace.
       const d = p.doing;
       const site = d.kind === 'build' ? this.sites.get(d.site) : d.kind === 'walk' && d.then.kind === 'build' ? this.sites.get(d.then.site) : undefined;
-      if (site?.kind === 'field' || d.kind === 'tend' || (d.kind === 'idle' && p.job === WORKERS)) {
+      const chopping = d.kind === 'chop' || (d.kind === 'walk' && d.then.kind === 'chop');
+      if (site?.kind === 'field' || chopping || d.kind === 'tend' || (d.kind === 'idle' && p.job === WORKERS)) {
         this.release(p);
         this.idle(p, 0.2 + this.rand() * 0.5);
       }
@@ -625,6 +745,7 @@ export class Town {
   private change(p: Person): void {
     p.job = p.want;
     p.carry = false;
+    p.log = false;
     p.loops = 0;
     p.worked = false;
     this.release(p);
@@ -661,8 +782,10 @@ export class Town {
       y: 0,
       dx: 0,
       dy: 1,
+      side: 0,
       ox: 0,
       oy: 0,
+      held: 0,
       cx: 0,
       cy: 0,
       speed: 0,
@@ -671,6 +794,7 @@ export class Town {
       place: NOWHERE,
       spot: -1,
       carry: false,
+      log: false,
       loops: 0,
       worked: false,
       alpha: 1,
@@ -694,12 +818,13 @@ export class Town {
     return p;
   }
 
-  /** Lets go of the building site or field a person had. */
+  /** Lets go of the building site, field or tree a person had. */
   private release(p: Person): void {
     for (const site of this.sites.values()) {
       const k = site.by.indexOf(p.id);
       if (k >= 0) site.by.splice(k, 1);
     }
+    for (const [cell, id] of this.chops) if (id === p.id) this.chops.delete(cell);
   }
 
   // What people do
@@ -717,6 +842,13 @@ export class Town {
       case 'tend':
         if (this.clock >= d.until) this.think(p);
         break;
+      case 'chop':
+        if (this.treesAt(d.cell) <= 0 || this.chops.get(d.cell) !== p.id) {
+          // Felled already (or let go): on to the next.
+          this.chops.delete(d.cell);
+          this.think(p);
+        } else if (this.clock >= d.until) this.fell(p, d.cell);
+        break;
       case 'build': {
         const site = this.sites.get(d.site);
         if (!site || !site.by.includes(p.id) || site.doneAt) {
@@ -733,17 +865,31 @@ export class Town {
       }
       case 'walk':
         this.move(p, d, h);
-        if (p.doing === d && d.goal >= 0) {
-          // Out of doors they keep to the right of the way they walk, each a little differently, so people going the same way do not cover each other.
-          const side = 0.06 + ((p.id * 0.618) % 1) * 0.1;
-          tx = -p.dy * side;
-          ty = p.dx * side;
+        if (p.doing === d) {
+          // They keep to one side of the way they walk, as far as there is room (see steer).
+          tx = -p.dy * p.side;
+          ty = p.dx * p.side;
         }
         break;
     }
-    const k = Math.min(1, h * 5);
+    if (p.doing.kind !== 'walk') p.side = 0;
+    const k = Math.min(1, h * 6);
     p.ox += (tx - p.ox) * k;
     p.oy += (ty - p.oy) * k;
+  }
+
+  /** A sawmill worker felled the tree they were at: counted (by the owner's browser), and the log goes to the sawmill. */
+  private fell(p: Person, cell: number): void {
+    this.chops.delete(cell);
+    const felled = this.data.felled ? this.data.felled[cell] : 0;
+    const cut = this.cuts.get(cell);
+    if (cut) {
+      cut.n++;
+      cut.at = this.clock;
+    } else this.cuts.set(cell, { n: 1, base: felled, at: this.clock });
+    if (this.owner) this.woods.felled(cell, this.grownAt[cell]);
+    p.log = true;
+    this.think(p);
   }
 
   /** A building site or field is done: the owner's browser stores what now stands there. */
@@ -756,6 +902,7 @@ export class Town {
     if (site.kind === 'road') changes.push({ index: site.anchor, from: ROAD_PLAN, to: ROAD });
     else if (site.kind === 'field') changes.push({ index: site.anchor, from: FIELD, to: FIELD_SOWN });
     else if (site.kind === 'farm') changes.push({ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 2 });
+    else if (site.kind === 'sawmill') changes.push({ index: site.anchor, from: SAWMILL_PLAN, to: SAWMILL });
     else {
       for (const i of footprint(site.anchor, site.w, site.h) ?? []) {
         changes.push({ index: i, from: RESIDENTIAL, to: i === site.anchor ? homeKind(site.w, site.h) : HOME_PART });
@@ -769,13 +916,12 @@ export class Town {
     const indoors = walk.then.kind === 'stay' || walk.then.kind === 'out';
     let target = indoors ? INDOOR_PACE : cell >= 0 && this.ground.cost[cell] === COST_ROAD ? ROAD_PACE : PACE;
     // Easing off over the last few steps, and speeding up gently from a standstill.
-    const [nx, ny] = walk.path[Math.min(walk.at, walk.path.length - 1)];
-    const rest = Math.hypot(nx - p.x, ny - p.y) + walk.tail[Math.min(walk.at, walk.path.length - 1)];
-    target *= Math.min(1, 0.35 + rest / 0.5);
-    // Slower behind someone in the way.
-    target *= this.wayAhead(p);
+    target *= Math.min(1, 0.35 + this.toGo(p, walk) / 0.5);
+    // Slower, or waiting, for whoever is in the way (see steer).
+    target *= this.slow.get(p.id) ?? 1;
     p.speed += (target - p.speed) * Math.min(1, h * 5);
-    let left = Math.max(0.05, p.speed) * h;
+    // Creeping on at the least, unless they wait for someone.
+    let left = Math.max((this.slow.get(p.id) ?? 1) < 0.05 ? 0 : 0.05, p.speed) * h;
     while (left > 1e-6 && walk.at < walk.path.length) {
       const [x, y] = walk.path[walk.at];
       const dx = x - p.x;
@@ -812,27 +958,139 @@ export class Town {
     if (walk.at >= walk.path.length) this.arrive(p, walk.then);
   }
 
+  /** How much each walker is held up by others, by id (missing: not at all): set by steer, used by move. */
+  private readonly slow = new Map<number, number>();
+
   /**
-   * How freely a person can walk on (1 clear, down to 0.3): someone standing
-   * or slower right in front of them holds them up until they get round.
+   * People see each other coming and make way, each by what they see, the
+   * same rules for everyone so two who meet agree. For whoever they would run
+   * into soonest within LOOK_AHEAD seconds: coming head on, both keep right;
+   * standing in the way, or walking the same way slower than people walk,
+   * they are passed on the side with more room (or followed, when there is
+   * none); crossing, whoever has the other coming from their right lets them
+   * go first. Doorways have no room to pass: whoever goes in waits a little
+   * before the door, to its side, while someone comes out of it, and whoever
+   * comes out waits inside for someone who has just come in. Nobody waits
+   * longer than PATIENCE (at a door, DOOR_PATIENCE).
    */
-  private wayAhead(p: Person): number {
-    let k = 1;
-    const px = p.x + p.ox + p.cx;
-    const py = p.y + p.oy + p.cy;
-    for (const q of this.people) {
-      if (q === p || q.alpha < 0.05) continue;
-      const rx = q.x + q.ox + q.cx - px;
-      const ry = q.y + q.oy + q.cy - py;
-      const along = rx * p.dx + ry * p.dy;
-      if (along <= 0 || along > 0.45) continue;
-      if (Math.abs(rx * p.dy - ry * p.dx) > PERSONAL_SPACE * 0.8) continue;
-      // Someone ahead going the same way at least as fast is no hindrance.
-      const going = q.doing.kind === 'walk' && q.speed > 0.05;
-      if (going && q.dx * p.dx + q.dy * p.dy > 0.5 && q.speed >= p.speed * 0.9) continue;
-      k = Math.min(k, Math.max(0.3, (along - PERSONAL_SPACE * 0.8) / 0.25));
+  private steer(h: number): void {
+    const people = this.people;
+    this.slow.clear();
+    const n = people.length;
+    const depth = people.map((p) => this.depth(p.x, p.y));
+    // Who is coming out of a door: the point in front of it their walk ends at.
+    const leaving: Point[] = [];
+    for (const q of people) if (q.doing.kind === 'walk' && q.doing.then.kind === 'out' && q.alpha >= 0.05) leaving.push(q.doing.end);
+    for (let i = 0; i < n; i++) {
+      const p = people[i];
+      const d = p.doing;
+      if (d.kind !== 'walk' || p.alpha < 0.05) continue;
+      const inside = depth[i] > 0;
+      const outdoors = d.goal >= 0 && !inside;
+      // Room to step aside: plenty out of doors, a little well inside a building, none in a doorway.
+      const room = outdoors ? SIDE_ROOM : Math.max(0, Math.min(INDOOR_ROOM, depth[i] - 0.25));
+      // By habit a little to the right of the way, each a bit differently, so people going the same way do not cover each other.
+      const habit = outdoors ? 0.06 + ((p.id * 0.618) % 1) * 0.1 : 0;
+      // Held up at a door (1: not at all), and by whoever they would run into soonest.
+      let kDoor = 1;
+      let door = false;
+      if (d.then.kind === 'enter' && leaving.length) {
+        // Going in where someone is coming out: they wait a little before the door, to its side, until whoever it is is out.
+        const [ex, ey] = d.end;
+        if (leaving.some(([x, y]) => Math.abs(x - ex) < 0.02 && Math.abs(y - ey) < 0.02)) {
+          const rest = this.toGo(p, d);
+          if (rest < DOOR_WAIT + 1) {
+            kDoor = Math.max(0, Math.min(1, (rest - DOOR_WAIT) / 0.35));
+            door = true;
+          }
+        }
+      }
+      const out = d.then.kind === 'out';
+      const ux = p.dx;
+      const uy = p.dy;
+      const px = p.x + p.ox + p.cx;
+      const py = p.y + p.oy + p.cy;
+      // Their speed now, to see who they would run into, and the pace people walk here, to tell who walks slower.
+      const pace = Math.max(p.speed, 0.5 * PACE);
+      const usual = inside ? INDOOR_PACE : PACE;
+      let want = habit;
+      let kWay = 1;
+      let soonest = Infinity;
+      for (let j = 0; j < n; j++) {
+        const q = people[j];
+        if (j === i || q.alpha < 0.05 || depth[j] > 0 !== inside) continue;
+        const qx = q.x + q.ox + q.cx - px;
+        const qy = q.y + q.oy + q.cy - py;
+        const d2 = qx * qx + qy * qy;
+        if (d2 > 2.6) continue;
+        const ahead = qx * ux + qy * uy;
+        // Whoever is behind them minds them, not the other way round.
+        if (ahead < -0.05) continue;
+        const qd = q.doing;
+        const moving = qd.kind === 'walk' && q.speed > 0.05;
+        const dist = Math.sqrt(d2);
+        // Coming out, with someone who has just come in through the doorway on their way: they wait for them to get by.
+        if (out && qd.kind === 'walk' && qd.then.kind === 'stay' && dist < 1.3) {
+          const [sx, sy] = qd.path[0];
+          if (Math.hypot(q.x - sx, q.y - sy) < 1.2) {
+            kDoor = Math.min(kDoor, Math.max(0, Math.min(1, (dist - PASSING - 0.1) / 0.35)));
+            continue;
+          }
+        }
+        const vx = ux * pace - (moving ? q.dx * q.speed : 0);
+        const vy = uy * pace - (moving ? q.dy * q.speed : 0);
+        const vv = vx * vx + vy * vy;
+        const t = vv > 1e-6 ? Math.min(LOOK_AHEAD, Math.max(0, (qx * vx + qy * vy) / vv)) : 0;
+        const mx = qx - vx * t;
+        const my = qy - vy * t;
+        // They would pass clear of each other anyway.
+        if (mx * mx + my * my >= PASSING * PASSING || t >= soonest) continue;
+        soonest = t;
+        const across = qx * -uy + qy * ux; // how far to the right of them the other is
+        const facing = moving ? q.dx * ux + q.dy * uy : 0;
+        want = habit;
+        kWay = 1;
+        if (moving && facing < -0.3) {
+          // Head on: both keep right.
+          want = Math.max(want, PASSING / 2 + 0.03);
+        } else if (!moving || (facing > 0.5 && q.speed < usual * 0.85)) {
+          // In the way: round them on the side they leave more room, or behind them while there is no room.
+          const at = across + p.side; // the other's place across the way they walk
+          want = at >= 0 ? at - PASSING : at + PASSING;
+          if (Math.abs(want) > room) {
+            want = Math.sign(want) * room;
+            kWay = Math.max(0, Math.min(1, (dist - PASSING) / 0.4));
+          }
+        } else if (facing <= 0.5 && across > 0) {
+          // Crossing, the other coming from their right: they go first.
+          kWay = Math.max(0.15, Math.min(1, (dist - PASSING) / 0.7));
+        }
+      }
+      // Waiting by a door they stand to its side, out of the way of whoever comes out.
+      if (door) want = SIDE_ROOM;
+      let k = Math.min(kDoor, kWay);
+      if (k < 0.3) p.held += h;
+      else p.held = Math.max(0, p.held - h);
+      const patience = door && kDoor <= kWay ? DOOR_PATIENCE : PATIENCE;
+      if (p.held > patience) {
+        // Waited long enough: on they go, squeezing by.
+        k = 1;
+        if (p.held > patience + 1.5) p.held = 0;
+      }
+      if (k < 1) this.slow.set(p.id, k);
+      want = Math.max(-room, Math.min(room, want));
+      // No room (a doorway): straight onto the line they walk.
+      p.side = Math.max(-room, Math.min(room, p.side));
+      const most = SIDE_PACE * h;
+      p.side += Math.max(-most, Math.min(most, want - p.side));
     }
-    return k;
+  }
+
+  /** How far a walker still has to go to the end of their walk. */
+  private toGo(p: Person, walk: Walk): number {
+    const at = Math.min(walk.at, walk.path.length - 1);
+    const [nx, ny] = walk.path[at];
+    return Math.hypot(nx - p.x, ny - p.y) + walk.tail[at];
   }
 
   /**
@@ -910,6 +1168,8 @@ export class Town {
           this.idle(p, 1);
           break;
         }
+        // A log brought to the sawmill goes on its pile.
+        if (b?.kind === 'sawmill') p.log = false;
         // In through the door to a free place inside.
         const spot = this.takeSpot(p, then.building);
         let path: Point[];
@@ -941,6 +1201,14 @@ export class Town {
       case 'tend':
         p.speed = 0;
         p.doing = { kind: 'tend', until: this.clock + then.stay };
+        break;
+      case 'chop':
+        p.speed = 0;
+        if (this.treesAt(then.cell) > 0 && this.chops.get(then.cell) === p.id) p.doing = { kind: 'chop', cell: then.cell, until: this.clock + CHOP_TREE };
+        else {
+          if (this.chops.get(then.cell) === p.id) this.chops.delete(then.cell);
+          this.think(p);
+        }
         break;
       case 'pickup':
         p.carry = true;
@@ -1049,7 +1317,12 @@ export class Town {
         return;
       }
       case WORKERS: {
-        if (p.farm >= 0 && this.farmWork(p, r)) return;
+        const post = p.farm >= 0 ? this.building(p.farm) : null;
+        if (post?.kind === 'farm' && this.farmWork(p, r)) return;
+        if (post?.kind === 'sawmill') {
+          this.sawWork(p, post);
+          return;
+        }
         if (p.worked) {
           p.worked = false;
           this.rest(p, 8 + this.rand() * 5);
@@ -1104,6 +1377,57 @@ export class Town {
     }
     if (!this.go(p, this.doorCell(farm), frontOf(farm), { kind: 'enter', building: farm.anchor, stay: 10 + this.rand() * 6 })) this.stroll(p, 3);
     return true;
+  }
+
+  /**
+   * A day at the sawmill: felling the trees around it one by one, nearest
+   * first, and carrying each log in; once none are left in reach, working in
+   * the shed, with a rest at home now and then.
+   */
+  private sawWork(p: Person, mill: Building): void {
+    if (p.log) {
+      if (this.go(p, this.doorCell(mill), frontOf(mill), { kind: 'enter', building: mill.anchor, stay: 2 + this.rand() * 2 })) return;
+      p.log = false;
+    }
+    const tree = this.pickTree(p, mill);
+    if (tree >= 0) {
+      this.chops.set(tree, p.id);
+      if (this.go(p, tree, jitter(middle(tree), this.rand, 0.3), { kind: 'chop', cell: tree })) return;
+      // No way there: left for a while.
+      this.chops.delete(tree);
+      this.skipTrees.set(tree, this.clock + 20);
+      this.idle(p, 0.5);
+      return;
+    }
+    if (p.worked) {
+      p.worked = false;
+      this.rest(p, 8 + this.rand() * 5);
+      return;
+    }
+    p.worked = true;
+    if (!this.go(p, this.doorCell(mill), frontOf(mill), { kind: 'enter', building: mill.anchor, stay: 10 + this.rand() * 6 })) this.stroll(p, 3);
+  }
+
+  /** The cell of standing trees nearest a sawmill that no other worker has taken, or -1. */
+  private pickTree(p: Person, mill: Building): number {
+    const cx = mill.dc + mill.w / 2;
+    const cy = mill.dr + mill.h / 2;
+    let best = -1;
+    let bestD = Infinity;
+    for (const i of sawReach(this.data.zones, mill)) {
+      if (this.treesAt(i) <= 0) continue;
+      const by = this.chops.get(i);
+      if (by !== undefined && by !== p.id) continue;
+      if ((this.skipTrees.get(i) ?? 0) > this.clock) continue;
+      const [x, y] = middle(i);
+      // Nearest the sawmill, and a little nearer the worker.
+      const d = Math.hypot(x - cx, y - cy) + 0.3 * Math.hypot(x - p.x, y - p.y);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
   }
 
   /** Sets off to work on a site just taken; false (and the site left for a while) when it cannot be reached. */
@@ -1257,12 +1581,17 @@ export class Sim {
   constructor(
     private readonly code: (col: number, row: number) => number,
     private readonly onComplete: (hallKey: string, changes: CellChange[]) => void,
+    private readonly grown: (col: number, row: number) => number = () => 0,
+    private readonly onFell: (hallKey: string, index: number, grown: number) => void = () => {},
   ) {}
 
   town(hall: { key: string; col: number; row: number }, owner: boolean): Town {
     let town = this.towns.get(hall.key);
     if (!town || town.owner !== owner || town.hall.col !== hall.col || town.hall.row !== hall.row) {
-      town = new Town(hall, owner, this.code, (changes) => this.onComplete(hall.key, changes));
+      town = new Town(hall, owner, this.code, (changes) => this.onComplete(hall.key, changes), {
+        grown: this.grown,
+        felled: (index, grown) => this.onFell(hall.key, index, grown),
+      });
       this.towns.set(hall.key, town);
     }
     return town;

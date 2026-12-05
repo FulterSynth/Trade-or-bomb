@@ -10,8 +10,10 @@
 //   to touch;
 // - a player marks zones and plans roads only around their own town halls,
 //   paying ROAD_COST gold for each new cell of road in the same write;
-// - builders finish planned road, homes and farms one at a time, and a farm's
-//   worker sows its fields one cell at a time;
+// - builders finish planned road, homes, farms and sawmills one at a time, and
+//   a farm's workers sow its fields one cell at a time;
+// - trees are felled one at a time, only where a sawmill stands, and never
+//   come back; a working building's slots take 0 to SLOTS workers;
 // - gold only ever goes down (by building), and jobs are whole numbers;
 // - only the admin player may wipe the map.
 import { writeFileSync } from 'node:fs';
@@ -19,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { ADMIN_NICK, CHUNK_COLS, CHUNK_ROWS, CLAIM_CHUNK, MIN_HALL_DIST2, START_GOLD } from '../src/config';
 import { nickToEmail } from '../src/nick';
 import { MAX_PEOPLE } from '../src/people';
-import { ROAD_COST, ZONE_CELLS } from '../src/zones';
+import { ROAD_COST, SLOTS, ZONE_CELLS } from '../src/zones';
 
 const C = CLAIM_CHUNK;
 const admin = `auth != null && auth.token.email === '${nickToEmail(ADMIN_NICK)}'`;
@@ -74,14 +76,26 @@ const oldRoads = roads('data.val()');
  * zones string, and per write at most one more cell of built road ('3'), one
  * more home ('5'–'8', by the cell in its north-west corner) with up to three
  * more cells of homes ('9', the rest of a 2 × 2 home), one more built farm
- * ('c'–'f', with its worker or without) and one more sown field ('h').
+ * or sawmill ('c'–'f' a farm, with its worker or without, 'k' a sawmill) and
+ * one more sown field ('h').
  */
 const grows = (chars: string[], most: number) => {
   const now = countAll('newData.val()', chars);
   const before = countAll('data.val()', chars);
   return `((!data.exists() && ${now} === 0) || (data.exists() && ${now} <= ${before} + ${most}))`;
 };
-const builtOneByOne = [grows(['3'], 1), grows(['5', '6', '7', '8'], 1), grows(['9'], 3), grows(['c', 'd', 'e', 'f'], 1), grows(['h'], 1)].join(' && ');
+const builtOneByOne = [grows(['3'], 1), grows(['5', '6', '7', '8'], 1), grows(['9'], 3), grows(['c', 'd', 'e', 'f', 'k'], 1), grows(['h'], 1)].join(' && ');
+
+/** Trees felled in a forest string: each cell's digit is how many. */
+const felled = (s: string) => `(${count(s, '1')} + 2 * ${count(s, '2')} + 3 * ${count(s, '3')} + 4 * ${count(s, '4')})`;
+const newFelled = felled('newData.val()');
+const oldFelled = felled('data.val()');
+/** One tree a write, and none come back. */
+const fellOneByOne = `((!data.exists() && ${newFelled} <= 1) || (data.exists() && ${newFelled} >= ${oldFelled} && ${newFelled} <= ${oldFelled} + 1))`;
+/** The owner of a hall writes for it. */
+const ownHall = "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid";
+/** The hall's zones hold a built sawmill ('k'). */
+const hasSawmill = "root.child('zones/' + $uid + '/' + $hall).exists() && root.child('zones/' + $uid + '/' + $hall).val().contains('k')";
 const newGold = "newData.parent().parent().parent().child('countries/' + $uid + '/gold').val()";
 const oldGold = "root.child('countries/' + $uid + '/gold').val()";
 /** New road is paid for in the same write: gold goes down by ROAD_COST a cell. Clearing road gives nothing back. */
@@ -145,14 +159,41 @@ const rules = {
     // 0 none, 1 residential, 2 commercial, 3 road, 4 planned road, 5–8 a home of
     // 1 × 1, 2 × 1, 1 × 2 or 2 × 2 (its north-west cell), 9 the rest of a home,
     // a–b a planned farm, c–f a built farm (without or with its worker), g a
-    // marked field, h a sown field, i the rest of a farm.
+    // marked field, h a sown field, i the rest of a farm or sawmill, j a planned
+    // sawmill, k a built one.
     zones: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $uid: {
         $hall: {
-          '.write': `auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid`,
-          '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-9a-i]+$/) && (${roadsPaid}) && ${builtOneByOne}`,
+          '.write': ownHall,
+          '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-9a-k]+$/) && (${roadsPaid}) && ${builtOneByOne}`,
+        },
+      },
+    },
+    // forest/<uid>/<hall key>: per cell of the square around the hall, how many
+    // of its trees were felled ('0'-'4'), by the workers of its sawmills.
+    forest: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': `${ownHall} && ${hasSawmill}`,
+          '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-4]+$/) && ${fellOneByOne}`,
+        },
+      },
+    },
+    // staff/<uid>/<hall key>/a<cell>: workers wanted in the slots of the farm or
+    // sawmill whose north-west cell is <cell> (0 to SLOTS).
+    staff: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          $slot: {
+            '.validate': `$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= ${SLOTS}`,
+          },
         },
       },
     },

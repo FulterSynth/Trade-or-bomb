@@ -4,6 +4,7 @@ import {
   applyFarm,
   applyFields,
   applyRoads,
+  applySawmill,
   applyZones,
   cellsBetween,
   COMMERCIAL,
@@ -30,7 +31,11 @@ import {
   ROAD,
   ROAD_PLAN,
   roadCount,
+  SAW_REACH,
+  SAWMILL,
+  SAWMILL_PLAN,
   sameZones,
+  sawReach,
   withFarmBuilt,
   withHome,
   withoutFarm,
@@ -51,10 +56,15 @@ describe('zones', () => {
     const grid = new Uint8Array(ZONE_CELLS).map((_, i) => i % ZONE_KINDS);
     const text = encodeZones(grid);
     expect(text).toHaveLength(ZONE_CELLS);
-    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghi');
+    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghijk');
     expect(decodeZones(text)).toEqual(grid);
     expect(decodeZones(text.slice(1))).toBeNull();
-    for (const bad of ['j', 'A', '-', ' ']) expect(decodeZones(`${bad}${text.slice(1)}`)).toBeNull();
+    for (const bad of ['A', '-', ' ']) expect(decodeZones(`${bad}${text.slice(1)}`)).toBeNull();
+    // A kind from a newer version of the game reads as empty, and the rest of the grid stays.
+    const newer = decodeZones(`m${text.slice(1)}`);
+    expect(newer?.[0]).toBe(0);
+    expect(newer?.slice(1)).toEqual(grid.slice(1));
+    expect(decodeZones(`k${text.slice(1)}`)?.[0]).toBe(SAWMILL);
     expect(decodeZones(`4${text.slice(1)}`)?.[0]).toBe(ROAD_PLAN);
     expect(decodeZones(`5${text.slice(1)}`)?.[0]).toBe(HOME);
     expect(decodeZones(`h${text.slice(1)}`)?.[0]).toBe(FIELD_SOWN);
@@ -125,6 +135,33 @@ describe('zones', () => {
     expect(withoutFarm(built, anchor)).toEqual(built);
     // No road through a farm.
     expect(applyRoads(built, hall, [{ col: 1003, row: 495 }], false, 9, code).added).toBe(0);
+  });
+
+  it('plans a sawmill of 2 × 2 on open flat land, builds it, and fells trees around it', () => {
+    expect(applySawmill(null, hall, 999, 499, code)).toBeNull(); // over the town hall
+    expect(applySawmill(null, hall, 1009, 495, code)).toBeNull(); // into the lake
+    expect(applySawmill(null, hall, 1000, 509, code)).toBeNull(); // onto the mountains
+    const mill = applySawmill(null, hall, 1003, 494, code)!;
+    const anchor = zoneIndex(hall, 1003, 494);
+    expect(mill[anchor]).toBe(SAWMILL_PLAN);
+    expect(zoneCount(mill, FARM_PART)).toBe(3);
+    expect(layoutOf(mill).buildings[0]).toMatchObject({ kind: 'sawmill', w: 2, h: 2, planned: true });
+    expect(applySawmill(mill, hall, 1004, 495, code)).toBeNull(); // not over another
+    expect(applyFarm(mill, hall, 1002, 493, true, code)).toBeNull();
+    // Built by its builders, it cannot be called off; a planned one can.
+    const built = mill.slice();
+    built[anchor] = SAWMILL;
+    const b = layoutOf(built).buildings[0];
+    expect(b).toMatchObject({ kind: 'sawmill', planned: false });
+    expect(zoneCount(withoutFarm(mill, anchor), FARM_PART)).toBe(0);
+    expect(withoutFarm(built, anchor)).toEqual(built);
+    // Its workers fell trees up to SAW_REACH cells from it, in the territory, not on its own cells or anything marked.
+    const near = sawReach(built, b);
+    const side = 2 + 2 * SAW_REACH;
+    expect(near).toHaveLength(side * side - 4);
+    expect(near).not.toContain(anchor);
+    const zoned = applyZones(built, hall, { col0: 999, row0: 492, col1: 1000, row1: 492 }, RESIDENTIAL, false, code);
+    expect(sawReach(zoned, b)).toHaveLength(side * side - 6);
   });
 
   it('marks fields only near their farm, nearer to it than to any other', () => {

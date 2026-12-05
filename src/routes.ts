@@ -87,6 +87,8 @@ export function doorSide(hall: { col: number; row: number }, code: (col: number,
 export const COST_ROAD = 2;
 const COST_PLAN = 5;
 const COST_LAND = 6;
+/** Among trees: a little harder going than open land, so people keep to the open when it is no longer. */
+export const COST_WOOD = 7;
 /** Fields: people go round them rather than over the crops, when it is not far. */
 const COST_FIELD = 8;
 const COST_SLOPE = 9;
@@ -104,9 +106,16 @@ export interface Ground {
 
 /**
  * The ground of the square around a hall: `zones` says what stands where,
- * `code` what the land is (0 water, 1–3 flat land, 4–6 mountains).
+ * `code` what the land is (0 water, 1–3 flat land, 4–6 mountains), and
+ * `wood` how many trees stand on a cell (by index; a car cannot get through
+ * them).
  */
-export function groundOf(hall: { col: number; row: number }, zones: ZoneGrid | null, code: (col: number, row: number) => number): Ground {
+export function groundOf(
+  hall: { col: number; row: number },
+  zones: ZoneGrid | null,
+  code: (col: number, row: number) => number,
+  wood: (i: number) => number = () => 0,
+): Ground {
   const cost = new Uint8Array(ZONE_CELLS);
   const drive = new Uint8Array(ZONE_CELLS);
   const layout = layoutOf(zones);
@@ -125,11 +134,12 @@ export function groundOf(hall: { col: number; row: number }, zones: ZoneGrid | n
       drive[i] = flat ? 1 : 0;
     } else if (flat) {
       const b = layout.at[i] >= 0 ? layout.buildings[layout.at[i]] : null;
+      const trees = zone === 0 ? wood(i) : 0;
       if (b && !b.planned) cost[i] = COST_BUILT;
       else if (isField(zone)) cost[i] = COST_FIELD;
-      else cost[i] = COST_LAND;
+      else cost[i] = trees ? COST_WOOD : COST_LAND;
       // Residential plots are open land until a home stands on them; a planned farm's ground is already taken.
-      drive[i] = zone === 0 || zone === RESIDENTIAL ? 1 : 0;
+      drive[i] = (zone === 0 && !trees) || zone === RESIDENTIAL ? 1 : 0;
     }
   }
   return { cost, drive, door: DOORS[doorSide(hall, code)] };
@@ -236,7 +246,7 @@ export function clear(
   b: Point,
   startCell: number,
   endCell: number,
-  open: (c: number) => boolean = (c) => c === COST_LAND || c === COST_PLAN || c === COST_FIELD,
+  open: (c: number) => boolean = (c) => c === COST_LAND || c === COST_PLAN || c === COST_FIELD || c === COST_WOOD,
 ): boolean {
   const dx = b[0] - a[0];
   const dy = b[1] - a[1];

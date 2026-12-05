@@ -5,7 +5,34 @@ import { auth, db } from './firebase';
 import { emailToNick } from './nick';
 import { type Hall, claimChunk } from './territory';
 import type { CellChange, Jobs } from './people';
-import { decodeZones, encodeZones, kindChar, ROAD_COST, type ZoneGrid } from './zones';
+import { decodeZones, encodeZones, kindChar, ROAD_COST, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
+
+/** Felled trees per cell of a hall's square from their database string ('0'-'4' a cell); null when it is not one. */
+export function decodeFelled(text: unknown): Uint8Array | null {
+  if (typeof text !== 'string' || text.length !== ZONE_CELLS) return null;
+  const out = new Uint8Array(ZONE_CELLS);
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    const v = text.charCodeAt(i) - 48;
+    if (v < 0 || v > 4) return null;
+    out[i] = v;
+  }
+  return out;
+}
+
+/** A working building's slots as stored: anchor cell 512 is the key `a512`. */
+export const staffKey = (anchor: number) => `a${anchor}`;
+
+/** Workers wanted at each working building of a hall, by anchor, from the database (bad entries are skipped). */
+export function decodeStaff(value: unknown): Map<number, number> {
+  const out = new Map<number, number>();
+  if (!value || typeof value !== 'object') return out;
+  for (const [key, count] of Object.entries(value as Record<string, unknown>)) {
+    const anchor = /^a\d{1,4}$/.test(key) ? Number(key.slice(1)) : -1;
+    if (anchor < 0 || anchor >= ZONE_CELLS || typeof count !== 'number' || !Number.isInteger(count) || count < 0) continue;
+    out.set(anchor, Math.min(SLOTS, count));
+  }
+  return out;
+}
 
 /** A country as stored in the database under countries/<uid>. */
 export interface Country {
@@ -46,6 +73,14 @@ export class Game {
    * with zones are published; the rest of the game works without them.
    */
   zonesReady = false;
+  /** Trees felled on each cell of a hall's square, by `<owner uid>/<hall key>`. */
+  readonly forest = new Map<string, Uint8Array>();
+  private forestTexts = new Map<string, string>();
+  /** Workers wanted at each working building (by anchor), by `<owner uid>/<hall key>`. */
+  readonly staff = new Map<string, Map<number, number>>();
+  /** The rules let players keep felled trees and slots (false until published, like zonesReady). */
+  forestReady = false;
+  staffReady = false;
   /** How far the server's clock is ahead of this device's, in milliseconds. */
   private serverOffset = 0;
   private readonly listeners = new Set<() => void>();
@@ -92,6 +127,40 @@ export class Game {
     return this.zones.get(`${hall.uid}/${hall.key}`) ?? null;
   }
 
+  /** How many trees were felled on each cell of a hall's square, if any were. */
+  felledOf(hall: Hall): Uint8Array | null {
+    return this.forest.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** Workers wanted at each working building of a hall, by anchor (empty when none were set). */
+  staffOf(hall: Hall): Map<number, number> {
+    return this.staff.get(`${hall.uid}/${hall.key}`) ?? NO_STAFF;
+  }
+
+  /** Sets how many workers one of the player's working buildings wants (0 to SLOTS). */
+  async setStaff(hall: Hall, anchor: number, count: number): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    await set(ref(db, `staff/${user.uid}/${hall.key}/${staffKey(anchor)}`), Math.max(0, Math.min(SLOTS, Math.floor(count))));
+  }
+
+  /**
+   * A worker felled a tree on a cell of one of the player's halls (which grows
+   * `grown` trees): counts it, unless they are all felled already.
+   */
+  async fellTree(hall: Hall, index: number, grown: number): Promise<boolean> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.forestReady) return false;
+    const result = await runTransaction(ref(db, `forest/${user.uid}/${hall.key}`), (text: unknown) => {
+      const chars = typeof text === 'string' && text.length === ZONE_CELLS ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
+      const felled = Number(chars[index]) || 0;
+      if (felled >= grown || felled >= 4) return undefined;
+      chars[index] = String(felled + 1);
+      return chars.join('');
+    });
+    return result.committed;
+  }
+
   /** Stores the zones of one of the player's own halls. Rejects if the database says no. */
   async saveZones(hall: Hall, grid: ZoneGrid): Promise<void> {
     const user = this.user;
@@ -135,11 +204,6 @@ export class Game {
     });
   }
 
-  /** Puts a worker on one of the player's farms, or takes them off, by changing the farm's cell. */
-  async setFarmWorker(hall: Hall, anchor: number, from: number, to: number): Promise<void> {
-    await this.completeSite(hall, [{ index: anchor, from, to }]);
-  }
-
   /** Stores how many of the player's people do each job. */
   async saveJobs(jobs: Jobs): Promise<void> {
     const user = this.user;
@@ -166,9 +230,13 @@ export class Game {
     });
   }
 
-  /** Removes every country and town hall, and their zones. Only the admin is allowed to by the database rules. */
+  /** Removes every country and town hall, and their zones, felled trees and slots. Only the admin is allowed to by the database rules. */
   async wipe(): Promise<void> {
-    await update(ref(db), this.zonesReady ? { halls: null, countries: null, zones: null } : { halls: null, countries: null });
+    const all: Record<string, null> = { halls: null, countries: null };
+    if (this.zonesReady) all.zones = null;
+    if (this.forestReady) all.forest = null;
+    if (this.staffReady) all.staff = null;
+    await update(ref(db), all);
   }
 
   private emit(): void {
@@ -183,6 +251,11 @@ export class Game {
     this.zones.clear();
     this.zoneTexts.clear();
     this.zonesReady = false;
+    this.forest.clear();
+    this.forestTexts.clear();
+    this.staff.clear();
+    this.forestReady = false;
+    this.staffReady = false;
     this.loaded = { halls: false, countries: false };
     this.user = user;
     this.nick = user ? user.displayName || emailToNick(user.email) : '';
@@ -253,6 +326,57 @@ export class Game {
           }
         },
       ),
+      onValue(
+        ref(db, 'forest'),
+        (snapshot) => {
+          const before = new Map(this.forest);
+          const texts = new Map<string, string>();
+          this.forest.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, text] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const old = before.get(id);
+              // An unchanged hall keeps its array, so the trees drawn for it stay as painted.
+              const felled = old && this.forestTexts.get(id) === text ? old : decodeFelled(text);
+              if (!felled) continue;
+              this.forest.set(id, felled);
+              texts.set(id, text as string);
+            }
+          }
+          this.forestTexts = texts;
+          this.forestReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Felled trees are not available:', error);
+          if (this.user === user) {
+            this.forestReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'staff'),
+        (snapshot) => {
+          this.staff.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, slots] of Object.entries(halls ?? {})) this.staff.set(`${uid}/${key}`, decodeStaff(slots));
+          }
+          this.staffReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Worker slots are not available:', error);
+          if (this.user === user) {
+            this.staffReady = false;
+            this.emit();
+          }
+        },
+      ),
     );
   }
 }
+
+const NO_STAFF: Map<number, number> = new Map();

@@ -10,6 +10,7 @@ import {
   drawJeep,
   drawPeople,
   drawRoads,
+  drawSawmills,
   drawZone,
   type FarmSpot,
   type FieldSpot,
@@ -18,6 +19,7 @@ import {
   type PersonSpot,
   type RoadSpot,
   roundRect,
+  type SawmillSpot,
 } from './art';
 import type { Camera } from './camera';
 import {
@@ -32,12 +34,14 @@ import {
   TERRITORY_R2,
   TERRITORY_RADIUS,
 } from './config';
+import { TreeLayer, WOOD_SHADE, WOOD_TINTS } from './forest';
 import type { Cell } from './grid';
 import { LandMask } from './land';
 import { JEEP_SIZE, SEATS } from './jeep';
 import { PERSON_RADIUS, type TownView } from './people';
 import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
+import { MAX_TREES, treeCount, woodCover } from './trees';
 import { tilesInView } from './view-tiles';
 import { type CellRect, COMMERCIAL, FIELD_SOWN, isField, isHome, isRoad, layoutOf, RESIDENTIAL, ROAD, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
@@ -58,6 +62,8 @@ export interface HallDraw {
   /** Inner colour: the border's inner side, the faint fill, the dome, the flag's lower half. */
   inner: Rgb;
   zones: ZoneGrid | null;
+  /** How many trees were felled on each cell of the hall's square (ZONE_CELLS), if any were. */
+  felled: Uint8Array | null;
 }
 
 /** What the game puts on the map besides the land itself. */
@@ -91,6 +97,12 @@ export interface Palette {
 export const HALLS_MIN_ZOOM = 1.5;
 /** From this zoom (CSS pixels per cell) on, people walk the streets. */
 export const PEOPLE_MIN_ZOOM = 2.5;
+/** Trees show one by one from this zoom (CSS pixels per cell), fully from TREES_FULL_ZOOM. */
+export const TREES_MIN_ZOOM = 4;
+const TREES_FULL_ZOOM = 7;
+/** Zoomed out, woods shade the land instead; the shade fades away between these zooms (CSS pixels per cell). */
+const WOOD_SHADE_FROM = 5;
+const WOOD_SHADE_TO = 10;
 
 /** Samples along each side of one picture of the land. */
 const PIECE = 64;
@@ -129,6 +141,8 @@ interface Piece {
   /** Land changed under it since it was painted: repaint it soon, show it meanwhile. */
   stale: boolean;
   used: number;
+  /** One cell per sample: the shade of the woods over it, drawn while zoomed out (null where no tree grows). */
+  wood: HTMLCanvasElement | null;
 }
 
 const smoothstep = (a: number, b: number, v: number) => {
@@ -162,6 +176,9 @@ export class MapRenderer {
   private readonly spare: HTMLCanvasElement[] = [];
   private readonly image = new ImageData(PIECE, PIECE);
   private readonly pixels = new Uint32Array(this.image.data.buffer);
+  private readonly woodImage = new ImageData(PIECE, PIECE);
+  private readonly woodPixels = new Uint32Array(this.woodImage.data.buffer);
+  private readonly trees: TreeLayer;
   private readonly rows = Array.from({ length: 7 }, () => new Uint8Array(PIECE + 6));
   private readonly colors = new Uint32Array(256);
   /** Colours of mountain cells on the edge of their range. */
@@ -180,6 +197,7 @@ export class MapRenderer {
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Canvas 2D is not available');
     this.ctx = ctx;
+    this.trees = new TreeLayer(land);
   }
 
   resize(cssWidth: number, cssHeight: number, pixelRatio: number): void {
@@ -193,6 +211,7 @@ export class MapRenderer {
 
   render(camera: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene, now = Date.now()): void {
     const { ctx, canvas } = this;
+    const started = performance.now();
     const scale = canvas.width / camera.width; // device pixels per CSS pixel
     const zoom = camera.zoom * scale; // device pixels per cell
     this.frame++;
@@ -220,12 +239,17 @@ export class MapRenderer {
     ctx.beginPath();
     ctx.rect(0, top, canvas.width, Math.min(canvas.height, Y(GRID_ROWS)) - top);
     ctx.clip();
-    this.drawLand(camera, zoom, X, Y);
+    this.drawLand(camera, zoom, X, Y, 1 - smoothstep(WOOD_SHADE_FROM * scale, WOOD_SHADE_TO * scale, zoom));
     ctx.restore();
 
     this.smoothEdges(camera, zoom, scale, X, Y);
     this.drawGrid(camera, zoom, scale, X, Y);
     const halls = hallsInView(camera, scene.halls, TERRITORY_RADIUS + 1);
+    const treeAlpha = smoothstep(TREES_MIN_ZOOM * scale, TREES_FULL_ZOOM * scale, zoom);
+    if (treeAlpha > 0) {
+      const until = Math.max(performance.now() + 3, started + 9);
+      if (this.trees.draw(ctx, camera, canvas.width, canvas.height, zoom, treeAlpha, halls, X, Y, this.frame, until)) this.onRedraw();
+    }
     // People and building work in the countries on screen, close enough to see them.
     const views = new Map<string, TownView>();
     if (camera.zoom >= PEOPLE_MIN_ZOOM) {
@@ -341,8 +365,12 @@ export class MapRenderer {
     }
   }
 
-  /** Draws the pictures of the land that cover the screen, painting missing ones within the frame budget. */
-  private drawLand(camera: Camera, zoom: number, X: (c: number) => number, Y: (r: number) => number): void {
+  /**
+   * Draws the pictures of the land that cover the screen, painting missing
+   * ones within the frame budget, with the shade of the woods over them
+   * (`woods` how strongly, 0–1).
+   */
+  private drawLand(camera: Camera, zoom: number, X: (c: number) => number, Y: (r: number) => number, woods: number): void {
     // One sample per (at least) one device pixel, in powers of two so pictures can be reused while zooming.
     let step = 1;
     while (step < MAX_STEP && step * zoom < 1) step *= 2;
@@ -387,7 +415,12 @@ export class MapRenderer {
         }
       }
       piece.used = this.frame;
-      this.blit(piece, piece.w, piece.h, 0, 0, start * step, ty * PIECE * step, step, X, Y);
+      this.blit(piece.canvas, piece.w, piece.h, 0, 0, start * step, ty * PIECE * step, step, X, Y);
+      if (piece.wood && woods > 0) {
+        this.ctx.globalAlpha = woods;
+        this.blit(piece.wood, piece.w, piece.h, 0, 0, start * step, ty * PIECE * step, step, X, Y);
+        this.ctx.globalAlpha = 1;
+      }
     }
     this.evict();
     if (waiting) this.onRedraw();
@@ -406,21 +439,21 @@ export class MapRenderer {
       const h = Math.min(sub, piece.h - oy);
       if (w <= 0 || h <= 0) return false;
       piece.used = this.frame;
-      this.blit(piece, w, h, ox, oy, start * step, ty * PIECE * step, s, X, Y);
+      this.blit(piece.canvas, w, h, ox, oy, start * step, ty * PIECE * step, s, X, Y);
       return true;
     }
     return false;
   }
 
   /** Draws w × h samples of a picture from (ox, oy), the first landing on the cell (col, row); a sample is `step` cells. */
-  private blit(piece: Piece, w: number, h: number, ox: number, oy: number, col: number, row: number, step: number, X: (c: number) => number, Y: (r: number) => number): void {
+  private blit(canvas: HTMLCanvasElement, w: number, h: number, ox: number, oy: number, col: number, row: number, step: number, X: (c: number) => number, Y: (r: number) => number): void {
     // Whole device pixels at both edges, so neighbouring pictures meet without seams.
     const x0 = Math.round(X(col));
     const y0 = Math.round(Y(row));
     const x1 = Math.round(X(col + w * step));
     const y1 = Math.round(Y(row + h * step));
     if (x1 <= 0 || y1 <= 0 || x0 >= this.canvas.width || y0 >= this.canvas.height) return;
-    this.ctx.drawImage(piece.canvas, ox, oy, w, h, x0, y0, x1 - x0, y1 - y0);
+    this.ctx.drawImage(canvas, ox, oy, w, h, x0, y0, x1 - x0, y1 - y0);
   }
 
   /** Paints one picture of the land: w × h samples, each the cell `step` apart (or the cell itself at step 1). */
@@ -447,21 +480,61 @@ export class MapRenderer {
       }
     };
     const ring = this.rows;
+    const { woodPixels } = this;
+    // Close up the woods' shade goes on a picture of its own, which fades as the trees show one by one.
+    let wooded = false;
+    if (step === 1) woodPixels.fill(0);
     for (let i = -pad; i < pad; i++) read(i, ring[i + pad]);
     for (let r = 0; r < h; r++) {
       read(r + pad, ring[2 * pad]);
       const at = r * PIECE;
-      for (let k = 0; k < w; k++) pixels[at + k] = this.colorAt(ring, pad, k + pad);
+      const line = ring[pad];
+      const row = Math.min(GRID_ROWS - 1, row0 + r * step + half);
+      for (let k = 0; k < w; k++) {
+        let color = this.colorAt(ring, pad, k + pad);
+        const b = line[k + pad];
+        const code = b % CODES;
+        if (code !== 0) {
+          const col = col0 + k * step + half;
+          // Zoomed far out a sample stands for many cells: the share of them under trees.
+          const cover = step >= 32 ? woodCover(col, row, b) : treeCount(col, row, b) / MAX_TREES;
+          if (cover > 0) {
+            const tint = WOOD_TINTS[code];
+            if (step === 1) {
+              woodPixels[at + k] = ((Math.round(cover * WOOD_SHADE * 255) << 24) | (tint[2] << 16) | (tint[1] << 8) | tint[0]) >>> 0;
+              wooded = true;
+            } else {
+              const a = cover * WOOD_SHADE;
+              const red = (color & 255) * (1 - a) + tint[0] * a;
+              const green = ((color >>> 8) & 255) * (1 - a) + tint[1] * a;
+              const blue = ((color >>> 16) & 255) * (1 - a) + tint[2] * a;
+              color = ((255 << 24) | (Math.round(blue) << 16) | (Math.round(green) << 8) | Math.round(red)) >>> 0;
+            }
+          }
+        }
+        pixels[at + k] = color;
+      }
       ring.push(ring.shift()!);
     }
     if (!piece) {
       const canvas = this.spare.pop() ?? document.createElement('canvas');
       canvas.width = PIECE;
       canvas.height = PIECE;
-      piece = { canvas, step, tx, ty, w, h, stale: false, used: this.frame };
+      piece = { canvas, step, tx, ty, w, h, stale: false, used: this.frame, wood: null };
       this.pieces.set(`${step}/${tx}/${ty}`, piece);
     }
     piece.canvas.getContext('2d')!.putImageData(this.image, 0, 0);
+    if (wooded) {
+      if (!piece.wood) {
+        piece.wood = this.spare.pop() ?? document.createElement('canvas');
+        piece.wood.width = PIECE;
+        piece.wood.height = PIECE;
+      }
+      piece.wood.getContext('2d')!.putImageData(this.woodImage, 0, 0);
+    } else if (piece.wood) {
+      if (this.spare.length < 64) this.spare.push(piece.wood);
+      piece.wood = null;
+    }
     piece.stale = false;
     return piece;
   }
@@ -493,6 +566,7 @@ export class MapRenderer {
     for (const [key, piece] of old.slice(0, this.pieces.size - MAX_PIECES)) {
       this.pieces.delete(key);
       if (this.spare.length < 64) this.spare.push(piece.canvas);
+      if (piece.wood && this.spare.length < 64) this.spare.push(piece.wood);
     }
   }
 
@@ -719,14 +793,22 @@ export class MapRenderer {
     }
     const homes: HomeSpot[] = [];
     const farms: FarmSpot[] = [];
+    const mills: SawmillSpot[] = [];
+    let logs = -1;
     for (const b of layoutOf(grid).buildings) {
       const x = x0 + b.dc * zoom;
       const y = y0 + b.dr * zoom;
       if (b.kind === 'shop' || !onScreen(x, y, b.w, b.h)) continue;
       const col = hall.col + b.dc;
       const row = hall.row + b.dr;
+      const progress = b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1;
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, seed: cellHash(col, row) });
-      else farms.push({ x, y, w: b.w, h: b.h, progress: b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1 });
+      else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress });
+      else {
+        // The country's wood: every tree felled.
+        if (logs < 0) logs = hall.felled ? hall.felled.reduce((n, v) => n + v, 0) : 0;
+        mills.push({ x, y, progress, logs });
+      }
     }
     const sites: HomeSiteSpot[] = [];
     for (const site of view?.homeSites ?? []) {
@@ -743,6 +825,7 @@ export class MapRenderer {
     drawHomeSites(this.ctx, sites, zoom, scale);
     drawHomes(this.ctx, homes, zoom, scale, open);
     drawFarms(this.ctx, farms, zoom, scale, open);
+    drawSawmills(this.ctx, mills, zoom, scale, open);
   }
 
   /**
@@ -773,7 +856,7 @@ export class MapRenderer {
       for (const w of view.walkers) {
         const alpha = roofs ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
-        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, carry: w.carry, work: w.work, alpha, bob: w.bob });
+        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, carry: w.carry, log: w.log, work: w.work, alpha, bob: w.bob });
       }
     }
     drawPeople(this.ctx, people, r, now / 1000, fade);

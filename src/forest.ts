@@ -1,0 +1,368 @@
+import type { Camera } from './camera';
+import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
+import type { LandMask } from './land';
+import { wrapDx } from './territory';
+import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn } from './trees';
+import { ZONE_SIDE } from './zones';
+
+// The trees, drawn close up. Painting thousands of little trees every frame
+// would be far too slow, so they are painted once into square pictures of
+// TILE × TILE device pixels at a few fixed scales (device pixels per cell,
+// powers of two) and the pictures are drawn, scaled a little, every frame.
+// Within a country the pictures are painted again when its zones or felled
+// trees change.
+
+/** Device pixels along each side of a picture of trees. */
+const TILE = 256;
+/** Pictures kept at once (up to 256 KB each; empty ones hold no canvas). */
+const MAX_TILES = 120;
+/** Painting scales, device pixels per cell. */
+const MIN_SCALE = 8;
+const MAX_SCALE = 128;
+/** Pictures are drawn at most this much larger than painted, before the next scale up takes over. */
+const STRETCH = 1.4;
+const R = TERRITORY_RADIUS;
+
+/** A town hall as the trees need it: where it is, its zones and how many trees were felled on each cell of its square. */
+export interface ForestHall {
+  key: string;
+  col: number;
+  row: number;
+  zones: Uint8Array | null;
+  felled: Uint8Array | null;
+}
+
+interface TreeTile {
+  /** Null when no tree stands in it. */
+  canvas: HTMLCanvasElement | null;
+  /** What it was painted from: [key, col, row, zones, felled] of each hall reaching into it. */
+  deps: unknown[];
+  used: number;
+}
+
+const wrapCol = (col: number) => ((col % GRID_COLS) + GRID_COLS) % GRID_COLS;
+
+const CROWNS: Record<number, string[]> = {
+  [BROADLEAF]: ['#5b9e47', '#67aa4f', '#52923f'],
+  [FIR]: ['#3f8350', '#488d58', '#3a7749'],
+  [PALM]: ['#70b04c', '#63a244', '#7bbb57'],
+  [SNOWY_FIR]: ['#4d7c66', '#57836f', '#46725e'],
+};
+const LIGHTS: Record<number, string> = {
+  [BROADLEAF]: '#86c467',
+  [FIR]: '#5fa56b',
+  [PALM]: '#8b6a42',
+  [SNOWY_FIR]: '#f2f7f5',
+};
+const SHADOW = 'rgba(28, 52, 30, 0.2)';
+
+/** Collects the shapes of many trees, one path per colour, and fills them in one go. */
+class TreePainter {
+  private shadow = new Path2D();
+  private crowns: Path2D[] = [];
+  private lights: Path2D[] = [];
+  private any = false;
+
+  constructor() {
+    for (let i = 0; i < 12; i++) this.crowns.push(new Path2D());
+    for (let i = 0; i < 4; i++) this.lights.push(new Path2D());
+  }
+
+  get empty(): boolean {
+    return !this.any;
+  }
+
+  /** A tree with its middle at (x, y) and crown radius r, in device pixels; `px` is the radius' size on screen deciding how much detail. */
+  add(t: Tree, x: number, y: number, r: number): void {
+    this.any = true;
+    const crown = this.crowns[t.kind * 3 + t.shade];
+    const light = this.lights[t.kind];
+    const detail = r >= 4.5;
+    circle(this.shadow, x + 0.2 * r, y + 0.26 * r, r * (t.kind === PALM ? 0.8 : 0.95));
+    if (!detail) {
+      circle(crown, x, y, t.kind === PALM ? 0.85 * r : r);
+      if (r >= 2.5) {
+        if (t.kind === BROADLEAF) circle(light, x - 0.28 * r, y - 0.3 * r, 0.4 * r);
+        else if (t.kind === PALM || t.kind === SNOWY_FIR) circle(light, x, y, 0.3 * r);
+      }
+      return;
+    }
+    switch (t.kind) {
+      case BROADLEAF: {
+        // A round crown with a soft scalloped edge, lit from the north-west.
+        circle(crown, x, y, 0.72 * r);
+        for (let k = 0; k < 6; k++) {
+          const a = t.turn + (k * Math.PI) / 3;
+          circle(crown, x + Math.cos(a) * 0.6 * r, y + Math.sin(a) * 0.6 * r, 0.4 * r);
+        }
+        circle(light, x - 0.24 * r, y - 0.28 * r, 0.42 * r);
+        break;
+      }
+      case FIR: {
+        // Seen from above a fir is a star of branches around its lighter top.
+        star(crown, x, y, r, 0.66 * r, 7, t.turn);
+        star(light, x - 0.08 * r, y - 0.08 * r, 0.58 * r, 0.36 * r, 7, t.turn + Math.PI / 7);
+        break;
+      }
+      case SNOWY_FIR: {
+        // The same star of branches, snow lying on all but their tips.
+        star(crown, x, y, r, 0.66 * r, 7, t.turn);
+        star(light, x - 0.06 * r, y - 0.06 * r, 0.74 * r, 0.46 * r, 7, t.turn + Math.PI / 7);
+        break;
+      }
+      case PALM: {
+        // Broad fronds from the top of the trunk.
+        const fronds = 7;
+        for (let k = 0; k < fronds; k++) frond(crown, x, y, r, 0.36 * r, t.turn + (k * 2 * Math.PI) / fronds);
+        circle(light, x, y, 0.16 * r);
+        break;
+      }
+    }
+  }
+
+  fill(ctx: CanvasRenderingContext2D): void {
+    ctx.fillStyle = SHADOW;
+    ctx.fill(this.shadow);
+    for (const kind of [BROADLEAF, FIR, PALM, SNOWY_FIR]) {
+      for (let shade = 0; shade < 3; shade++) {
+        ctx.fillStyle = CROWNS[kind][shade];
+        ctx.fill(this.crowns[kind * 3 + shade]);
+      }
+      ctx.fillStyle = LIGHTS[kind];
+      ctx.fill(this.lights[kind]);
+    }
+  }
+}
+
+function circle(path: Path2D, x: number, y: number, r: number): void {
+  path.moveTo(x + r, y);
+  path.arc(x, y, r, 0, 2 * Math.PI);
+}
+
+function star(path: Path2D, x: number, y: number, outer: number, inner: number, points: number, turn: number): void {
+  for (let k = 0; k < 2 * points; k++) {
+    const a = turn + (k * Math.PI) / points;
+    const d = k % 2 ? inner : outer;
+    if (k) path.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+    else path.moveTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+  }
+  path.closePath();
+}
+
+/** A palm frond: a leaf from (x, y) out to `length` in direction `a`, `width` wide in the middle. */
+function frond(path: Path2D, x: number, y: number, length: number, width: number, a: number): void {
+  const dx = Math.cos(a);
+  const dy = Math.sin(a);
+  const tx = x + dx * length;
+  const ty = y + dy * length;
+  const mx = x + dx * length * 0.5;
+  const my = y + dy * length * 0.5;
+  path.moveTo(x, y);
+  path.quadraticCurveTo(mx - dy * width, my + dx * width, tx, ty);
+  path.quadraticCurveTo(mx + dy * width * 0.6, my - dx * width * 0.6, x, y);
+}
+
+export class TreeLayer {
+  private readonly tiles = new Map<string, TreeTile>();
+  private readonly spare: HTMLCanvasElement[] = [];
+  private readonly trees: Tree[] = [];
+
+  constructor(private readonly land: LandMask) {}
+
+  /**
+   * Draws the trees over the screen, `zoom` device pixels per cell, faded by
+   * `alpha`; paints missing pictures until `until` (performance.now()).
+   * Returns true when some are still to be painted.
+   */
+  draw(
+    ctx: CanvasRenderingContext2D,
+    camera: Camera,
+    width: number,
+    height: number,
+    zoom: number,
+    alpha: number,
+    halls: ForestHall[],
+    X: (c: number) => number,
+    Y: (r: number) => number,
+    frame: number,
+    until: number,
+  ): boolean {
+    let scale = MIN_SCALE;
+    while (scale < MAX_SCALE && scale * STRETCH < zoom) scale *= 2;
+    const n = TILE / scale; // cells along each side of a picture
+    const down = GRID_ROWS / n;
+    const halfW = width / 2 / zoom;
+    const halfH = height / 2 / zoom;
+    const t0 = Math.floor((camera.x - halfW) / n);
+    const t1 = Math.floor((camera.x + halfW) / n);
+    const r0 = Math.max(0, Math.floor((camera.y - halfH) / n));
+    const r1 = Math.min(down - 1, Math.floor((camera.y + halfH) / n));
+    const todo: { tx: number; ty: number; d: number }[] = [];
+    for (let tx = t0; tx <= t1; tx++) {
+      for (let ty = r0; ty <= r1; ty++) {
+        const dx = (tx + 0.5) * n - camera.x;
+        const dy = (ty + 0.5) * n - camera.y;
+        todo.push({ tx, ty, d: dx * dx + dy * dy });
+      }
+    }
+    todo.sort((a, b) => a.d - b.d);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.imageSmoothingEnabled = true;
+    const size = n * zoom;
+    let waiting = false;
+    for (const { tx, ty } of todo) {
+      const wtx = wrapCol(tx * n) / n;
+      const key = `${scale}/${wtx}/${ty}`;
+      const deps = this.depsOf(wtx * n, ty * n, n, halls);
+      let tile = this.tiles.get(key);
+      const x = X(tx * n);
+      const y = Y(ty * n);
+      if (!tile || !sameDeps(tile.deps, deps)) {
+        if (!this.ready(wtx * n, ty * n, n)) {
+          // The land here is still loading: no trees yet (they would move once it arrives).
+          if (tile?.canvas) {
+            tile.used = frame;
+            ctx.drawImage(tile.canvas, x, y, size, size);
+          }
+          continue;
+        }
+        if (performance.now() < until) {
+          tile = this.paint(scale, wtx, ty, deps, halls, tile);
+          this.tiles.set(key, tile);
+        } else {
+          waiting = true;
+          if (!tile) {
+            this.standIn(ctx, scale, wtx, ty, x, y, size, frame);
+            continue;
+          }
+        }
+      }
+      tile.used = frame;
+      if (tile.canvas) ctx.drawImage(tile.canvas, x, y, size, size);
+    }
+    ctx.restore();
+    this.evict(frame);
+    return waiting;
+  }
+
+  /** Forgets every picture, for when the trees themselves change. */
+  clear(): void {
+    for (const tile of this.tiles.values()) if (tile.canvas && this.spare.length < 16) this.spare.push(tile.canvas);
+    this.tiles.clear();
+  }
+
+  /** True when the land under a picture (and the cell around it) is loaded in full detail. */
+  private ready(col0: number, row0: number, n: number): boolean {
+    const { land } = this;
+    const top = Math.max(0, row0 - 1);
+    const bottom = Math.min(GRID_ROWS - 1, row0 + n);
+    return land.isDetailed(col0 - 1, top) && land.isDetailed(col0 + n, top) && land.isDetailed(col0 - 1, bottom) && land.isDetailed(col0 + n, bottom);
+  }
+
+  /** The halls whose square reaches into a picture (with the cell around it), as what its trees depend on. */
+  private depsOf(col0: number, row0: number, n: number, halls: ForestHall[]): unknown[] {
+    const deps: unknown[] = [];
+    const mid = n / 2;
+    for (const hall of halls) {
+      if (Math.abs(wrapDx(hall.col - (col0 + mid))) > mid + R + 2 || Math.abs(hall.row - (row0 + mid)) > mid + R + 2) continue;
+      deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled);
+    }
+    return deps;
+  }
+
+  private paint(scale: number, wtx: number, ty: number, deps: unknown[], halls: ForestHall[], old?: TreeTile): TreeTile {
+    const { land, trees } = this;
+    const n = TILE / scale;
+    const col0 = wtx * n;
+    const row0 = ty * n;
+    const near = halls.filter((h) => deps.includes(h.key));
+    const painter = new TreePainter();
+    for (let r = Math.max(0, row0 - 1); r <= Math.min(GRID_ROWS - 1, row0 + n); r++) {
+      for (let c = col0 - 1; c <= col0 + n; c++) {
+        const col = wrapCol(c);
+        const byte = land.byte(col, r);
+        if (byte % CODES === 0) continue;
+        const grown = treeCount(col, r, byte);
+        if (!grown) continue;
+        let count = grown;
+        for (const hall of near) {
+          const dc = wrapDx(col - hall.col);
+          const dr = r - hall.row;
+          if (Math.abs(dc) > R || Math.abs(dr) > R) continue;
+          const i = (dr + R) * ZONE_SIDE + dc + R;
+          count = standing(grown, dc, dr, hall.zones ? hall.zones[i] : 0, hall.felled ? hall.felled[i] : 0);
+          break;
+        }
+        const k = treesOn(col, r, byte, grown, count, trees);
+        for (let j = 0; j < k; j++) {
+          const t = trees[j];
+          painter.add(t, (c - col0 + t.x) * scale, (r - row0 + t.y) * scale, t.r * scale);
+        }
+      }
+    }
+    let canvas = old?.canvas ?? null;
+    if (painter.empty) {
+      if (canvas && this.spare.length < 16) this.spare.push(canvas);
+      canvas = null;
+    } else {
+      if (!canvas) {
+        canvas = this.spare.pop() ?? document.createElement('canvas');
+        canvas.width = TILE;
+        canvas.height = TILE;
+      }
+      const ctx = canvas.getContext('2d')!;
+      ctx.clearRect(0, 0, TILE, TILE);
+      painter.fill(ctx);
+    }
+    return { canvas, deps, used: 0 };
+  }
+
+  /** While a picture is being painted, one at the next scale up or down stands in for it, if there is one. */
+  private standIn(ctx: CanvasRenderingContext2D, scale: number, wtx: number, ty: number, x: number, y: number, size: number, frame: number): void {
+    // Finer pictures: four of them cover this one.
+    if (scale < MAX_SCALE) {
+      const half = size / 2;
+      for (let j = 0; j < 2; j++) {
+        for (let i = 0; i < 2; i++) {
+          const tile = this.tiles.get(`${scale * 2}/${wtx * 2 + i}/${ty * 2 + j}`);
+          if (!tile) continue;
+          tile.used = frame;
+          if (tile.canvas) ctx.drawImage(tile.canvas, x + i * half, y + j * half, half, half);
+        }
+      }
+    }
+    // A coarser one: this picture is a quarter of it.
+    if (scale > MIN_SCALE) {
+      const tile = this.tiles.get(`${scale / 2}/${Math.floor(wtx / 2)}/${Math.floor(ty / 2)}`);
+      if (tile) {
+        tile.used = frame;
+        const q = TILE / 2;
+        if (tile.canvas) ctx.drawImage(tile.canvas, (wtx % 2) * q, (ty % 2) * q, q, q, x, y, size, size);
+      }
+    }
+  }
+
+  private evict(frame: number): void {
+    if (this.tiles.size <= MAX_TILES) return;
+    const old = [...this.tiles].filter(([, t]) => t.used < frame).sort((a, b) => a[1].used - b[1].used);
+    for (const [key, tile] of old.slice(0, this.tiles.size - MAX_TILES)) {
+      this.tiles.delete(key);
+      if (tile.canvas && this.spare.length < 16) this.spare.push(tile.canvas);
+    }
+  }
+}
+
+function sameDeps(a: unknown[], b: unknown[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Colour of the shade woods cast on the land seen from afar, by biome code (RGB 0–255). */
+export const WOOD_TINTS: [number, number, number][] = [0, 1, 2, 3, 4, 5, 6].map((code) => {
+  const biome = code > 3 ? code - 3 : code;
+  return biome === 3 ? [62, 104, 84] : biome === 2 ? [84, 132, 62] : [52, 110, 46];
+});
+/** How strongly a fully wooded cell is shaded. */
+export const WOOD_SHADE = 0.38;
