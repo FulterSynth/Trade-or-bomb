@@ -14,7 +14,7 @@ import {
 } from './buildings';
 import { TERRITORY_R2, TERRITORY_RADIUS } from './config';
 import { random } from './homes';
-import { itemCount, itemKind, type Items, LOG, STACK } from './items';
+import { decodeItems, encodeItems, ITEM_KINDS, itemCount, itemKind, type Items, LOG, STACK } from './items';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type CaughtUp, catchUp } from './offline';
 import {
@@ -143,6 +143,8 @@ const HIDDEN_SECONDS = 15;
 /** The owner's browser stores things moved about at most this often, and the time worked up to this often (seconds). */
 const ITEMS_EVERY = 2;
 const CLOCK_EVERY = 30;
+/** How much later than the page's own record the database may say the country was last worked on, and the page still carry on from its record. */
+const RESUME_SLACK_MS = 10_000;
 
 /** A person to draw: where (cells, relative to the hall's centre cell's corner), their job, what they do. */
 export interface Walker {
@@ -316,6 +318,28 @@ export interface TownHooks {
   onClock?: () => void;
   /** Time away was caught up on: all it changed, to store in one go. */
   onCatchUp?: (after: CaughtUp) => void;
+  /** What the page kept of the people and their work when it last closed, if anything. */
+  saved?: () => TownState | null;
+}
+
+/**
+ * What the owner's browser keeps of its people and their work when the page
+ * closes, so that when it opens again everyone carries on from where they
+ * were instead of starting afresh (see Town.state).
+ */
+export interface TownState {
+  v: 1;
+  /** When it was taken (server milliseconds), and when the country was founded (so a new country never takes up an old one's). */
+  at: number;
+  founded: number | null;
+  /** Per person by id: x, y, the way they face (dx, dy), job, job given, what they carry, the building they are in (or NOWHERE), the workplace whose slot they fill. */
+  people: number[][];
+  /** Work under way on the ground: share done by site. */
+  sites: [string, number][];
+  /** Steps onto cells of planned road. */
+  treads: [number, number][];
+  /** What lies where, in the database's form (what people carry is not in it). */
+  items: string;
 }
 
 /** Where trees grow: how many on a cell of the map, and what the owner's browser does when one is felled. */
@@ -383,6 +407,8 @@ export class Town {
   private unsettled = true;
   /** People of a country founded a while ago are spread out to their work once, when the page opens, instead of all starting in the town hall. */
   private scatterDue = true;
+  /** The owner's browser: what the page last kept, to carry on from (undefined: not looked at yet). */
+  private resumeData: TownState | null | undefined = undefined;
   /** Per person (by id) each step: how far inside a building, and how much they are held up by others (1: not at all). */
   private depths = new Float32Array(0);
   private slows = new Float32Array(0);
@@ -766,7 +792,15 @@ export class Town {
       if (this.data.ready === false) return;
       this.caught = true;
       const clock = this.data.clock;
-      const away = typeof clock === 'number' ? (nowMs - clock) / 1000 : 0;
+      let since = typeof clock === 'number' ? clock : null;
+      // What the page kept when it last closed, unless the country was worked on elsewhere since.
+      const saved = this.resumeState();
+      if (saved && saved.founded === this.data.founded && (since === null || saved.at >= since - RESUME_SLACK_MS)) {
+        this.resumeWork(saved);
+        since = saved.at;
+        this.scatterDue = false;
+      } else this.resumeData = null;
+      const away = since !== null ? (nowMs - since) / 1000 : 0;
       if (away > AWAY_SECONDS) this.catchUp(away);
       this.clockAt = this.clock;
       this.hooks.onClock?.();
@@ -836,12 +870,15 @@ export class Town {
     const target = population();
     const t = this.data.founded === null ? Infinity : (nowMs - this.data.founded) / 1000;
     let added = false;
-    for (let id = this.people.length; id < target; id++) {
+    // People to be put back where the page left them come once the country's data is in, straight there.
+    const holding = this.resumeState() !== null && !this.caught;
+    for (let id = this.people.length; id < target && !holding; id++) {
       const p = this.spawn(id, t);
       if (!p) break;
       this.people.push(p);
       added = true;
     }
+    if (this.caught && this.resumeData) this.resumeData = null;
     if (added) {
       this.house();
       this.unsettled = true;
@@ -877,6 +914,71 @@ export class Town {
       const founded = this.data.founded;
       if (founded === null || nowMs - founded > 60_000) this.scatter();
     }
+  }
+
+  /**
+   * What to keep of the owner's people and their work when the page closes:
+   * everyone where they are, what they carry and what lies where, at the
+   * moment the town was last stepped to. Null until it ran with all its data.
+   */
+  state(): TownState | null {
+    if (!this.owner || !this.caught) return null;
+    const r = (v: number) => Math.round(v * 1000) / 1000;
+    return {
+      v: 1,
+      at: Math.round(this.lastMs),
+      founded: this.data.founded,
+      people: this.people.map((p) => [r(p.x), r(p.y), r(p.dx), r(p.dy), p.job, p.want, p.load, p.doing.kind === 'inside' ? p.doing.building : NOWHERE, p.farm]),
+      sites: [...this.sites].filter(([, site]) => site.progress > 0).map(([key, site]) => [key, r(site.progress)]),
+      treads: this.planned.filter((i) => this.treads[i] > 0).map((i) => [i, this.treads[i]]),
+      items: encodeItems(this.stock.items),
+    };
+  }
+
+  /** What the page kept when it last closed, looked at once, if the owner's people are to carry on from it. */
+  private resumeState(): TownState | null {
+    if (this.resumeData === undefined) {
+      const saved = this.owner && !this.jeep ? (this.hooks.saved?.() ?? null) : null;
+      this.resumeData = saved && validState(saved) ? saved : null;
+    }
+    return this.resumeData;
+  }
+
+  /** The work the page kept: things where they lay, building sites and roads as far along as they were. */
+  private resumeWork(saved: TownState): void {
+    const items = decodeItems(saved.items);
+    if (items) {
+      this.stock.items = items;
+      this.stock.forget();
+      this.itemsDirty = true;
+      this.groundStale = true;
+    }
+    for (const [key, progress] of saved.sites) {
+      const site = this.sites.get(key);
+      if (site && progress > site.progress) site.progress = Math.min(progress, 0.999);
+    }
+    const zones = this.data.zones;
+    for (const [i, n] of saved.treads) if (zones?.[i] === ROAD_PLAN) this.treads[i] = Math.max(this.treads[i], Math.min(n, TREADS - 1));
+  }
+
+  /** Someone is back where the page left them, as they were, and carries on from there in a moment. */
+  private putBack(p: Person, [x, y, dx, dy, job, want, load, place, farm]: number[]): void {
+    p.x = x;
+    p.y = y;
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-3) {
+      p.dx = dx / len;
+      p.dy = dy / len;
+    }
+    p.job = job as Job;
+    p.want = p.seen = want as Job;
+    p.load = load;
+    p.farm = farm;
+    p.cell = cellOfPoint(x, y);
+    if (place === HALL || (place >= 0 && this.building(place))) {
+      [p.x, p.y] = this.takeSpot(p, place);
+      p.doing = { kind: 'inside', building: place, until: this.clock + 0.3 + this.rand() * 2 };
+    } else p.doing = { kind: 'idle', until: this.clock + this.rand() * 0.3 };
   }
 
   /**
@@ -1042,6 +1144,11 @@ export class Town {
       worked: false,
       alpha: 1,
     };
+    const saved = this.resumeData?.people[id];
+    if (saved && this.caught) {
+      this.putBack(p, saved);
+      return p;
+    }
     const exit = this.jeep ? this.jeep.exits[id] : null;
     if (!exit || t > exit.t + 6) {
       [p.x, p.y] = this.takeSpot(p, HALL);
@@ -2146,6 +2253,8 @@ export interface SimHooks {
   clock?: (hallKey: string) => void;
   /** Time away was caught up on. */
   caughtUp?: (hallKey: string, after: CaughtUp) => void;
+  /** What the page kept of a country's people and work when it last closed. */
+  saved?: (hallKey: string) => TownState | null;
 }
 
 /** Every country's town, made the first time it is needed. */
@@ -2174,6 +2283,7 @@ export class Sim {
           onItems: (items) => hooks.items?.(hall.key, items),
           onClock: () => hooks.clock?.(hall.key),
           onCatchUp: (after) => hooks.caughtUp?.(hall.key, after),
+          saved: () => hooks.saved?.(hall.key) ?? null,
         },
       );
       this.towns.set(hall.key, town);
@@ -2194,6 +2304,24 @@ export class Sim {
 
 /** People a home has room for (one a cell). */
 const homeRoomOf = (b: Building) => b.w * b.h;
+
+/** A kept state of the right form, with numbers in range (it comes from the browser's storage). */
+function validState(s: TownState): boolean {
+  const ok = (v: unknown, lo: number, hi: number) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+  if (!s || s.v !== 1 || !ok(s.at, 0, Number.MAX_SAFE_INTEGER) || !(s.founded === null || typeof s.founded === 'number')) return false;
+  if (!Array.isArray(s.people) || !Array.isArray(s.sites) || !Array.isArray(s.treads) || typeof s.items !== 'string') return false;
+  const reach = TERRITORY_RADIUS + 2;
+  for (const q of s.people) {
+    if (!Array.isArray(q) || q.length !== 9) return false;
+    const [x, y, dx, dy, job, want, load, place, farm] = q;
+    if (!ok(x, -reach, reach) || !ok(y, -reach, reach) || !ok(dx, -1.01, 1.01) || !ok(dy, -1.01, 1.01)) return false;
+    if (!ok(job, 0, 3) || !ok(want, 0, 3) || !ok(load, 0, ITEM_KINDS) || !ok(place, NOWHERE, ZONE_CELLS - 1) || !ok(farm, -1, ZONE_CELLS - 1)) return false;
+    if (![job, want, load, place, farm].every(Number.isInteger)) return false;
+  }
+  for (const q of s.sites) if (!Array.isArray(q) || typeof q[0] !== 'string' || !ok(q[1], 0, 1)) return false;
+  for (const q of s.treads) if (!Array.isArray(q) || !ok(q[0], 0, ZONE_CELLS - 1) || !ok(q[1], 0, 255)) return false;
+  return true;
+}
 
 /** Per point of a line: how far it is from there to its end. */
 function tailOf(path: Point[]): Float32Array {

@@ -7,7 +7,7 @@ import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
 import type { HallDraw, Scene } from './renderer';
-import { BUILD_CELL, BUILDING, CHOP_TREE, type Jobs, jobCounts, population, type Post, Sim, SOW_FIELD, TILL_FIELD, type Town, TRANSPORT, TREADS, WORKERS } from './people';
+import { BUILD_CELL, BUILDING, CHOP_TREE, type Jobs, jobCounts, population, type Post, Sim, SOW_FIELD, TILL_FIELD, type Town, type TownState, TRANSPORT, TREADS, WORKERS } from './people';
 import { itemsText, LOG, STACK } from './items';
 import { treeCount, wrapCol } from './trees';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
@@ -437,6 +437,17 @@ export class GameUi {
         this.game.saveCatchUp(hall, after);
         if (after.away >= 60) this.toast(`Поки вас не було (${awayText(after.away)}), люди працювали далі.`, false, 5200);
       },
+      // Where everyone was when this page last closed, so they carry on from there.
+      saved: (key) => {
+        const uid = this.game.user?.uid;
+        if (!uid) return null;
+        try {
+          const text = localStorage.getItem(townStateKey(uid, key));
+          return text ? (JSON.parse(text) as TownState) : null;
+        } catch {
+          return null;
+        }
+      },
     });
     this.wheel = new ColorWheel(byId<HTMLCanvasElement>('found-wheel'), byId<HTMLInputElement>('found-light'), (hsv) => {
       this.colors = { ...this.colors, [this.editing]: hsvToHex(hsv) };
@@ -494,6 +505,11 @@ export class GameUi {
     window.addEventListener('pagehide', () => {
       this.flushJobs();
       this.game.flushItems();
+      this.keepTown();
+    });
+    // Where everyone is, kept in the browser as the page is hidden or closed (and now and then besides), to carry on from when it opens again.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this.keepTown();
     });
     this.popButton.addEventListener('click', () => {
       const hall = this.game.myHall;
@@ -501,9 +517,11 @@ export class GameUi {
     });
     this.buildJobs();
     // The player's own people keep working while their country is out of view.
+    let ticks = 0;
     window.setInterval(() => {
       const hall = this.game.myHall;
       if (hall && this.game.status === 'ready') this.townOf(hall);
+      if (++ticks % 12 === 0) this.keepTown();
       // Who is at home, and how the work goes, changes as people come and go.
       if (this.placeShown && !this.placeModal.hidden) this.showPlace();
       if (this.hallShown && !this.hallModal.hidden) this.showPosts(this.hallShown);
@@ -671,6 +689,19 @@ export class GameUi {
     );
     town.advance(this.game.now());
     return town;
+  }
+
+  /** Keeps where the player's own people are and what lies where in the browser, for the page to carry on from when it opens again. */
+  private keepTown(): void {
+    const hall = this.game.myHall;
+    const uid = this.game.user?.uid;
+    const state = hall && uid ? this.sim.peek(hall.key)?.state() : null;
+    if (!hall || !uid || !state) return;
+    try {
+      localStorage.setItem(townStateKey(uid, hall.key), JSON.stringify(state));
+    } catch {
+      // Storage full or off: the page then starts everyone at their work instead.
+    }
   }
 
   /** The land of a hall's square has loaded in full, so its trees and slopes are known. */
@@ -1973,6 +2004,9 @@ function homeName(b: Building, land: number): string {
 }
 
 /** How long the player was away: "35 хв", "2 год 15 хв", "3 дн 4 год". */
+/** Where the browser keeps a player's people and work for one of their halls. */
+const townStateKey = (uid: string, hallKey: string) => `town:${uid}:${hallKey}`;
+
 function awayText(seconds: number): string {
   const m = Math.max(1, Math.round(seconds / 60));
   if (m < 60) return `${m} хв`;
