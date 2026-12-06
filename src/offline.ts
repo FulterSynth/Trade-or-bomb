@@ -1,4 +1,5 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf, WILD_REGROW } from './crops';
+import { gatherKindOf, type GatherGrid } from './gather';
 import { itemCount, type Items, LOG, SEED } from './items';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan } from './sites';
@@ -95,7 +96,9 @@ export interface CaughtUp {
   ways: AwayWays | null;
   /** Filled in by the town: the chunks of road it changed, in the database's form (see ways.ts), to store with the rest. */
   wayChunks?: Map<number, string | null>;
-  changed: { zones: boolean; felled: boolean; items: boolean; crops: boolean; ways: boolean };
+  /** The marks to gather after it: those of cells done gone (see gather.ts). */
+  gather: GatherGrid | null;
+  changed: { zones: boolean; felled: boolean; items: boolean; crops: boolean; ways: boolean; gather: boolean };
   /** Seconds reckoned: the time away, or less when everything was done before it was over. */
   seconds: number;
   /** The time away (seconds, at most MAX_AWAY). */
@@ -123,7 +126,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let mask = treeMask(zones);
   const trees = (i: number) => standing(away.grown[i], dcs[i], drs[i], keepsTrees(mask, i), felled[i]);
   const things = (i: number) => itemCount(stock.items[i]);
-  const changed = { zones: false, felled: false, items: false, crops: false, ways: false };
+  const changed = { zones: false, felled: false, items: false, crops: false, ways: false, gather: false };
   const ways = away.ways ? { ...away.ways, values: away.ways.values.slice() } : null;
   /** Cells of planned road past the border people can get to, nearest first (by their place in `ways`). */
   const wayPlan = ways ? ways.cells.map((_, k) => k) : [];
@@ -139,8 +142,17 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let farms: { b: Building; hands: number; fields: number[] }[] = [];
   /** Workers in no working building's slot: they gather what the player marked. */
   let free = 0;
+  /** The marks to gather, each gone once its cell is done (its trees felled, then its wild wheat gathered). */
+  const gather = away.gather ? away.gather.slice() : null;
   const marked: number[] = [];
-  if (away.gather) for (let i = 0; i < ZONE_CELLS; i++) if (away.gather[i] === LOG || away.gather[i] === SEED) marked.push(i);
+  if (gather) for (let i = 0; i < ZONE_CELLS; i++) if (gather[i] === LOG || gather[i] === SEED) marked.push(i);
+  const wildHere = (i: number) => !!away.wild?.[i] && zones[i] === 0;
+  /** A marked cell done: its wild wheat next if its trees were done, otherwise no mark. */
+  const markDone = (i: number) => {
+    if (!gather?.[i]) return;
+    gather[i] = gather[i] === LOG ? gatherKindOf(0, wildHere(i)) : 0;
+    changed.gather = true;
+  };
   let stores: number[] = [];
   /** Seconds of work put in and not yet used up, by site (or `mill:<anchor>`, `carry`). */
   const banks = new Map<string, number>();
@@ -214,7 +226,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (;;) {
       // The ground first: trees felled, their logs and whatever lies there put down nearby.
       const tree = site.cells.find((i) => trees(i) > 0);
-      const thing = tree === undefined ? site.cells.find((i) => things(i) > 0) : undefined;
+      const thing = tree === undefined && !site.keepThings ? site.cells.find((i) => things(i) > 0) : undefined;
       const from = tree ?? thing;
       if (from !== undefined) {
         const kind = tree !== undefined ? LOG : stock.kind(from);
@@ -390,7 +402,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           if (seed >= 0) {
             stock.take(seed);
             changed.items = true;
-          } else picked.set(wild, t + WILD_REGROW);
+          } else {
+            picked.set(wild, t + WILD_REGROW);
+            if (gather?.[wild] === SEED) markDone(wild);
+          }
           if (zones[i] === FIELD_TO_SOW) {
             zones[i] = FIELD_SOWN;
             crops.growth[i] = 0;
@@ -440,15 +455,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         let best = -1;
         let bestD = Infinity;
         for (const i of marked) {
-          const kind = away.gather![i];
-          if (kind === LOG) {
-            if (trees(i) <= 0) continue;
-          } else {
-            if (!away.wild?.[i] || zones[i] !== 0) continue;
-            if ((picked.get(i) ?? -1) > t) {
-              regrowing = true;
-              continue;
-            }
+          // Cells done some other way (trees felled by others, wild wheat gone under a zone) lose their marks too.
+          if (gather![i] === LOG && trees(i) <= 0) markDone(i);
+          if (gather![i] === SEED && !wildHere(i)) markDone(i);
+          const kind = gather![i];
+          if (!kind) continue;
+          if (kind === SEED && (picked.get(i) ?? -1) > t) {
+            regrowing = true;
+            continue;
           }
           const d = dist(i, away.door);
           if (d < bestD) {
@@ -457,7 +471,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           }
         }
         if (best < 0) break;
-        const kind = away.gather![best];
+        const kind = gather![best];
         const [x, y] = middle(best);
         const to = stock.dropNear(x, y, kind, trees, (i) => i !== best);
         if (to < 0) {
@@ -471,7 +485,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (kind === LOG) {
           felled[best]++;
           changed.felled = true;
-        } else picked.set(best, t + WILD_REGROW);
+          if (trees(best) <= 0) markDone(best);
+        } else {
+          picked.set(best, t + WILD_REGROW);
+          markDone(best);
+        }
         stock.put(to, kind);
         changed.items = true;
       }
@@ -550,5 +568,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (now - started > BUDGET_MS) break;
   }
-  return { zones, felled, items: stock.items, crops, ways, changed, seconds: Math.min(total, t), away: total };
+  // Marks of cells done meanwhile by others (trees felled by builders or a sawmill) go too.
+  if (gather) for (const i of marked) if ((gather[i] === LOG && trees(i) <= 0) || (gather[i] === SEED && !wildHere(i))) markDone(i);
+  return { zones, felled, items: stock.items, crops, ways, gather, changed, seconds: Math.min(total, t), away: total };
 }

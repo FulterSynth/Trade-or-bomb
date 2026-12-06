@@ -46,6 +46,8 @@ export interface SitePlan {
   farm: number;
   /** The cells to clear of trees and things first. */
   cells: number[];
+  /** Things lying on its cells stay there: a warehouse's ground is cleared of its trees only, since things lie there to be kept. */
+  keepThings?: boolean;
 }
 
 /** A change to a hall's grid: cell `index` turns from `from` to `to`. */
@@ -61,9 +63,10 @@ export const siteKey = (kind: SiteKind, anchor: number, w = 1, h = 1) => `${kind
  * The work on a hall's ground: planned farms and sawmills to build; homes
  * for whoever has none among `people`, on open residential plots (`plot`),
  * those already under way (`going`) kept while they are still needed;
- * fields of built farms to till or to sow; and planned road or warehouse
- * ground with trees (`trees`) or things (`things`) on it to clear. `seed`
- * decides how people pair up into households.
+ * fields of built farms to till or to sow; planned road with trees
+ * (`trees`) or things (`things`) on it to clear, and warehouse ground with
+ * trees on it (the things there stay). `seed` decides how people pair up
+ * into households.
  */
 export function planSites(
   zones: ZoneGrid | null,
@@ -86,8 +89,12 @@ export function planSites(
   const free = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const kind = zones ? zones[i] : 0;
-    if ((kind === ROAD_PLAN && (trees(i) || things(i))) || (kind === WAREHOUSE && trees(i))) add('clear', i, 1, 1, 0, 2);
-    else if (kind === RESIDENTIAL && plot(i)) free[i] = 1;
+    if (kind === ROAD_PLAN && (trees(i) || things(i))) add('clear', i, 1, 1, 0, 2);
+    else if (kind === WAREHOUSE) {
+      if (!trees(i)) continue;
+      add('clear', i, 1, 1, 0, 2);
+      out[out.length - 1].keepThings = true;
+    } else if (kind === RESIDENTIAL && plot(i)) free[i] = 1;
     else if (kind === FIELD || kind === FIELD_TO_SOW) {
       const k = farmOf(layout, i);
       const farm = k >= 0 ? layout.buildings[k] : null;

@@ -226,9 +226,10 @@ function cornerRect(path: Path2D, x: number, y: number, w: number, h: number, nw
  * Patches of a zone as whole areas: the zone's colour over all their cells,
  * with one edge line round the outside of each patch (and its outer corners
  * rounded once they show), not round every cell. Far away a patch of colour.
- * `planks`: board lines across the cells (warehouse ground).
+ * `fill` under 1: the zone's colour only that strong over the cells, so
+ * whatever is under it shows through (trees too), inside a solid edge.
  */
-function drawRegion(ctx: CanvasRenderingContext2D, cells: RegionSpot[], cell: number, scale: number, style: { plot: string; edge: string; far: string }, far: number, planks?: string): void {
+function drawRegion(ctx: CanvasRenderingContext2D, cells: RegionSpot[], cell: number, scale: number, style: { plot: string; edge: string; far: string }, far: number, fill = 1): void {
   if (!cells.length) return;
   if (cell < 6 * scale) {
     const patch = new Path2D();
@@ -239,15 +240,17 @@ function drawRegion(ctx: CanvasRenderingContext2D, cells: RegionSpot[], cell: nu
     ctx.globalAlpha = 1;
     return;
   }
-  // The edge colour over the whole patch, then the zone's own colour a line
-  // width in from its outer sides: two fills, faster than strokes. Inner
-  // corners get a square of edge colour so the line goes on round them.
+  // Solid: the edge colour over the whole patch, then the zone's own colour a
+  // line width in from its outer sides: two fills, faster than strokes.
+  // See-through: the zone's colour inside, and the edge as a ring (each
+  // cell's outline less its inside). Inner corners get a square of edge
+  // colour so the line goes on round them.
   const line = Math.max(1.2 * scale, 0.06 * cell);
   const r = cell >= 14 * scale ? 0.16 * cell : 0;
+  const clear = fill < 1;
   const edges = new Path2D();
   const inner = new Path2D();
   const corners = new Path2D();
-  const boards = new Path2D();
   for (const c of cells) {
     const x0 = Math.round(c.x);
     const y0 = Math.round(c.y);
@@ -265,23 +268,27 @@ function drawRegion(ctx: CanvasRenderingContext2D, cells: RegionSpot[], cell: nu
     const ix1 = x1 - (east ? line : 0);
     const iy1 = y1 - (s ? line : 0);
     const ir = Math.max(0, r - line);
-    if (ix1 > ix0 && iy1 > iy0) cornerRect(inner, ix0, iy0, ix1 - ix0, iy1 - iy0, round(n, w, ir), round(n, east, ir), round(s, east, ir), round(s, w, ir));
+    if (ix1 > ix0 && iy1 > iy0) {
+      cornerRect(inner, ix0, iy0, ix1 - ix0, iy1 - iy0, round(n, w, ir), round(n, east, ir), round(s, east, ir), round(s, w, ir));
+      if (clear) cornerRect(edges, ix0, iy0, ix1 - ix0, iy1 - iy0, round(n, w, ir), round(n, east, ir), round(s, east, ir), round(s, w, ir));
+    }
     if (e & CORNER_NE) corners.rect(x1 - line, y0, line, line);
     if (e & CORNER_SE) corners.rect(x1 - line, y1 - line, line, line);
     if (e & CORNER_SW) corners.rect(x0, y1 - line, line, line);
     if (e & CORNER_NW) corners.rect(x0, y0, line, line);
-    if (planks && cell >= 12 * scale) {
-      const t = Math.max(1, 0.02 * cell);
-      for (let k = 1; k < 4; k++) boards.rect(ix0, Math.round(y0 + (k * (y1 - y0)) / 4), ix1 - ix0, t);
-    }
   }
-  ctx.fillStyle = style.edge;
-  ctx.fill(edges);
-  ctx.fillStyle = style.plot;
-  ctx.fill(inner);
-  if (planks) {
-    ctx.fillStyle = planks;
-    ctx.fill(boards);
+  if (clear) {
+    ctx.globalAlpha = fill;
+    ctx.fillStyle = style.plot;
+    ctx.fill(inner);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = style.edge;
+    ctx.fill(edges, 'evenodd');
+  } else {
+    ctx.fillStyle = style.edge;
+    ctx.fill(edges);
+    ctx.fillStyle = style.plot;
+    ctx.fill(inner);
   }
   ctx.fillStyle = style.edge;
   ctx.fill(corners);
@@ -1249,73 +1256,67 @@ export function drawFertility(ctx: CanvasRenderingContext2D, cells: FertilitySpo
 }
 
 /** Warehouse ground: straw-coloured plots edged in the Економіка yellow, with plank lines close up. */
-export const STORE_STYLE = { plot: '#f6ebc8', edge: '#d9a514', far: '#e2b63c', planks: 'rgba(170, 128, 40, 0.22)' } as const;
+export const STORE_STYLE = { plot: '#f6ebc8', edge: '#d9a514', far: '#e2b63c' } as const;
+/** How strongly the warehouse's colour lies over its ground: the trees still standing there, and the land, show through. */
+export const STORE_FILL = 0.45;
 
-/** Warehouse ground, each warehouse a whole area with one edge round it (two side by side keep an edge each). */
+/** Warehouse ground, each warehouse a whole area with one edge round it (two side by side keep an edge each), see-through inside. */
 export function drawStores(ctx: CanvasRenderingContext2D, cells: RegionSpot[], cell: number, scale: number): void {
-  drawRegion(ctx, cells, cell, scale, STORE_STYLE, 0.85, STORE_STYLE.planks);
+  drawRegion(ctx, cells, cell, scale, STORE_STYLE, 0.5, STORE_FILL);
 }
 
-/** A cell marked to gather from, on screen: the kind of thing to gather and the sides where its area ends (see EDGE_N). */
+/** A cell marked to gather from, on screen: the sides where its area ends (see EDGE_N). */
 export interface GatherSpot extends CellSpot {
-  kind: number;
   edges: number;
 }
 
-/** The colours of areas marked to gather: logs, seed. */
-export const GATHER_COLORS: Record<number, string> = { [LOG]: '#6f4321', [SEED]: '#c48a14' };
+/** The colour of areas marked to gather from, trees and wild wheat alike. */
+export const GATHER_COLOR = '#6f4321';
 
 /**
- * Areas marked to gather from (trees to fell, wild wheat to gather): a
- * faint wash in the colour of what is gathered, and a dashed edge round each
- * area, over the trees and wheat so they still show.
+ * Areas marked to gather from (trees to fell, wild wheat to gather), each
+ * one area whatever grows on its cells: a faint wash and a dashed edge
+ * round it, over the trees and wheat so they still show.
  */
 export function drawGather(ctx: CanvasRenderingContext2D, cells: GatherSpot[], cell: number, scale: number): void {
   if (!cells.length || cell < 3 * scale) return;
   const line = Math.max(1.5 * scale, 0.05 * cell);
   const h = line / 2;
-  for (const kind of [LOG, SEED]) {
-    const wash = new Path2D();
-    const edge = new Path2D();
-    let any = false;
-    for (const c of cells) {
-      if (c.kind !== kind) continue;
-      any = true;
-      const x0 = Math.round(c.x);
-      const y0 = Math.round(c.y);
-      const x1 = Math.round(c.x + cell);
-      const y1 = Math.round(c.y + cell);
-      wash.rect(x0, y0, x1 - x0, y1 - y0);
-      const e = c.edges;
-      if (e & EDGE_N) {
-        edge.moveTo(x0, y0 + h);
-        edge.lineTo(x1, y0 + h);
-      }
-      if (e & EDGE_S) {
-        edge.moveTo(x0, y1 - h);
-        edge.lineTo(x1, y1 - h);
-      }
-      if (e & EDGE_W) {
-        edge.moveTo(x0 + h, y0);
-        edge.lineTo(x0 + h, y1);
-      }
-      if (e & EDGE_E) {
-        edge.moveTo(x1 - h, y0);
-        edge.lineTo(x1 - h, y1);
-      }
+  const wash = new Path2D();
+  const edge = new Path2D();
+  for (const c of cells) {
+    const x0 = Math.round(c.x);
+    const y0 = Math.round(c.y);
+    const x1 = Math.round(c.x + cell);
+    const y1 = Math.round(c.y + cell);
+    wash.rect(x0, y0, x1 - x0, y1 - y0);
+    const e = c.edges;
+    if (e & EDGE_N) {
+      edge.moveTo(x0, y0 + h);
+      edge.lineTo(x1, y0 + h);
     }
-    if (!any) continue;
-    const color = GATHER_COLORS[kind];
-    ctx.globalAlpha = 0.16;
-    ctx.fillStyle = color;
-    ctx.fill(wash);
-    ctx.globalAlpha = 1;
-    ctx.lineWidth = line;
-    ctx.setLineDash([0.14 * cell, 0.09 * cell]);
-    ctx.strokeStyle = color;
-    ctx.stroke(edge);
-    ctx.setLineDash([]);
+    if (e & EDGE_S) {
+      edge.moveTo(x0, y1 - h);
+      edge.lineTo(x1, y1 - h);
+    }
+    if (e & EDGE_W) {
+      edge.moveTo(x0 + h, y0);
+      edge.lineTo(x0 + h, y1);
+    }
+    if (e & EDGE_E) {
+      edge.moveTo(x1 - h, y0);
+      edge.lineTo(x1 - h, y1);
+    }
   }
+  ctx.globalAlpha = 0.16;
+  ctx.fillStyle = GATHER_COLOR;
+  ctx.fill(wash);
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = line;
+  ctx.setLineDash([0.14 * cell, 0.09 * cell]);
+  ctx.strokeStyle = GATHER_COLOR;
+  ctx.stroke(edge);
+  ctx.setLineDash([]);
 }
 
 /** Things lying on a cell, on screen: the cell's north-west corner, their kind and how many (up to STACK); drawn as one block from far away. */

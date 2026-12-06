@@ -163,6 +163,13 @@ class TreePainter {
   }
 }
 
+/** A few trees drawn straight onto a canvas, as on the map (pictures in windows): each at its middle, with its crown's radius, in pixels. */
+export function drawTrees(ctx: CanvasRenderingContext2D, trees: Tree[]): void {
+  const painter = new TreePainter();
+  for (const t of trees) painter.add(t, t.x, t.y, t.r);
+  painter.fill(ctx);
+}
+
 function circle(path: Path2D, x: number, y: number, r: number): void {
   path.moveTo(x + r, y);
   path.arc(x, y, r, 0, 2 * Math.PI);

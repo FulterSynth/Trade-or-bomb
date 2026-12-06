@@ -71,6 +71,8 @@ function liveTown(
     reported: 0,
     ways: (over.ways ?? null) as WayChunks | null,
     waysStored: 0,
+    gather: (over.gather ?? null) as GatherGrid | null,
+    gatherStored: 0,
   };
   let version = 0;
   const data = (): TownData => ({
@@ -81,7 +83,7 @@ function liveTown(
     staff: state.staff,
     items: over.items ?? null,
     crops: over.crops,
-    gather: over.gather ?? null,
+    gather: state.gather,
     ways: state.ways,
   });
   const town: Town = new Town(
@@ -120,6 +122,11 @@ function liveTown(
         else next.delete(chunk);
         state.ways = next.size ? next : null;
         state.waysStored++;
+        town.sync(data(), version);
+      },
+      onGather: (marks) => {
+        state.gather = marks;
+        state.gatherStored++;
         town.sync(data(), version);
       },
     },
@@ -197,6 +204,28 @@ describe('things on the ground', () => {
       const [dc, dr] = cellAt(i);
       expect(Math.max(Math.abs(dc - 4.5), Math.abs(dr + 3.5))).toBeLessThan(6);
     }
+  });
+
+  it('builders fell the trees on warehouse ground, and the logs lie there: nobody keeps moving them about', () => {
+    // A warehouse marked in the woods, and builders only (nobody to carry things).
+    const zones = applyZones(null, hall, { col0: 1004, row0: 496, col1: 1005, row1: 496 }, WAREHOUSE, false, code);
+    const store = [at(1004, 496), at(1005, 496)];
+    const { town, state } = liveTown(zones, { build: 2 });
+    expect(store.every((i) => town.treesAt(i) === 3)).toBe(true);
+    let now = run(town, T0, 240);
+    expect(store.map((i) => state.felled[i])).toEqual([3, 3]);
+    const settled = count(town);
+    expect(settled.lying).toBe(6);
+    expect(settled.carried).toBe(0);
+    // From then on the logs stay where they were put down, on the warehouse among them.
+    const before = town.view(now).items.slice();
+    let moves = 0;
+    now = run(town, now, 120, () => {
+      if (count(town).carried) moves++;
+    });
+    expect(moves).toBe(0);
+    expect([...town.view(now).items]).toEqual([...before]);
+    expect(store.some((i) => itemCount(before[i]) > 0)).toBe(true);
   });
 
   it('carriers take the logs lying about to the warehouse, one at a time, nine to a cell', () => {
@@ -420,6 +449,9 @@ describe('things on the ground', () => {
     expect(state.cut.every((i) => marked.includes(i))).toBe(true);
     expect(marked.every((i) => town.treesAt(i) === 0)).toBe(true);
     expect(town.treesAt(at(1006, 496))).toBe(3);
+    // Done once: each mark went as its cell's trees were down, and that was stored.
+    expect(state.gather?.some((v) => v !== 0)).toBe(false);
+    expect(state.gatherStored).toBeGreaterThan(0);
     // Every log lies close to where it was felled.
     const { lying, carried, cells } = count(town);
     expect(lying + carried).toBe(9);
@@ -430,7 +462,7 @@ describe('things on the ground', () => {
     void now;
   });
 
-  it('workers in no slot gather seed from the wild wheat marked to gather, again once it has grown back', () => {
+  it('workers in no slot gather seed from the wild wheat marked to gather once: the marks go, and it is not gathered again when grown back', () => {
     // A steppe town far enough south for wild wheat.
     const south = { key: '1880_376', col: 67699, row: 13567 };
     const town = new Town(south, true, () => 1);
@@ -442,15 +474,63 @@ describe('things on the ground', () => {
     const gather = new Uint8Array(ZONE_CELLS);
     for (const i of wild) gather[i] = SEED;
     town.sync({ ...probe, gather }, 0);
-    run(town, T0, 30);
+    const seedsNow = (now: number) => {
+      const view = town.view(now);
+      let seeds = view.walkers.filter((w) => w.load === SEED).length;
+      for (let i = 0; i < ZONE_CELLS; i++) if (view.items[i] && itemKind(view.items[i]) === SEED) seeds += itemCount(view.items[i]);
+      return seeds;
+    };
+    let now = run(town, T0, 30);
     // Both picked by now, and not ready again until they have grown back.
     expect(wild.every((i) => !town.resourceAt(i).ready)).toBe(true);
-    let now = run(town, T0 + 30_000, WILD_REGROW + 60);
+    expect(seedsNow(now)).toBe(2);
+    // Grown back, and left be: the marks were done.
+    now = run(town, now, WILD_REGROW + 60);
+    expect(wild.every((i) => town.resourceAt(i).ready)).toBe(true);
+    expect(seedsNow(now)).toBe(2);
+  });
+
+  it('a cell with a tree and wild wheat marked once gives both: the tree first, then the seed, and its mark goes', () => {
+    const south = { key: '1880_376', col: 67699, row: 13567 };
+    // One tree on every cell, wild wheat wherever the land has it.
+    const marks: GatherGrid[] = [];
+    let town!: Town;
+    const probe = { zones: new Uint8Array(ZONE_CELLS), jobs: { work: 1 }, founded: OLD, felled: new Uint8Array(ZONE_CELLS), items: null, staff: null } satisfies TownData;
+    let data: TownData = probe;
+    town = new Town(south, true, () => 1, () => {}, { grown: () => 1, felled: () => {} }, {
+      onGather: (grid) => {
+        marks.push(grid);
+        data = { ...data, gather: grid };
+        town.sync(data, 0);
+      },
+    });
+    town.sync(probe, 0);
+    let cell = -1;
+    for (let i = 0; i < ZONE_CELLS && cell < 0; i++) {
+      const res = town.resourceAt(i);
+      if (res.wild && res.trees > 0 && Math.hypot(...cellAt(i)) < 10) cell = i;
+    }
+    expect(cell).toBeGreaterThanOrEqual(0);
+    const gather = new Uint8Array(ZONE_CELLS);
+    gather[cell] = LOG;
+    data = { ...probe, gather };
+    town.sync(data, 0);
+    const now = run(town, T0, 60);
+    // The tree is down, the wild wheat picked, and the mark has gone (seed next once the tree was down).
+    expect(town.treesAt(cell)).toBe(0);
+    expect(town.resourceAt(cell).ready).toBe(false);
+    expect(marks.some((g) => g[cell] === SEED)).toBe(true);
+    expect(marks[marks.length - 1][cell]).toBe(0);
     const view = town.view(now);
-    let seeds = view.walkers.filter((w) => w.load === SEED).length;
-    for (let i = 0; i < ZONE_CELLS; i++) if (view.items[i] && itemKind(view.items[i]) === SEED) seeds += itemCount(view.items[i]);
-    expect(seeds).toBeGreaterThanOrEqual(3);
-    now = run(town, now, 1);
+    const carried = (kind: number) => view.walkers.filter((w) => w.load === kind).length;
+    let logs = carried(LOG);
+    let seeds = carried(SEED);
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (!view.items[i]) continue;
+      if (itemKind(view.items[i]) === LOG) logs += itemCount(view.items[i]);
+      if (itemKind(view.items[i]) === SEED) seeds += itemCount(view.items[i]);
+    }
+    expect([logs, seeds]).toEqual([1, 1]);
   });
 
   it('builders fell the trees on road planned past the border, carry the logs home, and it is trodden into road', () => {
@@ -570,7 +650,7 @@ describe('time away', () => {
     let kept = 0;
     for (let i = 0; i < ZONE_CELLS; i++) if (after.zones[i] === WAREHOUSE) kept += itemCount(after.items[i]);
     expect(kept).toBeGreaterThan(felled / 2);
-    expect(after.changed).toEqual({ zones: false, felled: true, items: true, crops: false, ways: false });
+    expect(after.changed).toEqual({ zones: false, felled: true, items: true, crops: false, ways: false, gather: false });
   });
 
   it('with no room anywhere the sawmill stops, and the reckoning ends early', () => {
@@ -639,10 +719,10 @@ describe('time away', () => {
     for (let i = 0; i < ZONE_CELLS; i++) if (after.felled[i]) expect(trees).toContain(i);
     expect(trees.reduce((n, i) => n + after.felled[i], 0)).toBe(6);
     expect(kindTotal(after.items, LOG)).toBe(6);
-    // Seed from the two wild cells, each picked again once grown back: at most one sack a cell a minute.
-    const seeds = kindTotal(after.items, SEED);
-    expect(seeds).toBeGreaterThan(40);
-    expect(seeds).toBeLessThanOrEqual(2 * (3600 / WILD_REGROW + 1));
+    // Seed from the two wild cells, once each: the marks were done, and none is left.
+    expect(kindTotal(after.items, SEED)).toBe(2);
+    expect(after.changed.gather).toBe(true);
+    expect(after.gather?.some((v) => v !== 0)).toBe(false);
     // All of it lies near where it was got.
     for (let i = 0; i < ZONE_CELLS; i++) {
       if (!after.items[i]) continue;

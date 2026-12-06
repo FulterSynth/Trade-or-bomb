@@ -3,13 +3,16 @@ import { LOG, SEED } from './items';
 import { cellAt, underHall } from './routes';
 import { type CellRect, ZONE_CELLS, zoneIndex } from './zones';
 
-// What the player marks to be gathered: the trees of some cells to fell for
-// their logs, or the wild wheat of some cells to gather seed from. Workers in
-// no working building's slot do it (see Town.gatherWork), and put down what
-// they get on the open ground nearby for the carriers. Stored per hall
-// (gather/<uid>/<hall key>), one character per cell of the hall's square:
-// '0' nothing, otherwise the kind of thing to gather there ('1' logs, '2'
-// seed).
+// What the player marks to be gathered, once: the trees of some cells to
+// fell for their logs, the wild wheat of some cells to gather seed from.
+// One tool marks both, whatever grows on each cell of the area. Workers in
+// no working building's slot do it (see Town.gatherWork), put down what they
+// get on the open ground nearby for the carriers, and the mark goes once
+// the cell is done: its trees felled (then its wild wheat, if any, is next),
+// its wild wheat gathered (it grows back, but is not gathered again). Stored
+// per hall (gather/<uid>/<hall key>), one character per cell of the hall's
+// square: '0' nothing, otherwise what is to be gathered there next ('1'
+// logs, '2' seed).
 
 /** What can be gathered: the kinds of things, in the order the windows list them. */
 export const GATHERED = [LOG, SEED];
@@ -42,18 +45,18 @@ export function gatherable(i: number): boolean {
 }
 
 /**
- * Marks the cells of a rectangle to gather `kind` from, those that have it
- * (`has`: trees for logs, wild wheat for seed), or with `erase` clears the
- * marks of that kind there. Returns a new grid (or the same one when nothing
+ * Marks the cells of a rectangle to gather from, each with what grows there
+ * (`kindAt`: logs where trees stand, seed where only wild wheat grows, 0 for
+ * nothing), or with `erase` clears the marks there. Cells marked already
+ * keep their marks. Returns a new grid (or the same one when nothing
  * changed).
  */
 export function applyGather(
   grid: GatherGrid | null,
   hall: { col: number; row: number },
   rect: CellRect,
-  kind: number,
   erase: boolean,
-  has: (i: number) => boolean,
+  kindAt: (i: number) => number,
 ): GatherGrid {
   const out = grid ? grid.slice() : new Uint8Array(ZONE_CELLS);
   let changed = false;
@@ -62,11 +65,14 @@ export function applyGather(
       const i = zoneIndex(hall, col, row);
       if (i < 0 || !gatherable(i)) continue;
       if (erase) {
-        if (out[i] === kind) {
+        if (out[i]) {
           out[i] = 0;
           changed = true;
         }
-      } else if (out[i] !== kind && has(i)) {
+        continue;
+      }
+      const kind = out[i] ? 0 : kindAt(i);
+      if (kind) {
         out[i] = kind;
         changed = true;
       }
@@ -75,10 +81,15 @@ export function applyGather(
   return changed ? out : (grid ?? out);
 }
 
-/** How many cells are marked to gather `kind`. */
-export function gatherCount(grid: GatherGrid | null | undefined, kind: number): number {
+/** What a cell is marked for, from what grows on it: logs while trees stand there, then seed where wild wheat grows; 0 for nothing. */
+export function gatherKindOf(trees: number, wild: boolean): number {
+  return trees > 0 ? LOG : wild ? SEED : 0;
+}
+
+/** How many cells are marked to gather `kind` (any kind when left out). */
+export function gatherCount(grid: GatherGrid | null | undefined, kind?: number): number {
   if (!grid) return 0;
   let n = 0;
-  for (let i = 0; i < ZONE_CELLS; i++) if (grid[i] === kind) n++;
+  for (let i = 0; i < ZONE_CELLS; i++) if (kind === undefined ? grid[i] : grid[i] === kind) n++;
   return n;
 }

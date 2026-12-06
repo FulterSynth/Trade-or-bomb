@@ -133,8 +133,14 @@ export class Game {
   private unsubscribers: Unsubscribe[] = [];
   private loaded = { halls: false, countries: false };
 
+  /** Whether the browser has said yet who is signed in (it takes a moment after the page opens). */
+  authKnown = false;
+
   constructor() {
-    onAuthStateChanged(auth, (user) => this.setUser(user));
+    onAuthStateChanged(auth, (user) => {
+      this.authKnown = true;
+      this.setUser(user);
+    });
     onValue(ref(db, '.info/serverTimeOffset'), (snapshot) => {
       this.serverOffset = Number(snapshot.val()) || 0;
     });
@@ -232,6 +238,12 @@ export class Game {
     set(ref(db, `ways/${user.uid}/${hall.key}/${chunkName(chunk)}`), text).catch((error) => console.error(error));
   }
 
+  /** The player's people did cells marked to gather round one of their halls, so their marks went: stored at once (the next marking starts from it). */
+  saveGatherDone(hall: Hall, grid: GatherGrid): void {
+    if (!this.gatherReady) return;
+    this.saveGather(hall, grid).catch((error) => console.error(error));
+  }
+
   /** Stores what the player marked to gather round one of their halls. Rejects if the database says no. */
   async saveGather(hall: Hall, grid: GatherGrid): Promise<void> {
     const user = this.user;
@@ -317,6 +329,9 @@ export class Game {
     }
     if (this.waysReady && after.changed.ways && after.wayChunks) {
       for (const [id, text] of after.wayChunks) changes[`ways/${user.uid}/${hall.key}/${chunkName(id)}`] = text;
+    }
+    if (this.gatherReady && after.changed.gather) {
+      changes[`gather/${user.uid}/${hall.key}`] = after.gather?.some((v) => v !== 0) ? encodeGather(after.gather) : null;
     }
     if (this.clockReady) changes[`clock/${user.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);

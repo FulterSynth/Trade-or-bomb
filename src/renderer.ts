@@ -91,7 +91,11 @@ import {
 // The map, drawn flat from straight above on the plain 2D canvas. The land is
 // cut into small pictures of 64 × 64 samples, each sample one cell or, zoomed
 // out, one cell out of a block of cells; pictures are kept and reused while
-// the map moves. Countries, zones, town halls and people go on top every frame.
+// the map moves. Countries, zones and town halls go on top of it. All that
+// ground is drawn again only when the view or something on it changes; the
+// people walking about, and the marks that follow the pointer, are drawn
+// every frame on a second, clear canvas laid over it (phones that paint
+// canvases on the processor, such as iPhones, ran hot redrawing it all).
 
 export type Rgb = [number, number, number];
 
@@ -163,6 +167,8 @@ const TREES_FULL_ZOOM = 7;
 const WOOD_SHADE_FROM = 5;
 const WOOD_SHADE_TO = 10;
 
+/** Work going on in a town (sites, fields, road) shows on the ground at most this often, in milliseconds: each time the whole ground is drawn again. */
+const SLOW_MS = 250;
 /** Samples along each side of one picture of the land. */
 const PIECE = 64;
 /** Pictures kept at once (about 16 KB each). */
@@ -227,12 +233,81 @@ export function hallsInView<T extends { col: number; row: number; reach?: number
   return found.sort((a, b) => a[0] - b[0]).map(([, hall]) => hall);
 }
 
+/**
+ * Checksums of what the towns in view show on the ground: `now` of the
+ * things lying about (and just where), the wheat by its stage and the hall's
+ * door, which show at once when they change; `soon` of work under way, in
+ * steps a sixty-fourth apart, which may wait a moment (see SLOW_MS).
+ */
+export function groundSums(views: Map<string, TownView>): { now: number; soon: number } {
+  let h = 0x811c9dc5;
+  const mix = (v: number) => {
+    h = Math.imul(h ^ (v | 0), 0x01000193);
+  };
+  const step = (share: number) => Math.floor(share * 64);
+  let soon = 0;
+  for (const view of views.values()) {
+    for (const [i, share] of view.progress) {
+      mix(i);
+      mix(step(share));
+    }
+    for (const site of view.homeSites) {
+      mix(site.anchor);
+      mix(site.w * 8 + site.h);
+      mix(step(site.progress));
+    }
+    for (const [i, share] of view.wayProgress) {
+      mix(i);
+      mix(step(share));
+    }
+    mix(-1);
+  }
+  soon = h;
+  h = 0x811c9dc5;
+  for (const view of views.values()) {
+    mix(view.door);
+    const { items, things, crops } = view;
+    for (let i = 0; i < items.length; i++) {
+      const v = items[i];
+      if (!v) continue;
+      mix(i);
+      mix(v);
+      for (let k = 0, n = itemCount(v); k < n; k++) {
+        const at = i * STACK + k;
+        mix(Math.round(things.px[at] * 64));
+        mix(Math.round(things.py[at] * 64));
+        mix(Math.round(things.pa[at] * 16));
+      }
+    }
+    for (let i = 0; i < crops.plants.length; i++) {
+      if (!crops.plants[i] && !crops.units[i]) continue;
+      mix(i);
+      mix(crops.plants[i] * 256 + crops.units[i]);
+      mix(Math.floor(crops.growth[i] * 3));
+    }
+    mix(-1);
+  }
+  return { now: h, soon };
+}
+
 export class MapRenderer {
   /** Set by the owner: asks for one more frame, for work spread over several frames. */
   onRedraw: () => void = () => {};
   /** The last frame showed people, who keep walking: draw again soon. */
   animating = false;
-  private readonly ctx: CanvasRenderingContext2D;
+  /** The canvas being drawn on: the ground, or the one over it. */
+  private ctx: CanvasRenderingContext2D;
+  /** The map itself: land, trees, countries, buildings and things lying about. */
+  private readonly ground: CanvasRenderingContext2D;
+  /** Over it, clear but for the people, the jeep, tags, and the marks that follow the pointer. */
+  private readonly over: CanvasRenderingContext2D;
+  /** What the ground was last drawn from, the state of the towns on it then (see groundSums), and when. */
+  private groundKey: unknown[] = [];
+  private groundNow = 0;
+  private groundSoon = 0;
+  private groundAt = 0;
+  /** Land or trees were left half painted, or the canvas was cleared: draw the ground again next frame. */
+  private dirty = true;
   private readonly pieces = new Map<string, Piece>();
   private readonly spare: HTMLCanvasElement[] = [];
   private readonly image = new ImageData(PIECE, PIECE);
@@ -253,39 +328,46 @@ export class MapRenderer {
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
+    private readonly top: HTMLCanvasElement,
     private readonly land: LandMask,
   ) {
     const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) throw new Error('Canvas 2D is not available');
-    this.ctx = ctx;
+    const over = top.getContext('2d');
+    if (!ctx || !over) throw new Error('Canvas 2D is not available');
+    this.ctx = this.ground = ctx;
+    this.over = over;
     this.trees = new TreeLayer(land);
   }
 
   resize(cssWidth: number, cssHeight: number, pixelRatio: number): void {
     const width = Math.max(1, Math.round(cssWidth * pixelRatio));
     const height = Math.max(1, Math.round(cssHeight * pixelRatio));
-    if (this.canvas.width !== width || this.canvas.height !== height) {
-      this.canvas.width = width;
-      this.canvas.height = height;
+    for (const c of [this.canvas, this.top]) {
+      if (c.width === width && c.height === height) continue;
+      c.width = width;
+      c.height = height;
+      this.dirty = true;
     }
   }
 
+  /** Some of the land or trees on screen are still to be painted (stand-ins show meanwhile). */
+  get painting(): boolean {
+    return this.dirty;
+  }
+
+  /** Draw the ground again next frame, whatever changed (its canvas may have been lost). */
+  invalidate(): void {
+    this.dirty = true;
+  }
+
   render(camera: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene, now = Date.now()): void {
-    const { ctx, canvas } = this;
+    const { canvas } = this;
     const started = performance.now();
     const scale = canvas.width / camera.width; // device pixels per CSS pixel
     const zoom = camera.zoom * scale; // device pixels per cell
-    this.frame++;
     this.animating = false;
     const inView = tilesInView(camera, scale);
     this.land.want(scene.keep.length ? [...inView, ...scene.keep] : inView);
-    this.updateColors(palette);
-    this.markStale();
-
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = css(palette.space);
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Screen position (device pixels) of a world point; columns are taken
     // relative to the camera, so the copy across the date line nearest to it.
@@ -295,25 +377,9 @@ export class MapRenderer {
     const Y = (row: number) => cy + (row - camera.y) * zoom;
     const near = (col: number) => X(camera.x + wrapDx(col - camera.x));
 
-    // The land, clipped to the map between the poles.
-    ctx.save();
-    const top = Math.max(0, Y(0));
-    ctx.beginPath();
-    ctx.rect(0, top, canvas.width, Math.min(canvas.height, Y(GRID_ROWS)) - top);
-    ctx.clip();
-    this.drawLand(camera, zoom, X, Y, 1 - smoothstep(WOOD_SHADE_FROM * scale, WOOD_SHADE_TO * scale, zoom));
-    ctx.restore();
-
-    this.smoothEdges(camera, zoom, scale, X, Y);
-    this.drawGrid(camera, zoom, scale, X, Y);
     // As far as people may walk past the border, or further along a hall's road, and its people with it.
     const halls = hallsInView(camera, scene.halls, WAY_R + 1);
-    const treeAlpha = smoothstep(TREES_MIN_ZOOM * scale, TREES_FULL_ZOOM * scale, zoom);
-    if (treeAlpha > 0) {
-      const until = Math.max(performance.now() + 3, started + 9);
-      if (this.trees.draw(ctx, camera, canvas.width, canvas.height, zoom, treeAlpha, halls, X, Y, this.frame, until)) this.onRedraw();
-    }
-    // People and building work in the countries on screen, close enough to see them.
+    // People and building work in the countries on screen, close enough to see them, stepped forward to now.
     const views = new Map<string, TownView>();
     if (camera.zoom >= PEOPLE_MIN_ZOOM) {
       for (const hall of halls) {
@@ -326,6 +392,100 @@ export class MapRenderer {
         views.set(hall.key, view);
         this.animating = true;
       }
+    }
+
+    // The ground again only when the view moved, the data behind it changed, or the work in a town changed what lies on it.
+    const preview = scene.preview;
+    const key = [
+      camera.x,
+      camera.y,
+      camera.zoom,
+      canvas.width,
+      canvas.height,
+      palette,
+      scene.halls,
+      scene.roofs,
+      selected?.col ?? -1,
+      selected?.row ?? -1,
+      this.land.version,
+      preview?.col ?? -1,
+      preview?.row ?? -1,
+      preview?.valid,
+      ...(preview ? [...preview.color, ...preview.inner] : []),
+    ];
+    const sums = groundSums(views);
+    if (
+      this.dirty ||
+      sums.now !== this.groundNow ||
+      (sums.soon !== this.groundSoon && started - this.groundAt >= SLOW_MS) ||
+      key.length !== this.groundKey.length ||
+      key.some((v, i) => v !== this.groundKey[i])
+    ) {
+      this.dirty = false;
+      this.groundKey = key;
+      this.groundNow = sums.now;
+      this.groundSoon = sums.soon;
+      this.groundAt = started;
+      this.ctx = this.ground;
+      this.drawGround(camera, selected, palette, scene, halls, views, started, scale, zoom, X, Y, near);
+    }
+
+    // Over it, everyone where they are now, and what follows the pointer.
+    this.ctx = this.over;
+    const { ctx } = this;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (views.size) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs);
+    if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
+    if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
+    if (scene.reach) this.drawReach(scene.reach, zoom, scale, near, Y);
+    if (scene.fertility?.length) this.drawFertility(scene.fertility, zoom, scale, near, Y);
+    if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
+    if (scene.ghost) this.drawGhost(scene.ghost, zoom, scale, near, Y);
+    if (hover) this.outline(near(hover.col), Y(hover.row), zoom, scale, 2, css(palette.hover, 0.85));
+    if (selected) this.outline(near(selected.col), Y(selected.row), zoom, scale, 3, css(palette.selected));
+  }
+
+  /** The map under the people: land, grid, trees, countries, their zones and buildings, borders and town halls. */
+  private drawGround(
+    camera: Camera,
+    selected: Cell | null,
+    palette: Palette,
+    scene: Scene,
+    halls: HallDraw[],
+    views: Map<string, TownView>,
+    started: number,
+    scale: number,
+    zoom: number,
+    X: (c: number) => number,
+    Y: (r: number) => number,
+    near: (c: number) => number,
+  ): void {
+    const { ctx, canvas } = this;
+    this.frame++;
+    this.updateColors(palette);
+    this.markStale();
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = css(palette.space);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // The land, clipped to the map between the poles.
+    ctx.save();
+    const top = Math.max(0, Y(0));
+    ctx.beginPath();
+    ctx.rect(0, top, canvas.width, Math.min(canvas.height, Y(GRID_ROWS)) - top);
+    ctx.clip();
+    this.drawLand(camera, zoom, X, Y, 1 - smoothstep(WOOD_SHADE_FROM * scale, WOOD_SHADE_TO * scale, zoom));
+    ctx.restore();
+
+    this.smoothEdges(camera, zoom, scale, X, Y);
+    this.drawGrid(camera, zoom, scale, X, Y);
+    const treeAlpha = smoothstep(TREES_MIN_ZOOM * scale, TREES_FULL_ZOOM * scale, zoom);
+    if (treeAlpha > 0) {
+      const until = Math.max(performance.now() + 3, started + 9);
+      if (this.trees.draw(ctx, camera, canvas.width, canvas.height, zoom, treeAlpha, halls, X, Y, this.frame, until)) this.later();
     }
     // Thin two-coloured borders: about 3 CSS pixels close up, never under 2 device pixels.
     const border = Math.min(3.5 * scale, Math.max(2, 0.14 * zoom));
@@ -363,15 +523,12 @@ export class MapRenderer {
         drawHall(ctx, near(preview.col) - HALF * zoom, Y(preview.row) - HALF * zoom, zoom, preview.color, preview.inner, 0.6, door);
       }
     }
-    if (views.size) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs);
-    if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
-    if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
-    if (scene.reach) this.drawReach(scene.reach, zoom, scale, near, Y);
-    if (scene.fertility?.length) this.drawFertility(scene.fertility, zoom, scale, near, Y);
-    if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
-    if (scene.ghost) this.drawGhost(scene.ghost, zoom, scale, near, Y);
-    if (hover) this.outline(near(hover.col), Y(hover.row), zoom, scale, 2, css(palette.hover, 0.85));
-    if (selected) this.outline(near(selected.col), Y(selected.row), zoom, scale, 3, css(palette.selected));
+  }
+
+  /** Some of the ground waits for the next frame (pictures still to paint): draw it again then. */
+  private later(): void {
+    this.dirty = true;
+    this.onRedraw();
   }
 
   /** The side of a town hall its door is on, kept until the land under it changes. */
@@ -489,7 +646,7 @@ export class MapRenderer {
       }
     }
     this.evict();
-    if (waiting) this.onRedraw();
+    if (waiting) this.later();
   }
 
   /** Draws a coarser picture's part in place of a missing one; false if there is none yet. */
@@ -917,17 +1074,16 @@ export class MapRenderer {
     if (marks) {
       const markAt = (dc: number, dr: number) =>
         Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS ? 0 : marks[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS];
+      // One area round marked cells, whatever is to be gathered on each.
       for (let i = 0; i < ZONE_CELLS; i++) {
-        const kind = marks[i];
-        if (!kind) continue;
+        if (!marks[i]) continue;
         const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
         const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
         const x = x0 + dc * zoom;
         const y = y0 + dr * zoom;
         if (!onScreen(x, y, 1, 1)) continue;
-        const edges =
-          (markAt(dc, dr - 1) !== kind ? EDGE_N : 0) | (markAt(dc + 1, dr) !== kind ? EDGE_E : 0) | (markAt(dc, dr + 1) !== kind ? EDGE_S : 0) | (markAt(dc - 1, dr) !== kind ? EDGE_W : 0);
-        gather.push({ x, y, col: hall.col + dc, row: hall.row + dr, kind, edges });
+        const edges = (!markAt(dc, dr - 1) ? EDGE_N : 0) | (!markAt(dc + 1, dr) ? EDGE_E : 0) | (!markAt(dc, dr + 1) ? EDGE_S : 0) | (!markAt(dc - 1, dr) ? EDGE_W : 0);
+        gather.push({ x, y, col: hall.col + dc, row: hall.row + dr, edges });
       }
     }
     // Things on the ground, as the people there have them: each where it lies close up, a block per cell from far away.

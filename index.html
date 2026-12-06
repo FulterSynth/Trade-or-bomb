@@ -13,11 +13,12 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-BF-frFBy.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DVplDkRJ.css">
+    <script type="module" crossorigin src="./assets/index-C-Qmwweg.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DfLSyQz3.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
+    <canvas id="map-top" aria-hidden="true"></canvas>
 
     <div class="hud-left">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Trade or Bomb</span></div>
@@ -282,6 +283,15 @@
     </div>
 
     <div class="status" id="status" role="status">Завантаження мапи…</div>
+
+    <div class="loading" id="loading" role="status" aria-live="polite">
+      <div class="loading-card">
+        <span class="brand-mark loading-mark" aria-hidden="true"></span>
+        <p class="loading-title">Trade or Bomb</p>
+        <div class="loading-track" aria-hidden="true"><div class="loading-bar" id="loading-bar"></div></div>
+        <p class="loading-text" id="loading-text">Завантаження мапи світу…</p>
+      </div>
+    </div>
 
   </body>
 </html>

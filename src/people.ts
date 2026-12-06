@@ -56,7 +56,7 @@ import {
   underHall,
 } from './routes';
 import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan } from './sites';
-import type { GatherGrid } from './gather';
+import { gatherKindOf, type GatherGrid } from './gather';
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
@@ -433,6 +433,8 @@ export interface TownHooks {
   onAway?: (seconds: number) => void;
   /** Road past the border changed (a tree on it felled, a cell of it trodden): one chunk of it (see ways.ts) now, in the database's form (null: none left there). */
   onWays?: (chunk: number, text: string | null) => void;
+  /** Marks to gather changed: a cell marked was done (its trees felled, its wild wheat gathered), so its mark went or moved on to its wild wheat. */
+  onGather?: (marks: GatherGrid) => void;
 }
 
 /**
@@ -528,9 +530,13 @@ export class Town {
   private cropsDirty = false;
   private cropsReported = 0;
   private storesSeen: StoreData | null | undefined = undefined;
-  /** The cells marked to gather from, and the marks they came from. */
+  /** The marks to gather from as they are here (one done goes at once, before the database has it), the cells marked, and the marks the database gave. */
+  private marks: GatherGrid | null = null;
   private marked: number[] = [];
   private marksSeen: GatherGrid | null | undefined = undefined;
+  /** When marks of cells done some other way (trees felled by others, wild wheat gone under a zone) were last looked for; marks changed here, to store. */
+  private marksSwept = 0;
+  private marksDirty = false;
   /**
    * What walking each cell of the bigger square round the hall costs (see
    * ways.ts): within the territory as `ground` has it, past the border the
@@ -637,9 +643,7 @@ export class Town {
     this.takeCrops();
     if (data.gather !== this.marksSeen) {
       this.marksSeen = data.gather;
-      this.marked = [];
-      const marks = data.gather;
-      if (marks) for (let i = 0; i < ZONE_CELLS; i++) if (marks[i]) this.marked.push(i);
+      this.takeMarks(data.gather ?? null);
     }
     if (data.ways !== this.waysSeen) {
       this.waysSeen = data.ways;
@@ -710,7 +714,10 @@ export class Town {
     const sites = new Map<string, Site>();
     for (const plan of plans) {
       const key = siteKey(plan.kind, plan.anchor, plan.w, plan.h);
-      sites.set(key, this.sites.get(key) ?? { ...plan, progress: 0, by: [], doneAt: 0, skipUntil: 0 });
+      const old = this.sites.get(key);
+      // A cell to clear may have turned from planned road into warehouse ground, or back.
+      if (old) old.keepThings = plan.keepThings;
+      sites.set(key, old ?? { ...plan, progress: 0, by: [], doneAt: 0, skipUntil: 0 });
     }
     this.sites = sites;
     this.house();
@@ -1124,6 +1131,11 @@ export class Town {
     };
   }
 
+  /** In the owner's browser: the time away has been lived through, and the people are where they would be now. */
+  get caughtUp(): boolean {
+    return this.caught;
+  }
+
   /** How many people live here now. */
   get count(): number {
     return this.people.length;
@@ -1330,12 +1342,17 @@ export class Town {
         fert: this.fert,
         wild: this.wild,
         stores: { ids: this.stock.storeId, quotas: this.stock.quotas },
-        gather: this.data.gather ?? null,
+        gather: this.marks,
         ways: this.awayWays(),
       },
       seconds,
     );
-    if (!after.changed.zones && !after.changed.felled && !after.changed.items && !after.changed.crops && !after.changed.ways) return;
+    if (!after.changed.zones && !after.changed.felled && !after.changed.items && !after.changed.crops && !after.changed.ways && !after.changed.gather) return;
+    if (after.changed.gather) {
+      // Stored with the rest of the catching up.
+      this.takeMarks(after.gather);
+      this.marksDirty = false;
+    }
     if (after.changed.ways && after.ways) {
       // The road as it got: stored with the rest, chunk by chunk.
       const chunks = new Map<number, string | null>();
@@ -1382,6 +1399,14 @@ export class Town {
   /** In the owner's browser: things moved about are reported now and then, and so is the time worked up to. */
   private report(): void {
     if (!this.caught) return;
+    if (this.marked.length && this.clock - this.marksSwept >= 1) {
+      this.marksSwept = this.clock;
+      this.sweepMarks();
+    }
+    if (this.marksDirty && this.marks) {
+      this.marksDirty = false;
+      this.hooks.onGather?.(this.marks.slice());
+    }
     if (this.itemsDirty && this.clock - this.itemsReported >= ITEMS_EVERY) {
       this.itemsDirty = false;
       this.itemsReported = this.clock;
@@ -1834,6 +1859,8 @@ export class Town {
           this.gathers.delete(d.cell);
           this.picked.set(d.cell, this.clock + WILD_REGROW);
           p.load = SEED;
+          // Gathered once, as marked: it grows back, but is not gathered again.
+          if (this.marks?.[d.cell] === SEED) this.markDone(d.cell);
           this.think(p);
         }
         break;
@@ -1899,6 +1926,7 @@ export class Town {
     if (this.owner) this.woods.felled(cell, this.grownAt[cell]);
     p.load = LOG;
     this.groundStale = true;
+    if (this.marks?.[cell] === LOG && this.treesAt(cell) <= 0) this.markDone(cell);
     this.think(p);
   }
 
@@ -2806,6 +2834,36 @@ export class Town {
     return false;
   }
 
+  /** Marks as the database has them (or as the time away left them). */
+  private takeMarks(grid: GatherGrid | null): void {
+    this.marks = grid ? grid.slice() : null;
+    this.marked = [];
+    if (grid) for (let i = 0; i < ZONE_CELLS; i++) if (grid[i]) this.marked.push(i);
+  }
+
+  /**
+   * A marked cell was done (its trees felled, or its wild wheat gathered):
+   * marked for its wild wheat next if it has any and the trees were done,
+   * otherwise its mark goes. Only the owner's browser stores that.
+   */
+  private markDone(i: number): void {
+    const marks = this.marks;
+    if (!marks || !marks[i]) return;
+    marks[i] = marks[i] === LOG ? gatherKindOf(0, this.resourceAt(i).wild) : 0;
+    if (!marks[i]) this.marked = this.marked.filter((j) => j !== i);
+    this.marksDirty = true;
+  }
+
+  /** Marks of cells done some other way: trees felled by builders or a sawmill, wild wheat gone under a zone. */
+  private sweepMarks(): void {
+    const marks = this.marks;
+    if (!marks) return;
+    for (const i of this.marked) {
+      const res = this.resourceAt(i);
+      if (marks[i] === LOG ? res.trees <= 0 && !this.chops.has(i) : !res.wild) this.markDone(i);
+    }
+  }
+
   /**
    * A worker in no working building's slot gathers what the player marked:
    * at the nearest marked cell with something there that nobody else is at,
@@ -2814,7 +2872,7 @@ export class Town {
    * when nothing marked is left to gather.
    */
   private gatherWork(p: Person): boolean {
-    const marks = this.data.gather;
+    const marks = this.marks;
     if (!marks || !this.marked.length) return false;
     if (p.loops >= 10 + (p.id % 4)) {
       p.loops = 0;
@@ -3061,15 +3119,16 @@ export class Town {
     return best;
   }
 
-  /** A cell of a site's ground with something on it that nobody has come for yet; -1 when there is none. */
+  /** A cell of a site's ground with something on it that nobody has come for yet; -1 when there is none (or what lies there stays). */
   private thingOn(site: Site): number {
+    if (site.keepThings) return -1;
     for (const i of site.cells) if (this.stock.free(i) > 0 && !this.skipping(i)) return i;
     return -1;
   }
 
   /** Whether there are trees still standing or things still lying on a site's ground (others may be at them). */
   private uncleared(site: Site): boolean {
-    for (const i of site.cells) if ((this.treesAt(i) > 0 || this.stock.count(i) > 0) && !this.skipping(i)) return true;
+    for (const i of site.cells) if ((this.treesAt(i) > 0 || (!site.keepThings && this.stock.count(i) > 0)) && !this.skipping(i)) return true;
     return false;
   }
 
@@ -3320,6 +3379,8 @@ export interface SimHooks {
   away?: (hallKey: string, seconds: number) => void;
   /** Road past the border of a hall changed: one chunk of it (see ways.ts) in the database's form (null: none left there). */
   ways?: (hallKey: string, chunk: number, text: string | null) => void;
+  /** Marks to gather round a hall changed: cells marked were done. */
+  gather?: (hallKey: string, marks: GatherGrid) => void;
 }
 
 /** Every country's town, made the first time it is needed. */
@@ -3356,6 +3417,7 @@ export class Sim {
           },
           onAway: (seconds) => hooks.away?.(hall.key, seconds),
           onWays: (chunk, text) => hooks.ways?.(hall.key, chunk, text),
+          onGather: (marks) => hooks.gather?.(hall.key, marks),
         },
       );
       town = made;

@@ -22,6 +22,8 @@ if (useEmulator) {
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const canvas = byId<HTMLCanvasElement>('map');
+/** Laid over the map: the people and whatever follows the pointer, drawn every frame (the map under them only when it changes). */
+const topCanvas = byId<HTMLCanvasElement>('map-top');
 const statusBox = byId('status');
 const hint = byId('hint');
 const info = byId('info');
@@ -47,6 +49,26 @@ interface Flight {
   y1: number;
   z0: number;
   z1: number;
+}
+
+// The opening screen: how far the page has got, until the game can be played.
+const loadingBox = byId('loading');
+const loadingBar = byId('loading-bar');
+const loadingText = byId('loading-text');
+let loadingEnded = false;
+
+function showLoading(share: number, text: string): void {
+  if (loadingEnded) return;
+  loadingBar.style.width = `${Math.round(share * 100)}%`;
+  if (loadingText.textContent !== text) loadingText.textContent = text;
+}
+
+function endLoading(): void {
+  if (loadingEnded) return;
+  loadingEnded = true;
+  loadingBar.style.width = '100%';
+  loadingBox.classList.add('done');
+  window.setTimeout(() => (loadingBox.hidden = true), 400);
 }
 
 function showStatus(text: string | null, isError = false): void {
@@ -99,24 +121,27 @@ function writeHash(camera: Camera): void {
 
 async function main(): Promise<void> {
   let land: LandMask;
+  showLoading(0.1, 'Завантаження мапи світу…');
   try {
     land = await loadLandMask(`${import.meta.env.BASE_URL}world/`);
   } catch (error) {
     console.error(error);
+    endLoading();
     showStatus(error instanceof Error ? error.message : 'Не вдалося завантажити мапу', true);
     return;
   }
 
   let painter: MapRenderer;
   try {
-    painter = new MapRenderer(canvas, land);
+    painter = new MapRenderer(canvas, topCanvas, land);
   } catch (error) {
     console.error(error);
+    endLoading();
     showStatus('Цей браузер не може намалювати мапу. Спробуйте свіжий Chrome, Firefox, Edge або Safari.', true);
     return;
   }
 
-  const overlay = new Overlay(canvas);
+  const overlay = new Overlay(topCanvas);
   const camera = new Camera(GRID_COLS, GRID_ROWS);
   // A full-detail tile arrived: redraw, and the cell under the pointer may have changed.
   land.onChange = () => {
@@ -481,6 +506,17 @@ async function main(): Promise<void> {
     cameraMoved();
   });
 
+  // A canvas may lose what was drawn on it while the page is away (the system took the memory back): draw the map again.
+  const redrawAll = () => {
+    painter.invalidate();
+    requestFrame();
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) redrawAll();
+  });
+  canvas.addEventListener('contextrestored', redrawAll);
+  topCanvas.addEventListener('contextrestored', redrawAll);
+
   const refreshPalette = () => {
     palette = readPalette();
     requestFrame();
@@ -517,6 +553,34 @@ async function main(): Promise<void> {
 
   ui.start();
   showStatus(null);
+
+  // The opening screen stays while the page signs in, loads the countries, lets
+  // the player's people live through the time away and paints the map under
+  // it; never longer than OPENING_MS, nor PAINTING_MS just for the painting.
+  const OPENING_MS = 20000;
+  const PAINTING_MS = 4000;
+  const opened = performance.now();
+  let paintingSince = 0;
+  const opening = window.setInterval(() => {
+    const now = performance.now();
+    const wait = ui.opening();
+    if (wait === 'auth') showLoading(0.3, 'Вхід…');
+    else if (wait === 'countries') showLoading(0.5, 'Завантаження країн…');
+    else if (wait === 'town') showLoading(0.75, 'Ваше місто оживає…');
+    else {
+      paintingSince ||= now;
+      if ((flight || painter.painting) && now - paintingSince < PAINTING_MS) showLoading(0.92, 'Малюємо мапу…');
+      else {
+        endLoading();
+        window.clearInterval(opening);
+        return;
+      }
+    }
+    if (now - opened > OPENING_MS) {
+      endLoading();
+      window.clearInterval(opening);
+    }
+  }, 100);
 }
 
 const game = new Game();
