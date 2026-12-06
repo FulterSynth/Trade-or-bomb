@@ -25,7 +25,7 @@ import { nickToEmail } from '../src/nick';
 import { MAX_PEOPLE } from '../src/people';
 import { ITEM_KINDS, LOW, STACK } from '../src/items';
 import { GATHERED } from '../src/gather';
-import { WAY_CELLS, WAY_ROAD } from '../src/ways';
+import { CHUNK_CELLS, WAY_ROAD } from '../src/ways';
 import { MAX_UNITS } from '../src/crops';
 import { MAX_STORES } from '../src/stores';
 import { SLOTS, ZONE_CELLS, ZONE_KINDS, kindChar } from '../src/zones';
@@ -225,16 +225,20 @@ const rules = {
         },
       },
     },
-    // ways/<uid>/<hall key>: road past the border, per cell of the bigger square
-    // round the hall (WAY_CELLS): '0' none, '1'-'5' planned road with 0 to 4 of
-    // its trees felled, '6' road.
+    // ways/<uid>/<hall key>/<cx>_<cy>: road past the border of a hall, anywhere
+    // on the map, in chunks of WAY_CHUNK x WAY_CHUNK cells named by their place
+    // (CHUNK_CELLS characters): '0' none, '1'-'5' planned road with 0 to 4 trees
+    // still standing on it, '6' road.
     ways: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $uid: {
         $hall: {
           '.write': ownHall,
-          '.validate': `newData.isString() && newData.val().length === ${WAY_CELLS} && newData.val().matches(/^[0-${WAY_ROAD}]+$/)`,
+          '.validate': 'newData.hasChildren()',
+          $chunk: {
+            '.validate': `$chunk.matches(/^(0|[1-9][0-9]{0,3})_(0|[1-9][0-9]{0,3})$/) && newData.isString() && newData.val().length === ${CHUNK_CELLS} && newData.val().matches(/^[0-${WAY_ROAD}]+$/)`,
+          },
         },
       },
     },

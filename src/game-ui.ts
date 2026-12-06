@@ -1,6 +1,6 @@
 import { GATHER_COLORS, JOB_COLORS, ZONE_STYLE } from './art';
 import { ColorWheel } from './color-wheel';
-import { CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
+import { CHUNK_COLS, CLAIM_CHUNK, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
 import { fertility, fertilityText, GATHER_SEED, GROW_SECONDS, PLANTS, wheatOf, WILD_REGROW } from './crops';
 import type { Country, Game } from './game';
@@ -13,7 +13,7 @@ import { ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, SEED, STACK, WHEAT } from './
 import { applyGather, gatherable, gatherCount, type GatherGrid } from './gather';
 import { newStoreId, storeCells, storeIds, type StoreData } from './stores';
 import { treeCount, wrapCol } from './trees';
-import { applyWays, foreignAt, WAY_R, wayIndex, WAYS_BEYOND } from './ways';
+import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, wayAtCell, type WayEdit, wayReach } from './ways';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
 import {
   applyFarm,
@@ -435,7 +435,7 @@ export class GameUi {
    * started on a cell that has it); for road, every cell the drag went over.
    */
   private dragZone: { start: Cell; end: Cell; erase: boolean; cells: Cell[] } | null = null;
-  private othersCache = new Map<string, { key: string; list: { col: number; row: number }[] }>();
+  private othersCache = new Map<string, { key: string; list: { col: number; row: number }[]; halls: number; ways: unknown }>();
 
   constructor(
     private readonly game: Game,
@@ -475,9 +475,9 @@ export class GameUi {
         const hall = hallOf(key);
         if (hall) this.game.saveCatchUp(hall, after);
       },
-      ways: (key, text) => {
+      ways: (key, chunk, text) => {
         const hall = hallOf(key);
-        if (hall) this.game.saveWaysText(hall, text);
+        if (hall) this.game.saveWayChunk(hall, chunk, text);
       },
       // While time away is lived through, the town takes up what its people just stored, as it would between frames.
       data: (key) => {
@@ -695,8 +695,8 @@ export class GameUi {
       const gather = this.gatherAfterDrag(hall, drag);
       halls = halls.map((h) => (h.key === hall.key ? { ...h, gather } : h));
     } else if (drag && hall && this.zoneMode === ROAD) {
-      const { grid, ways } = this.roadsAfterDrag(hall, drag);
-      halls = halls.map((h) => (h.key === hall.key ? { ...h, zones: grid, ways } : h));
+      const { grid, edit } = this.roadsAfterDrag(hall, drag);
+      halls = halls.map((h) => (h.key === hall.key ? { ...h, zones: grid, ways: edit.chunks, reach: wayReach(h, edit.chunks) } : h));
     } else if (drag && hall && this.zoneMode) {
       const grid = this.zonesAfterDrag(hall, drag);
       const stores = this.zoneMode === STORE_MODE ? this.storeIdsAfter(hall, grid).ids : undefined;
@@ -774,19 +774,67 @@ export class GameUi {
     };
   }
 
-  /** The middle cells of the other town halls near enough to a hall for their land to matter to its people: the same array while they stay the same. */
+  /**
+   * The middle cells of the other town halls near enough to a hall for their
+   * land to matter to its people (round it, and along its road past the
+   * border): the same array while they stay the same.
+   */
   private othersOf(hall: Hall): readonly { col: number; row: number }[] {
+    const ways = this.game.waysOf(hall);
+    const old = this.othersCache.get(hall.key);
+    if (old && old.halls === this.game.hallsVersion && old.ways === ways) return old.list;
     const reach = WAY_R + TERRITORY_RADIUS + 1;
     const list: { col: number; row: number }[] = [];
     for (const other of this.game.halls.values()) {
       if (other.key === hall.key || Math.abs(wrapDx(other.col - hall.col)) > reach || Math.abs(other.row - hall.row) > reach) continue;
       list.push({ col: other.col, row: other.row });
     }
+    // A chunk of road is a claim chunk too: a country with land on it has its hall there or next to it.
+    if (ways) {
+      const seen = new Set(list.map((o) => `${o.col},${o.row}`));
+      for (const id of ways.keys()) {
+        const [c0, r0] = chunkCorner(id);
+        for (const other of this.hallsRound(c0, r0)) {
+          const k = `${other.col},${other.row}`;
+          if (other.key === hall.key || seen.has(k)) continue;
+          seen.add(k);
+          list.push({ col: other.col, row: other.row });
+        }
+      }
+    }
     const key = list.map((o) => `${o.col},${o.row}`).join(';');
-    const old = this.othersCache.get(hall.key);
-    if (old && old.key === key) return old.list;
-    this.othersCache.set(hall.key, { key, list });
+    const halls = this.game.hallsVersion;
+    if (old && old.key === key) {
+      this.othersCache.set(hall.key, { ...old, halls, ways });
+      return old.list;
+    }
+    this.othersCache.set(hall.key, { key, list, halls, ways });
     return list;
+  }
+
+  /** The town halls in the claim chunk of a cell and the eight round it: the only ones whose land may reach the cell. */
+  private hallsRound(col: number, row: number): Hall[] {
+    const cx = Math.floor((((col % GRID_COLS) + GRID_COLS) % GRID_COLS) / CLAIM_CHUNK);
+    const cy = Math.floor(row / CLAIM_CHUNK);
+    const out: Hall[] = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const other = this.game.halls.get(`${(cx + dx + CHUNK_COLS) % CHUNK_COLS}_${cy + dy}`);
+        if (other) out.push(other);
+      }
+    }
+    return out;
+  }
+
+  /** True on the land of a country other than the given hall's. */
+  private foreignLand(hall: Hall, col: number, row: number): boolean {
+    for (const other of this.hallsRound(col, row)) {
+      if (other.key === hall.key) continue;
+      const dc = wrapDx(col - other.col);
+      const dr = row - other.row;
+      if (dc * dc + dr * dr <= TERRITORY_R2) return true;
+    }
+    return false;
   }
 
   /** Keeps where the player's own people are and what lies where in the browser, for the page to carry on from when it opens again. */
@@ -840,7 +888,7 @@ export class GameUi {
     // Starting on what the tool makes clears it instead (a home counts as residential, any field of the farm as its field).
     const here = zoneAt(this.game.zonesOf(hall), hall, cell.col, cell.row);
     let erase: boolean;
-    if (mode === ROAD) erase = isRoad(here) || (this.game.waysOf(hall)?.[wayIndex(wrapDx(cell.col - hall.col), cell.row - hall.row)] ?? 0) > 0;
+    if (mode === ROAD) erase = isRoad(here) || wayAtCell(this.game.waysOf(hall), cell.col, cell.row) > 0;
     else if (mode === FIELD_MODE) erase = isField(here);
     else if (mode === SOW_MODE) erase = here === FIELD_TO_SOW || here === FIELD_SOWN;
     else if (mode === STORE_MODE) erase = here === WAREHOUSE;
@@ -980,14 +1028,14 @@ export class GameUi {
   /** A road drag ended: mark (or clear) the way for the road and store it; people tread it into road. */
   private roadEnd(hall: Hall, drag: { start: Cell; end: Cell; erase: boolean; cells: Cell[] }): void {
     const before = this.game.zonesOf(hall);
-    const waysBefore = this.game.waysOf(hall);
-    const { grid, ways, added, beyond } = this.roadsAfterDrag(hall, drag);
+    const { grid, edit, added } = this.roadsAfterDrag(hall, drag);
     this.updateBanner();
     this.view.refresh();
     const zonesChanged = !sameZones(before, grid);
-    const waysChanged = ways !== waysBefore;
+    const waysChanged = edit.changed.length > 0;
+    const beyond = edit.added;
     if (!zonesChanged && !waysChanged) {
-      if (!drag.erase) this.toast(`Дорогу можна прокласти по суші своєї країни і до ${WAYS_BEYOND} клітинок за її межею, поза ратушею, будинками й іншими країнами.`, true);
+      if (!drag.erase) this.toast(edit.refused > 0 ? ROAD_REFUSED : ROAD_WHERE, true);
       return;
     }
     if ((zonesChanged && !this.game.zonesReady) || (waysChanged && !this.game.waysReady)) {
@@ -996,12 +1044,16 @@ export class GameUi {
     }
     const saves: Promise<void>[] = [];
     if (zonesChanged) saves.push(this.game.saveZones(hall, grid));
-    if (waysChanged && ways && this.game.waysReady) saves.push(this.game.saveWays(hall, ways));
+    if (waysChanged && this.game.waysReady) saves.push(this.game.saveWays(hall, edit));
     Promise.all(saves).then(
       () => {
         if (added <= 0) return;
-        const out = beyond > 0 ? ` За кордоном ${beyond} ${cellsWord(beyond)}: туди виходять будівельники й люди без роботи.` : '';
-        this.toast(`Шлях позначено. Люди витопчуть дорогу, ходячи ним: ${TREADS} проходів на клітинку. Дерева на ньому зрубають будівельники.${out}`, false, 6400);
+        const out =
+          beyond > 0
+            ? ` За кордоном ${beyond} ${cellsWord(beyond)}: туди виходять будівельники й люди без роботи. Колоди несуть додому з перших ${WALK_BEYOND} клітинок за кордоном, далі ліс лише розчищають.`
+            : '';
+        const part = edit.refused > 0 ? ` ${edit.refused} ${cellsWord(edit.refused)} не позначено: там вода, чужа країна або шлях відірвався від вашої землі й дороги.` : '';
+        this.toast(`Шлях позначено. Люди витопчуть дорогу, ходячи ним: ${TREADS} проходів на клітинку. Дерева на ньому зрубають будівельники.${out}${part}`, false, 8000);
       },
       (error) => {
         console.error(error);
@@ -1010,12 +1062,13 @@ export class GameUi {
     );
   }
 
-  /** Road after a drag: within the country (in its zones) and past the border, and how many cells were planned (all, and past the border). */
-  private roadsAfterDrag(hall: Hall, drag: { erase: boolean; cells: Cell[] }): { grid: ZoneGrid; ways: Uint8Array | null; added: number; beyond: number } {
+  /** Road after a drag: within the country (in its zones) and past the border (chunk by chunk), and how many cells were planned in all. */
+  private roadsAfterDrag(hall: Hall, drag: { erase: boolean; cells: Cell[] }): { grid: ZoneGrid; edit: WayEdit; added: number } {
     const inner = applyRoads(this.game.zonesOf(hall), hall, drag.cells, drag.erase, this.lookup.code);
-    const others = this.othersOf(hall);
-    const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, (col, row) => foreignAt(others, col, row));
-    return { grid: inner.grid, ways: outer.grid, added: inner.added + outer.added, beyond: outer.added };
+    // Trees on the land as loaded in full; until then a cell cannot take road (-1).
+    const trees = (col: number, row: number) => (this.land.isDetailed(col, row) ? treeCount(wrapCol(col), row, this.land.byte(col, row)) : -1);
+    const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, trees, (col, row) => this.foreignLand(hall, col, row));
+    return { grid: inner.grid, edit: outer, added: inner.added + outer.added };
   }
 
   private zonesAfterDrag(hall: Hall, drag: { start: Cell; end: Cell; erase: boolean; cells: Cell[] }): ZoneGrid {
@@ -1929,6 +1982,7 @@ export class GameUi {
         stores: this.storeIdsOf(hall),
         gather: hall.uid === uid ? game.gatherOf(hall) : null,
         ways: game.waysOf(hall),
+        reach: wayReach(hall, game.waysOf(hall)),
       });
       if (country) {
         this.markerList.push({ col: hall.col, row: hall.row, name: country.name, color: outer, inner, mine: hall.uid === uid });
@@ -1978,10 +2032,11 @@ export class GameUi {
       const drag = this.dragZone;
       const hall = this.game.myHall;
       if (drag && hall && !drag.erase) {
-        const n = this.roadsAfterDrag(hall, drag).added;
-        text = `Шлях дороги: ${n} ${cellsWord(n)}. Люди витопчуть його, ходячи ним.`;
+        const { added, edit } = this.roadsAfterDrag(hall, drag);
+        const off = edit.refused > 0 ? ` Ще ${edit.refused} ${cellsWord(edit.refused)} не стануть дорогою: вода, чужа країна або відрив від вашої землі й дороги.` : '';
+        text = `Шлях дороги: ${added} ${cellsWord(added)}.${off} Люди витопчуть його, ходячи ним.`;
       } else if (drag) text = 'Прибираєте дорогу.';
-      else text = `Дорога: проведіть по своїй землі, щоб позначити шлях, можна й до ${WAYS_BEYOND} клітинок за кордон. Люди витопчуть його в дорогу, ходячи ним. Почніть на дорозі, щоб стерти.`;
+      else text = 'Дорога: проведіть по своїй землі, щоб позначити шлях, а від неї чи від своєї дороги хоч через усю мапу. Люди витопчуть його в дорогу, ходячи ним. Почніть на дорозі, щоб стерти.';
     } else if (this.zoneMode === STORE_MODE) {
       const hall = this.game.myHall;
       text =
@@ -2698,6 +2753,12 @@ function sheafWord(n: number): string {
   if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'снопи';
   return 'снопів';
 }
+
+/** Where road may go, for a drag that marked none. */
+const ROAD_WHERE =
+  'Дорогу прокладають по суші: у своїй країні поза ратушею й будинками, а за кордоном будь-куди від своєї землі чи дороги, оминаючи воду й інші країни.';
+/** For a drag whose cells past the border all could not take road. */
+const ROAD_REFUSED = 'Тут дорогу не прокласти: вода, чужа країна, мапа ще довантажується або шлях не з’єднаний з вашою землею чи дорогою.';
 
 function cellsWord(n: number): string {
   const d = n % 10;

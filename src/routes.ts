@@ -163,35 +163,56 @@ export function groundOf(
  */
 const sideOf = (cost: Uint8Array) => (cost.length === ZONE_CELLS ? ZONE_SIDE : Math.round(Math.sqrt(cost.length)));
 
-/** The cell (dc, dr) of an index of a square `side` cells across, and its middle. */
+/**
+ * Cells a walk may take past the square of a grid of costs: road further
+ * out (see ways.ts). They are numbered on from the square's last cell, and
+ * their costs follow the square's in the same array.
+ */
+export interface Further {
+  /** The cell at (dc, dr) past the square, or -1 for none. */
+  index(dc: number, dr: number): number;
+  /** Where a cell past the square is. */
+  at(i: number): Point;
+}
+
+/** What a grid of costs covers: a square `side` cells across, and maybe cells further out. */
+export interface Space {
+  side: number;
+  further?: Further | null;
+}
+
+const spaceOf = (cost: Uint8Array, space?: Space | null): Space => space ?? { side: sideOf(cost) };
+/** The cell (dc, dr) of an index of a square `side` cells across. */
 const atIn = (side: number, i: number): Point => [(i % side) - (side - 1) / 2, Math.floor(i / side) - (side - 1) / 2];
-const middleIn = (side: number, i: number): Point => [(i % side) - (side - 1) / 2 + 0.5, Math.floor(i / side) - (side - 1) / 2 + 0.5];
-/** The cell of a square `side` cells across that a point is on, or -1 outside it. */
-const cellOfPointIn = (side: number, x: number, y: number) => {
-  const r = (side - 1) / 2;
-  const dc = Math.floor(x);
-  const dr = Math.floor(y);
-  return Math.abs(dc) > r || Math.abs(dr) > r ? -1 : (dr + r) * side + dc + r;
+/** The cell at (dc, dr): of the square, or further out, or -1. */
+const nodeAt = (space: Space, dc: number, dr: number) => {
+  const r = (space.side - 1) / 2;
+  if (Math.abs(dc) <= r && Math.abs(dr) <= r) return (dr + r) * space.side + dc + r;
+  return space.further ? space.further.index(dc, dr) : -1;
 };
+/** Where a cell is, of the square or further out. */
+const nodeCell = (space: Space, i: number): Point => (i < space.side * space.side ? atIn(space.side, i) : space.further!.at(i));
 
 /** Distances from one cell to every other over `cost` (Dijkstra, eight ways), and the way back. */
-export function spread(cost: Uint8Array, from: number, to = -1): { dist: Float32Array; prev: Int16Array } {
+export function spread(cost: Uint8Array, from: number, to = -1, space?: Space | null): { dist: Float32Array; prev: Int32Array } {
   const dist = new Float32Array(cost.length);
-  const prev = new Int16Array(cost.length);
-  search(cost, from, to, dist, prev);
+  const prev = new Int32Array(cost.length);
+  search(cost, from, to, dist, prev, spaceOf(cost, space));
   return { dist, prev };
 }
 
 /** What route() works in, by the number of cells of the grid, kept from one way to the next (people plan many). */
-const scratch = new Map<number, { dist: Float32Array; prev: Int16Array }>();
+const scratch = new Map<number, { dist: Float32Array; prev: Int32Array }>();
 const heap = { ids: [] as number[], keys: [] as number[] };
 
 /** Fills in `dist` and `prev` from `from` over `cost` (stopping once `to` is reached). */
-function search(cost: Uint8Array, from: number, to: number, dist: Float32Array, prev: Int16Array): void {
-  const side = sideOf(cost);
+function search(cost: Uint8Array, from: number, to: number, dist: Float32Array, prev: Int32Array, space: Space): void {
+  const { side, further } = space;
+  const half = (side - 1) / 2;
+  const square = side * side;
   dist.fill(Infinity);
   prev.fill(-1);
-  if (from < 0 || !cost[from]) return;
+  if (from < 0 || from >= cost.length || !cost[from]) return;
   const heap = new Heap();
   dist[from] = 0;
   heap.push(from, 0);
@@ -199,23 +220,53 @@ function search(cost: Uint8Array, from: number, to: number, dist: Float32Array, 
     const [i, d] = heap.pop();
     if (d > dist[i]) continue;
     if (i === to) break;
-    const x = i % side;
-    const y = (i - x) / side;
-    for (let k = 0; k < 8; k++) {
-      const sx = STEP_X[k];
-      const sy = STEP_Y[k];
-      const nx = x + sx;
-      const ny = y + sy;
-      if (nx < 0 || ny < 0 || nx >= side || ny >= side) continue;
-      const j = ny * side + nx;
-      if (!cost[j]) continue;
-      // No cutting corners past water, mountains or the town hall.
-      if (sx && sy && (!cost[y * side + nx] || !cost[ny * side + x])) continue;
-      const nd = d + (STEP_W[k] * (cost[i] + cost[j])) / 2;
-      if (nd < dist[j]) {
-        dist[j] = nd;
-        prev[j] = i;
-        heap.push(j, nd);
+    if (i < square) {
+      const x = i % side;
+      const y = (i - x) / side;
+      for (let k = 0; k < 8; k++) {
+        const sx = STEP_X[k];
+        const sy = STEP_Y[k];
+        const nx = x + sx;
+        const ny = y + sy;
+        let j: number;
+        if (nx < 0 || ny < 0 || nx >= side || ny >= side) {
+          // Off the square: on to road further out, if there is any.
+          if (!further) continue;
+          j = further.index(nx - half, ny - half);
+          if (j < 0 || !cost[j]) continue;
+          if (sx && sy && (!cost[nodeAt(space, nx - half, y - half)] || !cost[nodeAt(space, x - half, ny - half)])) continue;
+        } else {
+          j = ny * side + nx;
+          if (!cost[j]) continue;
+          // No cutting corners past water, mountains or the town hall.
+          if (sx && sy && (!cost[y * side + nx] || !cost[ny * side + x])) continue;
+        }
+        const nd = d + (STEP_W[k] * (cost[i] + cost[j])) / 2;
+        if (nd < dist[j]) {
+          dist[j] = nd;
+          prev[j] = i;
+          heap.push(j, nd);
+        }
+      }
+    } else if (further) {
+      // Road further out: its neighbours on either side of the square's edge.
+      const [dc, dr] = further.at(i);
+      for (let k = 0; k < 8; k++) {
+        const sx = STEP_X[k];
+        const sy = STEP_Y[k];
+        const j = nodeAt(space, dc + sx, dr + sy);
+        if (j < 0 || !cost[j]) continue;
+        if (sx && sy) {
+          const a = nodeAt(space, dc + sx, dr);
+          const b = nodeAt(space, dc, dr + sy);
+          if (a < 0 || b < 0 || !cost[a] || !cost[b]) continue;
+        }
+        const nd = d + (STEP_W[k] * (cost[i] + cost[j])) / 2;
+        if (nd < dist[j]) {
+          dist[j] = nd;
+          prev[j] = i;
+          heap.push(j, nd);
+        }
       }
     }
   }
@@ -226,7 +277,7 @@ const STEP_Y = [0, 0, 1, -1, 1, -1, 1, -1];
 const STEP_W = [10, 10, 10, 10, 14, 14, 14, 14];
 
 /** The cells from `to` back to the start of a `spread`, or null if it cannot be reached. */
-export function wayBack(prev: Int16Array, dist: Float32Array, to: number): number[] | null {
+export function wayBack(prev: Int32Array, dist: Float32Array, to: number): number[] | null {
   if (to < 0 || dist[to] === Infinity) return null;
   const cells: number[] = [];
   for (let i = to; i !== -1; i = prev[i]) cells.push(i);
@@ -234,10 +285,14 @@ export function wayBack(prev: Int16Array, dist: Float32Array, to: number): numbe
 }
 
 /** The cheapest way from one cell to another, as the cells along it, or null. */
-export function route(cost: Uint8Array, from: number, to: number): number[] | null {
+export function route(cost: Uint8Array, from: number, to: number, space?: Space | null): number[] | null {
   let work = scratch.get(cost.length);
-  if (!work) scratch.set(cost.length, (work = { dist: new Float32Array(cost.length), prev: new Int16Array(cost.length) }));
-  search(cost, from, to, work.dist, work.prev);
+  if (!work) {
+    // A town's grid grows as its road goes further: the scratch of the size before is let go.
+    if (scratch.size > 8) scratch.clear();
+    scratch.set(cost.length, (work = { dist: new Float32Array(cost.length), prev: new Int32Array(cost.length) }));
+  }
+  search(cost, from, to, work.dist, work.prev, spaceOf(cost, space));
   const back = wayBack(work.prev, work.dist, to);
   return back && back.reverse();
 }
@@ -247,10 +302,13 @@ export function route(cost: Uint8Array, from: number, to: number): number[] | nu
  * the middle of the road, across open land it heads straight for the next
  * place it can see instead of zigzagging from cell to cell.
  */
-export function smooth(cost: Uint8Array, cells: number[]): Point[] {
-  const side = sideOf(cost);
-  const middle = (i: number) => middleIn(side, i);
-  const cellAt = (i: number) => atIn(side, i);
+export function smooth(cost: Uint8Array, cells: number[], space?: Space | null): Point[] {
+  const where = spaceOf(cost, space);
+  const cellAt = (i: number) => nodeCell(where, i);
+  const middle = (i: number): Point => {
+    const [dc, dr] = cellAt(i);
+    return [dc + 0.5, dr + 0.5];
+  };
   const onRoad = (i: number) => cost[i] === COST_ROAD;
   const out: Point[] = [middle(cells[0])];
   let i = 0;
@@ -261,7 +319,7 @@ export function smooth(cost: Uint8Array, cells: number[]): Point[] {
       for (let k = Math.min(cells.length - 1, i + 24); k > i + 1; k--) {
         let offRoad = true;
         for (let m = i + 1; m < k && offRoad; m++) offRoad = !onRoad(cells[m]);
-        if (offRoad && clear(cost, middle(cells[i]), middle(cells[k]), cells[i], cells[k])) {
+        if (offRoad && clear(cost, middle(cells[i]), middle(cells[k]), cells[i], cells[k], undefined, where)) {
           j = k;
           break;
         }
@@ -293,8 +351,9 @@ export function clear(
   startCell: number,
   endCell: number,
   open: (c: number) => boolean = (c) => c === COST_LAND || c === COST_PLAN || c === COST_FIELD || c === COST_WOOD || c === COST_OUT || c === COST_OUT_WOOD,
+  space?: Space | null,
 ): boolean {
-  const size = sideOf(cost);
+  const where = spaceOf(cost, space);
   const dx = b[0] - a[0];
   const dy = b[1] - a[1];
   const len = Math.hypot(dx, dy) || 1;
@@ -305,7 +364,7 @@ export function clear(
   for (let k = 1; k < n; k++) {
     const t = k / n;
     for (const side of [-1, 1]) {
-      const i = cellOfPointIn(size, a[0] + dx * t + side * ex, a[1] + dy * t + side * ey);
+      const i = nodeAt(where, Math.floor(a[0] + dx * t + side * ex), Math.floor(a[1] + dy * t + side * ey));
       if (i < 0) return false;
       if (i !== startCell && i !== endCell && !open(cost[i])) return false;
     }

@@ -1,12 +1,12 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf, WILD_REGROW } from './crops';
 import { itemCount, type Items, LOG, SEED } from './items';
-import { cellAt, middle } from './routes';
+import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { standing } from './trees';
 import type { Quotas } from './stores';
 import { CHOP_TREE, jobCounts, type Jobs, PACE, SOW_FIELD } from './work';
-import { BEYOND_CELLS, isWayPlan, WAY_CELLS, WAY_ROAD, wayFell, wayMiddle, wayOf, wayTrees } from './ways';
+import { WAY_ROAD, wayFell, wayTrees } from './ways';
 import {
   type Building,
   farmOf,
@@ -71,10 +71,18 @@ export interface Away {
   stores?: { ids: Uint8Array; quotas: Quotas };
   /** What the player marked to gather on each cell (see gather.ts). */
   gather?: Uint8Array | null;
-  /** Road past the border (see ways.ts), the trees growing there, and the cells of it nobody can get to now (by cell of the bigger square round the hall). */
-  ways?: Uint8Array | null;
-  wayGrown?: Uint8Array;
-  wayShut?: (w: number) => boolean;
+  /**
+   * Planned road past the border (see ways.ts) that people can get to:
+   * where each cell is (dc, dr from the hall), nearest by way first, what is
+   * on it, and whether it is near enough to carry the logs home from.
+   */
+  ways?: AwayWays | null;
+}
+
+export interface AwayWays {
+  cells: Point[];
+  values: Uint8Array;
+  home: Uint8Array;
 }
 
 /** The country after the time away. */
@@ -83,8 +91,10 @@ export interface CaughtUp {
   felled: Uint8Array;
   items: Items;
   crops: Crops;
-  /** Road past the border (null when there is none to work on). */
-  ways: Uint8Array | null;
+  /** The planned road past the border after it, cell for cell as it was given (null when there was none to work on). */
+  ways: AwayWays | null;
+  /** Filled in by the town: the chunks of road it changed, in the database's form (see ways.ts), to store with the rest. */
+  wayChunks?: Map<number, string | null>;
   changed: { zones: boolean; felled: boolean; items: boolean; crops: boolean; ways: boolean };
   /** Seconds reckoned: the time away, or less when everything was done before it was over. */
   seconds: number;
@@ -114,17 +124,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const trees = (i: number) => standing(away.grown[i], dcs[i], drs[i], keepsTrees(mask, i), felled[i]);
   const things = (i: number) => itemCount(stock.items[i]);
   const changed = { zones: false, felled: false, items: false, crops: false, ways: false };
-  const ways = away.ways ? away.ways.slice() : null;
-  const wayGrown = away.wayGrown ?? new Uint8Array(WAY_CELLS);
-  /** Cells of planned road past the border people can get to. */
-  const wayPlan = ways ? BEYOND_CELLS.filter((w) => isWayPlan(ways[w]) && !away.wayShut?.(w)) : [];
+  const ways = away.ways ? { ...away.ways, values: away.ways.values.slice() } : null;
+  /** Cells of planned road past the border people can get to, nearest first (by their place in `ways`). */
+  const wayPlan = ways ? ways.cells.map((_, k) => k) : [];
   /** How far a cell past the border is from the town hall's door. */
-  const doorAt = wayMiddle(wayOf(away.door));
-  const wayDist = (w: number) => {
-    const [x, y] = wayMiddle(w);
-    return Math.hypot(x - doorAt[0], y - doorAt[1]);
-  };
-  wayPlan.sort((a, b) => wayDist(a) - wayDist(b));
+  const doorAt = middle(away.door);
+  const wayDist = (k: number) => Math.hypot(ways!.cells[k][0] + 0.5 - doorAt[0], ways!.cells[k][1] + 0.5 - doorAt[1]);
   const crops: Crops = away.crops ? copyCrops(away.crops) : noCrops();
   /** Wild wheat picked during the time away: until when (seconds into it). */
   const picked = new Map<number, number>();
@@ -282,30 +287,38 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (used) busy = true;
     }
 
-    // Builders left with time to spare fell the trees on road past the border, nearest the town hall first, and carry the logs home.
+    // Builders left with time to spare fell the trees on road past the border, nearest the town hall first: near home they carry the logs back, further out they leave them by the road and go on to the next.
     if (hands > 1e-6 && ways && wayPlan.length) {
       let bank = (banks.get('ways') ?? 0) + hands;
       let did = false;
-      for (const w of wayPlan) {
+      for (const k of wayPlan) {
         let stop = false;
-        while (wayTrees(ways[w], wayGrown[w]) > 0) {
-          const [x, y] = wayMiddle(w);
-          const to = stock.dropNear(x, y, LOG, trees);
-          if (to < 0) {
-            stop = true;
-            break;
+        while (wayTrees(ways.values[k]) > 0) {
+          const x = ways.cells[k][0] + 0.5;
+          const y = ways.cells[k][1] + 0.5;
+          let to = -1;
+          let cost = CHOP_TREE + HANDLE + wayDist(k) / (5 * PACE);
+          if (ways.home[k]) {
+            to = stock.dropNear(x, y, LOG, trees);
+            if (to < 0) {
+              stop = true;
+              break;
+            }
+            const [tx, ty] = middle(to);
+            cost = CHOP_TREE + (2 * Math.hypot(tx - x, ty - y)) / PACE + 2 * HANDLE;
           }
           did = true;
-          const [tx, ty] = middle(to);
-          const cost = CHOP_TREE + (2 * Math.hypot(tx - x, ty - y)) / PACE + 2 * HANDLE;
           if (bank < cost) {
             stop = true;
             break;
           }
           bank -= cost;
-          ways[w] = wayFell(ways[w]);
-          stock.put(to, LOG);
-          changed.ways = changed.items = true;
+          ways.values[k] = wayFell(ways.values[k]);
+          changed.ways = true;
+          if (to >= 0) {
+            stock.put(to, LOG);
+            changed.items = true;
+          }
         }
         if (stop) break;
       }
@@ -516,7 +529,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       return best;
     };
     // Past the border too, once its trees are down: builders and those with no job walk out there.
-    const wayRoad = () => (ways && idle + builders > 0 ? (wayPlan.find((w) => ways[w] !== WAY_ROAD && wayTrees(ways[w], wayGrown[w]) === 0) ?? -1) : -1);
+    const wayRoad = () => (ways && idle + builders > 0 ? (wayPlan.find((k) => ways.values[k] !== WAY_ROAD && wayTrees(ways.values[k]) === 0) ?? -1) : -1);
     if (away.people > 0 && (road() >= 0 || wayRoad() >= 0)) {
       busy = true;
       treadBank += away.people * h * TREAD_RATE;
@@ -526,9 +539,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         changed.zones = true;
         dirty = true;
       }
-      for (let w = wayRoad(); treadBank >= 1 && w >= 0; w = wayRoad()) {
+      for (let k = wayRoad(); treadBank >= 1 && k >= 0; k = wayRoad()) {
         treadBank -= 1;
-        ways![w] = WAY_ROAD;
+        ways!.values[k] = WAY_ROAD;
         changed.ways = true;
       }
     } else treadBank = 0;

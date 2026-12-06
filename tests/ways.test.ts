@@ -1,47 +1,74 @@
 import { describe, expect, it } from 'vitest';
-import { TERRITORY_R2 } from '../src/config';
-import { route, smooth } from '../src/routes';
+import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from '../src/config';
+import { cellIndex, COST_ROAD, middle, route, smooth, type Space } from '../src/routes';
 import {
+  anyWay,
   applyWays,
   BEYOND,
   BEYOND_CELLS,
+  CHUNK_CELLS,
+  chunkCorner,
+  chunkId,
+  chunkName,
+  chunkOfName,
+  CORNER_CELLS,
+  decodeChunk,
   decodeWays,
-  encodeWays,
+  encodeChunk,
   foreignAt,
+  inChunk,
   INSIDE,
   isWayPlan,
+  WALK_BEYOND,
   WAY_CELLS,
+  WAY_CHUNK,
   WAY_PLAN,
   WAY_R,
   WAY_R2,
   WAY_REGION,
   WAY_ROAD,
+  WAY_SIDE,
   wayAt,
+  wayAtCell,
+  type WayChunks,
+  wayCells,
   wayFell,
   wayIndex,
   wayMiddle,
   wayOf,
+  wayPlanned,
+  wayReach,
   wayTrees,
-  WAYS_BEYOND,
   zoneOf,
 } from '../src/ways';
-import { cellIndex, middle } from '../src/routes';
 import { ZONE_CELLS } from '../src/zones';
 
 const hall = { col: 1000, row: 500 };
 // Land west of column 1030, the sea east of it.
 const code = (col: number) => (col < 1030 ? 1 : 0);
+// Two trees on every cell of row 450, none elsewhere.
+const trees = (_col: number, row: number) => (row === 450 ? 2 : 0);
+const nowhere = () => false;
+/** The cells of a straight drag north (row falls) from `row0` to `row1` along a column. */
+const north = (col: number, row0: number, row1: number) => {
+  const cells = [];
+  for (let row = row0; row >= row1; row--) cells.push({ col, row });
+  return cells;
+};
 
 describe('road past the border', () => {
-  it('goes up to sixteen cells past the border, on a square of its own round the hall', () => {
+  it('lets people walk sixteen cells past the border, on a square of its own round the hall', () => {
     expect(WAY_R).toBe(32);
-    expect(Math.sqrt(WAY_R2)).toBeGreaterThan(Math.sqrt(TERRITORY_R2) + WAYS_BEYOND - 1);
-    expect(Math.sqrt(WAY_R2)).toBeLessThanOrEqual(Math.sqrt(TERRITORY_R2) + WAYS_BEYOND);
+    expect(WAY_SIDE).toBe(65);
+    expect(Math.sqrt(WAY_R2)).toBeGreaterThan(Math.sqrt(TERRITORY_R2) + WALK_BEYOND - 1);
+    expect(Math.sqrt(WAY_R2)).toBeLessThanOrEqual(Math.sqrt(TERRITORY_R2) + WALK_BEYOND);
     expect(WAY_REGION[wayIndex(0, 0)]).toBe(INSIDE);
     expect(WAY_REGION[wayIndex(0, 16)]).toBe(INSIDE);
     expect(WAY_REGION[wayIndex(0, 17)]).toBe(BEYOND);
     expect(WAY_REGION[wayIndex(0, 32)]).toBe(BEYOND);
+    // The square's corners take only road.
     expect(WAY_REGION[wayIndex(32, 32)]).toBe(0);
+    expect(CORNER_CELLS.length + BEYOND_CELLS.length).toBeLessThan(WAY_CELLS);
     // The corners of the hall's square lie past the border.
     expect(WAY_REGION[wayIndex(16, 16)]).toBe(BEYOND);
     expect(wayIndex(33, 0)).toBe(-1);
@@ -53,68 +80,152 @@ describe('road past the border', () => {
     expect(BEYOND_CELLS.length).toBeGreaterThan(2000);
   });
 
-  it('is planned only past the border, on land, and never in another country', () => {
-    const cells = [];
-    for (let row = 470; row <= 500; row++) cells.push({ col: 1000, row });
-    const { grid, added } = applyWays(null, hall, cells, false, code, () => false);
-    // From row 483 (17 north of the hall) to row 468 would be past the border; the drag reached row 470.
-    expect(added).toBe(14);
-    expect(grid![wayIndex(0, -17)]).toBe(WAY_PLAN);
-    expect(grid![wayIndex(0, -16)]).toBe(0);
-    // Into the sea and into a neighbour: nothing.
-    const sea = applyWays(grid, hall, [{ col: 1030, row: 500 }], false, code, () => false);
-    expect(sea.added).toBe(0);
-    expect(sea.grid).toBe(grid);
-    const other = { col: 1000, row: 460 };
-    const foreign = applyWays(null, hall, cells, false, code, (col, row) => foreignAt([other], col, row));
-    expect(foreign.added).toBe(7);
-    for (let w = 0; w < WAY_CELLS; w++) {
-      if (!foreign.grid![w]) continue;
-      const [dc, dr] = wayAt(w);
-      expect(dc * dc + (dr + 40) ** 2).toBeGreaterThan(TERRITORY_R2);
-    }
-    // Erased from where the drag passes.
-    const erased = applyWays(grid, hall, cells.slice(0, 5), true, code, () => false);
-    expect(erased.grid![wayIndex(0, -30)]).toBe(0);
-    expect(erased.grid![wayIndex(0, -20)]).toBe(WAY_PLAN);
-    expect(grid![wayIndex(0, -30)]).toBe(WAY_PLAN);
+  it('is kept in chunks of the map, named by their place', () => {
+    expect(CHUNK_CELLS).toBe(WAY_CHUNK * WAY_CHUNK);
+    const id = chunkId(1000, 450);
+    expect(chunkCorner(id)).toEqual([Math.floor(1000 / WAY_CHUNK) * WAY_CHUNK, Math.floor(450 / WAY_CHUNK) * WAY_CHUNK]);
+    expect(chunkName(id)).toBe(`${Math.floor(1000 / WAY_CHUNK)}_${Math.floor(450 / WAY_CHUNK)}`);
+    expect(chunkOfName(chunkName(id))).toBe(id);
+    // Round the date line columns wrap; off the top and bottom there is nothing.
+    expect(chunkId(-1, 450)).toBe(chunkId(GRID_COLS - 1, 450));
+    expect(inChunk(-1, 450)).toBe(inChunk(GRID_COLS - 1, 450));
+    expect(chunkId(0, -1)).toBe(-1);
+    expect(chunkId(0, GRID_ROWS)).toBe(-1);
+    // Names are written one way only.
+    for (const bad of ['01_12', '1_x', '-1_2', `${GRID_COLS / WAY_CHUNK}_0`, `0_${GRID_ROWS / WAY_CHUNK}`, '1_2_3', '']) expect(chunkOfName(bad)).toBe(-1);
   });
 
-  it('keeps the trees felled on it, and is stored a character a cell', () => {
-    const grid = new Uint8Array(WAY_CELLS);
-    const a = wayIndex(0, -20);
-    const b = wayIndex(1, -20);
-    grid[a] = WAY_PLAN;
-    grid[b] = WAY_ROAD;
-    expect(wayTrees(grid[a], 3)).toBe(3);
-    grid[a] = wayFell(wayFell(grid[a]));
-    expect(wayTrees(grid[a], 3)).toBe(1);
-    expect(isWayPlan(grid[a])).toBe(true);
-    expect(wayTrees(grid[b], 3)).toBe(0);
-    for (let k = 0; k < 9; k++) grid[a] = wayFell(grid[a]);
-    expect(isWayPlan(grid[a])).toBe(true);
-    const text = encodeWays(grid);
-    expect(text.length).toBe(WAY_CELLS);
+  it('is planned only past the border, on land, joined to the country, never in another one', () => {
+    // From the hall north, 100 cells out: everything from 17 cells north on is past the border.
+    const cells = north(1000, 500, 400);
+    const edit = applyWays(null, hall, cells, false, code, trees, nowhere);
+    expect(edit.added).toBe(84);
+    expect(edit.refused).toBe(0);
+    const ways = edit.chunks!;
+    expect(wayAtCell(ways, 1000, 483)).toBe(WAY_PLAN);
+    expect(wayAtCell(ways, 1000, 484)).toBe(0);
+    expect(wayAtCell(ways, 1000, 400)).toBe(WAY_PLAN);
+    // The trees growing on a cell are there to fell.
+    expect(wayTrees(wayAtCell(ways, 1000, 450))).toBe(2);
+    expect(wayAtCell(ways, 1001, 450)).toBe(0);
+    expect([...edit.changed].sort()).toEqual([...ways.keys()].sort());
+    expect(new Set([...wayCells(ways)].map(([col, row]) => chunkId(col, row))).size).toBe(ways.size);
+    expect(wayReach(hall, ways)).toBeGreaterThanOrEqual(100);
+
+    // Far from the country and its road: nothing, however long.
+    const lone = applyWays(ways, hall, north(1010, 450, 380), false, code, trees, nowhere);
+    expect(lone.added).toBe(0);
+    expect(lone.refused).toBe(71);
+    expect(lone.chunks).toBe(ways);
+    expect(lone.changed).toEqual([]);
+    // From the end of the road on, side by side: on and on.
+    const more = applyWays(ways, hall, [{ col: 1000, row: 400 }, ...north(1001, 400, 300)], false, code, trees, nowhere);
+    expect(more.added).toBe(101);
+    expect(wayAtCell(more.chunks, 1001, 300)).toBe(WAY_PLAN);
+    // Copied where it changed: what it was made from stays as it was.
+    expect(wayAtCell(ways, 1001, 300)).toBe(0);
+    // A step only corner to corner does not join on.
+    const diagonal = applyWays(ways, hall, [{ col: 1001, row: 399 }], false, code, trees, nowhere);
+    expect(diagonal.added).toBe(0);
+    expect(diagonal.refused).toBe(1);
+
+    // Into the sea: nothing, and what lies past the water is cut off.
+    const east = [];
+    for (let col = 1017; col <= 1040; col++) east.push({ col, row: 500 });
+    const sea = applyWays(null, hall, east, false, code, trees, nowhere);
+    expect(sea.added).toBe(13);
+    expect(sea.refused).toBe(11);
+    // Nor where the land is not known yet.
+    const unknown = applyWays(null, hall, north(1000, 483, 470), false, code, () => -1, nowhere);
+    expect(unknown.added).toBe(0);
+    expect(unknown.chunks).toBeNull();
+    // A neighbour 60 cells north: the road stops at its border, and nothing past it joins on.
+    const other = { col: 1000, row: 440 };
+    const foreign = applyWays(null, hall, cells, false, code, trees, (col, row) => foreignAt([other], col, row));
+    for (const [col, row] of wayCells(foreign.chunks)) expect((col - other.col) ** 2 + (row - other.row) ** 2).toBeGreaterThan(TERRITORY_R2);
+    expect(wayAtCell(foreign.chunks, 1000, 457)).toBe(WAY_PLAN);
+    expect(wayAtCell(foreign.chunks, 1000, 420)).toBe(0);
+    expect(foreign.added).toBe(27);
+
+    // Erased where the drag passes; chunks left empty are let go.
+    const erased = applyWays(ways, hall, north(1000, 420, 400), true, code, trees, nowhere);
+    expect(wayAtCell(erased.chunks, 1000, 410)).toBe(0);
+    expect(wayAtCell(erased.chunks, 1000, 421)).toBe(WAY_PLAN);
+    expect(wayAtCell(ways, 1000, 410)).toBe(WAY_PLAN);
+    const gone = applyWays(ways, hall, cells, true, code, trees, nowhere);
+    expect(gone.chunks).toBeNull();
+    expect(gone.changed.length).toBe(ways.size);
+  });
+
+  it('counts the trees still standing on it, and is stored a character a cell', () => {
+    expect(wayPlanned(0)).toBe(WAY_PLAN);
+    expect(wayTrees(wayPlanned(3))).toBe(3);
+    expect(wayTrees(wayPlanned(9))).toBe(4);
+    expect(wayTrees(wayFell(wayFell(wayPlanned(3))))).toBe(1);
+    expect(wayFell(WAY_PLAN)).toBe(WAY_PLAN);
+    expect(isWayPlan(wayFell(WAY_PLAN))).toBe(true);
+    expect(wayTrees(WAY_ROAD)).toBe(0);
+    expect(wayFell(WAY_ROAD)).toBe(WAY_ROAD);
+    expect(wayTrees(0)).toBe(0);
+
+    const chunk = new Uint8Array(CHUNK_CELLS);
+    chunk[0] = wayPlanned(2);
+    chunk[CHUNK_CELLS - 1] = WAY_ROAD;
+    const text = encodeChunk(chunk);
+    expect(text.length).toBe(CHUNK_CELLS);
     expect(text).toMatch(/^[0-6]+$/);
-    expect(decodeWays(text)).toEqual(grid);
-    expect(decodeWays(text.slice(1))).toBeNull();
-    expect(decodeWays(text.slice(0, -1) + '7')).toBeNull();
-    // Anything within the territory is let go.
-    const inside = '0'.repeat(wayIndex(0, 0)) + '6' + '0'.repeat(WAY_CELLS - wayIndex(0, 0) - 1);
-    expect(decodeWays(inside)!.some((v) => v)).toBe(false);
+    expect(decodeChunk(text)).toEqual(chunk);
+    expect(decodeChunk(text.slice(1))).toBeNull();
+    expect(decodeChunk(text.slice(0, -1) + '7')).toBeNull();
+    expect(decodeChunk(42)).toBeNull();
+    expect(anyWay(chunk)).toBe(true);
+    expect(anyWay(new Uint8Array(CHUNK_CELLS))).toBe(false);
+    // A hall's road: its chunks by name; chunks with nothing on them, bad names and older roads (one string) are let go.
+    const ways = decodeWays({ '27_12': text, '28_12': '0'.repeat(CHUNK_CELLS), '01_12': text, x: text })!;
+    expect([...ways.keys()]).toEqual([chunkOfName('27_12')]);
+    expect(decodeWays('0'.repeat(4225))).toBeNull();
+    expect(decodeWays({})).toBeNull();
+    expect(decodeWays(null)).toBeNull();
   });
 
-  it('walks are planned and smoothed on the bigger square just as on the hall’s', () => {
-    const cost = new Uint8Array(WAY_CELLS).fill(6);
+  it('walks are planned and smoothed past the square, along road further out', () => {
+    // The square all open land, and road on from its north edge to 60 cells north of the hall.
+    const far = new Map<number, number>();
+    const farAt: [number, number][] = [];
+    for (let dr = -33; dr >= -60; dr--) {
+      far.set(dr, WAY_CELLS + farAt.length);
+      farAt.push([0, dr]);
+    }
+    const space: Space = {
+      side: WAY_SIDE,
+      further: { index: (dc, dr) => (dc === 0 ? (far.get(dr) ?? -1) : -1), at: (i) => farAt[i - WAY_CELLS] },
+    };
+    const cost = new Uint8Array(WAY_CELLS + farAt.length).fill(6);
+    for (let i = WAY_CELLS; i < cost.length; i++) cost[i] = COST_ROAD;
     const from = wayIndex(0, 0);
-    const to = wayIndex(0, -25);
-    const cells = route(cost, from, to)!;
-    expect(cells.length).toBe(26);
-    const path = smooth(cost, cells);
+    const to = far.get(-60)!;
+    const cells = route(cost, from, to, space)!;
+    expect(cells.length).toBe(61);
+    expect(cells[cells.length - 1]).toBe(to);
+    const path = smooth(cost, cells, space);
     expect(path[0]).toEqual([0.5, 0.5]);
-    expect(path[path.length - 1]).toEqual([0.5, -24.5]);
-    // Straight ahead, in at most two stretches (each looks up to 24 cells on).
-    expect(path.length).toBeLessThanOrEqual(3);
+    expect(path[path.length - 1]).toEqual([0.5, -59.5]);
     expect(path.every(([x]) => x === 0.5)).toBe(true);
+    // A gap in the road: no way through.
+    cost[far.get(-45)!] = 0;
+    expect(route(cost, from, to, space)).toBeNull();
+    // Within the square alone, as before.
+    const near = route(cost.subarray(0, WAY_CELLS), from, wayIndex(0, -25))!;
+    expect(near.length).toBe(26);
+  });
+});
+
+describe('road chunks of a hall', () => {
+  it('reach as far as the road goes', () => {
+    const ways: WayChunks = new Map([[chunkId(hall.col + 200, hall.row), new Uint8Array(CHUNK_CELLS).fill(WAY_ROAD)]]);
+    const reach = wayReach(hall, ways);
+    expect(reach).toBeGreaterThanOrEqual(200);
+    expect(reach).toBeLessThanOrEqual(200 + 2 * WAY_CHUNK);
+    expect(wayReach(hall, null)).toBe(0);
   });
 });

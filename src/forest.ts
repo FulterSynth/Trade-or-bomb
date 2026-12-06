@@ -3,7 +3,7 @@ import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './c
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
 import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn, wheatTufts, wildWheat } from './trees';
-import { WAY_R, wayIndex, wayTrees } from './ways';
+import { chunkId, wayAtCell, type WayChunks, wayTrees } from './ways';
 import { keepsTrees, treeMask, ZONE_SIDE } from './zones';
 
 // The trees (and wild wheat), drawn close up. Painting thousands of little trees every frame
@@ -31,8 +31,8 @@ export interface ForestHall {
   row: number;
   zones: Uint8Array | null;
   felled: Uint8Array | null;
-  /** Road past its border (see ways.ts): the trees on it felled. */
-  ways?: Uint8Array | null;
+  /** Road past its border (see ways.ts), chunk by chunk: the trees on it felled. */
+  ways?: WayChunks | null;
 }
 
 interface TreeTile {
@@ -289,14 +289,31 @@ export class TreeLayer {
     return land.isDetailed(col0 - 1, top) && land.isDetailed(col0 + n, top) && land.isDetailed(col0 - 1, bottom) && land.isDetailed(col0 + n, bottom);
   }
 
-  /** The halls whose square reaches into a picture (with the cell around it), as what its trees depend on. */
+  /**
+   * What the trees of a picture (with the cell around it) depend on: the halls
+   * whose square reaches into it, and the chunks of road past a border that do.
+   */
   private depsOf(col0: number, row0: number, n: number, halls: ForestHall[]): unknown[] {
     const deps: unknown[] = [];
     const mid = n / 2;
+    const reach = mid + R + 2;
+    // A picture with the cell around it is never wider than a chunk of road, so it lies on at most four of them.
+    const top = Math.max(0, row0 - 1);
+    const bottom = Math.min(GRID_ROWS - 1, row0 + n);
+    const corners = [chunkId(col0 - 1, top), chunkId(col0 + n, top), chunkId(col0 - 1, bottom), chunkId(col0 + n, bottom)];
+    const ids = corners.filter((id, k) => corners.indexOf(id) === k);
     for (const hall of halls) {
-      const reach = mid + (hall.ways ? WAY_R : R) + 2;
-      if (Math.abs(wrapDx(hall.col - (col0 + mid))) > reach || Math.abs(hall.row - (row0 + mid)) > reach) continue;
-      deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled, hall.ways ?? null);
+      let near = Math.abs(wrapDx(hall.col - (col0 + mid))) <= reach && Math.abs(hall.row - (row0 + mid)) <= reach;
+      if (near) deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled);
+      const ways = hall.ways;
+      if (!ways) continue;
+      for (const id of ids) {
+        const chunk = ways.get(id);
+        if (!chunk) continue;
+        if (!near) deps.push(hall.key);
+        near = true;
+        deps.push(id, chunk);
+      }
     }
     return deps;
   }
@@ -334,11 +351,9 @@ export class TreeLayer {
         }
         // Past every border: road laid there by any country, with the trees on it felled.
         for (let k = 0; !inside && k < near.length; k++) {
-          const ways = near[k].ways;
-          if (!ways) continue;
-          const w = wayIndex(wrapDx(col - near[k].col), r - near[k].row);
-          if (w < 0 || !ways[w]) continue;
-          count = Math.min(count, wayTrees(ways[w], grown));
+          const v = wayAtCell(near[k].ways, col, r);
+          if (!v) continue;
+          count = Math.min(count, wayTrees(v));
           zoned = true;
         }
         if (wild && !zoned) {

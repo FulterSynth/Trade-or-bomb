@@ -145,7 +145,10 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid",
-          ".validate": "newData.isString() && newData.val().length === 4225 && newData.val().matches(/^[0-6]+$/)"
+          ".validate": "newData.hasChildren()",
+          "$chunk": {
+            ".validate": "$chunk.matches(/^(0|[1-9][0-9]{0,3})_(0|[1-9][0-9]{0,3})$/) && newData.isString() && newData.val().length === 1296 && newData.val().matches(/^[0-6]+$/)"
+          }
         }
       }
     },

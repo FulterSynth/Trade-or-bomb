@@ -9,6 +9,7 @@ const NS = 'ns=demo-kovel-default-rtdb';
 const CHUNK = 36;
 const ZONE_CELLS = 33 * 33;
 const WAY_CELLS = 65 * 65;
+const CHUNK_CELLS = 36 * 36;
 const zones = (fill = '0', last = '1') => fill.repeat(ZONE_CELLS - 1) + last;
 const ADMIN_EMAIL = `p${Buffer.from('fulter').toString('hex')}@players.kovel-game.firebaseapp.com`;
 
@@ -195,15 +196,27 @@ check('Players can read the marks to gather', typeof (await read(b, `gather/${a.
 check('Only logs and seed are gathered', (await write(a, gatherOfA(square('0').slice(0, -1) + '3'))).status !== 200);
 check('Marks to gather are a string of the square', (await write(a, gatherOfA('12'))).status !== 200);
 check('B cannot mark A’s trees to gather', (await write(b, gatherOfA(square('1')))).status !== 200);
-const waysOfA = (text) => ({ [`ways/${a.uid}/27_11`]: text });
-const ways = (tail) => '0'.repeat(WAY_CELLS - tail.length) + tail;
-check('A plans road past the border', (await write(a, waysOfA(ways('1136')))).status === 200);
-check('Players can read road past the border', typeof (await read(b, `ways/${a.uid}/27_11`)).body === 'string');
-check('No cell of road past the border past 6', (await write(a, waysOfA(ways('7')))).status !== 200);
-check('Road past the border is a string of the bigger square', (await write(a, waysOfA(square('1')))).status !== 200);
-check('B cannot lay road past A’s border', (await write(b, waysOfA(ways('6')))).status !== 200);
-check('B cannot lay road round A’s hall as theirs', (await write(b, { [`ways/${b.uid}/27_11`]: ways('6') })).status !== 200);
-check('Catching up stores road past the border with the rest', (await write(a, { ...waysOfA(ways('66')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);
+const waysOfA = (chunk, text) => ({ [`ways/${a.uid}/27_11${chunk ? `/${chunk}` : ''}`]: text });
+const ways = (tail) => '0'.repeat(CHUNK_CELLS - tail.length) + tail;
+check('A plans road past the border, chunk by chunk', (await write(a, { ...waysOfA('27_10', ways('1136')), ...waysOfA('27_9', ways('5')) })).status === 200);
+check('A plans road far across the map', (await write(a, waysOfA('3199_1599', ways('1')))).status === 200);
+check('Players can read road past the border', typeof (await read(b, `ways/${a.uid}/27_11/27_10`)).body === 'string');
+check('No cell of road past the border past 6', (await write(a, waysOfA('27_10', ways('7')))).status !== 200);
+check('A chunk of road is a string of the chunk', (await write(a, waysOfA('27_10', '0'.repeat(WAY_CELLS)))).status !== 200);
+check('A chunk of road is named by its place', (await write(a, waysOfA('x', ways('1')))).status !== 200);
+check('Chunk names are written one way only', (await write(a, waysOfA('027_10', ways('1')))).status !== 200);
+check('Road past the border is not one string any more', (await write(a, waysOfA(null, '0'.repeat(WAY_CELLS - 1) + '1'))).status !== 200);
+check('B cannot lay road past A’s border', (await write(b, waysOfA('27_10', ways('6')))).status !== 200);
+check('B cannot lay road round A’s hall as theirs', (await write(b, { [`ways/${b.uid}/27_11/27_10`]: ways('6') })).status !== 200);
+check('Catching up stores road past the border with the rest', (await write(a, { ...waysOfA('27_10', ways('66')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);
+check('A takes road off a chunk', (await write(a, waysOfA('27_9', null))).status === 200);
+check(
+  'A takes road off its last chunks',
+  (await write(a, { ...waysOfA('27_10', null), ...waysOfA('3199_1599', null) })).status === 200 && (await read(a, `ways/${a.uid}/27_11`)).body === null,
+);
+check('A plans road past the border again', (await write(a, waysOfA('27_10', ways('1')))).status === 200);
+check('A takes all their road away at once', (await write(a, waysOfA(null, null))).status === 200 && (await read(a, `ways/${a.uid}/27_11`)).body === null);
+check('A plans road past the border once more', (await write(a, waysOfA('27_10', ways('1')))).status === 200);
 const storesOfA = (path, value) => ({ [`stores/${a.uid}/27_11${path}`]: value });
 const storeCells = square('0').slice(0, -3) + '12z';
 check('A numbers their warehouses', (await write(a, storesOfA('/cells', storeCells))).status === 200);

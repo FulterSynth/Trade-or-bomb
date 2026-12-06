@@ -12,7 +12,7 @@ import {
   spotIn,
   workSpot,
 } from './buildings';
-import { TERRITORY_R2 } from './config';
+import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
 import {
   copyCrops,
@@ -31,7 +31,7 @@ import {
 } from './crops';
 import { decodeItems, encodeItems, ITEM_KINDS, itemCount, itemKind, type Items, LOG, SEED, STACK } from './items';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
-import { type CaughtUp, catchUp } from './offline';
+import { type Away, type CaughtUp, catchUp } from './offline';
 import {
   cellAt,
   cellIndex,
@@ -51,18 +51,26 @@ import {
   route,
   type Side,
   smooth,
+  spread,
+  type Space,
   underHall,
 } from './routes';
 import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan } from './sites';
 import type { GatherGrid } from './gather';
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
+import { wrapDx } from './territory';
 import { standing, wildWheat, wrapCol } from './trees';
 import {
+  anyWay,
   BEYOND,
   BEYOND_CELLS,
-  encodeWays,
+  CHUNK_CELLS,
+  chunkId,
+  CORNER_CELLS,
+  encodeChunk,
   foreignAt,
+  inChunk,
   INSIDE,
   INSIDE_CELLS,
   isWayPlan,
@@ -70,14 +78,16 @@ import {
   WAY_R,
   WAY_REGION,
   WAY_ROAD,
+  WAY_SIDE,
   WAY_TO_ZONE,
   wayAt,
+  wayCells,
+  type WayChunks,
   wayFell,
   wayIndex,
-  wayMiddle,
   wayOf,
-  wayOfPoint,
   wayTrees,
+  zoneOf,
 } from './ways';
 import { BUILDING, CHOP_TREE, hashString, type Job, jobCounts, PACE, population, SOW_FIELD, TRANSPORT, TREADS, UNEMPLOYED, WORKERS } from './work';
 import {
@@ -273,8 +283,7 @@ export interface TownView {
   crops: Crops;
   /** Where each thing lies and which way, by cell * STACK + its place on the cell (see Stock). */
   things: { px: Float32Array; py: Float32Array; pa: Float32Array };
-  /** Road past the border as it is here now, and how far each cell of it being trodden is (cells of the bigger square round the hall, see ways.ts). */
-  ways: Uint8Array;
+  /** How far each cell of planned road past the border is trodden, by cell of the map (row * GRID_COLS + col). */
   wayProgress: Map<number, number>;
 }
 
@@ -401,7 +410,7 @@ export interface TownData {
   /** What the player marked to gather on each cell (see gather.ts), if anything. */
   gather?: GatherGrid | null;
   /** Road past the border (see ways.ts), if any. */
-  ways?: Uint8Array | null;
+  ways?: WayChunks | null;
   /** The middle cells of other countries' town halls near enough for their land to matter: nobody walks or lays road there. Kept the same object while they stay the same. */
   others?: readonly { col: number; row: number }[] | null;
 }
@@ -422,8 +431,8 @@ export interface TownHooks {
   refresh?: () => void;
   /** Time away was lived through (seconds), to tell the player. */
   onAway?: (seconds: number) => void;
-  /** Road past the border changed (a tree on it felled, a cell of it trodden): all of it now, in the database's form. */
-  onWays?: (ways: string) => void;
+  /** Road past the border changed (a tree on it felled, a cell of it trodden): one chunk of it (see ways.ts) now, in the database's form (null: none left there). */
+  onWays?: (chunk: number, text: string | null) => void;
 }
 
 /**
@@ -449,8 +458,10 @@ export interface TownState {
   growth?: [number, number][];
   /** Where the things lying loose on open ground lie: per cell, its index and then x, y (from the cell's north-west corner) and the way it lies, thing by thing. */
   spots?: number[][];
-  /** Steps onto cells of planned road past the border (cells of the bigger square round the hall). */
+  /** Steps onto cells of planned road past the border (cells of the bigger square round the hall; kept by pages before road could go further). */
   wayTreads?: [number, number][];
+  /** Steps onto cells of planned road past the border: the cell (dc, dr from the hall) and how many. */
+  outTreads?: [number, number, number][];
 }
 
 /** Where trees grow: how many on a cell of the map, and what the owner's browser does when one is felled. */
@@ -523,8 +534,9 @@ export class Town {
   /**
    * What walking each cell of the bigger square round the hall costs (see
    * ways.ts): within the territory as `ground` has it, past the border the
-   * land, the trees and road; other countries' land not at all. People's
-   * walks are planned on it, so they may go out of their country.
+   * land, the trees and road; other countries' land not at all. Road further
+   * out follows, cell by cell (see far). People's walks are planned on it,
+   * so they may go out of their country.
    */
   private walkCost = new Uint8Array(WAY_CELLS);
   /** Past the border it changed (road, the land, other countries): worked out again before the next step. */
@@ -534,13 +546,30 @@ export class Town {
   private outGrown = new Uint8Array(WAY_CELLS);
   private outForeign = new Uint8Array(WAY_CELLS);
   private othersSeen: TownData['others'] = undefined;
-  /** Road past the border as this browser has it now (its people's work in it at once), the database's as last taken up, and its planned cells. */
+  /**
+   * Road past the border as this browser has it now (its people's work in it
+   * at once), by cell of the bigger square and then of road further out; the
+   * same by chunk of the map, as it is stored; the database's as last taken
+   * up; and its planned cells.
+   */
   private ways = new Uint8Array(WAY_CELLS);
-  private waysSeen: Uint8Array | null | undefined = undefined;
+  private wayChunks = new Map<number, Uint8Array>();
+  private waysSeen: WayChunks | null | undefined = undefined;
   private wayPlanned: number[] = [];
   /** Steps onto planned road past the border, and who fells the trees on which cell of it. */
   private wayTreads = new Uint8Array(WAY_CELLS);
   private wayChops = new Map<number, number>();
+  /** Road further out than the bigger square: its cells' numbers by where they are (see farKey), and where each is (by number past WAY_CELLS). Numbers are never reused, so walks under way keep theirs. */
+  private farIndex = new Map<number, number>();
+  private farAt: Point[] = [];
+  /** What people's walks are planned on: the bigger square and the road further out. */
+  private readonly space: Space = {
+    side: WAY_SIDE,
+    further: {
+      index: (dc, dr) => this.farIndex.get(farKey(dc, dr)) ?? -1,
+      at: (i) => this.farAt[i - WAY_CELLS],
+    },
+  };
   private itemsEpoch = -1;
   private lastItems: Items | null | undefined = undefined;
   /** The owner's browser: things moved since they were last reported, and when they were. */
@@ -694,7 +723,7 @@ export class Town {
     this.buildWalk();
   }
 
-  /** What walking each cell of the bigger square round the hall costs now (see walkCost). */
+  /** What walking each cell of the bigger square round the hall, and of road further out, costs now (see walkCost). */
   private buildWalk(): void {
     const cost = this.walkCost;
     const inner = this.ground.cost;
@@ -709,27 +738,84 @@ export class Town {
       const land = this.outCode[w];
       const flat = land >= 1 && land <= 3;
       const v = this.ways[w];
-      const trees = wayTrees(v, this.outGrown[w]);
       if (v === WAY_ROAD) cost[w] = land ? COST_ROAD : 0;
-      else if (v) cost[w] = !land ? 0 : !flat ? COST_SLOPE : trees ? COST_WOOD : COST_PLAN;
-      else cost[w] = !flat ? 0 : trees ? COST_OUT_WOOD : COST_OUT;
+      else if (v) cost[w] = !land ? 0 : !flat ? COST_SLOPE : wayTrees(v) ? COST_WOOD : COST_PLAN;
+      else cost[w] = !flat ? 0 : this.outGrown[w] ? COST_OUT_WOOD : COST_OUT;
     }
+    // Further from the border people go only by road: laid over land, where nobody else's country was.
+    const road = (v: number) => (v === WAY_ROAD ? COST_ROAD : v ? (wayTrees(v) ? COST_WOOD : COST_PLAN) : 0);
+    for (const w of CORNER_CELLS) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
+    const end = WAY_CELLS + this.farAt.length;
+    for (let w = WAY_CELLS; w < end; w++) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
   }
 
   /** Road past the border as the database has it now: taken up, unless it is what this browser has already. */
-  private takeWays(ways: Uint8Array | null): void {
-    let same = true;
-    for (let w = 0; w < WAY_CELLS && same; w++) same = (ways ? ways[w] : 0) === this.ways[w];
-    if (same) return;
-    if (ways) this.ways.set(ways);
-    else this.ways.fill(0);
+  private takeWays(chunks: WayChunks | null): void {
+    if (sameChunks(chunks, this.wayChunks)) return;
+    this.wayChunks = new Map();
+    for (const [id, chunk] of chunks ?? []) this.wayChunks.set(id, chunk.slice());
+    this.ways.fill(0);
+    for (const [col, row, v] of wayCells(this.wayChunks)) {
+      const dc = wrapDx(col - this.hall.col);
+      const dr = row - this.hall.row;
+      // Within the territory road is a zone.
+      if (dc * dc + dr * dr <= TERRITORY_R2) continue;
+      // The node first (it may grow the arrays), then the value into the array as it is now.
+      const w = this.wayNode(dc, dr);
+      this.ways[w] = v;
+    }
     this.planWays();
+  }
+
+  /** The number of the cell (dc, dr) past the border: of the bigger square, or of road further out (made the first time it is needed). */
+  private wayNode(dc: number, dr: number): number {
+    const w = wayIndex(dc, dr);
+    if (w >= 0) return w;
+    const key = farKey(dc, dr);
+    const known = this.farIndex.get(key);
+    if (known !== undefined) return known;
+    const made = WAY_CELLS + this.farAt.length;
+    this.farIndex.set(key, made);
+    this.farAt.push([dc, dr]);
+    if (made >= this.ways.length) {
+      // Room for more road further out: the arrays per cell grow.
+      const size = WAY_CELLS + 2 * (made - WAY_CELLS + 64);
+      const grow = (a: Uint8Array) => {
+        const b = new Uint8Array(size);
+        b.set(a);
+        return b;
+      };
+      this.ways = grow(this.ways);
+      this.wayTreads = grow(this.wayTreads);
+      this.walkCost = grow(this.walkCost);
+      this.outForeign = grow(this.outForeign);
+    }
+    this.outForeign[made] = this.foreignAt(dc, dr);
+    return made;
+  }
+
+  /** Where a cell of the bigger square, or of road further out, is (dc, dr from the hall), and its middle. */
+  private wayCell(w: number): Point {
+    return w < WAY_CELLS ? wayAt(w) : this.farAt[w - WAY_CELLS];
+  }
+  private wayMid(w: number): Point {
+    const [dc, dr] = this.wayCell(w);
+    return [dc + 0.5, dr + 0.5];
+  }
+
+  /** The cell of the bigger square, or of road further out, a point is on (-1: neither). */
+  private wayOfPoint(x: number, y: number): number {
+    const dc = Math.floor(x);
+    const dr = Math.floor(y);
+    const w = wayIndex(dc, dr);
+    return w >= 0 ? w : (this.farIndex.get(farKey(dc, dr)) ?? -1);
   }
 
   /** The planned cells of road past the border listed again, after it changed; walks are planned again on it. */
   private planWays(): void {
     this.wayPlanned = [];
-    for (const w of BEYOND_CELLS) {
+    const end = WAY_CELLS + this.farAt.length;
+    for (let w = 0; w < end; w++) {
       if (isWayPlan(this.ways[w])) this.wayPlanned.push(w);
       else this.wayTreads[w] = 0;
     }
@@ -738,15 +824,23 @@ export class Town {
     this.version++;
   }
 
-  /** Which cells past the border are other countries' land (nobody walks or lays road there). */
+  /** Which cells of the bigger square past the border are other countries' land (nobody walks or lays road there). */
   private markForeign(): void {
-    const others = this.data.others ?? [];
-    for (const w of BEYOND_CELLS) {
-      const [dc, dr] = wayAt(w);
-      this.outForeign[w] = others.length && foreignAt(others, this.hall.col + dc, this.hall.row + dr) ? 1 : 0;
+    for (const cells of [BEYOND_CELLS, CORNER_CELLS]) {
+      for (const w of cells) {
+        const [dc, dr] = wayAt(w);
+        this.outForeign[w] = this.foreignAt(dc, dr);
+      }
     }
+    const end = WAY_CELLS + this.farAt.length;
+    for (let w = WAY_CELLS; w < end; w++) this.outForeign[w] = this.foreignAt(...this.farAt[w - WAY_CELLS]);
     this.walkStale = true;
     this.version++;
+  }
+  /** 1 on another country's land (off limits to this town's people), else 0, by place from the hall. */
+  private foreignAt(dc: number, dr: number): number {
+    const others = this.data.others;
+    return others && others.length && foreignAt(others, this.hall.col + dc, this.hall.row + dr) ? 1 : 0;
   }
 
   /** A cell of road past the border changes (a tree on it felled, trodden into road): here at once, and stored by the owner's browser. */
@@ -754,14 +848,34 @@ export class Town {
     if (this.ways[w] === v) return;
     this.ways[w] = v;
     this.planWays();
-    if (this.owner) this.hooks.onWays?.(encodeWays(this.ways));
+    const id = this.putWay(w, v);
+    if (this.owner && id >= 0) {
+      const chunk = this.wayChunks.get(id);
+      this.hooks.onWays?.(id, anyWay(chunk) ? encodeChunk(chunk!) : null);
+    }
   }
 
-  /** Trees standing on a cell of the bigger square round the hall now. */
+  /** A cell of road past the border into this browser's copy by chunk; the chunk it is in (-1: off the map). */
+  private putWay(w: number, v: number): number {
+    const [dc, dr] = this.wayCell(w);
+    const col = wrapCol(this.hall.col + dc);
+    const row = this.hall.row + dr;
+    const id = chunkId(col, row);
+    if (id < 0) return -1;
+    let chunk = this.wayChunks.get(id);
+    if (!chunk) this.wayChunks.set(id, (chunk = new Uint8Array(CHUNK_CELLS)));
+    chunk[inChunk(col, row)] = v;
+    return id;
+  }
+
+  /** Trees standing on a cell of the bigger square round the hall, or of road further out, now. */
   private treesAtWay(w: number): number {
-    const region = WAY_REGION[w];
-    if (region === INSIDE) return this.treesAt(WAY_TO_ZONE[w]);
-    return region === BEYOND ? wayTrees(this.ways[w], this.outGrown[w]) : 0;
+    if (w < 0) return 0;
+    if (w < WAY_CELLS && WAY_REGION[w] === INSIDE) return this.treesAt(WAY_TO_ZONE[w]);
+    const v = this.ways[w];
+    // Off the road, where people walk past the border: the woods there.
+    if (!v) return w < WAY_CELLS && WAY_REGION[w] === BEYOND ? this.outGrown[w] : 0;
+    return wayTrees(v);
   }
 
   /** The ground as it is now: the zones, the trees standing and the things kept in the warehouses (things lying loose people walk through, pushing them aside). */
@@ -991,7 +1105,11 @@ export class Town {
     }
     for (const i of this.planned) if (this.treads[i]) progress.set(i, Math.min(1, this.treads[i] / TREADS));
     const wayProgress = new Map<number, number>();
-    for (const w of this.wayPlanned) if (this.wayTreads[w]) wayProgress.set(w, Math.min(1, this.wayTreads[w] / TREADS));
+    for (const w of this.wayPlanned) {
+      if (!this.wayTreads[w]) continue;
+      const [dc, dr] = this.wayCell(w);
+      wayProgress.set((this.hall.row + dr) * GRID_COLS + wrapCol(this.hall.col + dc), Math.min(1, this.wayTreads[w] / TREADS));
+    }
     return {
       walkers,
       progress,
@@ -1002,7 +1120,6 @@ export class Town {
       posts: this.posts(),
       crops: this.crops,
       things: this.stock,
-      ways: this.ways,
       wayProgress,
     };
   }
@@ -1173,6 +1290,26 @@ export class Town {
     if (seconds >= 1) this.hooks.onAway?.(seconds);
   }
 
+  /**
+   * The planned road past the border for the time away reckoning: the cells
+   * people can get to from the town hall, nearest by way first, with what
+   * is on them, and which of them are near enough to carry the logs home
+   * from (further out the felled trees are left by the road).
+   */
+  private awayWays(): NonNullable<Away['ways']> | null {
+    if (!this.wayPlanned.length) return null;
+    if (this.walkStale) this.buildWalk();
+    const door = wayOf(this.ground.door.cell);
+    const { dist } = spread(this.walkCost, door, -1, this.space);
+    const cells = this.wayPlanned.filter((w) => dist[w] < Infinity).sort((a, b) => dist[a] - dist[b]);
+    if (!cells.length) return null;
+    return {
+      cells: cells.map((w) => this.wayCell(w)),
+      values: Uint8Array.from(cells, (w) => this.ways[w]),
+      home: Uint8Array.from(cells, (w) => (w < WAY_CELLS && WAY_REGION[w] === BEYOND ? 1 : 0)),
+    };
+  }
+
   /** Works out what got done in `seconds` while nobody watched, and starts everyone afresh on the country as it is now. */
   private catchUp(seconds: number): void {
     const felled = this.data.felled ? this.data.felled.slice() : new Uint8Array(ZONE_CELLS);
@@ -1194,15 +1331,27 @@ export class Town {
         wild: this.wild,
         stores: { ids: this.stock.storeId, quotas: this.stock.quotas },
         gather: this.data.gather ?? null,
-        ways: this.wayPlanned.length ? this.ways : null,
-        wayGrown: this.outGrown,
-        wayShut: (w) => this.outForeign[w] === 1 || this.walkCost[w] === 0,
+        ways: this.awayWays(),
       },
       seconds,
     );
     if (!after.changed.zones && !after.changed.felled && !after.changed.items && !after.changed.crops && !after.changed.ways) return;
     if (after.changed.ways && after.ways) {
-      this.ways.set(after.ways);
+      // The road as it got: stored with the rest, chunk by chunk.
+      const chunks = new Map<number, string | null>();
+      after.ways.cells.forEach(([dc, dr], k) => {
+        const w = this.wayNode(dc, dr);
+        const v = after.ways!.values[k];
+        if (this.ways[w] === v) return;
+        this.ways[w] = v;
+        const id = this.putWay(w, v);
+        if (id >= 0) chunks.set(id, null);
+      });
+      for (const id of chunks.keys()) {
+        const chunk = this.wayChunks.get(id);
+        chunks.set(id, anyWay(chunk) ? encodeChunk(chunk!) : null);
+      }
+      after.wayChunks = chunks;
       this.planWays();
     }
     this.stock.items = after.items;
@@ -1328,7 +1477,7 @@ export class Town {
       crops: encodeCrops(this.crops, this.data.zones),
       growth: this.sown.filter((i) => !this.crops.units[i]).map((i) => [i, r(this.crops.growth[i])]),
       spots: this.looseSpots(),
-      wayTreads: this.wayPlanned.filter((w) => this.wayTreads[w] > 0).map((w) => [w, this.wayTreads[w]]),
+      outTreads: this.wayPlanned.filter((w) => this.wayTreads[w] > 0).map((w) => [...this.wayCell(w), this.wayTreads[w]]),
     };
   }
 
@@ -1379,7 +1528,14 @@ export class Town {
     }
     const zones = this.data.zones;
     for (const [i, n] of saved.treads) if (zones?.[i] === ROAD_PLAN) this.treads[i] = Math.max(this.treads[i], Math.min(n, TREADS - 1));
-    for (const [w, n] of saved.wayTreads ?? []) if (isWayPlan(this.ways[w])) this.wayTreads[w] = Math.max(this.wayTreads[w], Math.min(n, TREADS - 1));
+    const trodden = (w: number, n: number) => {
+      if (w >= 0 && isWayPlan(this.ways[w])) this.wayTreads[w] = Math.max(this.wayTreads[w], Math.min(n, TREADS - 1));
+    };
+    for (const [w, n] of saved.wayTreads ?? []) trodden(w, n);
+    for (const [dc, dr, n] of saved.outTreads ?? []) {
+      const w = wayIndex(dc, dr);
+      trodden(w >= 0 ? w : (this.farIndex.get(farKey(dc, dr)) ?? -1), n);
+    }
     const crops = saved.crops ? decodeCrops(saved.crops) : null;
     if (crops) for (const [i, g] of saved.growth ?? []) if (!crops.units[i]) crops.growth[i] = Math.max(crops.growth[i], Math.min(g, 0.999));
     if (crops) {
@@ -1411,7 +1567,7 @@ export class Town {
     p.want = p.seen = want as Job;
     p.load = load;
     p.farm = farm;
-    p.cell = wayOfPoint(x, y);
+    p.cell = this.wayOfPoint(x, y);
     if (place === HALL || (place >= 0 && this.building(place))) {
       [p.x, p.y] = this.takeSpot(p, place);
       p.doing = { kind: 'inside', building: place, until: this.clock + 0.3 + this.rand() * 2 };
@@ -1654,11 +1810,13 @@ export class Town {
           if (this.wayChops.get(d.cell) === p.id) this.wayChops.delete(d.cell);
           this.think(p);
         } else if (this.clock >= d.until) {
-          // The log is carried home, onto open ground of the country.
+          // Near home the log is carried back, onto open ground of the country; further out it is left by the road.
           this.wayChops.delete(d.cell);
           this.setWay(d.cell, wayFell(this.ways[d.cell]));
-          p.load = LOG;
-          this.groundStale = true;
+          if (d.cell < WAY_CELLS && WAY_REGION[d.cell] === BEYOND) {
+            p.load = LOG;
+            this.groundStale = true;
+          }
           this.think(p);
         }
         break;
@@ -1755,7 +1913,7 @@ export class Town {
   }
 
   private move(p: Person, walk: Walk, h: number): void {
-    const cell = wayOfPoint(p.x, p.y);
+    const cell = this.wayOfPoint(p.x, p.y);
     const indoors = walk.then.kind === 'stay' || walk.then.kind === 'out';
     let target = indoors ? INDOOR_PACE : cell >= 0 && this.walkCost[cell] === COST_ROAD ? ROAD_PACE : cell >= 0 && this.treesAtWay(cell) > 0 ? WOOD_PACE : PACE;
     // Easing off over the last few steps, and speeding up gently from a standstill.
@@ -1800,12 +1958,12 @@ export class Town {
       }
     }
     // Planned road is trodden into road by the people walking it.
-    const now = wayOfPoint(p.x, p.y);
+    const now = this.wayOfPoint(p.x, p.y);
     if (now !== p.cell) {
       p.cell = now;
       if (now >= 0 && !indoors) {
-        if (WAY_REGION[now] === INSIDE) this.tread(WAY_TO_ZONE[now]);
-        else if (WAY_REGION[now] === BEYOND) this.treadWay(now);
+        if (now < WAY_CELLS && WAY_REGION[now] === INSIDE) this.tread(WAY_TO_ZONE[now]);
+        else this.treadWay(now);
       }
     }
     if (walk.at >= walk.path.length) this.arrive(p, walk.then);
@@ -1826,7 +1984,7 @@ export class Town {
   /** Someone stepped onto a cell past the border: planned road clear of trees counts the step, and enough of them make it road. */
   private treadWay(w: number): void {
     const v = this.ways[w];
-    if (!isWayPlan(v) || wayTrees(v, this.outGrown[w]) > 0) return;
+    if (!isWayPlan(v) || wayTrees(v) > 0) return;
     if (this.wayTreads[w] < 255) this.wayTreads[w]++;
     if (this.wayTreads[w] >= TREADS) this.setWay(w, WAY_ROAD);
   }
@@ -2313,6 +2471,14 @@ export class Town {
       this.idle(p, 0.1 + this.rand() * 0.2);
       return;
     }
+    // Out past the border with no road left under them (it was taken away): they come home, to the town hall.
+    if (p.x * p.x + p.y * p.y > TERRITORY_R2 && this.startCell(p) < 0) {
+      [p.x, p.y] = this.takeSpot(p, HALL);
+      p.cell = this.wayOfPoint(p.x, p.y);
+      p.speed = 0;
+      p.doing = { kind: 'inside', building: HALL, until: this.clock + 1 + this.rand() * 2 };
+      return;
+    }
     // Whatever they carry, they put down first (a farm's worker sows the seed they carry).
     if (p.load) {
       if (p.load === SEED && p.job === WORKERS && this.data.ready !== false && this.sowWith(p)) return;
@@ -2485,7 +2651,7 @@ export class Town {
       const w = this.wayPlanned[k - n];
       if (this.treesAtWay(w) > 0 || this.skipping(SKIP_WAY + w)) continue;
       if (
-        this.goWay(p, w, jitter(wayMiddle(w), this.rand, 0.3), {
+        this.goWay(p, w, jitter(this.wayMid(w), this.rand, 0.3), {
           kind: 'idle',
           stay: 0.5 + this.rand() * 1.5,
         })
@@ -2505,7 +2671,7 @@ export class Town {
       if (this.treesAtWay(w) <= 0 || this.skipping(SKIP_WAY + w)) continue;
       const by = this.wayChops.get(w);
       if (by !== undefined && by !== p.id) continue;
-      const [x, y] = wayMiddle(w);
+      const [x, y] = this.wayMid(w);
       const d = Math.hypot(x - p.x, y - p.y);
       if (d < bestD) {
         bestD = d;
@@ -2515,7 +2681,7 @@ export class Town {
     if (best < 0) return false;
     this.wayChops.set(best, p.id);
     if (
-      this.goWay(p, best, jitter(wayMiddle(best), this.rand, 0.3), {
+      this.goWay(p, best, jitter(this.wayMid(best), this.rand, 0.3), {
         kind: 'fellWay',
         cell: best,
       })
@@ -3059,12 +3225,12 @@ export class Town {
     const from = this.startCell(p);
     const to = wayOf(cell);
     if (from < 0 || to < 0) return false;
-    const cells = from === to ? [to] : route(this.walkCost, from, to);
+    const cells = from === to ? [to] : route(this.walkCost, from, to, this.space);
     if (!cells) return false;
     const [bx, by] = middle(cell);
     let end: Point;
     if (cells.length > 1) {
-      const [ax, ay] = wayMiddle(cells[cells.length - 2]);
+      const [ax, ay] = this.wayMid(cells[cells.length - 2]);
       end = [bx + (ax - bx) * 0.42, by + (ay - by) * 0.42];
       cells.pop();
     } else {
@@ -3089,7 +3255,7 @@ export class Town {
   private way(p: Person, goal: number, end: Point): Point[] | null {
     const from = this.startCell(p);
     if (from < 0 || goal < 0) return null;
-    const cells = from === goal ? [goal] : route(this.walkCost, from, goal);
+    const cells = from === goal ? [goal] : route(this.walkCost, from, goal, this.space);
     if (!cells) return null;
     return this.pathOf(p, cells, end);
   }
@@ -3097,10 +3263,10 @@ export class Town {
   /** A walk over `cells` (of the bigger square round the hall) from where a person is, on to `end`, smoothed. */
   private pathOf(p: Person, cells: number[], end: Point): Point[] {
     const goal = cells[cells.length - 1];
-    const path = cells.length > 1 ? smooth(this.walkCost, cells) : [wayMiddle(goal)];
+    const path = cells.length > 1 ? smooth(this.walkCost, cells, this.space) : [this.wayMid(goal)];
     path[0] = [p.x, p.y];
     // The middle of a building's cell may be inside it: they go straight to its door instead.
-    if (this.builtAt(WAY_TO_ZONE[goal]) && path.length > 1) path.pop();
+    if (this.builtAt(zoneOf(goal)) && path.length > 1) path.pop();
     const last = path[path.length - 1];
     if (path.length === 1 || Math.hypot(last[0] - end[0], last[1] - end[1]) > 1e-3) path.push(end);
     return curve(avoidBuildings(path, this.roomAt), 0.4);
@@ -3108,7 +3274,7 @@ export class Town {
 
   /** The cell of the bigger square round the hall a person sets off from: the one they are on, or the nearest open one. */
   private startCell(p: Person): number {
-    const here = wayOfPoint(p.x, p.y);
+    const here = this.wayOfPoint(p.x, p.y);
     if (here >= 0 && this.walkCost[here]) return here;
     let best = -1;
     let bestD = Infinity;
@@ -3116,9 +3282,9 @@ export class Town {
     const cy = Math.floor(p.y);
     for (let dr = -2; dr <= 2; dr++) {
       for (let dc = -2; dc <= 2; dc++) {
-        const i = wayIndex(cx + dc, cy + dr);
+        const i = this.wayOfPoint(cx + dc, cy + dr);
         if (i < 0 || !this.walkCost[i]) continue;
-        const [x, y] = wayMiddle(i);
+        const [x, y] = this.wayMid(i);
         const d = (x - p.x) ** 2 + (y - p.y) ** 2;
         if (d < bestD) {
           bestD = d;
@@ -3152,8 +3318,8 @@ export interface SimHooks {
   data?: (hallKey: string) => { data: TownData; land: number } | null;
   /** Time away (seconds) was lived through in the player's own country. */
   away?: (hallKey: string, seconds: number) => void;
-  /** Road past the border of a hall changed (its database string). */
-  ways?: (hallKey: string, ways: string) => void;
+  /** Road past the border of a hall changed: one chunk of it (see ways.ts) in the database's form (null: none left there). */
+  ways?: (hallKey: string, chunk: number, text: string | null) => void;
 }
 
 /** Every country's town, made the first time it is needed. */
@@ -3189,7 +3355,7 @@ export class Sim {
             if (now) made.sync(now.data, now.land);
           },
           onAway: (seconds) => hooks.away?.(hall.key, seconds),
-          onWays: (ways) => hooks.ways?.(hall.key, ways),
+          onWays: (chunk, text) => hooks.ways?.(hall.key, chunk, text),
         },
       );
       town = made;
@@ -3217,11 +3383,11 @@ function validState(s: TownState): boolean {
   const ok = (v: unknown, lo: number, hi: number) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
   if (!s || s.v !== 1 || !ok(s.at, 0, Number.MAX_SAFE_INTEGER) || !(s.founded === null || typeof s.founded === 'number')) return false;
   if (!Array.isArray(s.people) || !Array.isArray(s.sites) || !Array.isArray(s.treads) || typeof s.items !== 'string') return false;
-  const reach = WAY_R + 2;
+  // People may be out on the road, anywhere on the map.
   for (const q of s.people) {
     if (!Array.isArray(q) || q.length !== 9) return false;
     const [x, y, dx, dy, job, want, load, place, farm] = q;
-    if (!ok(x, -reach, reach) || !ok(y, -reach, reach) || !ok(dx, -1.01, 1.01) || !ok(dy, -1.01, 1.01)) return false;
+    if (!ok(x, -GRID_COLS, GRID_COLS) || !ok(y, -GRID_ROWS, GRID_ROWS) || !ok(dx, -1.01, 1.01) || !ok(dy, -1.01, 1.01)) return false;
     if (!ok(job, 0, 3) || !ok(want, 0, 3) || !ok(load, 0, ITEM_KINDS) || !ok(place, NOWHERE, ZONE_CELLS - 1) || !ok(farm, -1, ZONE_CELLS - 1)) return false;
     if (![job, want, load, place, farm].every(Number.isInteger)) return false;
   }
@@ -3239,6 +3405,27 @@ function validState(s: TownState): boolean {
     (!Array.isArray(s.wayTreads) || !s.wayTreads.every((q) => Array.isArray(q) && ok(q[0], 0, WAY_CELLS - 1) && Number.isInteger(q[0]) && ok(q[1], 0, 255)))
   )
     return false;
+  if (
+    s.outTreads !== undefined &&
+    (!Array.isArray(s.outTreads) ||
+      !s.outTreads.every((q) => Array.isArray(q) && q.length === 3 && Number.isInteger(q[0]) && Number.isInteger(q[1]) && ok(q[0], -GRID_COLS, GRID_COLS) && ok(q[1], -GRID_ROWS, GRID_ROWS) && ok(q[2], 0, 255)))
+  )
+    return false;
+  return true;
+}
+
+/** Where a cell past the bigger square is (dc, dr from the hall), as one number. */
+const farKey = (dc: number, dr: number) => (dr + GRID_ROWS) * 4 * GRID_COLS + dc + 2 * GRID_COLS;
+
+/** Whether two sets of road chunks hold the same (none and empty alike). */
+function sameChunks(a: WayChunks | null | undefined, b: WayChunks): boolean {
+  const n = a ? a.size : 0;
+  if (n !== b.size) return false;
+  for (const [id, chunk] of a ?? []) {
+    const other = b.get(id);
+    if (!other) return false;
+    for (let k = 0; k < CHUNK_CELLS; k++) if (chunk[k] !== other[k]) return false;
+  }
   return true;
 }
 

@@ -4,7 +4,7 @@ import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
 import { decodeGather, encodeGather, type GatherGrid } from './gather';
-import { anyWays, decodeWays, encodeWays } from './ways';
+import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items } from './items';
 import { emailToNick } from './nick';
 import type { CaughtUp } from './offline';
@@ -73,6 +73,8 @@ export class Game {
   nick = '';
   status: GameStatus = 'signed-out';
   readonly halls = new Map<string, Hall>();
+  /** Counts the changes to the halls, so what depends on them is worked out again only then. */
+  hallsVersion = 0;
   readonly countries = new Map<string, Country>();
   /** Zones by `<owner uid>/<hall key>`. */
   readonly zones = new Map<string, ZoneGrid>();
@@ -111,8 +113,9 @@ export class Game {
   readonly gather = new Map<string, GatherGrid>();
   private gatherTexts = new Map<string, string>();
   gatherReady = false;
-  /** Each hall's road past the border (see ways.ts), by `<owner uid>/<hall key>`, and whether the rules let players keep it. */
-  readonly ways = new Map<string, Uint8Array>();
+  /** Each hall's road past the border (see ways.ts), chunk by chunk, by `<owner uid>/<hall key>`, and whether the rules let players keep it. */
+  readonly ways = new Map<string, WayChunks>();
+  /** The text each chunk of road was read from, by `<owner uid>/<hall key>/<chunk name>`. */
   private wayTexts = new Map<string, string>();
   waysReady = false;
   /** Each part of the data has answered once (with data or a refusal): what the player's own people need before they work. */
@@ -208,23 +211,25 @@ export class Game {
     return this.gather.get(`${hall.uid}/${hall.key}`) ?? null;
   }
 
-  /** A hall's road past the border, if any (the same array until it changes). */
-  waysOf(hall: Hall): Uint8Array | null {
+  /** A hall's road past the border, chunk by chunk, if any (the same map until it changes). */
+  waysOf(hall: Hall): WayChunks | null {
     return this.ways.get(`${hall.uid}/${hall.key}`) ?? null;
   }
 
-  /** Stores the road past the border of one of the player's halls. Rejects if the database says no. */
-  async saveWays(hall: Hall, grid: Uint8Array): Promise<void> {
+  /** Stores the chunks a drag changed of the road past the border of one of the player's halls. Rejects if the database says no. */
+  async saveWays(hall: Hall, edit: WayEdit): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    await set(ref(db, `ways/${user.uid}/${hall.key}`), anyWays(grid) ? encodeWays(grid) : null);
+    const changes: Record<string, string | null> = {};
+    for (const id of edit.changed) changes[chunkName(id)] = wayText(edit.chunks?.get(id));
+    if (Object.keys(changes).length) await update(ref(db, `ways/${user.uid}/${hall.key}`), changes);
   }
 
-  /** The player's people changed road past the border of one of their halls (a tree felled on it, a cell trodden): stored at once. */
-  saveWaysText(hall: Hall, text: string): void {
+  /** The player's people changed a chunk of road past the border of one of their halls (a tree felled on it, a cell trodden): stored at once. */
+  saveWayChunk(hall: Hall, chunk: number, text: string | null): void {
     const user = this.user;
     if (!user || hall.uid !== user.uid || !this.waysReady) return;
-    set(ref(db, `ways/${user.uid}/${hall.key}`), /[^0]/.test(text) ? text : null).catch((error) => console.error(error));
+    set(ref(db, `ways/${user.uid}/${hall.key}/${chunkName(chunk)}`), text).catch((error) => console.error(error));
   }
 
   /** Stores what the player marked to gather round one of their halls. Rejects if the database says no. */
@@ -310,7 +315,9 @@ export class Game {
       const text = encodeCrops(after.crops, after.zones);
       changes[`crops/${user.uid}/${hall.key}`] = GROWING.test(text) ? text : null;
     }
-    if (this.waysReady && after.changed.ways && after.ways) changes[`ways/${user.uid}/${hall.key}`] = anyWays(after.ways) ? encodeWays(after.ways) : null;
+    if (this.waysReady && after.changed.ways && after.wayChunks) {
+      for (const [id, text] of after.wayChunks) changes[`ways/${user.uid}/${hall.key}/${chunkName(id)}`] = text;
+    }
     if (this.clockReady) changes[`clock/${user.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
     update(ref(db), changes).catch((error) => console.error(error));
@@ -510,6 +517,7 @@ export class Game {
         ref(db, 'halls'),
         (snapshot) => {
           this.halls.clear();
+          this.hallsVersion++;
           const value = (snapshot.val() ?? {}) as Record<string, Omit<Hall, 'key'>>;
           for (const [key, hall] of Object.entries(value)) this.halls.set(key, { ...hall, key });
           loaded('halls');
@@ -765,13 +773,26 @@ export class Game {
           this.ways.clear();
           const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
           for (const [uid, halls] of Object.entries(value)) {
-            for (const [key, text] of Object.entries(halls ?? {})) {
+            for (const [key, chunks] of Object.entries(halls ?? {})) {
+              // Older roads were one string per hall: those are left unread.
+              if (!chunks || typeof chunks !== 'object') continue;
               const id = `${uid}/${key}`;
               const old = before.get(id);
-              const grid = old && this.wayTexts.get(id) === text ? old : decodeWays(text);
-              if (!grid) continue;
-              this.ways.set(id, grid);
-              texts.set(id, text as string);
+              const read = new Map<number, Uint8Array>();
+              let same = !!old;
+              for (const [name, text] of Object.entries(chunks as Record<string, unknown>)) {
+                const chunk = chunkOfName(name);
+                if (chunk < 0 || typeof text !== 'string') continue;
+                const path = `${id}/${name}`;
+                const kept = old?.get(chunk);
+                const grid = kept && this.wayTexts.get(path) === text ? kept : decodeChunk(text);
+                if (!grid || !anyWay(grid)) continue;
+                if (grid !== kept) same = false;
+                read.set(chunk, grid);
+                texts.set(path, text);
+              }
+              // A hall whose chunks all read the same keeps the map it had, so its town need not look again.
+              if (read.size) this.ways.set(id, same && old!.size === read.size ? old! : read);
             }
           }
           this.wayTexts = texts;
@@ -793,6 +814,8 @@ export class Game {
 }
 
 const NO_STAFF: Map<number, number> = new Map();
+/** A chunk of road as stored: null when nothing is left on it. */
+const wayText = (chunk: Uint8Array | undefined) => (chunk && anyWay(chunk) ? encodeChunk(chunk) : null);
 const NOT_HEARD = { zones: false, forest: false, staff: false, items: false, clock: false, crops: false, stores: false, gather: false, ways: false };
 /** A crops string with anything growing on it (one with nothing is not stored). */
 const GROWING = /[^0]/;

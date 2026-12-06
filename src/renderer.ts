@@ -68,7 +68,7 @@ import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
 import { MAX_TREES, treeCount, woodCover } from './trees';
 import { tilesInView } from './view-tiles';
-import { BEYOND_CELLS, WAY_R, WAY_ROAD, wayAt, wayIndex } from './ways';
+import { CHUNK_CELLS, chunkCorner, WAY_CHUNK, WAY_R, WAY_ROAD, wayAtCell, type WayChunks } from './ways';
 import {
   type CellRect,
   COMMERCIAL,
@@ -111,8 +111,10 @@ export interface HallDraw {
   stores?: Uint8Array | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
   gather?: Uint8Array | null;
-  /** Road past its border (see ways.ts), if any. */
-  ways?: Uint8Array | null;
+  /** Road past its border (see ways.ts), chunk by chunk, if any. */
+  ways?: WayChunks | null;
+  /** How far its road goes from the hall, in cells along either axis (see ways.ts wayReach), when further than people walk anyway. */
+  reach?: number;
 }
 
 /** What the game puts on the map besides the land itself. */
@@ -208,17 +210,19 @@ const smoothstep = (a: number, b: number, v: number) => {
 };
 
 /**
- * Halls whose territory or building may show on screen, nearest to the camera
- * first. `margin` widens the area the screen covers, in cells.
+ * Halls whose territory, building or road may show on screen, nearest to the
+ * camera first. `margin` widens the area the screen covers, in cells, and a
+ * hall's own `reach` (how far its road goes) more for it.
  */
-export function hallsInView<T extends { col: number; row: number }>(camera: Camera, halls: T[], margin: number): T[] {
-  const halfW = camera.width / 2 / camera.zoom + margin;
-  const halfH = camera.height / 2 / camera.zoom + margin;
+export function hallsInView<T extends { col: number; row: number; reach?: number }>(camera: Camera, halls: T[], margin: number): T[] {
+  const halfW = camera.width / 2 / camera.zoom;
+  const halfH = camera.height / 2 / camera.zoom;
   const found: [number, T][] = [];
   for (const hall of halls) {
+    const m = Math.max(margin, (hall.reach ?? 0) + 1);
     const dx = wrapDx(hall.col + 0.5 - camera.x);
     const dy = hall.row + 0.5 - camera.y;
-    if (Math.abs(dx) <= halfW && Math.abs(dy) <= halfH) found.push([dx * dx + dy * dy, hall]);
+    if (Math.abs(dx) <= halfW + m && Math.abs(dy) <= halfH + m) found.push([dx * dx + dy * dy, hall]);
   }
   return found.sort((a, b) => a[0] - b[0]).map(([, hall]) => hall);
 }
@@ -302,7 +306,7 @@ export class MapRenderer {
 
     this.smoothEdges(camera, zoom, scale, X, Y);
     this.drawGrid(camera, zoom, scale, X, Y);
-    // As far as road past the border may go, and its people with it.
+    // As far as people may walk past the border, or further along a hall's road, and its people with it.
     const halls = hallsInView(camera, scene.halls, WAY_R + 1);
     const treeAlpha = smoothstep(TREES_MIN_ZOOM * scale, TREES_FULL_ZOOM * scale, zoom);
     if (treeAlpha > 0) {
@@ -312,8 +316,8 @@ export class MapRenderer {
     // People and building work in the countries on screen, close enough to see them.
     const views = new Map<string, TownView>();
     if (camera.zoom >= PEOPLE_MIN_ZOOM) {
-      const reach = (WAY_R + 2) * zoom;
       for (const hall of halls) {
+        const reach = (Math.max(WAY_R, hall.reach ?? 0) + 2) * zoom;
         const x = near(hall.col);
         const y = Y(hall.row);
         if (x + reach < 0 || y + reach < 0 || x - reach > canvas.width || y - reach > canvas.height) continue;
@@ -856,21 +860,28 @@ export class MapRenderer {
     const leads = (dc: number, dr: number) => {
       if (Math.abs(dc) <= HALF && Math.abs(dr) <= HALF) return true;
       if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && isRoad(grid[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS])) return true;
-      if (!ways) return false;
-      const w = wayIndex(dc, dr);
-      return w >= 0 && ways[w] > 0;
+      return wayAtCell(ways, hall.col + dc, hall.row + dr) > 0;
     };
-    if (ways) {
-      for (const w of BEYOND_CELLS) {
-        const v = ways[w];
+    // Road past the border, chunk by chunk, on screen.
+    for (const [id, chunk] of ways ?? []) {
+      const [c0, r0] = chunkCorner(id);
+      const dc0 = wrapDx(c0 - hall.col);
+      const dr0 = r0 - hall.row;
+      if (!onScreen(x0 + dc0 * zoom, y0 + dr0 * zoom, WAY_CHUNK, WAY_CHUNK)) continue;
+      for (let k = 0; k < CHUNK_CELLS; k++) {
+        const v = chunk[k];
         if (!v) continue;
-        const [dc, dr] = wayAt(w);
+        const kc = k % WAY_CHUNK;
+        const kr = (k - kc) / WAY_CHUNK;
+        const dc = dc0 + kc;
+        const dr = dr0 + kr;
         const x = x0 + dc * zoom;
         const y = y0 + dr * zoom;
-        if (!onScreen(x, y, 1, 1)) continue;
+        // Within the territory road is a zone, whatever a chunk says.
+        if (!onScreen(x, y, 1, 1) || dc * dc + dr * dr <= TERRITORY_R2) continue;
         const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
         if (v === WAY_ROAD) roads.push({ x, y, sides });
-        else planned.push({ x, y, sides, progress: view?.wayProgress.get(w) ?? 0 });
+        else planned.push({ x, y, sides, progress: view?.wayProgress.get((r0 + kr) * GRID_COLS + c0 + kc) ?? 0 });
       }
     }
     for (let i = 0; grid && i < ZONE_CELLS; i++) {
