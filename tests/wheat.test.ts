@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CELL_DEG, TERRITORY_R2 } from '../src/config';
-import { decodeCrops, encodeCrops, fertility, MAX_FERTILITY, MIN_FERTILITY, noCrops, sheavesOf, unitsOf } from '../src/crops';
+import { cutKind, decodeCrops, encodeCrops, fertility, MAX_FERTILITY, MIN_FERTILITY, noCrops, PLANTS, unitsOf, wheatOf } from '../src/crops';
 import { itemCount, itemKind, itemValue, LOG, SEED, STACK, WHEAT } from '../src/items';
 import { Town, type TownData } from '../src/people';
 import { cellAt } from '../src/routes';
@@ -15,25 +15,39 @@ const T0 = 1_800_000_000_000;
 const OLD = T0 - 3_600_000;
 
 describe('wheat', () => {
-  it('keeps what grows on the sown cells through the database string', () => {
+  it('keeps what grows on the sown beds, and how many plants, through the database string', () => {
     const zones = new Uint8Array(ZONE_CELLS);
     const crops = noCrops();
     zones[10] = FIELD_SOWN;
     crops.growth[10] = 0.5;
+    crops.plants[10] = 7;
     zones[11] = FIELD_SOWN;
     crops.growth[11] = 1;
-    crops.units[11] = 4;
+    crops.units[11] = 20;
+    crops.plants[11] = 9;
     // Not sown (any more): stored as nothing.
     crops.growth[12] = 0.7;
+    crops.plants[12] = 3;
     const text = encodeCrops(crops, zones);
-    expect(text).toHaveLength(ZONE_CELLS);
-    expect(text.slice(10, 13)).toBe('5d0');
+    expect(text).toHaveLength(2 * ZONE_CELLS);
+    expect(text.slice(20, 26)).toBe('57t900');
     const back = decodeCrops(text)!;
     expect(back.growth[10]).toBeCloseTo(4 / 9);
-    expect(back.units[11]).toBe(4);
+    expect(back.plants[10]).toBe(7);
+    expect(back.units[11]).toBe(20);
+    expect(back.plants[11]).toBe(9);
     expect(back.growth[12]).toBe(0);
-    expect(decodeCrops('0'.repeat(ZONE_CELLS - 1) + 'z')).toBeNull();
+    expect(back.plants[12]).toBe(0);
+    expect(decodeCrops('00'.repeat(ZONE_CELLS - 1) + 'A9')).toBeNull();
+    expect(decodeCrops('00'.repeat(ZONE_CELLS - 1) + '5a')).toBeNull();
     expect(decodeCrops(5)).toBeNull();
+    // The older form, a character a cell, reads as one plant a bed.
+    const old = decodeCrops('0'.repeat(10) + '5c' + '0'.repeat(ZONE_CELLS - 12))!;
+    expect(old.growth[10]).toBeCloseTo(4 / 9);
+    expect(old.plants[10]).toBe(1);
+    expect(old.units[11]).toBe(3);
+    expect(old.plants[11]).toBe(1);
+    expect(decodeCrops('0'.repeat(ZONE_CELLS - 1) + 'g')).toBeNull();
   });
 
   it('gives more on good land: grassland by water in a mild climate beats the cold north, tundra and desert', () => {
@@ -56,11 +70,18 @@ describe('wheat', () => {
       expect(f).toBeGreaterThanOrEqual(MIN_FERTILITY);
       expect(f).toBeLessThanOrEqual(MAX_FERTILITY);
     }
-    // Sheaves grow with fertility, from one to five, and the seed comes on top.
-    expect(sheavesOf(MIN_FERTILITY)).toBe(1);
-    expect(sheavesOf(1)).toBe(3);
-    expect(sheavesOf(MAX_FERTILITY)).toBe(5);
-    expect(unitsOf(1)).toBe(4);
+    // A bed of nine gives a sheaf a plant on ordinary land, more on good land, fewer on poor, and a seed back from every plant.
+    expect(wheatOf(PLANTS, 1)).toBe(9);
+    expect(wheatOf(PLANTS, MIN_FERTILITY)).toBe(2);
+    expect(wheatOf(PLANTS, MAX_FERTILITY)).toBe(16);
+    expect(wheatOf(1, MIN_FERTILITY)).toBe(1);
+    expect(unitsOf(PLANTS, 1)).toBe(18);
+    expect(unitsOf(3, 1)).toBe(6);
+    // The sheaves are cut first, the seed last.
+    expect(cutKind(18, 9)).toBe(WHEAT);
+    expect(cutKind(10, 9)).toBe(WHEAT);
+    expect(cutKind(9, 9)).toBe(SEED);
+    expect(cutKind(1, 9)).toBe(SEED);
   });
 
   it('grows wild on some of the grassland of mild lands, and nowhere in the far north or on other land', () => {

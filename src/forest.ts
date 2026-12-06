@@ -1,8 +1,9 @@
 import type { Camera } from './camera';
-import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
+import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './config';
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
 import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn, wheatTufts, wildWheat } from './trees';
+import { WAY_R, wayIndex, wayTrees } from './ways';
 import { keepsTrees, treeMask, ZONE_SIDE } from './zones';
 
 // The trees (and wild wheat), drawn close up. Painting thousands of little trees every frame
@@ -30,6 +31,8 @@ export interface ForestHall {
   row: number;
   zones: Uint8Array | null;
   felled: Uint8Array | null;
+  /** Road past its border (see ways.ts): the trees on it felled. */
+  ways?: Uint8Array | null;
 }
 
 interface TreeTile {
@@ -291,8 +294,9 @@ export class TreeLayer {
     const deps: unknown[] = [];
     const mid = n / 2;
     for (const hall of halls) {
-      if (Math.abs(wrapDx(hall.col - (col0 + mid))) > mid + R + 2 || Math.abs(hall.row - (row0 + mid)) > mid + R + 2) continue;
-      deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled);
+      const reach = mid + (hall.ways ? WAY_R : R) + 2;
+      if (Math.abs(wrapDx(hall.col - (col0 + mid))) > reach || Math.abs(hall.row - (row0 + mid)) > reach) continue;
+      deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled, hall.ways ?? null);
     }
     return deps;
   }
@@ -315,16 +319,27 @@ export class TreeLayer {
         if (!grown && !wild) continue;
         let count = grown;
         let zoned = false;
+        let inside = false;
         for (let k = 0; k < near.length; k++) {
           const hall = near[k];
           const dc = wrapDx(col - hall.col);
           const dr = r - hall.row;
-          if (Math.abs(dc) > R || Math.abs(dr) > R) continue;
+          if (Math.abs(dc) > R || Math.abs(dr) > R || dc * dc + dr * dr > TERRITORY_R2) continue;
           const i = (dr + R) * ZONE_SIDE + dc + R;
           count = standing(grown, dc, dr, keepsTrees(masks[k], i), hall.felled ? hall.felled[i] : 0);
           // Wild wheat goes where a country marks anything, and under its town hall.
           zoned = (Math.abs(dc) <= 1 && Math.abs(dr) <= 1) || (hall.zones !== null && hall.zones[i] !== 0);
+          inside = true;
           break;
+        }
+        // Past every border: road laid there by any country, with the trees on it felled.
+        for (let k = 0; !inside && k < near.length; k++) {
+          const ways = near[k].ways;
+          if (!ways) continue;
+          const w = wayIndex(wrapDx(col - near[k].col), r - near[k].row);
+          if (w < 0 || !ways[w]) continue;
+          count = Math.min(count, wayTrees(ways[w], grown));
+          zoned = true;
         }
         if (wild && !zoned) {
           for (const [u, v] of wheatTufts(col, r)) painter.wheat((c - col0 + u) * scale, (r - row0 + v) * scale, 0.13 * scale, (u + v) * 7);

@@ -1090,6 +1090,8 @@ export interface FieldSpot {
   progress: number;
   growth?: number;
   units?: number;
+  /** Plants on a sown bed (up to nine). */
+  plants?: number;
 }
 
 /** Wheat as it grows: shoots, young green, tall and yellowing; and ripe, golden. */
@@ -1099,16 +1101,14 @@ const WHEAT_STAGES = [
   { color: '#8aa944', size: 1.45 },
   { color: '#e3b84c', size: 1.6 },
 ];
-/** Things a ripe cell gives at most (see crops.ts MAX_UNITS): a full cell of golden wheat. */
-const FULL_UNITS = 6;
 
 /**
  * Fields by the farms: marked ones are grass inside a dashed edge of soil
  * colour; tilled ones are brown soil in furrows; those marked to sow have a
- * dashed green edge round the soil; sown ones grow rows of wheat, from green
- * shoots to tall and yellowing, and ripe ones are golden, thicker on better
- * land, thinning as they are cut. A field being tilled turns brown, one being
- * sown sprouts, as the work goes on.
+ * dashed green edge round the soil; sown ones grow their plants in three
+ * rows of three, from green shoots to tall and yellowing, and ripe ones are
+ * golden, thinning as the last of them are cut. A field being tilled turns
+ * brown, one being sown sprouts, as the work goes on.
  */
 export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], cell: number, scale: number): void {
   if (!fields.length) return;
@@ -1164,28 +1164,27 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   const r = Math.max(scale * 0.8, 0.035 * u);
   const plants = WHEAT_STAGES.map(() => new Path2D());
   const straw = new Path2D();
-  // Round shoots while the wheat grows; once ripe, heavy ears leaning over.
-  const shoots = (path: Path2D, f: FieldSpot, share: number, size: number, ears = false) => {
-    let n = 0;
-    const total = Math.round(16 * share);
-    const pr = r * size;
-    for (let k = 0; k < 4 && n < total; k++) {
-      const fy = f.y + (0.16 + k * 0.23) * u;
-      for (let m = 0; m < 4 && n < total; m++, n++) {
-        const sx = f.x + (0.17 + m * 0.22 + (k % 2) * 0.05) * u;
-        path.moveTo(sx + pr, fy);
-        if (ears) path.ellipse(sx, fy, 0.72 * pr, 1.3 * pr, 0.45, 0, Math.PI * 2);
-        else path.arc(sx, fy, pr, 0, Math.PI * 2);
-      }
+  // A plant a seed, three rows of three: round shoots while the wheat grows; once ripe, heavy ears leaning over.
+  const shoots = (path: Path2D, f: FieldSpot, total: number, size: number, ears = false) => {
+    const pr = r * size * 1.25;
+    for (let n = 0; n < total && n < 9; n++) {
+      const k = Math.floor(n / 3);
+      const fy = f.y + (0.2 + k * 0.3) * u;
+      const sx = f.x + (0.18 + (n % 3) * 0.3 + (k % 2) * 0.04) * u;
+      path.moveTo(sx + pr, fy);
+      if (ears) path.ellipse(sx, fy, 0.72 * pr, 1.3 * pr, 0.45, 0, Math.PI * 2);
+      else path.arc(sx, fy, pr, 0, Math.PI * 2);
     }
   };
   for (const f of fields) {
-    if (f.stage === TO_SOW && f.progress > 0) shoots(plants[0], f, f.progress, WHEAT_STAGES[0].size);
+    if (f.stage === TO_SOW && f.progress > 0) shoots(plants[0], f, 1, WHEAT_STAGES[0].size);
     if (f.stage !== SOWN) continue;
     const units = f.units ?? 0;
+    const n = Math.max(1, f.plants ?? 1);
     const k = units > 0 ? 3 : Math.min(2, Math.floor((f.growth ?? 0) * 3));
     if (units > 0) straw.rect(f.x + inset, f.y + inset, u - 2 * inset, u - 2 * inset);
-    shoots(plants[k], f, units > 0 ? Math.max(0.15, Math.min(1, units / FULL_UNITS)) : 1, WHEAT_STAGES[k].size, units > 0);
+    // Ripe: the sheaves are cut first, then a plant goes with each seed.
+    shoots(plants[k], f, units > 0 ? Math.min(n, units) : n, WHEAT_STAGES[k].size, units > 0);
   }
   // Ripe fields go straw-coloured under the ears.
   ctx.fillStyle = 'rgba(214, 170, 72, 0.45)';
@@ -1257,7 +1256,69 @@ export function drawStores(ctx: CanvasRenderingContext2D, cells: RegionSpot[], c
   drawRegion(ctx, cells, cell, scale, STORE_STYLE, 0.85, STORE_STYLE.planks);
 }
 
-/** Things lying on a cell, on screen: the cell's north-west corner, their kind and how many (up to STACK). */
+/** A cell marked to gather from, on screen: the kind of thing to gather and the sides where its area ends (see EDGE_N). */
+export interface GatherSpot extends CellSpot {
+  kind: number;
+  edges: number;
+}
+
+/** The colours of areas marked to gather: logs, seed. */
+export const GATHER_COLORS: Record<number, string> = { [LOG]: '#6f4321', [SEED]: '#c48a14' };
+
+/**
+ * Areas marked to gather from (trees to fell, wild wheat to gather): a
+ * faint wash in the colour of what is gathered, and a dashed edge round each
+ * area, over the trees and wheat so they still show.
+ */
+export function drawGather(ctx: CanvasRenderingContext2D, cells: GatherSpot[], cell: number, scale: number): void {
+  if (!cells.length || cell < 3 * scale) return;
+  const line = Math.max(1.5 * scale, 0.05 * cell);
+  const h = line / 2;
+  for (const kind of [LOG, SEED]) {
+    const wash = new Path2D();
+    const edge = new Path2D();
+    let any = false;
+    for (const c of cells) {
+      if (c.kind !== kind) continue;
+      any = true;
+      const x0 = Math.round(c.x);
+      const y0 = Math.round(c.y);
+      const x1 = Math.round(c.x + cell);
+      const y1 = Math.round(c.y + cell);
+      wash.rect(x0, y0, x1 - x0, y1 - y0);
+      const e = c.edges;
+      if (e & EDGE_N) {
+        edge.moveTo(x0, y0 + h);
+        edge.lineTo(x1, y0 + h);
+      }
+      if (e & EDGE_S) {
+        edge.moveTo(x0, y1 - h);
+        edge.lineTo(x1, y1 - h);
+      }
+      if (e & EDGE_W) {
+        edge.moveTo(x0 + h, y0);
+        edge.lineTo(x0 + h, y1);
+      }
+      if (e & EDGE_E) {
+        edge.moveTo(x1 - h, y0);
+        edge.lineTo(x1 - h, y1);
+      }
+    }
+    if (!any) continue;
+    const color = GATHER_COLORS[kind];
+    ctx.globalAlpha = 0.16;
+    ctx.fillStyle = color;
+    ctx.fill(wash);
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = line;
+    ctx.setLineDash([0.14 * cell, 0.09 * cell]);
+    ctx.strokeStyle = color;
+    ctx.stroke(edge);
+    ctx.setLineDash([]);
+  }
+}
+
+/** Things lying on a cell, on screen: the cell's north-west corner, their kind and how many (up to STACK); drawn as one block from far away. */
 export interface ItemSpot {
   x: number;
   y: number;
@@ -1265,61 +1326,96 @@ export interface ItemSpot {
   count: number;
 }
 
-/** Colours of things: logs, sacks of seed, sheaves of wheat (fill, edge, and the detail on them). */
+/** One thing lying on the ground, on screen: its middle, its kind and the way it lies (radians). */
+export interface ThingSpot {
+  x: number;
+  y: number;
+  kind: number;
+  angle: number;
+}
+
+/** Colours of things: logs, seed, sheaves of wheat (fill, edge, and the detail on them). */
 const LOG_LOOK = { fill: '#8a5a34', edge: '#5c3b22', detail: '#e7c48d' };
-const SEED_LOOK = { fill: '#eadcae', edge: '#9c7b3c', detail: '#9c7b3c' };
+const SEED_LOOK = { fill: '#d8b765', edge: '#8a6526', detail: '#f3e2a6' };
 const WHEAT_LOOK = { fill: '#e8c35a', edge: '#a8842c', detail: '#9a6f1e' };
 const lookOf = (kind: number) => (kind === SEED ? SEED_LOOK : kind === WHEAT ? WHEAT_LOOK : LOG_LOOK);
 
+/** A rod `len` long and `wide` across, rounded at both ends, its middle at (x, y), lying along (ux, uy). */
+function capsule(path: Path2D, x: number, y: number, ux: number, uy: number, len: number, wide: number): void {
+  const r = wide / 2;
+  const half = Math.max(0, len / 2 - r);
+  const a = Math.atan2(uy, ux);
+  path.moveTo(x + ux * half - uy * r, y + uy * half + ux * r);
+  path.arc(x + ux * half, y + uy * half, r, a + Math.PI / 2, a - Math.PI / 2, true);
+  path.lineTo(x - ux * half + uy * r, y - uy * half - ux * r);
+  path.arc(x - ux * half, y - uy * half, r, a - Math.PI / 2, a + Math.PI / 2, true);
+  path.closePath();
+}
+
+/** A few grains of seed round (x, y), `u` a cell, turned by `angle`: what one seed of the game looks like. */
+function grains(path: Path2D, x: number, y: number, angle: number, u: number): void {
+  const c = Math.cos(angle);
+  const sn = Math.sin(angle);
+  for (const [gx, gy, turn] of GRAIN_SPOTS) {
+    const px = x + (gx * c - gy * sn) * u;
+    const py = y + (gx * sn + gy * c) * u;
+    path.moveTo(px + 0.034 * u * Math.cos(angle + turn), py + 0.034 * u * Math.sin(angle + turn));
+    path.ellipse(px, py, 0.034 * u, 0.021 * u, angle + turn, 0, Math.PI * 2);
+  }
+}
+const GRAIN_SPOTS: [number, number, number][] = [
+  [0, -0.035, 0.3],
+  [-0.038, 0.022, -0.9],
+  [0.038, 0.024, 1.2],
+];
+
 /**
- * Things on the ground, each in its own place on its cell (three across,
- * two deep, as in itemSpot) so none lies on another: logs with their cut
- * ends to the east, sacks of seed tied at the top, sheaves of wheat bound in
- * the middle with their ears to the west. Far away, a block per cell that
- * grows with the stack, in the colour of what lies there.
+ * Things on the ground, each where it lies: logs with a cut end showing,
+ * seed as a few loose grains, sheaves of wheat bound in the middle with
+ * their ears at one end. On a warehouse's ground they lie in rows, on open
+ * ground any way round. Far away, a block per cell that grows with the
+ * stack, in the colour of what lies there (`cells`).
  */
-export function drawItems(ctx: CanvasRenderingContext2D, items: ItemSpot[], cell: number, scale: number): void {
-  if (!items.length || cell < 2 * scale) return;
+export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], things: ThingSpot[], cell: number, scale: number): void {
+  if (cell < 2 * scale) return;
   const u = cell;
-  if (cell < 8 * scale) {
+  if (cells.length) {
     for (const look of [LOG_LOOK, SEED_LOOK, WHEAT_LOOK]) {
       const blocks = new Path2D();
-      for (const it of items) {
+      for (const it of cells) {
         if (lookOf(it.kind) !== look) continue;
         const h = (0.2 + (0.5 * it.count) / STACK) * u;
         blocks.rect(it.x + 0.2 * u, it.y + 0.8 * u - h, 0.6 * u, h);
       }
-      ctx.fillStyle = look === SEED_LOOK ? '#cdb878' : look.fill;
+      ctx.fillStyle = look.fill;
       ctx.fill(blocks);
     }
-    return;
   }
+  if (!things.length) return;
   const bodies = [new Path2D(), new Path2D(), new Path2D()];
   const details = [new Path2D(), new Path2D(), new Path2D()];
-  const w = 0.25 * u;
-  const h = 0.12 * u;
-  for (const it of items) {
-    for (let k = 0; k < it.count && k < STACK; k++) {
-      const cx = it.x + (0.22 + (k % 3) * 0.28) * u;
-      const cy = it.y + (0.36 + Math.floor(k / 3) * 0.3) * u;
-      if (it.kind === SEED) {
-        // A plump sack, its tied neck a knot at the top.
-        roundRect(bodies[1], cx - 0.09 * u, cy - 0.08 * u, 0.18 * u, 0.18 * u, 0.07 * u);
-        details[1].moveTo(cx + 0.035 * u, cy - 0.1 * u);
-        details[1].arc(cx, cy - 0.1 * u, 0.035 * u, 0, Math.PI * 2);
-      } else if (it.kind === WHEAT) {
-        // A sheaf lying down: stalks bound in the middle, ears fanned out to the west.
-        roundRect(bodies[2], cx - w / 2, cy - h / 2, w, h, h / 2);
-        details[2].rect(cx - 0.015 * u, cy - h / 2, 0.03 * u, h);
-        for (const dy of [-0.32, 0, 0.32]) {
-          details[2].moveTo(cx - w / 2 + 0.05 * u, cy + dy * h);
-          details[2].arc(cx - w / 2 + 0.035 * u, cy + dy * h, 0.018 * u, 0, Math.PI * 2);
-        }
-      } else {
-        roundRect(bodies[0], cx - w / 2, cy - h / 2, w, h, h / 2);
-        details[0].moveTo(cx + w / 2 - h * 0.5 + h * 0.36, cy);
-        details[0].arc(cx + w / 2 - h * 0.5, cy, h * 0.36, 0, Math.PI * 2);
+  const len = 0.25 * u;
+  const wide = 0.12 * u;
+  for (const it of things) {
+    const ux = Math.cos(it.angle);
+    const uy = Math.sin(it.angle);
+    if (it.kind === SEED) grains(bodies[1], it.x, it.y, it.angle, u);
+    else if (it.kind === WHEAT) {
+      // A sheaf lying down: stalks bound in the middle, ears fanned out at one end.
+      capsule(bodies[2], it.x, it.y, ux, uy, len, wide);
+      capsule(details[2], it.x, it.y, -uy, ux, wide, 0.03 * u);
+      for (const side of [-0.32, 0, 0.32]) {
+        const ex = it.x - ux * (len / 2 - 0.04 * u) - uy * side * wide;
+        const ey = it.y - uy * (len / 2 - 0.04 * u) + ux * side * wide;
+        details[2].moveTo(ex + 0.018 * u, ey);
+        details[2].arc(ex, ey, 0.018 * u, 0, Math.PI * 2);
       }
+    } else {
+      capsule(bodies[0], it.x, it.y, ux, uy, len, wide);
+      const ex = it.x + ux * (len / 2 - wide / 2);
+      const ey = it.y + uy * (len / 2 - wide / 2);
+      details[0].moveTo(ex + wide * 0.36, ey);
+      details[0].arc(ex, ey, wide * 0.36, 0, Math.PI * 2);
     }
   }
   ctx.lineWidth = Math.max(1, 0.022 * u);
@@ -1328,6 +1424,7 @@ export function drawItems(ctx: CanvasRenderingContext2D, items: ItemSpot[], cell
     ctx.fillStyle = look.fill;
     ctx.fill(bodies[k]);
     ctx.stroke(bodies[k]);
+    if (k === 1) return;
     ctx.fillStyle = look.detail;
     ctx.fill(details[k]);
   });
@@ -1467,7 +1564,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const crates = new Path2D();
   const logs = new Path2D();
   const logEnds = new Path2D();
-  const sacks = new Path2D();
+  const seeds = new Path2D();
   const sheaves = new Path2D();
   const bands = new Path2D();
   for (const p of people) {
@@ -1482,7 +1579,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     const dots = byJob[p.job] ?? byJob[0];
     dots.moveTo(p.x + s, y);
     dots.arc(p.x, y, s, 0, Math.PI * 2);
-    if (p.load === SEED) roundRect(sacks, p.x + 0.3 * s, y - 1.4 * s, 1.15 * s, 1.15 * s, 0.45 * s);
+    if (p.load === SEED) grains(seeds, p.x + 0.8 * s, y - 0.9 * s, 0.4, 9 * s);
     else if (p.load === WHEAT) {
       roundRect(sheaves, p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
       bands.rect(p.x - 0.1 * s, y - 1.15 * s, 0.2 * s, 0.62 * s);
@@ -1515,8 +1612,8 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.fill(logEnds);
   ctx.strokeStyle = SEED_LOOK.edge;
   ctx.fillStyle = SEED_LOOK.fill;
-  ctx.fill(sacks);
-  ctx.stroke(sacks);
+  ctx.fill(seeds);
+  ctx.stroke(seeds);
   ctx.strokeStyle = WHEAT_LOOK.edge;
   ctx.fillStyle = WHEAT_LOOK.fill;
   ctx.fill(sheaves);

@@ -218,9 +218,18 @@
           <p class="hall-pop-note" id="hall-pop-note">У домівці клітинка на людину.</p>
         </div>
         <div class="jobs" id="hall-jobs"></div>
-        <div class="posts" id="hall-posts" hidden>
-          <h3 class="posts-title">Робочі будівлі</h3>
-          <div class="posts-list" id="hall-posts-list"></div>
+        <div class="jobs" id="hall-stores" hidden>
+          <div class="job" style="--job: #d9a514">
+            <span class="job-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M4 9.5l8-5 8 5V20H4z" /><path d="M8 20v-6.5h8V20" /></svg>
+            </span>
+            <button type="button" class="job-name job-fold" id="hall-stores-fold" aria-expanded="false" aria-controls="hall-stores-list">
+              <span>Склади</span><span class="fold-note" id="hall-stores-note"></span>
+              <svg class="fold-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5l6 6 6-6" /></svg>
+            </button>
+            <output class="job-value" id="hall-stores-count">0</output>
+          </div>
+          <div class="posts-list fold-list" id="hall-stores-list" hidden></div>
         </div>
       </section>
     </div>

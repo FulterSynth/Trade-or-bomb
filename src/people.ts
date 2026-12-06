@@ -12,17 +12,36 @@ import {
   spotIn,
   workSpot,
 } from './buildings';
-import { TERRITORY_R2, TERRITORY_RADIUS } from './config';
+import { TERRITORY_R2 } from './config';
 import { random } from './homes';
-import { type Crops, decodeCrops, encodeCrops, fertility, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, unitsOf, WILD_REGROW } from './crops';
-import { decodeItems, encodeItems, ITEM_KINDS, itemCount, itemKind, type Items, LOG, SEED, STACK, WHEAT } from './items';
+import {
+  copyCrops,
+  type Crops,
+  cutKind,
+  decodeCrops,
+  encodeCrops,
+  fertility,
+  GATHER_SEED,
+  GROW_SECONDS,
+  HARVEST_UNIT,
+  noCrops,
+  PLANTS,
+  unitsOf,
+  WILD_REGROW,
+} from './crops';
+import { decodeItems, encodeItems, ITEM_KINDS, itemCount, itemKind, type Items, LOG, SEED, STACK } from './items';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type CaughtUp, catchUp } from './offline';
 import {
   cellAt,
   cellIndex,
   cellOfPoint,
+  COST_OUT,
+  COST_OUT_WOOD,
+  COST_PLAN,
   COST_ROAD,
+  COST_SLOPE,
+  COST_WOOD,
   curve,
   type Door,
   type Ground,
@@ -35,10 +54,32 @@ import {
   underHall,
 } from './routes';
 import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan } from './sites';
+import type { GatherGrid } from './gather';
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
-import { standing, wildWheat } from './trees';
-import { BUILDING, CHOP_TREE, hashString, type Job, jobCounts, PACE, population, TRANSPORT, TREADS, UNEMPLOYED, WORKERS } from './work';
+import { standing, wildWheat, wrapCol } from './trees';
+import {
+  BEYOND,
+  BEYOND_CELLS,
+  encodeWays,
+  foreignAt,
+  INSIDE,
+  INSIDE_CELLS,
+  isWayPlan,
+  WAY_CELLS,
+  WAY_R,
+  WAY_REGION,
+  WAY_ROAD,
+  WAY_TO_ZONE,
+  wayAt,
+  wayFell,
+  wayIndex,
+  wayMiddle,
+  wayOf,
+  wayOfPoint,
+  wayTrees,
+} from './ways';
+import { BUILDING, CHOP_TREE, hashString, type Job, jobCounts, PACE, population, SOW_FIELD, TRANSPORT, TREADS, UNEMPLOYED, WORKERS } from './work';
 import {
   type Building,
   farmOf,
@@ -109,7 +150,7 @@ export const HALL = -1;
 /** Not inside any building. */
 const NOWHERE = -2;
 /** What people do standing at their work (they move about a little while at it). */
-const WORKING = new Set(['build', 'tend', 'chop', 'harvest', 'gather']);
+const WORKING = new Set(['build', 'tend', 'chop', 'harvest', 'gather', 'plant', 'fellWay']);
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
 export const PERSON_RADIUS = 0.115;
 /** How close two people come before they step out of each other's way. */
@@ -139,10 +180,20 @@ const PLANS_PER_STEP = 5;
 const CONFIRM_MS = 30_000;
 /** Seconds a cell that could not be reached is left alone. */
 const SKIP_SECONDS = 20;
+/** Cells past the border are left alone under this plus their index of the bigger square round the hall. */
+const SKIP_WAY = 100_000;
 /** People are sorted into squares this many cells wide, to find who is near someone without looking at everyone. */
 const BUCKET = 1.7;
-const MARGIN = TERRITORY_RADIUS + 5;
+const MARGIN = WAY_R + 3;
 const BUCKETS = Math.ceil((2 * MARGIN + 1) / BUCKET);
+/** Finer squares for people bumping into each other, who only ever touch someone this close. */
+const FINE = 0.5;
+const FINES = Math.ceil((2 * MARGIN + 1) / FINE);
+/** What those near someone see of them this step: that they are there at all (not fading in), indoors, on the move, coming in through a doorway. */
+const SEEN = 1;
+const INDOORS = 2;
+const MOVING = 4;
+const COMING_IN = 8;
 /**
  * The owner's browser: its people live through time away (the page closed,
  * the tab hidden) of up to this many seconds step by step, just as if the
@@ -220,6 +271,11 @@ export interface TownView {
   posts: Post[];
   /** What grows on the fields: per cell how far (0–1), and how many things are left to cut once ripe. */
   crops: Crops;
+  /** Where each thing lies and which way, by cell * STACK + its place on the cell (see Stock). */
+  things: { px: Float32Array; py: Float32Array; pa: Float32Array };
+  /** Road past the border as it is here now, and how far each cell of it being trodden is (cells of the bigger square round the hall, see ways.ts). */
+  ways: Uint8Array;
+  wayProgress: Map<number, number>;
 }
 
 type Then =
@@ -233,7 +289,9 @@ type Then =
   | { kind: 'drop'; cell: number }
   | { kind: 'chop'; cell: number }
   | { kind: 'harvest'; cell: number }
-  | { kind: 'gather'; cell: number };
+  | { kind: 'gather'; cell: number }
+  | { kind: 'plant'; cell: number }
+  | { kind: 'fellWay'; cell: number };
 
 interface Walk {
   kind: 'walk';
@@ -244,7 +302,7 @@ interface Walk {
   at: number;
   /** The ground the path was planned on; when it changes, the rest of the way is planned again. */
   version: number;
-  /** Cell walked to (-1: a fixed way, not planned again). */
+  /** Cell walked to, of the bigger square round the hall (see ways.ts; -1: a fixed way, not planned again). */
   goal: number;
   end: Point;
   then: Then;
@@ -258,6 +316,8 @@ type Doing =
   | { kind: 'chop'; cell: number; until: number }
   | { kind: 'harvest'; cell: number; until: number }
   | { kind: 'gather'; cell: number; until: number }
+  | { kind: 'plant'; cell: number; until: number }
+  | { kind: 'fellWay'; cell: number; until: number }
   | { kind: 'build'; site: string };
 
 interface Person {
@@ -297,7 +357,7 @@ interface Person {
   load: number;
   from: number;
   to: number;
-  /** The cell they last stepped onto (they tread planned road). */
+  /** The cell of the bigger square round the hall they last stepped onto (they tread planned road). */
   cell: number;
   /** Trips since they last rested (carriers), and whether they come from work (workers). */
   loops: number;
@@ -338,6 +398,12 @@ export interface TownData {
   crops?: Crops | null;
   /** Which warehouse each cell of warehouse ground belongs to, and the cells each keeps for kinds of things. */
   stores?: StoreData | null;
+  /** What the player marked to gather on each cell (see gather.ts), if anything. */
+  gather?: GatherGrid | null;
+  /** Road past the border (see ways.ts), if any. */
+  ways?: Uint8Array | null;
+  /** The middle cells of other countries' town halls near enough for their land to matter: nobody walks or lays road there. Kept the same object while they stay the same. */
+  others?: readonly { col: number; row: number }[] | null;
 }
 
 /** What the owner's browser does with the work of its people besides finished sites and felled trees. */
@@ -356,6 +422,8 @@ export interface TownHooks {
   refresh?: () => void;
   /** Time away was lived through (seconds), to tell the player. */
   onAway?: (seconds: number) => void;
+  /** Road past the border changed (a tree on it felled, a cell of it trodden): all of it now, in the database's form. */
+  onWays?: (ways: string) => void;
 }
 
 /**
@@ -379,6 +447,10 @@ export interface TownState {
   /** What grows on the fields, in the database's form; and, closer than that keeps it, how far along the wheat growing on each sown cell is. */
   crops?: string;
   growth?: [number, number][];
+  /** Where the things lying loose on open ground lie: per cell, its index and then x, y (from the cell's north-west corner) and the way it lies, thing by thing. */
+  spots?: number[][];
+  /** Steps onto cells of planned road past the border (cells of the bigger square round the hall). */
+  wayTreads?: [number, number][];
 }
 
 /** Where trees grow: how many on a cell of the map, and what the owner's browser does when one is felled. */
@@ -439,10 +511,36 @@ export class Town {
   private sown: number[] = [];
   private harvests = new Map<number, number>();
   private gathers = new Map<number, number>();
+  /** Sown beds someone is on the way to sow another seed in, by who. */
+  private plantings = new Map<number, number>();
   private cropsTaken: Crops | null | undefined = undefined;
   private cropsDirty = false;
   private cropsReported = 0;
   private storesSeen: StoreData | null | undefined = undefined;
+  /** The cells marked to gather from, and the marks they came from. */
+  private marked: number[] = [];
+  private marksSeen: GatherGrid | null | undefined = undefined;
+  /**
+   * What walking each cell of the bigger square round the hall costs (see
+   * ways.ts): within the territory as `ground` has it, past the border the
+   * land, the trees and road; other countries' land not at all. People's
+   * walks are planned on it, so they may go out of their country.
+   */
+  private walkCost = new Uint8Array(WAY_CELLS);
+  /** Past the border it changed (road, the land, other countries): worked out again before the next step. */
+  private walkStale = true;
+  /** Past the border, by cell of the bigger square: what the land is, the trees growing there, and whether it is another country's. */
+  private outCode = new Uint8Array(WAY_CELLS);
+  private outGrown = new Uint8Array(WAY_CELLS);
+  private outForeign = new Uint8Array(WAY_CELLS);
+  private othersSeen: TownData['others'] = undefined;
+  /** Road past the border as this browser has it now (its people's work in it at once), the database's as last taken up, and its planned cells. */
+  private ways = new Uint8Array(WAY_CELLS);
+  private waysSeen: Uint8Array | null | undefined = undefined;
+  private wayPlanned: number[] = [];
+  /** Steps onto planned road past the border, and who fells the trees on which cell of it. */
+  private wayTreads = new Uint8Array(WAY_CELLS);
+  private wayChops = new Map<number, number>();
   private itemsEpoch = -1;
   private lastItems: Items | null | undefined = undefined;
   /** The owner's browser: things moved since they were last reported, and when they were. */
@@ -464,10 +562,23 @@ export class Town {
   /** Per person (by id) each step: how far inside a building, and how much they are held up by others (1: not at all). */
   private depths = new Float32Array(0);
   private slows = new Float32Array(0);
+  /** Where each person is drawn this step (their way, the side they keep to and how they were pushed), packed for the people near them to look at. */
+  private posX = new Float32Array(0);
+  private posY = new Float32Array(0);
+  /** And how they move this step (their speed along the way they face, or none), packed the same way, with what else those near them look at (see SEEN). */
+  private velX = new Float32Array(0);
+  private velY = new Float32Array(0);
+  private speeds = new Float32Array(0);
+  private flags = new Uint8Array(0);
+  /** The finer squares people are sorted into while they make room for each other (see makeRoom): each square's first, and the next in it. */
+  private readonly fineHead = new Int32Array(FINES * FINES).fill(-1);
+  private fineNext = new Int32Array(0);
+  private fineOf = new Int32Array(0);
+  /** What view() gives of everyone, kept to be filled in again next frame. */
+  private walkers: Walker[] = [];
   /** People by square: the first in each, and the next in the same one. */
   private readonly head = new Int32Array(BUCKETS * BUCKETS);
   private next = new Int32Array(0);
-  private nearby = new Int32Array(64);
   private readonly treesFn = (i: number) => this.treesAt(i);
 
   constructor(
@@ -480,6 +591,7 @@ export class Town {
   ) {
     this.rand = random(hashString(hall.key));
     this.ground = groundOf(hall, null, code);
+    this.buildWalk();
   }
 
   /** The town hall's door. */
@@ -494,6 +606,20 @@ export class Town {
     if (data.jobs !== before.jobs || data.staff !== before.staff) this.unsettled = true;
     this.takeItems();
     this.takeCrops();
+    if (data.gather !== this.marksSeen) {
+      this.marksSeen = data.gather;
+      this.marked = [];
+      const marks = data.gather;
+      if (marks) for (let i = 0; i < ZONE_CELLS; i++) if (marks[i]) this.marked.push(i);
+    }
+    if (data.ways !== this.waysSeen) {
+      this.waysSeen = data.ways;
+      this.takeWays(data.ways ?? null);
+    }
+    if (data.others !== this.othersSeen) {
+      this.othersSeen = data.others;
+      this.markForeign();
+    }
     const land = landVersion !== this.landVersion;
     const zonesChanged = data.zones !== before.zones || land;
     if (zonesChanged || data.stores !== this.storesSeen) {
@@ -509,8 +635,7 @@ export class Town {
       this.groundStale = true;
       return;
     }
-    this.ground = this.groundNow();
-    this.groundStale = false;
+    this.reground();
     this.version++;
     this.unsettled = true;
     const zones = data.zones;
@@ -530,10 +655,11 @@ export class Town {
         if (kind !== ROAD) this.trodden.delete(i);
       }
       if (kind === FIELD_SOWN) this.sown.push(i);
-      else if (this.crops.growth[i] || this.crops.units[i]) {
+      else if (this.crops.growth[i] || this.crops.units[i] || this.crops.plants[i]) {
         // Cut, or no longer a field: nothing grows there.
         this.crops.growth[i] = 0;
         this.crops.units[i] = 0;
+        this.crops.plants[i] = 0;
       }
       if (kind === FIELD_SOWN) {
         const k = farmOf(layout, i);
@@ -561,9 +687,86 @@ export class Town {
     this.house();
   }
 
-  /** The ground as it is now: the zones, the trees standing and the things lying about. */
+  /** The ground worked out again as it is now, and the walking costs with it. */
+  private reground(): void {
+    this.ground = this.groundNow();
+    this.groundStale = false;
+    this.buildWalk();
+  }
+
+  /** What walking each cell of the bigger square round the hall costs now (see walkCost). */
+  private buildWalk(): void {
+    const cost = this.walkCost;
+    const inner = this.ground.cost;
+    for (const w of INSIDE_CELLS) cost[w] = inner[WAY_TO_ZONE[w]];
+    if (!this.walkStale) return;
+    this.walkStale = false;
+    for (const w of BEYOND_CELLS) {
+      if (this.outForeign[w]) {
+        cost[w] = 0;
+        continue;
+      }
+      const land = this.outCode[w];
+      const flat = land >= 1 && land <= 3;
+      const v = this.ways[w];
+      const trees = wayTrees(v, this.outGrown[w]);
+      if (v === WAY_ROAD) cost[w] = land ? COST_ROAD : 0;
+      else if (v) cost[w] = !land ? 0 : !flat ? COST_SLOPE : trees ? COST_WOOD : COST_PLAN;
+      else cost[w] = !flat ? 0 : trees ? COST_OUT_WOOD : COST_OUT;
+    }
+  }
+
+  /** Road past the border as the database has it now: taken up, unless it is what this browser has already. */
+  private takeWays(ways: Uint8Array | null): void {
+    let same = true;
+    for (let w = 0; w < WAY_CELLS && same; w++) same = (ways ? ways[w] : 0) === this.ways[w];
+    if (same) return;
+    if (ways) this.ways.set(ways);
+    else this.ways.fill(0);
+    this.planWays();
+  }
+
+  /** The planned cells of road past the border listed again, after it changed; walks are planned again on it. */
+  private planWays(): void {
+    this.wayPlanned = [];
+    for (const w of BEYOND_CELLS) {
+      if (isWayPlan(this.ways[w])) this.wayPlanned.push(w);
+      else this.wayTreads[w] = 0;
+    }
+    for (const [w] of this.wayChops) if (!isWayPlan(this.ways[w])) this.wayChops.delete(w);
+    this.walkStale = true;
+    this.version++;
+  }
+
+  /** Which cells past the border are other countries' land (nobody walks or lays road there). */
+  private markForeign(): void {
+    const others = this.data.others ?? [];
+    for (const w of BEYOND_CELLS) {
+      const [dc, dr] = wayAt(w);
+      this.outForeign[w] = others.length && foreignAt(others, this.hall.col + dc, this.hall.row + dr) ? 1 : 0;
+    }
+    this.walkStale = true;
+    this.version++;
+  }
+
+  /** A cell of road past the border changes (a tree on it felled, trodden into road): here at once, and stored by the owner's browser. */
+  private setWay(w: number, v: number): void {
+    if (this.ways[w] === v) return;
+    this.ways[w] = v;
+    this.planWays();
+    if (this.owner) this.hooks.onWays?.(encodeWays(this.ways));
+  }
+
+  /** Trees standing on a cell of the bigger square round the hall now. */
+  private treesAtWay(w: number): number {
+    const region = WAY_REGION[w];
+    if (region === INSIDE) return this.treesAt(WAY_TO_ZONE[w]);
+    return region === BEYOND ? wayTrees(this.ways[w], this.outGrown[w]) : 0;
+  }
+
+  /** The ground as it is now: the zones, the trees standing and the things kept in the warehouses (things lying loose people walk through, pushing them aside). */
   private groundNow(): Ground {
-    return groundOf(this.hall, this.data.zones, this.code, this.treesFn, (i) => this.stock.count(i));
+    return groundOf(this.hall, this.data.zones, this.code, this.treesFn, (i) => (this.stock.ground[i] === STORE_GROUND ? this.stock.count(i) : 0));
   }
 
   /**
@@ -594,7 +797,7 @@ export class Town {
     if (crops === undefined || crops === this.cropsTaken) return;
     if (this.owner && this.cropsTaken !== undefined) return;
     this.cropsTaken = crops;
-    this.crops = crops ? { growth: crops.growth.slice(), units: crops.units.slice() } : noCrops();
+    this.crops = crops ? copyCrops(crops) : noCrops();
   }
 
   /** How many trees grow and stand on each cell, from the land, the zones and the felled trees (`land`: the land changed too). */
@@ -617,6 +820,17 @@ export class Town {
       const keeps = keepsTrees(mask, i);
       this.grownAt[i] = standing(this.rawGrown[i], dc, dr, keeps, 0);
       this.wood[i] = standing(this.rawGrown[i], dc, dr, keeps, felled ? felled[i] : 0);
+    }
+    if (land) {
+      // Past the border: the land and its trees, as people walk there.
+      for (const w of BEYOND_CELLS) {
+        const [dc, dr] = wayAt(w);
+        const col = wrapCol(this.hall.col + dc);
+        const row = this.hall.row + dr;
+        this.outCode[w] = this.code(col, row);
+        this.outGrown[w] = this.woods.grown(col, row);
+      }
+      this.walkStale = true;
     }
     // Trees felled here that the database has counted by now.
     for (const [i, cut] of this.cuts) if ((felled ? felled[i] : 0) >= cut.base + cut.n) this.cuts.delete(i);
@@ -717,16 +931,15 @@ export class Town {
       dt -= h;
       this.clock += h;
       this.plans = 0;
-      if (this.groundStale) {
-        this.ground = this.groundNow();
-        this.groundStale = false;
-      }
+      if (this.groundStale) this.reground();
+      else if (this.walkStale) this.buildWalk();
       this.settle(endMs - dt * 1000);
       for (const p of this.people) this.step(p, h);
       this.grow(h);
       this.measure();
       this.steer(h);
       this.makeRoom(h);
+      this.shoveThings();
     }
   }
 
@@ -753,20 +966,23 @@ export class Town {
   }
 
   view(nowMs: number): TownView {
-    const walkers: Walker[] = [];
-    for (const p of this.people) {
+    // The same objects every frame, filled in afresh: a view is drawn at once and not kept.
+    const walkers = this.walkers;
+    const n = this.people.length;
+    for (let k = 0; k < n; k++) {
+      const p = this.people[k];
       const moving = p.doing.kind === 'walk' && p.speed > 0.05;
-      walkers.push({
-        x: p.x + p.ox + p.cx,
-        y: p.y + p.oy + p.cy,
-        job: p.job,
-        load: p.load,
-        work: WORKING.has(p.doing.kind),
-        alpha: p.alpha,
-        inside: Math.min(1, this.depth(p.x, p.y) / 0.12),
-        bob: moving ? Math.abs(Math.sin(p.walked * Math.PI * 2.4)) * Math.min(1, p.speed / PACE) : 0,
-      });
+      const w = (walkers[k] ??= { x: 0, y: 0, job: p.job, load: 0, work: false, alpha: 0, inside: 0, bob: 0 });
+      w.x = p.x + p.ox + p.cx;
+      w.y = p.y + p.oy + p.cy;
+      w.job = p.job;
+      w.load = p.load;
+      w.work = WORKING.has(p.doing.kind);
+      w.alpha = p.alpha;
+      w.inside = Math.min(1, this.depth(p.x, p.y) / 0.12);
+      w.bob = moving ? Math.abs(Math.sin(p.walked * Math.PI * 2.4)) * Math.min(1, p.speed / PACE) : 0;
     }
+    walkers.length = n;
     const progress = new Map<number, number>();
     const homeSites: HomeSite[] = [];
     for (const site of this.sites.values()) {
@@ -774,7 +990,21 @@ export class Town {
       else if (site.progress > 0) progress.set(site.anchor, site.progress);
     }
     for (const i of this.planned) if (this.treads[i]) progress.set(i, Math.min(1, this.treads[i] / TREADS));
-    return { walkers, progress, homeSites, jeep: this.jeepView(nowMs), door: this.ground.door.side, items: this.stock.items, posts: this.posts(), crops: this.crops };
+    const wayProgress = new Map<number, number>();
+    for (const w of this.wayPlanned) if (this.wayTreads[w]) wayProgress.set(w, Math.min(1, this.wayTreads[w] / TREADS));
+    return {
+      walkers,
+      progress,
+      homeSites,
+      jeep: this.jeepView(nowMs),
+      door: this.ground.door.side,
+      items: this.stock.items,
+      posts: this.posts(),
+      crops: this.crops,
+      things: this.stock,
+      ways: this.ways,
+      wayProgress,
+    };
   }
 
   /** How many people live here now. */
@@ -801,6 +1031,13 @@ export class Town {
     return n;
   }
 
+  /** Workers in no working building's slot now: they gather what the player marked (see gatherWork). */
+  freeWorkers(): number {
+    let n = 0;
+    for (const p of this.people) if (p.job === WORKERS && p.farm < 0) n++;
+    return n;
+  }
+
   /** Every working building with the workers in its slots now and those wanted, in building order. */
   posts(): Post[] {
     const workers = new Map<number, number>();
@@ -818,7 +1055,19 @@ export class Town {
   }
 
   /** Everyone by id: where they are, their job and the one they are given, their home and workplace, what they do and carry (for tests). */
-  snapshot(): { id: number; x: number; y: number; job: Job; want: Job; home: number; farm: number; inside: boolean; work: boolean; chop: number; load: number }[] {
+  snapshot(): {
+    id: number;
+    x: number;
+    y: number;
+    job: Job;
+    want: Job;
+    home: number;
+    farm: number;
+    inside: boolean;
+    work: boolean;
+    chop: number;
+    load: number;
+  }[] {
     return this.people.map((p) => ({
       id: p.id,
       x: p.x,
@@ -944,18 +1193,28 @@ export class Town {
         fert: this.fert,
         wild: this.wild,
         stores: { ids: this.stock.storeId, quotas: this.stock.quotas },
+        gather: this.data.gather ?? null,
+        ways: this.wayPlanned.length ? this.ways : null,
+        wayGrown: this.outGrown,
+        wayShut: (w) => this.outForeign[w] === 1 || this.walkCost[w] === 0,
       },
       seconds,
     );
-    if (!after.changed.zones && !after.changed.felled && !after.changed.items && !after.changed.crops) return;
+    if (!after.changed.zones && !after.changed.felled && !after.changed.items && !after.changed.crops && !after.changed.ways) return;
+    if (after.changed.ways && after.ways) {
+      this.ways.set(after.ways);
+      this.planWays();
+    }
     this.stock.items = after.items;
     this.crops = after.crops;
     this.cropsDirty = false;
     this.harvests.clear();
     this.gathers.clear();
+    this.plantings.clear();
     this.picked.clear();
     this.stock.forget();
     this.chops.clear();
+    this.wayChops.clear();
     for (const p of this.people) {
       p.from = -1;
       p.to = -1;
@@ -1068,7 +1327,25 @@ export class Town {
       items: encodeItems(this.stock.items),
       crops: encodeCrops(this.crops, this.data.zones),
       growth: this.sown.filter((i) => !this.crops.units[i]).map((i) => [i, r(this.crops.growth[i])]),
+      spots: this.looseSpots(),
+      wayTreads: this.wayPlanned.filter((w) => this.wayTreads[w] > 0).map((w) => [w, this.wayTreads[w]]),
     };
+  }
+
+  /** Where the things lying loose on open ground lie, for the page to keep (see TownState.spots). */
+  private looseSpots(): number[][] {
+    const r = (v: number) => Math.round(v * 100) / 100;
+    const s = this.stock;
+    const out: number[][] = [];
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const n = s.count(i);
+      if (!n || s.ground[i] === STORE_GROUND) continue;
+      const [dc, dr] = cellAt(i);
+      const row = [i];
+      for (let k = 0; k < n; k++) row.push(r(s.px[i * STACK + k] - dc), r(s.py[i * STACK + k] - dr), r(s.pa[i * STACK + k]));
+      out.push(row);
+    }
+    return out;
   }
 
   /** What the page kept when it last closed, looked at once, if the owner's people are to carry on from it. */
@@ -1088,6 +1365,13 @@ export class Town {
       this.stock.forget();
       this.itemsDirty = true;
       this.groundStale = true;
+      // Each thing where it lay.
+      for (const row of saved.spots ?? []) {
+        const i = row[0];
+        if (!Number.isInteger(i) || i < 0 || i >= ZONE_CELLS || row.length !== 1 + 3 * this.stock.count(i)) continue;
+        const [dc, dr] = cellAt(i);
+        for (let k = 0; 3 * k + 3 < row.length; k++) this.stock.setSpot(i, k, dc + row[3 * k + 1], dr + row[3 * k + 2], row[3 * k + 3]);
+      }
     }
     for (const [key, progress] of saved.sites) {
       const site = this.sites.get(key);
@@ -1095,14 +1379,19 @@ export class Town {
     }
     const zones = this.data.zones;
     for (const [i, n] of saved.treads) if (zones?.[i] === ROAD_PLAN) this.treads[i] = Math.max(this.treads[i], Math.min(n, TREADS - 1));
+    for (const [w, n] of saved.wayTreads ?? []) if (isWayPlan(this.ways[w])) this.wayTreads[w] = Math.max(this.wayTreads[w], Math.min(n, TREADS - 1));
     const crops = saved.crops ? decodeCrops(saved.crops) : null;
     if (crops) for (const [i, g] of saved.growth ?? []) if (!crops.units[i]) crops.growth[i] = Math.max(crops.growth[i], Math.min(g, 0.999));
     if (crops) {
       for (const i of this.sown) {
-        // As far along as either the page or the database had it.
+        // As far along as either the page or the database had it, with as many plants.
         if (crops.units[i] > this.crops.units[i] || (!this.crops.units[i] && crops.growth[i] > this.crops.growth[i])) {
           this.crops.growth[i] = crops.growth[i];
           this.crops.units[i] = crops.units[i];
+          this.crops.plants[i] = Math.max(this.crops.plants[i], crops.plants[i]);
+          this.cropsDirty = true;
+        } else if (!this.crops.units[i] && !crops.units[i] && crops.plants[i] > this.crops.plants[i]) {
+          this.crops.plants[i] = crops.plants[i];
           this.cropsDirty = true;
         }
       }
@@ -1122,7 +1411,7 @@ export class Town {
     p.want = p.seen = want as Job;
     p.load = load;
     p.farm = farm;
-    p.cell = cellOfPoint(x, y);
+    p.cell = wayOfPoint(x, y);
     if (place === HALL || (place >= 0 && this.building(place))) {
       [p.x, p.y] = this.takeSpot(p, place);
       p.doing = { kind: 'inside', building: place, until: this.clock + 0.3 + this.rand() * 2 };
@@ -1323,8 +1612,10 @@ export class Town {
       if (k >= 0) site.by.splice(k, 1);
     }
     for (const [cell, id] of this.chops) if (id === p.id) this.chops.delete(cell);
+    for (const [cell, id] of this.wayChops) if (id === p.id) this.wayChops.delete(cell);
     for (const [cell, id] of this.harvests) if (id === p.id) this.harvests.delete(cell);
     for (const [cell, id] of this.gathers) if (id === p.id) this.gathers.delete(cell);
+    for (const [cell, id] of this.plantings) if (id === p.id) this.plantings.delete(cell);
     if (p.from >= 0) {
       this.stock.unclaim(p.from);
       p.from = -1;
@@ -1357,6 +1648,20 @@ export class Town {
           this.think(p);
         } else if (this.clock >= d.until) this.fell(p, d.cell);
         break;
+      case 'fellWay':
+        if (this.treesAtWay(d.cell) <= 0 || this.wayChops.get(d.cell) !== p.id) {
+          // Felled already (or let go): on to the next.
+          if (this.wayChops.get(d.cell) === p.id) this.wayChops.delete(d.cell);
+          this.think(p);
+        } else if (this.clock >= d.until) {
+          // The log is carried home, onto open ground of the country.
+          this.wayChops.delete(d.cell);
+          this.setWay(d.cell, wayFell(this.ways[d.cell]));
+          p.load = LOG;
+          this.groundStale = true;
+          this.think(p);
+        }
+        break;
       case 'harvest':
         if (this.crops.units[d.cell] <= 0 || this.harvests.get(d.cell) !== p.id) {
           if (this.harvests.get(d.cell) === p.id) this.harvests.delete(d.cell);
@@ -1374,6 +1679,19 @@ export class Town {
           this.think(p);
         }
         break;
+      case 'plant':
+        if (this.plantings.get(d.cell) !== p.id || p.load !== SEED || !this.plantable(d.cell)) {
+          if (this.plantings.get(d.cell) === p.id) this.plantings.delete(d.cell);
+          this.think(p);
+        } else if (this.clock >= d.until) {
+          // One more plant on the bed: it grows with the rest.
+          this.plantings.delete(d.cell);
+          this.crops.plants[d.cell]++;
+          p.load = 0;
+          this.cropsDirty = true;
+          this.think(p);
+        }
+        break;
       case 'build': {
         const site = this.sites.get(d.site);
         if (!site || !site.by.includes(p.id) || site.doneAt) {
@@ -1384,10 +1702,11 @@ export class Town {
         site.progress = Math.min(1, site.progress + h / site.seconds);
         if (site.progress >= 1) {
           if (site.kind === 'sow') {
-            // The seed goes into the ground, and the wheat starts to grow.
+            // The first seed goes into the bed, and the wheat starts to grow.
             if (p.load === SEED) p.load = 0;
             this.crops.growth[site.anchor] = 0;
             this.crops.units[site.anchor] = 0;
+            this.crops.plants[site.anchor] = 1;
             this.cropsDirty = true;
           }
           this.finish(site);
@@ -1436,9 +1755,9 @@ export class Town {
   }
 
   private move(p: Person, walk: Walk, h: number): void {
-    const cell = cellOfPoint(p.x, p.y);
+    const cell = wayOfPoint(p.x, p.y);
     const indoors = walk.then.kind === 'stay' || walk.then.kind === 'out';
-    let target = indoors ? INDOOR_PACE : cell >= 0 && this.ground.cost[cell] === COST_ROAD ? ROAD_PACE : cell >= 0 && this.treesAt(cell) > 0 ? WOOD_PACE : PACE;
+    let target = indoors ? INDOOR_PACE : cell >= 0 && this.walkCost[cell] === COST_ROAD ? ROAD_PACE : cell >= 0 && this.treesAtWay(cell) > 0 ? WOOD_PACE : PACE;
     // Easing off over the last few steps, and speeding up gently from a standstill.
     target *= Math.min(1, 0.35 + this.toGo(p, walk) / 0.5);
     // Slower, or waiting, for whoever is in the way (see steer).
@@ -1481,10 +1800,13 @@ export class Town {
       }
     }
     // Planned road is trodden into road by the people walking it.
-    const now = cellOfPoint(p.x, p.y);
+    const now = wayOfPoint(p.x, p.y);
     if (now !== p.cell) {
       p.cell = now;
-      if (now >= 0 && !indoors) this.tread(now);
+      if (now >= 0 && !indoors) {
+        if (WAY_REGION[now] === INSIDE) this.tread(WAY_TO_ZONE[now]);
+        else if (WAY_REGION[now] === BEYOND) this.treadWay(now);
+      }
     }
     if (walk.at >= walk.path.length) this.arrive(p, walk.then);
   }
@@ -1501,6 +1823,14 @@ export class Town {
     this.onComplete([{ index: i, from: ROAD_PLAN, to: ROAD }]);
   }
 
+  /** Someone stepped onto a cell past the border: planned road clear of trees counts the step, and enough of them make it road. */
+  private treadWay(w: number): void {
+    const v = this.ways[w];
+    if (!isWayPlan(v) || wayTrees(v, this.outGrown[w]) > 0) return;
+    if (this.wayTreads[w] < 255) this.wayTreads[w]++;
+    if (this.wayTreads[w] >= TREADS) this.setWay(w, WAY_ROAD);
+  }
+
   /** Works out, before people make way for each other, how far inside a building each one is and which square they are in. */
   private measure(): void {
     const n = this.people.length;
@@ -1508,12 +1838,29 @@ export class Town {
       this.depths = new Float32Array(n);
       this.slows = new Float32Array(n).fill(1);
       this.next = new Int32Array(n);
+      this.posX = new Float32Array(n);
+      this.posY = new Float32Array(n);
+      this.velX = new Float32Array(n);
+      this.velY = new Float32Array(n);
+      this.speeds = new Float32Array(n);
+      this.flags = new Uint8Array(n);
+      this.fineNext = new Int32Array(n);
+      this.fineOf = new Int32Array(n);
     }
     this.head.fill(-1);
     for (let i = 0; i < n; i++) {
       const p = this.people[i];
-      this.depths[i] = this.depth(p.x, p.y);
-      const b = this.bucket(p.x + p.ox + p.cx, p.y + p.oy + p.cy);
+      const depth = (this.depths[i] = this.depth(p.x, p.y));
+      const x = (this.posX[i] = p.x + p.ox + p.cx);
+      const y = (this.posY[i] = p.y + p.oy + p.cy);
+      const d = p.doing;
+      const moving = d.kind === 'walk' && p.speed > 0.05;
+      this.velX[i] = moving ? p.dx * p.speed : 0;
+      this.velY[i] = moving ? p.dy * p.speed : 0;
+      this.speeds[i] = p.speed;
+      this.flags[i] =
+        (p.alpha >= 0.05 ? SEEN : 0) | (depth > 0 ? INDOORS : 0) | (moving ? MOVING : 0) | (d.kind === 'walk' && d.then.kind === 'stay' ? COMING_IN : 0);
+      const b = this.bucket(x, y);
       this.next[i] = this.head[b];
       this.head[b] = i;
     }
@@ -1523,26 +1870,6 @@ export class Town {
     const bx = Math.max(0, Math.min(BUCKETS - 1, Math.floor((x + MARGIN) / BUCKET)));
     const by = Math.max(0, Math.min(BUCKETS - 1, Math.floor((y + MARGIN) / BUCKET)));
     return by * BUCKETS + bx;
-  }
-
-  /** The people in the squares around a point (into `this.nearby`): how many. */
-  private around(x: number, y: number): number {
-    const bx = Math.max(0, Math.min(BUCKETS - 1, Math.floor((x + MARGIN) / BUCKET)));
-    const by = Math.max(0, Math.min(BUCKETS - 1, Math.floor((y + MARGIN) / BUCKET)));
-    let n = 0;
-    for (let yy = Math.max(0, by - 1); yy <= Math.min(BUCKETS - 1, by + 1); yy++) {
-      for (let xx = Math.max(0, bx - 1); xx <= Math.min(BUCKETS - 1, bx + 1); xx++) {
-        for (let j = this.head[yy * BUCKETS + xx]; j >= 0; j = this.next[j]) {
-          if (n >= this.nearby.length) {
-            const more = new Int32Array(this.nearby.length * 2);
-            more.set(this.nearby);
-            this.nearby = more;
-          }
-          this.nearby[n++] = j;
-        }
-      }
-    }
-    return n;
   }
 
   /**
@@ -1592,64 +1919,71 @@ export class Town {
       const out = d.then.kind === 'out';
       const ux = p.dx;
       const uy = p.dy;
-      const px = p.x + p.ox + p.cx;
-      const py = p.y + p.oy + p.cy;
+      const px = this.posX[i];
+      const py = this.posY[i];
       // Their speed now, to see who they would run into, and the pace people walk here, to tell who walks slower.
       const pace = Math.max(p.speed, 0.5 * PACE);
       const usual = inside ? INDOOR_PACE : PACE;
       let want = habit;
       let kWay = 1;
       let soonest = Infinity;
-      const count = this.around(px, py);
-      for (let m = 0; m < count; m++) {
-        const j = this.nearby[m];
-        const q = people[j];
-        if (j === i || q.alpha < 0.05 || depth[j] > 0 !== inside) continue;
-        const qx = q.x + q.ox + q.cx - px;
-        const qy = q.y + q.oy + q.cy - py;
-        const d2 = qx * qx + qy * qy;
-        if (d2 > SEE2) continue;
-        const ahead = qx * ux + qy * uy;
-        // Whoever is behind them minds them, not the other way round.
-        if (ahead < -0.05) continue;
-        const qd = q.doing;
-        const moving = qd.kind === 'walk' && q.speed > 0.05;
-        const dist = Math.sqrt(d2);
-        // Coming out, with someone who has just come in through the doorway on their way: they wait for them to get by.
-        if (out && qd.kind === 'walk' && qd.then.kind === 'stay' && dist < 1.3) {
-          const [sx, sy] = qd.path[0];
-          if (Math.hypot(q.x - sx, q.y - sy) < 1.2) {
-            kDoor = Math.min(kDoor, Math.max(0, Math.min(1, (dist - PASSING - 0.1) / 0.35)));
-            continue;
+      const { posX, posY, velX, velY, speeds, flags, head, next } = this;
+      const seen = SEEN | INDOORS;
+      const wanted = SEEN | (inside ? INDOORS : 0);
+      const bx = Math.max(0, Math.min(BUCKETS - 1, Math.floor((px + MARGIN) / BUCKET)));
+      const by = Math.max(0, Math.min(BUCKETS - 1, Math.floor((py + MARGIN) / BUCKET)));
+      for (let yy = Math.max(0, by - 1); yy <= Math.min(BUCKETS - 1, by + 1); yy++) {
+        for (let xx = Math.max(0, bx - 1); xx <= Math.min(BUCKETS - 1, bx + 1); xx++) {
+          for (let j = head[yy * BUCKETS + xx]; j >= 0; j = next[j]) {
+            const qx = posX[j] - px;
+            const qy = posY[j] - py;
+            const d2 = qx * qx + qy * qy;
+            if (d2 > SEE2 || j === i) continue;
+            const ahead = qx * ux + qy * uy;
+            // Whoever is behind them minds them, not the other way round.
+            if (ahead < -0.05) continue;
+            const f = flags[j];
+            if ((f & seen) !== wanted) continue;
+            const moving = (f & MOVING) !== 0;
+            const dist = Math.sqrt(d2);
+            // Coming out, with someone who has just come in through the doorway on their way: they wait for them to get by.
+            if (out && f & COMING_IN && dist < 1.3) {
+              const q = people[j];
+              const [sx, sy] = (q.doing as Walk).path[0];
+              if (Math.hypot(q.x - sx, q.y - sy) < 1.2) {
+                kDoor = Math.min(kDoor, Math.max(0, Math.min(1, (dist - PASSING - 0.1) / 0.35)));
+                continue;
+              }
+            }
+            const vx = ux * pace - velX[j];
+            const vy = uy * pace - velY[j];
+            const vv = vx * vx + vy * vy;
+            const t = vv > 1e-6 ? Math.min(LOOK_AHEAD, Math.max(0, (qx * vx + qy * vy) / vv)) : 0;
+            const mx = qx - vx * t;
+            const my = qy - vy * t;
+            // They would pass clear of each other anyway.
+            if (mx * mx + my * my >= PASSING * PASSING || t >= soonest) continue;
+            soonest = t;
+            const across = qx * -uy + qy * ux; // how far to the right of them the other is
+            const facing = moving ? (velX[j] * ux + velY[j] * uy) / speeds[j] : 0;
+            want = habit;
+            kWay = 1;
+            if (moving && facing < -0.3) {
+              // Head on: both keep right.
+              want = Math.max(want, PASSING / 2 + 0.03);
+            } else if (!moving || (facing > 0.5 && speeds[j] < usual * 0.85)) {
+              // In the way: round them on the side they leave more room, or behind them while there is no room.
+              const at = across + p.side; // the other's place across the way they walk
+              want = at >= 0 ? at - PASSING : at + PASSING;
+              if (Math.abs(want) > room) {
+                want = Math.sign(want) * room;
+                kWay = Math.max(0, Math.min(1, (dist - PASSING) / 0.4));
+              }
+            } else if (facing <= 0.5 && across > 0) {
+              // Crossing, the other coming from their right: they go first.
+              kWay = Math.max(0.15, Math.min(1, (dist - PASSING) / 0.7));
+            }
           }
-        }
-        const vx = ux * pace - (moving ? q.dx * q.speed : 0);
-        const vy = uy * pace - (moving ? q.dy * q.speed : 0);
-        const vv = vx * vx + vy * vy;
-        const t = vv > 1e-6 ? Math.min(LOOK_AHEAD, Math.max(0, (qx * vx + qy * vy) / vv)) : 0;
-        const mx = qx - vx * t;
-        const my = qy - vy * t;
-        // They would pass clear of each other anyway.
-        if (mx * mx + my * my >= PASSING * PASSING || t >= soonest) continue;
-        soonest = t;
-        const across = qx * -uy + qy * ux; // how far to the right of them the other is
-        const facing = moving ? q.dx * ux + q.dy * uy : 0;
-        want = habit;
-        kWay = 1;
-        if (moving && facing < -0.3) {
-          // Head on: both keep right.
-          want = Math.max(want, PASSING / 2 + 0.03);
-        } else if (!moving || (facing > 0.5 && q.speed < usual * 0.85)) {
-          // In the way: round them on the side they leave more room, or behind them while there is no room.
-          const at = across + p.side; // the other's place across the way they walk
-          want = at >= 0 ? at - PASSING : at + PASSING;
-          if (Math.abs(want) > room) {
-            want = Math.sign(want) * room;
-            kWay = Math.max(0, Math.min(1, (dist - PASSING) / 0.4));
-          }
-        } else if (facing <= 0.5 && across > 0) {
-          // Crossing, the other coming from their right: they go first.
-          kWay = Math.max(0.15, Math.min(1, (dist - PASSING) / 0.7));
         }
       }
       // Waiting by a door they stand to its side, out of the way of whoever comes out.
@@ -1691,47 +2025,64 @@ export class Town {
     const inside = this.depths;
     const touching = new Uint8Array(n);
     const k = Math.min(1, h * 12);
+    const people = this.people;
+    const head = this.fineHead;
+    const next = this.fineNext;
+    const of = this.fineOf;
+    const fine = (v: number) => Math.max(0, Math.min(FINES - 1, Math.floor((v + MARGIN) / FINE)));
     // Twice over, so a crowd sorts itself out too.
     for (let pass = 0; pass < 2; pass++) {
+      // Everyone into the finer squares, as they stand now.
       for (let i = 0; i < n; i++) {
-        const a = this.people[i];
+        const p = people[i];
+        const b = fine(p.y + p.oy + p.cy) * FINES + fine(p.x + p.ox + p.cx);
+        of[i] = b;
+        next[i] = head[b];
+        head[b] = i;
+      }
+      for (let i = 0; i < n; i++) {
+        const a = people[i];
         if (a.alpha < 0.05) continue;
-        const ax = a.x + a.ox + a.cx;
-        const ay = a.y + a.oy + a.cy;
-        const count = this.around(ax, ay);
-        for (let m = 0; m < count; m++) {
-          const j = this.nearby[m];
-          if (j <= i) continue;
-          const b = this.people[j];
-          if (b.alpha < 0.05 || inside[i] > 0 !== inside[j] > 0) continue;
-          let dx = a.x + a.ox + a.cx - (b.x + b.ox + b.cx);
-          let dy = a.y + a.oy + a.cy - (b.y + b.oy + b.cy);
-          const d2 = dx * dx + dy * dy;
-          if (d2 >= PERSONAL_SPACE * PERSONAL_SPACE) continue;
-          touching[i] = touching[j] = 1;
-          let d = Math.sqrt(d2);
-          const gap = PERSONAL_SPACE - d;
-          if (d < 1e-4) {
-            // Right on top of each other: apart in a way of their own.
-            const angle = (a.id * 7 + b.id * 3) * 0.9;
-            dx = Math.cos(angle);
-            dy = Math.sin(angle);
-            d = 1;
+        const bx = of[i] % FINES;
+        const by = (of[i] - bx) / FINES;
+        for (let yy = Math.max(0, by - 1); yy <= Math.min(FINES - 1, by + 1); yy++) {
+          for (let xx = Math.max(0, bx - 1); xx <= Math.min(FINES - 1, bx + 1); xx++) {
+            for (let j = head[yy * FINES + xx]; j >= 0; j = next[j]) {
+              if (j <= i) continue;
+              const b = people[j];
+              if (b.alpha < 0.05 || inside[i] > 0 !== inside[j] > 0) continue;
+              let dx = a.x + a.ox + a.cx - (b.x + b.ox + b.cx);
+              let dy = a.y + a.oy + a.cy - (b.y + b.oy + b.cy);
+              const d2 = dx * dx + dy * dy;
+              if (d2 >= PERSONAL_SPACE * PERSONAL_SPACE) continue;
+              touching[i] = touching[j] = 1;
+              let d = Math.sqrt(d2);
+              const gap = PERSONAL_SPACE - d;
+              if (d < 1e-4) {
+                // Right on top of each other: apart in a way of their own.
+                const angle = (a.id * 7 + b.id * 3) * 0.9;
+                dx = Math.cos(angle);
+                dy = Math.sin(angle);
+                d = 1;
+              }
+              const push = (gap * k) / d;
+              // A little to one side as well, so a crowd spreads out round them rather than into a line.
+              const turn = (a.id + b.id) % 2 ? 0.3 : -0.3;
+              const px = (dx - dy * turn) * push;
+              const py = (dy + dx * turn) * push;
+              const wa = a.doing.kind === 'walk' ? 1 : 0.35;
+              const wb = b.doing.kind === 'walk' ? 1 : 0.35;
+              const sa = wa / (wa + wb);
+              a.cx += px * sa;
+              a.cy += py * sa;
+              b.cx -= px * (1 - sa);
+              b.cy -= py * (1 - sa);
+            }
           }
-          const push = (gap * k) / d;
-          // A little to one side as well, so a crowd spreads out round them rather than into a line.
-          const turn = (a.id + b.id) % 2 ? 0.3 : -0.3;
-          const px = (dx - dy * turn) * push;
-          const py = (dy + dx * turn) * push;
-          const wa = a.doing.kind === 'walk' ? 1 : 0.35;
-          const wb = b.doing.kind === 'walk' ? 1 : 0.35;
-          const sa = wa / (wa + wb);
-          a.cx += px * sa;
-          a.cy += py * sa;
-          b.cx -= px * (1 - sa);
-          b.cy -= py * (1 - sa);
         }
       }
+      // The squares emptied again for the next time.
+      for (let i = 0; i < n; i++) head[of[i]] = -1;
     }
     const back = Math.min(1, h * 1.5);
     for (let i = 0; i < n; i++) {
@@ -1799,11 +2150,37 @@ export class Town {
           this.think(p);
         }
         break;
+      case 'fellWay':
+        p.speed = 0;
+        if (this.treesAtWay(then.cell) > 0 && this.wayChops.get(then.cell) === p.id)
+          p.doing = {
+            kind: 'fellWay',
+            cell: then.cell,
+            until: this.clock + CHOP_TREE,
+          };
+        else {
+          if (this.wayChops.get(then.cell) === p.id) this.wayChops.delete(then.cell);
+          this.think(p);
+        }
+        break;
       case 'harvest':
         p.speed = 0;
         if (this.crops.units[then.cell] > 0 && this.harvests.get(then.cell) === p.id) p.doing = { kind: 'harvest', cell: then.cell, until: this.clock + HARVEST_UNIT };
         else {
           if (this.harvests.get(then.cell) === p.id) this.harvests.delete(then.cell);
+          this.think(p);
+        }
+        break;
+      case 'plant':
+        p.speed = 0;
+        if (this.plantable(then.cell) && this.plantings.get(then.cell) === p.id && p.load === SEED)
+          p.doing = {
+            kind: 'plant',
+            cell: then.cell,
+            until: this.clock + SOW_FIELD,
+          };
+        else {
+          if (this.plantings.get(then.cell) === p.id) this.plantings.delete(then.cell);
           this.think(p);
         }
         break;
@@ -1824,10 +2201,10 @@ export class Town {
           p.from = -1;
         }
         // Their own thing, or one nobody else has come for.
-        const kind = !p.load && (mine || this.stock.free(cell) > 0) ? this.stock.take(cell) : 0;
+        const kind = !p.load && (mine || this.stock.free(cell) > 0) ? this.stock.take(cell, p.x, p.y) : 0;
         if (kind) {
           p.load = kind;
-          this.moved();
+          this.moved(cell);
         } else if (p.to >= 0) {
           this.stock.unhold(p.to);
           p.to = -1;
@@ -1839,7 +2216,7 @@ export class Town {
         p.speed = 0;
         const cell = then.cell;
         const held = p.to === cell;
-        const put = p.load > 0 && this.fits(cell, p.load, held) && this.stock.put(cell, p.load);
+        const put = p.load > 0 && this.fits(cell, p.load, held) && this.stock.put(cell, p.load, p.x, p.y);
         if (held) {
           this.stock.unhold(cell);
           p.to = -1;
@@ -1847,7 +2224,7 @@ export class Town {
         if (put) {
           p.load = 0;
           p.loops++;
-          this.moved();
+          this.moved(cell);
         }
         this.idle(p, put ? 0.5 : 0.3);
         break;
@@ -1855,10 +2232,22 @@ export class Town {
     }
   }
 
-  /** Something was picked up or put down: the owner's browser reports it, and people go round it from now on. */
-  private moved(): void {
+  /** Something was picked up from a cell or put down on it: the owner's browser reports it, and people go round what is kept in a warehouse. */
+  private moved(cell: number): void {
     this.itemsDirty = true;
-    this.groundStale = true;
+    if (this.stock.ground[cell] === STORE_GROUND && this.stock.count(cell) <= 1) this.groundStale = true;
+  }
+
+  /** People walking out of doors push aside the things lying loose in their way (see Stock.shove). */
+  private shoveThings(): void {
+    const people = this.people;
+    let crossed = false;
+    for (let i = 0; i < people.length; i++) {
+      const p = people[i];
+      if (p.doing.kind !== 'walk' || p.speed < 0.05 || p.alpha < 0.05 || this.depths[i] > 0) continue;
+      if (this.stock.shove(p.x + p.ox + p.cx, p.y + p.oy + p.cy, PERSON_RADIUS, p.dx, p.dy, this.treesFn, this.owner)) crossed = true;
+    }
+    if (crossed) this.itemsDirty = true;
   }
 
   /** Whether one more thing of `kind` still goes down on a cell, a place held there for it (`held`) or not. */
@@ -1954,7 +2343,10 @@ export class Town {
           if (!this.goWork(p, site)) this.idle(p, 1);
           return;
         }
-        if (r < 0.6) this.rest(p, 4 + this.rand() * 6);
+        // Road past the border: the trees on it felled, then it is walked into road.
+        if (this.clearWay(p)) return;
+        if (r < 0.4 && this.walkRoad(p, true)) return;
+        if (r < 0.7) this.rest(p, 4 + this.rand() * 6);
         else this.stroll(p, 3);
         return;
       }
@@ -1977,6 +2369,7 @@ export class Town {
           this.sawWork(p, post);
           return;
         }
+        if (!post && this.gatherWork(p)) return;
         if (p.worked) {
           p.worked = false;
           this.rest(p, 8 + this.rand() * 5);
@@ -1990,8 +2383,8 @@ export class Town {
         return;
       }
       default: {
-        // Planned road is walked, and so trodden into road.
-        if (r < 0.35 && this.walkRoad(p)) return;
+        // Planned road is walked, and so trodden into road, past the border too.
+        if (r < 0.35 && this.walkRoad(p, true)) return;
         if (r < 0.6) this.stroll(p, 6);
         else if (r < 0.76) this.rest(p, 6 + this.rand() * 6);
         else if (r < 0.88) {
@@ -2072,17 +2465,67 @@ export class Town {
   }
 
   /** An unemployed person walks to somewhere on the planned road, treading it as they go; false when there is none to walk. */
-  private walkRoad(p: Person): boolean {
+  private walkRoad(p: Person, beyond = false): boolean {
     const n = this.planned.length;
-    if (!n) return false;
+    const m = beyond ? this.wayPlanned.length : 0;
+    if (!n && !m) return false;
     for (let tries = 0; tries < 4; tries++) {
-      const i = this.planned[Math.floor(this.rand() * n)];
-      if (this.treesAt(i) > 0 || this.stock.count(i) > 0) continue;
-      const [x, y] = middle(i);
-      if (Math.hypot(x - p.x, y - p.y) > 14) continue;
-      return this.go(p, i, jitter(middle(i), this.rand, 0.3), { kind: 'idle', stay: 0.5 + this.rand() * 1.5 });
+      const k = Math.floor(this.rand() * (n + m));
+      if (k < n) {
+        const i = this.planned[k];
+        if (this.treesAt(i) > 0 || this.stock.count(i) > 0) continue;
+        const [x, y] = middle(i);
+        if (Math.hypot(x - p.x, y - p.y) > 14) continue;
+        return this.go(p, i, jitter(middle(i), this.rand, 0.3), {
+          kind: 'idle',
+          stay: 0.5 + this.rand() * 1.5,
+        });
+      }
+      // Past the border, on road clear of trees: a builder goes as far as it leads.
+      const w = this.wayPlanned[k - n];
+      if (this.treesAtWay(w) > 0 || this.skipping(SKIP_WAY + w)) continue;
+      if (
+        this.goWay(p, w, jitter(wayMiddle(w), this.rand, 0.3), {
+          kind: 'idle',
+          stay: 0.5 + this.rand() * 1.5,
+        })
+      )
+        return true;
+      this.skipCells.set(SKIP_WAY + w, this.clock + SKIP_SECONDS);
     }
     return false;
+  }
+
+  /** A builder off to fell a tree on road planned past the border, the nearest that nobody else is at; false when there is none. */
+  private clearWay(p: Person): boolean {
+    if (!this.wayPlanned.length) return false;
+    let best = -1;
+    let bestD = Infinity;
+    for (const w of this.wayPlanned) {
+      if (this.treesAtWay(w) <= 0 || this.skipping(SKIP_WAY + w)) continue;
+      const by = this.wayChops.get(w);
+      if (by !== undefined && by !== p.id) continue;
+      const [x, y] = wayMiddle(w);
+      const d = Math.hypot(x - p.x, y - p.y);
+      if (d < bestD) {
+        bestD = d;
+        best = w;
+      }
+    }
+    if (best < 0) return false;
+    this.wayChops.set(best, p.id);
+    if (
+      this.goWay(p, best, jitter(wayMiddle(best), this.rand, 0.3), {
+        kind: 'fellWay',
+        cell: best,
+      })
+    )
+      return true;
+    // No way there: left alone for a while.
+    this.wayChops.delete(best);
+    this.skipCells.set(SKIP_WAY + best, this.clock + SKIP_SECONDS);
+    this.idle(p, 0.5);
+    return true;
   }
 
   /**
@@ -2119,28 +2562,68 @@ export class Town {
     return true;
   }
 
-  /** A farm's worker carrying seed sows it on the nearest of the farm's ground marked to sow; false when there is none. */
+  /**
+   * A farm's worker carrying seed sows it: on the nearest of the farm's beds
+   * marked to sow, or else in the nearest bed still short of plants while
+   * its wheat grows; false when there is none.
+   */
   private sowWith(p: Person): boolean {
     const farm = p.farm >= 0 ? this.building(p.farm) : null;
     if (!farm || farm.kind !== 'farm') return false;
     const site = this.claim(p, farm.anchor, 'sow');
-    if (!site) return false;
-    if (!this.goWork(p, site)) this.idle(p, 1);
-    return true;
+    if (site) {
+      if (!this.goWork(p, site)) this.idle(p, 1);
+      return true;
+    }
+    let best = -1;
+    let bestD = Infinity;
+    for (const i of this.fields.get(farm.anchor) ?? []) {
+      if (!this.plantable(i) || this.plantings.has(i) || this.skipping(i)) continue;
+      const [mx, my] = middle(i);
+      const d = Math.hypot(mx - p.x, my - p.y);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    if (best < 0) return false;
+    this.plantings.set(best, p.id);
+    if (
+      this.go(p, best, jitter(middle(best), this.rand, 0.3), {
+        kind: 'plant',
+        cell: best,
+      })
+    )
+      return true;
+    this.plantings.delete(best);
+    this.skipCells.set(best, this.clock + SKIP_SECONDS);
+    return false;
   }
 
-  /** Whether a farm needs more seed than its workers already have or are getting: ground marked to sow that nobody is sowing yet. */
+  /** A sown bed that takes another seed: growing, not ripe yet, short of plants. */
+  private plantable(i: number): boolean {
+    return this.data.zones?.[i] === FIELD_SOWN && !this.crops.units[i] && this.crops.growth[i] < 1 && this.crops.plants[i] > 0 && this.crops.plants[i] < PLANTS;
+  }
+
+  /**
+   * Whether a farm needs more seed than its workers already have or are
+   * getting: beds marked to sow that nobody is sowing yet, and room for more
+   * plants in the beds growing.
+   */
   private seedWanted(farm: Building): boolean {
     let open = 0;
     for (const site of this.sites.values()) if (site.farm === farm.anchor && site.kind === 'sow' && !site.by.length && !site.doneAt) open++;
-    if (!open) return false;
+    for (const i of this.fields.get(farm.anchor) ?? []) if (this.plantable(i)) open += PLANTS - this.crops.plants[i] - (this.plantings.has(i) ? 1 : 0);
+    if (open <= 0) return false;
     let coming = 0;
     for (const q of this.people) {
       if (q.farm !== farm.anchor || q.job !== WORKERS) continue;
       const d = q.doing;
       const fetching = q.from >= 0 && this.stock.kind(q.from) === SEED;
       const gathering = d.kind === 'gather' || (d.kind === 'walk' && d.then.kind === 'gather');
-      if (q.load === SEED || fetching || gathering) coming++;
+      // Those on their way to sow are counted where they go.
+      const sowing = d.kind === 'plant' || d.kind === 'build' || (d.kind === 'walk' && (d.then.kind === 'plant' || d.then.kind === 'build'));
+      if ((q.load === SEED && !sowing) || fetching || gathering) coming++;
     }
     return coming < open;
   }
@@ -2155,6 +2638,53 @@ export class Town {
     this.release(p);
     this.skipCells.set(from, this.clock + SKIP_SECONDS);
     return false;
+  }
+
+  /**
+   * A worker in no working building's slot gathers what the player marked:
+   * at the nearest marked cell with something there that nobody else is at,
+   * they fell a tree or gather seed from wild wheat, and put it down on open
+   * ground nearby for the carriers; with a rest at home now and then. False
+   * when nothing marked is left to gather.
+   */
+  private gatherWork(p: Person): boolean {
+    const marks = this.data.gather;
+    if (!marks || !this.marked.length) return false;
+    if (p.loops >= 10 + (p.id % 4)) {
+      p.loops = 0;
+      this.rest(p, 6 + this.rand() * 4);
+      return true;
+    }
+    let best = -1;
+    let bestD = Infinity;
+    for (const i of this.marked) {
+      const kind = marks[i];
+      if (this.skipping(i)) continue;
+      if (kind === LOG) {
+        const by = this.chops.get(i);
+        if (this.treesAt(i) <= 0 || (by !== undefined && by !== p.id)) continue;
+      } else if (kind !== SEED || this.gathers.has(i) || !this.wildAt(i)) continue;
+      const [mx, my] = middle(i);
+      const d = Math.hypot(mx - p.x, my - p.y);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    if (best < 0) return false;
+    const log = marks[best] === LOG;
+    (log ? this.chops : this.gathers).set(best, p.id);
+    if (this.go(p, best, jitter(middle(best), this.rand, 0.3), log ? { kind: 'chop', cell: best } : { kind: 'gather', cell: best })) return true;
+    (log ? this.chops : this.gathers).delete(best);
+    this.skipCells.set(best, this.clock + SKIP_SECONDS);
+    this.idle(p, 0.5);
+    return true;
+  }
+
+  /** What grows on a cell of the territory to gather: trees standing there, whether wild wheat grows there and whether it gives seed now. */
+  resourceAt(i: number): { trees: number; wild: boolean; ready: boolean } {
+    const wild = !!this.wild[i] && (!this.data.zones || this.data.zones[i] === 0);
+    return { trees: this.treesAt(i), wild, ready: wild && this.wildAt(i) };
   }
 
   /** Wild wheat that gives seed now: on open ground of the territory, and not picked lately. */
@@ -2215,34 +2745,37 @@ export class Town {
   }
 
   /**
-   * One thing cut off a ripe cell: a sheaf, and last of all the sack of seed
-   * to sow it again; once it is all cut the ground is to be sown again (the
-   * owner's browser stores that).
+   * One thing cut off a ripe bed: a sheaf, and once the sheaves are cut, a
+   * seed from each plant to sow it again; once it is all cut the bed is to be
+   * sown again (the owner's browser stores that).
    */
   private cut(p: Person, cell: number): void {
     this.harvests.delete(cell);
-    const left = Math.max(0, this.crops.units[cell] - 1);
+    const units = this.crops.units[cell];
+    p.load = cutKind(units, Math.max(1, this.crops.plants[cell]));
+    const left = Math.max(0, units - 1);
     this.crops.units[cell] = left;
     this.cropsDirty = true;
-    p.load = left > 0 ? WHEAT : SEED;
     if (!left) {
       this.crops.growth[cell] = 0;
+      this.crops.plants[cell] = 0;
       const zones = this.data.zones;
       if (this.owner && zones && zones[cell] === FIELD_SOWN) this.onComplete([{ index: cell, from: FIELD_SOWN, to: FIELD_TO_SOW }]);
     }
     this.think(p);
   }
 
-  /** The wheat grows on the sown cells, and ripens: how many things a cell gives depends on its land. */
+  /** The wheat grows on the sown beds, and ripens: how many things a bed gives depends on its plants and its land. */
   private grow(h: number): void {
     for (const i of this.sown) {
       if (this.crops.units[i] > 0) continue;
+      if (!this.crops.plants[i]) this.crops.plants[i] = 1;
       // Stored as it shows on the map (shoots, young, tall), not at every step, to keep writes few.
       const before = Math.floor(this.crops.growth[i] * 3);
       const g = Math.min(1, this.crops.growth[i] + h / GROW_SECONDS);
       this.crops.growth[i] = g;
       if (g >= 1) {
-        this.crops.units[i] = unitsOf(this.fert[i] || 1);
+        this.crops.units[i] = unitsOf(this.crops.plants[i], this.fert[i] || 1);
         this.cropsDirty = true;
       } else if (Math.floor(g * 3) !== before) this.cropsDirty = true;
     }
@@ -2502,8 +3035,13 @@ export class Town {
     return best;
   }
 
-  /** Sets a person walking to a cell (ending at `end`); false when there is no way. */
+  /** Sets a person walking to a cell of the hall's square (ending at `end`); false when there is no way. */
   private go(p: Person, goal: number, end: Point, then: Then): boolean {
+    return this.goWay(p, wayOf(goal), end, then);
+  }
+
+  /** Sets a person walking to a cell of the bigger square round the hall (ending at `end`); false when there is no way. */
+  private goWay(p: Person, goal: number, end: Point, then: Then): boolean {
     this.plans++;
     const path = this.way(p, goal, end);
     if (!path) return false;
@@ -2519,13 +3057,14 @@ export class Town {
   private goNextTo(p: Person, cell: number, then: Then): boolean {
     this.plans++;
     const from = this.startCell(p);
-    if (from < 0) return false;
-    const cells = from === cell ? [cell] : route(this.ground.cost, from, cell);
+    const to = wayOf(cell);
+    if (from < 0 || to < 0) return false;
+    const cells = from === to ? [to] : route(this.walkCost, from, to);
     if (!cells) return false;
     const [bx, by] = middle(cell);
     let end: Point;
     if (cells.length > 1) {
-      const [ax, ay] = middle(cells[cells.length - 2]);
+      const [ax, ay] = wayMiddle(cells[cells.length - 2]);
       end = [bx + (ax - bx) * 0.42, by + (ay - by) * 0.42];
       cells.pop();
     } else {
@@ -2543,42 +3082,43 @@ export class Town {
   }
 
   /**
-   * The way from where a person is to a cell and on to `end`, with its corners
-   * rounded, or null. Buildings are walked round, not through.
+   * The way from where a person is to a cell of the bigger square round the
+   * hall and on to `end`, with its corners rounded, or null. Buildings are
+   * walked round, not through.
    */
   private way(p: Person, goal: number, end: Point): Point[] | null {
     const from = this.startCell(p);
     if (from < 0 || goal < 0) return null;
-    const cells = from === goal ? [goal] : route(this.ground.cost, from, goal);
+    const cells = from === goal ? [goal] : route(this.walkCost, from, goal);
     if (!cells) return null;
     return this.pathOf(p, cells, end);
   }
 
-  /** A walk over `cells` from where a person is, on to `end`, smoothed. */
+  /** A walk over `cells` (of the bigger square round the hall) from where a person is, on to `end`, smoothed. */
   private pathOf(p: Person, cells: number[], end: Point): Point[] {
     const goal = cells[cells.length - 1];
-    const path = cells.length > 1 ? smooth(this.ground.cost, cells) : [middle(goal)];
+    const path = cells.length > 1 ? smooth(this.walkCost, cells) : [wayMiddle(goal)];
     path[0] = [p.x, p.y];
     // The middle of a building's cell may be inside it: they go straight to its door instead.
-    if (this.builtAt(goal) && path.length > 1) path.pop();
+    if (this.builtAt(WAY_TO_ZONE[goal]) && path.length > 1) path.pop();
     const last = path[path.length - 1];
     if (path.length === 1 || Math.hypot(last[0] - end[0], last[1] - end[1]) > 1e-3) path.push(end);
     return curve(avoidBuildings(path, this.roomAt), 0.4);
   }
 
-  /** The cell a person sets off from: the one they are on, or the nearest open one. */
+  /** The cell of the bigger square round the hall a person sets off from: the one they are on, or the nearest open one. */
   private startCell(p: Person): number {
-    const here = cellOfPoint(p.x, p.y);
-    if (here >= 0 && this.ground.cost[here]) return here;
+    const here = wayOfPoint(p.x, p.y);
+    if (here >= 0 && this.walkCost[here]) return here;
     let best = -1;
     let bestD = Infinity;
     const cx = Math.floor(p.x);
     const cy = Math.floor(p.y);
     for (let dr = -2; dr <= 2; dr++) {
       for (let dc = -2; dc <= 2; dc++) {
-        const i = cellIndex(cx + dc, cy + dr);
-        if (i < 0 || !this.ground.cost[i]) continue;
-        const [x, y] = middle(i);
+        const i = wayIndex(cx + dc, cy + dr);
+        if (i < 0 || !this.walkCost[i]) continue;
+        const [x, y] = wayMiddle(i);
         const d = (x - p.x) ** 2 + (y - p.y) ** 2;
         if (d < bestD) {
           bestD = d;
@@ -2612,6 +3152,8 @@ export interface SimHooks {
   data?: (hallKey: string) => { data: TownData; land: number } | null;
   /** Time away (seconds) was lived through in the player's own country. */
   away?: (hallKey: string, seconds: number) => void;
+  /** Road past the border of a hall changed (its database string). */
+  ways?: (hallKey: string, ways: string) => void;
 }
 
 /** Every country's town, made the first time it is needed. */
@@ -2647,6 +3189,7 @@ export class Sim {
             if (now) made.sync(now.data, now.land);
           },
           onAway: (seconds) => hooks.away?.(hall.key, seconds),
+          onWays: (ways) => hooks.ways?.(hall.key, ways),
         },
       );
       town = made;
@@ -2674,7 +3217,7 @@ function validState(s: TownState): boolean {
   const ok = (v: unknown, lo: number, hi: number) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
   if (!s || s.v !== 1 || !ok(s.at, 0, Number.MAX_SAFE_INTEGER) || !(s.founded === null || typeof s.founded === 'number')) return false;
   if (!Array.isArray(s.people) || !Array.isArray(s.sites) || !Array.isArray(s.treads) || typeof s.items !== 'string') return false;
-  const reach = TERRITORY_RADIUS + 2;
+  const reach = WAY_R + 2;
   for (const q of s.people) {
     if (!Array.isArray(q) || q.length !== 9) return false;
     const [x, y, dx, dy, job, want, load, place, farm] = q;
@@ -2685,7 +3228,17 @@ function validState(s: TownState): boolean {
   for (const q of s.sites) if (!Array.isArray(q) || typeof q[0] !== 'string' || !ok(q[1], 0, 1)) return false;
   for (const q of s.treads) if (!Array.isArray(q) || !ok(q[0], 0, ZONE_CELLS - 1) || !ok(q[1], 0, 255)) return false;
   if (s.crops !== undefined && typeof s.crops !== 'string') return false;
-  if (s.growth !== undefined && (!Array.isArray(s.growth) || !s.growth.every((q) => Array.isArray(q) && ok(q[0], 0, ZONE_CELLS - 1) && Number.isInteger(q[0]) && ok(q[1], 0, 1)))) return false;
+  if (
+    s.growth !== undefined &&
+    (!Array.isArray(s.growth) || !s.growth.every((q) => Array.isArray(q) && ok(q[0], 0, ZONE_CELLS - 1) && Number.isInteger(q[0]) && ok(q[1], 0, 1)))
+  )
+    return false;
+  if (s.spots !== undefined && (!Array.isArray(s.spots) || !s.spots.every((q) => Array.isArray(q) && q.every((v) => ok(v, -10, ZONE_CELLS))))) return false;
+  if (
+    s.wayTreads !== undefined &&
+    (!Array.isArray(s.wayTreads) || !s.wayTreads.every((q) => Array.isArray(q) && ok(q[0], 0, WAY_CELLS - 1) && Number.isInteger(q[0]) && ok(q[1], 0, 255)))
+  )
+    return false;
   return true;
 }
 

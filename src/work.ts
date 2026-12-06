@@ -22,7 +22,7 @@ export const MAX_PEOPLE = 999;
 /** Seconds of one person's work: a cell of a building (a home, a farm or a sawmill), and a field to till or to sow. */
 export const BUILD_CELL = 15;
 export const TILL_FIELD = 10;
-export const SOW_FIELD = 8;
+export const SOW_FIELD = 3;
 /** Seconds of one person's work to fell a tree. */
 export const CHOP_TREE = 10;
 /** Steps onto a cell of planned road that tread it into road. */

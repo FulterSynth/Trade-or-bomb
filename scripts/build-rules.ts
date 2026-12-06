@@ -9,7 +9,8 @@
 //   the same chunk or close enough in the 8 chunks around it for territories
 //   to touch;
 // - a player writes the zones, felled trees, worker slots, things on the
-//   ground, crops, warehouses and work time only of their own town halls (their browser runs
+//   ground, crops, warehouses, marks to gather, road past the border and work
+//   time only of their own town halls (their browser runs
 //   their people, and catches up on the work done while they were away in
 //   one write, so the rules check the shape of what is stored, not how fast
 //   it grows);
@@ -22,7 +23,9 @@ import { fileURLToPath } from 'node:url';
 import { ADMIN_NICK, CHUNK_COLS, CHUNK_ROWS, CLAIM_CHUNK, MIN_HALL_DIST2 } from '../src/config';
 import { nickToEmail } from '../src/nick';
 import { MAX_PEOPLE } from '../src/people';
-import { ITEM_KINDS, STACK } from '../src/items';
+import { ITEM_KINDS, LOW, STACK } from '../src/items';
+import { GATHERED } from '../src/gather';
+import { WAY_CELLS, WAY_ROAD } from '../src/ways';
 import { MAX_UNITS } from '../src/crops';
 import { MAX_STORES } from '../src/stores';
 import { SLOTS, ZONE_CELLS, ZONE_KINDS, kindChar } from '../src/zones';
@@ -78,13 +81,17 @@ const neverFewer = `(!data.exists() || ${felled('newData.val()')} >= ${felled('d
 const ownHall = "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid";
 /** Every zone kind the game knows: '0'-'9' and then letters. */
 const zoneChars = `0-9a-${kindChar(ZONE_KINDS - 1)}`;
-/** Things on a cell: '0' none, or a letter for the kind and how many. */
-const itemChars = `0a-${String.fromCharCode(96 + ITEM_KINDS * STACK)}`;
+/** Things on a cell: '0' none, or a letter for the kind and how many: small letters for one to LOW, capitals for more. */
+const itemChars = `0a-${String.fromCharCode(96 + ITEM_KINDS * LOW)}A-${String.fromCharCode(64 + ITEM_KINDS * (STACK - LOW))}`;
 /** A string of one character per cell of a hall's square, of these characters. */
 const square = (chars: string) => `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[${chars}]+$/)`;
 
-/** What grows on a cell: '0' nothing, '1'-'9' growing, then a letter per thing left to cut on a ripe cell. */
+/** What grows on a cell: '0' nothing, '1'-'9' growing, then a letter per thing left to cut on a ripe cell; and how many plants (the second character of each cell). */
 const cropChars = `0-9a-${String.fromCharCode(96 + MAX_UNITS)}`;
+/** Crops: a character a cell (as stored before beds took nine plants), or two (what grows, and how many plants). */
+const cropsValid = `newData.isString() && (newData.val().length === ${ZONE_CELLS} || newData.val().length === ${2 * ZONE_CELLS}) && newData.val().matches(/^[${cropChars}]+$/)`;
+/** What can be marked to gather: '0' nothing, or the kind of thing. */
+const gatherChars = `0${GATHERED.join('')}`;
 /** Warehouse numbers: '1'-'9', then letters. */
 const storeChars = `1-9a-${String.fromCharCode(87 + MAX_STORES)}`;
 
@@ -190,16 +197,44 @@ const rules = {
         },
       },
     },
-    // crops/<uid>/<hall key>: per cell of the square around the hall, the wheat
-    // growing there: '0' none, '1'-'9' growing (ninths of the way), 'a'-'f' ripe
-    // with 1 to 6 sheaves and seed left to cut.
+    // crops/<uid>/<hall key>: per cell of the square around the hall, two
+    // characters: the wheat growing there ('0' none, '1'-'9' growing, ninths of
+    // the way, 'a'-'z' ripe with 1 to 26 sheaves and seed left to cut), and how
+    // many plants grow in the bed ('0'-'9'). Older pages wrote one character a
+    // cell (one plant).
     crops: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $uid: {
         $hall: {
           '.write': ownHall,
-          '.validate': square(cropChars),
+          '.validate': cropsValid,
+        },
+      },
+    },
+    // gather/<uid>/<hall key>: per cell of the square around the hall, what the
+    // player marked to gather there: '0' nothing, '1' the trees for logs, '2'
+    // the wild wheat for seed.
+    gather: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          '.validate': square(gatherChars),
+        },
+      },
+    },
+    // ways/<uid>/<hall key>: road past the border, per cell of the bigger square
+    // round the hall (WAY_CELLS): '0' none, '1'-'5' planned road with 0 to 4 of
+    // its trees felled, '6' road.
+    ways: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          '.validate': `newData.isString() && newData.val().length === ${WAY_CELLS} && newData.val().matches(/^[0-${WAY_ROAD}]+$/)`,
         },
       },
     },

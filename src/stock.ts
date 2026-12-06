@@ -1,7 +1,7 @@
 import { frontOf } from './buildings';
 import { TERRITORY_R2 } from './config';
-import { itemCount, itemKind, type Items, itemValue, STACK } from './items';
-import { cellAt, cellIndex, middle, underHall } from './routes';
+import { itemCount, itemKind, type Items, itemSpot, itemValue, STACK } from './items';
+import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import type { Quotas } from './stores';
 import { type Building, gapTo, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
@@ -9,7 +9,10 @@ import { type Building, gapTo, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid
 // things on their way to or from a cell: each is held for whoever carries
 // it, so two people never take the same thing or fill the same place.
 // Things go down on open flat land or on a warehouse's ground, never among
-// trees, on a road, a field or a building, or in front of a door.
+// trees, on a road, a field or a building, or in front of a door. On a
+// warehouse's ground they are kept in rows, three by three; on open ground
+// they lie where they were put down, any way round, and get pushed about by
+// whoever walks into them (see shove), over into the next cell too.
 
 /** What a cell's ground takes: nothing, things put down for now, or things kept (a warehouse). */
 export const NO_GROUND = 0;
@@ -17,6 +20,9 @@ export const OPEN_GROUND = 1;
 export const STORE_GROUND = 2;
 /** How deep a working building's yard is: the cells right around it where its workers lay down what they make. */
 export const YARD = 2;
+/** How big a thing lying on open ground is to bump into (cells), and how far from its cell's edges it stays. */
+export const THING_RADIUS = 0.075;
+const EDGE = 0.06;
 
 /** What a warehouse holds: its cells, and per kind of thing the cells it takes up (or is on its way to) and how many there are. */
 export interface StoreUse {
@@ -25,8 +31,25 @@ export interface StoreUse {
   count: number[];
 }
 
+/** A number from a cell, a place on it and a salt, 0–1: where things lie when nobody saw them put down. */
+function scatter(i: number, k: number, salt: number): number {
+  let h = Math.imul(i * 31 + k * 7919 + salt * 104729, 2654435761) >>> 0;
+  h ^= h >>> 15;
+  h = Math.imul(h, 2246822519) >>> 0;
+  h ^= h >>> 13;
+  return (h >>> 0) / 4294967296;
+}
+
 export class Stock {
   private lying: Items = new Uint8Array(ZONE_CELLS);
+  /**
+   * Where each thing lies, by cell * STACK + its place on the cell (the
+   * first `count` of a cell are there): x, y in cells from the hall's
+   * centre cell's north-west corner, and the way it lies (radians).
+   */
+  readonly px = new Float32Array(ZONE_CELLS * STACK);
+  readonly py = new Float32Array(ZONE_CELLS * STACK);
+  readonly pa = new Float32Array(ZONE_CELLS * STACK);
   /** Per cell: the warehouse it belongs to (0: none), and the cells each warehouse keeps for kinds of things. */
   readonly storeId = new Uint8Array(ZONE_CELLS);
   quotas: Quotas = new Map();
@@ -38,9 +61,18 @@ export class Stock {
     return this.lying;
   }
 
+  /** Takes up new things per cell: those already lying where they were stay put, the rest are laid out. */
   set items(items: Items) {
+    const before = this.lying;
     this.lying = items;
     this.use = null;
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const v = items[i];
+      if (!v) continue;
+      const old = before[i];
+      const kept = old && itemKind(old) === itemKind(v) && before !== items ? Math.min(itemCount(old), itemCount(v)) : 0;
+      for (let k = kept; k < itemCount(v); k++) this.placeNew(i, k, NaN, NaN);
+    }
   }
   /** Things on their way to a cell, and their kind; things someone is on the way to take from a cell. */
   readonly incoming = new Uint8Array(ZONE_CELLS);
@@ -58,10 +90,67 @@ export class Stock {
       const zone = zones ? zones[i] : 0;
       const [dc, dr] = cellAt(i);
       const ok = (zone === 0 || zone === WAREHOUSE) && dc * dc + dr * dr <= TERRITORY_R2 && !underHall(dc, dr) && flat(i);
+      const was = this.ground[i];
       this.ground[i] = !ok ? NO_GROUND : zone === WAREHOUSE ? STORE_GROUND : OPEN_GROUND;
+      // Ground that became a warehouse's: what lies there is put in rows; ground that stopped being one: it stays where it was.
+      if (this.ground[i] === STORE_GROUND && was !== STORE_GROUND) for (let k = 0; k < itemCount(this.lying[i]); k++) this.placeNew(i, k, NaN, NaN);
     }
     for (const i of doors) if (i >= 0) this.ground[i] = NO_GROUND;
     this.use = null;
+  }
+
+  /**
+   * Lays the k-th thing on cell `i` down: in its row on a warehouse's ground,
+   * elsewhere near (x, y) when given (where whoever put it down stood), or
+   * anywhere on the cell, a little apart from what lies there already.
+   */
+  private placeNew(i: number, k: number, x: number, y: number): void {
+    const at = i * STACK + k;
+    if (this.ground[i] === STORE_GROUND) {
+      const [sx, sy] = itemSpot(i, k);
+      this.px[at] = sx;
+      this.py[at] = sy;
+      this.pa[at] = 0;
+      return;
+    }
+    const [dc, dr] = cellAt(i);
+    const near = Number.isFinite(x) && Number.isFinite(y);
+    let bestX = dc + 0.5;
+    let bestY = dr + 0.5;
+    let bestScore = -Infinity;
+    for (let t = 0; t < 6; t++) {
+      const cx = dc + EDGE + (1 - 2 * EDGE) * scatter(i, k, 2 * t + 1);
+      const cy = dr + EDGE + (1 - 2 * EDGE) * scatter(i, k, 2 * t + 2);
+      // Room from the others there, and close to where it was put down.
+      let gap = 1;
+      for (let j = 0; j < k; j++) gap = Math.min(gap, Math.hypot(this.px[i * STACK + j] - cx, this.py[i * STACK + j] - cy));
+      const score = Math.min(gap, 3 * THING_RADIUS) - (near ? 0.25 * Math.hypot(cx - x, cy - y) : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        bestX = cx;
+        bestY = cy;
+      }
+    }
+    this.px[at] = bestX;
+    this.py[at] = bestY;
+    this.pa[at] = (scatter(i, k, 99) - 0.5) * Math.PI;
+  }
+
+  /** Lays the k-th thing on open ground of cell `i` at (x, y), turned `a`, as it lay before (kept within its cell). */
+  setSpot(i: number, k: number, x: number, y: number, a: number): void {
+    if (this.ground[i] === STORE_GROUND || k >= itemCount(this.lying[i])) return;
+    const [dc, dr] = cellAt(i);
+    const at = i * STACK + k;
+    this.px[at] = Math.max(dc + EDGE, Math.min(dc + 1 - EDGE, x));
+    this.py[at] = Math.max(dr + EDGE, Math.min(dr + 1 - EDGE, y));
+    this.pa[at] = a;
+  }
+
+  /** Moves the thing in place `from` of a cell into place `to` of the same or another cell. */
+  private moveSpot(from: number, to: number): void {
+    this.px[to] = this.px[from];
+    this.py[to] = this.py[from];
+    this.pa[to] = this.pa[from];
   }
 
   /** Which warehouse each cell belongs to, and the cells each keeps for kinds of things. */
@@ -156,24 +245,104 @@ export class Stock {
     if (this.outgoing[i]) this.outgoing[i]--;
   }
 
-  /** Puts one thing of `kind` down on a cell; false when it does not fit there. */
-  put(i: number, kind: number): boolean {
-    const v = this.items[i];
+  /** Puts one thing of `kind` down on a cell, near (x, y) if given; false when it does not fit there. */
+  put(i: number, kind: number, x = NaN, y = NaN): boolean {
+    const v = this.lying[i];
     const has = itemCount(v);
     if ((has && itemKind(v) !== kind) || has >= STACK) return false;
-    this.items[i] = itemValue(kind, has + 1);
+    this.lying[i] = itemValue(kind, has + 1);
+    this.placeNew(i, has, x, y);
     this.use = null;
     return true;
   }
 
-  /** Takes one thing off a cell: its kind, or 0 when nothing lies there. */
-  take(i: number): number {
-    const v = this.items[i];
+  /** Takes one thing off a cell (the one nearest (x, y) on open ground, the last put in a row on a warehouse's): its kind, or 0 when nothing lies there. */
+  take(i: number, x = NaN, y = NaN): number {
+    const v = this.lying[i];
     const has = itemCount(v);
     if (!has) return 0;
-    this.items[i] = has > 1 ? itemValue(itemKind(v), has - 1) : 0;
+    if (this.ground[i] !== STORE_GROUND && Number.isFinite(x) && Number.isFinite(y)) {
+      let best = has - 1;
+      let bestD = Infinity;
+      for (let k = 0; k < has; k++) {
+        const d = (this.px[i * STACK + k] - x) ** 2 + (this.py[i * STACK + k] - y) ** 2;
+        if (d < bestD) {
+          bestD = d;
+          best = k;
+        }
+      }
+      // The last one takes its place.
+      if (best !== has - 1) this.moveSpot(i * STACK + has - 1, i * STACK + best);
+    }
+    this.lying[i] = has > 1 ? itemValue(itemKind(v), has - 1) : 0;
     this.use = null;
     return itemKind(v);
+  }
+
+  /**
+   * Someone at (x, y), `r` cells round, walking (vx, vy) into the things lying loose on
+   * open ground: those they touch are pushed out of their way, turning a
+   * little as they go, and over into the next cell when pushed across its
+   * edge and it takes them (open ground with no trees, nothing else lying
+   * there or on its way, room left); else they stop at the edge. Things
+   * someone is coming for stay on their cell, and with `cross` false none
+   * leaves its cell (a country shown in another player's browser, whose
+   * things lie as its owner's browser says). True when a thing changed cell.
+   */
+  shove(x: number, y: number, r: number, vx: number, vy: number, trees: (i: number) => number, cross = true): boolean {
+    const reach = r + THING_RADIUS;
+    const cx = Math.floor(x);
+    const cy = Math.floor(y);
+    let crossed = false;
+    for (let b = -1; b <= 1; b++) {
+      for (let a = -1; a <= 1; a++) {
+        const i = cellIndex(cx + a, cy + b);
+        if (i < 0 || this.ground[i] !== OPEN_GROUND || !this.lying[i]) continue;
+        const [dc, dr] = cellAt(i);
+        for (let k = itemCount(this.lying[i]) - 1; k >= 0; k--) {
+          const at = i * STACK + k;
+          let dx = this.px[at] - x;
+          let dy = this.py[at] - y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 >= reach * reach) continue;
+          let d = Math.sqrt(d2);
+          if (d < 1e-4) {
+            dx = Math.cos(at);
+            dy = Math.sin(at);
+            d = 1;
+          }
+          const nx = x + (dx / d) * reach;
+          const ny = y + (dy / d) * reach;
+          // Pushed by someone going past it, not straight at it, it turns a little.
+          this.pa[at] += ((dx * vy - dy * vx) / d) * (reach - d) * 4;
+          const to = cellOfPoint(nx, ny);
+          if (cross && to !== i && to >= 0 && this.takesShoved(to, itemKind(this.lying[i]), trees) && this.free(i) > 0) {
+            const kind = itemKind(this.lying[i]);
+            const n = itemCount(this.lying[to]);
+            this.px[at] = nx;
+            this.py[at] = ny;
+            this.moveSpot(at, to * STACK + n);
+            this.lying[to] = itemValue(kind, n + 1);
+            const has = itemCount(this.lying[i]);
+            if (k !== has - 1) this.moveSpot(i * STACK + has - 1, at);
+            this.lying[i] = has > 1 ? itemValue(kind, has - 1) : 0;
+            this.use = null;
+            crossed = true;
+            continue;
+          }
+          this.px[at] = Math.max(dc + EDGE, Math.min(dc + 1 - EDGE, nx));
+          this.py[at] = Math.max(dr + EDGE, Math.min(dr + 1 - EDGE, ny));
+        }
+      }
+    }
+    return crossed;
+  }
+
+  /** Whether a thing of `kind` pushed over a cell's edge may go on into it. */
+  private takesShoved(i: number, kind: number, trees: (i: number) => number): boolean {
+    if (this.ground[i] !== OPEN_GROUND || this.incoming[i] || trees(i) > 0) return false;
+    const v = this.lying[i];
+    return !v || (itemKind(v) === kind && itemCount(v) < STACK);
   }
 
   /** Lets go of every place held and every thing someone was coming for. */

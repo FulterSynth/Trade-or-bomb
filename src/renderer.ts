@@ -19,6 +19,7 @@ import {
   drawPeople,
   drawRoads,
   drawSawmills,
+  drawGather,
   drawStores,
   drawZone,
   drawFertility,
@@ -32,9 +33,11 @@ import {
   type HomeSiteSpot,
   type HomeSpot,
   type ItemSpot,
+  type ThingSpot,
   MARKED,
   type PersonSpot,
   type RegionSpot,
+  type GatherSpot,
   type RoadSpot,
   roundRect,
   type SawmillSpot,
@@ -42,7 +45,7 @@ import {
   TILLED,
   TO_SOW,
 } from './art';
-import { itemCount, itemKind } from './items';
+import { itemCount, itemKind, STACK } from './items';
 import type { Camera } from './camera';
 import {
   COARSE_STEP,
@@ -65,6 +68,7 @@ import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
 import { MAX_TREES, treeCount, woodCover } from './trees';
 import { tilesInView } from './view-tiles';
+import { BEYOND_CELLS, WAY_R, WAY_ROAD, wayAt, wayIndex } from './ways';
 import {
   type CellRect,
   COMMERCIAL,
@@ -105,6 +109,10 @@ export interface HallDraw {
   felled: Uint8Array | null;
   /** Which warehouse each cell of its warehouse ground belongs to (0: none), so warehouses side by side show apart. */
   stores?: Uint8Array | null;
+  /** What its player marked to gather on each cell (0: nothing), shown only to them. */
+  gather?: Uint8Array | null;
+  /** Road past its border (see ways.ts), if any. */
+  ways?: Uint8Array | null;
 }
 
 /** What the game puts on the map besides the land itself. */
@@ -294,7 +302,8 @@ export class MapRenderer {
 
     this.smoothEdges(camera, zoom, scale, X, Y);
     this.drawGrid(camera, zoom, scale, X, Y);
-    const halls = hallsInView(camera, scene.halls, TERRITORY_RADIUS + 1);
+    // As far as road past the border may go, and its people with it.
+    const halls = hallsInView(camera, scene.halls, WAY_R + 1);
     const treeAlpha = smoothstep(TREES_MIN_ZOOM * scale, TREES_FULL_ZOOM * scale, zoom);
     if (treeAlpha > 0) {
       const until = Math.max(performance.now() + 3, started + 9);
@@ -303,7 +312,7 @@ export class MapRenderer {
     // People and building work in the countries on screen, close enough to see them.
     const views = new Map<string, TownView>();
     if (camera.zoom >= PEOPLE_MIN_ZOOM) {
-      const reach = (TERRITORY_RADIUS + 2) * zoom;
+      const reach = (WAY_R + 2) * zoom;
       for (const hall of halls) {
         const x = near(hall.col);
         const y = Y(hall.row);
@@ -805,7 +814,8 @@ export class MapRenderer {
     open: boolean,
   ): void {
     const grid = hall.zones;
-    if (!grid) return;
+    const ways = hall.ways ?? null;
+    if (!grid && !ways) return;
     const { width, height } = this.canvas;
     const plots: Record<1 | 2, RegionSpot[]> = { 1: [], 2: [] };
     const shops: CellSpot[] = [];
@@ -816,7 +826,7 @@ export class MapRenderer {
     const ids = hall.stores ?? null;
     // Which patch of zone a cell is in: residential, commercial, or one warehouse or another (0: none).
     const regionAt = (dc: number, dr: number) => {
-      if (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS) return 0;
+      if (!grid || Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS) return 0;
       const k = (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
       const z = grid[k];
       if (z === RESIDENTIAL || isHome(z)) return 1;
@@ -842,13 +852,28 @@ export class MapRenderer {
     const x0 = near(hall.col);
     const y0 = Y(hall.row);
     const onScreen = (x: number, y: number, w: number, h: number) => x + w * zoom >= 0 && y + h * zoom >= 0 && x <= width && y <= height;
-    // Road (built or planned), or the town hall's square, which roads lead into.
+    // Road (built or planned, past the border too), or the town hall's square, which roads lead into.
     const leads = (dc: number, dr: number) => {
       if (Math.abs(dc) <= HALF && Math.abs(dr) <= HALF) return true;
-      if (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS) return false;
-      return isRoad(grid[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS]);
+      if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && isRoad(grid[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS])) return true;
+      if (!ways) return false;
+      const w = wayIndex(dc, dr);
+      return w >= 0 && ways[w] > 0;
     };
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    if (ways) {
+      for (const w of BEYOND_CELLS) {
+        const v = ways[w];
+        if (!v) continue;
+        const [dc, dr] = wayAt(w);
+        const x = x0 + dc * zoom;
+        const y = y0 + dr * zoom;
+        if (!onScreen(x, y, 1, 1)) continue;
+        const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
+        if (v === WAY_ROAD) roads.push({ x, y, sides });
+        else planned.push({ x, y, sides, progress: view?.wayProgress.get(w) ?? 0 });
+      }
+    }
+    for (let i = 0; grid && i < ZONE_CELLS; i++) {
       const kind = grid[i];
       if (!kind) continue;
       const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
@@ -870,21 +895,53 @@ export class MapRenderer {
       } else if (isField(kind)) {
         const stage = kind === FIELD ? MARKED : kind === FIELD_TILLED ? TILLED : kind === FIELD_TO_SOW ? TO_SOW : kind === FIELD_SOWN ? SOWN : MARKED;
         const sown = kind === FIELD_SOWN && crops;
-        fields.push({ x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0 });
+        fields.push({ x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0, plants: sown ? crops.plants[i] : 0 });
       } else if (kind === WAREHOUSE) {
         stores.push({ x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) });
       }
     }
-    // Things on the ground, as the people there have them.
+    // Areas the player marked to gather from.
+    const gather: GatherSpot[] = [];
+    const marks = hall.gather;
+    if (marks) {
+      const markAt = (dc: number, dr: number) =>
+        Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS ? 0 : marks[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS];
+      for (let i = 0; i < ZONE_CELLS; i++) {
+        const kind = marks[i];
+        if (!kind) continue;
+        const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
+        const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+        const x = x0 + dc * zoom;
+        const y = y0 + dr * zoom;
+        if (!onScreen(x, y, 1, 1)) continue;
+        const edges =
+          (markAt(dc, dr - 1) !== kind ? EDGE_N : 0) | (markAt(dc + 1, dr) !== kind ? EDGE_E : 0) | (markAt(dc, dr + 1) !== kind ? EDGE_S : 0) | (markAt(dc - 1, dr) !== kind ? EDGE_W : 0);
+        gather.push({ x, y, col: hall.col + dc, row: hall.row + dr, kind, edges });
+      }
+    }
+    // Things on the ground, as the people there have them: each where it lies close up, a block per cell from far away.
     const items: ItemSpot[] = [];
+    const things: ThingSpot[] = [];
     const lying = view?.items;
-    if (lying) {
+    const spots = view?.things;
+    if (lying && spots) {
+      const near = zoom >= 8 * scale;
       for (let i = 0; i < ZONE_CELLS; i++) {
         const v = lying[i];
         if (!v) continue;
         const x = x0 + ((i % ZONE_SIDE) - TERRITORY_RADIUS) * zoom;
         const y = y0 + (Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS) * zoom;
-        if (onScreen(x, y, 1, 1)) items.push({ x, y, kind: itemKind(v), count: itemCount(v) });
+        if (!onScreen(x, y, 1, 1)) continue;
+        const kind = itemKind(v);
+        const n = itemCount(v);
+        if (!near) {
+          items.push({ x, y, kind, count: n });
+          continue;
+        }
+        for (let k = 0; k < n; k++) {
+          const at = i * STACK + k;
+          things.push({ x: x0 + spots.px[at] * zoom, y: y0 + spots.py[at] * zoom, kind, angle: spots.pa[at] });
+        }
       }
     }
     const homes: HomeSpot[] = [];
@@ -914,7 +971,8 @@ export class MapRenderer {
     drawZone(this.ctx, 2, plots[2], shops, zoom, scale, open);
     drawStores(this.ctx, stores, zoom, scale);
     drawFields(this.ctx, fields, zoom, scale);
-    drawItems(this.ctx, items, zoom, scale);
+    drawItems(this.ctx, items, things, zoom, scale);
+    drawGather(this.ctx, gather, zoom, scale);
     drawHomeSites(this.ctx, sites, zoom, scale);
     drawHomes(this.ctx, homes, zoom, scale, open);
     drawFarms(this.ctx, farms, zoom, scale, open);

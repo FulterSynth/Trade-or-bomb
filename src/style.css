@@ -159,6 +159,8 @@ body {
 .banner[hidden],
 .pop[hidden],
 .posts[hidden],
+.posts-list[hidden],
+.jobs[hidden],
 .dock[hidden],
 .sheet[hidden],
 .modal[hidden],
@@ -1206,6 +1208,59 @@ body.has-banner .hint {
   overflow-y: auto;
 }
 
+/* A job's or the warehouses' name in the town hall window that opens a list under it. */
+.job-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  padding: 4px 8px 4px 0;
+  border: 0;
+  background: none;
+  color: var(--ui-text);
+  font: inherit;
+  font-weight: 800;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.job-fold:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.job-fold.empty {
+  cursor: default;
+}
+
+.job-fold.empty .fold-icon {
+  visibility: hidden;
+}
+
+.fold-note {
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.fold-note:empty {
+  display: none;
+}
+
+.posts-list.fold-list {
+  margin: -4px 0 6px 18px;
+}
+
+/* A line in a list that is not a button. */
+div.post.post-note {
+  cursor: default;
+}
+
+div.post.post-note:hover {
+  filter: none;
+}
+
 /* The working buildings in the town hall window: workers now and wanted, a tap opens the building. */
 .posts {
   display: grid;
@@ -1461,6 +1516,44 @@ body.has-banner .hint {
   text-align: center;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
+}
+
+/* A row that opens a section under it (a warehouse's room): the whole row is the button, an arrow at its end. */
+button.place-row.fold-row {
+  width: 100%;
+  border: 0;
+  color: var(--ui-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.place-row.fold-row:hover {
+  filter: brightness(0.97);
+}
+
+button.place-row.fold-row:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}
+
+.fold-icon {
+  flex: none;
+  color: var(--ui-muted);
+  transition: transform 0.15s ease;
+}
+
+[aria-expanded='true'] > .fold-icon {
+  transform: rotate(180deg);
+}
+
+/* Room kept for a kind of thing: the slider of the town hall's jobs, in the kind's colour. */
+.place-row.quota-row {
+  row-gap: 8px;
+}
+
+.place-row.quota-row .job-track {
+  margin: 2px 0 4px;
 }
 
 /* A row about work that waits. */

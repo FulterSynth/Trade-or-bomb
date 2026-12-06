@@ -3,6 +3,8 @@ import { type Unsubscribe, onValue, ref, runTransaction, serverTimestamp, set, u
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
+import { decodeGather, encodeGather, type GatherGrid } from './gather';
+import { anyWays, decodeWays, encodeWays } from './ways';
 import { decodeItems, encodeItems, type Items } from './items';
 import { emailToNick } from './nick';
 import type { CaughtUp } from './offline';
@@ -105,6 +107,14 @@ export class Game {
   /** The rules let players keep what grows and their warehouses (false until published). */
   cropsReady = false;
   storesReady = false;
+  /** What each hall's player marked to gather (see gather.ts), by `<owner uid>/<hall key>`, and whether the rules let them keep it. */
+  readonly gather = new Map<string, GatherGrid>();
+  private gatherTexts = new Map<string, string>();
+  gatherReady = false;
+  /** Each hall's road past the border (see ways.ts), by `<owner uid>/<hall key>`, and whether the rules let players keep it. */
+  readonly ways = new Map<string, Uint8Array>();
+  private wayTexts = new Map<string, string>();
+  waysReady = false;
   /** Each part of the data has answered once (with data or a refusal): what the player's own people need before they work. */
   private heard = { ...NOT_HEARD };
   /** Bumped per hall when the things stored for it were replaced by catching up on time away. */
@@ -193,6 +203,37 @@ export class Game {
     return this.stores.get(`${hall.uid}/${hall.key}`) ?? null;
   }
 
+  /** What a hall's player marked to gather, if anything (the same array until it changes). */
+  gatherOf(hall: Hall): GatherGrid | null {
+    return this.gather.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** A hall's road past the border, if any (the same array until it changes). */
+  waysOf(hall: Hall): Uint8Array | null {
+    return this.ways.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** Stores the road past the border of one of the player's halls. Rejects if the database says no. */
+  async saveWays(hall: Hall, grid: Uint8Array): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    await set(ref(db, `ways/${user.uid}/${hall.key}`), anyWays(grid) ? encodeWays(grid) : null);
+  }
+
+  /** The player's people changed road past the border of one of their halls (a tree felled on it, a cell trodden): stored at once. */
+  saveWaysText(hall: Hall, text: string): void {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.waysReady) return;
+    set(ref(db, `ways/${user.uid}/${hall.key}`), /[^0]/.test(text) ? text : null).catch((error) => console.error(error));
+  }
+
+  /** Stores what the player marked to gather round one of their halls. Rejects if the database says no. */
+  async saveGather(hall: Hall, grid: GatherGrid): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    await set(ref(db, `gather/${user.uid}/${hall.key}`), grid.some((v) => v !== 0) ? encodeGather(grid) : null);
+  }
+
   /** Changes when the things stored for a hall were replaced by catching up on time away. */
   itemsEpochOf(hall: Hall): number {
     return this.epochs.get(hall.key) ?? 0;
@@ -269,6 +310,7 @@ export class Game {
       const text = encodeCrops(after.crops, after.zones);
       changes[`crops/${user.uid}/${hall.key}`] = GROWING.test(text) ? text : null;
     }
+    if (this.waysReady && after.changed.ways && after.ways) changes[`ways/${user.uid}/${hall.key}`] = anyWays(after.ways) ? encodeWays(after.ways) : null;
     if (this.clockReady) changes[`clock/${user.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
     update(ref(db), changes).catch((error) => console.error(error));
@@ -400,6 +442,8 @@ export class Game {
     if (this.clockReady) all.clock = null;
     if (this.cropsReady) all.crops = null;
     if (this.storesReady) all.stores = null;
+    if (this.gatherReady) all.gather = null;
+    if (this.waysReady) all.ways = null;
     this.itemsOut.clear();
     this.cropsOut.clear();
     await update(ref(db), all);
@@ -433,6 +477,12 @@ export class Game {
     this.storeTexts.clear();
     this.cropsReady = false;
     this.storesReady = false;
+    this.gather.clear();
+    this.gatherTexts.clear();
+    this.gatherReady = false;
+    this.ways.clear();
+    this.wayTexts.clear();
+    this.waysReady = false;
     this.heard = { ...NOT_HEARD };
     this.itemsOut.clear();
     this.cropsOut.clear();
@@ -676,12 +726,74 @@ export class Game {
           }
         },
       ),
+      onValue(
+        ref(db, 'gather'),
+        (snapshot) => {
+          const before = new Map(this.gather);
+          const texts = new Map<string, string>();
+          this.gather.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, text] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const old = before.get(id);
+              const grid = old && this.gatherTexts.get(id) === text ? old : decodeGather(text);
+              if (!grid) continue;
+              this.gather.set(id, grid);
+              texts.set(id, text as string);
+            }
+          }
+          this.gatherTexts = texts;
+          this.gatherReady = true;
+          this.heard.gather = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Marks to gather are not available:', error);
+          if (this.user === user) {
+            this.gatherReady = false;
+            this.heard.gather = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'ways'),
+        (snapshot) => {
+          const before = new Map(this.ways);
+          const texts = new Map<string, string>();
+          this.ways.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, text] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const old = before.get(id);
+              const grid = old && this.wayTexts.get(id) === text ? old : decodeWays(text);
+              if (!grid) continue;
+              this.ways.set(id, grid);
+              texts.set(id, text as string);
+            }
+          }
+          this.wayTexts = texts;
+          this.waysReady = true;
+          this.heard.ways = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Road past the border is not available:', error);
+          if (this.user === user) {
+            this.waysReady = false;
+            this.heard.ways = true;
+            this.emit();
+          }
+        },
+      ),
     );
   }
 }
 
 const NO_STAFF: Map<number, number> = new Map();
-const NOT_HEARD = { zones: false, forest: false, staff: false, items: false, clock: false, crops: false, stores: false };
+const NOT_HEARD = { zones: false, forest: false, staff: false, items: false, clock: false, crops: false, stores: false, gather: false, ways: false };
 /** A crops string with anything growing on it (one with nothing is not stored). */
 const GROWING = /[^0]/;
 

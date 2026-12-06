@@ -109,6 +109,12 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
   };
   el.addEventListener('pointerup', (e) => end(e, false));
   el.addEventListener('pointercancel', (e) => end(e, true));
+  // A tap is taken on pointerup, and it may open a window right under the finger: the click a
+  // touch fires after that would press whatever button of the window is there (a tree's
+  // «Добувати», say). The map needs no clicks, so a touch on it makes none.
+  el.addEventListener('touchend', (e) => {
+    if (e.cancelable) e.preventDefault();
+  });
   el.addEventListener('pointerleave', (e) => {
     if (e.pointerType === 'mouse' && pointers.size === 0) h.leave();
   });

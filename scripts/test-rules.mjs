@@ -8,6 +8,7 @@ const DB = 'http://127.0.0.1:9000';
 const NS = 'ns=demo-kovel-default-rtdb';
 const CHUNK = 36;
 const ZONE_CELLS = 33 * 33;
+const WAY_CELLS = 65 * 65;
 const zones = (fill = '0', last = '1') => fill.repeat(ZONE_CELLS - 1) + last;
 const ADMIN_EMAIL = `p${Buffer.from('fulter').toString('hex')}@players.kovel-game.firebaseapp.com`;
 
@@ -128,7 +129,8 @@ check('A stores things on the ground', (await write(a, itemsOfA(square('abcdef')
 check('Players can read the things', typeof (await read(b, 'items')).body?.[a.uid]?.['27_11'] === 'string');
 check('Things are a string of the square', (await write(a, itemsOfA('abc'))).status !== 200);
 check('No unknown letters among things', (await write(a, itemsOfA(square('y')))).status !== 200);
-check('No capital letters among things', (await write(a, itemsOfA(square('A')))).status !== 200);
+check('Seven to nine things a cell take capital letters', (await write(a, itemsOfA(square('ACL')))).status === 200);
+check('No capital letters past L among things', (await write(a, itemsOfA(square('M')))).status !== 200);
 check('B cannot move A’s things', (await write(b, itemsOfA(square('f')))).status !== 200);
 check('B cannot store things around A’s hall', (await write(b, { [`items/${b.uid}/27_11`]: square('a') })).status !== 200);
 // The work time.
@@ -180,10 +182,28 @@ const cropsOfA = (text) => ({ [`crops/${a.uid}/27_11`]: text });
 check('A stores what grows on their fields', (await write(a, cropsOfA(square('0').slice(0, -3) + '5af'))).status === 200);
 check('Players can read the crops', typeof (await read(b, `crops/${a.uid}/27_11`)).body === 'string');
 check('A cannot store crops of the wrong length', (await write(a, cropsOfA('0'.repeat(10)))).status !== 200);
-check('A cannot store crops past a ripe cell of 6', (await write(a, cropsOfA(square('0').slice(0, -1) + 'g'))).status !== 200);
+check('A stores crops two characters a cell, with nine plants in a bed', (await write(a, cropsOfA('00'.repeat(ZONE_CELLS - 3) + '59z9a1'))).status === 200);
+check('A cannot store crops of one and a half characters a cell', (await write(a, cropsOfA('0'.repeat(ZONE_CELLS + 7)))).status !== 200);
+check('A cannot store crops with capital letters', (await write(a, cropsOfA(square('0').slice(0, -1) + 'A'))).status !== 200);
 check('A cannot store crops as a number', (await write(a, cropsOfA(5))).status !== 200);
 check('B cannot store crops for A', (await write(b, cropsOfA(square('1')))).status !== 200);
 check('A clears their crops', (await write(a, cropsOfA(null))).status === 200);
+// Marks to gather, and road past the border.
+const gatherOfA = (text) => ({ [`gather/${a.uid}/27_11`]: text });
+check('A marks trees and wild wheat to gather', (await write(a, gatherOfA(square('0').slice(0, -3) + '112'))).status === 200);
+check('Players can read the marks to gather', typeof (await read(b, `gather/${a.uid}/27_11`)).body === 'string');
+check('Only logs and seed are gathered', (await write(a, gatherOfA(square('0').slice(0, -1) + '3'))).status !== 200);
+check('Marks to gather are a string of the square', (await write(a, gatherOfA('12'))).status !== 200);
+check('B cannot mark A’s trees to gather', (await write(b, gatherOfA(square('1')))).status !== 200);
+const waysOfA = (text) => ({ [`ways/${a.uid}/27_11`]: text });
+const ways = (tail) => '0'.repeat(WAY_CELLS - tail.length) + tail;
+check('A plans road past the border', (await write(a, waysOfA(ways('1136')))).status === 200);
+check('Players can read road past the border', typeof (await read(b, `ways/${a.uid}/27_11`)).body === 'string');
+check('No cell of road past the border past 6', (await write(a, waysOfA(ways('7')))).status !== 200);
+check('Road past the border is a string of the bigger square', (await write(a, waysOfA(square('1')))).status !== 200);
+check('B cannot lay road past A’s border', (await write(b, waysOfA(ways('6')))).status !== 200);
+check('B cannot lay road round A’s hall as theirs', (await write(b, { [`ways/${b.uid}/27_11`]: ways('6') })).status !== 200);
+check('Catching up stores road past the border with the rest', (await write(a, { ...waysOfA(ways('66')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);
 const storesOfA = (path, value) => ({ [`stores/${a.uid}/27_11${path}`]: value });
 const storeCells = square('0').slice(0, -3) + '12z';
 check('A numbers their warehouses', (await write(a, storesOfA('/cells', storeCells))).status === 200);
@@ -202,18 +222,21 @@ check('A frees the cells kept for logs', (await write(a, storesOfA('/q/1/k1', nu
 check('A stores crops again before the wipe', (await write(a, cropsOfA(square('3')))).status === 200);
 check('A sets a slot again before the wipe', (await write(a, slotOfA(1062, 1))).status === 200);
 check('A stores things again before the wipe', (await write(a, { ...itemsOfA(square('a')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);
-const everything = { halls: null, countries: null, zones: null, forest: null, staff: null, items: null, clock: null, crops: null, stores: null };
+const everything = { halls: null, countries: null, zones: null, forest: null, staff: null, items: null, clock: null, crops: null, stores: null, gather: null, ways: null };
 check('A player cannot wipe the map', (await write(b, everything)).status !== 200);
 check('A player cannot wipe the felled trees', (await write(b, { forest: null })).status !== 200);
 check('A player cannot wipe the things', (await write(b, { items: null })).status !== 200);
 check('A player cannot wipe the crops', (await write(b, { crops: null })).status !== 200);
 check('A player cannot wipe the warehouses', (await write(b, { stores: null })).status !== 200);
+check('A player cannot wipe the marks to gather', (await write(b, { gather: null })).status !== 200);
+check('A player cannot wipe road past the border', (await write(b, { ways: null })).status !== 200);
 check('The admin wipes the map', (await write(admin, everything)).status === 200);
 check(
   'Felled trees, slots, things and work times are gone too',
   (await read(a, 'forest')).body === null && (await read(a, 'staff')).body === null && (await read(a, 'items')).body === null && (await read(a, 'clock')).body === null,
 );
 check('Crops and warehouses are gone too', (await read(a, 'crops')).body === null && (await read(a, 'stores')).body === null);
+check('Marks to gather and road past the border are gone too', (await read(a, 'gather')).body === null && (await read(a, 'ways')).body === null);
 check(
   'The map is empty after the wipe',
   (await read(a, 'halls')).body === null && (await read(a, 'countries')).body === null && (await read(a, 'zones')).body === null,
