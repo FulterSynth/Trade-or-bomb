@@ -1,5 +1,5 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf, WILD_REGROW } from './crops';
-import { gatherKindOf, type GatherGrid } from './gather';
+import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachMiddle } from './gather';
 import { itemCount, type Items, LOG, SEED } from './items';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan } from './sites';
@@ -57,7 +57,12 @@ export interface Away {
   people: number;
   /** Decides how people pair up into households (see planHomes). */
   seed: number;
-  /** Trees growing on each cell, by index: before any were felled or cleared away, none outside the territory. */
+  /**
+   * Trees growing on each cell of the hall's reach (see gather.ts), by index:
+   * before any were felled or cleared away, none outside the territory but
+   * past it where its people walk (none there under road or in another
+   * country); felled ones are counted in `felled` the same way.
+   */
   grown: Uint8Array;
   /** Open flat land, by index. */
   flat: (i: number) => boolean;
@@ -66,6 +71,7 @@ export interface Away {
   /** What grows on the fields; per cell how good it is for wheat, and where wild wheat grows; which warehouse each cell belongs to and what each keeps cells for. */
   crops?: Crops | null;
   fert?: Float32Array;
+  /** Where wild wheat grows, by cell of the hall's reach (as `grown`). */
   wild?: Uint8Array;
   stores?: { ids: Uint8Array; quotas: Quotas };
   /** What the player marked to gather on each cell (see gather.ts). */
@@ -103,16 +109,18 @@ export interface CaughtUp {
   away: number;
 }
 
+/** How far apart two cells of the hall's reach are (see gather.ts): of its square, or past its border. */
 const dist = (a: number, b: number) => {
-  const [ax, ay] = middle(a);
-  const [bx, by] = middle(b);
+  const [ax, ay] = reachMiddle(a);
+  const [bx, by] = reachMiddle(b);
   return Math.hypot(ax - bx, ay - by);
 };
 
 /** What the people of a country got done in `seconds` while nobody watched. */
 export function catchUp(away: Away, seconds: number): CaughtUp {
   const zones = away.zones ? away.zones.slice() : new Uint8Array(ZONE_CELLS);
-  const felled = away.felled ? away.felled.slice() : new Uint8Array(ZONE_CELLS);
+  const felled = new Uint8Array(REACH_CELLS);
+  if (away.felled) felled.set(away.felled.subarray(0, REACH_CELLS));
   const stock = new Stock();
   if (away.items) stock.items = away.items.slice();
   const [, carriers, builders, workers] = jobCounts(away.people, away.jobs);
@@ -122,7 +130,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const drs = new Int8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) [dcs[i], drs[i]] = cellAt(i);
   let mask = treeMask(zones);
-  const trees = (i: number) => standing(away.grown[i], dcs[i], drs[i], keepsTrees(mask, i), felled[i]);
+  // Past the border nothing is built: only the trees felled there go.
+  const trees = (i: number) => (isOut(i) ? Math.max(0, (away.grown[i] ?? 0) - felled[i]) : standing(away.grown[i], dcs[i], drs[i], keepsTrees(mask, i), felled[i]));
   const things = (i: number) => itemCount(stock.items[i]);
   const changed = { zones: false, felled: false, items: false, crops: false, ways: false, gather: false };
   const ways = away.ways ? { ...away.ways, values: away.ways.values.slice() } : null;
@@ -143,8 +152,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** The marks to gather, each gone once its cell is done (its trees felled, then its wild wheat gathered). */
   const gather = away.gather ? away.gather.slice() : null;
   const marked: number[] = [];
-  if (gather) for (let i = 0; i < ZONE_CELLS; i++) if (gather[i] === LOG || gather[i] === SEED) marked.push(i);
-  const wildHere = (i: number) => !!away.wild?.[i] && zones[i] === 0;
+  if (gather) for (let i = 0; i < gather.length; i++) if (gather[i] === LOG || gather[i] === SEED) marked.push(i);
+  const wildHere = (i: number) => !!away.wild?.[i] && (isOut(i) || zones[i] === 0);
   /** A marked cell done: its wild wheat next if its trees were done, otherwise no mark. */
   const markDone = (i: number) => {
     if (!gather?.[i]) return;
@@ -478,8 +487,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           }
         }
         if (best < 0) break;
+        // From past the border too: they carry it home, onto open ground of the country.
         const kind = gather![best];
-        const [x, y] = middle(best);
+        const [x, y] = reachMiddle(best);
         const to = stock.dropNear(x, y, kind, trees, (i) => i !== best);
         if (to < 0) {
           full = true;

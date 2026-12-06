@@ -30,6 +30,7 @@ const info = byId('info');
 const infoKind = byId('info-kind');
 const infoCoords = byId('info-coords');
 const infoCell = byId('info-cell');
+const infoDetail = byId('info-detail');
 const infoBadge = byId('info-badge');
 const infoOwner = byId('info-owner');
 const infoOwnerDot = byId('info-owner-dot');
@@ -235,18 +236,33 @@ async function main(): Promise<void> {
     const { lat, lon } = cellCenter(cell);
     info.hidden = false;
     info.dataset.kind = BIOME_KEYS[biome];
-    infoKind.textContent = mountain ? MOUNTAIN_NAMES[biome] : BIOME_NAMES[biome];
+    // What is on the cell (the land itself when nothing is), more about it, and whose it is.
+    const ground = mountain ? MOUNTAIN_NAMES[biome] : BIOME_NAMES[biome];
+    const about = ui.cellInfo(cell);
+    infoKind.textContent = about.what ?? ground;
+    const detail = about.what ? [about.detail, ground].filter(Boolean).join(' · ') : about.detail;
+    infoDetail.hidden = !detail;
+    infoDetail.textContent = detail ?? '';
     infoCoords.textContent = formatLatLon(lat, lon);
     infoCell.textContent = `Клітинка ${cell.col} : ${cell.row}`;
     infoBadge.hidden = !sameCell(cell, selected);
-    const owner = ui.ownerAt(cell);
-    infoOwner.hidden = owner === null;
+    const owner = about.owner;
+    infoOwner.classList.toggle('nobody', owner === null);
     if (owner) {
       infoOwnerDot.style.background = owner.inner;
       infoOwnerDot.style.boxShadow = `inset 0 0 0 3px ${owner.color}`;
-      infoOwnerName.textContent = `${owner.onHall ? 'Ратуша · ' : ''}${owner.name} (${owner.nick})`;
+      infoOwnerName.textContent = `${owner.name} (${owner.nick})`;
+    } else {
+      infoOwnerDot.style.background = 'transparent';
+      infoOwnerDot.style.boxShadow = '';
+      infoOwnerName.textContent = 'Нічия';
     }
   }
+
+  // What is on a cell changes as people work (trees felled, things put down, road laid): the panel keeps up.
+  setInterval(() => {
+    if (!info.hidden && !document.hidden) updateInfo();
+  }, 1000);
 
   function updateHover(): void {
     const next = mouse ? cellUnder(mouse.x, mouse.y) : null;

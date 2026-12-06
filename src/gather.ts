@@ -1,7 +1,10 @@
-import { TERRITORY_R2 } from './config';
+import type { Point } from './buildings';
+import { GRID_ROWS, TERRITORY_R2 } from './config';
 import { LOG, SEED } from './items';
-import { cellAt, underHall } from './routes';
-import { type CellRect, ZONE_CELLS, zoneIndex } from './zones';
+import { cellAt, cellIndex, underHall } from './routes';
+import { wrapDx } from './territory';
+import { BEYOND, BEYOND_CELLS, WAY_CELLS, WAY_REGION, wayAt, wayIndex, ZONE_TO_WAY } from './ways';
+import { type CellRect, ZONE_CELLS } from './zones';
 
 // What the player marks to be gathered, once: the trees of some cells to
 // fell for their logs, the wild wheat of some cells to gather seed from.
@@ -11,8 +14,44 @@ import { type CellRect, ZONE_CELLS, zoneIndex } from './zones';
 // the cell is done: its trees felled (then its wild wheat, if any, is next),
 // its wild wheat gathered (it grows back, but is not gathered again). Stored
 // per hall (gather/<uid>/<hall key>), one character per cell of the hall's
-// square: '0' nothing, otherwise what is to be gathered there next ('1'
-// logs, '2' seed).
+// square, then (when any is marked there) one per cell past the border where
+// its people walk off the road (see REACH_CELLS): '0' nothing, otherwise what
+// is to be gathered there next ('1' logs, '2' seed).
+//
+// Past the border people go out for it and carry it home, onto open ground
+// of the country. Trees felled there are counted per hall like those within
+// it (forest/<uid>/<hall key>, the same cells in the same order).
+
+/** Cells past a hall's border where its people walk off the road, after the cells of its square: ZONE_CELLS + k is BEYOND_CELLS[k]. */
+export const OUT_CELLS = BEYOND_CELLS.length;
+/** The cells a hall's marks to gather and felled trees cover: its square, then those past the border. */
+export const REACH_CELLS = ZONE_CELLS + OUT_CELLS;
+/** Per cell of the bigger square round the hall past the border where people walk, its cell of the hall's reach (-1 for any other). */
+export const WAY_TO_REACH = new Int16Array(WAY_CELLS).fill(-1);
+for (let k = 0; k < OUT_CELLS; k++) WAY_TO_REACH[BEYOND_CELLS[k]] = ZONE_CELLS + k;
+
+/** The cell (dc, dr from the hall) in a hall's reach: in its territory, the cell of its square; past the border where people walk, one after them; -1 further. */
+export function reachIndex(dc: number, dr: number): number {
+  if (dc * dc + dr * dr <= TERRITORY_R2) return cellIndex(dc, dr);
+  const w = wayIndex(dc, dr);
+  return w < 0 || WAY_REGION[w] !== BEYOND ? -1 : WAY_TO_REACH[w];
+}
+/** The cell (dc, dr) of a hall's reach. */
+export const reachAt = (g: number): Point => (g < ZONE_CELLS ? cellAt(g) : wayAt(BEYOND_CELLS[g - ZONE_CELLS]));
+/** The middle of a cell of a hall's reach. */
+export const reachMiddle = (g: number): Point => {
+  const [dc, dr] = reachAt(g);
+  return [dc + 0.5, dr + 0.5];
+};
+/** The cell of the bigger square round the hall (see ways.ts) for a cell of its reach. */
+export const reachWay = (g: number) => (g < ZONE_CELLS ? ZONE_TO_WAY[g] : BEYOND_CELLS[g - ZONE_CELLS]);
+/** A cell of a hall's reach past its border. */
+export const isOut = (g: number) => g >= ZONE_CELLS;
+/** A cell of the map in a hall's reach, or -1. */
+export function reachOf(hall: { col: number; row: number }, col: number, row: number): number {
+  if (row < 0 || row >= GRID_ROWS) return -1;
+  return reachIndex(wrapDx(col - hall.col), row - hall.row);
+}
 
 /** What can be gathered: the kinds of things, in the order the windows list them. */
 export const GATHERED = [LOG, SEED];
@@ -20,11 +59,11 @@ export const GATHERED = [LOG, SEED];
 /** Per cell of a hall's square: the kind of thing to gather there (0: nothing). */
 export type GatherGrid = Uint8Array;
 
-/** Marks from their database string; null when it is not one. */
+/** Marks from their database string (the hall's square alone, or past the border too); null when it is not one. */
 export function decodeGather(text: unknown): GatherGrid | null {
-  if (typeof text !== 'string' || text.length !== ZONE_CELLS) return null;
-  const out = new Uint8Array(ZONE_CELLS);
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  if (typeof text !== 'string' || (text.length !== ZONE_CELLS && text.length !== REACH_CELLS)) return null;
+  const out = new Uint8Array(REACH_CELLS);
+  for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i) - 48;
     if (c !== 0 && !GATHERED.includes(c)) return null;
     out[i] = c;
@@ -32,24 +71,30 @@ export function decodeGather(text: unknown): GatherGrid | null {
   return out;
 }
 
+/** Marks in the database's form: the hall's square alone while nothing past the border is marked. */
 export function encodeGather(grid: GatherGrid): string {
+  let n = ZONE_CELLS;
+  for (let g = ZONE_CELLS; g < grid.length; g++) if (grid[g]) n = REACH_CELLS;
   let out = '';
-  for (let i = 0; i < ZONE_CELLS; i++) out += String(grid[i] || 0);
+  for (let i = 0; i < n; i++) out += String(grid[i] || 0);
   return out;
 }
 
-/** Whether a cell of a hall's square may be marked at all: in its territory, not under the town hall. */
-export function gatherable(i: number): boolean {
-  const [dc, dr] = cellAt(i);
+/** Whether a cell of a hall's reach may be marked at all: in its territory but not under the town hall, or past the border where its people walk. */
+export function gatherable(g: number): boolean {
+  if (g < 0 || g >= REACH_CELLS) return false;
+  if (isOut(g)) return true;
+  const [dc, dr] = cellAt(g);
   return dc * dc + dr * dr <= TERRITORY_R2 && !underHall(dc, dr);
 }
 
 /**
- * Marks the cells of a rectangle to gather from, each with what grows there
- * (`kindAt`: logs where trees stand, seed where only wild wheat grows, 0 for
- * nothing), or with `erase` clears the marks there. Cells marked already
- * keep their marks. Returns a new grid (or the same one when nothing
- * changed).
+ * Marks the cells of a rectangle to gather from, within the territory and
+ * past the border where people walk, each with what grows there (`kindAt`,
+ * by cell of the hall's reach: logs where trees stand, seed where only wild
+ * wheat grows, 0 for nothing or where nobody may go), or with `erase` clears
+ * the marks there. Cells marked already keep their marks. Returns a new grid
+ * (or the same one when nothing changed).
  */
 export function applyGather(
   grid: GatherGrid | null,
@@ -58,11 +103,11 @@ export function applyGather(
   erase: boolean,
   kindAt: (i: number) => number,
 ): GatherGrid {
-  const out = grid ? grid.slice() : new Uint8Array(ZONE_CELLS);
+  const out = grid ? grid.slice() : new Uint8Array(REACH_CELLS);
   let changed = false;
   for (let row = Math.min(rect.row0, rect.row1); row <= Math.max(rect.row0, rect.row1); row++) {
     for (let col = Math.min(rect.col0, rect.col1); col <= Math.max(rect.col0, rect.col1); col++) {
-      const i = zoneIndex(hall, col, row);
+      const i = reachOf(hall, col, row);
       if (i < 0 || !gatherable(i)) continue;
       if (erase) {
         if (out[i]) {
@@ -90,6 +135,27 @@ export function gatherKindOf(trees: number, wild: boolean): number {
 export function gatherCount(grid: GatherGrid | null | undefined, kind?: number): number {
   if (!grid) return 0;
   let n = 0;
-  for (let i = 0; i < ZONE_CELLS; i++) if (kind === undefined ? grid[i] : grid[i] === kind) n++;
+  for (let i = 0; i < grid.length; i++) if (kind === undefined ? grid[i] : grid[i] === kind) n++;
   return n;
+}
+
+/** The database string of felled trees per cell: the hall's square, then past its border (see gather.ts) when any were felled there. */
+export function encodeFelled(felled: Uint8Array): string {
+  let n = ZONE_CELLS;
+  for (let g = ZONE_CELLS; g < felled.length; g++) if (felled[g]) n = REACH_CELLS;
+  let out = '';
+  for (let i = 0; i < n; i++) out += String(Math.min(4, felled[i] || 0));
+  return out;
+}
+
+/** Felled trees per cell of a hall's reach (its square, then past its border) from their database string ('0'-'4' a cell); null when it is not one. */
+export function decodeFelled(text: unknown): Uint8Array | null {
+  if (typeof text !== 'string' || (text.length !== ZONE_CELLS && text.length !== REACH_CELLS)) return null;
+  const out = new Uint8Array(REACH_CELLS);
+  for (let i = 0; i < text.length; i++) {
+    const v = text.charCodeAt(i) - 48;
+    if (v < 0 || v > 4) return null;
+    out[i] = v;
+  }
+  return out;
 }

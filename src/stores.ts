@@ -1,4 +1,4 @@
-import { KNOWN_ITEMS } from './items';
+import { KNOWN_ITEMS, STACK } from './items';
 import { cellAt, cellIndex } from './routes';
 import { WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
@@ -7,15 +7,16 @@ import { WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 // key>/cells: one character per cell, '0' none, '1'-'9' and 'a'-'z' the
 // warehouse), so that a new warehouse marked right next to an old one stays a
 // warehouse of its own, and an old one can be made bigger. Each warehouse can
-// keep some of its cells for one kind of thing (stores/.../q/<warehouse>/k<kind>:
-// how many cells); the rest take anything. Warehouse ground marked before
+// keep room for one kind of thing (stores/.../q/<warehouse>/p<kind>: how many
+// places, one thing each; stored as k<kind>, whole cells, before places); it
+// takes as many cells as that needs, and the rest take anything. Warehouse ground marked before
 // warehouses had numbers gets them here: each patch of it that touches
 // together is one warehouse.
 
 /** Warehouses a hall can have: '1'-'9' and 'a'-'z'. */
 export const MAX_STORES = 35;
 
-/** Cells kept for kinds of things, per warehouse: warehouse → kind → cells. */
+/** Room kept for kinds of things, per warehouse: warehouse → kind → places (one thing each). */
 export type Quotas = Map<number, Map<number, number>>;
 
 /** A hall's warehouses as stored: which cell is whose (null: never stored), and the cells kept for kinds of things. */
@@ -53,10 +54,15 @@ export function decodeStores(value: unknown): StoreData {
       const id = key.length === 1 ? charId(key.charCodeAt(0)) : -1;
       if (id < 1 || !kinds || typeof kinds !== 'object') continue;
       const map = new Map<number, number>();
+      const places = new Set<number>();
       for (const [k, n] of Object.entries(kinds as Record<string, unknown>)) {
         const kind = Number(k.slice(1));
-        if (k[0] !== 'k' || !KNOWN_ITEMS.includes(kind) || typeof n !== 'number' || !(n > 0)) continue;
-        map.set(kind, Math.floor(n));
+        if ((k[0] !== 'k' && k[0] !== 'p') || !KNOWN_ITEMS.includes(kind) || typeof n !== 'number' || !(n >= 1)) continue;
+        // Places win over whole cells stored before them.
+        if (k[0] === 'p') {
+          places.add(kind);
+          map.set(kind, Math.floor(n));
+        } else if (!places.has(kind)) map.set(kind, Math.floor(n) * STACK);
       }
       if (map.size) quotas.set(id, map);
     }
@@ -72,7 +78,11 @@ export function encodeStoreCells(ids: Uint8Array): string {
 
 /** The database key of a warehouse, and of a kind of thing in its quotas. */
 export const storeKey = (id: number) => idChar(id);
-export const kindKey = (kind: number) => `k${kind}`;
+export const kindKey = (kind: number) => `p${kind}`;
+/** The key room kept for a kind of thing had when it was kept in whole cells. */
+export const oldKindKey = (kind: number) => `k${kind}`;
+/** The cells room for `places` things takes. */
+export const quotaCells = (places: number) => Math.ceil(places / STACK);
 
 /**
  * Which warehouse each cell of warehouse ground belongs to: as stored, and

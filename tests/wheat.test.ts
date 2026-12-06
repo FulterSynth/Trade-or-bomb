@@ -179,10 +179,12 @@ describe('warehouses', () => {
     const old = storeIds(zones, null);
     expect(new Set([...a, ...b].map((i) => old[i])).size).toBe(1);
     // Read back as stored.
-    const back = decodeStores({ cells: encodeStoreCells(ids), q: { '1': { k1: 1, k9: 3 }, '0': { k1: 2 }, z: { k3: 2.7 } } });
+    // Room kept in places (p), or in whole cells as before (k): places win.
+    const back = decodeStores({ cells: encodeStoreCells(ids), q: { '1': { k1: 1, k9: 3 }, '0': { k1: 2 }, z: { k3: 2.7 }, '2': { p1: 5, k3: 1, p3: 4, k1: 0 } } });
     expect(back.cells![a[0]]).toBe(1);
-    expect(back.quotas.get(1)).toEqual(new Map([[LOG, 1]]));
-    expect(back.quotas.get(35)).toEqual(new Map([[WHEAT, 2]]));
+    expect(back.quotas.get(1)).toEqual(new Map([[LOG, STACK]]));
+    expect(back.quotas.get(35)).toEqual(new Map([[WHEAT, 2 * STACK]]));
+    expect(back.quotas.get(2)).toEqual(new Map([[LOG, 5], [WHEAT, 4]]));
     expect(back.quotas.has(0)).toBe(false);
     expect(decodeStores({ cells: 'nonsense' }).cells).toBeNull();
   });
@@ -194,8 +196,8 @@ describe('warehouses', () => {
     stock.lay(zones, () => true, []);
     const ids = new Uint8Array(ZONE_CELLS);
     for (const i of cells) ids[i] = 1;
-    // One cell kept for logs, two for wheat: one cell for anything.
-    stock.layStores(ids, new Map([[1, new Map([[LOG, 1], [WHEAT, 2]])]]));
+    // Room for 3 logs (a cell), and for 10 wheat (two cells): one cell for anything.
+    stock.layStores(ids, new Map([[1, new Map([[LOG, 3], [WHEAT, STACK + 1]])]]));
     const fill = (kind: number) => {
       let n = 0;
       for (const i of cells) {

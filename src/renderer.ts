@@ -69,6 +69,7 @@ import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
 import { MAX_TREES, type Tree, treeCount, treesOn, woodCover } from './trees';
 import { tilesInView } from './view-tiles';
+import { reachAt, reachIndex } from './gather';
 import { CHUNK_CELLS, chunkCorner, WAY_CHUNK, WAY_R, WAY_ROAD, wayAtCell, type WayChunks } from './ways';
 import {
   type CellRect,
@@ -983,7 +984,8 @@ export class MapRenderer {
   ): void {
     const grid = hall.zones;
     const ways = hall.ways ?? null;
-    if (!grid && !ways) return;
+    // Marks to gather alone (a country with no zones yet) show too.
+    if (!grid && !ways && !hall.gather) return;
     const { width, height } = this.canvas;
     const plots: Record<1 | 2, RegionSpot[]> = { 1: [], 2: [] };
     const shops: CellSpot[] = [];
@@ -1079,13 +1081,14 @@ export class MapRenderer {
     const gather: GatherSpot[] = [];
     const marks = hall.gather;
     if (marks) {
-      const markAt = (dc: number, dr: number) =>
-        Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS ? 0 : marks[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS];
-      // One area round marked cells, whatever is to be gathered on each.
-      for (let i = 0; i < ZONE_CELLS; i++) {
+      const markAt = (dc: number, dr: number) => {
+        const g = reachIndex(dc, dr);
+        return g < 0 ? 0 : marks[g];
+      };
+      // One area round marked cells, whatever is to be gathered on each: within the territory and past the border.
+      for (let i = 0; i < marks.length; i++) {
         if (!marks[i]) continue;
-        const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
-        const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+        const [dc, dr] = reachAt(i);
         const x = x0 + dc * zoom;
         const y = y0 + dr * zoom;
         if (!onScreen(x, y, 1, 1)) continue;
