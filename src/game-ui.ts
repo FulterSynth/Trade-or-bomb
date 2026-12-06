@@ -9,7 +9,7 @@ import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
 import type { HallDraw, Scene } from './renderer';
-import { BUILD_CELL, BUILDING, CHOP_TREE, type Jobs, jobCounts, population, type Post, Sim, SOW_FIELD, TILL_FIELD, type Town, type TownData, type TownState, TRANSPORT, TREADS, WORKERS } from './people';
+import { BUILD_CELL, BUILD_ROAD, BUILDING, CHOP_TREE, type Jobs, jobCounts, population, type Post, Sim, SOW_FIELD, TILL_FIELD, type Town, type TownData, type TownState, TRANSPORT, WORKERS } from './people';
 import { ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, SEED, STACK, WHEAT } from './items';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf } from './gather';
 import { newStoreId, storeCells, storeIds, type StoreData } from './stores';
@@ -85,6 +85,9 @@ const STORE_MODE = 7;
 const SOW_MODE = 8;
 const AREA_MODE = 9;
 const GATHER_MODE = 10;
+/** How long a tree takes to fell and a cell of road to lay, in words. */
+const CHOP_MINUTES = `${CHOP_TREE / 60} хв`;
+const ROAD_MINUTES = `${BUILD_ROAD / 60} хв`;
 type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 /** Tools where a tap puts a building down (and drags move the map). */
 const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE;
@@ -377,6 +380,8 @@ export class GameUi {
   private readonly banner = byId('banner');
   private readonly popButton = byId<HTMLButtonElement>('pop');
   private readonly popCount = byId('pop-count');
+  private readonly housedButton = byId<HTMLButtonElement>('housed');
+  private readonly housedCount = byId('housed-count');
   private readonly dock = byId('dock');
   private readonly wipeButton = byId<HTMLButtonElement>('player-wipe');
   private readonly sheet = byId<HTMLFormElement>('found');
@@ -552,8 +557,13 @@ export class GameUi {
       this.openModal(this.buildModal);
     });
     for (const button of this.zoneButtons) {
-      const kind = Number(button.dataset.zone) as 1 | 2;
-      button.addEventListener('click', () => this.setZoneMode(this.zoneMode === kind ? 0 : kind));
+      const kind = Number(button.dataset.zone) as Mode;
+      button.addEventListener('click', () => {
+        this.setZoneMode(this.zoneMode === kind ? 0 : kind);
+        // Marking cells to gather from: say at once if nobody would.
+        const hall = this.game.myHall;
+        if (kind === GATHER_MODE && this.zoneMode === GATHER_MODE && hall) this.needGatherers(hall);
+      });
     }
     this.doneButton.addEventListener('click', () => {
       // Done marking fields, or looking at where a building works: back to its window.
@@ -591,10 +601,12 @@ export class GameUi {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.keepTown();
     });
-    this.popButton.addEventListener('click', () => {
-      const hall = this.game.myHall;
-      if (hall) this.openHall(hall);
-    });
+    for (const button of [this.popButton, this.housedButton]) {
+      button.addEventListener('click', () => {
+        const hall = this.game.myHall;
+        if (hall) this.openHall(hall);
+      });
+    }
     this.buildJobs();
     // The player's own people keep working while their country is out of view.
     let ticks = 0;
@@ -1093,10 +1105,12 @@ export class GameUi {
         if (added <= 0) return;
         const out =
           beyond > 0
-            ? ` За кордоном ${beyond} ${cellsWord(beyond)}: туди виходять будівельники й люди без роботи. Колоди несуть додому з перших ${WALK_BEYOND} клітинок за кордоном, далі ліс лише розчищають.`
+            ? ` За кордоном ${beyond} ${cellsWord(beyond)}: туди виходять будівельники. Колоди несуть додому з перших ${WALK_BEYOND} клітинок за кордоном, далі ліс лише розчищають.`
             : '';
         const part = edit.refused > 0 ? ` ${edit.refused} ${cellsWord(edit.refused)} не позначено: там вода, чужа країна або шлях відірвався від вашої землі й дороги.` : '';
-        this.toast(`Шлях позначено. Люди витопчуть дорогу, ходячи ним: ${TREADS} проходів на клітинку. Дерева на ньому зрубають будівельники.${out}${part}`, false, 8000);
+        const none = jobCounts(population(), this.jobsOf(hall))[BUILDING] <= 0;
+        const who = none ? ' Будівельників немає: дайте людям роботу «Будівництво» в ратуші.' : '';
+        this.toast(`Креслення дороги готове. Будівельники прокладуть її: зрубають дерева й приберуть речі на шляху, тоді ${ROAD_MINUTES} на клітинку.${who}${out}${part}`, none, 8000);
       },
       (error) => {
         console.error(error);
@@ -1497,7 +1511,7 @@ export class GameUi {
         const full = town?.yardFull(b.anchor) ?? false;
         rows.push(
           `<div class="place-row"><span class="job-icon" style="--job:#5b9e47" aria-hidden="true">${TREE_ICON}</span>` +
-            `<div class="place-text"><strong>Дерев поруч: ${trees}</strong><span>До ${SAW_REACH} клітинок від лісопилки. Робітник рубає дерево за ${CHOP_TREE} с і несе колоду сюди.</span></div>${area}</div>`,
+            `<div class="place-text"><strong>Дерев поруч: ${trees}</strong><span>До ${SAW_REACH} клітинок від лісопилки. Робітник рубає дерево ${CHOP_MINUTES} і несе колоду сюди.</span></div>${area}</div>`,
           `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:#8a5a34" aria-hidden="true">${LOG_ICON}</span>` +
             `<div class="place-text"><strong>${full ? 'Робота стоїть: поруч немає місця' : `Колод біля лісопилки: ${yard}`}</strong>` +
             `<span>Робітники кладуть колоди на землю поруч, по ${STACK} на клітинку. Транспортувальники відносять їх на склад${full ? ', тоді робота піде далі' : ''}.</span></div></div>`,
@@ -1908,7 +1922,7 @@ export class GameUi {
       rows.push(
         `<div class="place-row"><span class="job-icon" style="--job:#5b9e47" aria-hidden="true">${TREE_ICON}</span>` +
           `<div class="place-text"><strong>Дерев тут: ${res.trees}</strong>` +
-          `<span>Робітник зрубає дерево за ${CHOP_TREE} с і покладе колоду поруч, звідти її заберуть транспортувальники.</span></div></div>`,
+          `<span>Одне дерево дає одну колоду. Робітник рубає його ${CHOP_MINUTES} (над деревом видно, скільки лишилось) і кладе колоду поруч, звідти її заберуть транспортувальники.</span></div></div>`,
       );
     }
     if (res.wild) {
@@ -1923,7 +1937,7 @@ export class GameUi {
     rows.push(
       `<div class="place-row${!free && count ? ' alert' : ''}"><span class="job-icon" style="--job:${JOB_COLORS[WORKERS]}" aria-hidden="true">${SLOT_PERSON}</span>` +
         `<div class="place-text"><strong>Добувають: ${free} ${free === 1 ? 'робітник' : free >= 2 && free <= 4 ? 'робітники' : 'робітників'}</strong>` +
-        `<span>Позначене добувають один раз робітники, яких не поставили в робочу будівлю: зрубають дерева, зберуть дику пшеницю, і позначка зникне.${free ? '' : ' Зараз таких робітників немає: додайте людям роботу «Робітники» в ратуші.'} Позначено ${count} ${cellsWord(count)}.</span></div></div>`,
+        `<span>Позначену клітинку добувають повністю робітники, яких не поставили в робочу будівлю: зрубають усі дерева, зберуть дику пшеницю, і позначка зникне.${free ? '' : ' Зараз таких робітників немає: додайте людям роботу «Робітники» в ратуші.'} Позначено ${count} ${cellsWord(count)}.</span></div></div>`,
     );
     if (mine) {
       const can = res.trees > 0 || res.wild;
@@ -2034,6 +2048,7 @@ export class GameUi {
 
     document.body.classList.toggle('has-country', me !== null);
     this.popButton.hidden = me === null;
+    this.housedButton.hidden = me === null;
     this.showPopulation();
     this.dock.hidden = me === null;
     if (me === null) {
@@ -2077,9 +2092,9 @@ export class GameUi {
       if (drag && hall && !drag.erase) {
         const { added, edit } = this.roadsAfterDrag(hall, drag);
         const off = edit.refused > 0 ? ` Ще ${edit.refused} ${cellsWord(edit.refused)} не стануть дорогою: вода, чужа країна або відрив від вашої землі й дороги.` : '';
-        text = `Шлях дороги: ${added} ${cellsWord(added)}.${off} Люди витопчуть його, ходячи ним.`;
+        text = `Креслення дороги: ${added} ${cellsWord(added)}.${off} Будівельники прокладуть її, ${ROAD_MINUTES} на клітинку.`;
       } else if (drag) text = 'Прибираєте дорогу.';
-      else text = 'Дорога: проведіть по своїй землі, щоб позначити шлях, а від неї чи від своєї дороги хоч через усю мапу. Люди витопчуть його в дорогу, ходячи ним. Почніть на дорозі, щоб стерти.';
+      else text = `Дорога: проведіть по своїй землі, щоб накреслити шлях, а від неї чи від своєї дороги хоч через усю мапу. Будівельники прокладуть дорогу за кресленням, ${ROAD_MINUTES} на клітинку. Почніть на дорозі, щоб стерти.`;
     } else if (this.zoneMode === STORE_MODE) {
       const hall = this.game.myHall;
       text =
@@ -2091,7 +2106,7 @@ export class GameUi {
     } else if (this.zoneMode === AREA_MODE) {
       text = this.areaText();
     } else if (this.zoneMode === GATHER_MODE) {
-      text = 'Площа видобутку: проведіть по своїй землі, позначаться клітинки з деревами й дикою пшеницею. Робітники без робочої будівлі добудуть їх один раз. Почніть на позначеному, щоб стерти.';
+      text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами й дикою пшеницею. Кожну робітники без робочої будівлі добудуть повністю: усі дерева, тоді дику пшеницю. Почніть на позначеному, щоб стерти.';
     } else if (this.zoneMode === RESIDENTIAL) {
       text = 'Житлова зона: проведіть по своїй землі. Будівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину. Почніть на зоні, щоб стерти.';
     } else if (this.zoneMode === FARM_MODE) {
@@ -2210,8 +2225,7 @@ export class GameUi {
     const country = this.game.countryOf(hall);
     const mine = hall.uid === this.game.user?.uid;
     const total = population();
-    const room = layoutOf(this.game.zonesOf(hall)).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) : 0), 0);
-    const housed = Math.min(total, room);
+    const housed = this.housedIn(hall, total);
     byId('hall-country').textContent = country ? `${country.name} (${country.nick})` : '';
     byId('hall-pop').textContent = String(total);
     byId('hall-pop-word').textContent = peopleWord(total);
@@ -2315,12 +2329,26 @@ export class GameUi {
     }
   }
 
-  /** The population counter at the top: how many people the player's country has. */
+  /** The population counters at the top: how many people the player's country has, and how many of them live in homes. */
   private showPopulation(): void {
     const n = this.game.me ? population() : 0;
     const text = String(n);
     if (this.popCount.textContent !== text) this.popCount.textContent = text;
     this.popButton.setAttribute('aria-label', `Населення: ${n} ${peopleWord(n)}. Відкрити ратушу`);
+    const hall = this.game.myHall;
+    const housed = hall ? this.housedIn(hall, n) : 0;
+    const shown = `${housed}/${n}`;
+    if (this.housedCount.textContent !== shown) {
+      this.housedCount.textContent = shown;
+      this.housedButton.setAttribute('aria-label', `Живуть у домівках: ${housed} з ${n}. Відкрити ратушу`);
+      this.housedButton.title = `Живуть у домівках: ${housed} з ${n}`;
+    }
+  }
+
+  /** How many of a country's `total` people have a home: a cell of a home each, the rest live in the town hall. */
+  private housedIn(hall: Hall, total: number): number {
+    const room = layoutOf(this.game.zonesOf(hall)).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) : 0), 0);
+    return Math.min(total, room);
   }
 
   /** The banner while a working building's bounds show: what lies within them. */
@@ -2598,7 +2626,7 @@ export class GameUi {
     road.innerHTML =
       `<span class="build-art">${ROAD_ART}</span><span class="build-name">Дорога</span>` +
       '<span class="build-price free">Безкоштовно</span>' +
-      `<span class="build-note">Ви позначаєте шлях, люди витоптують його в дорогу (${TREADS} проходів на клітинку). Дерева на шляху зрубають будівельники.</span>`;
+      `<span class="build-note">Ви креслите шлях, будівельники прокладають дорогу: ${ROAD_MINUTES} на клітинку, а дерева на шляху спершу зрубають.</span>`;
     road.addEventListener('click', () => {
       this.closeModal(this.buildModal);
       this.setZoneMode(ROAD);

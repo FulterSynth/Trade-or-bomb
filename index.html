@@ -13,8 +13,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-C-Qmwweg.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DfLSyQz3.css">
+    <script type="module" crossorigin src="./assets/index-IHDojToh.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DkEZXYqy.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -29,6 +29,15 @@
           <path d="M5.8 18.6c0.6-3.4 3.1-5.5 6.2-5.5s5.6 2.1 6.2 5.5z" fill="#ffffff" />
         </svg>
         <span id="pop-count">0</span>
+      </button>
+      <button type="button" class="pop housed" id="housed" title="Живуть у домівках" aria-label="Живуть у домівках" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <circle cx="12" cy="12" r="11" fill="#3f9e48" />
+          <path d="M6.2 12.4L12 7.2l5.8 5.2" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M8.2 11.6h7.6v5.8H8.2z" fill="#ffffff" />
+          <path d="M11 13.8h2v3.6h-2z" fill="#3f9e48" />
+        </svg>
+        <span id="housed-count">0/0</span>
       </button>
     </div>
 
@@ -50,6 +59,13 @@
     </section>
 
     <div class="dock" id="dock" hidden>
+      <button type="button" class="zone-button gather-button" id="zone-gather" data-zone="10" aria-pressed="false" title="Видобуток: виділіть клітинки, з яких добувати" aria-label="Видобуток ресурсів">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="3.5" stroke-width="2.2" stroke-dasharray="3.6 3.2" />
+          <path d="M8.6 16.2l5.6-6.4" stroke-width="2.2" />
+          <path d="M12.4 8.6l2.6-1.9c1.5 0.4 2.6 1.5 2.9 3l-2.3 1.9z" fill="currentColor" stroke-width="1.2" />
+        </svg>
+      </button>
       <button type="button" class="build-open" id="build-open" title="Будівництво" aria-label="Будівництво">
         <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true">
           <path d="M12 4.5v15M4.5 12h15" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" />

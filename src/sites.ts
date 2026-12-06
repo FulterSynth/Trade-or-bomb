@@ -1,6 +1,6 @@
 import { planHomes } from './homes';
 import { cellAt } from './routes';
-import { BUILD_CELL, MAX_CREW, SOW_FIELD, TILL_FIELD } from './work';
+import { BUILD_CELL, BUILD_ROAD, MAX_CREW, SOW_FIELD, TILL_FIELD } from './work';
 import {
   farmOf,
   FIELD,
@@ -13,6 +13,7 @@ import {
   homeRoom,
   type Layout,
   RESIDENTIAL,
+  ROAD,
   ROAD_PLAN,
   SAWMILL,
   SAWMILL_PLAN,
@@ -21,13 +22,13 @@ import {
   type ZoneGrid,
 } from './zones';
 
-// The work a country's ground calls for: buildings to put up, fields to till
-// and sow, and ground to clear of trees and of things lying on it before
-// anything is built, tilled or trodden there. Shared by the people at work
-// (people.ts) and the reckoning of what they did while nobody watched
-// (offline.ts).
+// The work a country's ground calls for: buildings to put up, road to lay,
+// fields to till and sow, and ground to clear of trees and of things lying
+// on it before anything is built, laid or tilled there. Shared by the people
+// at work (people.ts) and the reckoning of what they did while nobody
+// watched (offline.ts).
 
-export type SiteKind = 'home' | 'farm' | 'sawmill' | 'field' | 'sow' | 'clear';
+export type SiteKind = 'home' | 'farm' | 'sawmill' | 'field' | 'sow' | 'road' | 'clear';
 
 /** A piece of work on the ground. */
 export interface SitePlan {
@@ -63,10 +64,10 @@ export const siteKey = (kind: SiteKind, anchor: number, w = 1, h = 1) => `${kind
  * The work on a hall's ground: planned farms and sawmills to build; homes
  * for whoever has none among `people`, on open residential plots (`plot`),
  * those already under way (`going`) kept while they are still needed;
- * fields of built farms to till or to sow; planned road with trees
- * (`trees`) or things (`things`) on it to clear, and warehouse ground with
- * trees on it (the things there stay). `seed` decides how people pair up
- * into households.
+ * fields of built farms to till or to sow; planned road to lay, a builder a
+ * cell (whatever grows or lies on it cleared off first); and warehouse
+ * ground with trees (`trees`) on it to clear (the things there stay).
+ * `seed` decides how people pair up into households.
  */
 export function planSites(
   zones: ZoneGrid | null,
@@ -74,7 +75,6 @@ export function planSites(
   people: number,
   plot: (i: number) => boolean,
   trees: (i: number) => number,
-  things: (i: number) => number,
   seed: number,
   going: { anchor: number; w: number; h: number; progress: number }[] = [],
 ): SitePlan[] {
@@ -89,7 +89,7 @@ export function planSites(
   const free = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const kind = zones ? zones[i] : 0;
-    if (kind === ROAD_PLAN && (trees(i) || things(i))) add('clear', i, 1, 1, 0, 2);
+    if (kind === ROAD_PLAN) add('road', i, 1, 1, BUILD_ROAD, 1);
     else if (kind === WAREHOUSE) {
       if (!trees(i)) continue;
       add('clear', i, 1, 1, 0, 2);
@@ -132,6 +132,8 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan): CellChange[] {
       return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 2 }];
     case 'sawmill':
       return [{ index: site.anchor, from: SAWMILL_PLAN, to: SAWMILL }];
+    case 'road':
+      return [{ index: site.anchor, from: ROAD_PLAN, to: ROAD }];
     case 'home':
       return (footprint(site.anchor, site.w, site.h) ?? []).map((i) => ({
         index: i,

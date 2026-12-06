@@ -6,7 +6,7 @@ import { planSites, siteChanges, siteKey, type SitePlan } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { standing } from './trees';
 import type { Quotas } from './stores';
-import { CHOP_TREE, jobCounts, type Jobs, PACE, SOW_FIELD } from './work';
+import { BUILD_ROAD, CHOP_TREE, jobCounts, type Jobs, PACE, SOW_FIELD } from './work';
 import { WAY_ROAD, wayFell, wayTrees } from './ways';
 import {
   type Building,
@@ -15,7 +15,6 @@ import {
   FIELD_TO_SOW,
   keepsTrees,
   layoutOf,
-  ROAD,
   ROAD_PLAN,
   sawReach,
   SLOTS,
@@ -29,20 +28,19 @@ import {
 // people live through the last few minutes of it step by step (see
 // Town.goOn), but walking every step of every person for hours would take
 // far too long, so for anything before that their browser reckons what got
-// done meanwhile, job by job: builders clear the ground and build, the
-// workers of farms till, sow a seed at a time (from where it lies or from
-// wild wheat) and cut the ripe wheat, the wheat grows, sawmills' workers fell,
-// carriers stack things in the warehouses, and everyone treads the planned
-// road. It keeps to the rules the people themselves follow (what gets built
-// first, where things go down, that a full yard stops the work) in steps of
-// a few seconds of work, and stops as soon as there is nothing left to do.
+// done meanwhile, job by job: builders clear the ground, build and lay the
+// planned road (past the border too), the workers of farms till, sow a seed
+// at a time (from where it lies or from wild wheat) and cut the ripe wheat,
+// the wheat grows, sawmills' workers fell, free workers gather what was
+// marked, and carriers stack things in the warehouses. It keeps to the rules
+// the people themselves follow (what gets built first, where things go
+// down, that a full yard stops the work) in steps of a few seconds of work,
+// and stops as soon as there is nothing left to do.
 
 /** The longest time away that is caught up on: a week. */
 export const MAX_AWAY = 7 * 24 * 3600;
 /** Share of a builder's or farm worker's time spent at work, the rest walking to it. */
 const EFF = 0.75;
-/** Cells of planned road one person treads into road a second, on average. */
-const TREAD_RATE = 0.005;
 /** Seconds to pick something up, and to put it down. */
 const HANDLE = 1;
 /** Most milliseconds the reckoning may take; whatever is left after that is not caught up on. */
@@ -117,7 +115,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const felled = away.felled ? away.felled.slice() : new Uint8Array(ZONE_CELLS);
   const stock = new Stock();
   if (away.items) stock.items = away.items.slice();
-  const [idle, carriers, builders, workers] = jobCounts(away.people, away.jobs);
+  const [, carriers, builders, workers] = jobCounts(away.people, away.jobs);
   const total = Math.max(0, Math.min(seconds, MAX_AWAY));
   const tick = Math.max(5, Math.min(60, total / 3000));
   const dcs = new Int8Array(ZONE_CELLS);
@@ -159,7 +157,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** Seconds of building done on each site whose ground is clear. */
   const built = new Map<string, number>();
   let dirty = true;
-  let treadBank = 0;
 
   const refresh = () => {
     dirty = false;
@@ -172,7 +169,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const going = sites
       .filter((s) => s.kind === 'home' && built.has(siteKey(s.kind, s.anchor, s.w, s.h)))
       .map((s) => ({ ...s, progress: (built.get(siteKey(s.kind, s.anchor, s.w, s.h)) ?? 0) / s.seconds }));
-    sites = planSites(zones, layout, away.people, away.flat, trees, things, away.seed, going);
+    sites = planSites(zones, layout, away.people, away.flat, trees, away.seed, going);
     // Builders start from the town hall: the nearest work first.
     sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door));
     // Workers fill the slots building by building.
@@ -220,6 +217,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
   /** Puts `budget` seconds of work into a site: how many it took (none when nothing can be done there now). */
   const workOn = (site: SitePlan, budget: number): number => {
+    // Road laid already this step.
+    if (site.kind === 'road' && zones[site.anchor] !== ROAD_PLAN) return 0;
     const key = siteKey(site.kind, site.anchor, site.w, site.h);
     let bank = (banks.get(key) ?? 0) + budget;
     let did = false;
@@ -257,7 +256,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       changed.zones = true;
       built.delete(key);
       banks.delete(key);
-      dirty = true;
+      // A cell of road laid changes nothing else the work depends on (its ground was clear already): the others carry on.
+      if (site.kind !== 'road') dirty = true;
       return budget;
     }
     banks.set(key, did ? bank : 0);
@@ -299,11 +299,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (used) busy = true;
     }
 
-    // Builders left with time to spare fell the trees on road past the border, nearest the town hall first: near home they carry the logs back, further out they leave them by the road and go on to the next.
+    // Builders left with time to spare work on road past the border, nearest the town hall first: they fell its trees (near home they carry the logs back, further out they leave them by the road), then lay it cell by cell.
     if (hands > 1e-6 && ways && wayPlan.length) {
       let bank = (banks.get('ways') ?? 0) + hands;
       let did = false;
       for (const k of wayPlan) {
+        if (ways.values[k] === WAY_ROAD) continue;
         let stop = false;
         while (wayTrees(ways.values[k]) > 0) {
           const x = ways.cells[k][0] + 0.5;
@@ -333,6 +334,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           }
         }
         if (stop) break;
+        did = true;
+        const cost = BUILD_ROAD + wayDist(k) / (5 * PACE);
+        if (bank < cost) break;
+        bank -= cost;
+        ways.values[k] = WAY_ROAD;
+        changed.ways = true;
       }
       banks.set('ways', did ? bank : 0);
       if (did) busy = true;
@@ -531,38 +538,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       banks.set('carry', did ? bank : 0);
       if (did) busy = true;
     }
-
-    // Planned road clear of trees and things is trodden into road, nearest the town hall first.
-    const road = () => {
-      let best = -1;
-      let bestD = Infinity;
-      for (let i = 0; i < ZONE_CELLS; i++) {
-        if (zones[i] !== ROAD_PLAN || trees(i) || things(i)) continue;
-        const d = dist(i, away.door);
-        if (d < bestD) {
-          bestD = d;
-          best = i;
-        }
-      }
-      return best;
-    };
-    // Past the border too, once its trees are down: builders and those with no job walk out there.
-    const wayRoad = () => (ways && idle + builders > 0 ? (wayPlan.find((k) => ways.values[k] !== WAY_ROAD && wayTrees(ways.values[k]) === 0) ?? -1) : -1);
-    if (away.people > 0 && (road() >= 0 || wayRoad() >= 0)) {
-      busy = true;
-      treadBank += away.people * h * TREAD_RATE;
-      for (let i = road(); treadBank >= 1 && i >= 0; i = road()) {
-        treadBank -= 1;
-        zones[i] = ROAD;
-        changed.zones = true;
-        dirty = true;
-      }
-      for (let k = wayRoad(); treadBank >= 1 && k >= 0; k = wayRoad()) {
-        treadBank -= 1;
-        ways!.values[k] = WAY_ROAD;
-        changed.ways = true;
-      }
-    } else treadBank = 0;
 
     if (!busy) break;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();

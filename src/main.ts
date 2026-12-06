@@ -97,7 +97,6 @@ function readPalette(): Palette {
     desert: color('--map-desert'),
     tundra: color('--map-tundra'),
     hover: color('--map-hover'),
-    selected: color('--map-selected'),
   };
 }
 
