@@ -207,8 +207,11 @@ export class TreeLayer {
 
   /**
    * Draws the trees over the screen, `zoom` device pixels per cell, faded by
-   * `alpha`; paints missing pictures until `until` (performance.now()).
-   * Returns true when some are still to be painted.
+   * `alpha`; paints missing pictures for as long as there is until `until`
+   * (performance.now()) when it starts, the time drawing those already
+   * painted takes aside (on a big screen that alone could use it all up, and
+   * the last pictures would never get painted). Returns true when some are
+   * still to be painted.
    */
   draw(
     ctx: CanvasRenderingContext2D,
@@ -247,6 +250,7 @@ export class TreeLayer {
     ctx.imageSmoothingEnabled = true;
     const size = n * zoom;
     let waiting = false;
+    let budget = until - performance.now();
     for (const { tx, ty } of todo) {
       const wtx = wrapCol(tx * n) / n;
       const key = `${scale}/${wtx}/${ty}`;
@@ -263,9 +267,11 @@ export class TreeLayer {
           }
           continue;
         }
-        if (performance.now() < until) {
+        if (budget > 0) {
+          const started = performance.now();
           tile = this.paint(scale, wtx, ty, deps, halls, tile);
           this.tiles.set(key, tile);
+          budget -= performance.now() - started;
         } else {
           waiting = true;
           if (!tile) {

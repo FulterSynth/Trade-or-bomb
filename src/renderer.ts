@@ -10,6 +10,7 @@ import {
   drawArea,
   drawBadges,
   drawFarms,
+  drawFelling,
   drawFields,
   drawHall,
   drawHomes,
@@ -66,7 +67,7 @@ import { JEEP_SIZE, SEATS } from './jeep';
 import { PERSON_RADIUS, type TownView } from './people';
 import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
-import { MAX_TREES, treeCount, woodCover } from './trees';
+import { MAX_TREES, type Tree, treeCount, treesOn, woodCover } from './trees';
 import { tilesInView } from './view-tiles';
 import { CHUNK_CELLS, chunkCorner, WAY_CHUNK, WAY_R, WAY_ROAD, wayAtCell, type WayChunks } from './ways';
 import {
@@ -151,7 +152,6 @@ export interface Palette {
   desert: Rgb;
   tundra: Rgb;
   hover: Rgb;
-  selected: Rgb;
 }
 
 /** Below this zoom (CSS pixels per cell) town halls are too small to draw; the overlay marks countries instead. */
@@ -235,9 +235,11 @@ export function hallsInView<T extends { col: number; row: number; reach?: number
 
 /**
  * Checksums of what the towns in view show on the ground: `now` of the
- * things lying about (and just where), the wheat by its stage and the hall's
- * door, which show at once when they change; `soon` of work under way, in
- * steps a sixty-fourth apart, which may wait a moment (see SLOW_MS).
+ * things lying about (what lies on each cell), the wheat by its stage and
+ * the hall's door, which show at once when they change; `soon` of work under
+ * way, in steps a sixty-fourth apart, and of just where each thing lies
+ * (people walking by push them about all the time), which may wait a moment
+ * (see SLOW_MS): the whole ground is drawn again each time.
  */
 export function groundSums(views: Map<string, TownView>): { now: number; soon: number } {
   let h = 0x811c9dc5;
@@ -260,24 +262,29 @@ export function groundSums(views: Map<string, TownView>): { now: number; soon: n
       mix(i);
       mix(step(share));
     }
-    mix(-1);
-  }
-  soon = h;
-  h = 0x811c9dc5;
-  for (const view of views.values()) {
-    mix(view.door);
-    const { items, things, crops } = view;
+    const { items, things } = view;
     for (let i = 0; i < items.length; i++) {
       const v = items[i];
       if (!v) continue;
-      mix(i);
-      mix(v);
       for (let k = 0, n = itemCount(v); k < n; k++) {
         const at = i * STACK + k;
         mix(Math.round(things.px[at] * 64));
         mix(Math.round(things.py[at] * 64));
         mix(Math.round(things.pa[at] * 16));
       }
+    }
+    mix(-1);
+  }
+  soon = h;
+  h = 0x811c9dc5;
+  for (const view of views.values()) {
+    mix(view.door);
+    const { items, crops } = view;
+    for (let i = 0; i < items.length; i++) {
+      const v = items[i];
+      if (!v) continue;
+      mix(i);
+      mix(v);
     }
     for (let i = 0; i < crops.plants.length; i++) {
       if (!crops.plants[i] && !crops.units[i]) continue;
@@ -325,6 +332,8 @@ export class MapRenderer {
   private frame = 0;
   /** Which side each town hall's door is on, worked out from the land around it. */
   private readonly doors = new Map<string, { col: number; row: number; version: number; side: Side }>();
+  /** Trees on a cell, worked out again for each tree being felled. */
+  private readonly fellTrees: Tree[] = [];
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -405,8 +414,6 @@ export class MapRenderer {
       palette,
       scene.halls,
       scene.roofs,
-      selected?.col ?? -1,
-      selected?.row ?? -1,
       this.land.version,
       preview?.col ?? -1,
       preview?.row ?? -1,
@@ -427,7 +434,7 @@ export class MapRenderer {
       this.groundSoon = sums.soon;
       this.groundAt = started;
       this.ctx = this.ground;
-      this.drawGround(camera, selected, palette, scene, halls, views, started, scale, zoom, X, Y, near);
+      this.drawGround(camera, palette, scene, halls, views, started, scale, zoom, X, Y, near);
     }
 
     // Over it, everyone where they are now, and what follows the pointer.
@@ -437,19 +444,20 @@ export class MapRenderer {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (views.size) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs);
     if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
+    if (views.size && camera.zoom >= TREES_MIN_ZOOM) this.drawFelling(views, zoom, scale, near, Y);
     if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
     if (scene.reach) this.drawReach(scene.reach, zoom, scale, near, Y);
     if (scene.fertility?.length) this.drawFertility(scene.fertility, zoom, scale, near, Y);
     if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
     if (scene.ghost) this.drawGhost(scene.ghost, zoom, scale, near, Y);
+    // The cell tapped (its card shows below) keeps a light frame, as the cell under the pointer has.
+    if (selected) this.outline(near(selected.col), Y(selected.row), zoom, scale, 2.5, css(palette.hover, 0.95));
     if (hover) this.outline(near(hover.col), Y(hover.row), zoom, scale, 2, css(palette.hover, 0.85));
-    if (selected) this.outline(near(selected.col), Y(selected.row), zoom, scale, 3, css(palette.selected));
   }
 
   /** The map under the people: land, grid, trees, countries, their zones and buildings, borders and town halls. */
   private drawGround(
     camera: Camera,
-    selected: Cell | null,
     palette: Palette,
     scene: Scene,
     halls: HallDraw[],
@@ -508,10 +516,6 @@ export class MapRenderer {
         ctx.fillStyle = css(outer, 0.5);
         ctx.fillRect(x - HALF * zoom, y - HALF * zoom, HALL_SIZE * zoom, HALL_SIZE * zoom);
       }
-    }
-    if (selected) {
-      ctx.fillStyle = css(palette.selected, 0.35);
-      ctx.fillRect(near(selected.col), Y(selected.row), zoom, zoom);
     }
     if (camera.zoom >= HALLS_MIN_ZOOM) {
       for (const hall of halls) {
@@ -623,13 +627,16 @@ export class MapRenderer {
     }
     todo.sort((a, b) => a.d - b.d);
 
-    const until = performance.now() + BUDGET_MS;
+    // Time for painting pictures, the time drawing those already painted takes aside (see TreeLayer.draw).
+    let budget = BUDGET_MS;
     let waiting = false;
     for (const { tx, ty, start } of todo) {
       let piece = this.pieces.get(`${step}/${tx}/${ty}`);
       if (!piece || piece.stale) {
-        if (performance.now() < until) {
+        if (budget > 0) {
+          const painted = performance.now();
           piece = this.paint(step, tx, ty, Math.min(PIECE, across - tx * PIECE), Math.min(PIECE, down - ty * PIECE), piece);
+          budget -= performance.now() - painted;
         } else {
           // Out of time this frame: an out-of-date picture, or a coarser one, stands in until the next.
           waiting = true;
@@ -1203,6 +1210,26 @@ export class MapRenderer {
       }
     }
     drawBadges(this.ctx, badges, scale);
+  }
+
+  /** Over each tree being felled, how far along it is: a little bar over its crown. */
+  private drawFelling(views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const { width, height } = this.canvas;
+    const trees = this.fellTrees;
+    for (const view of views.values()) {
+      for (const [cell, { share, trees: standing }] of view.felling) {
+        const col = cell % GRID_COLS;
+        const row = Math.floor(cell / GRID_COLS);
+        const x0 = near(col);
+        const y0 = Y(row);
+        if (x0 < -zoom || y0 < -zoom || x0 > width + zoom || y0 > height + zoom) continue;
+        const byte = this.land.byte(col, row);
+        const n = treesOn(col, row, byte, treeCount(col, row, byte), standing, trees);
+        // The last of the trees standing there goes first (see treesOn).
+        const t = n > 0 ? trees[n - 1] : null;
+        drawFelling(this.ctx, x0 + (t ? t.x : 0.5) * zoom, y0 + (t ? t.y - t.r : 0.2) * zoom, zoom, scale, share);
+      }
+    }
   }
 
   /** Where a working building works: its cells and the building, outlined. */

@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { frontOf } from '../src/buildings';
-import { TERRITORY_R2 } from '../src/config';
+import { GRID_COLS, TERRITORY_R2 } from '../src/config';
 import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STACK, WHEAT } from '../src/items';
 import { type Crops, decodeCrops, GROW_SECONDS, noCrops, WILD_REGROW } from '../src/crops';
 import type { GatherGrid } from '../src/gather';
 import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
 import type { Point } from '../src/buildings';
 import { type CaughtUp, catchUp } from '../src/offline';
-import { setCrowd, Town, type TownData } from '../src/people';
+import { BUILD_ROAD, CHOP_TREE, setCrowd, Town, type TownData } from '../src/people';
 import { cellAt, cellIndex, COST_ITEMS, groundOf, route, underHall } from '../src/routes';
 import { STORE_GROUND } from '../src/stock';
 import { CLEARING } from '../src/trees';
@@ -135,13 +135,13 @@ function liveTown(
   return { town, state, resync: () => town.sync(data(), ++version) };
 }
 
-/** Road past the border planned on cells (with the trees standing on each), chunk by chunk as stored. */
-function planWays(cells: { col: number; row: number; trees?: number }[]): WayChunks {
+/** Road past the border planned on cells (with the trees standing on each), or laid already, chunk by chunk as stored. */
+function planWays(cells: { col: number; row: number; trees?: number; laid?: boolean }[]): WayChunks {
   const ways = new Map<number, Uint8Array>();
-  for (const { col, row, trees } of cells) {
+  for (const { col, row, trees, laid } of cells) {
     const id = chunkId(col, row);
     if (!ways.has(id)) ways.set(id, new Uint8Array(CHUNK_CELLS));
-    ways.get(id)![inChunk(col, row)] = wayPlanned(trees ?? 0);
+    ways.get(id)![inChunk(col, row)] = laid ? WAY_ROAD : wayPlanned(trees ?? 0);
   }
   return ways;
 }
@@ -184,7 +184,8 @@ describe('things on the ground', () => {
     expect(site.every((i) => town.treesAt(i) === 3)).toBe(true);
     let felledFirst = true;
     let worst = 0;
-    run(town, T0, 600, () => {
+    // Twelve trees of three minutes each, two builders (one a cell at a time), then the home.
+    run(town, T0, 6 * CHOP_TREE + 600, () => {
       const things = count(town);
       worst = Math.max(worst, things.lying + things.carried - state.cut.length);
       // Nothing is built while a tree still stands there.
@@ -212,7 +213,7 @@ describe('things on the ground', () => {
     const store = [at(1004, 496), at(1005, 496)];
     const { town, state } = liveTown(zones, { build: 2 });
     expect(store.every((i) => town.treesAt(i) === 3)).toBe(true);
-    let now = run(town, T0, 240);
+    let now = run(town, T0, 3 * CHOP_TREE + 240);
     expect(store.map((i) => state.felled[i])).toEqual([3, 3]);
     const settled = count(town);
     expect(settled.lying).toBe(6);
@@ -279,7 +280,7 @@ describe('things on the ground', () => {
     }
     const before = items.reduce((n, v) => n + itemCount(v), 0);
     const { town, state, resync } = liveTown(zones, { work: 2 }, { items, staff: new Map([[anchor, 2]]), felled });
-    let now = run(town, T0, 240);
+    let now = run(town, T0, CHOP_TREE + 240);
     // Two trees felled, their logs laid down by the sawmill, and nothing more.
     expect(state.cut).toHaveLength(2);
     const lying = count(town).lying;
@@ -290,7 +291,7 @@ describe('things on the ground', () => {
     state.zones = applyZones(state.zones, hall, { col0: 994, row0: 504, col1: 997, row1: 507 }, WAREHOUSE, false, code);
     state.jobs = { transport: 2, work: 2 };
     resync();
-    run(town, now, 300);
+    run(town, now, 3 * CHOP_TREE + 300);
     expect(state.cut.length).toBeGreaterThan(4);
     const after = count(town);
     expect(after.lying + after.carried).toBe(before + state.cut.length);
@@ -311,7 +312,7 @@ describe('things on the ground', () => {
     expect(yard.length).toBeGreaterThan(8);
     const { town, state } = liveTown(zones, { work: 2 }, { staff: new Map([[anchor, 2]]) });
     let lost = 0;
-    run(town, T0, 300, () => {
+    run(town, T0, 6 * CHOP_TREE + 300, () => {
       const things = count(town);
       if (things.lying + things.carried !== state.cut.length) lost++;
     });
@@ -347,7 +348,8 @@ describe('things on the ground', () => {
     items[at(996, 503)] = itemValue(SEED, 3);
     const { town, state, resync } = liveTown(zones, { work: 2 }, { staff: new Map([[anchor, 2]]), items });
     expect(town.wildCount).toBe(0);
-    let now = run(town, T0, 360);
+    // Nine trees on three wooded field cells, a worker a cell at a time.
+    let now = run(town, T0, 6 * CHOP_TREE + 360);
     expect(zoneCount(state.zones, FIELD_TILLED)).toBe(6);
     // The three wooded field cells had their trees felled, and the logs lie about.
     expect(state.cut).toHaveLength(9);
@@ -443,7 +445,21 @@ describe('things on the ground', () => {
     expect(town.freeWorkers()).toBe(0);
     let now = run(town, T0, 5);
     expect(town.freeWorkers()).toBe(2);
-    now = run(town, now, 240);
+    // Three minutes a tree: a felling under way shows how far along it is, over the tree.
+    let shown = 0;
+    let most = 0;
+    now = run(town, now, 6 * CHOP_TREE + 240, (t) => {
+      const felling = town.view(t).felling;
+      shown = Math.max(shown, felling.size);
+      for (const { share, trees } of felling.values()) {
+        most = Math.max(most, share);
+        expect(trees).toBeGreaterThan(0);
+      }
+    });
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThanOrEqual(2);
+    expect(most).toBeGreaterThan(0.95);
+    expect(most).toBeLessThanOrEqual(1);
     // All nine trees of the marked cells are down, and no other tree.
     expect(state.cut.length).toBe(9);
     expect(state.cut.every((i) => marked.includes(i))).toBe(true);
@@ -460,6 +476,51 @@ describe('things on the ground', () => {
       expect(Math.hypot(col - 1004.5, row - 496.5)).toBeLessThan(5);
     }
     void now;
+  });
+
+  it('a worker gathers a marked cell whole before starting on the next', () => {
+    const gather = new Uint8Array(ZONE_CELLS);
+    const marked = [at(1004, 496), at(1006, 496)];
+    for (const i of marked) gather[i] = LOG;
+    const { town, state } = liveTown(new Uint8Array(ZONE_CELLS), { work: 1 }, { gather });
+    run(town, T0, 6 * CHOP_TREE + 240);
+    expect(state.cut).toHaveLength(6);
+    // Three trees of one cell, then three of the other.
+    expect(new Set(state.cut.slice(0, 3)).size).toBe(1);
+    expect(new Set(state.cut.slice(3)).size).toBe(1);
+    expect(state.cut[0]).not.toBe(state.cut[3]);
+  });
+
+  it('a tree half felled stays half felled: whoever comes back to it carries on, and the page keeps it', () => {
+    const gather = new Uint8Array(ZONE_CELLS);
+    const cell = at(1004, 496);
+    gather[cell] = LOG;
+    const { town, state, resync } = liveTown(new Uint8Array(ZONE_CELLS), { work: 1 }, { gather });
+    const [col, row] = colRow(cell);
+    const felling = (t: number) => town.view(t).felling.get(row * GRID_COLS + col)?.share ?? 0;
+    let now = T0;
+    for (let k = 0; k < 4000 && felling(now) < 0.5; k++) now = run(town, now, 0.1);
+    const half = felling(now);
+    expect(half).toBeGreaterThanOrEqual(0.5);
+    expect(state.cut).toHaveLength(0);
+    // Off to carry things for a while: the work done on the tree stays.
+    state.jobs = { transport: 1 };
+    resync();
+    now = run(town, now, 30);
+    expect(felling(now)).toBeCloseTo(half, 5);
+    // The page keeps it too, and takes it up again when it opens.
+    const saved = town.state()!;
+    expect(saved.felling).toEqual([[cell, expect.closeTo(half * CHOP_TREE, 1)]]);
+    const again = new Town(hall, true, code, () => {}, { grown: woodsGrown, felled: () => {} }, { saved: () => saved });
+    again.sync({ zones: state.zones, jobs: state.jobs, founded: OLD, felled: state.felled, items: null, gather: state.gather, clock: saved.at - 1000, ready: true }, 0);
+    again.advance(saved.at + 100);
+    again.advance(saved.at + 200);
+    expect(again.view(saved.at + 200).felling.get(row * GRID_COLS + col)?.share).toBeCloseTo(half, 2);
+    // Back to work: the rest of the tree, not a whole one again.
+    state.jobs = { work: 1 };
+    resync();
+    now = run(town, now, (1 - half) * CHOP_TREE + 40);
+    expect(state.cut).toEqual([cell]);
   });
 
   it('workers in no slot gather seed from the wild wheat marked to gather once: the marks go, and it is not gathered again when grown back', () => {
@@ -497,7 +558,14 @@ describe('things on the ground', () => {
     let town!: Town;
     const probe = { zones: new Uint8Array(ZONE_CELLS), jobs: { work: 1 }, founded: OLD, felled: new Uint8Array(ZONE_CELLS), items: null, staff: null } satisfies TownData;
     let data: TownData = probe;
-    town = new Town(south, true, () => 1, () => {}, { grown: () => 1, felled: () => {} }, {
+    // What is felled goes into the data, as the database would have it.
+    const felled = (index: number) => {
+      const next = (data.felled ?? new Uint8Array(ZONE_CELLS)).slice();
+      next[index]++;
+      data = { ...data, felled: next };
+      town.sync(data, 0);
+    };
+    town = new Town(south, true, () => 1, () => {}, { grown: () => 1, felled }, {
       onGather: (grid) => {
         marks.push(grid);
         data = { ...data, gather: grid };
@@ -515,7 +583,7 @@ describe('things on the ground', () => {
     gather[cell] = LOG;
     data = { ...probe, gather };
     town.sync(data, 0);
-    const now = run(town, T0, 60);
+    const now = run(town, T0, CHOP_TREE + 60);
     // The tree is down, the wild wheat picked, and the mark has gone (seed next once the tree was down).
     expect(town.treesAt(cell)).toBe(0);
     expect(town.resourceAt(cell).ready).toBe(false);
@@ -533,15 +601,24 @@ describe('things on the ground', () => {
     expect([logs, seeds]).toEqual([1, 1]);
   });
 
-  it('builders fell the trees on road planned past the border, carry the logs home, and it is trodden into road', () => {
+  it('builders fell the trees on road planned past the border, carry the logs home, and lay it a cell a minute', () => {
     // North of the hall out of the country (17 to 22 cells away), and two cells of it in the woods.
     const open = [17, 18, 19, 20, 21, 22].map((n) => ({ col: 1000, row: 500 - n }));
     const wooded = [1004, 1005].map((col) => ({ col, row: 482, trees: 3 }));
     const { town, state } = liveTown(new Uint8Array(ZONE_CELLS), { build: 2 }, { ways: planWays([...open, ...wooded]) });
     let farthest = 0;
-    run(town, T0, 900, () => {
+    let laying = 0;
+    let felling = 0;
+    // Six trees of three minutes each and eight cells of a minute each, for two builders.
+    run(town, T0, 3 * CHOP_TREE + 4 * BUILD_ROAD + 600, (t) => {
       for (const p of town.snapshot()) farthest = Math.max(farthest, -p.y);
+      const view = town.view(t);
+      laying = Math.max(laying, view.wayProgress.size);
+      felling = Math.max(felling, view.felling.size);
     });
+    // The work showed as it went.
+    expect(laying).toBeGreaterThan(0);
+    expect(felling).toBeGreaterThan(0);
     // People went out of the country.
     expect(farthest).toBeGreaterThan(18);
     // The six trees on it are down, stored with the road, and their logs lie at home.
@@ -553,11 +630,29 @@ describe('things on the ground', () => {
       const [dc, dr] = cellAt(i);
       expect(dc * dc + dr * dr).toBeLessThanOrEqual(TERRITORY_R2);
     }
-    // The open part was walked into road.
-    expect(open.filter(({ col, row }) => wayAtCell(state.ways, col, row) === WAY_ROAD).length).toBeGreaterThanOrEqual(4);
+    // All of it was laid.
+    expect([...open, ...wooded].every(({ col, row }) => wayAtCell(state.ways, col, row) === WAY_ROAD)).toBe(true);
   });
 
-  it('road goes on as far as it is planned: builders clear it and people tread it all the way', () => {
+  it('road past the border half laid stays half laid when the page opens again', () => {
+    const road = [17, 18, 19].map((n) => ({ col: 1000, row: 500 - n }));
+    const { town, state } = liveTown(new Uint8Array(ZONE_CELLS), { build: 1 }, { ways: planWays(road) });
+    const shown = (t: Town, now: number) => Math.max(0, ...t.view(now).wayProgress.values());
+    let now = T0;
+    for (let k = 0; k < 4000 && shown(town, now) < 0.5; k++) now = run(town, now, 0.1);
+    const half = shown(town, now);
+    expect(half).toBeGreaterThanOrEqual(0.5);
+    expect(half).toBeLessThan(0.6);
+    const saved = town.state()!;
+    expect(saved.outLaid).toHaveLength(1);
+    const again = new Town(hall, true, code, () => {}, { grown: woodsGrown, felled: () => {} }, { saved: () => saved });
+    again.sync({ zones: state.zones, jobs: state.jobs, founded: OLD, felled: state.felled, items: null, ways: state.ways, clock: saved.at - 1000, ready: true }, 0);
+    again.advance(saved.at + 100);
+    again.advance(saved.at + 200);
+    expect(shown(again, saved.at + 200)).toBeCloseTo(half, 2);
+  });
+
+  it('road goes on as far as it is planned: builders clear it and lay it all the way', () => {
     // From the border straight north to 70 cells from the hall, far past where people walk off the road.
     const road: { col: number; row: number; trees?: number }[] = [];
     for (let dr = 17; dr <= 70; dr++) road.push({ col: 1000, row: 500 - dr });
@@ -578,8 +673,9 @@ describe('things on the ground', () => {
   });
 
   it('people out on road that is taken away come home', () => {
-    const road: { col: number; row: number }[] = [];
-    for (let dr = 17; dr <= 70; dr++) road.push({ col: 1000, row: 500 - dr });
+    // Laid as far as 50 cells out, and planned on from there.
+    const road: { col: number; row: number; laid: boolean }[] = [];
+    for (let dr = 17; dr <= 70; dr++) road.push({ col: 1000, row: 500 - dr, laid: dr < 50 });
     const { town, state, resync } = liveTown(new Uint8Array(ZONE_CELLS), { build: 3 }, { ways: planWays(road) });
     let now = T0;
     const out = () => Math.max(...town.snapshot().map((p) => -p.y));
@@ -591,12 +687,17 @@ describe('things on the ground', () => {
     for (const p of town.snapshot()) expect(Math.hypot(p.x, p.y)).toBeLessThan(Math.sqrt(TERRITORY_R2) + 17);
   });
 
-  it('builders clear the trees off planned road, and then it is trodden into road', () => {
-    const road = [];
+  it('builders clear the trees off planned road, and then lay it, a cell a minute', () => {
+    const road: { col: number; row: number }[] = [];
     for (let col = 1003; col <= 1006; col++) road.push({ col, row: 498 });
     const zones = applyRoads(null, hall, road, false, code).grid;
     const { town, state } = liveTown(zones, { build: 2 });
-    run(town, T0, 900);
+    let laidFirst = false;
+    // Twelve trees of three minutes each, two builders (one a cell): no cell is road while a tree stands on it.
+    run(town, T0, 6 * CHOP_TREE + 2 * BUILD_ROAD + 300, () => {
+      for (const { col, row } of road) if (state.zones[at(col, row)] === ROAD && state.felled[at(col, row)] < 3) laidFirst = true;
+    });
+    expect(laidFirst).toBe(false);
     expect(road.every(({ col, row }) => state.felled[at(col, row)] === 3)).toBe(true);
     expect(zoneCount(state.zones, ROAD)).toBe(4);
     expect(zoneCount(state.zones, ROAD_PLAN)).toBe(0);
@@ -644,7 +745,9 @@ describe('time away', () => {
     zones = applyZones(zones, hall, { col0: 994, row0: 504, col1: 997, row1: 507 }, WAREHOUSE, false, code);
     const after = away(zones, { transport: 1, work: 2 }, 3600, { staff: new Map([[anchor, 2]]) });
     const felled = after.felled.reduce((n, v) => n + v, 0);
-    expect(felled).toBeGreaterThan(40);
+    // Two workers, three minutes a tree: at most forty in an hour.
+    expect(felled).toBeGreaterThan(30);
+    expect(felled).toBeLessThanOrEqual((2 * 3600) / CHOP_TREE);
     // Every log is somewhere, most of them in the warehouse.
     expect(total(after.items)).toBe(felled);
     let kept = 0;
@@ -667,7 +770,7 @@ describe('time away', () => {
     }
   });
 
-  it('builders clear and build homes, farm workers till, sow, cut and sow again, and planned road is trodden', () => {
+  it('builders clear and build homes, farm workers till, sow, cut and sow again, and builders lay the planned road', () => {
     let zones = applyZones(null, hall, { col0: 1004, row0: 496, col1: 1005, row1: 497 }, RESIDENTIAL, false, code);
     zones = applyFarm(zones, hall, 990, 502, true, code)!;
     const farm = at(990, 502);
@@ -735,7 +838,24 @@ describe('time away', () => {
     expect(total(none.items)).toBe(0);
   });
 
-  it('builders fell the trees on road past the border, carrying the logs home from near it, and it is trodden into road', () => {
+  it('only builders lay road over the time away, a minute a cell', () => {
+    const road = [];
+    for (let col = 993; col <= 999; col++) road.push({ col, row: 507 });
+    const zones = applyRoads(null, hall, road, false, code).grid;
+    // Nobody to build: it stays a plan, however long the people are away.
+    const none = away(zones, { transport: 2, work: 2 }, 3600);
+    expect(zoneCount(none.zones, ROAD_PLAN)).toBe(7);
+    expect(none.changed.zones).toBe(false);
+    // One builder lays a cell a minute or so, the nearest the town hall first.
+    const some = away(zones, { build: 1 }, 4 * BUILD_ROAD);
+    const laid = zoneCount(some.zones, ROAD);
+    expect(laid).toBeGreaterThanOrEqual(2);
+    expect(laid).toBeLessThanOrEqual(4);
+    const all = away(zones, { build: 1 }, 3600);
+    expect(zoneCount(all.zones, ROAD)).toBe(7);
+  });
+
+  it('builders fell the trees on road past the border, carrying the logs home from near it, and lay it', () => {
     // Near the border (logs carried home), and on to 60 cells from the hall (wood left by the road).
     const cells: Point[] = [];
     const values: number[] = [];
@@ -811,7 +931,7 @@ describe('time away', () => {
     caught = null;
     run(town, T0 + 600_000, 1);
     expect(caught).toBeNull();
-    // With road planned, the next long gap treads it.
+    // With road planned, the next long gap lays it.
     const road = [];
     for (let col = 993; col <= 996; col++) road.push({ col, row: 507 });
     town.sync({ ...data, zones: applyRoads(zones, hall, road, false, code).grid, ready: true }, 0);
@@ -819,7 +939,7 @@ describe('time away', () => {
     expect(caught).not.toBeNull();
   });
 
-  it('the owner’s browser clears and treads road far past the border over the time away, and stores it chunk by chunk', () => {
+  it('the owner’s browser clears and lays road far past the border over the time away, and stores it chunk by chunk', () => {
     // 17 to 80 cells north of the hall, through woods near the border and far out.
     const road: { col: number; row: number; trees?: number }[] = [];
     for (let dr = 17; dr <= 80; dr++) road.push({ col: 1000, row: 500 - dr });
@@ -928,13 +1048,15 @@ describe('crowds', () => {
     const perStep = (performance.now() - t) / 200;
     console.log(`400 people: ${perStep.toFixed(2)} ms a step`);
     expect(perStep).toBeLessThan(8);
-    // Nobody stands on anybody.
+    // Nobody out of doors stands on anybody (in a crowded town hall they may, hidden under its roof).
     const drawn = town.drawn();
+    const inside = town.snapshot().map((p) => p.inside);
     let overlaps = 0;
     for (let a = 0; a < drawn.length; a++) {
-      for (let b = a + 1; b < drawn.length; b++) if (Math.hypot(drawn[a][0] - drawn[b][0], drawn[a][1] - drawn[b][1]) < 0.05) overlaps++;
+      if (inside[a]) continue;
+      for (let b = a + 1; b < drawn.length; b++) if (!inside[b] && Math.hypot(drawn[a][0] - drawn[b][0], drawn[a][1] - drawn[b][1]) < 0.05) overlaps++;
     }
-    expect(overlaps).toBeLessThan(40);
+    expect(overlaps).toBeLessThan(30);
   });
 });
 

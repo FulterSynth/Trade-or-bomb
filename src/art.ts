@@ -1627,6 +1627,10 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
 const ROAD_EDGE = '#a39274';
 const ROAD_TOP = '#e3d8c0';
 const ROAD_FAR = '#9c8b6c';
+/** Planned road, a plan for the builders: barely there, with a dashed line along it. */
+const PLAN_ALPHA = 0.2;
+const PLAN_FAR_ALPHA = 0.2;
+const PLAN_LINE = '#4d4233';
 
 /** A road cell on screen, with the sides (bits: 1 north, 2 east, 4 south, 8 west) that lead on to road or the hall's square. */
 export interface RoadSpot {
@@ -1656,8 +1660,9 @@ function roadShape(cells: RoadSpot[], cell: number, width: number, rounded: bool
 }
 
 /**
- * Roads: built road, and planned road waiting to be trodden, drawn faint and
- * filling in as it is built (`progress`).
+ * Roads: built road, and planned road waiting for the builders, drawn as a
+ * see-through plan (the road's shape barely tinted, a dashed line along its
+ * middle) that fills in as it is laid (`progress`).
  * Each cell draws a middle and an arm to every side that leads on, so roads
  * join up as they are laid.
  */
@@ -1668,21 +1673,54 @@ export function drawRoads(ctx: CanvasRenderingContext2D, built: RoadSpot[], plan
     ctx.fillStyle = ROAD_FAR;
     if (built.length) ctx.fill(roadShape(built, cell, width, false));
     if (planned.length) {
-      ctx.globalAlpha = 0.4;
+      ctx.globalAlpha = PLAN_FAR_ALPHA;
       ctx.fill(roadShape(planned, cell, width, false));
       ctx.globalAlpha = 1;
     }
     return;
   }
   if (planned.length) {
-    ctx.globalAlpha = 0.45;
-    ctx.fillStyle = ROAD_EDGE;
-    ctx.fill(roadShape(planned, cell, 0.62 * cell, true));
+    ctx.globalAlpha = PLAN_ALPHA;
     ctx.fillStyle = ROAD_TOP;
-    ctx.fill(roadShape(planned, cell, 0.5 * cell, true));
+    ctx.fill(roadShape(planned, cell, 0.62 * cell, true));
     ctx.globalAlpha = 1;
+    // The plan's middle line, dashed.
+    const line = new Path2D();
+    for (const { x, y, sides } of planned) {
+      const mx = x + cell / 2;
+      const my = y + cell / 2;
+      if (!sides) {
+        line.moveTo(mx - cell * 0.2, my);
+        line.lineTo(mx + cell * 0.2, my);
+        continue;
+      }
+      if (sides & 1) {
+        line.moveTo(mx, my);
+        line.lineTo(mx, y);
+      }
+      if (sides & 2) {
+        line.moveTo(mx, my);
+        line.lineTo(x + cell, my);
+      }
+      if (sides & 4) {
+        line.moveTo(mx, my);
+        line.lineTo(mx, y + cell);
+      }
+      if (sides & 8) {
+        line.moveTo(mx, my);
+        line.lineTo(x, my);
+      }
+    }
+    ctx.save();
+    ctx.strokeStyle = PLAN_LINE;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = Math.max(scale, 0.05 * cell);
+    ctx.setLineDash([0.14 * cell, 0.11 * cell]);
+    ctx.lineCap = 'butt';
+    ctx.stroke(line);
+    ctx.restore();
   }
-  // Road being built shows more solid as the work goes on.
+  // Road being laid shows more solid as the work goes on.
   for (const p of planned) {
     if (p.progress <= 0) continue;
     ctx.globalAlpha = p.progress;
@@ -1698,6 +1736,31 @@ export function drawRoads(ctx: CanvasRenderingContext2D, built: RoadSpot[], plan
   ctx.fillStyle = ROAD_TOP;
   ctx.fill(roadShape(built, cell, 0.5 * cell, true));
 }
+
+/**
+ * How far a tree is felled: a little bar over its crown, its middle at x and
+ * its bottom at y (device pixels), `cell` device pixels per cell.
+ */
+export function drawFelling(ctx: CanvasRenderingContext2D, x: number, y: number, cell: number, scale: number, share: number): void {
+  const w = Math.max(20 * scale, 0.7 * cell);
+  const h = Math.max(5 * scale, 0.11 * cell);
+  const left = x - w / 2;
+  const top = y - h - 2 * scale;
+  ctx.beginPath();
+  roundRect(ctx, left - scale, top - scale, w + 2 * scale, h + 2 * scale, (h + 2 * scale) / 2);
+  ctx.fillStyle = 'rgba(32, 28, 22, 0.72)';
+  ctx.fill();
+  const done = Math.max(0, Math.min(1, share)) * w;
+  if (done > 0.5) {
+    ctx.beginPath();
+    roundRect(ctx, left, top, Math.max(h, done), h, h / 2);
+    ctx.fillStyle = FELL_COLOR;
+    ctx.fill();
+  }
+}
+
+/** The bar of a tree being felled. */
+const FELL_COLOR = '#f0b44c';
 
 /** A layer to draw the jeep on while it fades in or out. */
 let jeepLayer: HTMLCanvasElement | null = null;
