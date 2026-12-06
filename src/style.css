@@ -6,7 +6,6 @@
   --map-desert: #ead49a;
   --map-tundra: #dfe8e3;
   --map-hover: #ffffff;
-  --map-selected: #f2606b;
 
   /* No backdrop blur under panels: on iPhones it is worked out again every frame the map under it moves. */
   --ui-bg: rgba(255, 255, 255, 0.96);
@@ -198,6 +197,13 @@ body {
   outline-offset: 2px;
 }
 
+/* Under it: how many of the people live in homes (the rest live in the town hall). */
+.pop.housed {
+  gap: 6px;
+  padding: 4px 13px 4px 6px;
+  font-size: 15px;
+}
+
 .hint.gone {
   opacity: 0;
   transform: translateX(-50%) translateY(-8px);
@@ -248,12 +254,13 @@ body {
   background: var(--map-tundra);
 }
 
+/* The cell tapped: a quiet tag, as its frame on the map is. */
 .badge {
   margin-left: auto;
   padding: 2px 10px;
   border-radius: 999px;
-  background: var(--ui-accent);
-  color: var(--ui-accent-text);
+  background: var(--ui-chip);
+  color: var(--ui-muted, var(--ui-text));
   font-size: 12px;
   font-weight: 800;
 }
@@ -397,6 +404,11 @@ body {
 
 .zone-button[data-zone='2'] {
   --zone: #2f7bd6;
+}
+
+/* Marking cells to gather from: brown, as the marks are on the map. */
+.zone-button.gather-button {
+  --zone: #6f4321;
 }
 
 .zone-button:hover {
@@ -1238,9 +1250,9 @@ body.has-banner .hint {
     bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px);
   }
 
-  /* Below the population counter, which a country adds under the brand. */
+  /* Below the population counters, which a country adds under the brand. */
   body.has-country .banner {
-    top: calc(max(16px, env(safe-area-inset-top)) + 104px);
+    top: calc(max(16px, env(safe-area-inset-top)) + 142px);
   }
 
   .build-card {
@@ -1262,6 +1274,27 @@ body.has-banner .hint {
   body.placing-farm .dock .zone-button,
   body.placing-farm .dock .build-open {
     display: none;
+  }
+
+  /* Four tools and «Готово» side by side on a narrow phone. */
+  .dock {
+    gap: 6px;
+  }
+
+  .zone-button,
+  .tool-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .build-open {
+    width: 52px;
+    height: 52px;
+  }
+
+  .done-button {
+    height: 44px;
+    padding: 0 14px 0 11px;
   }
 
   .brand {

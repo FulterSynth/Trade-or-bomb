@@ -23,10 +23,10 @@ export const MAX_PEOPLE = 999;
 export const BUILD_CELL = 15;
 export const TILL_FIELD = 10;
 export const SOW_FIELD = 3;
-/** Seconds of one person's work to fell a tree. */
-export const CHOP_TREE = 10;
-/** Steps onto a cell of planned road that tread it into road. */
-export const TREADS = 6;
+/** Seconds of one person's work to fell a tree, which gives one log. */
+export const CHOP_TREE = 180;
+/** Seconds of one builder's work to lay a cell of road, once its ground is clear. */
+export const BUILD_ROAD = 60;
 /** Most builders on one building site. */
 export const MAX_CREW = 4;
 /** Walking pace out of doors, in cells a second. */

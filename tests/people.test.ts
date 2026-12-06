@@ -6,6 +6,7 @@ import { jeepAt, planJeep } from '../src/jeep';
 import {
   BASE_PEOPLE,
   BUILD_CELL,
+  BUILD_ROAD,
   BUILDING,
   CHOP_TREE,
   HALL,
@@ -235,7 +236,7 @@ describe('people', () => {
     expect(jumps.worst).toBeLessThan(0.25);
   });
 
-  it('tread planned road into road and build only the homes people need, then live in them', () => {
+  it('lay planned road and build only the homes people need, then live in them', () => {
     let zones = applyZones(null, hall, { col0: 994, row0: 504, col1: 995, row1: 505 }, RESIDENTIAL, false, code);
     const road = [];
     for (let col = 994; col <= 1004; col++) road.push({ col, row: 503 });
@@ -323,21 +324,26 @@ describe('people', () => {
     expect(viewer.view(T0 + 60_000).homeSites.some((s) => s.progress > 0)).toBe(true);
   });
 
-  it('tread planned road into road just by walking it, with nobody given a job', () => {
+  it('lay planned road only as builders, a cell a minute, its progress showing as it goes', () => {
     const road = [];
     for (let col = 995; col <= 1003; col++) road.push({ col, row: 504 });
     const zones = applyRoads(null, hall, road, false, code).grid;
-    const { town, state } = liveTown(zones, null);
-    let now = run(town, T0, 30);
-    // Steps on it show as road being trodden, before it is road.
+    // Walking it does not make it road: with nobody given a job it stays a plan.
+    const idle = liveTown(zones, null);
+    run(idle.town, T0, 200);
+    expect(zoneCount(idle.state.zones, ROAD_PLAN)).toBe(road.length);
+    // One builder lays it a cell at a time, a minute each, and the cell being laid shows how far along it is.
+    const { town, state } = liveTown(zones, { build: 1 });
     const seen = new Map<number, number>();
-    now = run(town, now, 30, (t) => {
+    let now = run(town, T0, 100, (t) => {
       for (const [i, share] of town.view(t).progress) if (zones[i] === ROAD_PLAN) seen.set(i, Math.max(seen.get(i) ?? 0, share));
     });
     expect(seen.size).toBeGreaterThan(0);
-    run(town, now, 400);
+    expect(zoneCount(state.zones, ROAD)).toBe(1);
+    now = run(town, now, (road.length - 1) * BUILD_ROAD + 40);
     expect(zoneCount(state.zones, ROAD)).toBe(road.length);
     expect(zoneCount(state.zones, ROAD_PLAN)).toBe(0);
+    void now;
   });
 
   it('keep to roads when they have somewhere to be', () => {
