@@ -11,10 +11,10 @@ import type { Marker } from './overlay';
 import type { HallDraw, Scene } from './renderer';
 import { BUILD_CELL, BUILD_ROAD, BUILDING, CHOP_TREE, type Jobs, jobCounts, population, type Post, Sim, SOW_FIELD, TILL_FIELD, type Town, type TownData, type TownState, TRANSPORT, WORKERS } from './people';
 import { ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, SEED, STACK, WHEAT } from './items';
-import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf } from './gather';
-import { newStoreId, storeCells, storeIds, type StoreData } from './stores';
-import { BROADLEAF, type Tree, treeCount, wrapCol } from './trees';
-import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, wayAtCell, type WayEdit, wayReach } from './ways';
+import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachOf } from './gather';
+import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
+import { BROADLEAF, type Tree, treeCount, wildWheat, wrapCol } from './trees';
+import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
 import {
   applyFarm,
@@ -364,6 +364,13 @@ export interface Owner {
   inner: string;
   /** The cell is under the country's town hall. */
   onHall: boolean;
+}
+
+/** What the info panel says of a cell: what is on it (null: bare land or water, as the map shows), more about it, and whose it is (null: nobody's). */
+export interface CellInfo {
+  what: string | null;
+  detail: string | null;
+  owner: Owner | null;
 }
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -948,7 +955,7 @@ export class GameUi {
     else if (mode === FIELD_MODE) erase = isField(here);
     else if (mode === SOW_MODE) erase = here === FIELD_TO_SOW || here === FIELD_SOWN;
     else if (mode === STORE_MODE) erase = here === WAREHOUSE;
-    else if (mode === GATHER_MODE) erase = (this.game.gatherOf(hall)?.[zoneIndex(hall, cell.col, cell.row)] ?? 0) !== 0;
+    else if (mode === GATHER_MODE) erase = (this.game.gatherOf(hall)?.[reachOf(hall, cell.col, cell.row)] ?? 0) !== 0;
     else erase = inZone(here, mode as 1 | 2);
     this.dragZone = { start: cell, end: cell, erase, cells: [cell] };
     this.updateBanner();
@@ -1034,7 +1041,7 @@ export class GameUi {
     const after = this.gatherAfterDrag(hall, drag);
     this.view.refresh();
     if (after === before || (!before && !after.some((v) => v !== 0))) {
-      if (!drag.erase) this.toast('Тут немає дерев чи дикої пшениці своєї країни, щоб позначити.', true);
+      if (!drag.erase) this.toast(`Тут немає дерев чи дикої пшениці, до яких дійдуть ваші люди: у своїй країні або до ${WALK_BEYOND} клітинок за кордоном, не в чужій країні й не на дорозі.`, true);
       return;
     }
     if (!this.game.gatherReady) {
@@ -1122,8 +1129,13 @@ export class GameUi {
   /** Road after a drag: within the country (in its zones) and past the border (chunk by chunk), and how many cells were planned in all. */
   private roadsAfterDrag(hall: Hall, drag: { erase: boolean; cells: Cell[] }): { grid: ZoneGrid; edit: WayEdit; added: number } {
     const inner = applyRoads(this.game.zonesOf(hall), hall, drag.cells, drag.erase, this.lookup.code);
-    // Trees on the land as loaded in full; until then a cell cannot take road (-1).
-    const trees = (col: number, row: number) => (this.land.isDetailed(col, row) ? treeCount(wrapCol(col), row, this.land.byte(col, row)) : -1);
+    // Trees on the land as loaded in full (less those felled there by gatherers); until then a cell cannot take road (-1).
+    const felled = this.game.felledOf(hall);
+    const trees = (col: number, row: number) => {
+      if (!this.land.isDetailed(col, row)) return -1;
+      const g = reachOf(hall, col, row);
+      return Math.max(0, treeCount(wrapCol(col), row, this.land.byte(col, row)) - (g >= 0 && isOut(g) ? (felled?.[g] ?? 0) : 0));
+    };
     const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, trees, (col, row) => this.foreignLand(hall, col, row));
     return { grid: inner.grid, edit: outer, added: inner.added + outer.added };
   }
@@ -1578,7 +1590,7 @@ export class GameUi {
    * holds of each kind, what still lies about for the carriers to bring in,
    * and the tools to make it bigger or mark another one. A tap on its room
    * opens the split of it: a slider per kind of thing sets the room kept for
-   * it (a cell at a time), the rest takes anything.
+   * it (a place at a time), the rest takes anything.
    */
   private showStore(hall: Hall, country: Country, anchor: number): void {
     const mine = hall.uid === this.game.user?.uid;
@@ -1595,7 +1607,7 @@ export class GameUi {
     let kept = 0;
     for (const kind of KNOWN_ITEMS) {
       held += use.count[kind] ?? 0;
-      kept += quotas?.get(kind) ?? 0;
+      kept += quotaCells(quotas?.get(kind) ?? 0);
     }
     this.placeTitle.textContent = numbers.length > 1 ? `Склад ${numbers.indexOf(id) + 1}` : 'Склад';
     this.placeSub.textContent = `${cells} ${cellsWord(cells)} · ${country.name} (${country.nick})`;
@@ -1614,12 +1626,12 @@ export class GameUi {
       const q = quotas?.get(kind) ?? 0;
       const n = use.count[kind] ?? 0;
       const look = ITEM_LOOKS[kind];
-      const note = q ? `Відведено ${q * STACK} ${placesWord(q * STACK)} (${q} ${cellsWord(q)}).` : 'Окремого місця немає: лежать на вільному.';
+      const note = quotaNote(q);
       const slider =
         split && mine
-          ? `<output class="job-value" data-value="${kind}">${q * STACK}</output>` +
-            `<div class="job-track"><div class="job-meter" data-meter="${kind}" style="width:${use.cells ? ((100 * q) / use.cells).toFixed(1) : 0}%"></div>` +
-            `<input type="range" min="0" max="${use.cells}" step="1" value="${q}" data-kind="${kind}" aria-label="Місце під ${ITEM_TITLES[kind].toLowerCase()}"></div>`
+          ? `<output class="job-value" data-value="${kind}">${q}</output>` +
+            `<div class="job-track"><div class="job-meter" data-meter="${kind}" style="width:${room ? ((100 * q) / room).toFixed(1) : 0}%"></div>` +
+            `<input type="range" min="0" max="${room}" step="1" value="${q}" data-kind="${kind}" aria-label="Місце під ${ITEM_TITLES[kind].toLowerCase()}"></div>`
           : '';
       rows.push(
         `<div class="place-row${slider ? ' quota-row' : ''}" style="--job:${look.color}"><span class="job-icon" aria-hidden="true">${look.icon}</span>` +
@@ -1630,7 +1642,7 @@ export class GameUi {
       const free = Math.max(0, use.cells - kept);
       rows.push(
         `<div class="place-row"><div class="place-text"><strong data-free>Під будь-що: ${free * STACK} ${placesWord(free * STACK)}</strong>` +
-          `<span>${mine ? 'Повзунком відведіть місце кожному ресурсу, по клітинці (' + STACK + ' місць): тоді кожен має своє місце, і склад не забивається одним. ' : ''}Що вже лежить, лишається, доки його не заберуть.</span></div></div>`,
+          `<span>${mine ? 'Повзунком відведіть місце кожному ресурсу, по одному місцю (на клітинці їх ' + STACK + ', і клітинка тоді вся під цей ресурс): тоді кожен має своє місце, і склад не забивається одним. ' : ''}Що вже лежить, лишається, доки його не заберуть.</span></div></div>`,
       );
     }
     const loose = town?.stores().loose ?? [];
@@ -1667,18 +1679,20 @@ export class GameUi {
     this.slideUntil = performance.now() + 1500;
     const kind = Number(input.dataset.kind);
     const quotas = this.game.storesOf(hall)?.quotas.get(id);
+    // The others' room in whole cells: what they keep is theirs, a part cell too.
     let others = 0;
-    for (const k of KNOWN_ITEMS) if (k !== kind) others += Number(body.querySelector<HTMLInputElement>(`input[data-kind="${k}"]`)?.value ?? quotas?.get(k) ?? 0);
-    const q = Math.max(0, Math.min(Number(input.value), cells - others));
+    for (const k of KNOWN_ITEMS) if (k !== kind) others += quotaCells(Number(body.querySelector<HTMLInputElement>(`input[data-kind="${k}"]`)?.value ?? quotas?.get(k) ?? 0));
+    const room = cells * STACK;
+    const q = Math.max(0, Math.min(Math.round(Number(input.value)), (cells - others) * STACK));
     input.value = String(q);
     const value = body.querySelector<HTMLElement>(`[data-value="${kind}"]`);
-    if (value) value.textContent = String(q * STACK);
+    if (value) value.textContent = String(q);
     const meter = body.querySelector<HTMLElement>(`[data-meter="${kind}"]`);
-    if (meter) meter.style.width = `${cells ? (100 * q) / cells : 0}%`;
+    if (meter) meter.style.width = `${room ? (100 * q) / room : 0}%`;
     const note = body.querySelector<HTMLElement>(`[data-note="${kind}"]`);
-    if (note) note.textContent = q ? `Відведено ${q * STACK} ${placesWord(q * STACK)} (${q} ${cellsWord(q)}).` : 'Окремого місця немає: лежать на вільному.';
+    if (note) note.textContent = quotaNote(q);
     const free = body.querySelector<HTMLElement>('[data-free]');
-    const left = Math.max(0, cells - others - q);
+    const left = Math.max(0, cells - others - quotaCells(q));
     if (free) free.textContent = `Під будь-що: ${left * STACK} ${placesWord(left * STACK)}`;
   }
 
@@ -1892,11 +1906,17 @@ export class GameUi {
     }
   }
 
-  /** A cell of the player's own country with trees or wild wheat on it (or marked to gather), to open its window; null for any other. */
+  /**
+   * A cell of the player's own country, or past its border where its people
+   * walk, with trees or wild wheat on it (or marked to gather), to open its
+   * window; null for any other.
+   */
   private resourceAt(cell: Cell): { hall: Hall; index: number } | null {
     const hall = this.game.myHall;
-    if (!hall || ownerOf(this.game.halls.values(), cell.col, cell.row)?.key !== hall.key) return null;
-    const index = zoneIndex(hall, cell.col, cell.row);
+    if (!hall) return null;
+    const owner = ownerOf(this.game.halls.values(), cell.col, cell.row);
+    if (owner && owner.key !== hall.key) return null;
+    const index = reachOf(hall, cell.col, cell.row);
     const town = this.sim.peek(hall.key);
     if (index < 0 || !gatherable(index) || !town) return null;
     const res = town.resourceAt(index);
@@ -1915,21 +1935,23 @@ export class GameUi {
     const res = town?.resourceAt(i) ?? { trees: 0, wild: false, ready: false };
     const marks = this.game.gatherOf(hall);
     const marked = (marks?.[i] ?? 0) !== 0;
+    const out = isOut(i);
     this.placeTitle.textContent = res.trees > 0 ? 'Дерева' : res.wild ? 'Дика пшениця' : 'Видобуток';
-    this.placeSub.textContent = `${country.name} (${country.nick})${marked ? ' · позначено для видобутку' : ''}`;
+    this.placeSub.textContent = `${out ? 'За кордоном · нічия земля' : `${country.name} (${country.nick})`}${marked ? ' · позначено для видобутку' : ''}`;
+    const put = out ? 'несе додому й кладе на вільну землю країни' : 'кладе поруч';
     const rows: string[] = [];
     if (res.trees > 0) {
       rows.push(
         `<div class="place-row"><span class="job-icon" style="--job:#5b9e47" aria-hidden="true">${TREE_ICON}</span>` +
           `<div class="place-text"><strong>Дерев тут: ${res.trees}</strong>` +
-          `<span>Одне дерево дає одну колоду. Робітник рубає його ${CHOP_MINUTES} (над деревом видно, скільки лишилось) і кладе колоду поруч, звідти її заберуть транспортувальники.</span></div></div>`,
+          `<span>Одне дерево дає одну колоду. Робітник рубає його ${CHOP_MINUTES} (над деревом видно, скільки лишилось) і ${put} колоду, звідти її заберуть транспортувальники.</span></div></div>`,
       );
     }
     if (res.wild) {
       rows.push(
         `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[WHEAT].color}" aria-hidden="true">${WHEAT_ICON}</span>` +
           `<div class="place-text"><strong>Дика пшениця</strong>` +
-          `<span>Дає насінину за ${GATHER_SEED} с, потім відростає ${Math.round(WILD_REGROW / 60)} хв. ${res.ready ? 'Зараз можна збирати.' : 'Зараз відростає.'} Насінину кладуть поруч.</span></div></div>`,
+          `<span>Дає насінину за ${GATHER_SEED} с, потім відростає ${Math.round(WILD_REGROW / 60)} хв. ${res.ready ? 'Зараз можна збирати.' : 'Зараз відростає.'} Насінину робітник ${put}.</span></div></div>`,
       );
     }
     const free = town?.freeWorkers() ?? 0;
@@ -1937,7 +1959,7 @@ export class GameUi {
     rows.push(
       `<div class="place-row${!free && count ? ' alert' : ''}"><span class="job-icon" style="--job:${JOB_COLORS[WORKERS]}" aria-hidden="true">${SLOT_PERSON}</span>` +
         `<div class="place-text"><strong>Добувають: ${free} ${free === 1 ? 'робітник' : free >= 2 && free <= 4 ? 'робітники' : 'робітників'}</strong>` +
-        `<span>Позначену клітинку добувають повністю робітники, яких не поставили в робочу будівлю: зрубають усі дерева, зберуть дику пшеницю, і позначка зникне.${free ? '' : ' Зараз таких робітників немає: додайте людям роботу «Робітники» в ратуші.'} Позначено ${count} ${cellsWord(count)}.</span></div></div>`,
+        `<span>Позначену клітинку добувають повністю робітники, яких не поставили в робочу будівлю: зрубають усі дерева, зберуть дику пшеницю, і позначка зникне. За кордоном (до ${WALK_BEYOND} клітинок) теж: туди ходять і несуть добуте додому.${free ? '' : ' Зараз таких робітників немає: додайте людям роботу «Робітники» в ратуші.'} Позначено ${count} ${cellsWord(count)}.</span></div></div>`,
     );
     if (mine) {
       const can = res.trees > 0 || res.wild;
@@ -1970,7 +1992,7 @@ export class GameUi {
     const res = this.sim.peek(hall.key)?.resourceAt(i);
     const kind = act === 'mark' && res ? gatherKindOf(res.trees, res.wild) : 0;
     if (act === 'mark' && !kind) return;
-    const grid = (this.game.gatherOf(hall) ?? new Uint8Array(ZONE_CELLS)).slice();
+    const grid = (this.game.gatherOf(hall) ?? new Uint8Array(REACH_CELLS)).slice();
     grid[i] = kind;
     this.game.saveGather(hall, grid).then(
       () => {
@@ -1997,6 +2019,81 @@ export class GameUi {
     const country = hall && this.game.countryOf(hall);
     if (!country) return null;
     return { name: country.name, nick: country.nick, color: country.color, inner: country.inner ?? country.color, onHall: onHall !== null };
+  }
+
+  /**
+   * What is on a cell and whose it is: the town hall, a building, a zone,
+   * road, a field, a warehouse, trees, wild wheat and things lying there, and
+   * the country it belongs to. Past every border it is nobody's, road too
+   * (whoever laid it).
+   */
+  cellInfo(cell: Cell): CellInfo {
+    const { col, row } = cell;
+    const owner = this.ownerAt(cell);
+    if (owner?.onHall) return { what: 'Ратуша', detail: null, owner };
+    const notes: string[] = [];
+    let what: string | null = null;
+    let trees = 0;
+    let wild = false;
+    const mine = this.game.myHall;
+    const hall = owner ? ownerOf(this.game.halls.values(), col, row) : null;
+    if (hall) {
+      // In a country: what it built or marked there, and what grows and lies there as its people have it.
+      const grid = this.game.zonesOf(hall);
+      const i = zoneIndex(hall, col, row);
+      const z = grid && i >= 0 ? grid[i] : 0;
+      const town = this.sim.peek(hall.key);
+      if (z === WAREHOUSE) what = 'Склад';
+      else if (isField(z)) what = z === FIELD_SOWN ? 'Поле з пшеницею' : z === FIELD_TO_SOW ? 'Поле, засіяти' : z === FIELD_TILLED ? 'Оброблене поле' : 'Поле';
+      else if (isRoad(z)) what = z === ROAD ? 'Дорога' : 'Креслення дороги';
+      else if (grid && i >= 0) {
+        const layout = layoutOf(grid);
+        const k = layout.at[i];
+        const b = k >= 0 ? layout.buildings[k] : null;
+        if (b?.kind === 'home') what = homeName(b, this.lookup.code(col, row));
+        else if (b?.kind === 'shop') what = 'Крамниця';
+        else if (b) what = `${b.kind === 'farm' ? 'Ферма' : 'Лісопилка'}${b.planned ? ', будується' : ''}`;
+        else if (z === RESIDENTIAL) what = 'Житлова зона';
+        else if (z === COMMERCIAL) what = 'Комерційна зона';
+      }
+      if (town && i >= 0) {
+        const res = town.resourceAt(i);
+        trees = res.trees;
+        wild = res.wild;
+        const { kind, n } = town.thingsAt(i);
+        if (n) notes.push(`лежить ${itemsText(kind, n)}`);
+      }
+    } else if (this.land.isDetailed(col, row)) {
+      // Past every border: nobody's. Road laid there is too, whoever laid it.
+      const byte = this.land.byte(col, row);
+      const grown = byte % CODES ? treeCount(wrapCol(col), row, byte) : 0;
+      trees = grown;
+      for (const other of this.game.halls.values()) {
+        const v = wayAtCell(this.game.waysOf(other), col, row);
+        const felled = this.game.felledOf(other);
+        const g = felled ? reachOf(other, col, row) : -1;
+        if (g >= 0 && isOut(g)) trees = Math.min(trees, Math.max(0, grown - felled![g]));
+        if (!v) continue;
+        trees = Math.min(trees, wayTrees(v));
+        const country = this.game.countryOf(other);
+        what = v === WAY_ROAD ? 'Дорога' : 'Креслення дороги';
+        if (country) notes.push(`${v === WAY_ROAD ? 'проклала' : 'креслення'} ${country.name}`);
+      }
+      wild = !what && wildWheat(wrapCol(col), row, byte, grown);
+    }
+    if (trees > 0) {
+      if (!what) what = 'Ліс';
+      notes.unshift(`${trees} ${treesWord(trees)}`);
+    } else if (wild) {
+      if (!what) what = 'Дика пшениця';
+      else notes.push('дика пшениця');
+    }
+    if (mine && (!hall || hall.key === mine.key)) {
+      const g = reachOf(mine, col, row);
+      if (g >= 0 && this.game.gatherOf(mine)?.[g]) notes.push('позначено для видобутку');
+    }
+    const detail = notes.join(', ');
+    return { what, detail: detail ? detail[0].toUpperCase() + detail.slice(1) : null, owner };
   }
 
   /** Keeps the banner in step with the zoom; call when the camera moves. */
@@ -2752,6 +2849,15 @@ export class GameUi {
   }
 }
 
+/** Ukrainian word for trees after a number. */
+function treesWord(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'дерево';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'дерева';
+  return 'дерев';
+}
+
 /** What a home is called, by the land it stands on and its size: huts on grass, sandstone in the desert, ice in the tundra. */
 function homeName(b: Building, land: number): string {
   const one = b.w === 1 && b.h === 1;
@@ -2784,6 +2890,13 @@ function placesWord(n: number): string {
   if (d === 1 && dd !== 11) return 'місце';
   if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'місця';
   return 'місць';
+}
+
+/** What a warehouse window says of the room kept for a kind of thing (`q` places). */
+function quotaNote(q: number): string {
+  if (!q) return 'Окремого місця немає: лежать на вільному.';
+  const n = quotaCells(q);
+  return `Відведено ${q} ${placesWord(q)} (${n} ${cellsWord(n)}).`;
 }
 
 /** Ukrainian word for sacks after a number. */

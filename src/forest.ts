@@ -3,7 +3,8 @@ import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './c
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
 import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn, wheatTufts, wildWheat } from './trees';
-import { chunkId, wayAtCell, type WayChunks, wayTrees } from './ways';
+import { reachIndex } from './gather';
+import { chunkId, WAY_R, wayAtCell, type WayChunks, wayTrees } from './ways';
 import { keepsTrees, treeMask, ZONE_SIDE } from './zones';
 
 // The trees (and wild wheat), drawn close up. Painting thousands of little trees every frame
@@ -309,7 +310,8 @@ export class TreeLayer {
   private depsOf(col0: number, row0: number, n: number, halls: ForestHall[]): unknown[] {
     const deps: unknown[] = [];
     const mid = n / 2;
-    const reach = mid + R + 2;
+    // Trees felled past a border, where its people walk, count too.
+    const reach = mid + WAY_R + 2;
     // A picture with the cell around it is never wider than a chunk of road, so it lies on at most four of them.
     const top = Math.max(0, row0 - 1);
     const bottom = Math.min(GRID_ROWS - 1, row0 + n);
@@ -362,12 +364,18 @@ export class TreeLayer {
           inside = true;
           break;
         }
-        // Past every border: road laid there by any country, with the trees on it felled.
+        // Past every border: road laid there by any country, with the trees on it felled, and trees felled there by any country's gatherers.
         for (let k = 0; !inside && k < near.length; k++) {
-          const v = wayAtCell(near[k].ways, col, r);
-          if (!v) continue;
-          count = Math.min(count, wayTrees(v));
-          zoned = true;
+          const hall = near[k];
+          const v = wayAtCell(hall.ways, col, r);
+          if (v) {
+            count = Math.min(count, wayTrees(v));
+            zoned = true;
+            continue;
+          }
+          if (!hall.felled) continue;
+          const g = reachIndex(wrapDx(col - hall.col), r - hall.row);
+          if (g >= 0) count = Math.min(count, Math.max(0, grown - (hall.felled[g] ?? 0)));
         }
         if (wild && !zoned) {
           for (const [u, v] of wheatTufts(col, r)) painter.wheat((c - col0 + u) * scale, (r - row0 + v) * scale, 0.13 * scale, (u + v) * 7);

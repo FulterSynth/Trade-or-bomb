@@ -265,6 +265,25 @@ body {
   font-weight: 800;
 }
 
+.info-detail {
+  margin-top: 2px;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.info-detail[hidden] {
+  display: none;
+}
+
+/* Nobody's: past every border. */
+.info-owner.nobody {
+  color: var(--ui-muted);
+}
+
+.info-owner.nobody .owner-dot {
+  box-shadow: inset 0 0 0 2px var(--ui-border);
+}
+
 .info-coords {
   margin-top: 4px;
   font-weight: 700;

@@ -24,7 +24,7 @@ import { ADMIN_NICK, CHUNK_COLS, CHUNK_ROWS, CLAIM_CHUNK, MIN_HALL_DIST2 } from 
 import { nickToEmail } from '../src/nick';
 import { MAX_PEOPLE } from '../src/people';
 import { ITEM_KINDS, LOW, STACK } from '../src/items';
-import { GATHERED } from '../src/gather';
+import { GATHERED, REACH_CELLS } from '../src/gather';
 import { CHUNK_CELLS, WAY_ROAD } from '../src/ways';
 import { MAX_UNITS } from '../src/crops';
 import { MAX_STORES } from '../src/stores';
@@ -85,6 +85,9 @@ const zoneChars = `0-9a-${kindChar(ZONE_KINDS - 1)}`;
 const itemChars = `0a-${String.fromCharCode(96 + ITEM_KINDS * LOW)}A-${String.fromCharCode(64 + ITEM_KINDS * (STACK - LOW))}`;
 /** A string of one character per cell of a hall's square, of these characters. */
 const square = (chars: string) => `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[${chars}]+$/)`;
+/** The same, or one more character per cell past the border where the hall's people walk (see gather.ts). */
+const reach = (chars: string) =>
+  `newData.isString() && (newData.val().length === ${ZONE_CELLS} || newData.val().length === ${REACH_CELLS}) && newData.val().matches(/^[${chars}]+$/)`;
 
 /** What grows on a cell: '0' nothing, '1'-'9' growing, then a letter per thing left to cut on a ripe cell; and how many plants (the second character of each cell). */
 const cropChars = `0-9a-${String.fromCharCode(96 + MAX_UNITS)}`;
@@ -161,15 +164,16 @@ const rules = {
       },
     },
     // forest/<uid>/<hall key>: per cell of the square around the hall, how many
-    // of its trees were felled ('0'-'4'), by builders, farm hands and sawmill
-    // workers.
+    // of its trees were felled ('0'-'4'), by builders, farm hands, sawmill
+    // workers and gatherers; then, once any were felled there, the same for each
+    // cell past the border where its people walk (see gather.ts).
     forest: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $uid: {
         $hall: {
           '.write': ownHall,
-          '.validate': `${square('0-4')} && ${neverFewer}`,
+          '.validate': `${reach('0-4')} && ${neverFewer}`,
         },
       },
     },
@@ -214,14 +218,15 @@ const rules = {
     },
     // gather/<uid>/<hall key>: per cell of the square around the hall, what the
     // player marked to gather there: '0' nothing, '1' the trees for logs, '2'
-    // the wild wheat for seed.
+    // the wild wheat for seed; then, once any is marked there, the same for each
+    // cell past the border where its people walk (see gather.ts).
     gather: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $uid: {
         $hall: {
           '.write': ownHall,
-          '.validate': square(gatherChars),
+          '.validate': reach(gatherChars),
         },
       },
     },
@@ -244,7 +249,8 @@ const rules = {
     },
     // stores/<uid>/<hall key>: which warehouse each cell of warehouse ground
     // belongs to (cells: '0' none, '1'-'9', 'a'-'z' the warehouse), and the
-    // cells each warehouse keeps for a kind of thing (q/<warehouse>/k<kind>).
+    // room each warehouse keeps for a kind of thing (q/<warehouse>/p<kind>:
+    // places; k<kind>: whole cells, as kept before).
     stores: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
@@ -256,7 +262,8 @@ const rules = {
             $store: {
               '.validate': `$store.matches(/^[${storeChars}]$/)`,
               $kind: {
-                '.validate': `$kind.matches(/^k[1-${ITEM_KINDS}]$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= ${ZONE_CELLS}`,
+                // k<kind>: whole cells, as kept before; p<kind>: places, one thing each.
+                '.validate': `newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k[1-${ITEM_KINDS}]$/) && newData.val() <= ${ZONE_CELLS}) || ($kind.matches(/^p[1-${ITEM_KINDS}]$/) && newData.val() <= ${ZONE_CELLS * STACK}))`,
               },
             },
           },

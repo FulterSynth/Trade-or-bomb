@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { applyGather, decodeFelled, decodeGather, encodeFelled, encodeGather, gatherCount, gatherKindOf, isOut, REACH_CELLS, reachAt, reachIndex, reachOf, reachWay } from '../src/gather';
+import { LOG, SEED } from '../src/items';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from '../src/config';
 import { cellIndex, COST_ROAD, middle, route, smooth, type Space } from '../src/routes';
 import {
@@ -227,5 +229,60 @@ describe('road chunks of a hall', () => {
     expect(reach).toBeGreaterThanOrEqual(200);
     expect(reach).toBeLessThanOrEqual(200 + 2 * WAY_CHUNK);
     expect(wayReach(hall, null)).toBe(0);
+  });
+});
+
+describe('gathering past the border', () => {
+  it('a hall reaches its territory and the cells past its border where its people walk, each once', () => {
+    expect(REACH_CELLS).toBe(ZONE_CELLS + BEYOND_CELLS.length);
+    const seen = new Set<number>();
+    for (let dr = -WAY_R; dr <= WAY_R; dr++) {
+      for (let dc = -WAY_R; dc <= WAY_R; dc++) {
+        const g = reachIndex(dc, dr);
+        const d = dc * dc + dr * dr;
+        if (d <= TERRITORY_R2) expect(g).toBe(cellIndex(dc, dr));
+        else if (d <= WAY_R2) expect(isOut(g)).toBe(true);
+        else expect(g).toBe(-1);
+        if (g < 0) continue;
+        expect(seen.has(g)).toBe(false);
+        seen.add(g);
+        expect(reachAt(g)).toEqual([dc, dr]);
+        expect(wayAt(reachWay(g))).toEqual([dc, dr]);
+      }
+    }
+    // Across the date line too.
+    const hall = { col: 3, row: 900 };
+    expect(reachOf(hall, GRID_COLS - 15, 900)).toBe(reachIndex(-18, 0));
+    expect(reachOf(hall, 3, 900 + WAY_R + 1)).toBe(-1);
+  });
+
+  it('marks and felled trees are stored for the square alone until something past the border is in them', () => {
+    const marks = new Uint8Array(REACH_CELLS);
+    marks[cellIndex(3, 3)] = LOG;
+    expect(encodeGather(marks).length).toBe(ZONE_CELLS);
+    expect(decodeGather(encodeGather(marks))![cellIndex(3, 3)]).toBe(LOG);
+    const out = reachIndex(0, -20);
+    marks[out] = SEED;
+    expect(encodeGather(marks).length).toBe(REACH_CELLS);
+    const back = decodeGather(encodeGather(marks))!;
+    expect(back.length).toBe(REACH_CELLS);
+    expect(back[out]).toBe(SEED);
+    expect(decodeGather('0'.repeat(REACH_CELLS - 1))).toBeNull();
+    const felled = new Uint8Array(REACH_CELLS);
+    expect(encodeFelled(felled).length).toBe(ZONE_CELLS);
+    felled[out] = 2;
+    expect(decodeFelled(encodeFelled(felled))![out]).toBe(2);
+    // Stored before: the square alone reads as nothing felled past the border.
+    expect(decodeFelled('0'.repeat(ZONE_CELLS))!.length).toBe(REACH_CELLS);
+  });
+
+  it('a cell past the border can be marked only through what grows there', () => {
+    const hall = { col: 1000, row: 500 };
+    const grown = (g: number) => (isOut(g) && reachAt(g)[1] < -16 ? 3 : 0);
+    const grid = applyGather(null, hall, { col0: 995, row0: 470, col1: 1005, row1: 490 }, false, (g) => gatherKindOf(grown(g), false));
+    const marked = [...grid.keys()].filter((g) => grid[g]);
+    expect(marked.length).toBeGreaterThan(0);
+    expect(marked.every((g) => isOut(g) && grid[g] === LOG)).toBe(true);
+    expect(gatherCount(applyGather(grid, hall, { col0: 990, row0: 460, col1: 1010, row1: 499 }, true, () => 0))).toBe(0);
   });
 });

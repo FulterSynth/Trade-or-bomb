@@ -2,7 +2,7 @@ import { frontOf } from './buildings';
 import { TERRITORY_R2 } from './config';
 import { itemCount, itemKind, type Items, itemSpot, itemValue, STACK } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
-import type { Quotas } from './stores';
+import { quotaCells, type Quotas } from './stores';
 import { type Building, gapTo, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // Things lying on the ground of a country, per cell (see items.ts), and the
@@ -191,12 +191,12 @@ export class Stock {
     const quota = this.quotas.get(id);
     if (!quota || !quota.size) return true;
     const use = this.storeUse(id);
-    const own = quota.get(kind) ?? 0;
+    const own = quotaCells(quota.get(kind) ?? 0);
     if ((use.used[kind] ?? 0) < own) return true;
     let kept = 0;
-    for (const n of quota.values()) kept += n;
+    for (const n of quota.values()) kept += quotaCells(n);
     let over = 0;
-    for (let k = 1; k < use.used.length; k++) over += Math.max(0, (use.used[k] ?? 0) - (quota.get(k) ?? 0));
+    for (let k = 1; k < use.used.length; k++) over += Math.max(0, (use.used[k] ?? 0) - quotaCells(quota.get(k) ?? 0));
     return use.cells - kept - over > 0;
   }
 

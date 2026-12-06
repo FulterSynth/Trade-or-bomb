@@ -3,7 +3,7 @@ import { frontOf } from '../src/buildings';
 import { GRID_COLS, TERRITORY_R2 } from '../src/config';
 import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STACK, WHEAT } from '../src/items';
 import { type Crops, decodeCrops, GROW_SECONDS, noCrops, WILD_REGROW } from '../src/crops';
-import type { GatherGrid } from '../src/gather';
+import { type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
 import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
 import type { Point } from '../src/buildings';
 import { type CaughtUp, catchUp } from '../src/offline';
@@ -478,6 +478,34 @@ describe('things on the ground', () => {
     void now;
   });
 
+  it('workers in no slot walk past the border to fell the trees marked there, and bring the logs home', () => {
+    const gather = new Uint8Array(REACH_CELLS);
+    const out = [reachOf(hall, 1005, 482), reachOf(hall, 1006, 482)];
+    for (const g of out) gather[g] = LOG;
+    const { town, state } = liveTown(new Uint8Array(ZONE_CELLS), { work: 2 }, { gather, felled: new Uint8Array(REACH_CELLS) });
+    expect(out.every((g) => town.resourceAt(g).trees === 3)).toBe(true);
+    let now = run(town, T0, 5);
+    let seen = 0;
+    now = run(town, now, 4 * CHOP_TREE + 600, (t) => {
+      // The axe at work past the border shows over the tree there too.
+      for (const cell of town.view(t).felling.keys()) if (Math.floor(cell / GRID_COLS) === 482) seen++;
+    });
+    expect(seen).toBeGreaterThan(0);
+    expect(state.cut.length).toBe(6);
+    expect(state.cut.every((g) => out.includes(g))).toBe(true);
+    expect(out.every((g) => town.treesAt(g) === 0 && state.felled[g] === 3)).toBe(true);
+    expect(state.gather?.some((v) => v !== 0)).toBe(false);
+    // Every log is home: lying in the territory, or on its way there.
+    const { lying, carried, cells } = count(town);
+    expect(lying + carried).toBe(6);
+    expect(lying).toBeGreaterThan(0);
+    for (const i of cells) {
+      const [dc, dr] = cellAt(i);
+      expect(dc * dc + dr * dr).toBeLessThanOrEqual(TERRITORY_R2);
+    }
+    void now;
+  });
+
   it('a worker gathers a marked cell whole before starting on the next', () => {
     const gather = new Uint8Array(ZONE_CELLS);
     const marked = [at(1004, 496), at(1006, 496)];
@@ -712,10 +740,10 @@ describe('time away', () => {
     seconds: number,
     over: { items?: Items; staff?: Map<number, number>; people?: number; gather?: GatherGrid; wild?: Uint8Array } = {},
   ) {
-    const grown = new Uint8Array(ZONE_CELLS);
-    for (let i = 0; i < ZONE_CELLS; i++) {
-      const [dc, dr] = cellAt(i);
-      grown[i] = dc * dc + dr * dr <= TERRITORY_R2 ? woodsGrown(hall.col + dc, hall.row + dr) : 0;
+    const grown = new Uint8Array(REACH_CELLS);
+    for (let i = 0; i < REACH_CELLS; i++) {
+      const [dc, dr] = reachAt(i);
+      grown[i] = isOut(i) || dc * dc + dr * dr <= TERRITORY_R2 ? woodsGrown(hall.col + dc, hall.row + dr) : 0;
     }
     return catchUp(
       {
@@ -805,6 +833,27 @@ describe('time away', () => {
     expect(zoneCount(after.zones, ROAD)).toBe(7);
     // The home's twelve trees lie about as logs.
     expect(kindTotal(after.items, LOG)).toBe(12);
+  });
+
+  it('workers in no slot go past the border for the trees marked there, and carry the logs home', () => {
+    const gather = new Uint8Array(REACH_CELLS);
+    // North of the territory, a cell and a half past its border.
+    const out = [reachOf(hall, 1005, 482), reachOf(hall, 1006, 482)];
+    expect(out.every((g) => isOut(g))).toBe(true);
+    for (const g of out) gather[g] = LOG;
+    const after = away(new Uint8Array(ZONE_CELLS), { work: 2 }, 3600, { gather });
+    expect(after.felled.length).toBe(REACH_CELLS);
+    for (let g = 0; g < REACH_CELLS; g++) if (after.felled[g]) expect(out).toContain(g);
+    expect(out.reduce((n, g) => n + after.felled[g], 0)).toBe(6);
+    expect(after.changed.gather).toBe(true);
+    expect(after.gather?.some((v) => v !== 0)).toBe(false);
+    // The logs lie at home, within the territory.
+    expect(kindTotal(after.items, LOG)).toBe(6);
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (!after.items[i]) continue;
+      const [dc, dr] = cellAt(i);
+      expect(dc * dc + dr * dr).toBeLessThanOrEqual(TERRITORY_R2);
+    }
   });
 
   it('workers in no slot fell the marked trees and gather seed from marked wild wheat, putting it down nearby', () => {

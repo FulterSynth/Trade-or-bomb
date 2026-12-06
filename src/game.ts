@@ -3,30 +3,15 @@ import { type Unsubscribe, onValue, ref, runTransaction, serverTimestamp, set, u
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
-import { decodeGather, encodeGather, type GatherGrid } from './gather';
+import { decodeFelled, decodeGather, encodeFelled, encodeGather, type GatherGrid, REACH_CELLS } from './gather';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
-import { decodeItems, encodeItems, type Items } from './items';
+import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { emailToNick } from './nick';
 import type { CaughtUp } from './offline';
-import { decodeStores, encodeStoreCells, kindKey, type StoreData, storeKey } from './stores';
+import { decodeStores, encodeStoreCells, kindKey, oldKindKey, type StoreData, storeKey } from './stores';
 import { type Hall, claimChunk } from './territory';
 import type { CellChange, Jobs } from './people';
 import { decodeZones, encodeZones, kindChar, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
-
-/** The database string of felled trees per cell. */
-export const encodeFelled = (felled: Uint8Array) => Array.from(felled, (v) => String(Math.min(4, v))).join('');
-
-/** Felled trees per cell of a hall's square from their database string ('0'-'4' a cell); null when it is not one. */
-export function decodeFelled(text: unknown): Uint8Array | null {
-  if (typeof text !== 'string' || text.length !== ZONE_CELLS) return null;
-  const out = new Uint8Array(ZONE_CELLS);
-  for (let i = 0; i < ZONE_CELLS; i++) {
-    const v = text.charCodeAt(i) - 48;
-    if (v < 0 || v > 4) return null;
-    out[i] = v;
-  }
-  return out;
-}
 
 /** A working building's slots as stored: anchor cell 512 is the key `a512`. */
 export const staffKey = (anchor: number) => `a${anchor}`;
@@ -351,10 +336,12 @@ export class Game {
    */
   async fellTree(hall: Hall, index: number, grown: number): Promise<boolean> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.forestReady) return false;
+    if (!user || hall.uid !== user.uid || !this.forestReady || index < 0 || index >= REACH_CELLS) return false;
     try {
       const result = await runTransaction(ref(db, `forest/${user.uid}/${hall.key}`), (text: unknown) => {
-        const chars = typeof text === 'string' && text.length === ZONE_CELLS ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
+        const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
+        // Past the border the string grows to take those cells too.
+        if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
         const felled = Number(chars[index]) || 0;
         if (felled >= grown || felled >= 4) return undefined;
         chars[index] = String(felled + 1);
@@ -391,16 +378,20 @@ export class Game {
   }
 
   /**
-   * Keeps `cells` cells of one of the player's warehouses for one kind of
+   * Keeps `places` places of one of the player's warehouses for one kind of
    * thing (0: none kept). `ids`: which warehouse each cell belongs to, to
    * store with it when that was never stored (so the numbers stay put).
    */
-  async setQuota(hall: Hall, store: number, kind: number, cells: number, ids?: Uint8Array): Promise<void> {
+  async setQuota(hall: Hall, store: number, kind: number, places: number, ids?: Uint8Array): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    const n = Math.max(0, Math.min(ZONE_CELLS, Math.floor(cells)));
+    const n = Math.max(0, Math.min(ZONE_CELLS * STACK, Math.floor(places)));
     const base = `stores/${user.uid}/${hall.key}`;
-    const changes: Record<string, unknown> = { [`${base}/q/${storeKey(store)}/${kindKey(kind)}`]: n > 0 ? n : null };
+    const changes: Record<string, unknown> = {
+      [`${base}/q/${storeKey(store)}/${kindKey(kind)}`]: n > 0 ? n : null,
+      // Room once kept in whole cells goes: it is in places now.
+      [`${base}/q/${storeKey(store)}/${oldKindKey(kind)}`]: null,
+    };
     if (ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
     await update(ref(db), changes);
   }

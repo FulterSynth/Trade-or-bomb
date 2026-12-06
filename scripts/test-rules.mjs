@@ -10,6 +10,11 @@ const CHUNK = 36;
 const ZONE_CELLS = 33 * 33;
 const WAY_CELLS = 65 * 65;
 const CHUNK_CELLS = 36 * 36;
+// The hall's square, then the cells past its border where its people walk (see src/gather.ts).
+const WAY_R2 = Math.floor((Math.sqrt(16 * 16 + 16) + 16) ** 2);
+let OUT_CELLS = 0;
+for (let dr = -32; dr <= 32; dr++) for (let dc = -32; dc <= 32; dc++) if (dc * dc + dr * dr > 16 * 16 + 16 && dc * dc + dr * dr <= WAY_R2) OUT_CELLS++;
+const REACH_CELLS = ZONE_CELLS + OUT_CELLS;
 const zones = (fill = '0', last = '1') => fill.repeat(ZONE_CELLS - 1) + last;
 const ADMIN_EMAIL = `p${Buffer.from('fulter').toString('hex')}@players.kovel-game.firebaseapp.com`;
 
@@ -124,6 +129,9 @@ check('Felled trees do not come back', (await write(a, forestOfA(square('4431'))
 check('No more than four trees a cell', (await write(a, forestOfA(square('5432')))).status !== 200);
 check('Felled trees are a string of the square', (await write(a, forestOfA('21'))).status !== 200);
 check('B cannot fell A’s trees', (await write(b, forestOfA(square('4444')))).status !== 200);
+check('A fells trees past the border', (await write(a, forestOfA(square('4444') + '3'.repeat(OUT_CELLS)))).status === 200);
+check('Trees felled past the border do not come back', (await write(a, forestOfA(square('4444')))).status !== 200);
+check('Felled trees past the border are a string of them all', (await write(a, forestOfA(square('4444') + '3'.repeat(OUT_CELLS - 1)))).status !== 200);
 // Things on the ground.
 const itemsOfA = (text) => ({ [`items/${a.uid}/27_11`]: text });
 check('A stores things on the ground', (await write(a, itemsOfA(square('abcdef')))).status === 200);
@@ -146,7 +154,7 @@ check(
   (
     await write(a, {
       ...zonesOfA(square('33333' + 'llll' + 'fiiiii' + 'nnnn' + '8999' + '5' + 'kiii')),
-      ...forestOfA(square('4444')),
+      ...forestOfA(square('4444') + '3'.repeat(OUT_CELLS)),
       ...itemsOfA(square('ffff')),
       ...clockOfA({ '.sv': 'timestamp' }),
     })
@@ -195,6 +203,8 @@ check('A marks trees and wild wheat to gather', (await write(a, gatherOfA(square
 check('Players can read the marks to gather', typeof (await read(b, `gather/${a.uid}/27_11`)).body === 'string');
 check('Only logs and seed are gathered', (await write(a, gatherOfA(square('0').slice(0, -1) + '3'))).status !== 200);
 check('Marks to gather are a string of the square', (await write(a, gatherOfA('12'))).status !== 200);
+check('A marks trees past the border to gather', (await write(a, gatherOfA(square('1') + '0'.repeat(OUT_CELLS - 1) + '1'))).status === 200);
+check('Marks past the border are a string of them all', (await write(a, gatherOfA(square('1') + '1'))).status !== 200);
 check('B cannot mark A’s trees to gather', (await write(b, gatherOfA(square('1')))).status !== 200);
 const waysOfA = (chunk, text) => ({ [`ways/${a.uid}/27_11${chunk ? `/${chunk}` : ''}`]: text });
 const ways = (tail) => '0'.repeat(CHUNK_CELLS - tail.length) + tail;
@@ -232,6 +242,10 @@ check('A cannot number cells with capitals', (await write(a, storesOfA('/cells',
 check('A cannot store anything else with warehouses', (await write(a, storesOfA('/other', 1))).status !== 200);
 check('B cannot change A’s warehouses', (await write(b, storesOfA('/q/1/k1', 1))).status !== 200);
 check('A frees the cells kept for logs', (await write(a, storesOfA('/q/1/k1', null))).status === 200);
+check('A keeps places of a warehouse for logs, one at a time', (await write(a, storesOfA('/q/1/p1', 5))).status === 200);
+check('A can keep every place of the square', (await write(a, storesOfA('/q/1/p1', ZONE_CELLS * 9))).status === 200);
+check('A cannot keep more places than the square has', (await write(a, storesOfA('/q/1/p1', ZONE_CELLS * 9 + 1))).status !== 200);
+check('A cannot keep places for an unknown kind', (await write(a, storesOfA('/q/1/p9', 1))).status !== 200);
 check('A stores crops again before the wipe', (await write(a, cropsOfA(square('3')))).status === 200);
 check('A sets a slot again before the wipe', (await write(a, slotOfA(1062, 1))).status === 200);
 check('A stores things again before the wipe', (await write(a, { ...itemsOfA(square('a')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);

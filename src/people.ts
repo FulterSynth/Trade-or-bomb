@@ -56,7 +56,7 @@ import {
   underHall,
 } from './routes';
 import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan } from './sites';
-import { gatherKindOf, type GatherGrid } from './gather';
+import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, WAY_TO_REACH } from './gather';
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
@@ -514,12 +514,17 @@ export class Town {
   private rand: () => number;
   private jeep: JeepPlan | null = null;
   private skipped = false;
-  /** Per cell: open flat land, and the trees growing there before any were cleared away or felled (none outside the territory). */
+  /** Per cell: open flat land, and the trees growing there before any were cleared away or felled (none outside the territory; past it, see below). */
   private flat = new Uint8Array(ZONE_CELLS);
-  private rawGrown = new Uint8Array(ZONE_CELLS);
-  /** Trees per cell: how many grow there (where nothing is built), and how many still stand. */
-  private grownAt = new Uint8Array(ZONE_CELLS);
-  private wood = new Uint8Array(ZONE_CELLS);
+  /**
+   * Per cell of the hall's reach (its square, then past the border where its
+   * people walk, see gather.ts): the trees growing there before any were
+   * cleared away or felled, how many grow there (where nothing is built), and
+   * how many still stand.
+   */
+  private rawGrown = new Uint8Array(REACH_CELLS);
+  private grownAt = new Uint8Array(REACH_CELLS);
+  private wood = new Uint8Array(REACH_CELLS);
   /** Trees felled here and not yet in the database: per cell, how many, the database's count then, and when (server milliseconds). */
   private cuts = new Map<number, { n: number; base: number; at: number }>();
   /** Tree cells someone is felling (or on the way to), by who; seconds of work done on the tree being felled on a cell (kept when they leave it); and cells left for a while, out of reach. */
@@ -528,8 +533,8 @@ export class Town {
   private skipCells = new Map<number, number>();
   /** What lies on the ground, and what is on its way. */
   private readonly stock = new Stock();
-  /** Per cell: wild wheat grows there (open grassland), how good it is for wheat, and until when picked wild wheat gives no seed. */
-  private wild = new Uint8Array(ZONE_CELLS);
+  /** Per cell: wild wheat grows there (open grassland; by cell of the hall's reach), how good it is for wheat, and until when picked wild wheat gives no seed. */
+  private wild = new Uint8Array(REACH_CELLS);
   private fert = new Float32Array(ZONE_CELLS);
   private picked = new Map<number, number>();
   /** Wheat growing on the fields; sown cells; ripe cells someone is cutting and wild wheat someone is gathering, by who. */
@@ -888,8 +893,8 @@ export class Town {
     if (w < 0) return 0;
     if (w < WAY_CELLS && WAY_REGION[w] === INSIDE) return this.treesAt(WAY_TO_ZONE[w]);
     const v = this.ways[w];
-    // Off the road, where people walk past the border: the woods there.
-    if (!v) return w < WAY_CELLS && WAY_REGION[w] === BEYOND ? this.outGrown[w] : 0;
+    // Off the road, where people walk past the border: the woods there, less those felled.
+    if (!v) return w < WAY_CELLS && WAY_REGION[w] === BEYOND ? this.treesAt(WAY_TO_REACH[w]) : 0;
     return wayTrees(v);
   }
 
@@ -956,20 +961,35 @@ export class Town {
         const [dc, dr] = wayAt(w);
         const col = wrapCol(this.hall.col + dc);
         const row = this.hall.row + dr;
-        this.outCode[w] = this.code(col, row);
+        const code = this.code(col, row);
+        this.outCode[w] = code;
         this.outGrown[w] = this.woods.grown(col, row);
+        const g = WAY_TO_REACH[w];
+        this.rawGrown[g] = this.outGrown[w];
+        this.grownAt[g] = this.outGrown[w];
+        this.wild[g] = wildWheat(col, row, code, this.outGrown[w]) ? 1 : 0;
       }
       this.walkStale = true;
     }
+    // Past the border nothing is built: the trees felled there are all that go.
+    for (let g = ZONE_CELLS; g < REACH_CELLS; g++) this.wood[g] = Math.max(0, this.rawGrown[g] - (felled?.[g] ?? 0));
     // Trees felled here that the database has counted by now.
-    for (const [i, cut] of this.cuts) if ((felled ? felled[i] : 0) >= cut.base + cut.n) this.cuts.delete(i);
+    for (const [i, cut] of this.cuts) if ((felled?.[i] ?? 0) >= cut.base + cut.n) this.cuts.delete(i);
   }
 
-  /** Trees standing on a cell now, the ones just felled here aside. */
+  /**
+   * Trees standing on a cell of the hall's reach now, the ones just felled
+   * here aside. Past the border, none where road is planned or laid (those
+   * go with the road) or where another country is.
+   */
   treesAt(i: number): number {
+    if (isOut(i)) {
+      const w = reachWay(i);
+      if (this.ways[w] || this.outForeign[w]) return 0;
+    }
     const cut = this.cuts.get(i);
     if (cut && this.lastMs - cut.at > CONFIRM_MS) this.cuts.delete(i);
-    const felled = this.data.felled ? this.data.felled[i] : 0;
+    const felled = this.data.felled?.[i] ?? 0;
     const pending = cut && this.cuts.has(i) ? Math.max(0, cut.base + cut.n - felled) : 0;
     return Math.max(0, this.wood[i] - pending);
   }
@@ -986,6 +1006,12 @@ export class Town {
   /** Things lying on a cell. */
   itemsAt(i: number): number {
     return this.stock.count(i);
+  }
+
+  /** What kind of thing lies on a cell, and how many (0 for none). */
+  thingsAt(i: number): { kind: number; n: number } {
+    const n = this.stock.count(i);
+    return { kind: n ? this.stock.kind(i) : 0, n };
   }
 
   /** Things of each kind kept in the warehouses and lying about elsewhere, and how many more the warehouses take. */
@@ -1143,7 +1169,7 @@ export class Town {
     for (const [i, done] of this.chopDone) {
       const trees = this.treesAt(i);
       if (done <= 0 || trees <= 0) continue;
-      const [dc, dr] = cellAt(i);
+      const [dc, dr] = reachAt(i);
       fell(mapCell(dc, dr), done, trees);
     }
     for (const [w, done] of this.wayChopDone) {
@@ -1358,9 +1384,30 @@ export class Town {
     };
   }
 
+  /** Trees growing on each cell of the hall's reach for the time away: past the border none where road is (its trees go with it) or another country. */
+  private awayGrown(): Uint8Array {
+    const out = this.rawGrown.slice();
+    for (let g = ZONE_CELLS; g < REACH_CELLS; g++) {
+      const w = reachWay(g);
+      if (this.ways[w] || this.outForeign[w]) out[g] = 0;
+    }
+    return out;
+  }
+
+  /** Where wild wheat grows for the time away, likewise. */
+  private awayWild(): Uint8Array {
+    const out = this.wild.slice();
+    for (let g = ZONE_CELLS; g < REACH_CELLS; g++) {
+      const w = reachWay(g);
+      if (this.ways[w] || this.outForeign[w]) out[g] = 0;
+    }
+    return out;
+  }
+
   /** Works out what got done in `seconds` while nobody watched, and starts everyone afresh on the country as it is now. */
   private catchUp(seconds: number): void {
-    const felled = this.data.felled ? this.data.felled.slice() : new Uint8Array(ZONE_CELLS);
+    const felled = new Uint8Array(REACH_CELLS);
+    if (this.data.felled) felled.set(this.data.felled.subarray(0, REACH_CELLS));
     for (const [i, cut] of this.cuts) felled[i] = Math.max(felled[i], Math.min(4, cut.base + cut.n));
     const after = catchUp(
       {
@@ -1371,12 +1418,12 @@ export class Town {
         jobs: this.data.jobs,
         people: population(),
         seed: hashString(this.hall.key),
-        grown: this.rawGrown,
+        grown: this.awayGrown(),
         flat: (i) => this.flat[i] === 1,
         door: this.ground.door.cell,
         crops: this.crops,
         fert: this.fert,
-        wild: this.wild,
+        wild: this.awayWild(),
         stores: { ids: this.stock.storeId, quotas: this.stock.quotas },
         gather: this.marks,
         ways: this.awayWays(),
@@ -1993,7 +2040,7 @@ export class Town {
   private fell(p: Person, cell: number): void {
     this.chops.delete(cell);
     this.chopDone.delete(cell);
-    const felled = this.data.felled ? this.data.felled[cell] : 0;
+    const felled = this.data.felled?.[cell] ?? 0;
     const cut = this.cuts.get(cell);
     if (cut) {
       cut.n++;
@@ -2847,7 +2894,7 @@ export class Town {
   private takeMarks(grid: GatherGrid | null): void {
     this.marks = grid ? grid.slice() : null;
     this.marked = [];
-    if (grid) for (let i = 0; i < ZONE_CELLS; i++) if (grid[i]) this.marked.push(i);
+    if (grid) for (let i = 0; i < grid.length; i++) if (grid[i]) this.marked.push(i);
   }
 
   /**
@@ -2898,7 +2945,7 @@ export class Town {
         const by = this.chops.get(i);
         if (this.treesAt(i) <= 0 || (by !== undefined && by !== p.id)) continue;
       } else if (kind !== SEED || this.gathers.has(i) || !this.wildAt(i)) continue;
-      const [mx, my] = middle(i);
+      const [mx, my] = reachMiddle(i);
       let d = Math.hypot(mx - p.x, my - p.y);
       if (i === p.patch) d *= 0.25;
       else if (this.chopDone.has(i) || this.treesAt(i) < this.grownAt[i]) d *= 0.6;
@@ -2911,23 +2958,34 @@ export class Town {
     p.patch = best;
     const log = marks[best] === LOG;
     (log ? this.chops : this.gathers).set(best, p.id);
-    if (this.go(p, best, jitter(middle(best), this.rand, 0.3), log ? { kind: 'chop', cell: best } : { kind: 'gather', cell: best })) return true;
+    // Past the border too: they walk out, and carry what they get home.
+    if (this.goWay(p, reachWay(best), jitter(reachMiddle(best), this.rand, 0.3), log ? { kind: 'chop', cell: best } : { kind: 'gather', cell: best })) return true;
     (log ? this.chops : this.gathers).delete(best);
     this.skipCells.set(best, this.clock + SKIP_SECONDS);
     this.idle(p, 0.5);
     return true;
   }
 
-  /** What grows on a cell of the territory to gather: trees standing there, whether wild wheat grows there and whether it gives seed now. */
+  /** What grows on a cell of the hall's reach to gather (see gather.ts): trees standing there, whether wild wheat grows there and whether it gives seed now. */
   resourceAt(i: number): { trees: number; wild: boolean; ready: boolean } {
-    const wild = !!this.wild[i] && (!this.data.zones || this.data.zones[i] === 0);
+    const wild = this.wildHere(i);
     return { trees: this.treesAt(i), wild, ready: wild && this.wildAt(i) };
   }
 
-  /** Wild wheat that gives seed now: on open ground of the territory, and not picked lately. */
+  /** Wild wheat grows on a cell of the hall's reach: on open ground of the territory, or past the border off the road and out of other countries. */
+  private wildHere(i: number): boolean {
+    if (!this.wild[i]) return false;
+    if (isOut(i)) {
+      const w = reachWay(i);
+      return !this.ways[w] && !this.outForeign[w];
+    }
+    return !this.data.zones || this.data.zones[i] === 0;
+  }
+
+  /** Wild wheat that gives seed now: where it grows (see wildHere), and not picked lately. */
   private wildAt(i: number): boolean {
-    if (!this.wild[i] || (this.data.zones && this.data.zones[i] !== 0)) return false;
-    const [dc, dr] = cellAt(i);
+    if (!this.wildHere(i)) return false;
+    const [dc, dr] = reachAt(i);
     if (underHall(dc, dr)) return false;
     const until = this.picked.get(i);
     if (until !== undefined) {
@@ -3476,7 +3534,7 @@ function validState(s: TownState): boolean {
   if (s.spots !== undefined && (!Array.isArray(s.spots) || !s.spots.every((q) => Array.isArray(q) && q.every((v) => ok(v, -10, ZONE_CELLS))))) return false;
   if (
     s.felling !== undefined &&
-    (!Array.isArray(s.felling) || !s.felling.every((q) => Array.isArray(q) && q.length === 2 && Number.isInteger(q[0]) && ok(q[0], 0, ZONE_CELLS - 1) && ok(q[1], 0, CHOP_TREE)))
+    (!Array.isArray(s.felling) || !s.felling.every((q) => Array.isArray(q) && q.length === 2 && Number.isInteger(q[0]) && ok(q[0], 0, REACH_CELLS - 1) && ok(q[1], 0, CHOP_TREE)))
   )
     return false;
   // Past the border: the cell from the hall, and seconds of work on it.

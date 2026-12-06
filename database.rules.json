@@ -95,7 +95,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid",
-          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0-4]+$/) && (!data.exists() || ((newData.val().length - newData.val().replace('1', '').length) + 2 * (newData.val().length - newData.val().replace('2', '').length) + 3 * (newData.val().length - newData.val().replace('3', '').length) + 4 * (newData.val().length - newData.val().replace('4', '').length)) >= ((data.val().length - data.val().replace('1', '').length) + 2 * (data.val().length - data.val().replace('2', '').length) + 3 * (data.val().length - data.val().replace('3', '').length) + 4 * (data.val().length - data.val().replace('4', '').length)))"
+          ".validate": "newData.isString() && (newData.val().length === 1089 || newData.val().length === 3541) && newData.val().matches(/^[0-4]+$/) && (!data.exists() || ((newData.val().length - newData.val().replace('1', '').length) + 2 * (newData.val().length - newData.val().replace('2', '').length) + 3 * (newData.val().length - newData.val().replace('3', '').length) + 4 * (newData.val().length - newData.val().replace('4', '').length)) >= ((data.val().length - data.val().replace('1', '').length) + 2 * (data.val().length - data.val().replace('2', '').length) + 3 * (data.val().length - data.val().replace('3', '').length) + 4 * (data.val().length - data.val().replace('4', '').length)))"
         }
       }
     },
@@ -135,7 +135,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid",
-          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[012]+$/)"
+          ".validate": "newData.isString() && (newData.val().length === 1089 || newData.val().length === 3541) && newData.val().matches(/^[012]+$/)"
         }
       }
     },
@@ -165,7 +165,7 @@
             "$store": {
               ".validate": "$store.matches(/^[1-9a-z]$/)",
               "$kind": {
-                ".validate": "$kind.matches(/^k[1-4]$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 1089"
+                ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k[1-4]$/) && newData.val() <= 1089) || ($kind.matches(/^p[1-4]$/) && newData.val() <= 9801))"
               }
             }
           },
