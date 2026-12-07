@@ -28,7 +28,7 @@ import {
   PLANTS,
   unitsOf,
 } from './crops';
-import { decodeItems, encodeItems, ITEM_KINDS, itemCount, itemKind, type Items, LOG, SEED, STACK } from './items';
+import { decodeItems, encodeItems, ITEM_KINDS, itemCount, itemKind, type Items, LOG, SEED, STACK, STONE } from './items';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type Away, type CaughtUp, catchUp } from './offline';
 import {
@@ -59,6 +59,7 @@ import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
+import { rocksLeft } from './rocks';
 import { standing, wildLeft, wildSeeds, wildWheat, wrapCol } from './trees';
 import {
   anyWay,
@@ -88,7 +89,7 @@ import {
   wayTrees,
   zoneOf,
 } from './ways';
-import { BUILD_ROAD, BUILDING, CHOP_TREE, hashString, type Job, jobCounts, PACE, population, SOW_FIELD, TRANSPORT, UNEMPLOYED, WORKERS } from './work';
+import { BUILD_ROAD, BUILDING, CHOP_TREE, hashString, type Job, jobCounts, MINE_STONE, PACE, population, SOW_FIELD, TRANSPORT, UNEMPLOYED, WORKERS } from './work';
 import {
   type Building,
   farmOf,
@@ -115,6 +116,7 @@ export {
   jobCounts,
   type Jobs,
   MAX_PEOPLE,
+  MINE_STONE,
   population,
   setCrowd,
   SOW_FIELD,
@@ -158,7 +160,7 @@ export const HALL = -1;
 /** Not inside any building. */
 const NOWHERE = -2;
 /** What people do standing at their work (they move about a little while at it). */
-const WORKING = new Set(['build', 'tend', 'chop', 'harvest', 'gather', 'plant', 'fellWay', 'buildWay']);
+const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'plant', 'fellWay', 'buildWay']);
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
 export const PERSON_RADIUS = 0.115;
 /** How close two people come before they step out of each other's way. */
@@ -285,12 +287,20 @@ export interface TownView {
   wayProgress: Map<number, number>;
   /** Trees being felled, by cell of the map (row * GRID_COLS + col). */
   felling: Map<number, Felling>;
+  /** Boulders being mined, by cell of the map. */
+  mining: Map<number, Mining>;
 }
 
 /** A tree being felled: how far along (0–1), and how many trees stand on its cell (it is the last of them, see treesOn). */
 export interface Felling {
   share: number;
   trees: number;
+}
+
+/** A boulder being mined: how far along (0–1), and how many boulders lie on its cell (it is the last of them, see rocksOn). */
+export interface Mining {
+  share: number;
+  rocks: number;
 }
 
 type Then =
@@ -303,6 +313,7 @@ type Then =
   | { kind: 'pickup'; cell: number }
   | { kind: 'drop'; cell: number }
   | { kind: 'chop'; cell: number }
+  | { kind: 'mine'; cell: number }
   | { kind: 'harvest'; cell: number }
   | { kind: 'gather'; cell: number }
   | { kind: 'plant'; cell: number }
@@ -330,6 +341,7 @@ type Doing =
   | { kind: 'idle'; until: number }
   | { kind: 'tend'; until: number }
   | { kind: 'chop'; cell: number }
+  | { kind: 'mine'; cell: number }
   | { kind: 'harvest'; cell: number; until: number }
   | { kind: 'gather'; cell: number; until: number }
   | { kind: 'plant'; cell: number; until: number }
@@ -401,6 +413,8 @@ export interface TownData {
   founded: number | null;
   /** Trees felled on each cell of the hall's square, if any were. */
   felled?: Uint8Array | null;
+  /** Boulders mined on each cell of the hall's reach (see gather.ts), if any were; left out where the server keeps none (nobody mines then). */
+  mined?: Uint8Array | null;
   /** Workers wanted in each working building's slots, by its north-west cell. */
   staff?: Map<number, number> | null;
   /** What lies on each cell (undefined: not known yet; null: nothing anywhere). */
@@ -475,14 +489,18 @@ export interface TownState {
   felling?: [number, number][];
   /** The same past the border (the cell as dc, dr from the hall, and the seconds). */
   outFelling?: [number, number, number][];
+  /** Boulders being mined: per cell of the hall's reach (see gather.ts), seconds of work done on the one being mined there. */
+  mining?: [number, number][];
   /** Road being laid past the border: the cell (dc, dr from the hall) and seconds of work done on it. */
   outLaid?: [number, number, number][];
 }
 
-/** Where trees grow: how many on a cell of the map, and what the owner's browser does when one is felled. */
+/** Where trees grow and boulders lie: how many on a cell of the map, and what the owner's browser does when one is felled or mined. */
 export interface Woods {
   grown(col: number, row: number): number;
   felled(index: number, grown: number): void;
+  rocks?(col: number, row: number): number;
+  mined?(index: number, rocks: number): void;
 }
 const NO_WOODS: Woods = { grown: () => 0, felled: () => {} };
 
@@ -524,6 +542,21 @@ export class Town {
   private rawGrown = new Uint8Array(REACH_CELLS);
   private grownAt = new Uint8Array(REACH_CELLS);
   private wood = new Uint8Array(REACH_CELLS);
+  /**
+   * Per cell of the hall's reach: the boulders lying there before any were
+   * mined (none on the cleared ground round the hall or outside the
+   * territory, but past it where its people walk; see rocksAt for where
+   * they count now).
+   */
+  private rawRocks = new Uint8Array(REACH_CELLS);
+  /** Boulders mined here and not yet in the database, as `cuts` for trees. */
+  private rockCuts = new Map<number, { n: number; base: number; at: number }>();
+  /** Boulder cells someone is mining (or on the way to), by who; seconds of work done on the boulder being mined on a cell (kept when they leave it). */
+  private mines = new Map<number, number>();
+  private mineDone = new Map<number, number>();
+  /** Per cell of the hall's reach, 1 where people can work (see workable), and the version of the ways it was worked out for. */
+  private reachable = new Uint8Array(REACH_CELLS);
+  private reachVersion = -1;
   /** Trees felled here and not yet in the database: per cell, how many, the database's count then, and when (server milliseconds). */
   private cuts = new Map<number, { n: number; base: number; at: number }>();
   /** Tree cells someone is felling (or on the way to), by who; seconds of work done on the tree being felled on a cell (kept when they leave it); and cells left for a while, out of reach. */
@@ -631,11 +664,15 @@ export class Town {
     wayProgress: new Map<number, number>(),
     felling: new Map<number, Felling>(),
     fells: [] as Felling[],
+    mining: new Map<number, Mining>(),
+    mines: [] as Mining[],
   };
   /** People by square: the first in each, and the next in the same one. */
   private readonly head = new Int32Array(BUCKETS * BUCKETS);
   private next = new Int32Array(0);
   private readonly treesFn = (i: number) => this.treesAt(i);
+  /** What keeps things from being put down on a cell: trees standing or boulders lying there. */
+  private readonly blockFn = (i: number) => this.treesAt(i) + this.rocksAt(i);
 
   constructor(
     readonly hall: { key: string; col: number; row: number },
@@ -681,6 +718,7 @@ export class Town {
       const stores = data.stores ?? NO_STORES;
       this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas);
     }
+    if ((data.mined ?? null) !== (before.mined ?? null)) this.takeMined();
     if (!zonesChanged && (data.felled ?? null) === (before.felled ?? null)) return;
     this.landVersion = landVersion;
     this.countTrees(land);
@@ -947,6 +985,7 @@ export class Town {
         this.flat[i] = code >= 1 && code <= 3 ? 1 : 0;
         const inside = dc * dc + dr * dr <= TERRITORY_R2;
         this.wild[i] = inside && wildWheat(col, row, code, this.rawGrown[i]) ? wildSeeds(col, row, this.rawGrown[i]) : 0;
+        this.rawRocks[i] = inside ? rocksLeft(this.woods.rocks?.(col, row) ?? 0, dc, dr, false, 0) : 0;
         this.fert[i] = inside && this.flat[i] ? fertility(col, row, this.code) : 0;
       }
       const keeps = keepsTrees(mask, i);
@@ -966,6 +1005,7 @@ export class Town {
         this.rawGrown[g] = this.outGrown[w];
         this.grownAt[g] = this.outGrown[w];
         this.wild[g] = wildWheat(col, row, code, this.outGrown[w]) ? wildSeeds(col, row, this.outGrown[w]) : 0;
+        this.rawRocks[g] = this.woods.rocks?.(col, row) ?? 0;
       }
       this.walkStale = true;
     }
@@ -990,6 +1030,46 @@ export class Town {
     const felled = this.data.felled?.[i] ?? 0;
     const pending = cut && this.cuts.has(i) ? Math.max(0, cut.base + cut.n - felled) : 0;
     return Math.max(0, this.wood[i] - pending);
+  }
+
+  /**
+   * Boulders lying on a cell of the hall's reach now, the ones just mined
+   * here aside: none where the country marked anything (as for wild wheat),
+   * and past the border none where road is planned or laid or where another
+   * country is.
+   */
+  rocksAt(i: number): number {
+    const raw = this.rawRocks[i];
+    if (!raw) return 0;
+    if (isOut(i)) {
+      const w = reachWay(i);
+      if (this.ways[w] || this.outForeign[w]) return 0;
+    } else if (this.data.zones && this.data.zones[i] !== 0) return 0;
+    return Math.max(0, raw - this.minedNow(i));
+  }
+
+  /** Whether the server keeps the boulders mined: only then are they mined (else they would lie there again, and again give stone). */
+  private get canMine(): boolean {
+    return this.data.mined !== undefined;
+  }
+
+  /** Boulders mined on a cell, the ones just mined here and not yet in the database too. */
+  private minedNow(i: number): number {
+    const mined = this.data.mined?.[i] ?? 0;
+    const cut = this.rockCuts.get(i);
+    if (!cut) return mined;
+    if (this.lastMs - cut.at > CONFIRM_MS) {
+      // The database never took it (the rules may not have it yet): it lies there again.
+      this.rockCuts.delete(i);
+      return mined;
+    }
+    return Math.max(mined, cut.base + cut.n);
+  }
+
+  /** Boulders mined that the database has counted by now are its to count. */
+  private takeMined(): void {
+    const mined = this.data.mined ?? null;
+    for (const [i, cut] of this.rockCuts) if ((mined?.[i] ?? 0) >= cut.base + cut.n) this.rockCuts.delete(i);
   }
 
   /** Trees still standing within reach of the sawmill at `anchor`. */
@@ -1042,7 +1122,7 @@ export class Town {
 
   /** A sawmill's yard is full of logs while there are trees left to fell. */
   private stalled(b: Building): boolean {
-    if (this.stock.yardOf(b, LOG, this.treesFn) >= 0) return false;
+    if (this.stock.yardOf(b, LOG, this.blockFn) >= 0) return false;
     let yardTrees = false;
     let trees = false;
     for (const i of sawReach(this.data.zones, b)) {
@@ -1136,10 +1216,11 @@ export class Town {
       w.bob = moving ? Math.abs(Math.sin(p.walked * Math.PI * 2.4)) * Math.min(1, p.speed / PACE) : 0;
     }
     walkers.length = n;
-    const { progress, homeSites, wayProgress, felling } = this.shown;
+    const { progress, homeSites, wayProgress, felling, mining } = this.shown;
     progress.clear();
     wayProgress.clear();
     felling.clear();
+    mining.clear();
     let f = 0;
     const fell = (cell: number, done: number, trees: number) => {
       const it = (this.shown.fells[f++] ??= { share: 0, trees: 0 });
@@ -1176,6 +1257,17 @@ export class Town {
       const [dc, dr] = this.wayCell(w);
       fell(mapCell(dc, dr), done, trees);
     }
+    // So does a boulder being mined.
+    let m = 0;
+    for (const [i, done] of this.mineDone) {
+      const rocks = this.rocksAt(i);
+      if (done <= 0 || rocks <= 0) continue;
+      const [dc, dr] = reachAt(i);
+      const it = (this.shown.mines[m++] ??= { share: 0, rocks: 0 });
+      it.share = Math.min(1, done / MINE_STONE);
+      it.rocks = rocks;
+      mining.set(mapCell(dc, dr), it);
+    }
     return {
       walkers,
       progress,
@@ -1188,6 +1280,7 @@ export class Town {
       things: this.stock,
       wayProgress,
       felling,
+      mining,
     };
   }
 
@@ -1402,11 +1495,26 @@ export class Town {
     return out;
   }
 
+  /** Boulders lying on each cell of the hall's reach for the time away, before any were mined: none where they do not count now (see rocksAt). */
+  private awayRocks(): Uint8Array {
+    const out = this.rawRocks.slice();
+    const zones = this.data.zones;
+    if (zones) for (let i = 0; i < ZONE_CELLS; i++) if (zones[i]) out[i] = 0;
+    for (let g = ZONE_CELLS; g < REACH_CELLS; g++) {
+      const w = reachWay(g);
+      if (this.ways[w] || this.outForeign[w]) out[g] = 0;
+    }
+    return out;
+  }
+
   /** Works out what got done in `seconds` while nobody watched, and starts everyone afresh on the country as it is now. */
   private catchUp(seconds: number): void {
     const felled = new Uint8Array(REACH_CELLS);
     if (this.data.felled) felled.set(this.data.felled.subarray(0, REACH_CELLS));
     for (const [i, cut] of this.cuts) felled[i] = Math.max(felled[i], Math.min(4, cut.base + cut.n));
+    const mined = new Uint8Array(REACH_CELLS);
+    if (this.data.mined) mined.set(this.data.mined.subarray(0, REACH_CELLS));
+    for (const [i, cut] of this.rockCuts) mined[i] = Math.max(mined[i], Math.min(9, cut.base + cut.n));
     const after = catchUp(
       {
         zones: this.data.zones,
@@ -1425,10 +1533,14 @@ export class Town {
         stores: { ids: this.stock.storeId, quotas: this.stock.quotas },
         gather: this.marks,
         ways: this.awayWays(),
+        rocks: this.canMine ? this.awayRocks() : undefined,
+        mined,
+        reach: this.workable().slice(),
       },
       seconds,
     );
-    if (!after.changed.zones && !after.changed.felled && !after.changed.items && !after.changed.crops && !after.changed.ways && !after.changed.gather) return;
+    const changed = after.changed;
+    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined) return;
     if (after.changed.gather) {
       // Stored with the rest of the catching up.
       this.takeMarks(after.gather);
@@ -1461,6 +1573,8 @@ export class Town {
     this.stock.forget();
     this.chops.clear();
     this.chopDone.clear();
+    this.mines.clear();
+    this.mineDone.clear();
     this.wayChops.clear();
     this.wayChopDone.clear();
     this.wayLaid.clear();
@@ -1472,9 +1586,12 @@ export class Town {
     this.groundStale = true;
     this.itemsDirty = false;
     // Everyone carries on in the country as it now is, with what got built and felled meanwhile (the database has it too once that is stored).
-    if (after.changed.zones || after.changed.felled) {
-      const zones = after.changed.zones ? after.zones : this.data.zones;
-      this.sync({ ...this.data, zones, felled: after.changed.felled ? after.felled : this.data.felled }, this.landVersion);
+    if (changed.zones || changed.felled || changed.mined) {
+      const zones = changed.zones ? after.zones : this.data.zones;
+      this.sync(
+        { ...this.data, zones, felled: changed.felled ? after.felled : this.data.felled, mined: changed.mined ? after.mined : this.data.mined },
+        this.landVersion,
+      );
     }
     this.hooks.onCatchUp?.(after);
   }
@@ -1587,6 +1704,7 @@ export class Town {
       felling: [...this.chopDone].filter(([i, done]) => done > 0 && this.treesAt(i) > 0).map(([i, done]) => [i, r(done)]),
       outFelling: [...this.wayChopDone].filter(([w, done]) => done > 0 && this.treesAtWay(w) > 0).map(([w, done]) => [...this.wayCell(w), r(done)]),
       outLaid: [...this.wayLaid].filter(([, done]) => done > 0).map(([w, done]) => [...this.wayCell(w), r(done)]),
+      mining: [...this.mineDone].filter(([i, done]) => done > 0 && this.rocksAt(i) > 0).map(([i, done]) => [i, r(done)]),
     };
   }
 
@@ -1638,6 +1756,7 @@ export class Town {
     // Trees as far felled, and road past the border as far laid, as they were.
     const below = (v: number, most: number) => Math.min(v, most - 0.01);
     for (const [i, done] of saved.felling ?? []) if (this.treesAt(i) > 0) this.chopDone.set(i, Math.max(this.chopDone.get(i) ?? 0, below(done, CHOP_TREE)));
+    for (const [i, done] of saved.mining ?? []) if (this.rocksAt(i) > 0) this.mineDone.set(i, Math.max(this.mineDone.get(i) ?? 0, below(done, MINE_STONE)));
     const outCell = (dc: number, dr: number) => {
       const w = wayIndex(dc, dr);
       return w >= 0 ? w : (this.farIndex.get(farKey(dc, dr)) ?? -1);
@@ -1881,6 +2000,7 @@ export class Town {
       if (k >= 0) site.by.splice(k, 1);
     }
     for (const [cell, id] of this.chops) if (id === p.id) this.chops.delete(cell);
+    for (const [cell, id] of this.mines) if (id === p.id) this.mines.delete(cell);
     for (const [cell, id] of this.wayChops) if (id === p.id) this.wayChops.delete(cell);
     for (const [cell, id] of this.harvests) if (id === p.id) this.harvests.delete(cell);
     for (const [cell, id] of this.gathers) if (id === p.id) this.gathers.delete(cell);
@@ -1921,6 +2041,19 @@ export class Town {
         const done = (this.chopDone.get(d.cell) ?? 0) + h;
         if (done >= CHOP_TREE - 1e-6) this.fell(p, d.cell);
         else this.chopDone.set(d.cell, done);
+        break;
+      }
+      case 'mine': {
+        if (this.rocksAt(d.cell) <= 0 || this.mines.get(d.cell) !== p.id) {
+          // Mined already (or let go): on to the next.
+          if (this.mines.get(d.cell) === p.id) this.mines.delete(d.cell);
+          this.think(p);
+          break;
+        }
+        // As with trees, the work on a boulder stays done when they leave it.
+        const done = (this.mineDone.get(d.cell) ?? 0) + h;
+        if (done >= MINE_STONE - 1e-6) this.mineRock(p, d.cell);
+        else this.mineDone.set(d.cell, done);
         break;
       }
       case 'fellWay': {
@@ -2043,6 +2176,23 @@ export class Town {
     p.load = LOG;
     this.groundStale = true;
     if (this.marks?.[cell] === LOG && this.treesAt(cell) <= 0) this.markDone(cell);
+    this.think(p);
+  }
+
+  /** Someone mined the boulder they were at: counted (by the owner's browser), and they carry the stone off to put it down. */
+  private mineRock(p: Person, cell: number): void {
+    this.mines.delete(cell);
+    this.mineDone.delete(cell);
+    // Counted here at once, until the database has it (a count it never took is let go first).
+    this.minedNow(cell);
+    const cut = this.rockCuts.get(cell);
+    if (cut) {
+      cut.n++;
+      cut.at = this.lastMs;
+    } else this.rockCuts.set(cell, { n: 1, base: this.data.mined?.[cell] ?? 0, at: this.lastMs });
+    if (this.owner) this.woods.mined?.(cell, this.rawRocks[cell]);
+    p.load = STONE;
+    if (this.marks?.[cell] === STONE && this.rocksAt(cell) <= 0) this.markDone(cell);
     this.think(p);
   }
 
@@ -2440,6 +2590,14 @@ export class Town {
           this.think(p);
         }
         break;
+      case 'mine':
+        p.speed = 0;
+        if (this.rocksAt(then.cell) > 0 && this.mines.get(then.cell) === p.id) p.doing = { kind: 'mine', cell: then.cell };
+        else {
+          if (this.mines.get(then.cell) === p.id) this.mines.delete(then.cell);
+          this.think(p);
+        }
+        break;
       case 'fellWay':
       case 'buildWay':
         p.speed = 0;
@@ -2532,7 +2690,7 @@ export class Town {
     for (let i = 0; i < people.length; i++) {
       const p = people[i];
       if (p.doing.kind !== 'walk' || p.speed < 0.05 || p.alpha < 0.05 || this.depths[i] > 0) continue;
-      if (this.stock.shove(p.x + p.ox + p.cx, p.y + p.oy + p.cy, PERSON_RADIUS, p.dx, p.dy, this.treesFn, this.owner)) crossed = true;
+      if (this.stock.shove(p.x + p.ox + p.cx, p.y + p.oy + p.cy, PERSON_RADIUS, p.dx, p.dy, this.blockFn, this.owner)) crossed = true;
     }
     if (crossed) this.itemsDirty = true;
   }
@@ -2540,7 +2698,7 @@ export class Town {
   /** Whether one more thing of `kind` still goes down on a cell, a place held there for it (`held`) or not. */
   private fits(i: number, kind: number, held: boolean): boolean {
     const s = this.stock;
-    if (!s.ground[i] || this.treesAt(i) > 0) return false;
+    if (!s.ground[i] || this.blockFn(i) > 0) return false;
     const v = s.items[i];
     if (itemCount(v) && itemKind(v) !== kind) return false;
     return itemCount(v) + s.incoming[i] - (held ? 1 : 0) < STACK;
@@ -2722,16 +2880,16 @@ export class Town {
   private placeFor(p: Person): number {
     const open = (i: number) => !this.skipping(i);
     if (p.job === TRANSPORT) {
-      const to = this.stock.nearest(p.x, p.y, p.load, this.treesFn, (i) => this.stock.ground[i] === STORE_GROUND && open(i), 1.2);
+      const to = this.stock.nearest(p.x, p.y, p.load, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && open(i), 1.2);
       if (to >= 0) return to;
     }
     const work = p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
     if (work?.kind === 'sawmill' || work?.kind === 'farm') {
       // By the workplace; a log from clearing a sawmill's yard of trees, or a sheaf when a farm's yard is full, goes wherever there is room.
-      const to = this.stock.yardOf(work, p.load, this.treesFn);
+      const to = this.stock.yardOf(work, p.load, this.blockFn);
       if (to >= 0) return to;
     }
-    return this.stock.dropNear(p.x, p.y, p.load, this.treesFn, open);
+    return this.stock.dropNear(p.x, p.y, p.load, this.blockFn, open);
   }
 
   /** A carrier sets off for the nearest thing lying about that a warehouse has room for; false when there is none. */
@@ -2742,7 +2900,7 @@ export class Town {
       if (from < 0) return false;
       const kind = this.stock.kind(from);
       const [x, y] = middle(from);
-      const to = this.stock.nearest(x, y, kind, this.treesFn, (i) => this.stock.ground[i] === STORE_GROUND && !skip(i), 1.2);
+      const to = this.stock.nearest(x, y, kind, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && !skip(i), 1.2);
       if (to < 0) return false;
       this.stock.claim(from);
       p.from = from;
@@ -2908,35 +3066,40 @@ export class Town {
   }
 
   /**
-   * A marked cell was done (its trees felled, or its wild wheat gathered):
-   * marked for its wild wheat next if it has any and the trees were done,
-   * otherwise its mark goes. Only the owner's browser stores that.
+   * A marked cell was done (its trees felled, its boulders mined or its wild
+   * wheat gathered): marked for what comes next there (boulders after the
+   * trees, wild wheat after either), otherwise its mark goes. Only the
+   * owner's browser stores that.
    */
   private markDone(i: number): void {
     const marks = this.marks;
     if (!marks || !marks[i]) return;
-    marks[i] = marks[i] === LOG ? gatherKindOf(0, this.resourceAt(i).wild) : 0;
+    const wild = this.wildHere(i);
+    marks[i] = marks[i] === LOG ? gatherKindOf(0, this.canMine ? this.rocksAt(i) : 0, wild) : marks[i] === STONE ? gatherKindOf(0, 0, wild) : 0;
     if (!marks[i]) this.marked = this.marked.filter((j) => j !== i);
     this.marksDirty = true;
   }
 
-  /** Marks of cells done some other way: trees felled by builders or a sawmill, wild wheat gone under a zone. */
+  /** Marks of cells done some other way: trees felled by builders or a sawmill, boulders or wild wheat gone under a zone. */
   private sweepMarks(): void {
     const marks = this.marks;
     if (!marks) return;
     for (const i of this.marked) {
-      const res = this.resourceAt(i);
-      if (marks[i] === LOG ? res.trees <= 0 && !this.chops.has(i) : !res.wild) this.markDone(i);
+      const kind = marks[i];
+      const done =
+        kind === LOG ? this.treesAt(i) <= 0 && !this.chops.has(i) : kind === STONE ? this.canMine && this.rocksAt(i) <= 0 && !this.mines.has(i) : !this.wildHere(i);
+      if (done) this.markDone(i);
     }
   }
 
   /**
    * A worker in no working building's slot gathers what the player marked:
-   * at the nearest marked cell with something there that nobody else is at,
-   * they fell a tree or gather seed from wild wheat, and put it down on open
-   * ground nearby for the carriers; with a rest at home now and then. A cell
-   * is gathered whole before the next: the one they were at first, then
-   * any other begun. False when nothing marked is left to gather.
+   * at the nearest marked cell with something there that nobody else is at
+   * (and that they can get to), they fell a tree, mine a boulder or gather
+   * seed from wild wheat, and put it down on open ground nearby for the
+   * carriers; with a rest at home now and then. A cell is gathered whole
+   * before the next: the one they were at first, then any other begun. False
+   * when nothing marked is left to gather.
    */
   private gatherWork(p: Person): boolean {
     const marks = this.marks;
@@ -2946,19 +3109,26 @@ export class Town {
       this.rest(p, 6 + this.rand() * 4);
       return true;
     }
+    const reach = this.workable();
     let best = -1;
     let bestD = Infinity;
     for (const i of this.marked) {
       const kind = marks[i];
-      if (this.skipping(i)) continue;
+      if (!reach[i] || this.skipping(i)) continue;
+      let begun = false;
       if (kind === LOG) {
         const by = this.chops.get(i);
         if (this.treesAt(i) <= 0 || (by !== undefined && by !== p.id)) continue;
+        begun = this.chopDone.has(i) || this.treesAt(i) < this.grownAt[i];
+      } else if (kind === STONE) {
+        const by = this.mines.get(i);
+        if (!this.canMine || this.rocksAt(i) <= 0 || (by !== undefined && by !== p.id)) continue;
+        begun = this.mineDone.has(i) || this.minedNow(i) > 0;
       } else if (kind !== SEED || this.gathers.has(i) || !this.wildAt(i)) continue;
       const [mx, my] = reachMiddle(i);
       let d = Math.hypot(mx - p.x, my - p.y);
       if (i === p.patch) d *= 0.25;
-      else if (this.chopDone.has(i) || this.treesAt(i) < this.grownAt[i]) d *= 0.6;
+      else if (begun) d *= 0.6;
       if (d < bestD) {
         bestD = d;
         best = i;
@@ -2966,21 +3136,89 @@ export class Town {
     }
     if (best < 0) return false;
     p.patch = best;
-    const log = marks[best] === LOG;
-    (log ? this.chops : this.gathers).set(best, p.id);
+    const kind = marks[best];
+    const claims = kind === LOG ? this.chops : kind === STONE ? this.mines : this.gathers;
+    claims.set(best, p.id);
     // Past the border too: they walk out, and carry what they get home.
-    if (this.goWay(p, reachWay(best), jitter(reachMiddle(best), this.rand, 0.3), log ? { kind: 'chop', cell: best } : { kind: 'gather', cell: best })) return true;
-    (log ? this.chops : this.gathers).delete(best);
+    const then: Then = kind === LOG ? { kind: 'chop', cell: best } : kind === STONE ? { kind: 'mine', cell: best } : { kind: 'gather', cell: best };
+    if (this.goTo(p, best, then)) return true;
+    claims.delete(best);
     this.skipCells.set(best, this.clock + SKIP_SECONDS);
     this.idle(p, 0.5);
     return true;
   }
 
-  /** What grows on a cell of the hall's reach to gather (see gather.ts): trees standing there, whether wild wheat grows there, whether it gives seed now and how many tufts of it are left. */
-  resourceAt(i: number): { trees: number; wild: boolean; ready: boolean; tufts: number } {
+  /**
+   * What there is on a cell of the hall's reach to gather (see gather.ts):
+   * trees standing there, boulders lying there, whether wild wheat grows
+   * there, whether it gives seed now and how many tufts of it are left, and
+   * whether people can get to it (see workable).
+   */
+  resourceAt(i: number): { trees: number; rocks: number; wild: boolean; ready: boolean; tufts: number; reachable: boolean } {
     const wild = this.wildHere(i);
     const tufts = wild ? wildLeft(this.wild[i], this.rawGrown[i], this.taken(i)) : 0;
-    return { trees: this.treesAt(i), wild, ready: wild && this.wildAt(i), tufts };
+    return { trees: this.treesAt(i), rocks: this.rocksAt(i), wild, ready: wild && this.wildAt(i), tufts, reachable: this.workable()[i] === 1 };
+  }
+
+  /**
+   * Per cell of the hall's reach, 1 where people can work: a cell they can
+   * walk onto from the town hall, or one they cannot (a mountain) next to one
+   * they can, where they stand to work at it. Worked out again when the ways
+   * people walk change.
+   */
+  private workable(): Uint8Array {
+    if (this.walkStale) this.buildWalk();
+    if (this.reachVersion === this.version) return this.reachable;
+    this.reachVersion = this.version;
+    const { dist } = spread(this.walkCost, wayOf(this.ground.door.cell), -1, this.space);
+    const out = this.reachable;
+    for (let g = 0; g < REACH_CELLS; g++) {
+      const w = reachWay(g);
+      let ok = dist[w] < Infinity;
+      if (!ok && !this.walkCost[w]) {
+        const [dc, dr] = reachAt(g);
+        for (const [sx, sy] of SIDES) {
+          const n = wayIndex(dc + sx, dr + sy);
+          if (n >= 0 && dist[n] < Infinity) {
+            ok = true;
+            break;
+          }
+        }
+      }
+      out[g] = ok ? 1 : 0;
+    }
+    return out;
+  }
+
+  /**
+   * Sets a person walking to work at a cell of the hall's reach: onto it
+   * where it can be walked, otherwise (a mountain) up to its edge from the
+   * side nearest them that can be, facing it; false when there is no way.
+   */
+  private goTo(p: Person, g: number, then: Then): boolean {
+    const w = reachWay(g);
+    if (this.walkCost[w]) return this.goWay(p, w, jitter(reachMiddle(g), this.rand, 0.3), then);
+    this.plans++;
+    const from = this.startCell(p);
+    if (from < 0) return false;
+    const [dc, dr] = reachAt(g);
+    const sides = SIDES.filter(([sx, sy]) => {
+      const n = wayIndex(dc + sx, dr + sy);
+      return n >= 0 && this.walkCost[n] > 0;
+    });
+    const far = ([sx, sy]: Point) => (dc + 0.5 + sx - p.x) ** 2 + (dr + 0.5 + sy - p.y) ** 2;
+    sides.sort((a, b) => far(a) - far(b));
+    for (const [sx, sy] of sides) {
+      const n = wayIndex(dc + sx, dr + sy);
+      const cells = from === n ? [n] : route(this.walkCost, from, n, this.space);
+      if (!cells) continue;
+      // By the edge, a little along it.
+      const along = (this.rand() - 0.5) * 0.5;
+      const end: Point = [dc + 0.5 + sx * 0.65 + (sy ? along : 0), dr + 0.5 + sy * 0.65 + (sx ? along : 0)];
+      p.doing = this.walk(this.pathOf(p, cells, end), n, end, then);
+      return true;
+    }
+    return false;
   }
 
   /** Wild wheat grows on a cell of the hall's reach, tufts of it left: on open ground of the territory, or past the border off the road and out of other countries. */
@@ -3117,7 +3355,7 @@ export class Town {
    * home now and then.
    */
   private sawWork(p: Person, mill: Building): void {
-    const yard = this.stock.yardOf(mill, LOG, this.treesFn);
+    const yard = this.stock.yardOf(mill, LOG, this.blockFn);
     const room = yard >= 0;
     const tree = this.pickTree(p, mill, !room);
     if (tree >= 0) {
@@ -3127,7 +3365,7 @@ export class Town {
         this.stock.hold(yard, LOG);
         p.to = yard;
       }
-      if (this.go(p, tree, jitter(middle(tree), this.rand, 0.3), { kind: 'chop', cell: tree })) return;
+      if (this.goTo(p, tree, { kind: 'chop', cell: tree })) return;
       // No way there: left for a while.
       this.chops.delete(tree);
       if (room) {
@@ -3439,6 +3677,10 @@ export interface SimHooks {
   grown?: (col: number, row: number) => number;
   /** A tree was felled on a cell (which grows `grown`). */
   fell?: (hallKey: string, index: number, grown: number) => void;
+  /** Boulders lying on a cell of the map before any were mined. */
+  rocks?: (col: number, row: number) => number;
+  /** A boulder was mined on a cell (where `rocks` lay). */
+  mine?: (hallKey: string, index: number, rocks: number) => void;
   /** Things were moved about. */
   items?: (hallKey: string, items: Items) => void;
   /** The work is done up to now. */
@@ -3480,7 +3722,12 @@ export class Sim {
         owner,
         this.code,
         (changes) => hooks.complete(hall.key, changes),
-        { grown: hooks.grown ?? (() => 0), felled: (index, grown) => hooks.fell?.(hall.key, index, grown) },
+        {
+          grown: hooks.grown ?? (() => 0),
+          felled: (index, grown) => hooks.fell?.(hall.key, index, grown),
+          rocks: hooks.rocks,
+          mined: (index, rocks) => hooks.mine?.(hall.key, index, rocks),
+        },
         {
           onItems: (items) => hooks.items?.(hall.key, items),
           onClock: () => hooks.clock?.(hall.key),
@@ -3547,6 +3794,11 @@ function validState(s: TownState): boolean {
     list === undefined ||
     (Array.isArray(list) &&
       list.every((q) => Array.isArray(q) && q.length === 3 && Number.isInteger(q[0]) && Number.isInteger(q[1]) && ok(q[0], -GRID_COLS, GRID_COLS) && ok(q[1], -GRID_ROWS, GRID_ROWS) && ok(q[2], 0, most)));
+  if (
+    s.mining !== undefined &&
+    (!Array.isArray(s.mining) || !s.mining.every((q) => Array.isArray(q) && q.length === 2 && Number.isInteger(q[0]) && ok(q[0], 0, REACH_CELLS - 1) && ok(q[1], 0, MINE_STONE)))
+  )
+    return false;
   return out(s.outFelling, CHOP_TREE) && out(s.outLaid, BUILD_ROAD);
 }
 
@@ -3571,6 +3823,14 @@ function tailOf(path: Point[]): Float32Array {
   for (let i = path.length - 2; i >= 0; i--) tail[i] = tail[i + 1] + Math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]);
   return tail;
 }
+
+/** The four sides of a cell, as steps to the cell beyond each. */
+const SIDES: Point[] = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
 
 /** A point a little off the middle of a cell, so people standing about do not stack up. */
 function jitter([x, y]: Point, rand: () => number, spread = 0.5): Point {

@@ -279,7 +279,7 @@ describe('gathering past the border', () => {
   it('a cell past the border can be marked only through what grows there', () => {
     const hall = { col: 1000, row: 500 };
     const grown = (g: number) => (isOut(g) && reachAt(g)[1] < -16 ? 3 : 0);
-    const grid = applyGather(null, hall, { col0: 995, row0: 470, col1: 1005, row1: 490 }, false, (g) => gatherKindOf(grown(g), false));
+    const grid = applyGather(null, hall, { col0: 995, row0: 470, col1: 1005, row1: 490 }, false, (g) => gatherKindOf(grown(g), 0, false));
     const marked = [...grid.keys()].filter((g) => grid[g]);
     expect(marked.length).toBeGreaterThan(0);
     expect(marked.every((g) => isOut(g) && grid[g] === LOG)).toBe(true);
