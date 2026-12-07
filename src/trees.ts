@@ -314,9 +314,24 @@ export function wildWheat(col: number, row: number, byte: number, grown: number)
   return n > 0.73 && unit(hash(col, row, 59)) < 0.8;
 }
 
-/** Where tufts of wild wheat stand on a cell (0–1 across it), the same every time: 3 to 5 of them, apart from each other. */
+/**
+ * Tufts of wild wheat on a cell where it grows (see wildWheat), each giving
+ * one seed and gone once gathered: as many as are drawn (wheatTufts), and no
+ * more than 4 with the cell's lone tree, since the felled count of a cell
+ * (see gather.ts encodeFelled) holds both: its trees first, then its tufts.
+ */
+export function wildSeeds(col: number, row: number, grown: number): number {
+  return Math.max(0, Math.min(wheatTufts(col, row).length, 4 - grown));
+}
+
+/** Tufts of wild wheat left on a cell that grows `seeds` of them and `grown` trees, `felled` things (trees, then tufts) taken from it. */
+export function wildLeft(seeds: number, grown: number, felled: number): number {
+  return Math.max(0, seeds - Math.max(0, felled - grown));
+}
+
+/** Where tufts of wild wheat stand on a cell (0–1 across it), the same every time: 3 to 4 of them, apart from each other. */
 export function wheatTufts(col: number, row: number): [number, number][] {
-  const n = 3 + (hash(col, row, 83) % 3);
+  const n = 3 + (hash(col, row, 83) % 2);
   const out: [number, number][] = [];
   for (let k = 0; out.length < n && k < 12; k++) {
     const u = 0.16 + 0.68 * unit(hash(col, row, 90 + k));

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { frontOf } from '../src/buildings';
 import { GRID_COLS, TERRITORY_R2 } from '../src/config';
 import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STACK, WHEAT } from '../src/items';
-import { type Crops, decodeCrops, GROW_SECONDS, noCrops, WILD_REGROW } from '../src/crops';
+import { type Crops, decodeCrops, GROW_SECONDS, noCrops } from '../src/crops';
 import { type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
 import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
 import type { Point } from '../src/buildings';
@@ -551,35 +551,57 @@ describe('things on the ground', () => {
     expect(state.cut).toEqual([cell]);
   });
 
-  it('workers in no slot gather seed from the wild wheat marked to gather once: the marks go, and it is not gathered again when grown back', () => {
+  it('workers in no slot gather the wild wheat marked a tuft at a time, a seed each, until none is left: it does not grow back, and the marks go', () => {
     // A steppe town far enough south for wild wheat.
     const south = { key: '1880_376', col: 67699, row: 13567 };
-    const town = new Town(south, true, () => 1);
-    const probe = { zones: new Uint8Array(ZONE_CELLS), jobs: { work: 2 }, founded: OLD, felled: null, items: null, staff: null } satisfies TownData;
+    let town!: Town;
+    const probe = { zones: new Uint8Array(ZONE_CELLS), jobs: { work: 2 }, founded: OLD, felled: new Uint8Array(ZONE_CELLS), items: null, staff: null } satisfies TownData;
+    let data: TownData = probe;
+    // What is gathered goes into the data, as the database would have it.
+    const taken: number[] = [];
+    const felled = (index: number, grown: number) => {
+      const next = (data.felled ?? new Uint8Array(ZONE_CELLS)).slice();
+      if (next[index] >= grown) return;
+      next[index]++;
+      taken.push(index);
+      data = { ...data, felled: next };
+      town.sync(data, 0);
+    };
+    town = new Town(south, true, () => 1, () => {}, { grown: () => 0, felled }, {
+      onGather: (grid) => {
+        data = { ...data, gather: grid };
+        town.sync(data, 0);
+      },
+    });
     town.sync(probe, 0);
     const wild: number[] = [];
     for (let i = 0; i < ZONE_CELLS && wild.length < 2; i++) if (town.resourceAt(i).wild && Math.hypot(...cellAt(i)) < 10) wild.push(i);
     expect(wild.length).toBe(2);
+    const tufts = wild.map((i) => town.resourceAt(i).tufts);
+    expect(tufts.every((n) => n >= 3 && n <= 4)).toBe(true);
     const gather = new Uint8Array(ZONE_CELLS);
     for (const i of wild) gather[i] = SEED;
-    town.sync({ ...probe, gather }, 0);
+    data = { ...probe, gather };
+    town.sync(data, 0);
     const seedsNow = (now: number) => {
       const view = town.view(now);
       let seeds = view.walkers.filter((w) => w.load === SEED).length;
       for (let i = 0; i < ZONE_CELLS; i++) if (view.items[i] && itemKind(view.items[i]) === SEED) seeds += itemCount(view.items[i]);
       return seeds;
     };
-    let now = run(town, T0, 30);
-    // Both picked by now, and not ready again until they have grown back.
-    expect(wild.every((i) => !town.resourceAt(i).ready)).toBe(true);
-    expect(seedsNow(now)).toBe(2);
-    // Grown back, and left be: the marks were done.
-    now = run(town, now, WILD_REGROW + 60);
-    expect(wild.every((i) => town.resourceAt(i).ready)).toBe(true);
-    expect(seedsNow(now)).toBe(2);
+    let now = run(town, T0, 240);
+    // Every tuft gathered, a seed each, and the wild wheat gone with its marks.
+    expect(seedsNow(now)).toBe(tufts[0] + tufts[1]);
+    expect(wild.map((i) => taken.filter((j) => j === i).length)).toEqual(tufts);
+    expect(wild.every((i) => !town.resourceAt(i).wild && town.resourceAt(i).tufts === 0)).toBe(true);
+    expect(wild.every((i) => !data.gather![i])).toBe(true);
+    // Nothing grows back.
+    now = run(town, now, 300);
+    expect(wild.every((i) => !town.resourceAt(i).wild)).toBe(true);
+    expect(seedsNow(now)).toBe(tufts[0] + tufts[1]);
   });
 
-  it('a cell with a tree and wild wheat marked once gives both: the tree first, then the seed, and its mark goes', () => {
+  it('a cell with a tree and wild wheat marked once gives both: the tree first, then a seed from each tuft, and its mark goes', () => {
     const south = { key: '1880_376', col: 67699, row: 13567 };
     // One tree on every cell, wild wheat wherever the land has it.
     const marks: GatherGrid[] = [];
@@ -587,8 +609,9 @@ describe('things on the ground', () => {
     const probe = { zones: new Uint8Array(ZONE_CELLS), jobs: { work: 1 }, founded: OLD, felled: new Uint8Array(ZONE_CELLS), items: null, staff: null } satisfies TownData;
     let data: TownData = probe;
     // What is felled goes into the data, as the database would have it.
-    const felled = (index: number) => {
+    const felled = (index: number, grown: number) => {
       const next = (data.felled ?? new Uint8Array(ZONE_CELLS)).slice();
+      if (next[index] >= grown) return;
       next[index]++;
       data = { ...data, felled: next };
       town.sync(data, 0);
@@ -611,10 +634,16 @@ describe('things on the ground', () => {
     gather[cell] = LOG;
     data = { ...probe, gather };
     town.sync(data, 0);
-    const now = run(town, T0, CHOP_TREE + 60);
-    // The tree is down, the wild wheat picked, and the mark has gone (seed next once the tree was down).
-    expect(town.treesAt(cell)).toBe(0);
+    const tufts = town.resourceAt(cell).tufts;
+    expect(tufts).toBeGreaterThanOrEqual(1);
+    expect(tufts).toBeLessThanOrEqual(3);
+    // Nothing to gather from the wild wheat while the tree stands among it.
     expect(town.resourceAt(cell).ready).toBe(false);
+    const now = run(town, T0, CHOP_TREE + 180);
+    // The tree is down, every tuft of the wild wheat gathered, and the mark has gone (seed next once the tree was down).
+    expect(town.treesAt(cell)).toBe(0);
+    expect(town.resourceAt(cell).wild).toBe(false);
+    expect(data.felled![cell]).toBe(1 + tufts);
     expect(marks.some((g) => g[cell] === SEED)).toBe(true);
     expect(marks[marks.length - 1][cell]).toBe(0);
     const view = town.view(now);
@@ -626,7 +655,7 @@ describe('things on the ground', () => {
       if (itemKind(view.items[i]) === LOG) logs += itemCount(view.items[i]);
       if (itemKind(view.items[i]) === SEED) seeds += itemCount(view.items[i]);
     }
-    expect([logs, seeds]).toEqual([1, 1]);
+    expect([logs, seeds]).toEqual([1, tufts]);
   });
 
   it('builders fell the trees on road planned past the border, carry the logs home, and lay it a cell a minute', () => {
@@ -862,17 +891,20 @@ describe('time away', () => {
     for (const i of trees) gather[i] = LOG;
     const wild = new Uint8Array(ZONE_CELLS);
     const wilds = [at(992, 503), at(993, 503)];
-    for (const i of wilds) {
-      wild[i] = 1;
+    // One tuft of wild wheat on one cell, three on the other.
+    wilds.forEach((i, k) => {
+      wild[i] = k ? 3 : 1;
       gather[i] = SEED;
-    }
+    });
     const after = away(new Uint8Array(ZONE_CELLS), { work: 2 }, 3600, { gather, wild });
-    // The six trees of the marked cells are down, and no other.
-    for (let i = 0; i < ZONE_CELLS; i++) if (after.felled[i]) expect(trees).toContain(i);
+    // The six trees of the marked cells are down, and every tuft gathered (counted with them), and nothing else.
+    for (let i = 0; i < ZONE_CELLS; i++) if (after.felled[i]) expect([...trees, ...wilds]).toContain(i);
     expect(trees.reduce((n, i) => n + after.felled[i], 0)).toBe(6);
+    expect(wilds.map((i) => after.felled[i])).toEqual([1, 3]);
+    expect(after.changed.felled).toBe(true);
     expect(kindTotal(after.items, LOG)).toBe(6);
-    // Seed from the two wild cells, once each: the marks were done, and none is left.
-    expect(kindTotal(after.items, SEED)).toBe(2);
+    // A seed from each tuft: the marks were done, and none is left.
+    expect(kindTotal(after.items, SEED)).toBe(4);
     expect(after.changed.gather).toBe(true);
     expect(after.gather?.some((v) => v !== 0)).toBe(false);
     // All of it lies near where it was got.

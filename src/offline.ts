@@ -1,10 +1,10 @@
-import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf, WILD_REGROW } from './crops';
+import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachMiddle } from './gather';
 import { itemCount, type Items, LOG, SEED } from './items';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
-import { standing } from './trees';
+import { standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
 import { BUILD_ROAD, CHOP_TREE, jobCounts, type Jobs, PACE, SOW_FIELD } from './work';
 import { WAY_ROAD, wayFell, wayTrees } from './ways';
@@ -71,7 +71,7 @@ export interface Away {
   /** What grows on the fields; per cell how good it is for wheat, and where wild wheat grows; which warehouse each cell belongs to and what each keeps cells for. */
   crops?: Crops | null;
   fert?: Float32Array;
-  /** Where wild wheat grows, by cell of the hall's reach (as `grown`). */
+  /** Tufts of wild wheat that grow on each cell of the hall's reach (see wildSeeds), as `grown`; those gathered are counted in `felled` after its trees. */
   wild?: Uint8Array;
   stores?: { ids: Uint8Array; quotas: Quotas };
   /** What the player marked to gather on each cell (see gather.ts). */
@@ -141,8 +141,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const doorAt = middle(away.door);
   const wayDist = (k: number) => Math.hypot(ways!.cells[k][0] + 0.5 - doorAt[0], ways!.cells[k][1] + 0.5 - doorAt[1]);
   const crops: Crops = away.crops ? copyCrops(away.crops) : noCrops();
-  /** Wild wheat picked during the time away: until when (seconds into it). */
-  const picked = new Map<number, number>();
 
   let sites: SitePlan[] = [];
   let mills: { b: Building; hands: number; reach: number[] }[] = [];
@@ -153,7 +151,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const gather = away.gather ? away.gather.slice() : null;
   const marked: number[] = [];
   if (gather) for (let i = 0; i < gather.length; i++) if (gather[i] === LOG || gather[i] === SEED) marked.push(i);
-  const wildHere = (i: number) => !!away.wild?.[i] && (isOut(i) || zones[i] === 0);
+  /** Tufts of wild wheat left on a cell (see wildLeft): its trees are counted in `felled` first, then its tufts gathered. */
+  const tufts = (i: number) => (away.wild?.[i] ? wildLeft(away.wild[i], away.grown[i] ?? 0, felled[i]) : 0);
+  const wildHere = (i: number) => tufts(i) > 0 && (isOut(i) || zones[i] === 0);
+  /** Wild wheat that gives seed: tufts left and no tree standing among them. */
+  const wildReady = (i: number) => wildHere(i) && felled[i] >= (away.grown[i] ?? 0);
   /** A marked cell done: its wild wheat next if its trees were done, otherwise no mark. */
   const markDone = (i: number) => {
     if (!gather?.[i]) return;
@@ -208,13 +210,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return yard >= 0 ? yard : stock.dropNear(middle(from)[0], middle(from)[1], kind, trees);
   };
 
-  /** The nearest wild wheat that gives seed at `t` seconds into the time away, or -1. */
-  const wildNear = (cell: number, t: number): number => {
+  /** The nearest wild wheat that gives seed, or -1. */
+  const wildNear = (cell: number): number => {
     if (!away.wild) return -1;
     let best = -1;
     let bestD = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!away.wild[i] || zones[i] !== 0 || (picked.get(i) ?? -1) > t) continue;
+      if (!away.wild[i] || zones[i] !== 0 || !wildReady(i)) continue;
       const d = dist(i, cell);
       if (d < bestD) {
         bestD = d;
@@ -403,7 +405,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       for (const i of beds) {
         while (!out && !dirty && (zones[i] === FIELD_TO_SOW || short(i))) {
           const seed = stock.freeNear(middle(i)[0], middle(i)[1], SEED);
-          const wild = seed < 0 ? wildNear(i, t) : -1;
+          const wild = seed < 0 ? wildNear(i) : -1;
           if (seed < 0 && wild < 0) {
             out = true;
             break;
@@ -419,8 +421,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
             stock.take(seed);
             changed.items = true;
           } else {
-            picked.set(wild, t + WILD_REGROW);
-            if (gather?.[wild] === SEED) markDone(wild);
+            felled[wild]++;
+            changed.felled = true;
+            if (gather?.[wild] === SEED && !wildHere(wild)) markDone(wild);
           }
           if (zones[i] === FIELD_TO_SOW) {
             zones[i] = FIELD_SOWN;
@@ -464,9 +467,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (free > 0 && marked.length) {
       let bank = (banks.get('gather') ?? 0) + free * h * EFF;
       let did = false;
-      // Wild wheat picked lately grows back: the work goes on then, while there is room to put the seed down.
-      let regrowing = false;
-      let full = false;
       for (;;) {
         let best = -1;
         let bestD = Infinity;
@@ -476,10 +476,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           if (gather![i] === SEED && !wildHere(i)) markDone(i);
           const kind = gather![i];
           if (!kind) continue;
-          if (kind === SEED && (picked.get(i) ?? -1) > t) {
-            regrowing = true;
-            continue;
-          }
+          if (kind === SEED && !wildReady(i)) continue;
           const d = dist(i, away.door);
           if (d < bestD) {
             bestD = d;
@@ -491,27 +488,20 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const kind = gather![best];
         const [x, y] = reachMiddle(best);
         const to = stock.dropNear(x, y, kind, trees, (i) => i !== best);
-        if (to < 0) {
-          full = true;
-          break;
-        }
+        if (to < 0) break;
         did = true;
         const cost = (kind === LOG ? CHOP_TREE : GATHER_SEED) + (2 * dist(best, to)) / PACE + 2 * HANDLE;
         if (bank < cost) break;
         bank -= cost;
-        if (kind === LOG) {
-          felled[best]++;
-          changed.felled = true;
-          if (trees(best) <= 0) markDone(best);
-        } else {
-          picked.set(best, t + WILD_REGROW);
-          markDone(best);
-        }
+        // A tree felled or a tuft of wild wheat gathered: both counted in `felled` (see wildLeft).
+        felled[best]++;
+        changed.felled = true;
+        if (kind === LOG ? trees(best) <= 0 : !wildHere(best)) markDone(best);
         stock.put(to, kind);
         changed.items = true;
       }
       banks.set('gather', did ? bank : 0);
-      if (did || (regrowing && !full)) busy = true;
+      if (did) busy = true;
     }
 
     // Carriers: whatever lies nearest a warehouse with room goes there.

@@ -2,7 +2,7 @@ import type { Camera } from './camera';
 import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './config';
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
-import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn, wheatTufts, wildWheat } from './trees';
+import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn, wheatTufts, wildLeft, wildSeeds, wildWheat } from './trees';
 import { reachIndex } from './gather';
 import { chunkId, WAY_R, wayAtCell, type WayChunks, wayTrees } from './ways';
 import { keepsTrees, treeMask, ZONE_SIDE } from './zones';
@@ -350,6 +350,9 @@ export class TreeLayer {
         const wild = wildWheat(col, r, byte, grown);
         if (!grown && !wild) continue;
         let count = grown;
+        /** Tufts of wild wheat left: each country's gatherers take them from its own count (see wildLeft). */
+        let tufts = wild ? wildSeeds(col, r, grown) : 0;
+        const seeds = tufts;
         let zoned = false;
         let inside = false;
         for (let k = 0; k < near.length; k++) {
@@ -359,6 +362,7 @@ export class TreeLayer {
           if (Math.abs(dc) > R || Math.abs(dr) > R || dc * dc + dr * dr > TERRITORY_R2) continue;
           const i = (dr + R) * ZONE_SIDE + dc + R;
           count = standing(grown, dc, dr, keepsTrees(masks[k], i), hall.felled ? hall.felled[i] : 0);
+          tufts = wildLeft(seeds, grown, hall.felled ? hall.felled[i] : 0);
           // Wild wheat goes where a country marks anything, and under its town hall.
           zoned = (Math.abs(dc) <= 1 && Math.abs(dr) <= 1) || (hall.zones !== null && hall.zones[i] !== 0);
           inside = true;
@@ -375,10 +379,13 @@ export class TreeLayer {
           }
           if (!hall.felled) continue;
           const g = reachIndex(wrapDx(col - hall.col), r - hall.row);
-          if (g >= 0) count = Math.min(count, Math.max(0, grown - (hall.felled[g] ?? 0)));
+          if (g < 0) continue;
+          count = Math.min(count, Math.max(0, grown - (hall.felled[g] ?? 0)));
+          tufts = Math.min(tufts, wildLeft(seeds, grown, hall.felled[g] ?? 0));
         }
         if (wild && !zoned) {
-          for (const [u, v] of wheatTufts(col, r)) painter.wheat((c - col0 + u) * scale, (r - row0 + v) * scale, 0.13 * scale, (u + v) * 7);
+          // Gathered tufts go from the last drawn, the same for everyone.
+          for (const [u, v] of wheatTufts(col, r).slice(0, tufts)) painter.wheat((c - col0 + u) * scale, (r - row0 + v) * scale, 0.13 * scale, (u + v) * 7);
         }
         if (!count) continue;
         const k = treesOn(col, r, byte, grown, count, trees);
