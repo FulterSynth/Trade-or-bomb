@@ -890,6 +890,7 @@ export class GameUi {
       // Without the server keeping mined stone nobody mines.
       mined: this.game.stoneReady ? this.game.minedOf(hall) : undefined,
       woods: this.game.woodsReady,
+      mixed: this.game.mixedReady,
       grove: this.game.groveOf(hall),
       dug: this.game.dugOf(hall),
       staff: this.game.staffOf(hall),
@@ -1724,11 +1725,13 @@ export class GameUi {
     const room = use.cells * STACK;
     const quotas = this.game.storesOf(hall)?.quotas.get(id);
     const split = !!this.placeShown?.split;
+    // Once the server keeps cells of several kinds, room is kept a place at a time; before that, in whole cells.
+    const mixed = this.game.mixedReady;
     let held = 0;
     let kept = 0;
     for (const kind of KNOWN_ITEMS) {
       held += use.count[kind] ?? 0;
-      kept += quotaCells(quotas?.get(kind) ?? 0);
+      kept += mixed ? (quotas?.get(kind) ?? 0) : quotaCells(quotas?.get(kind) ?? 0) * STACK;
     }
     this.placeTitle.textContent = numbers.length > 1 ? `Склад ${numbers.indexOf(id) + 1}` : 'Склад';
     this.placeSub.textContent = `${cells} ${cellsWord(cells)} · ${country.name} (${country.nick})`;
@@ -1740,14 +1743,14 @@ export class GameUi {
       `<button type="button" class="place-row fold-row" data-act="split" aria-expanded="${split}">` +
         `<span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
         `<span class="place-text"><strong>Місткість: ${room} ${placesWord(room)}</strong>` +
-        `<span>Зайнято ${held} з ${room}: ${use.cells} ${cellsWord(use.cells)}, на кожній до ${STACK} речей одного виду. ${split ? 'Розподіл місця нижче.' : 'Натисніть, щоб розподілити місце між ресурсами.'}</span>` +
+        `<span>Зайнято ${held} з ${room}: ${use.cells} ${cellsWord(use.cells)}, на кожній до ${STACK} речей${mixed ? ', різних теж' : ' одного виду'}. ${split ? 'Розподіл місця нижче.' : 'Натисніть, щоб розподілити місце між ресурсами.'}</span>` +
         `<span class="store-bar" aria-hidden="true">${bar}</span></span>${FOLD_ICON}</button>`,
     ];
     for (const kind of KNOWN_ITEMS) {
       const q = quotas?.get(kind) ?? 0;
       const n = use.count[kind] ?? 0;
       const look = ITEM_LOOKS[kind];
-      const note = quotaNote(q);
+      const note = quotaNote(q, mixed);
       const slider =
         split && mine
           ? `<output class="job-value" data-value="${kind}">${q}</output>` +
@@ -1760,10 +1763,13 @@ export class GameUi {
       );
     }
     if (split) {
-      const free = Math.max(0, use.cells - kept);
+      const free = Math.max(0, room - kept);
+      const how = mixed
+        ? 'Повзунком відведіть місце кожному ресурсу, по одному місцю: тоді кожен має своє місце, і склад не забивається одним. '
+        : `Повзунком відведіть місце кожному ресурсу, по одному місцю (на клітинці їх ${STACK}, і клітинка тоді вся під цей ресурс): тоді кожен має своє місце, і склад не забивається одним. `;
       rows.push(
-        `<div class="place-row"><div class="place-text"><strong data-free>Під будь-що: ${free * STACK} ${placesWord(free * STACK)}</strong>` +
-          `<span>${mine ? 'Повзунком відведіть місце кожному ресурсу, по одному місцю (на клітинці їх ' + STACK + ', і клітинка тоді вся під цей ресурс): тоді кожен має своє місце, і склад не забивається одним. ' : ''}Що вже лежить, лишається, доки його не заберуть.</span></div></div>`,
+        `<div class="place-row"><div class="place-text"><strong data-free>Під будь-що: ${free} ${placesWord(free)}</strong>` +
+          `<span>${mine ? how : ''}Що вже лежить, лишається, доки його не заберуть.</span></div></div>`,
       );
     }
     const loose = town?.stores().loose ?? [];
@@ -1800,21 +1806,26 @@ export class GameUi {
     this.slideUntil = performance.now() + 1500;
     const kind = Number(input.dataset.kind);
     const quotas = this.game.storesOf(hall)?.quotas.get(id);
-    // The others' room in whole cells: what they keep is theirs, a part cell too.
+    const mixed = this.game.mixedReady;
+    // The others' room, in places (in whole cells while each cell holds one kind: what they keep is theirs, a part cell too).
     let others = 0;
-    for (const k of KNOWN_ITEMS) if (k !== kind) others += quotaCells(Number(body.querySelector<HTMLInputElement>(`input[data-kind="${k}"]`)?.value ?? quotas?.get(k) ?? 0));
+    for (const k of KNOWN_ITEMS) {
+      if (k === kind) continue;
+      const n = Number(body.querySelector<HTMLInputElement>(`input[data-kind="${k}"]`)?.value ?? quotas?.get(k) ?? 0);
+      others += mixed ? n : quotaCells(n) * STACK;
+    }
     const room = cells * STACK;
-    const q = Math.max(0, Math.min(Math.round(Number(input.value)), (cells - others) * STACK));
+    const q = Math.max(0, Math.min(Math.round(Number(input.value)), room - others));
     input.value = String(q);
     const value = body.querySelector<HTMLElement>(`[data-value="${kind}"]`);
     if (value) value.textContent = String(q);
     const meter = body.querySelector<HTMLElement>(`[data-meter="${kind}"]`);
     if (meter) meter.style.width = `${room ? (100 * q) / room : 0}%`;
     const note = body.querySelector<HTMLElement>(`[data-note="${kind}"]`);
-    if (note) note.textContent = quotaNote(q);
+    if (note) note.textContent = quotaNote(q, mixed);
     const free = body.querySelector<HTMLElement>('[data-free]');
-    const left = Math.max(0, cells - others - quotaCells(q));
-    if (free) free.textContent = `Під будь-що: ${left * STACK} ${placesWord(left * STACK)}`;
+    const left = Math.max(0, room - others - (mixed ? q : quotaCells(q) * STACK));
+    if (free) free.textContent = `Під будь-що: ${left} ${placesWord(left)}`;
   }
 
   /** A warehouse's slider let go: the room kept for its kind is stored. */
@@ -2207,8 +2218,8 @@ export class GameUi {
         trees = res.trees;
         rocks = res.rocks;
         wild = res.wild;
-        const { kind, n } = town.thingsAt(i);
-        if (n) notes.push(`лежить ${itemsText(kind, n)}`);
+        const things = town.thingsAt(i);
+        if (things.length) notes.push(`лежить ${things.map(({ kind, n }) => itemsText(kind, n)).join(', ')}`);
         // A tree the foresters planted: how far along it is.
         const tree = town.plantedAt(i);
         if (tree && !what) {
@@ -3122,9 +3133,10 @@ function placesWord(n: number): string {
   return 'місць';
 }
 
-/** What a warehouse window says of the room kept for a kind of thing (`q` places). */
-function quotaNote(q: number): string {
+/** What a warehouse window says of the room kept for a kind of thing (`q` places; in whole cells unless `mixed`, cells of several kinds of things). */
+function quotaNote(q: number, mixed: boolean): string {
   if (!q) return 'Окремого місця немає: лежать на вільному.';
+  if (mixed) return `Відведено ${q} ${placesWord(q)}.`;
   const n = quotaCells(q);
   return `Відведено ${q} ${placesWord(q)} (${n} ${cellsWord(n)}).`;
 }

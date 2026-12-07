@@ -22,7 +22,7 @@ import {
   WORKERS,
 } from '../src/people';
 import { CLEARING } from '../src/trees';
-import { type Items, itemValue, LOG, STONE, WOOD } from '../src/items';
+import { type Items, LOG, noItems, setThings, STONE, WOOD } from '../src/items';
 import { materialsOf } from '../src/sites';
 import { cellAt, cellIndex, cellOfPoint, DOORS, doorSide, groundOf } from '../src/routes';
 import {
@@ -77,8 +77,8 @@ function run(town: Town, from: number, seconds: number, each?: (now: number) => 
 
 /** Things lying about to build with: per entry a kind, how many, and the cell (relative to the hall) they lie on. */
 function lying(...piles: [number, number, number, number][]): Items {
-  const items = new Uint8Array(ZONE_CELLS);
-  for (const [kind, n, dc, dr] of piles) items[cellIndex(dc, dr)] = itemValue(kind, n);
+  const items = noItems();
+  for (const [kind, n, dc, dr] of piles) setThings(items, cellIndex(dc, dr), kind, n);
   return items;
 }
 
@@ -86,10 +86,10 @@ function lying(...piles: [number, number, number, number][]): Items {
 const SUPPLIES = lying([LOG, 9, -4, 1], [LOG, 9, -4, 2], [STONE, 9, -4, 3]);
 
 /** The things a building takes, already lying on its cells (as its builders would have brought them). */
-function onSite(kind: 'home' | 'farm' | 'sawmill', anchor: number, w: number, h: number, items = new Uint8Array(ZONE_CELLS)): Items {
+function onSite(kind: 'home' | 'farm' | 'sawmill', anchor: number, w: number, h: number, items = noItems()): Items {
   materialsOf(kind, w, h).forEach((thing, k) => {
     // Logs of any wood: oak ones here.
-    if (thing) items[footprint(anchor, w, h)![k]] = itemValue(thing === WOOD ? LOG : thing, 1);
+    if (thing) setThings(items, footprint(anchor, w, h)![k], thing === WOOD ? LOG : thing, 1);
   });
   return items;
 }

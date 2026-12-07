@@ -1,6 +1,6 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle } from './gather';
-import { accepts, itemCount, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS } from './items';
+import { accepts, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS } from './items';
 import { copyGrove, DIG_SAPLING, GROW_TREE, type Grove, logOf, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
@@ -97,6 +97,8 @@ export interface Away {
    * and homes are of no wood.
    */
   woodAt?: (dc: number, dr: number, k: number) => number;
+  /** Whether a warehouse's cells take things of several kinds together (the server keeps such cells); each holds one kind otherwise. */
+  mixed?: boolean;
   /** What the foresters planted round the hall, and the saplings dug from the wild trees on each cell of its reach; without them nobody plants or digs (the server keeps no grove). */
   grove?: Grove | null;
   dug?: Uint8Array | null;
@@ -147,6 +149,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const mined = new Uint8Array(REACH_CELLS);
   if (away.mined) mined.set(away.mined.subarray(0, REACH_CELLS));
   const stock = new Stock();
+  stock.mixing = away.mixed === true;
   if (away.items) stock.items = away.items.slice();
   const [, carriers, builders, workers] = jobCounts(away.people, away.jobs);
   const total = Math.max(0, Math.min(seconds, MAX_AWAY));
@@ -170,7 +173,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const ripe = (i: number) => !!grove && i < ZONE_CELLS && grove.wood[i] > 0 && grove.growth[i] >= 1;
   /** Nothing is put down where trees stand (planted ones too) or boulders lie. */
   const blocks = (i: number) => trees(i) + rocks(i) + planted(i);
-  const things = (i: number) => itemCount(stock.items[i]);
   /** The log the next tree felled on a cell of the hall's reach gives. */
   const woodAt = (i: number) => {
     if (!away.woodAt) return LOG;
@@ -234,7 +236,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (let i = 0; i < ZONE_CELLS; i++) if (stock.ground[i] === STORE_GROUND) stores.push(i);
     // Homes under way, or with logs brought for them, stay where they are.
     const going = sites
-      .filter((s) => s.kind === 'home' && (built.has(siteKey(s.kind, s.anchor, s.w, s.h)) || s.need.some((kind, k) => kind > 0 && accepts(kind, stock.kind(s.cells[k])) && things(s.cells[k]) > 0)))
+      .filter((s) => s.kind === 'home' && (built.has(siteKey(s.kind, s.anchor, s.w, s.h)) || s.need.some((kind, k) => kind > 0 && stock.amount(s.cells[k], kind) > 0)))
       .map((s) => ({ ...s, progress: (built.get(siteKey(s.kind, s.anchor, s.w, s.h)) ?? 0) / s.seconds }));
     sites = planSites(zones, layout, away.people, away.flat, trees, away.seed, going);
     stock.laySites(sites);
@@ -293,10 +295,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (;;) {
       // The ground first: trees felled, their logs and whatever lies there put down nearby (a log into the building, where a cell of it waits for one).
       const tree = site.cells.find((i) => trees(i) > 0);
-      const thing = tree === undefined && !site.keepThings ? site.cells.find((i) => stock.extra(i) > 0) : undefined;
+      const thing = tree === undefined && !site.keepThings ? site.cells.find((i) => stock.extraKind(i) > 0) : undefined;
       const from = tree ?? thing;
       if (from !== undefined) {
-        const kind = tree !== undefined ? woodAt(tree) : stock.kind(from);
+        const kind = tree !== undefined ? woodAt(tree) : stock.extraKind(from);
         const [x, y] = middle(from);
         const into = site.cells.find((i) => i !== from && accepts(stock.want[i], kind) && stock.waiting(i) && blocks(i) <= 0);
         const to = into ?? stock.dropNear(x, y, kind, blocks, (i) => !site.cells.includes(i));
@@ -308,7 +310,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (tree !== undefined) {
           felled[tree]++;
           changed.felled = true;
-        } else stock.take(from);
+        } else stock.take(from, kind);
         stock.put(to, kind);
         changed.items = true;
         continue;
@@ -326,8 +328,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const cost = (2 * dist(source, waiting)) / PACE + 2 * HANDLE;
         if (bank < cost) break;
         bank -= cost;
-        const kind = stock.kind(source);
-        stock.take(source);
+        const kind = stock.take(source, stock.want[waiting]);
         stock.put(waiting, kind);
         changed.items = true;
         continue;
@@ -342,10 +343,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       // Built: what was brought goes into it (a home is of the wood most of its logs were).
       const logs: number[] = [];
       site.need.forEach((kind, k) => {
-        const has = stock.kind(site.cells[k]);
-        if (kind && accepts(kind, has) && things(site.cells[k]) > 0) {
+        const has = kind ? stock.take(site.cells[k], kind) : 0;
+        if (has) {
           logs.push(has);
-          stock.take(site.cells[k]);
           changed.items = true;
         }
       });
@@ -389,7 +389,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     !stock.inYard(b, i) &&
     trees(i) <= 0 &&
     rocks(i) <= 0 &&
-    things(i) <= 0 &&
+    stock.count(i) <= 0 &&
     (Math.abs(dcs[i]) > CLEARING || Math.abs(drs[i]) > CLEARING);
   /** The open spot round a sawmill nearest it, or -1. */
   const spotNear = (mill: { b: Building; reach: number[] }): number => {
@@ -571,7 +571,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           }
           bank -= cost;
           if (seed >= 0) {
-            stock.take(seed);
+            stock.take(seed, SEED);
             changed.items = true;
           } else {
             felled[wild]++;
@@ -642,7 +642,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         bank -= cost;
         let kind: number;
         if (from >= 0) {
-          kind = stock.take(from);
+          kind = stock.take(from, SAPLING);
           changed.items = true;
         } else {
           kind = nextSapling(source);
@@ -712,26 +712,29 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         let from = -1;
         let to = -1;
         let bestD = Infinity;
+        let kind = 0;
         for (let i = 0; i < ZONE_CELLS; i++) {
-          if (!stock.items[i] || stock.ground[i] === STORE_GROUND) continue;
-          const kind = stock.kind(i);
-          for (const j of stores) {
-            if (stock.room(j, kind, trees(j)) <= 0) continue;
-            const d = dist(i, j) - (stock.items[j] ? 1.2 : 0);
-            if (d < bestD) {
-              bestD = d;
-              from = i;
-              to = j;
+          if (!stock.count(i) || stock.ground[i] === STORE_GROUND) continue;
+          // What lies there (one kind, mostly): each kind in turn.
+          for (const k of stock.kindsAt(i)) {
+            for (const j of stores) {
+              if (stock.room(j, k, trees(j)) <= 0) continue;
+              const d = dist(i, j) - stock.pullOf(j, k, 1.2);
+              if (d < bestD) {
+                bestD = d;
+                from = i;
+                to = j;
+                kind = k;
+              }
             }
           }
         }
         if (from < 0) break;
         did = true;
-        const kind = stock.kind(from);
         const cost = (2 * dist(from, to)) / PACE + 2 * HANDLE;
-        const n = Math.min(stock.count(from), stock.room(to, kind, 0), Math.floor(bank / cost));
+        const n = Math.min(stock.amount(from, kind), stock.room(to, kind, 0), Math.floor(bank / cost));
         if (n <= 0) break;
-        for (let k = 0; k < n; k++) stock.put(to, stock.take(from));
+        for (let k = 0; k < n; k++) stock.put(to, stock.take(from, kind));
         bank -= n * cost;
         changed.items = true;
       }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CELL_DEG, TERRITORY_R2 } from '../src/config';
 import { cutKind, decodeCrops, encodeCrops, fertility, MAX_FERTILITY, MIN_FERTILITY, noCrops, PLANTS, unitsOf, wheatOf } from '../src/crops';
-import { itemCount, itemKind, itemValue, LOG, SEED, STACK, WHEAT } from '../src/items';
+import { kindOn, LOG, SEED, STACK, thingsOn, WHEAT } from '../src/items';
 import { Town, type TownData } from '../src/people';
 import { cellAt } from '../src/routes';
 import { Stock } from '../src/stock';
@@ -224,7 +224,6 @@ describe('warehouses', () => {
     let logs = 0;
     for (const i of cells) while (open.room(i, LOG, 0) > 0 && open.put(i, LOG)) logs++;
     expect(logs).toBe(4 * STACK);
-    for (const i of cells) expect(itemKind(open.items[i]) === LOG && itemCount(open.items[i]) === STACK).toBe(true);
-    expect(itemValue(SEED, 1)).not.toBe(itemValue(LOG, 1));
+    for (const i of cells) expect(kindOn(open.items, i) === LOG && thingsOn(open.items, i) === STACK).toBe(true);
   });
 });

@@ -1531,12 +1531,19 @@ export function drawGather(ctx: CanvasRenderingContext2D, cells: GatherSpot[], c
   ctx.setLineDash([]);
 }
 
-/** Things lying on a cell, on screen: the cell's north-west corner, their kind and how many (up to STACK); drawn as one block from far away. */
+/**
+ * Things of a kind lying on a cell, on screen: the cell's north-west
+ * corner, their kind and how many, the things lying before them there and
+ * all the things there (up to STACK); drawn from far away as one block
+ * per cell, a band of it per kind.
+ */
 export interface ItemSpot {
   x: number;
   y: number;
   kind: number;
   count: number;
+  below?: number;
+  total?: number;
 }
 
 /** One thing lying on the ground, on screen: its middle, its kind and the way it lies (radians). */
@@ -1665,8 +1672,10 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
       const blocks = new Path2D();
       for (const it of cells) {
         if (lookOf(it.kind) !== look) continue;
-        const h = (0.2 + (0.5 * it.count) / STACK) * u;
-        blocks.rect(it.x + 0.2 * u, it.y + 0.8 * u - h, 0.6 * u, h);
+        const total = it.total ?? it.count;
+        const h = (0.2 + (0.5 * total) / STACK) * u;
+        const bottom = it.y + 0.8 * u - (h * (it.below ?? 0)) / total;
+        blocks.rect(it.x + 0.2 * u, bottom - (h * it.count) / total, 0.6 * u, (h * it.count) / total);
       }
       ctx.fillStyle = look.fill;
       ctx.fill(blocks);

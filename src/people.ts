@@ -28,7 +28,7 @@ import {
   PLANTS,
   unitsOf,
 } from './crops';
-import { accepts, decodeItems, encodeItems, isSapling, itemCount, itemKind, type Items, KNOWN_ITEMS, LOG, SAPLING, SEED, STACK, STONE, woodIndex, WOODS } from './items';
+import { accepts, decodeItems, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS } from './items';
 import { copyGrove, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, noGrove, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type Away, type CaughtUp, catchUp } from './offline';
@@ -139,7 +139,8 @@ export type { CellChange } from './sites';
 // workers work in shops (or in the town hall), or in the slots of a farm
 // (tilling its fields, sowing those marked to sow) or a sawmill (felling the
 // trees around it and laying the logs down by it). Everything is carried one
-// thing at a time and goes down on the ground, up to six on a cell: a
+// thing at a time and goes down on the ground, up to nine on a cell (of
+// several kinds together only on a warehouse's ground, see Stock): a
 // workplace keeps nothing inside, and with no room left by it its work waits
 // for the carriers. The unemployed stroll about. They cross open land and
 // woods wherever they like, but
@@ -387,10 +388,16 @@ interface Person {
   /** The building they are in or going into, and their place in it. */
   place: number;
   spot: number;
-  /** What they carry (a kind of thing, 0 nothing), and the cells held for them to take it from and to put it down on (-1: none). */
+  /**
+   * What they carry (a kind of thing, 0 nothing), and the cells held for
+   * them to take it from and to put it down on (-1: none), with the kind
+   * of thing held on each (a cell can hold things of several kinds).
+   */
   load: number;
   from: number;
   to: number;
+  fetch: number;
+  toKind: number;
   /** The marked cell they last gathered from: they see it done before they start on another. */
   patch: number;
   /** Trips since they last rested (carriers), and whether they come from work (workers). */
@@ -422,6 +429,8 @@ export interface TownData {
   mined?: Uint8Array | null;
   /** Whether the server keeps logs of every wood and homes built of them: without it every tree gives an oak log and homes are of no wood. */
   woods?: boolean;
+  /** Whether the server keeps a warehouse's cells with things of several kinds together: without it each cell holds one kind. */
+  mixed?: boolean;
   /** What the foresters planted round the hall (see grove.ts): undefined where the server keeps none (nothing is planted then), null when nothing is. */
   grove?: Grove | null;
   /** Saplings dug from the wild trees on each cell of the hall's reach: undefined where the server keeps none (none are dug then), null when none were. */
@@ -729,6 +738,7 @@ export class Town {
     const before = this.data;
     this.data = data;
     if (data.jobs !== before.jobs || data.staff !== before.staff) this.unsettled = true;
+    this.stock.mixing = data.mixed === true;
     this.takeItems();
     this.takeCrops();
     this.takeGrove();
@@ -994,7 +1004,7 @@ export class Town {
       this.itemsEpoch = epoch;
     } else if (items === this.lastItems) return;
     this.lastItems = items;
-    this.stock.items = items ? items.slice() : new Uint8Array(ZONE_CELLS);
+    this.stock.items = items ? items.slice() : noItems();
     this.groundStale = true;
   }
 
@@ -1264,10 +1274,9 @@ export class Town {
     return this.stock.count(i);
   }
 
-  /** What kind of thing lies on a cell, and how many (0 for none). */
-  thingsAt(i: number): { kind: number; n: number } {
-    const n = this.stock.count(i);
-    return { kind: n ? this.stock.kind(i) : 0, n };
+  /** What kinds of things lie on a cell, and how many of each, in the order they lie (none: nothing there). */
+  thingsAt(i: number): { kind: number; n: number }[] {
+    return this.stock.kindsAt(i).map((kind) => ({ kind, n: this.stock.amount(i, kind) }));
   }
 
   /** Things of each kind kept in the warehouses, brought to building sites and lying about elsewhere, and how many more the warehouses take. */
@@ -1292,7 +1301,7 @@ export class Town {
         if (!kind) return;
         const row = out.get(kind) ?? { kind, need: 0, have: 0 };
         row.need++;
-        if (accepts(kind, this.stock.kind(i)) && this.stock.count(i) > 0) row.have++;
+        if (this.stock.amount(i, kind) > 0) row.have++;
         out.set(kind, row);
       });
       return [...out.values()];
@@ -1308,12 +1317,12 @@ export class Town {
 
   /** Whether anything was brought for a building site: a thing it takes lies on one of its cells. */
   private brought(site: SitePlan): boolean {
-    return site.need.some((kind, k) => kind > 0 && accepts(kind, this.stock.kind(site.cells[k])) && this.stock.count(site.cells[k]) > 0);
+    return site.need.some((kind, k) => kind > 0 && this.stock.amount(site.cells[k], kind) > 0);
   }
 
   /** Whether everything a building site takes lies on its cells. */
   private stockedSite(site: SitePlan): boolean {
-    return site.need.every((kind, k) => !kind || (accepts(kind, this.stock.kind(site.cells[k])) && this.stock.count(site.cells[k]) >= SITE_THINGS));
+    return site.need.every((kind, k) => !kind || this.stock.amount(site.cells[k], kind) >= SITE_THINGS);
   }
 
   /** Things lying round a working building (on its yard, two cells deep). */
@@ -1763,6 +1772,7 @@ export class Town {
         mined,
         reach: this.workable().slice(),
         woodAt: this.data.woods ? (dc, dr, k) => this.woodOf(dc, dr, k) : undefined,
+        mixed: this.data.mixed === true,
         grove: this.groveOn ? this.grove : undefined,
         dug: this.groveOn ? this.awayDug() : undefined,
       },
@@ -1818,6 +1828,7 @@ export class Town {
     for (const p of this.people) {
       p.from = -1;
       p.to = -1;
+      p.fetch = p.toKind = 0;
       this.release(p);
     }
     this.groundStale = true;
@@ -2230,6 +2241,8 @@ export class Town {
       load: 0,
       from: -1,
       to: -1,
+      fetch: 0,
+      toKind: 0,
       patch: -1,
       loops: 0,
       worked: false,
@@ -2271,14 +2284,38 @@ export class Town {
     for (const [cell, id] of this.harvests) if (id === p.id) this.harvests.delete(cell);
     for (const [cell, id] of this.gathers) if (id === p.id) this.gathers.delete(cell);
     for (const [cell, id] of this.plantings) if (id === p.id) this.plantings.delete(cell);
-    if (p.from >= 0) {
-      this.stock.unclaim(p.from);
-      p.from = -1;
-    }
-    if (p.to >= 0) {
-      this.stock.unhold(p.to);
-      p.to = -1;
-    }
+    this.unclaimFor(p);
+    this.unholdFor(p);
+  }
+
+  /** Holds a thing of what `want` asks for (anything, for 0) on cell `from` for a person to fetch (see Stock.claim); false when none is free there. */
+  private claimFor(p: Person, from: number, want = 0): boolean {
+    const kind = this.stock.claim(from, want);
+    if (!kind) return false;
+    p.from = from;
+    p.fetch = kind;
+    return true;
+  }
+
+  /** Lets go of the thing held for a person to fetch, if any. */
+  private unclaimFor(p: Person): void {
+    if (p.from >= 0) this.stock.unclaim(p.from, p.fetch);
+    p.from = -1;
+    p.fetch = 0;
+  }
+
+  /** Holds a place on cell `to` for a person to put a thing of `kind` down. */
+  private holdFor(p: Person, to: number, kind: number): void {
+    this.stock.hold(to, kind);
+    p.to = to;
+    p.toKind = kind;
+  }
+
+  /** Lets go of the place held for a person to put a thing down, if any. */
+  private unholdFor(p: Person): void {
+    if (p.to >= 0) this.stock.unhold(p.to, p.toKind);
+    p.to = -1;
+    p.toKind = 0;
   }
 
   // What people do
@@ -2527,11 +2564,9 @@ export class Town {
     let used = false;
     const logs: number[] = [];
     site.need.forEach((kind, k) => {
-      const i = site.cells[k];
-      const has = this.stock.kind(i);
-      if (!kind || !accepts(kind, has) || !this.stock.count(i)) return;
+      const has = kind ? this.stock.take(site.cells[k], kind) : 0;
+      if (!has) return;
       logs.push(has);
-      this.stock.take(i);
       used = true;
     });
     if (used) this.itemsDirty = true;
@@ -2980,32 +3015,23 @@ export class Town {
       case 'pickup': {
         p.speed = 0;
         const cell = then.cell;
-        const mine = p.from === cell;
-        if (mine) {
-          this.stock.unclaim(cell);
-          p.from = -1;
-        }
-        // Their own thing, or one nobody else has come for.
-        const kind = !p.load && (mine || this.stock.free(cell) > 0) ? this.stock.take(cell, p.x, p.y) : 0;
+        // Their own thing (of the kind held for them), or one nobody else has come for.
+        const want = p.from === cell ? p.fetch : this.stock.freeKind(cell);
+        if (p.from === cell) this.unclaimFor(p);
+        const kind = !p.load && want ? this.stock.take(cell, want, p.x, p.y) : 0;
         if (kind) {
           p.load = kind;
           this.moved(cell);
-        } else if (p.to >= 0) {
-          this.stock.unhold(p.to);
-          p.to = -1;
-        }
+        } else this.unholdFor(p);
         this.idle(p, kind ? 0.5 : 0.3);
         break;
       }
       case 'drop': {
         p.speed = 0;
         const cell = then.cell;
-        const held = p.to === cell;
-        const put = p.load > 0 && this.fits(cell, p.load, held) && this.stock.put(cell, p.load, p.x, p.y);
-        if (held) {
-          this.stock.unhold(cell);
-          p.to = -1;
-        }
+        const held = p.to === cell && p.toKind === p.load;
+        const put = p.load > 0 && this.blockFn(cell) <= 0 && this.stock.fits(cell, p.load, held) && this.stock.put(cell, p.load, p.x, p.y);
+        if (p.to === cell) this.unholdFor(p);
         if (put) {
           p.load = 0;
           p.loops++;
@@ -3033,17 +3059,6 @@ export class Town {
       if (this.stock.shove(p.x + p.ox + p.cx, p.y + p.oy + p.cy, PERSON_RADIUS, p.dx, p.dy, this.blockFn, this.owner)) crossed = true;
     }
     if (crossed) this.itemsDirty = true;
-  }
-
-  /** Whether one more thing of `kind` still goes down on a cell, a place held there for it (`held`) or not. */
-  private fits(i: number, kind: number, held: boolean): boolean {
-    const s = this.stock;
-    if (!s.ground[i] || this.blockFn(i) > 0) return false;
-    const v = s.items[i];
-    if (itemCount(v) && itemKind(v) !== kind) return false;
-    // A building site's cell takes only the one thing it waits for.
-    const room = s.ground[i] !== SITE_GROUND ? STACK : accepts(s.want[i], kind) ? SITE_THINGS : 0;
-    return itemCount(v) + s.incoming[i] - (held ? 1 : 0) < room;
   }
 
   /** Out of a building through its door, to stand in front of it. */
@@ -3116,14 +3131,8 @@ export class Town {
       return;
     }
     // Places held for a plan that came to nothing are let go.
-    if (p.from >= 0) {
-      this.stock.unclaim(p.from);
-      p.from = -1;
-    }
-    if (p.to >= 0) {
-      this.stock.unhold(p.to);
-      p.to = -1;
-    }
+    this.unclaimFor(p);
+    this.unholdFor(p);
     if (p.want !== p.job) {
       // Off to the town hall to take on the new job; with no way in, they take it on where they are.
       if (this.enterHall(p, 1 + this.rand() * 1.2)) return;
@@ -3195,21 +3204,17 @@ export class Town {
   /** Puts down what a person carries: held a place for and walking there, or waiting with it while there is none. */
   private deliver(p: Person): void {
     let to = p.to;
-    if (to >= 0 && !this.fits(to, p.load, true)) {
-      this.stock.unhold(to);
-      to = p.to = -1;
+    if (to >= 0 && (p.toKind !== p.load || this.blockFn(to) > 0 || !this.stock.fits(to, p.load, true))) {
+      this.unholdFor(p);
+      to = -1;
     }
     if (to < 0) {
       to = this.placeFor(p);
-      if (to >= 0) {
-        this.stock.hold(to, p.load);
-        p.to = to;
-      }
+      if (to >= 0) this.holdFor(p, to, p.load);
     }
     if (to >= 0 && this.goNextTo(p, to, { kind: 'drop', cell: to })) return;
     if (to >= 0) {
-      this.stock.unhold(to);
-      p.to = -1;
+      this.unholdFor(p);
       this.skipCells.set(to, this.clock + SKIP_SECONDS);
     }
     // Nowhere to put it down for now: they wait with it, and try again.
@@ -3247,14 +3252,20 @@ export class Town {
     for (let tries = 0; tries < 3; tries++) {
       const from = this.stock.looseNear(p.x, p.y, skip);
       if (from < 0) return false;
-      const kind = this.stock.kind(from);
       const [x, y] = middle(from);
-      const to = this.stock.nearest(x, y, kind, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && !skip(i), 1.2);
-      if (to < 0) return false;
-      this.stock.claim(from);
-      p.from = from;
-      this.stock.hold(to, kind);
-      p.to = to;
+      // What lies there (one kind, mostly), the first a warehouse has room for.
+      let kind = 0;
+      let to = -1;
+      for (const k of this.stock.kindsAt(from)) {
+        if (this.stock.free(from, k) <= 0) continue;
+        to = this.stock.nearest(x, y, k, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && !skip(i), 1.2);
+        if (to >= 0) {
+          kind = k;
+          break;
+        }
+      }
+      if (to < 0 || !this.claimFor(p, from, kind)) return false;
+      this.holdFor(p, to, kind);
       if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
       this.release(p);
       this.skipCells.set(from, this.clock + SKIP_SECONDS);
@@ -3386,7 +3397,7 @@ export class Town {
     for (const q of this.people) {
       if (q.farm !== farm.anchor || q.job !== WORKERS) continue;
       const d = q.doing;
-      const fetching = q.from >= 0 && this.stock.kind(q.from) === SEED;
+      const fetching = q.from >= 0 && q.fetch === SEED;
       const gathering = d.kind === 'gather' || (d.kind === 'walk' && d.then.kind === 'gather');
       // Those on their way to sow are counted where they go.
       const sowing = d.kind === 'plant' || d.kind === 'build' || (d.kind === 'walk' && (d.then.kind === 'plant' || d.then.kind === 'build'));
@@ -3441,7 +3452,7 @@ export class Town {
       const d = q.doing;
       const planting = d.kind === 'setTree' || (d.kind === 'walk' && d.then.kind === 'setTree');
       const digging = d.kind === 'dig' || (d.kind === 'walk' && d.then.kind === 'dig');
-      const fetching = q.from >= 0 && isSapling(this.stock.kind(q.from));
+      const fetching = q.from >= 0 && isSapling(q.fetch);
       if ((isSapling(q.load) && !planting) || digging || fetching) coming++;
     }
     return coming < open;
@@ -3457,9 +3468,7 @@ export class Town {
   private plantWork(p: Person, mill: Building): boolean {
     if (!this.groveOn || !this.plantWanted(mill, p)) return false;
     const from = this.stock.freeNear(p.x, p.y, SAPLING, (i) => this.skipping(i));
-    if (from >= 0) {
-      this.stock.claim(from);
-      p.from = from;
+    if (from >= 0 && this.claimFor(p, from, SAPLING)) {
       if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
       this.release(p);
       this.skipCells.set(from, this.clock + SKIP_SECONDS);
@@ -3489,9 +3498,7 @@ export class Town {
   /** Off to the nearest seed lying anywhere (a warehouse or not) to take it; false when there is none. */
   private fetchSeed(p: Person): boolean {
     const from = this.stock.freeNear(p.x, p.y, SEED, (i) => this.skipping(i));
-    if (from < 0) return false;
-    this.stock.claim(from);
-    p.from = from;
+    if (from < 0 || !this.claimFor(p, from, SEED)) return false;
     if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
     this.release(p);
     this.skipCells.set(from, this.clock + SKIP_SECONDS);
@@ -3803,17 +3810,11 @@ export class Town {
       // The place by the sawmill for this log is held from now on, so two workers never count on the same one.
       const wood = this.logAt(tree);
       const yard = room ? this.stock.yardOf(mill, wood, this.blockFn) : -1;
-      if (yard >= 0) {
-        this.stock.hold(yard, wood);
-        p.to = yard;
-      }
+      if (yard >= 0) this.holdFor(p, yard, wood);
       if (this.goTo(p, tree, { kind: 'chop', cell: tree })) return;
       // No way there: left for a while.
       this.chops.delete(tree);
-      if (yard >= 0) {
-        this.stock.unhold(yard);
-        p.to = -1;
-      }
+      if (yard >= 0) this.unholdFor(p);
       this.skipCells.set(tree, this.clock + SKIP_SECONDS);
       this.idle(p, 0.5);
       return;
@@ -3881,7 +3882,7 @@ export class Town {
   private thingOn(site: Site): number {
     if (site.keepThings) return -1;
     // Not what was brought to build with.
-    for (const i of site.cells) if (this.stock.extra(i) - this.stock.outgoing[i] > 0 && !this.skipping(i)) return i;
+    for (const i of site.cells) if (this.stock.extraKind(i) && !this.skipping(i)) return i;
     return -1;
   }
 
@@ -3907,9 +3908,7 @@ export class Town {
       return this.leaveSite(p, site);
     }
     const thing = this.thingOn(site);
-    if (thing >= 0) {
-      this.stock.claim(thing);
-      p.from = thing;
+    if (thing >= 0 && this.claimFor(p, thing, this.stock.extraKind(thing))) {
       if (this.goNextTo(p, thing, { kind: 'pickup', cell: thing })) return true;
       this.skipCells.set(thing, this.clock + SKIP_SECONDS);
       return this.leaveSite(p, site);
@@ -3962,17 +3961,12 @@ export class Town {
       if (!kind || tried.has(kind) || !this.stock.waiting(cell) || this.blockFn(cell) > 0 || this.skipping(cell)) continue;
       tried.add(kind);
       const from = this.stock.freeNear(p.x, p.y, kind, (i) => this.skipping(i));
-      if (from < 0) continue;
-      this.stock.claim(from);
-      p.from = from;
+      if (from < 0 || !this.claimFor(p, from, kind)) continue;
       // Held for what lies there (for WOOD a log of whichever wood is nearest).
-      this.stock.hold(cell, this.stock.kind(from));
-      p.to = cell;
+      this.holdFor(p, cell, p.fetch);
       if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
-      this.stock.unclaim(from);
-      p.from = -1;
-      this.stock.unhold(cell);
-      p.to = -1;
+      this.unclaimFor(p);
+      this.unholdFor(p);
       this.skipCells.set(from, this.clock + SKIP_SECONDS);
     }
     return false;

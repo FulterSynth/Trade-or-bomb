@@ -131,6 +131,9 @@
     "features": {
       "woods": {
         ".read": "auth != null"
+      },
+      "mixed": {
+        ".read": "auth != null"
       }
     },
     "items": {
@@ -139,7 +142,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid",
-          ".validate": "newData.isString() && newData.val().length >= 1089 && newData.val().length <= 2178 && newData.val().matches(/^([0a-xA-L]|[1-9][a-k])+$/)"
+          ".validate": "newData.isString() && newData.val().length >= 1089 && newData.val().length <= 28314 && newData.val().matches(/^(0|([a-xA-L]|[1-9][a-k])(-([a-xA-L]|[1-9][a-k]))*)+$/)"
         }
       }
     },

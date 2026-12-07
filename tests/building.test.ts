@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STONE, WOOD } from '../src/items';
+import { type Items, LOG, noItems, SEED, setThings, STONE, thingsOn, totalOf, WOOD } from '../src/items';
 import { catchUp } from '../src/offline';
 import { BUILDING, Town, type TownData } from '../src/people';
 import { cellAt, cellIndex } from '../src/routes';
@@ -30,12 +30,12 @@ function run(town: Town, from: number, seconds: number, each?: (now: number) => 
 
 /** Things lying about: per entry a kind, how many, and the map cell they lie on. */
 function lying(...piles: [number, number, number, number][]): Items {
-  const items = new Uint8Array(ZONE_CELLS);
-  for (const [kind, n, col, row] of piles) items[at(col, row)] = itemValue(kind, n);
+  const items = noItems();
+  for (const [kind, n, col, row] of piles) setThings(items, at(col, row), kind, n);
   return items;
 }
 
-const total = (items: Items, kind: number) => items.reduce((n, v) => n + (v && itemKind(v) === kind ? itemCount(v) : 0), 0);
+const total = (items: Items, kind: number) => totalOf(items, kind);
 
 /**
  * A town whose finished sites and moved things go straight into its data,
@@ -151,7 +151,7 @@ describe('what buildings take', () => {
 
 describe('builders', () => {
   it('build nothing while there is nothing to build with', () => {
-    const { town, state } = liveTown(PAIR, { build: 2 }, new Uint8Array(ZONE_CELLS));
+    const { town, state } = liveTown(PAIR, { build: 2 }, noItems());
     run(town, T0, 180);
     expect(homesOf(state.zones)).toHaveLength(0);
     expect(town.view(T0).homeSites.every((s) => s.progress === 0)).toBe(true);
@@ -173,8 +173,8 @@ describe('builders', () => {
     expect(homesOf(state.zones)).toEqual([expect.objectContaining({ w: 2, h: 1 })]);
     // Two of the five went into the home, and what was used up was stored right before the home was.
     expect(builtWith).toBe(3);
-    expect(itemCount(state.items[store])).toBe(3);
-    expect(home.every((i) => !state.items[i])).toBe(true);
+    expect(thingsOn(state.items, store)).toBe(3);
+    expect(home.every((i) => !thingsOn(state.items, i))).toBe(true);
     expect(state.stored[state.stored.indexOf('zones') - 1]).toBe('items:3');
     expect(town.materials(at(1004, 503))).toBeNull();
   });
@@ -192,14 +192,14 @@ describe('builders', () => {
     ]);
     // Two stones turn up (the page took up the stored things again).
     const items = state.items.slice();
-    items[at(994, 507)] = itemValue(STONE, 2);
+    setThings(items, at(994, 507), STONE, 2);
     resync({ items, itemsEpoch: 1 });
     now = run(town, now, 200);
     expect(layoutOf(state.zones).buildings[0].planned).toBe(false);
     expect(total(state.items, LOG)).toBe(5);
     expect(total(state.items, STONE)).toBe(0);
     // Nothing is left lying on the farm.
-    for (const i of footprint(farm, 3, 2)!) expect(state.items[i]).toBe(0);
+    for (const i of footprint(farm, 3, 2)!) expect(thingsOn(state.items, i)).toBe(0);
   });
 
   it('put a log from a tree felled on a home’s own plot straight into it', () => {
@@ -207,7 +207,7 @@ describe('builders', () => {
     const zones = applyZones(null, hall, { col0: 1004, row0: 496, col1: 1004, row1: 496 }, RESIDENTIAL, false, code);
     const plot = at(1004, 496);
     const state = { zones, felled: new Uint8Array(ZONE_CELLS) };
-    const data = (): TownData => ({ zones: state.zones, jobs: { build: 1 }, founded: OLD, felled: state.felled, items: new Uint8Array(ZONE_CELLS) });
+    const data = (): TownData => ({ zones: state.zones, jobs: { build: 1 }, founded: OLD, felled: state.felled, items: noItems() });
     const town: Town = new Town(
       hall,
       true,

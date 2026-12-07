@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { frontOf } from '../src/buildings';
 import { GRID_COLS, TERRITORY_R2 } from '../src/config';
-import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STACK, STONE, WHEAT } from '../src/items';
+import { type Items, kindOn, LOG, noItems, SEED, setThings, STACK, STONE, thingsOn, totalOf, WHEAT } from '../src/items';
 import { type Crops, decodeCrops, GROW_SECONDS, noCrops } from '../src/crops';
 import { type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
 import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
@@ -64,7 +64,7 @@ function liveTown(
   const state = {
     zones,
     felled: over.felled ?? new Uint8Array(ZONE_CELLS),
-    items: over.items ?? new Uint8Array(ZONE_CELLS),
+    items: over.items ?? noItems(),
     staff: over.staff ?? new Map<number, number>(),
     jobs,
     cut: [] as number[],
@@ -153,12 +153,12 @@ function count(town: Town, kind = LOG): { lying: number; carried: number; cells:
   const cells: number[] = [];
   let bad = 0;
   for (let i = 0; i < ZONE_CELLS; i++) {
-    const v = view.items[i];
-    if (!v) continue;
-    const n = itemCount(v);
+    const n = thingsOn(view.items, i);
+    if (!n) continue;
     if (n > STACK) bad++;
-    if (itemKind(v) !== kind) continue;
-    lying += n;
+    const here = view.items.subarray(i * STACK, i * STACK + n).filter((v) => v === kind).length;
+    if (!here) continue;
+    lying += here;
     cells.push(i);
   }
   if (bad) expect(bad, 'cells with more than a stack').toBe(0);
@@ -227,16 +227,16 @@ describe('things on the ground', () => {
     });
     expect(moves).toBe(0);
     expect([...town.view(now).items]).toEqual([...before]);
-    expect(store.some((i) => itemCount(before[i]) > 0)).toBe(true);
+    expect(store.some((i) => thingsOn(before, i) > 0)).toBe(true);
   });
 
   it('carriers take the logs lying about to the warehouse, one at a time, nine to a cell', () => {
     let zones = applyZones(null, hall, { col0: 994, row0: 504, col1: 995, row1: 505 }, WAREHOUSE, false, code);
     zones = applyZones(zones, hall, { col0: 994, row0: 504, col1: 994, row1: 504 }, WAREHOUSE, false, code);
-    const items = new Uint8Array(ZONE_CELLS);
-    items[at(1004, 504)] = itemValue(LOG, 5);
-    items[at(1005, 505)] = itemValue(LOG, 6);
-    items[at(996, 495)] = itemValue(LOG, 2);
+    const items = noItems();
+    setThings(items, at(1004, 504), LOG, 5);
+    setThings(items, at(1005, 505), LOG, 6);
+    setThings(items, at(996, 495), LOG, 2);
     const { town, state } = liveTown(zones, { transport: 2 }, { items });
     let most = 0;
     let lost = 0;
@@ -270,16 +270,16 @@ describe('things on the ground', () => {
       if (gap >= 1 && gap <= 2) felled[i] = 3;
     }
     const town0 = liveTown(zones, null, { felled }).town;
-    const items = new Uint8Array(ZONE_CELLS);
+    const items = noItems();
     let left = 2;
     const door = cellIndex(Math.floor(frontOf(mill)[0]), mill.dr + mill.h);
     for (let i = 0; i < ZONE_CELLS; i++) {
       const gap = gapTo(mill, i);
       if (gap < 1 || gap > 2 || town0.treesAt(i) > 0 || zones[i] !== 0 || i === door || underHall(...cellAt(i))) continue;
-      items[i] = itemValue(LOG, STACK - Math.min(left, 1));
+      setThings(items, i, LOG, STACK - Math.min(left, 1));
       left -= Math.min(left, 1);
     }
-    const before = items.reduce((n, v) => n + itemCount(v), 0);
+    const before = totalOf(items);
     const { town, state, resync } = liveTown(zones, { work: 2 }, { items, staff: new Map([[anchor, 2]]), felled });
     let now = run(town, T0, CHOP_TREE + 240);
     // Two trees felled, their logs laid down by the sawmill, and nothing more.
@@ -327,14 +327,14 @@ describe('things on the ground', () => {
   });
 
   it('people go round things lying on the ground when there is a way round', () => {
-    const items = new Uint8Array(ZONE_CELLS);
+    const items = noItems();
     // A wall of logs from row -6 to row 6 at column 5, but for a gap at row 3.
-    for (let dr = -6; dr <= 6; dr++) if (dr !== 3) items[cellIndex(5, dr)] = itemValue(LOG, 3);
-    const ground = groundOf(hall, null, code, () => 0, (i) => itemCount(items[i]));
+    for (let dr = -6; dr <= 6; dr++) if (dr !== 3) setThings(items, cellIndex(5, dr), LOG, 3);
+    const ground = groundOf(hall, null, code, () => 0, (i) => thingsOn(items, i));
     expect(ground.cost[cellIndex(5, 0)]).toBe(COST_ITEMS);
     const cells = route(ground.cost, cellIndex(3, 0), cellIndex(7, 0))!;
     expect(cells.some((i) => i === cellIndex(5, 3))).toBe(true);
-    expect(cells.some((i) => itemCount(items[i]) > 0)).toBe(false);
+    expect(cells.some((i) => thingsOn(items, i) > 0)).toBe(false);
   });
 
   it('a farm’s workers till its marked fields, felling the trees on them first, and sow those marked to sow with seed fetched from where it lies', () => {
@@ -345,8 +345,8 @@ describe('things on the ground', () => {
     zones = applyFields(zones, hall, { col0: 1003, row0: 499, col1: 1005, row1: 500 }, anchor, false, code);
     expect(zoneCount(zones, FIELD)).toBe(6);
     // Three sacks of seed lie west of the town hall (no wild wheat grows this far north to gather more).
-    const items = new Uint8Array(ZONE_CELLS);
-    items[at(996, 503)] = itemValue(SEED, 3);
+    const items = noItems();
+    setThings(items, at(996, 503), SEED, 3);
     const { town, state, resync } = liveTown(zones, { work: 2 }, { staff: new Map([[anchor, 2]]), items });
     expect(town.wildCount).toBe(0);
     // Nine trees on three wooded field cells, a worker a cell at a time.
@@ -425,9 +425,9 @@ describe('things on the ground', () => {
     zones = applyFields(zones, hall, { col0: 990, row0: 504, col1: 991, row1: 504 }, farm, false, code);
     const beds = [at(990, 504), at(991, 504)];
     for (const i of beds) zones[i] = FIELD_TO_SOW;
-    const items = new Uint8Array(ZONE_CELLS);
-    items[at(995, 503)] = itemValue(SEED, 9);
-    items[at(995, 504)] = itemValue(SEED, 4);
+    const items = noItems();
+    setThings(items, at(995, 503), SEED, 9);
+    setThings(items, at(995, 504), SEED, 4);
     const { town, state } = liveTown(zones, { work: 3 }, { staff: new Map([[farm, 3]]), items });
     run(town, T0, 240);
     // Thirteen seeds: both beds sown, no more than nine plants a bed; none lost.
@@ -587,7 +587,7 @@ describe('things on the ground', () => {
     const seedsNow = (now: number) => {
       const view = town.view(now);
       let seeds = view.walkers.filter((w) => w.load === SEED).length;
-      for (let i = 0; i < ZONE_CELLS; i++) if (view.items[i] && itemKind(view.items[i]) === SEED) seeds += itemCount(view.items[i]);
+      seeds += totalOf(view.items, SEED);
       return seeds;
     };
     let now = run(town, T0, 240);
@@ -651,11 +651,8 @@ describe('things on the ground', () => {
     const carried = (kind: number) => view.walkers.filter((w) => w.load === kind).length;
     let logs = carried(LOG);
     let seeds = carried(SEED);
-    for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!view.items[i]) continue;
-      if (itemKind(view.items[i]) === LOG) logs += itemCount(view.items[i]);
-      if (itemKind(view.items[i]) === SEED) seeds += itemCount(view.items[i]);
-    }
+    logs += totalOf(view.items, LOG);
+    seeds += totalOf(view.items, SEED);
     expect([logs, seeds]).toEqual([1, tufts]);
   });
 
@@ -793,8 +790,8 @@ describe('time away', () => {
       seconds,
     );
   }
-  const total = (items: Items) => items.reduce((n, v) => n + itemCount(v), 0);
-  const kindTotal = (items: Items, kind: number) => items.reduce((n, v) => n + (v && itemKind(v) === kind ? itemCount(v) : 0), 0);
+  const total = (items: Items) => totalOf(items);
+  const kindTotal = (items: Items, kind: number) => totalOf(items, kind);
 
   it('a sawmill fells while its yard has room, and carriers stack the logs in the warehouse', () => {
     let zones = applySawmill(null, hall, 1003, 501, code)!;
@@ -809,7 +806,7 @@ describe('time away', () => {
     // Every log is somewhere, most of them in the warehouse.
     expect(total(after.items)).toBe(felled);
     let kept = 0;
-    for (let i = 0; i < ZONE_CELLS; i++) if (after.zones[i] === WAREHOUSE) kept += itemCount(after.items[i]);
+    for (let i = 0; i < ZONE_CELLS; i++) if (after.zones[i] === WAREHOUSE) kept += thingsOn(after.items, i);
     expect(kept).toBeGreaterThan(felled / 2);
     expect(after.changed).toEqual({ zones: false, felled: true, items: true, crops: false, ways: false, gather: false, mined: false, grove: false, dug: false });
   });
@@ -822,7 +819,7 @@ describe('time away', () => {
     expect(after.seconds).toBeLessThan(24 * 3600);
     const mill = layoutOf(zones).buildings[0];
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!after.items[i]) continue;
+      if (!thingsOn(after.items, i)) continue;
       const gap = gapTo(mill, i);
       expect(gap >= 1 && gap <= 2).toBe(true);
     }
@@ -841,9 +838,9 @@ describe('time away', () => {
     for (let col = 993; col <= 999; col++) road.push({ col, row: 507 });
     zones = applyRoads(zones, hall, road, false, code).grid;
     // Three sacks of seed lie by the town hall, and two stones for the farm.
-    const items = new Uint8Array(ZONE_CELLS);
-    items[at(996, 503)] = itemValue(SEED, 3);
-    items[at(996, 505)] = itemValue(STONE, 2);
+    const items = noItems();
+    setThings(items, at(996, 503), SEED, 3);
+    setThings(items, at(996, 505), STONE, 2);
     // The farm is still to be built: builders build it, and then its workers work its fields.
     const after = away(zones, { build: 2, work: 2 }, 3 * 3600, { staff: new Map([[farm, 2]]), items });
     expect(layoutOf(after.zones).buildings.some((b) => b.kind === 'home' && b.w === 2 && b.h === 2)).toBe(true);
@@ -882,7 +879,7 @@ describe('time away', () => {
     // The logs lie at home, within the territory.
     expect(kindTotal(after.items, LOG)).toBe(6);
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!after.items[i]) continue;
+      if (!thingsOn(after.items, i)) continue;
       const [dc, dr] = cellAt(i);
       expect(dc * dc + dr * dr).toBeLessThanOrEqual(TERRITORY_R2);
     }
@@ -912,9 +909,9 @@ describe('time away', () => {
     expect(after.gather?.some((v) => v !== 0)).toBe(false);
     // All of it lies near where it was got.
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!after.items[i]) continue;
+      if (!thingsOn(after.items, i)) continue;
       const [col, row] = colRow(i);
-      const near = itemKind(after.items[i]) === LOG ? Math.hypot(col - 1004.5, row - 496) : Math.hypot(col - 992.5, row - 503);
+      const near = kindOn(after.items, i) === LOG ? Math.hypot(col - 1004.5, row - 496) : Math.hypot(col - 992.5, row - 503);
       expect(near).toBeLessThan(6);
     }
     // Without workers to spare, nothing is gathered.
@@ -976,7 +973,7 @@ describe('time away', () => {
     expect(after.ways!.cells).toBe(cells);
     expect(kindTotal(after.items, LOG)).toBe(6);
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!after.items[i]) continue;
+      if (!thingsOn(after.items, i)) continue;
       const [dc, dr] = cellAt(i);
       expect(dc * dc + dr * dr).toBeLessThanOrEqual(TERRITORY_R2);
     }
@@ -1059,8 +1056,8 @@ describe('the owner’s people while the page is closed', () => {
     return { zones, fields };
   }
   /** Logs for the home, lying by the town hall. */
-  const logs = new Uint8Array(ZONE_CELLS);
-  logs[at(996, 501)] = itemValue(LOG, 9);
+  const logs = noItems();
+  setThings(logs, at(996, 501), LOG, 9);
   const data = (zones: ZoneGrid, clock: number): TownData => ({ zones, jobs: { build: 2, transport: 1 }, founded: OLD, felled: null, items: logs, staff: null, clock, ready: true });
 
   it('live through a short time away step by step, from where the page left them', () => {

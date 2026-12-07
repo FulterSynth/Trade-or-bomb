@@ -175,8 +175,16 @@ const things = (...tokens) => tokens.join('') + '0'.repeat(ZONE_CELLS - tokens.l
 check('Fir and palm logs take how many, then a letter', (await write(a, itemsOfA(things('1a', '9b', 'a', 'L', '5a')))).status === 200);
 check('A count needs its kind after it', (await write(a, itemsOfA('1' + '0'.repeat(ZONE_CELLS - 1)))).status !== 200);
 check('No kinds past the fifteenth', (await write(a, itemsOfA(things('1l')))).status !== 200);
-check('Things are no longer than two characters a cell', (await write(a, itemsOfA('1a'.repeat(ZONE_CELLS) + '0'))).status !== 200);
 check('A square of two-character cells is fine', (await write(a, itemsOfA('3b'.repeat(ZONE_CELLS)))).status === 200);
+// Things of several kinds on a cell: runs joined by '-'.
+check('A cell holds things of several kinds, runs joined by a dash', (await write(a, itemsOfA(things('c-2a', 'L', 'g-m-1e')))).status === 200);
+check('A dash only between two runs: not first', (await write(a, itemsOfA(things('-c')))).status !== 200);
+check('A dash only between two runs: not twice', (await write(a, itemsOfA(things('c--2a')))).status !== 200);
+check('A dash only between two runs: not before an empty cell', (await write(a, itemsOfA(things('c-0')))).status !== 200);
+check('A dash only between two runs: not last', (await write(a, itemsOfA('0'.repeat(ZONE_CELLS) + '-'))).status !== 200);
+const longest = '1a-1b-1c-1d-1e-1f-1g-1h-1i';
+check('Every cell holding nine things of nine kinds is fine', (await write(a, itemsOfA(longest.repeat(ZONE_CELLS)))).status === 200);
+check('Things are no longer than nine runs a cell', (await write(a, itemsOfA(longest.repeat(ZONE_CELLS) + '0'))).status !== 200);
 check('B cannot move A’s things', (await write(b, itemsOfA(square('f')))).status !== 200);
 check('B cannot store things around A’s hall', (await write(b, { [`items/${b.uid}/27_11`]: square('a') })).status !== 200);
 // The work time.
@@ -226,6 +234,8 @@ check('Signed-out visitors cannot read the zones', (await read(null, 'zones')).s
 check('Signed-out visitors cannot read the things', (await read(null, 'items')).status !== 200);
 // What these rules let the game store.
 check('Players can see that logs of every wood are kept', (await read(a, 'features/woods')).status === 200);
+check('Players can see that cells of several kinds of things are kept', (await read(a, 'features/mixed')).status === 200);
+check('Nobody can write that either', (await write(a, { 'features/mixed': true })).status !== 200);
 check('Signed-out visitors cannot read the features', (await read(null, 'features/woods')).status !== 200);
 check('Nobody can write the features', (await write(a, { 'features/woods': true })).status !== 200);
 check('Nothing else under features can be read', (await read(a, 'features/other')).status !== 200);

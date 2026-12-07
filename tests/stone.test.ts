@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CODES, TERRITORY_R2 } from '../src/config';
 import { decodeMined, encodeMined, type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
-import { itemCount, itemKind, type Items, LOG, STONE } from '../src/items';
+import { type Items, LOG, STACK, STONE, thingsOn, totalOf } from '../src/items';
 import { catchUp } from '../src/offline';
 import { MINE_STONE, Town, type TownData } from '../src/people';
 import { MAX_ROCKS, type Rock, rockCount, rocksLeft, rocksOn } from '../src/rocks';
@@ -91,9 +91,9 @@ function counted(town: Town, now: number, kind: number): { lying: number; carrie
   let lying = 0;
   const cells: number[] = [];
   for (let i = 0; i < ZONE_CELLS; i++) {
-    const v = view.items[i];
-    if (!v || itemKind(v) !== kind) continue;
-    lying += itemCount(v);
+    const here = view.items.subarray(i * STACK, i * STACK + thingsOn(view.items, i)).filter((v) => v === kind).length;
+    if (!here) continue;
+    lying += here;
     cells.push(i);
   }
   return { lying, carried: view.walkers.filter((w) => w.load === kind).length, cells };
@@ -339,7 +339,7 @@ describe('mining while away', () => {
       seconds,
     );
   }
-  const kindTotal = (items: Items, kind: number) => items.reduce((n, v) => n + (v && itemKind(v) === kind ? itemCount(v) : 0), 0);
+  const kindTotal = (items: Items, kind: number) => totalOf(items, kind);
 
   it('workers in no slot mine the marked boulders they can get to, and the stones lie nearby', () => {
     const gather = new Uint8Array(REACH_CELLS);
@@ -361,7 +361,7 @@ describe('mining while away', () => {
     expect(patchCells.every((i) => after.gather![i] === 0)).toBe(true);
     // Nothing went down where boulders lie.
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!after.items[i]) continue;
+      if (!thingsOn(after.items, i)) continue;
       const [dc, dr] = cellAt(i);
       expect(rocksOf(hall.col + dc, hall.row + dr) - after.mined[i]).toBeLessThanOrEqual(0);
     }
