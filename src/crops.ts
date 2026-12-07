@@ -23,9 +23,8 @@ export const GROW_SECONDS = 30 * 60;
 export const PLANTS = 9;
 /** Seconds to cut one thing (a sheaf, or a seed) off a ripe bed (a seed takes SOW_FIELD to sow, see work.ts). */
 export const HARVEST_UNIT = 3;
-/** Seconds to gather a seed from wild wheat, and until that wild wheat gives another. */
+/** Seconds to gather a seed from a tuft of wild wheat (the tuft is gone then, see trees.ts wildSeeds). */
 export const GATHER_SEED = 6;
-export const WILD_REGROW = 60;
 /** Things a ripe bed gives at most (sheaves and seed). */
 export const MAX_UNITS = 26;
 /** Fertility at its lowest and highest. */

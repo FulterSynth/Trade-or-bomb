@@ -142,7 +142,7 @@ describe('wheat', () => {
     let now = T0;
     for (let k = 0; k < 1200 && zoneCount(state.zones, FIELD_SOWN) < 2; k++) town.advance((now += 100));
     expect(zoneCount(state.zones, FIELD_SOWN)).toBe(2);
-    // The wild wheat they gathered from gives no seed for a while.
+    // The tufts of wild wheat they gathered are gone.
     expect(town.wildCount).toBeLessThan(wildBefore);
     // Wheat on better land than the cold north: three sheaves or more a cell here.
     expect(town.fertilityAt(at(-5, 6))).toBeGreaterThan(0.8);

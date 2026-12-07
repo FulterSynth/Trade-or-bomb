@@ -27,7 +27,6 @@ import {
   noCrops,
   PLANTS,
   unitsOf,
-  WILD_REGROW,
 } from './crops';
 import { decodeItems, encodeItems, ITEM_KINDS, itemCount, itemKind, type Items, LOG, SEED, STACK } from './items';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
@@ -60,7 +59,7 @@ import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
-import { standing, wildWheat, wrapCol } from './trees';
+import { standing, wildLeft, wildSeeds, wildWheat, wrapCol } from './trees';
 import {
   anyWay,
   BEYOND,
@@ -533,10 +532,9 @@ export class Town {
   private skipCells = new Map<number, number>();
   /** What lies on the ground, and what is on its way. */
   private readonly stock = new Stock();
-  /** Per cell: wild wheat grows there (open grassland; by cell of the hall's reach), how good it is for wheat, and until when picked wild wheat gives no seed. */
+  /** Per cell: tufts of wild wheat that grow there (open grassland; by cell of the hall's reach, see wildSeeds), and how good it is for wheat. */
   private wild = new Uint8Array(REACH_CELLS);
   private fert = new Float32Array(ZONE_CELLS);
-  private picked = new Map<number, number>();
   /** Wheat growing on the fields; sown cells; ripe cells someone is cutting and wild wheat someone is gathering, by who. */
   private crops: Crops = noCrops();
   private sown: number[] = [];
@@ -948,7 +946,7 @@ export class Town {
         const code = this.code(col, row);
         this.flat[i] = code >= 1 && code <= 3 ? 1 : 0;
         const inside = dc * dc + dr * dr <= TERRITORY_R2;
-        this.wild[i] = inside && wildWheat(col, row, code, this.rawGrown[i]) ? 1 : 0;
+        this.wild[i] = inside && wildWheat(col, row, code, this.rawGrown[i]) ? wildSeeds(col, row, this.rawGrown[i]) : 0;
         this.fert[i] = inside && this.flat[i] ? fertility(col, row, this.code) : 0;
       }
       const keeps = keepsTrees(mask, i);
@@ -967,7 +965,7 @@ export class Town {
         const g = WAY_TO_REACH[w];
         this.rawGrown[g] = this.outGrown[w];
         this.grownAt[g] = this.outGrown[w];
-        this.wild[g] = wildWheat(col, row, code, this.outGrown[w]) ? 1 : 0;
+        this.wild[g] = wildWheat(col, row, code, this.outGrown[w]) ? wildSeeds(col, row, this.outGrown[w]) : 0;
       }
       this.walkStale = true;
     }
@@ -1460,7 +1458,6 @@ export class Town {
     this.harvests.clear();
     this.gathers.clear();
     this.plantings.clear();
-    this.picked.clear();
     this.stock.forget();
     this.chops.clear();
     this.chopDone.clear();
@@ -1979,10 +1976,11 @@ export class Town {
           this.think(p);
         } else if (this.clock >= d.until) {
           this.gathers.delete(d.cell);
-          this.picked.set(d.cell, this.clock + WILD_REGROW);
+          // A tuft gives a seed and is gone, for everyone: counted like a felled tree (see wildLeft).
+          this.take(d.cell);
+          if (this.owner) this.woods.felled(d.cell, this.grownAt[d.cell] + this.wild[d.cell]);
           p.load = SEED;
-          // Gathered once, as marked: it grows back, but is not gathered again.
-          if (this.marks?.[d.cell] === SEED) this.markDone(d.cell);
+          if (this.marks?.[d.cell] === SEED && !this.wildHere(d.cell)) this.markDone(d.cell);
           this.think(p);
         }
         break;
@@ -2040,17 +2038,29 @@ export class Town {
   private fell(p: Person, cell: number): void {
     this.chops.delete(cell);
     this.chopDone.delete(cell);
+    this.take(cell);
+    if (this.owner) this.woods.felled(cell, this.grownAt[cell]);
+    p.load = LOG;
+    this.groundStale = true;
+    if (this.marks?.[cell] === LOG && this.treesAt(cell) <= 0) this.markDone(cell);
+    this.think(p);
+  }
+
+  /** A tree felled or a tuft of wild wheat gathered on a cell: counted here at once, until the database has it. */
+  private take(cell: number): void {
     const felled = this.data.felled?.[cell] ?? 0;
     const cut = this.cuts.get(cell);
     if (cut) {
       cut.n++;
       cut.at = this.lastMs;
     } else this.cuts.set(cell, { n: 1, base: felled, at: this.lastMs });
-    if (this.owner) this.woods.felled(cell, this.grownAt[cell]);
-    p.load = LOG;
-    this.groundStale = true;
-    if (this.marks?.[cell] === LOG && this.treesAt(cell) <= 0) this.markDone(cell);
-    this.think(p);
+  }
+
+  /** Trees felled and tufts gathered on a cell, the ones just taken here and not yet in the database too. */
+  private taken(i: number): number {
+    const felled = this.data.felled?.[i] ?? 0;
+    const cut = this.cuts.get(i);
+    return cut ? Math.max(felled, cut.base + cut.n) : felled;
   }
 
   /** A building site or field is done: the owner's browser stores what now stands there. */
@@ -2966,15 +2976,16 @@ export class Town {
     return true;
   }
 
-  /** What grows on a cell of the hall's reach to gather (see gather.ts): trees standing there, whether wild wheat grows there and whether it gives seed now. */
-  resourceAt(i: number): { trees: number; wild: boolean; ready: boolean } {
+  /** What grows on a cell of the hall's reach to gather (see gather.ts): trees standing there, whether wild wheat grows there, whether it gives seed now and how many tufts of it are left. */
+  resourceAt(i: number): { trees: number; wild: boolean; ready: boolean; tufts: number } {
     const wild = this.wildHere(i);
-    return { trees: this.treesAt(i), wild, ready: wild && this.wildAt(i) };
+    const tufts = wild ? wildLeft(this.wild[i], this.rawGrown[i], this.taken(i)) : 0;
+    return { trees: this.treesAt(i), wild, ready: wild && this.wildAt(i), tufts };
   }
 
-  /** Wild wheat grows on a cell of the hall's reach: on open ground of the territory, or past the border off the road and out of other countries. */
+  /** Wild wheat grows on a cell of the hall's reach, tufts of it left: on open ground of the territory, or past the border off the road and out of other countries. */
   private wildHere(i: number): boolean {
-    if (!this.wild[i]) return false;
+    if (!this.wild[i] || wildLeft(this.wild[i], this.rawGrown[i], this.taken(i)) <= 0) return false;
     if (isOut(i)) {
       const w = reachWay(i);
       return !this.ways[w] && !this.outForeign[w];
@@ -2982,17 +2993,11 @@ export class Town {
     return !this.data.zones || this.data.zones[i] === 0;
   }
 
-  /** Wild wheat that gives seed now: where it grows (see wildHere), and not picked lately. */
+  /** Wild wheat that gives seed now: where it grows (see wildHere), with no tree left standing there (trees are counted first, see wildLeft). */
   private wildAt(i: number): boolean {
-    if (!this.wildHere(i)) return false;
+    if (!this.wildHere(i) || this.taken(i) < this.rawGrown[i]) return false;
     const [dc, dr] = reachAt(i);
-    if (underHall(dc, dr)) return false;
-    const until = this.picked.get(i);
-    if (until !== undefined) {
-      if (until > this.clock) return false;
-      this.picked.delete(i);
-    }
-    return true;
+    return !underHall(dc, dr);
   }
 
   /** Off to the nearest wild wheat nobody is at, to gather a sack of seed; false when there is none. */
@@ -3086,10 +3091,10 @@ export class Town {
     return this.fert[i];
   }
 
-  /** Wild wheat in the territory that gives seed now. */
+  /** Tufts of wild wheat in the territory that give seed now. */
   get wildCount(): number {
     let n = 0;
-    for (let i = 0; i < ZONE_CELLS; i++) if (this.wild[i] && this.wildAt(i)) n++;
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.wild[i] && this.wildAt(i)) n += wildLeft(this.wild[i], this.rawGrown[i], this.taken(i));
     return n;
   }
 

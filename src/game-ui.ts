@@ -3,7 +3,7 @@ import { drawTrees } from './forest';
 import { ColorWheel } from './color-wheel';
 import { CHUNK_COLS, CLAIM_CHUNK, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
-import { fertility, fertilityText, GATHER_SEED, GROW_SECONDS, PLANTS, wheatOf, WILD_REGROW } from './crops';
+import { fertility, fertilityText, GATHER_SEED, GROW_SECONDS, PLANTS, wheatOf } from './crops';
 import type { Country, Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
@@ -13,7 +13,7 @@ import { BUILD_CELL, BUILD_ROAD, BUILDING, CHOP_TREE, type Jobs, jobCounts, popu
 import { ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, SEED, STACK, WHEAT } from './items';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachOf } from './gather';
 import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
-import { BROADLEAF, type Tree, treeCount, wildWheat, wrapCol } from './trees';
+import { BROADLEAF, type Tree, treeCount, wildLeft, wildSeeds, wildWheat, wrapCol } from './trees';
 import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
 import {
@@ -1793,7 +1793,7 @@ export class GameUi {
     return (
       `<div class="place-row${none ? ' alert' : ''}"><span class="job-icon" style="--job:${ITEM_LOOKS[SEED].color}" aria-hidden="true">${SEED_ICON}</span>` +
       `<div class="place-text"><strong>Насіння у складах: ${stored}</strong>` +
-      `<span>${lying ? `Ще ${itemsText(SEED, lying)} поза складами. ` : ''}Дикої пшениці у країні: ${wild} ${cellsWord(wild)}. Робітники беруть насіння зі складів або збирають з дикої пшениці${none ? '. Без насіння засіяти нічим' : ''}.</span></div></div>`
+      `<span>${lying ? `Ще ${itemsText(SEED, lying)} поза складами. ` : ''}Дикої пшениці у країні: ${wild} ${tuftsWord(wild)}. Робітники беруть насіння зі складів або збирають з дикої пшениці${none ? '. Без насіння засіяти нічим' : ''}.</span></div></div>`
     );
   }
 
@@ -1932,7 +1932,7 @@ export class GameUi {
   private showResource(hall: Hall, country: Country, i: number): void {
     const mine = hall.uid === this.game.user?.uid;
     const town = this.townOf(hall);
-    const res = town?.resourceAt(i) ?? { trees: 0, wild: false, ready: false };
+    const res = town?.resourceAt(i) ?? { trees: 0, wild: false, ready: false, tufts: 0 };
     const marks = this.game.gatherOf(hall);
     const marked = (marks?.[i] ?? 0) !== 0;
     const out = isOut(i);
@@ -1950,8 +1950,8 @@ export class GameUi {
     if (res.wild) {
       rows.push(
         `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[WHEAT].color}" aria-hidden="true">${WHEAT_ICON}</span>` +
-          `<div class="place-text"><strong>Дика пшениця</strong>` +
-          `<span>Дає насінину за ${GATHER_SEED} с, потім відростає ${Math.round(WILD_REGROW / 60)} хв. ${res.ready ? 'Зараз можна збирати.' : 'Зараз відростає.'} Насінину робітник ${put}.</span></div></div>`,
+          `<div class="place-text"><strong>Дика пшениця: ${res.tufts} ${tuftsWord(res.tufts)}</strong>` +
+          `<span>Кожен кущик дає одну насінину за ${GATHER_SEED} с і зникає, не відростає. ${res.ready ? '' : 'Спершу зрубають дерево. '}Насінину робітник ${put}.</span></div></div>`,
       );
     }
     const free = town?.freeWorkers() ?? 0;
@@ -2068,18 +2068,24 @@ export class GameUi {
       const byte = this.land.byte(col, row);
       const grown = byte % CODES ? treeCount(wrapCol(col), row, byte) : 0;
       trees = grown;
+      const growsWild = wildWheat(wrapCol(col), row, byte, grown);
+      const seeds = growsWild ? wildSeeds(wrapCol(col), row, grown) : 0;
+      let tufts = seeds;
       for (const other of this.game.halls.values()) {
         const v = wayAtCell(this.game.waysOf(other), col, row);
         const felled = this.game.felledOf(other);
         const g = felled ? reachOf(other, col, row) : -1;
-        if (g >= 0 && isOut(g)) trees = Math.min(trees, Math.max(0, grown - felled![g]));
+        if (g >= 0 && isOut(g)) {
+          trees = Math.min(trees, Math.max(0, grown - felled![g]));
+          tufts = Math.min(tufts, wildLeft(seeds, grown, felled![g]));
+        }
         if (!v) continue;
         trees = Math.min(trees, wayTrees(v));
         const country = this.game.countryOf(other);
         what = v === WAY_ROAD ? 'Дорога' : 'Креслення дороги';
         if (country) notes.push(`${v === WAY_ROAD ? 'проклала' : 'креслення'} ${country.name}`);
       }
-      wild = !what && wildWheat(wrapCol(col), row, byte, grown);
+      wild = !what && tufts > 0;
     }
     if (trees > 0) {
       if (!what) what = 'Ліс';
@@ -2847,6 +2853,15 @@ export class GameUi {
       }
     }, ms);
   }
+}
+
+/** Ukrainian word for tufts of wild wheat after a number. */
+function tuftsWord(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'кущик';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'кущики';
+  return 'кущиків';
 }
 
 /** Ukrainian word for trees after a number. */
