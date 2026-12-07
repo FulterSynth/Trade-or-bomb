@@ -1,4 +1,5 @@
 import { planHomes } from './homes';
+import { LOG, STONE } from './items';
 import { cellAt } from './routes';
 import { BUILD_CELL, BUILD_ROAD, MAX_CREW, SOW_FIELD, TILL_FIELD } from './work';
 import {
@@ -24,11 +25,40 @@ import {
 
 // The work a country's ground calls for: buildings to put up, road to lay,
 // fields to till and sow, and ground to clear of trees and of things lying
-// on it before anything is built, laid or tilled there. Shared by the people
-// at work (people.ts) and the reckoning of what they did while nobody
-// watched (offline.ts).
+// on it before anything is built, laid or tilled there. A building is put
+// up from logs and stone: its builders bring them onto its ground first, a
+// thing on each of its cells (see COSTS), and build once all are there; the
+// building takes them up when it is done. Shared by the people at work
+// (people.ts) and the reckoning of what they did while nobody watched
+// (offline.ts).
 
 export type SiteKind = 'home' | 'farm' | 'sawmill' | 'field' | 'sow' | 'road' | 'clear';
+
+/** What a farm and a sawmill take to build: kinds of things and how many. A home takes a log a cell (see costOf). */
+export const COSTS: Record<'farm' | 'sawmill', [number, number][]> = {
+  farm: [
+    [LOG, 4],
+    [STONE, 2],
+  ],
+  sawmill: [
+    [LOG, 2],
+    [STONE, 2],
+  ],
+};
+
+/** What a building of a kind and size takes to build: kinds of things and how many (nothing for road, fields and ground to clear). */
+export function costOf(kind: SiteKind, w: number, h: number): [number, number][] {
+  if (kind === 'home') return [[LOG, w * h]];
+  return kind === 'farm' || kind === 'sawmill' ? COSTS[kind] : [];
+}
+
+/** Per cell of a building (its cells row by row from its north-west one), the thing its builders bring there, one a cell (0: none). */
+export function materialsOf(kind: SiteKind, w: number, h: number): number[] {
+  const out: number[] = new Array(w * h).fill(0);
+  let k = 0;
+  for (const [item, n] of costOf(kind, w, h)) for (let j = 0; j < n && k < out.length; j++) out[k++] = item;
+  return out;
+}
 
 /** A piece of work on the ground. */
 export interface SitePlan {
@@ -47,6 +77,8 @@ export interface SitePlan {
   farm: number;
   /** The cells to clear of trees and things first. */
   cells: number[];
+  /** Per cell of `cells`, what its builders bring there before they build (0: nothing; empty for work that takes nothing). */
+  need: number[];
   /** Things lying on its cells stay there: a warehouse's ground is cleared of its trees only, since things lie there to be kept. */
   keepThings?: boolean;
 }
@@ -81,7 +113,9 @@ export function planSites(
   const out: SitePlan[] = [];
   const add = (kind: SiteKind, anchor: number, w: number, h: number, seconds: number, room: number, farm = -1) => {
     const [dc, dr] = cellAt(anchor);
-    out.push({ kind, anchor, dc, dr, w, h, seconds, room, farm, cells: footprint(anchor, w, h) ?? [anchor] });
+    const cells = footprint(anchor, w, h) ?? [anchor];
+    const things = kind === 'home' || kind === 'farm' || kind === 'sawmill' ? materialsOf(kind, w, h) : [];
+    out.push({ kind, anchor, dc, dr, w, h, seconds, room, farm, cells, need: things.length === cells.length ? things : [] });
   };
   for (const b of layout.buildings) {
     if ((b.kind === 'farm' || b.kind === 'sawmill') && b.planned) add(b.kind, b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));

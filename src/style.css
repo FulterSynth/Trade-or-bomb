@@ -949,6 +949,20 @@ body.zoning #map {
   color: #2f8a45;
 }
 
+.price-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 6px;
+  color: #4a3a2a;
+}
+
+.price-item svg {
+  width: 16px;
+  height: 16px;
+  color: var(--item);
+}
+
 .build-note {
   font-weight: 700;
   font-size: 12px;

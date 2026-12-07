@@ -12,12 +12,19 @@ import { type Building, gapTo, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid
 // trees, on a road, a field or a building, or in front of a door. On a
 // warehouse's ground they are kept in rows, three by three; on open ground
 // they lie where they were put down, any way round, and get pushed about by
-// whoever walks into them (see shove), over into the next cell too.
+// whoever walks into them (see shove), over into the next cell too. A
+// building site's cells take only what its builders bring there to build
+// with, a thing a cell, laid in the middle (see laySites): nobody else puts
+// anything there or takes it away.
 
 /** What a cell's ground takes: nothing, things put down for now, or things kept (a warehouse). */
 export const NO_GROUND = 0;
 export const OPEN_GROUND = 1;
 export const STORE_GROUND = 2;
+/** A cell of a building site: it takes the one thing its builders bring there (see Stock.want). */
+export const SITE_GROUND = 3;
+/** Things a building site's cell takes. */
+export const SITE_THINGS = 1;
 /** How deep a working building's yard is: the cells right around it where its workers lay down what they make. */
 export const YARD = 2;
 /** How big a thing lying on open ground is to bump into (cells), and how far from its cell's edges it stays. */
@@ -78,8 +85,12 @@ export class Stock {
   readonly incoming = new Uint8Array(ZONE_CELLS);
   readonly inKind = new Uint8Array(ZONE_CELLS);
   readonly outgoing = new Uint8Array(ZONE_CELLS);
-  /** Per cell: NO_GROUND, OPEN_GROUND or STORE_GROUND. */
+  /** Per cell: NO_GROUND, OPEN_GROUND, STORE_GROUND or SITE_GROUND. */
   readonly ground = new Uint8Array(ZONE_CELLS);
+  /** Per cell of a building site: the kind of thing its builders bring there (0: not a site's cell). */
+  readonly want = new Uint8Array(ZONE_CELLS);
+  /** The ground as the zones make it, building sites aside. */
+  private bare = new Uint8Array(ZONE_CELLS);
 
   /**
    * Sets which cells take things, from the zones, the land (`flat`: open
@@ -96,7 +107,54 @@ export class Stock {
       if (this.ground[i] === STORE_GROUND && was !== STORE_GROUND) for (let k = 0; k < itemCount(this.lying[i]); k++) this.placeNew(i, k, NaN, NaN);
     }
     for (const i of doors) if (i >= 0) this.ground[i] = NO_GROUND;
+    this.bare.set(this.ground);
+    this.want.fill(0);
     this.use = null;
+  }
+
+  /**
+   * Marks the cells of building sites (after `lay`): each cell `need` names
+   * a kind of thing for takes that one thing, brought by the site's
+   * builders; cells that were a site's and are no more go back to what the
+   * zones make of them.
+   */
+  laySites(sites: Iterable<{ cells: number[]; need: number[] }>): void {
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (!this.want[i]) continue;
+      this.want[i] = 0;
+      this.ground[i] = this.bare[i];
+    }
+    for (const site of sites) {
+      site.need.forEach((kind, k) => {
+        const i = site.cells[k];
+        if (!kind || i === undefined || i < 0) return;
+        const was = this.ground[i];
+        this.want[i] = kind;
+        this.ground[i] = SITE_GROUND;
+        // What lies there already is laid out in the middle.
+        if (was !== SITE_GROUND) for (let n = 0; n < itemCount(this.lying[i]); n++) this.placeNew(i, n, NaN, NaN);
+      });
+    }
+    this.use = null;
+  }
+
+  /** Whether a building site's cell has the thing its builders bring there (true for any other cell). */
+  stocked(i: number): boolean {
+    const v = this.lying[i];
+    return !this.want[i] || (itemKind(v) === this.want[i] && itemCount(v) >= SITE_THINGS);
+  }
+
+  /** Whether a building site's cell still waits for its thing with nobody bringing it, and nothing else lying in its way. */
+  waiting(i: number): boolean {
+    return !!this.want[i] && !this.incoming[i] && !itemCount(this.lying[i]);
+  }
+
+  /** Things on a cell that do not belong there: all of them, but on a building site's cell the one brought for it. */
+  extra(i: number): number {
+    const v = this.lying[i];
+    const has = itemCount(v);
+    if (has && this.ground[i] === SITE_GROUND && itemKind(v) === this.want[i]) return Math.max(0, has - SITE_THINGS);
+    return has;
   }
 
   /**
@@ -106,6 +164,15 @@ export class Stock {
    */
   private placeNew(i: number, k: number, x: number, y: number): void {
     const at = i * STACK + k;
+    if (this.ground[i] === SITE_GROUND) {
+      // Brought to build with: in the middle of the cell, a little apart if there are more.
+      const [dc, dr] = cellAt(i);
+      const [sx, sy] = SITE_SPOTS[k % SITE_SPOTS.length];
+      this.px[at] = dc + sx;
+      this.py[at] = dr + sy;
+      this.pa[at] = 0;
+      return;
+    }
     if (this.ground[i] === STORE_GROUND) {
       const [sx, sy] = itemSpot(i, k);
       this.px[at] = sx;
@@ -138,7 +205,7 @@ export class Stock {
 
   /** Lays the k-th thing on open ground of cell `i` at (x, y), turned `a`, as it lay before (kept within its cell). */
   setSpot(i: number, k: number, x: number, y: number, a: number): void {
-    if (this.ground[i] === STORE_GROUND || k >= itemCount(this.lying[i])) return;
+    if (this.ground[i] === STORE_GROUND || this.ground[i] === SITE_GROUND || k >= itemCount(this.lying[i])) return;
     const [dc, dr] = cellAt(i);
     const at = i * STACK + k;
     this.px[at] = Math.max(dc + EDGE, Math.min(dc + 1 - EDGE, x));
@@ -213,13 +280,14 @@ export class Stock {
     return Math.max(0, itemCount(this.items[i]) - this.outgoing[i]);
   }
 
-  /** How many more things of `kind` a cell takes, counting those on their way there; none where `trees` stand. */
+  /** How many more things of `kind` a cell takes, counting those on their way there; none where `trees` stand. A building site's cell takes only its own thing. */
   room(i: number, kind: number, trees: number): number {
     if (!this.ground[i] || trees > 0) return 0;
     const v = this.items[i];
     const has = itemCount(v);
     if (has && itemKind(v) !== kind) return 0;
     if (this.incoming[i] && this.inKind[i] !== kind) return 0;
+    if (this.ground[i] === SITE_GROUND) return kind === this.want[i] ? Math.max(0, SITE_THINGS - has - this.incoming[i]) : 0;
     if (!has && !this.incoming[i] && this.ground[i] === STORE_GROUND && !this.opens(i, kind)) return 0;
     return Math.max(0, STACK - has - this.incoming[i]);
   }
@@ -352,13 +420,13 @@ export class Stock {
     this.use = null;
   }
 
-  /** The cell with a thing of `kind` nobody has come for, anywhere (warehouses too), nearest (x, y); -1 when there is none. */
+  /** The cell with a thing of `kind` nobody has come for, anywhere (warehouses too, not building sites), nearest (x, y); -1 when there is none. */
   freeNear(x: number, y: number, kind: number, skip: (i: number) => boolean = () => false): number {
     let best = -1;
     let bestD = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
       const v = this.lying[i];
-      if (!v || itemKind(v) !== kind || this.free(i) <= 0 || skip(i)) continue;
+      if (!v || itemKind(v) !== kind || this.ground[i] === SITE_GROUND || this.free(i) <= 0 || skip(i)) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - x, my - y);
       if (d < bestD) {
@@ -369,10 +437,10 @@ export class Stock {
     return best;
   }
 
-  /** Things of `kind` lying anywhere that nobody has come for. */
+  /** Things of `kind` lying anywhere but on building sites that nobody has come for. */
   freeCount(kind: number): number {
     let n = 0;
-    for (let i = 0; i < ZONE_CELLS; i++) if (this.lying[i] && itemKind(this.lying[i]) === kind) n += this.free(i);
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.lying[i] && itemKind(this.lying[i]) === kind && this.ground[i] !== SITE_GROUND) n += this.free(i);
     return n;
   }
 
@@ -386,7 +454,7 @@ export class Stock {
     let best = -1;
     let bestScore = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!this.ground[i] || !accept(i)) continue;
+      if (!this.ground[i] || this.ground[i] === SITE_GROUND || !accept(i)) continue;
       if (this.room(i, kind, trees(i)) <= 0) continue;
       const [mx, my] = middle(i);
       const score = Math.hypot(mx - x, my - y) - (this.items[i] || this.incoming[i] ? stacking : 0);
@@ -404,7 +472,7 @@ export class Stock {
     let bestScore = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
       const g = this.ground[i];
-      if (!g || !accept(i) || this.room(i, kind, trees(i)) <= 0) continue;
+      if (!g || g === SITE_GROUND || !accept(i) || this.room(i, kind, trees(i)) <= 0) continue;
       const [mx, my] = middle(i);
       const score = Math.hypot(mx - x, my - y) - (this.items[i] || this.incoming[i] ? 0.8 : 0) - (g === STORE_GROUND ? 1.5 : 0);
       if (score < bestScore) {
@@ -432,7 +500,7 @@ export class Stock {
     for (let dr = b.dr - YARD; dr < b.dr + b.h + YARD; dr++) {
       for (let dc = b.dc - YARD; dc < b.dc + b.w + YARD; dc++) {
         const i = cellIndex(dc, dr);
-        if (i < 0 || !this.ground[i] || this.room(i, kind, trees(i)) <= 0) continue;
+        if (i < 0 || !this.ground[i] || this.ground[i] === SITE_GROUND || this.room(i, kind, trees(i)) <= 0) continue;
         const gap = gapTo(b, i);
         if (gap < 1 || gap > YARD) continue;
         const [mx, my] = middle(i);
@@ -448,17 +516,17 @@ export class Stock {
 
   /** A cell of a working building's yard (open ground round it, YARD deep), trees or not. */
   inYard(b: Building, i: number): boolean {
-    if (!this.ground[i]) return false;
+    if (!this.ground[i] || this.ground[i] === SITE_GROUND) return false;
     const gap = gapTo(b, i);
     return gap >= 1 && gap <= YARD;
   }
 
-  /** The cell with things nobody has come for, outside warehouses, nearest (x, y); -1 when there is none. */
+  /** The cell with things nobody has come for, outside warehouses and building sites, nearest (x, y); -1 when there is none. */
   looseNear(x: number, y: number, skip: (i: number) => boolean = () => false): number {
     let best = -1;
     let bestD = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!this.items[i] || this.ground[i] === STORE_GROUND || this.free(i) <= 0 || skip(i)) continue;
+      if (!this.items[i] || this.ground[i] === STORE_GROUND || this.ground[i] === SITE_GROUND || this.free(i) <= 0 || skip(i)) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - x, my - y);
       if (d < bestD) {
@@ -469,20 +537,30 @@ export class Stock {
     return best;
   }
 
-  /** Things of each kind kept in warehouses and lying about elsewhere. */
-  totals(): { kept: number[]; loose: number[] } {
+  /** Things of each kind kept in warehouses, brought to building sites, and lying about elsewhere. */
+  totals(): { kept: number[]; loose: number[]; sites: number[] } {
     const kept: number[] = [];
     const loose: number[] = [];
+    const sites: number[] = [];
     for (let i = 0; i < ZONE_CELLS; i++) {
       const v = this.items[i];
       if (!v) continue;
-      const list = this.ground[i] === STORE_GROUND ? kept : loose;
+      const list = this.ground[i] === STORE_GROUND ? kept : this.ground[i] === SITE_GROUND ? sites : loose;
       const k = itemKind(v);
       list[k] = (list[k] ?? 0) + itemCount(v);
     }
-    return { kept, loose };
+    return { kept, loose, sites };
   }
 }
+
+/** Where things brought to a building site's cell lie on it (from its north-west corner): the first in the middle. */
+const SITE_SPOTS: [number, number][] = [
+  [0.5, 0.54],
+  [0.3, 0.34],
+  [0.7, 0.34],
+  [0.3, 0.74],
+  [0.7, 0.74],
+];
 
 /**
  * The cells to keep clear in front of doors: the town hall's (`hallDoor`)

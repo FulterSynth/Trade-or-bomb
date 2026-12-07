@@ -30,6 +30,7 @@ import {
 } from './people';
 import { ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, SEED, STACK, STONE, WHEAT } from './items';
 import { rockCount } from './rocks';
+import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
 import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, type Tree, treeCount, wildLeft, wildSeeds, wildWheat, wrapCol } from './trees';
@@ -356,6 +357,17 @@ const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [WHEAT]: { icon: WHEAT_ICON, color: '#dca12a' },
   [STONE]: { icon: STONE_ICON, color: '#8b8780' },
 };
+
+/** "4 колоди, 2 камені": what a building takes. */
+function costText(cost: [number, number][]): string {
+  return cost.map(([kind, n]) => itemsText(kind, n)).join(', ');
+}
+
+/** The price on a building's card in the build menu: each thing it takes, a small picture and how many. */
+function priceHtml(cost: [number, number][]): string {
+  const items = cost.map(([kind, n]) => `<span class="price-item" style="--item:${ITEM_LOOKS[kind].color}">${ITEM_LOOKS[kind].icon}${n}</span>`);
+  return `<span class="build-price" aria-label="Ціна: ${costText(cost)}">${items.join('')}</span>`;
+}
 const TRUCK_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
   '<path d="M4 8h10v8H4z"/><path d="M14 11h3.5l2.5 2.8V16h-6"/><circle cx="7.5" cy="17.5" r="1.6" fill="currentColor"/><circle cx="16.5" cy="17.5" r="1.6" fill="currentColor"/></svg>';
@@ -511,6 +523,8 @@ export class GameUi {
     this.sim = new Sim(this.lookup.code, {
       complete: (key, changes) => {
         const hall = hallOf(key);
+        // What the building took up was handed over just before: stored first, so nothing is built for free.
+        this.game.flushItems();
         if (hall) this.game.completeSite(hall, changes).catch((error) => console.error(error));
       },
       // Trees and boulders as the map shows them: none until the land there has loaded in full.
@@ -1048,7 +1062,8 @@ export class GameUi {
     const numbered = store ? this.storeIdsAfter(hall, after) : null;
     this.game.saveZones(hall, after, numbered?.ids, numbered?.gone).then(
       () => {
-        if (homes) this.needBuilders(hall);
+        if (homes && jobCounts(population(), this.jobsOf(hall))[BUILDING] === 0) this.needBuilders(hall);
+        else if (homes && this.shortOf(hall, [[LOG, 1]])) this.toast('Домівки зводять з колод, по колоді на клітинку, а колод у країні немає: позначте дерева кнопкою видобутку.', true, 5600);
         if (extended) this.toast(`Склад розширено: тепер у ньому ${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}.`, false, 4200);
         else if (stores) this.needCarriers(hall);
       },
@@ -1107,6 +1122,15 @@ export class GameUi {
   private needBuilders(hall: Hall): void {
     if (jobCounts(population(), this.jobsOf(hall))[BUILDING] > 0) return;
     this.toast('Будівельників немає: дайте людям роботу «Будівництво» в ратуші, і вони збудують.', true, 5600);
+  }
+
+  /** " Бракує: 2 камені." when the country has less of what a building takes than it takes (in its warehouses and lying about); "" otherwise. */
+  private shortOf(hall: Hall, cost: [number, number][]): string {
+    const town = this.sim.peek(hall.key);
+    if (!town) return '';
+    const { kept, loose } = town.stores();
+    const short = cost.map(([kind, n]): [number, number] => [kind, n - (kept[kind] ?? 0) - (loose[kind] ?? 0)]).filter(([, n]) => n > 0);
+    return short.length ? ` Бракує: ${costText(short)}.` : '';
   }
 
   /** Tells the player when nobody will carry things to the warehouse they have just marked. */
@@ -1380,7 +1404,8 @@ export class GameUi {
     this.setZoneMode(0);
     this.game.saveZones(hall, grid).then(
       () => {
-        this.toast(`${name} позначено. Будівельники зведуть її: ${BUILD_CELL} с на клітинку.`);
+        const cost = costOf(sawmill ? 'sawmill' : 'farm', 2, 3);
+        this.toast(`${name} позначено. Будівельники принесуть ${costText(cost)} і зведуть її: ${BUILD_CELL} с на клітинку.${this.shortOf(hall, cost)}`, false, 5600);
         this.needBuilders(hall);
       },
       (error) => {
@@ -1545,11 +1570,22 @@ export class GameUi {
     if (b.planned) {
       const progress = town?.view(this.game.now()).progress.get(b.anchor) ?? 0;
       const trees = town ? this.treesOn(town, b) : 0;
-      const state = trees > 0 ? `Будівельники спершу зрубають дерева: ${trees}` : progress > 0 ? `Будується: ${Math.floor(progress * 100)}%` : 'Чекає на будівельників';
+      const cost = costOf(sawmill ? 'sawmill' : 'farm', b.w, b.h);
+      const stuff = town?.materials(b.anchor) ?? cost.map(([kind, need]) => ({ kind, need, have: 0 }));
+      const short = stuff.filter((m) => m.have < m.need);
+      const state =
+        trees > 0
+          ? `Будівельники спершу зрубають дерева: ${trees}`
+          : short.length
+            ? `Чекає матеріалів: ${costText(short.map((m): [number, number] => [m.kind, m.need - m.have]))}`
+            : progress > 0
+              ? `Будується: ${Math.floor(progress * 100)}%`
+              : 'Чекає на будівельників';
       const after = sawmill ? 'Коли вона буде готова, у її ячейки можна поставити робітників.' : 'Коли вона буде готова, у її ячейки можна поставити робітників і позначити поле.';
       rows.push(
         `<div class="place-row"><div class="place-text"><strong>${state}</strong>` +
-          `<span>Будівельники зводять ${sawmill ? 'лісопилку' : 'ферму'}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи. Дерева з місця будівництва вони зрубають і покладуть колоди поруч. ${after}</span></div></div>`,
+          `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${sawmill ? 'лісопилку' : 'ферму'}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи. Дерева з місця будівництва вони спершу зрубають. ${after}</span></div></div>`,
+        ...this.materialRows(town, stuff),
       );
       if (mine) rows.push('<button type="button" class="button secondary place-action" data-act="cancel">Скасувати будівництво</button>');
     } else {
@@ -1614,6 +1650,32 @@ export class GameUi {
     body.className = className;
     body.innerHTML = html;
     bind?.(body);
+  }
+
+  /** What a building site takes, a row per kind: how many its builders brought, and whether the country has the rest to bring. */
+  private materialRows(town: Town | null, stuff: { kind: number; need: number; have: number }[]): string[] {
+    const { kept, loose } = town?.stores() ?? { kept: [], loose: [] };
+    return stuff.map(({ kind, need, have }) => {
+      const missing = need - have;
+      const there = (kept[kind] ?? 0) + (loose[kind] ?? 0);
+      const how =
+        kind === STONE
+          ? 'Позначте кнопкою видобутку гори чи кам’янисті місця, і робітники без робочої будівлі добудуть каміння.'
+          : 'Позначте кнопкою видобутку дерева, і робітники без робочої будівлі їх зрубають.';
+      const none = kind === STONE ? 'Каміння в країні немає.' : 'Колод у країні немає.';
+      const note =
+        missing <= 0
+          ? 'Усе вже тут.'
+          : there >= missing
+            ? `Будівельники принесуть їх зі складів чи звідки лежать (у країні ${itemsText(kind, there)}).`
+            : there > 0
+              ? `У країні лише ${itemsText(kind, there)}, бракує ще ${missing - there}. ${how}`
+              : `${none} ${how}`;
+      return (
+        `<div class="place-row${missing > there ? ' alert' : ''}"><span class="job-icon" style="--job:${ITEM_LOOKS[kind].color}" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>` +
+        `<div class="place-text"><strong>${ITEM_TITLES[kind]}: ${have} з ${need}</strong><span>${note}</span></div></div>`
+      );
+    });
   }
 
   /** Trees still standing on a planned building's cells. */
@@ -2111,8 +2173,12 @@ export class GameUi {
         if (b?.kind === 'home') what = homeName(b, this.lookup.code(col, row));
         else if (b?.kind === 'shop') what = 'Крамниця';
         else if (b) what = `${b.kind === 'farm' ? 'Ферма' : 'Лісопилка'}${b.planned ? ', будується' : ''}`;
-        else if (z === RESIDENTIAL) what = 'Житлова зона';
+        else if (z === RESIDENTIAL) what = town?.siteAt(i)?.kind === 'home' ? 'Дім, будується' : 'Житлова зона';
         else if (z === COMMERCIAL) what = 'Комерційна зона';
+        // A building going up there: what it takes and how much of it the builders brought.
+        const site = town?.siteAt(i);
+        const stuff = site ? town!.materials(site.anchor) : null;
+        if (stuff) notes.push(`на будову: ${stuff.map((m) => `${ITEM_TITLES[m.kind].toLowerCase()} ${m.have} з ${m.need}`).join(', ')}`);
       }
       if (town && i >= 0) {
         const res = town.resourceAt(i);
@@ -2283,7 +2349,7 @@ export class GameUi {
     } else if (this.zoneMode === GATHER_MODE) {
       text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами, камінням і дикою пшеницею. Кожну робітники без робочої будівлі добудуть повністю: усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
     } else if (this.zoneMode === RESIDENTIAL) {
-      text = 'Житлова зона: проведіть по своїй землі. Будівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину. Почніть на зоні, щоб стерти.';
+      text = 'Житлова зона: проведіть по своїй землі. Будівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину, і зведуть їх з колод, по колоді на клітинку. Почніть на зоні, щоб стерти.';
     } else if (this.zoneMode === FARM_MODE) {
       const [w, h] = farmSize(this.farmWide);
       const ok = this.farmAt && this.farmGrid(this.farmAt);
@@ -2828,8 +2894,8 @@ export class GameUi {
     farm.style.setProperty('--cat', CATEGORIES[GROWTH].color);
     farm.innerHTML =
       `<span class="build-art">${FARM_ART}</span><span class="build-name">Ферма 2×3</span>` +
-      `<span class="build-price free">Безкоштовно</span>` +
-      `<span class="build-note">Будівельники зводять її (${BUILD_CELL} с на клітинку). Потім поставте робітників у її ячейки й позначте поле поруч.</span>`;
+      priceHtml(costOf('farm', 2, 3)) +
+      `<span class="build-note">Будівельники приносять ${costText(costOf('farm', 2, 3))} і зводять її (${BUILD_CELL} с на клітинку). Потім поставте робітників у її ячейки й позначте поле поруч.</span>`;
     farm.addEventListener('click', () => {
       this.closeModal(this.buildModal);
       this.farmWide = false;
@@ -2842,8 +2908,8 @@ export class GameUi {
     sawmill.style.setProperty('--cat', CATEGORIES[INDUSTRY].color);
     sawmill.innerHTML =
       `<span class="build-art">${SAWMILL_ART}</span><span class="build-name">Лісопилка 2×2</span>` +
-      `<span class="build-price free">Безкоштовно</span>` +
-      `<span class="build-note">Ставте біля лісу. Робітники в її ячейках рубають дерева до ${SAW_REACH} клітинок навколо й носять колоди.</span>`;
+      priceHtml(costOf('sawmill', 2, 2)) +
+      `<span class="build-note">Ставте біля лісу. Будівельники приносять ${costText(costOf('sawmill', 2, 2))} і зводять її. Робітники в її ячейках рубають дерева до ${SAW_REACH} клітинок навколо й носять колоди.</span>`;
     sawmill.addEventListener('click', () => {
       this.closeModal(this.buildModal);
       this.setZoneMode(SAWMILL_MODE);

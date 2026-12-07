@@ -56,7 +56,7 @@ import {
 } from './routes';
 import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, WAY_TO_REACH } from './gather';
-import { doorCells, Stock, STORE_GROUND } from './stock';
+import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
 import { rocksLeft } from './rocks';
@@ -752,7 +752,8 @@ export class Town {
         if (k >= 0) this.fields.get(layout.buildings[k].anchor)?.push(i);
       }
     }
-    const going = [...this.sites.values()].filter((s) => s.kind === 'home' && s.progress > 0);
+    // Homes under way, or with logs brought for them, stay where they are.
+    const going = [...this.sites.values()].filter((s) => s.kind === 'home' && (s.progress > 0 || this.brought(s)));
     const plans = planSites(
       zones,
       layout,
@@ -771,6 +772,7 @@ export class Town {
       sites.set(key, old ?? { ...plan, progress: 0, by: [], doneAt: 0, skipUntil: 0 });
     }
     this.sites = sites;
+    this.stock.laySites(sites.values());
     this.house();
   }
 
@@ -1092,12 +1094,50 @@ export class Town {
     return { kind: n ? this.stock.kind(i) : 0, n };
   }
 
-  /** Things of each kind kept in the warehouses and lying about elsewhere, and how many more the warehouses take. */
-  stores(): { kept: number[]; loose: number[]; room: number } {
-    const { kept, loose } = this.stock.totals();
+  /** Things of each kind kept in the warehouses, brought to building sites and lying about elsewhere, and how many more the warehouses take. */
+  stores(): { kept: number[]; loose: number[]; sites: number[]; room: number } {
+    const { kept, loose, sites } = this.stock.totals();
     let room = 0;
     for (let i = 0; i < ZONE_CELLS; i++) if (this.stock.ground[i] === STORE_GROUND && !this.treesAt(i)) room += STACK - this.stock.count(i);
-    return { kept, loose, room };
+    return { kept, loose, sites, room };
+  }
+
+  /**
+   * What a building site (by its north-west cell) is built of: per kind of
+   * thing, how many it takes and how many its builders have brought; null
+   * when no building that takes anything is planned there.
+   */
+  materials(anchor: number): { kind: number; need: number; have: number }[] | null {
+    for (const site of this.sites.values()) {
+      if (site.anchor !== anchor || !site.need.length) continue;
+      const out = new Map<number, { kind: number; need: number; have: number }>();
+      site.cells.forEach((i, k) => {
+        const kind = site.need[k];
+        if (!kind) return;
+        const row = out.get(kind) ?? { kind, need: 0, have: 0 };
+        row.need++;
+        if (this.stock.kind(i) === kind && this.stock.count(i) > 0) row.have++;
+        out.set(kind, row);
+      });
+      return [...out.values()];
+    }
+    return null;
+  }
+
+  /** The building site a cell is part of (a home, farm or sawmill to put up), or null. */
+  siteAt(i: number): { kind: SiteKind; anchor: number } | null {
+    for (const site of this.sites.values()) if (site.need.length && site.cells.includes(i)) return { kind: site.kind, anchor: site.anchor };
+    return null;
+  }
+
+  /** Whether anything was brought for a building site: a thing it takes lies on one of its cells. */
+  private brought(site: SitePlan): boolean {
+    return site.need.some((kind, k) => kind > 0 && this.stock.kind(site.cells[k]) === kind && this.stock.count(site.cells[k]) > 0);
+  }
+
+  /** Whether everything a building site takes lies on its cells. */
+  private stockedSite(site: SitePlan): boolean {
+    return site.need.every((kind, k) => !kind || (this.stock.kind(site.cells[k]) === kind && this.stock.count(site.cells[k]) >= SITE_THINGS));
   }
 
   /** Things lying round a working building (on its yard, two cells deep). */
@@ -1715,7 +1755,7 @@ export class Town {
     const out: number[][] = [];
     for (let i = 0; i < ZONE_CELLS; i++) {
       const n = s.count(i);
-      if (!n || s.ground[i] === STORE_GROUND) continue;
+      if (!n || s.ground[i] === STORE_GROUND || s.ground[i] === SITE_GROUND) continue;
       const [dc, dr] = cellAt(i);
       const row = [i];
       for (let k = 0; k < n; k++) row.push(r(s.px[i * STACK + k] - dc), r(s.py[i * STACK + k] - dr), r(s.pa[i * STACK + k]));
@@ -2213,13 +2253,30 @@ export class Town {
     return cut ? Math.max(felled, cut.base + cut.n) : felled;
   }
 
-  /** A building site or field is done: the owner's browser stores what now stands there. */
+  /**
+   * A building site or field is done: what was brought to build it with goes
+   * into it, and the owner's browser stores what now stands there (and what
+   * was used up, at once, so that nothing is built for free).
+   */
   private finish(site: Site): void {
     site.by = [];
     site.doneAt = this.lastMs;
+    let used = false;
+    site.need.forEach((kind, k) => {
+      const i = site.cells[k];
+      if (!kind || this.stock.kind(i) !== kind || !this.stock.count(i)) return;
+      this.stock.take(i);
+      used = true;
+    });
+    if (used) this.itemsDirty = true;
     const zones = this.data.zones;
     if (!this.owner || !zones) return;
     const changes = siteChanges(zones, site);
+    if (used && this.caught) {
+      this.itemsDirty = false;
+      this.itemsReported = this.clock;
+      this.hooks.onItems?.(this.stock.items.slice());
+    }
     if (changes.length) this.onComplete(changes);
   }
 
@@ -2571,7 +2628,7 @@ export class Town {
       case 'build': {
         const site = this.sites.get(then.site);
         p.speed = 0;
-        if (site && site.by.includes(p.id) && !site.doneAt) p.doing = { kind: 'build', site: then.site };
+        if (site && site.by.includes(p.id) && !site.doneAt && this.stockedSite(site)) p.doing = { kind: 'build', site: then.site };
         else this.think(p);
         break;
       }
@@ -2701,7 +2758,9 @@ export class Town {
     if (!s.ground[i] || this.blockFn(i) > 0) return false;
     const v = s.items[i];
     if (itemCount(v) && itemKind(v) !== kind) return false;
-    return itemCount(v) + s.incoming[i] - (held ? 1 : 0) < STACK;
+    // A building site's cell takes only the one thing it waits for.
+    const room = s.ground[i] !== SITE_GROUND ? STACK : kind === s.want[i] ? SITE_THINGS : 0;
+    return itemCount(v) + s.incoming[i] - (held ? 1 : 0) < room;
   }
 
   /** Out of a building through its door, to stand in front of it. */
@@ -2879,6 +2938,11 @@ export class Town {
    */
   private placeFor(p: Person): number {
     const open = (i: number) => !this.skipping(i);
+    if (p.job === BUILDING) {
+      // A log from a site's own ground goes into what is built there, where a cell of it waits for one.
+      const to = this.siteCellFor(p);
+      if (to >= 0) return to;
+    }
     if (p.job === TRANSPORT) {
       const to = this.stock.nearest(p.x, p.y, p.load, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && open(i), 1.2);
       if (to >= 0) return to;
@@ -3436,13 +3500,14 @@ export class Town {
   /** A cell of a site's ground with something on it that nobody has come for yet; -1 when there is none (or what lies there stays). */
   private thingOn(site: Site): number {
     if (site.keepThings) return -1;
-    for (const i of site.cells) if (this.stock.free(i) > 0 && !this.skipping(i)) return i;
+    // Not what was brought to build with.
+    for (const i of site.cells) if (this.stock.extra(i) - this.stock.outgoing[i] > 0 && !this.skipping(i)) return i;
     return -1;
   }
 
   /** Whether there are trees still standing or things still lying on a site's ground (others may be at them). */
   private uncleared(site: Site): boolean {
-    for (const i of site.cells) if ((this.treesAt(i) > 0 || (!site.keepThings && this.stock.count(i) > 0)) && !this.skipping(i)) return true;
+    for (const i of site.cells) if ((this.treesAt(i) > 0 || (!site.keepThings && this.stock.extra(i) > 0)) && !this.skipping(i)) return true;
     return false;
   }
 
@@ -3480,6 +3545,16 @@ export class Town {
       this.release(p);
       return false;
     }
+    if (!this.stockedSite(site)) {
+      // What it is built of first: a thing to each of its cells, from wherever the nearest lies.
+      if (this.fetchFor(p, site)) return true;
+      // Others are bringing the rest: a moment's wait. Nothing of it anywhere: it waits, and they go to other work.
+      if (site.cells.some((i) => this.stock.want[i] && this.stock.incoming[i] > 0)) {
+        this.idle(p, 1 + this.rand());
+        return true;
+      }
+      return this.leaveSite(p, site);
+    }
     const k = Math.max(0, site.by.indexOf(p.id));
     // Fields and road are worked standing on them; a building from along its edges.
     const at: Point = site.kind === 'field' || site.kind === 'sow' || site.kind === 'road' ? jitter(middle(site.anchor), this.rand, 0.3) : workSpot(site, k);
@@ -3492,6 +3567,43 @@ export class Town {
     this.release(p);
     site.skipUntil = this.clock + SKIP_SECONDS;
     return false;
+  }
+
+  /**
+   * A builder off to fetch a thing a cell of their site still waits for:
+   * the nearest of its kind lying anywhere (a warehouse or not, never on
+   * another site), to carry over and put down there. False when there is
+   * nothing to fetch.
+   */
+  private fetchFor(p: Person, site: Site): boolean {
+    const tried = new Set<number>();
+    for (const cell of site.cells) {
+      const kind = this.stock.want[cell];
+      if (!kind || tried.has(kind) || !this.stock.waiting(cell) || this.blockFn(cell) > 0 || this.skipping(cell)) continue;
+      tried.add(kind);
+      const from = this.stock.freeNear(p.x, p.y, kind, (i) => this.skipping(i));
+      if (from < 0) continue;
+      this.stock.claim(from);
+      p.from = from;
+      this.stock.hold(cell, kind);
+      p.to = cell;
+      if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
+      this.stock.unclaim(from);
+      p.from = -1;
+      this.stock.unhold(cell);
+      p.to = -1;
+      this.skipCells.set(from, this.clock + SKIP_SECONDS);
+    }
+    return false;
+  }
+
+  /** A cell of the site a builder works on that waits for what they carry, or -1. */
+  private siteCellFor(p: Person): number {
+    for (const site of this.sites.values()) {
+      if (!site.need.length || !site.by.includes(p.id)) continue;
+      for (const i of site.cells) if (this.stock.want[i] === p.load && this.stock.waiting(i) && !this.blockFn(i) && !this.skipping(i)) return i;
+    }
+    return -1;
   }
 
   /** The cell in front of a building's door. */
