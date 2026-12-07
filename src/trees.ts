@@ -1,4 +1,5 @@
 import { CELL_DEG, CODES, GRID_COLS, HEIGHT_LEVELS } from './config';
+import { FIR_LOG, LOG, PALM_LOG } from './items';
 
 // Trees: a cell of land holds up to four of them, the same for everyone. They
 // are worked out from where the cell is, nothing is stored: woods where woods
@@ -233,6 +234,12 @@ function kindOf(row: number, byte: number, roll: number): TreeKind {
   return roll < firs ? FIR : BROADLEAF;
 }
 
+/** The kind of the k-th tree (from 0) a cell grows; `byte` may be the land's code alone. */
+export const treeKindOf = (col: number, row: number, byte: number, k: number): TreeKind => kindOf(row, byte, unit(hash(col, row, 101 + k)));
+
+/** The log a tree gives: oak from broadleaf trees, fir from firs (snowy or not), palm from palms. */
+export const woodOfTree = (kind: TreeKind) => (kind === FIR || kind === SNOWY_FIR ? FIR_LOG : kind === PALM ? PALM_LOG : LOG);
+
 /** Where up to four trees stand on a cell: spread out, then nudged. */
 const LAYOUTS: [number, number][][] = [
   [],
@@ -276,7 +283,7 @@ export function treesOn(col: number, row: number, byte: number, grown: number, c
     // Mirror the pattern now and then, so neighbouring cells do not repeat.
     if (flip & 1) x = 1 - x;
     if (flip & 2) y = 1 - y;
-    const kind = kindOf(row, byte, unit(hash(col, row, 101 + k)));
+    const kind = treeKindOf(col, row, byte, k);
     const [lo, hi] = SIZES[kind];
     const lone = all === 1 ? 1.15 : 1;
     const tree = out[k] ?? (out[k] = { x: 0, y: 0, r: 0, kind: BROADLEAF, shade: 0, turn: 0 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STONE } from '../src/items';
+import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STONE, WOOD } from '../src/items';
 import { catchUp } from '../src/offline';
 import { BUILDING, Town, type TownData } from '../src/people';
 import { cellAt, cellIndex } from '../src/routes';
@@ -85,31 +85,31 @@ const homesOf = (zones: ZoneGrid) => layoutOf(zones).buildings.filter((b) => b.k
 
 describe('what buildings take', () => {
   it('a home a log a cell, a farm four logs and two stones, a sawmill two logs and two stones; road and fields nothing', () => {
-    expect(costOf('home', 1, 1)).toEqual([[LOG, 1]]);
-    expect(costOf('home', 2, 2)).toEqual([[LOG, 4]]);
+    expect(costOf('home', 1, 1)).toEqual([[WOOD, 1]]);
+    expect(costOf('home', 2, 2)).toEqual([[WOOD, 4]]);
     expect(costOf('farm', 3, 2)).toEqual([
-      [LOG, 4],
+      [WOOD, 4],
       [STONE, 2],
     ]);
     expect(costOf('sawmill', 2, 2)).toEqual([
-      [LOG, 2],
+      [WOOD, 2],
       [STONE, 2],
     ]);
     expect(costOf('road', 1, 1)).toEqual([]);
     expect(costOf('field', 1, 1)).toEqual([]);
-    // A thing a cell, logs first.
-    expect(materialsOf('farm', 2, 3)).toEqual([LOG, LOG, LOG, LOG, STONE, STONE]);
-    expect(materialsOf('sawmill', 2, 2)).toEqual([LOG, LOG, STONE, STONE]);
-    expect(materialsOf('home', 2, 1)).toEqual([LOG, LOG]);
+    // A thing a cell, logs (of any wood) first.
+    expect(materialsOf('farm', 2, 3)).toEqual([WOOD, WOOD, WOOD, WOOD, STONE, STONE]);
+    expect(materialsOf('sawmill', 2, 2)).toEqual([WOOD, WOOD, STONE, STONE]);
+    expect(materialsOf('home', 2, 1)).toEqual([WOOD, WOOD]);
     // Planned sites say what goes on each of their cells.
     const zones = applyFarm(PAIR, hall, 990, 502, true, code)!;
     const layout = layoutOf(zones);
     const sites = planSites(zones, layout, 4, () => true, () => 0, 7);
     const farm = sites.find((s) => s.kind === 'farm')!;
     expect(farm.cells).toEqual(footprint(at(990, 502), 3, 2));
-    expect(farm.need).toEqual([LOG, LOG, LOG, LOG, STONE, STONE]);
+    expect(farm.need).toEqual([WOOD, WOOD, WOOD, WOOD, STONE, STONE]);
     const home = sites.find((s) => s.kind === 'home')!;
-    expect(home.need).toEqual([LOG, LOG]);
+    expect(home.need).toEqual([WOOD, WOOD]);
   });
 
   it('a building site’s cell takes only its own thing, one, and nobody takes it away or puts anything else there', () => {
@@ -155,7 +155,7 @@ describe('builders', () => {
     run(town, T0, 180);
     expect(homesOf(state.zones)).toHaveLength(0);
     expect(town.view(T0).homeSites.every((s) => s.progress === 0)).toBe(true);
-    expect(town.materials(at(1004, 503))).toEqual([{ kind: LOG, need: 2, have: 0 }]);
+    expect(town.materials(at(1004, 503))).toEqual([{ kind: WOOD, need: 2, have: 0 }]);
   });
 
   it('carry a log to each cell of a home from the warehouse, then build it, and the logs are used up', () => {
@@ -187,7 +187,7 @@ describe('builders', () => {
     // The logs are there, the stone is not: it waits.
     expect(layoutOf(state.zones).buildings[0].planned).toBe(true);
     expect(town.materials(farm)).toEqual([
-      { kind: LOG, need: 4, have: 4 },
+      { kind: WOOD, need: 4, have: 4 },
       { kind: STONE, need: 2, have: 0 },
     ]);
     // Two stones turn up (the page took up the stored things again).

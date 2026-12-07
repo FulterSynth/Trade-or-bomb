@@ -28,12 +28,12 @@ import {
   TRANSPORT,
   WORKERS,
 } from './people';
-import { ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, SEED, STACK, STONE, WHEAT } from './items';
+import { amountOf, FIR_LOG, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, PALM_LOG, SEED, STACK, STONE, WHEAT, WOOD } from './items';
 import { rockCount } from './rocks';
 import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
 import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
-import { BROADLEAF, type Tree, treeCount, wildLeft, wildSeeds, wildWheat, wrapCol } from './trees';
+import { BROADLEAF, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
 import {
@@ -353,6 +353,9 @@ const FOLD_ICON =
 /** Each kind of thing: its icon and colour in the windows. */
 const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [LOG]: { icon: LOG_ICON, color: '#8a5a34' },
+  [FIR_LOG]: { icon: LOG_ICON, color: '#b8733c' },
+  [PALM_LOG]: { icon: LOG_ICON, color: '#9d9479' },
+  [WOOD]: { icon: LOG_ICON, color: '#8a5a34' },
   [SEED]: { icon: SEED_ICON, color: '#b0924a' },
   [WHEAT]: { icon: WHEAT_ICON, color: '#dca12a' },
   [STONE]: { icon: STONE_ICON, color: '#8b8780' },
@@ -872,6 +875,7 @@ export class GameUi {
       felled: this.game.felledOf(hall),
       // Without the server keeping mined stone nobody mines.
       mined: this.game.stoneReady ? this.game.minedOf(hall) : undefined,
+      woods: this.game.woodsReady,
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),
@@ -1063,7 +1067,7 @@ export class GameUi {
     this.game.saveZones(hall, after, numbered?.ids, numbered?.gone).then(
       () => {
         if (homes && jobCounts(population(), this.jobsOf(hall))[BUILDING] === 0) this.needBuilders(hall);
-        else if (homes && this.shortOf(hall, [[LOG, 1]])) this.toast('Домівки зводять з колод, по колоді на клітинку, а колод у країні немає: позначте дерева кнопкою видобутку.', true, 5600);
+        else if (homes && this.shortOf(hall, [[WOOD, 1]])) this.toast('Домівки зводять з колод, по колоді на клітинку, а колод у країні немає: позначте дерева кнопкою видобутку.', true, 5600);
         if (extended) this.toast(`Склад розширено: тепер у ньому ${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}.`, false, 4200);
         else if (stores) this.needCarriers(hall);
       },
@@ -1129,7 +1133,7 @@ export class GameUi {
     const town = this.sim.peek(hall.key);
     if (!town) return '';
     const { kept, loose } = town.stores();
-    const short = cost.map(([kind, n]): [number, number] => [kind, n - (kept[kind] ?? 0) - (loose[kind] ?? 0)]).filter(([, n]) => n > 0);
+    const short = cost.map(([kind, n]): [number, number] => [kind, n - amountOf(kept, kind) - amountOf(loose, kind)]).filter(([, n]) => n > 0);
     return short.length ? ` Бракує: ${costText(short)}.` : '';
   }
 
@@ -1560,7 +1564,7 @@ export class GameUi {
         '<div class="hall-pop"><span class="hall-pop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">' +
         '<circle cx="12" cy="7.5" r="3.6"/><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z"/></svg></span>' +
         `<div class="hall-pop-text"><strong>${people.living}/${room}</strong><span>мешканців</span></div>` +
-          `<p class="hall-pop-note">Зараз удома: ${people.in}. Домівка дає місце ${room} ${room === 1 ? 'людині' : 'людям'}: одна клітинка на людину.</p></div>`,
+          `<p class="hall-pop-note">Зараз удома: ${people.in}. Домівка дає місце ${room} ${room === 1 ? 'людині' : 'людям'}: одна клітинка на людину.${b.wood ? ` Збудована з ${WOOD_NAMES[b.wood - 1]} колод.` : ''}</p></div>`,
       );
       return;
     }
@@ -1657,7 +1661,7 @@ export class GameUi {
     const { kept, loose } = town?.stores() ?? { kept: [], loose: [] };
     return stuff.map(({ kind, need, have }) => {
       const missing = need - have;
-      const there = (kept[kind] ?? 0) + (loose[kind] ?? 0);
+      const there = amountOf(kept, kind) + amountOf(loose, kind);
       const how =
         kind === STONE
           ? 'Позначте кнопкою видобутку гори чи кам’янисті місця, і робітники без робочої будівлі добудуть каміння.'
@@ -2042,10 +2046,11 @@ export class GameUi {
     const put = out ? 'несе додому й кладе на вільну землю країни' : 'кладе поруч';
     const rows: string[] = [];
     if (res.trees > 0) {
+      const [dc, dr] = reachAt(i);
       rows.push(
         `<div class="place-row"><span class="job-icon" style="--job:#5b9e47" aria-hidden="true">${TREE_ICON}</span>` +
-          `<div class="place-text"><strong>Дерев тут: ${res.trees}</strong>` +
-          `<span>Одне дерево дає одну колоду. Робітник рубає його ${CHOP_MINUTES} (над деревом видно, скільки лишилось) і ${put} колоду, звідти її заберуть транспортувальники.</span></div></div>`,
+          `<div class="place-text"><strong>Тут ${this.treesText(hall.col + dc, hall.row + dr, res.trees)}</strong>` +
+          `<span>Одне дерево дає одну колоду своєї деревини: дуб дубову, ялина ялинову, пальма пальмову${this.game.woodsReady ? '' : ' (поки сервер гри не оновлено, усі колоди дубові)'}. Робітник рубає його ${CHOP_MINUTES} (над деревом видно, скільки лишилось) і ${put} колоду, звідти її заберуть транспортувальники.</span></div></div>`,
       );
     }
     if (res.rocks > 0) {
@@ -2226,7 +2231,7 @@ export class GameUi {
     }
     if (trees > 0) {
       if (!what) what = 'Ліс';
-      notes.unshift(`${trees} ${treesWord(trees)}`);
+      notes.unshift(this.treesText(col, row, trees));
     } else if (wild) {
       if (!what) what = 'Дика пшениця';
       else notes.push('дика пшениця');
@@ -2237,6 +2242,18 @@ export class GameUi {
     }
     const detail = notes.join(', ');
     return { what, detail: detail ? detail[0].toUpperCase() + detail.slice(1) : null, owner };
+  }
+
+  /** "2 ялини, 1 дуб": the trees standing on a cell of the map (the first `n` it grows), by kind. */
+  private treesText(col: number, row: number, n: number): string {
+    const c = wrapCol(col);
+    const byte = this.land.isDetailed(c, row) ? this.land.byte(c, row) : this.lookup.code(c, row);
+    const counts = new Map<number, number>();
+    for (let k = 0; k < n; k++) {
+      const wood = woodOfTree(treeKindOf(c, row, byte, k));
+      counts.set(wood, (counts.get(wood) ?? 0) + 1);
+    }
+    return [...counts].map(([wood, m]) => `${m} ${treeWord(wood, m)}`).join(', ');
   }
 
   /** Keeps the banner in step with the zoom; call when the camera moves. */
@@ -2349,7 +2366,7 @@ export class GameUi {
     } else if (this.zoneMode === GATHER_MODE) {
       text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами, камінням і дикою пшеницею. Кожну робітники без робочої будівлі добудуть повністю: усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
     } else if (this.zoneMode === RESIDENTIAL) {
-      text = 'Житлова зона: проведіть по своїй землі. Будівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину, і зведуть їх з колод, по колоді на клітинку. Почніть на зоні, щоб стерти.';
+      text = 'Житлова зона: проведіть по своїй землі. Будівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину, і зведуть їх з колод, по колоді на клітинку: з якої деревини колоди, такий і дім. Почніть на зоні, щоб стерти.';
     } else if (this.zoneMode === FARM_MODE) {
       const [w, h] = farmSize(this.farmWide);
       const ok = this.farmAt && this.farmGrid(this.farmAt);
@@ -3011,18 +3028,25 @@ function rocksWord(n: number): string {
   return 'валунів';
 }
 
-/** Ukrainian word for trees after a number. */
-function treesWord(n: number): string {
+/** A tree of the kind that gives `wood`, for `n` of them: "1 дуб", "3 ялини", "5 пальм". */
+function treeWord(wood: number, n: number): string {
+  const [one, few, many] = wood === FIR_LOG ? ['ялина', 'ялини', 'ялин'] : wood === PALM_LOG ? ['пальма', 'пальми', 'пальм'] : ['дуб', 'дуби', 'дубів'];
   const d = n % 10;
   const dd = n % 100;
-  if (d === 1 && dd !== 11) return 'дерево';
-  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'дерева';
-  return 'дерев';
+  return d === 1 && dd !== 11 ? one : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? few : many;
 }
 
+
 /** What a home is called, by the land it stands on and its size: huts on grass, sandstone in the desert, ice in the tundra. */
+/** What logs a home was built of (by its wood, see homeWood): "з дубових колод". */
+const WOOD_NAMES = ['дубових', 'ялинових', 'пальмових'];
+
 function homeName(b: Building, land: number): string {
   const one = b.w === 1 && b.h === 1;
+  // Built of logs: by its wood.
+  if (b.wood === 1) return one ? 'Дубова хатина' : 'Дубова хата';
+  if (b.wood === 2) return one ? 'Ялинова хижка' : 'Ялиновий зруб';
+  if (b.wood === 3) return 'Пальмова хижа';
   if (land === 2) return 'Дім з піщанику';
   if (land === 3) return one ? 'Іглу' : 'Крижане бунгало';
   return one ? 'Кругла хатина' : 'Хатина';

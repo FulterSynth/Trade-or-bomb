@@ -1,6 +1,6 @@
 import { frontOf } from './buildings';
 import { TERRITORY_R2 } from './config';
-import { itemCount, itemKind, type Items, itemSpot, itemValue, STACK } from './items';
+import { accepts, itemCount, itemKind, type Items, itemSpot, itemValue, STACK } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import { quotaCells, type Quotas } from './stores';
 import { type Building, gapTo, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -87,7 +87,7 @@ export class Stock {
   readonly outgoing = new Uint8Array(ZONE_CELLS);
   /** Per cell: NO_GROUND, OPEN_GROUND, STORE_GROUND or SITE_GROUND. */
   readonly ground = new Uint8Array(ZONE_CELLS);
-  /** Per cell of a building site: the kind of thing its builders bring there (0: not a site's cell). */
+  /** Per cell of a building site: the kind of thing its builders bring there, WOOD for a log of any wood (0: not a site's cell). */
   readonly want = new Uint8Array(ZONE_CELLS);
   /** The ground as the zones make it, building sites aside. */
   private bare = new Uint8Array(ZONE_CELLS);
@@ -141,7 +141,7 @@ export class Stock {
   /** Whether a building site's cell has the thing its builders bring there (true for any other cell). */
   stocked(i: number): boolean {
     const v = this.lying[i];
-    return !this.want[i] || (itemKind(v) === this.want[i] && itemCount(v) >= SITE_THINGS);
+    return !this.want[i] || (accepts(this.want[i], itemKind(v)) && itemCount(v) >= SITE_THINGS);
   }
 
   /** Whether a building site's cell still waits for its thing with nobody bringing it, and nothing else lying in its way. */
@@ -153,7 +153,7 @@ export class Stock {
   extra(i: number): number {
     const v = this.lying[i];
     const has = itemCount(v);
-    if (has && this.ground[i] === SITE_GROUND && itemKind(v) === this.want[i]) return Math.max(0, has - SITE_THINGS);
+    if (has && this.ground[i] === SITE_GROUND && accepts(this.want[i], itemKind(v))) return Math.max(0, has - SITE_THINGS);
     return has;
   }
 
@@ -287,7 +287,7 @@ export class Stock {
     const has = itemCount(v);
     if (has && itemKind(v) !== kind) return 0;
     if (this.incoming[i] && this.inKind[i] !== kind) return 0;
-    if (this.ground[i] === SITE_GROUND) return kind === this.want[i] ? Math.max(0, SITE_THINGS - has - this.incoming[i]) : 0;
+    if (this.ground[i] === SITE_GROUND) return accepts(this.want[i], kind) ? Math.max(0, SITE_THINGS - has - this.incoming[i]) : 0;
     if (!has && !this.incoming[i] && this.ground[i] === STORE_GROUND && !this.opens(i, kind)) return 0;
     return Math.max(0, STACK - has - this.incoming[i]);
   }
@@ -420,13 +420,13 @@ export class Stock {
     this.use = null;
   }
 
-  /** The cell with a thing of `kind` nobody has come for, anywhere (warehouses too, not building sites), nearest (x, y); -1 when there is none. */
+  /** The cell with a thing of `kind` (or any log, for WOOD) nobody has come for, anywhere (warehouses too, not building sites), nearest (x, y); -1 when there is none. */
   freeNear(x: number, y: number, kind: number, skip: (i: number) => boolean = () => false): number {
     let best = -1;
     let bestD = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
       const v = this.lying[i];
-      if (!v || itemKind(v) !== kind || this.ground[i] === SITE_GROUND || this.free(i) <= 0 || skip(i)) continue;
+      if (!v || !accepts(kind, itemKind(v)) || this.ground[i] === SITE_GROUND || this.free(i) <= 0 || skip(i)) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - x, my - y);
       if (d < bestD) {
@@ -437,10 +437,10 @@ export class Stock {
     return best;
   }
 
-  /** Things of `kind` lying anywhere but on building sites that nobody has come for. */
+  /** Things of `kind` (or logs of any wood, for WOOD) lying anywhere but on building sites that nobody has come for. */
   freeCount(kind: number): number {
     let n = 0;
-    for (let i = 0; i < ZONE_CELLS; i++) if (this.lying[i] && itemKind(this.lying[i]) === kind && this.ground[i] !== SITE_GROUND) n += this.free(i);
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.lying[i] && accepts(kind, itemKind(this.lying[i])) && this.ground[i] !== SITE_GROUND) n += this.free(i);
     return n;
   }
 
