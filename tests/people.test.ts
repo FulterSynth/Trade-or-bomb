@@ -22,6 +22,8 @@ import {
   WORKERS,
 } from '../src/people';
 import { CLEARING } from '../src/trees';
+import { type Items, itemValue, LOG, STONE } from '../src/items';
+import { materialsOf } from '../src/sites';
 import { cellAt, cellIndex, cellOfPoint, DOORS, doorSide, groundOf } from '../src/routes';
 import {
   applyFarm,
@@ -73,8 +75,32 @@ function run(town: Town, from: number, seconds: number, each?: (now: number) => 
   return now;
 }
 
+/** Things lying about to build with: per entry a kind, how many, and the cell (relative to the hall) they lie on. */
+function lying(...piles: [number, number, number, number][]): Items {
+  const items = new Uint8Array(ZONE_CELLS);
+  for (const [kind, n, dc, dr] of piles) items[cellIndex(dc, dr)] = itemValue(kind, n);
+  return items;
+}
+
+/** Logs and stone enough for a few buildings, lying west of the town hall. */
+const SUPPLIES = lying([LOG, 9, -4, 1], [LOG, 9, -4, 2], [STONE, 9, -4, 3]);
+
+/** The things a building takes, already lying on its cells (as its builders would have brought them). */
+function onSite(kind: 'home' | 'farm' | 'sawmill', anchor: number, w: number, h: number, items = new Uint8Array(ZONE_CELLS)): Items {
+  materialsOf(kind, w, h).forEach((thing, k) => {
+    if (thing) items[footprint(anchor, w, h)![k]] = itemValue(thing, 1);
+  });
+  return items;
+}
+
 /** A town whose finished building sites go straight into its zones, as the database would have them. */
-function liveTown(zones: ZoneGrid | null, jobs: TownData['jobs'], founded = OLD, land: (col: number, row: number) => number = code) {
+function liveTown(
+  zones: ZoneGrid | null,
+  jobs: TownData['jobs'],
+  founded = OLD,
+  land: (col: number, row: number) => number = code,
+  items: Items | null = SUPPLIES,
+) {
   const state = { zones, done: 0 };
   let version = 0;
   const town: Town = new Town(hall, true, land, (changes) => {
@@ -85,10 +111,10 @@ function liveTown(zones: ZoneGrid | null, jobs: TownData['jobs'], founded = OLD,
     }
     state.zones = next;
     state.done++;
-    town.sync({ zones: state.zones, jobs, founded }, version);
+    town.sync({ zones: state.zones, jobs, founded, items }, version);
   });
-  town.sync({ zones, jobs, founded }, version);
-  return { town, state, setJobs: (j: TownData['jobs']) => town.sync({ zones: state.zones, jobs: (jobs = j), founded }, ++version) };
+  town.sync({ zones, jobs, founded, items }, version);
+  return { town, state, setJobs: (j: TownData['jobs']) => town.sync({ zones: state.zones, jobs: (jobs = j), founded, items }, ++version) };
 }
 
 /** People's moves between steps stay within walking pace: nobody jumps. */
@@ -318,7 +344,7 @@ describe('people', () => {
     expect(idle.state.done).toBe(0);
     let calls = 0;
     const viewer = new Town(hall, false, code, () => calls++);
-    viewer.sync({ zones, jobs: { build: 4 }, founded: OLD }, 0);
+    viewer.sync({ zones, jobs: { build: 4 }, founded: OLD, items: SUPPLIES }, 0);
     run(viewer, T0, 120);
     expect(calls).toBe(0);
     expect(viewer.view(T0 + 60_000).homeSites.some((s) => s.progress > 0)).toBe(true);
@@ -543,8 +569,8 @@ describe('people', () => {
   it('build at 15 seconds a cell of one builder’s work', () => {
     expect(BUILD_CELL).toBe(15);
     // Builder-seconds of work until each thing is done.
-    const workFor = (zones: ZoneGrid, builders: number, seconds: number) => {
-      const { town, state } = liveTown(zones, { build: builders });
+    const workFor = (zones: ZoneGrid, builders: number, seconds: number, items: Items) => {
+      const { town, state } = liveTown(zones, { build: builders }, OLD, code, items);
       let work = 0;
       let done = -1;
       run(town, T0, seconds, () => {
@@ -555,11 +581,12 @@ describe('people', () => {
       return done;
     };
     // Two plots side by side: the four founders get one home of 2 × 1 there (the rest split up and find no room).
+    // The logs it takes lie there already, so the time is all building.
     const pair = applyZones(null, hall, { col0: 1004, row0: 503, col1: 1005, row1: 503 }, RESIDENTIAL, false, code);
-    expect(workFor(pair, 1, 90)).toBeCloseTo(30, 0);
+    expect(workFor(pair, 1, 90, onSite('home', zoneIndex(hall, 1004, 503), 2, 1))).toBeCloseTo(30, 0);
     // A farm, 2 × 3 cells, with two builders on it at once.
     const farm = applyFarm(null, hall, 1003, 503, false, code)!;
-    expect(workFor(farm, 2, 150)).toBeCloseTo(90, 0);
+    expect(workFor(farm, 2, 150, onSite('farm', zoneIndex(hall, 1003, 503), 2, 3))).toBeCloseTo(90, 0);
   });
 
   it('build a farm, then its worker tills and sows the fields marked by it', () => {
@@ -575,7 +602,7 @@ describe('people', () => {
     expect(fieldsOf(next, anchor)).toHaveLength(6);
     next[anchor] = farmWorked(next[anchor], true);
     state.zones = next;
-    town.sync({ zones: next, jobs, founded: OLD }, 7);
+    town.sync({ zones: next, jobs, founded: OLD, items: SUPPLIES }, 7);
     now = run(town, now, 40);
     const hands = town.snapshot().filter((p) => p.farm === anchor);
     expect(hands).toHaveLength(1);
@@ -841,7 +868,7 @@ const woodsGrown = (col: number, row: number) => (col >= 1003 && row <= 499 ? 3 
 function woodTown(zones: ZoneGrid, jobs: TownData['jobs'], staff: Map<number, number>) {
   const state = { zones, felled: new Uint8Array(ZONE_CELLS), staff, cut: [] as number[] };
   let version = 0;
-  const data = () => ({ zones: state.zones, jobs, founded: OLD, felled: state.felled, staff: state.staff });
+  const data = () => ({ zones: state.zones, jobs, founded: OLD, felled: state.felled, staff: state.staff, items: SUPPLIES });
   const town: Town = new Town(
     hall,
     true,

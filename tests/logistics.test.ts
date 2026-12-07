@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { frontOf } from '../src/buildings';
 import { GRID_COLS, TERRITORY_R2 } from '../src/config';
-import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STACK, WHEAT } from '../src/items';
+import { itemCount, itemKind, type Items, itemValue, LOG, SEED, STACK, STONE, WHEAT } from '../src/items';
 import { type Crops, decodeCrops, GROW_SECONDS, noCrops } from '../src/crops';
 import { type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
 import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
@@ -175,7 +175,7 @@ const colRow = (i: number): [number, number] => {
 afterEach(() => setCrowd(null));
 
 describe('things on the ground', () => {
-  it('builders fell the trees where a home is to stand and leave the logs lying close by, then build', () => {
+  it('builders fell the trees where a home is to stand, build it of four of their logs, and leave the rest lying close by', () => {
     // Four plots in the woods: room for the four founders' home of 2 × 2.
     const zones = applyZones(null, hall, { col0: 1004, row0: 496, col1: 1005, row1: 497 }, RESIDENTIAL, false, code);
     const site = [at(1004, 496), at(1005, 496), at(1004, 497), at(1005, 497)];
@@ -192,12 +192,13 @@ describe('things on the ground', () => {
       if (zoneCount(state.zones, RESIDENTIAL) < 4 && site.some((i) => state.felled[i] < 3)) felledFirst = false;
     });
     expect(felledFirst).toBe(true);
-    // Every log of the twelve trees is there, none lost and none made up.
+    // No log is ever made up.
     expect(worst).toBe(0);
     expect(site.map((i) => state.felled[i])).toEqual([3, 3, 3, 3]);
     expect(layoutOf(state.zones).buildings.some((b) => b.kind === 'home' && b.w === 2 && b.h === 2)).toBe(true);
+    // The home took a log a cell: eight of the twelve are left.
     const { lying, carried, cells } = count(town);
-    expect(lying + carried).toBe(12);
+    expect(lying + carried).toBe(8);
     // The logs lie close by: off the home, off the trees, a few cells away at most.
     for (const i of cells) {
       expect(isHome(state.zones[i])).toBe(false);
@@ -839,9 +840,10 @@ describe('time away', () => {
     const road = [];
     for (let col = 993; col <= 999; col++) road.push({ col, row: 507 });
     zones = applyRoads(zones, hall, road, false, code).grid;
-    // Three sacks of seed lie by the town hall.
+    // Three sacks of seed lie by the town hall, and two stones for the farm.
     const items = new Uint8Array(ZONE_CELLS);
     items[at(996, 503)] = itemValue(SEED, 3);
+    items[at(996, 505)] = itemValue(STONE, 2);
     // The farm is still to be built: builders build it, and then its workers work its fields.
     const after = away(zones, { build: 2, work: 2 }, 3 * 3600, { staff: new Map([[farm, 2]]), items });
     expect(layoutOf(after.zones).buildings.some((b) => b.kind === 'home' && b.w === 2 && b.h === 2)).toBe(true);
@@ -860,8 +862,9 @@ describe('time away', () => {
     expect(kindTotal(after.items, SEED) + inBeds).toBe(3);
     expect(after.changed.crops).toBe(true);
     expect(zoneCount(after.zones, ROAD)).toBe(7);
-    // The home's twelve trees lie about as logs.
-    expect(kindTotal(after.items, LOG)).toBe(12);
+    // The home's twelve trees gave twelve logs: four went into the home and four into the farm, with the two stones.
+    expect(kindTotal(after.items, LOG)).toBe(4);
+    expect(kindTotal(after.items, STONE)).toBe(0);
   });
 
   it('workers in no slot go past the border for the trees marked there, and carry the logs home', () => {
@@ -1055,7 +1058,10 @@ describe('the owner’s people while the page is closed', () => {
     zones = applyZones(zones, hall, { col0: 995, row0: 503, col1: 996, row1: 504 }, RESIDENTIAL, false, code);
     return { zones, fields };
   }
-  const data = (zones: ZoneGrid, clock: number): TownData => ({ zones, jobs: { build: 2, transport: 1 }, founded: OLD, felled: null, items: null, staff: null, clock, ready: true });
+  /** Logs for the home, lying by the town hall. */
+  const logs = new Uint8Array(ZONE_CELLS);
+  logs[at(996, 501)] = itemValue(LOG, 9);
+  const data = (zones: ZoneGrid, clock: number): TownData => ({ zones, jobs: { build: 2, transport: 1 }, founded: OLD, felled: null, items: logs, staff: null, clock, ready: true });
 
   it('live through a short time away step by step, from where the page left them', () => {
     const { zones, fields } = country();

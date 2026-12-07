@@ -28,8 +28,9 @@ import {
 // people live through the last few minutes of it step by step (see
 // Town.goOn), but walking every step of every person for hours would take
 // far too long, so for anything before that their browser reckons what got
-// done meanwhile, job by job: builders clear the ground, build and lay the
-// planned road (past the border too), the workers of farms till, sow a seed
+// done meanwhile, job by job: builders clear the ground, bring what a
+// building is built of (a thing at a time, from wherever the nearest lies),
+// build, and lay the planned road (past the border too), the workers of farms till, sow a seed
 // at a time (from where it lies or from wild wheat) and cut the ripe wheat,
 // the wheat grows, sawmills' workers fell, free workers gather what was
 // marked (trees, boulders, wild wheat), and carriers stack things in the
@@ -193,10 +194,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas);
     stores = [];
     for (let i = 0; i < ZONE_CELLS; i++) if (stock.ground[i] === STORE_GROUND) stores.push(i);
+    // Homes under way, or with logs brought for them, stay where they are.
     const going = sites
-      .filter((s) => s.kind === 'home' && built.has(siteKey(s.kind, s.anchor, s.w, s.h)))
+      .filter((s) => s.kind === 'home' && (built.has(siteKey(s.kind, s.anchor, s.w, s.h)) || s.need.some((kind, k) => kind > 0 && stock.kind(s.cells[k]) === kind && things(s.cells[k]) > 0)))
       .map((s) => ({ ...s, progress: (built.get(siteKey(s.kind, s.anchor, s.w, s.h)) ?? 0) / s.seconds }));
     sites = planSites(zones, layout, away.people, away.flat, trees, away.seed, going);
+    stock.laySites(sites);
     // Builders start from the town hall: the nearest work first.
     sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door));
     // Workers fill the slots building by building.
@@ -250,14 +253,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     let bank = (banks.get(key) ?? 0) + budget;
     let did = false;
     for (;;) {
-      // The ground first: trees felled, their logs and whatever lies there put down nearby.
+      // The ground first: trees felled, their logs and whatever lies there put down nearby (a log into the building, where a cell of it waits for one).
       const tree = site.cells.find((i) => trees(i) > 0);
-      const thing = tree === undefined && !site.keepThings ? site.cells.find((i) => things(i) > 0) : undefined;
+      const thing = tree === undefined && !site.keepThings ? site.cells.find((i) => stock.extra(i) > 0) : undefined;
       const from = tree ?? thing;
       if (from !== undefined) {
         const kind = tree !== undefined ? LOG : stock.kind(from);
         const [x, y] = middle(from);
-        const to = stock.dropNear(x, y, kind, blocks, (i) => !site.cells.includes(i));
+        const into = site.cells.find((i) => i !== from && stock.want[i] === kind && stock.waiting(i) && blocks(i) <= 0);
+        const to = into ?? stock.dropNear(x, y, kind, blocks, (i) => !site.cells.includes(i));
         if (to < 0) break;
         did = true;
         const cost = (tree !== undefined ? CHOP_TREE : 0) + (2 * dist(from, to)) / PACE + 2 * HANDLE;
@@ -272,6 +276,23 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         continue;
       }
       if (site.kind === 'clear') break;
+      // Then what it is built of: a thing to each of its cells, carried over from wherever the nearest lies.
+      const waiting = site.cells.find((i) => stock.waiting(i));
+      if (waiting !== undefined) {
+        const kind = stock.want[waiting];
+        const [x, y] = middle(waiting);
+        const source = stock.freeNear(x, y, kind);
+        // Nothing of it anywhere: the building waits.
+        if (source < 0) break;
+        did = true;
+        const cost = (2 * dist(source, waiting)) / PACE + 2 * HANDLE;
+        if (bank < cost) break;
+        bank -= cost;
+        stock.take(source);
+        stock.put(waiting, kind);
+        changed.items = true;
+        continue;
+      }
       did = true;
       const done = built.get(key) ?? 0;
       if (bank < site.seconds - done) {
@@ -279,6 +300,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         bank = 0;
         break;
       }
+      // Built: what was brought goes into it.
+      site.need.forEach((kind, k) => {
+        if (kind && stock.kind(site.cells[k]) === kind && things(site.cells[k]) > 0) {
+          stock.take(site.cells[k]);
+          changed.items = true;
+        }
+      });
       for (const c of siteChanges(zones, site)) zones[c.index] = c.to;
       changed.zones = true;
       built.delete(key);
