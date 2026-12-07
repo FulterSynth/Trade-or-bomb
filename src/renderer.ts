@@ -68,6 +68,7 @@ import { PERSON_RADIUS, type TownView } from './people';
 import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
 import { MAX_TREES, type Tree, treeCount, treesOn, woodCover } from './trees';
+import { type Rock, rockCount, rocksOn } from './rocks';
 import { tilesInView } from './view-tiles';
 import { reachAt, reachIndex } from './gather';
 import { CHUNK_CELLS, chunkCorner, WAY_CHUNK, WAY_R, WAY_ROAD, wayAtCell, type WayChunks } from './ways';
@@ -113,6 +114,8 @@ export interface HallDraw {
   zones: ZoneGrid | null;
   /** How many trees were felled on each cell of the hall's square (ZONE_CELLS), if any were. */
   felled: Uint8Array | null;
+  /** How many boulders were mined on each cell of the hall's reach (see gather.ts), if any were. */
+  mined?: Uint8Array | null;
   /** Which warehouse each cell of its warehouse ground belongs to (0: none), so warehouses side by side show apart. */
   stores?: Uint8Array | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
@@ -333,8 +336,9 @@ export class MapRenderer {
   private frame = 0;
   /** Which side each town hall's door is on, worked out from the land around it. */
   private readonly doors = new Map<string, { col: number; row: number; version: number; side: Side }>();
-  /** Trees on a cell, worked out again for each tree being felled. */
+  /** Trees on a cell, worked out again for each tree being felled, and boulders for each being mined. */
   private readonly fellTrees: Tree[] = [];
+  private readonly mineRocks: Rock[] = [];
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -1215,7 +1219,7 @@ export class MapRenderer {
     drawBadges(this.ctx, badges, scale);
   }
 
-  /** Over each tree being felled, how far along it is: a little bar over its crown. */
+  /** Over each tree being felled, how far along it is: a little bar over its crown; and over each boulder being mined. */
   private drawFelling(views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
     const { width, height } = this.canvas;
     const trees = this.fellTrees;
@@ -1231,6 +1235,19 @@ export class MapRenderer {
         // The last of the trees standing there goes first (see treesOn).
         const t = n > 0 ? trees[n - 1] : null;
         drawFelling(this.ctx, x0 + (t ? t.x : 0.5) * zoom, y0 + (t ? t.y - t.r : 0.2) * zoom, zoom, scale, share);
+      }
+      for (const [cell, { share, rocks: lying }] of view.mining) {
+        const col = cell % GRID_COLS;
+        const row = Math.floor(cell / GRID_COLS);
+        const x0 = near(col);
+        const y0 = Y(row);
+        if (x0 < -zoom || y0 < -zoom || x0 > width + zoom || y0 > height + zoom) continue;
+        const byte = this.land.byte(col, row);
+        const grown = treeCount(col, row, byte);
+        const n = rocksOn(col, row, byte, rockCount(col, row, byte, grown), grown, lying, this.mineRocks);
+        // The last of the boulders lying there goes first (see rocksOn).
+        const b = n > 0 ? this.mineRocks[n - 1] : null;
+        drawFelling(this.ctx, x0 + (b ? b.x : 0.5) * zoom, y0 + (b ? b.y - b.r : 0.2) * zoom, zoom, scale, share, true);
       }
     }
   }

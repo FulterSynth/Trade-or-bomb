@@ -2,8 +2,8 @@ import type { Point } from './buildings';
 import { TERRITORY_RADIUS } from './config';
 import { ZONE_CELLS, ZONE_SIDE } from './zones';
 
-// Things people make and carry: logs, seed and sheaves of wheat. A person
-// carries one at a time. Each cell of a hall's square holds up to STACK
+// Things people make and carry: logs, seed, sheaves of wheat and stone. A
+// person carries one at a time. Each cell of a hall's square holds up to STACK
 // things of one kind: on a warehouse's ground in rows, each in its own
 // place; on open ground wherever they were put down or pushed to (see
 // stock.ts). Stored per hall as a string of one character per cell
@@ -15,8 +15,9 @@ import { ZONE_CELLS, ZONE_SIDE } from './zones';
 export const LOG = 1;
 export const SEED = 2;
 export const WHEAT = 3;
+export const STONE = 4;
 /** The kinds this version knows, in the order the windows list them. */
-export const KNOWN_ITEMS = [LOG, SEED, WHEAT];
+export const KNOWN_ITEMS = [LOG, STONE, SEED, WHEAT];
 /** Kinds the stored letters leave room for: 'a'-'x'. */
 export const ITEM_KINDS = 4;
 /** Things one cell holds. */
@@ -36,10 +37,11 @@ export const ITEM_NAMES: Record<number, { one: string; few: string; many: string
   [LOG]: { one: 'колода', few: 'колоди', many: 'колод' },
   [SEED]: { one: 'насінина', few: 'насінини', many: 'насінин' },
   [WHEAT]: { one: 'сніп пшениці', few: 'снопи пшениці', many: 'снопів пшениці' },
+  [STONE]: { one: 'камінь', few: 'камені', many: 'каменів' },
 };
 
 /** What a kind of thing is called on its own, for lists. */
-export const ITEM_TITLES: Record<number, string> = { [LOG]: 'Колоди', [SEED]: 'Насіння', [WHEAT]: 'Пшениця' };
+export const ITEM_TITLES: Record<number, string> = { [LOG]: 'Колоди', [SEED]: 'Насіння', [WHEAT]: 'Пшениця', [STONE]: 'Каміння' };
 
 /** "1 колода", "3 колоди", "5 колод". */
 export function itemsText(kind: number, n: number): string {

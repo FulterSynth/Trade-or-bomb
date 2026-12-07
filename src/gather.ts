@@ -1,26 +1,28 @@
 import type { Point } from './buildings';
 import { GRID_ROWS, TERRITORY_R2 } from './config';
-import { LOG, SEED } from './items';
+import { LOG, SEED, STONE } from './items';
 import { cellAt, cellIndex, underHall } from './routes';
 import { wrapDx } from './territory';
 import { BEYOND, BEYOND_CELLS, WAY_CELLS, WAY_REGION, wayAt, wayIndex, ZONE_TO_WAY } from './ways';
 import { type CellRect, ZONE_CELLS } from './zones';
 
 // What the player marks to be gathered, once: the trees of some cells to
-// fell for their logs, the wild wheat of some cells to gather seed from.
-// One tool marks both, whatever grows on each cell of the area. Workers in
-// no working building's slot do it (see Town.gatherWork), put down what they
-// get on the open ground nearby for the carriers, and the mark goes once
-// the cell is done: its trees felled (then its wild wheat, if any, is next),
-// its wild wheat gathered (it grows back, but is not gathered again). Stored
-// per hall (gather/<uid>/<hall key>), one character per cell of the hall's
-// square, then (when any is marked there) one per cell past the border where
-// its people walk off the road (see REACH_CELLS): '0' nothing, otherwise what
-// is to be gathered there next ('1' logs, '2' seed).
+// fell for their logs, the boulders of some to mine for stone, the wild wheat
+// of some to gather seed from. One tool marks them all, whatever is on each
+// cell of the area. Workers in no working building's slot do it (see
+// Town.gatherWork), put down what they get on the open ground nearby for the
+// carriers, and the mark goes once the cell is done: its trees felled (then
+// its boulders, then its wild wheat, if any, are next), its boulders mined,
+// its wild wheat gathered. Stored per hall (gather/<uid>/<hall key>), one
+// character per cell of the hall's square, then (when any is marked there)
+// one per cell past the border where its people walk off the road (see
+// REACH_CELLS): '0' nothing, otherwise what is to be gathered there next
+// ('1' logs, '2' seed, '4' stone).
 //
 // Past the border people go out for it and carry it home, onto open ground
 // of the country. Trees felled there are counted per hall like those within
-// it (forest/<uid>/<hall key>, the same cells in the same order).
+// it (forest/<uid>/<hall key>, the same cells in the same order), and so are
+// boulders mined (stone/<uid>/<hall key>).
 
 /** Cells past a hall's border where its people walk off the road, after the cells of its square: ZONE_CELLS + k is BEYOND_CELLS[k]. */
 export const OUT_CELLS = BEYOND_CELLS.length;
@@ -53,8 +55,8 @@ export function reachOf(hall: { col: number; row: number }, col: number, row: nu
   return reachIndex(wrapDx(col - hall.col), row - hall.row);
 }
 
-/** What can be gathered: the kinds of things, in the order the windows list them. */
-export const GATHERED = [LOG, SEED];
+/** What can be gathered: the kinds of things. */
+export const GATHERED = [LOG, SEED, STONE];
 
 /** Per cell of a hall's square: the kind of thing to gather there (0: nothing). */
 export type GatherGrid = Uint8Array;
@@ -90,11 +92,11 @@ export function gatherable(g: number): boolean {
 
 /**
  * Marks the cells of a rectangle to gather from, within the territory and
- * past the border where people walk, each with what grows there (`kindAt`,
- * by cell of the hall's reach: logs where trees stand, seed where only wild
- * wheat grows, 0 for nothing or where nobody may go), or with `erase` clears
- * the marks there. Cells marked already keep their marks. Returns a new grid
- * (or the same one when nothing changed).
+ * past the border where people walk, each with what is there (`kindAt`, by
+ * cell of the hall's reach: logs where trees stand, stone where boulders
+ * lie, seed where only wild wheat grows, 0 for nothing or where nobody may
+ * go), or with `erase` clears the marks there. Cells marked already keep
+ * their marks. Returns a new grid (or the same one when nothing changed).
  */
 export function applyGather(
   grid: GatherGrid | null,
@@ -126,9 +128,9 @@ export function applyGather(
   return changed ? out : (grid ?? out);
 }
 
-/** What a cell is marked for, from what grows on it: logs while trees stand there, then seed where wild wheat grows; 0 for nothing. */
-export function gatherKindOf(trees: number, wild: boolean): number {
-  return trees > 0 ? LOG : wild ? SEED : 0;
+/** What a cell is marked for, from what is on it: logs while trees stand there, then stone while boulders lie there, then seed where wild wheat grows; 0 for nothing. */
+export function gatherKindOf(trees: number, rocks: number, wild: boolean): number {
+  return trees > 0 ? LOG : rocks > 0 ? STONE : wild ? SEED : 0;
 }
 
 /** How many cells are marked to gather `kind` (any kind when left out). */
@@ -155,6 +157,27 @@ export function decodeFelled(text: unknown): Uint8Array | null {
   for (let i = 0; i < text.length; i++) {
     const v = text.charCodeAt(i) - 48;
     if (v < 0 || v > 4) return null;
+    out[i] = v;
+  }
+  return out;
+}
+
+/** The database string of boulders mined per cell: the hall's square, then past its border (see gather.ts) when any were mined there. */
+export function encodeMined(mined: Uint8Array): string {
+  let n = ZONE_CELLS;
+  for (let g = ZONE_CELLS; g < mined.length; g++) if (mined[g]) n = REACH_CELLS;
+  let out = '';
+  for (let i = 0; i < n; i++) out += String(Math.min(9, mined[i] || 0));
+  return out;
+}
+
+/** Boulders mined per cell of a hall's reach (its square, then past its border) from their database string ('0'-'9' a cell); null when it is not one. */
+export function decodeMined(text: unknown): Uint8Array | null {
+  if (typeof text !== 'string' || (text.length !== ZONE_CELLS && text.length !== REACH_CELLS)) return null;
+  const out = new Uint8Array(REACH_CELLS);
+  for (let i = 0; i < text.length; i++) {
+    const v = text.charCodeAt(i) - 48;
+    if (v < 0 || v > 9) return null;
     out[i] = v;
   }
   return out;

@@ -1,5 +1,5 @@
 import { bedOf, farmBox, HALL_TABLE, homeBox, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
-import { LOG, SEED, STACK, WHEAT } from './items';
+import { LOG, SEED, STACK, STONE, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -1335,11 +1335,39 @@ export interface ThingSpot {
   angle: number;
 }
 
-/** Colours of things: logs, seed, sheaves of wheat (fill, edge, and the detail on them). */
+/** Colours of things: logs, seed, sheaves of wheat, stone (fill, edge, and the detail on them). */
 const LOG_LOOK = { fill: '#8a5a34', edge: '#5c3b22', detail: '#e7c48d' };
 const SEED_LOOK = { fill: '#d8b765', edge: '#8a6526', detail: '#f3e2a6' };
 const WHEAT_LOOK = { fill: '#e8c35a', edge: '#a8842c', detail: '#9a6f1e' };
-const lookOf = (kind: number) => (kind === SEED ? SEED_LOOK : kind === WHEAT ? WHEAT_LOOK : LOG_LOOK);
+const STONE_LOOK = { fill: '#b3aea6', edge: '#625d57', detail: '#dcd7ce' };
+const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK];
+const lookOf = (kind: number) => (kind === SEED ? SEED_LOOK : kind === WHEAT ? WHEAT_LOOK : kind === STONE ? STONE_LOOK : LOG_LOOK);
+
+/** A block of stone: `w` long and `h` wide with its corners knocked off, its middle at (x, y), turned by `angle`. */
+function block(path: Path2D, x: number, y: number, angle: number, w: number, h: number): void {
+  const c = Math.cos(angle);
+  const sn = Math.sin(angle);
+  const cut = 0.22 * Math.min(w, h);
+  const a = w / 2;
+  const b = h / 2;
+  const corners: [number, number][] = [
+    [a - cut, -b],
+    [a, -b + cut],
+    [a, b - cut],
+    [a - cut, b],
+    [-a + cut, b],
+    [-a, b - cut],
+    [-a, -b + cut],
+    [-a + cut, -b],
+  ];
+  corners.forEach(([u, v], k) => {
+    const px = x + u * c - v * sn;
+    const py = y + u * sn + v * c;
+    if (k) path.lineTo(px, py);
+    else path.moveTo(px, py);
+  });
+  path.closePath();
+}
 
 /** A rod `len` long and `wide` across, rounded at both ends, its middle at (x, y), lying along (ux, uy). */
 function capsule(path: Path2D, x: number, y: number, ux: number, uy: number, len: number, wide: number): void {
@@ -1373,7 +1401,8 @@ const GRAIN_SPOTS: [number, number, number][] = [
 /**
  * Things on the ground, each where it lies: logs with a cut end showing,
  * seed as a few loose grains, sheaves of wheat bound in the middle with
- * their ears at one end. On a warehouse's ground they lie in rows, on open
+ * their ears at one end, stones as blocks lit on top. On a warehouse's
+ * ground they lie in rows, on open
  * ground any way round. Far away, a block per cell that grows with the
  * stack, in the colour of what lies there (`cells`).
  */
@@ -1381,7 +1410,7 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
   if (cell < 2 * scale) return;
   const u = cell;
   if (cells.length) {
-    for (const look of [LOG_LOOK, SEED_LOOK, WHEAT_LOOK]) {
+    for (const look of LOOKS) {
       const blocks = new Path2D();
       for (const it of cells) {
         if (lookOf(it.kind) !== look) continue;
@@ -1393,15 +1422,19 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     }
   }
   if (!things.length) return;
-  const bodies = [new Path2D(), new Path2D(), new Path2D()];
-  const details = [new Path2D(), new Path2D(), new Path2D()];
+  const bodies = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+  const details = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
   const len = 0.25 * u;
   const wide = 0.12 * u;
   for (const it of things) {
     const ux = Math.cos(it.angle);
     const uy = Math.sin(it.angle);
     if (it.kind === SEED) grains(bodies[1], it.x, it.y, it.angle, u);
-    else if (it.kind === WHEAT) {
+    else if (it.kind === STONE) {
+      // A block of stone, its top lit whichever way it lies.
+      block(bodies[3], it.x, it.y, it.angle, 0.22 * u, 0.15 * u);
+      block(details[3], it.x - 0.012 * u, it.y - 0.016 * u, it.angle, 0.13 * u, 0.07 * u);
+    } else if (it.kind === WHEAT) {
       // A sheaf lying down: stalks bound in the middle, ears fanned out at one end.
       capsule(bodies[2], it.x, it.y, ux, uy, len, wide);
       capsule(details[2], it.x, it.y, -uy, ux, wide, 0.03 * u);
@@ -1420,7 +1453,7 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     }
   }
   ctx.lineWidth = Math.max(1, 0.022 * u);
-  [LOG_LOOK, SEED_LOOK, WHEAT_LOOK].forEach((look, k) => {
+  LOOKS.forEach((look, k) => {
     ctx.strokeStyle = look.edge;
     ctx.fillStyle = look.fill;
     ctx.fill(bodies[k]);
@@ -1568,6 +1601,8 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const seeds = new Path2D();
   const sheaves = new Path2D();
   const bands = new Path2D();
+  const stones = new Path2D();
+  const stoneTops = new Path2D();
   for (const p of people) {
     const s = r;
     // A hop with every step; builders hammer away with a quicker one.
@@ -1584,6 +1619,10 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     else if (p.load === WHEAT) {
       roundRect(sheaves, p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
       bands.rect(p.x - 0.1 * s, y - 1.15 * s, 0.2 * s, 0.62 * s);
+    } else if (p.load === STONE) {
+      // A block of stone carried on the shoulder.
+      block(stones, p.x + 0.3 * s, y - 0.95 * s, 0, 1.7 * s, 1.15 * s);
+      block(stoneTops, p.x + 0.2 * s, y - 1.08 * s, 0, 1.0 * s, 0.5 * s);
     } else if (p.load && p.load !== LOG) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
     if (p.load === LOG) {
       roundRect(logs, p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
@@ -1621,6 +1660,12 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.stroke(sheaves);
   ctx.fillStyle = WHEAT_LOOK.detail;
   ctx.fill(bands);
+  ctx.strokeStyle = STONE_LOOK.edge;
+  ctx.fillStyle = STONE_LOOK.fill;
+  ctx.fill(stones);
+  ctx.stroke(stones);
+  ctx.fillStyle = STONE_LOOK.detail;
+  ctx.fill(stoneTops);
 }
 
 /** Road colours: the kerb, the road itself, and the line it is from far away. */
@@ -1741,7 +1786,7 @@ export function drawRoads(ctx: CanvasRenderingContext2D, built: RoadSpot[], plan
  * How far a tree is felled: a little bar over its crown, its middle at x and
  * its bottom at y (device pixels), `cell` device pixels per cell.
  */
-export function drawFelling(ctx: CanvasRenderingContext2D, x: number, y: number, cell: number, scale: number, share: number): void {
+export function drawFelling(ctx: CanvasRenderingContext2D, x: number, y: number, cell: number, scale: number, share: number, stone = false): void {
   const w = Math.max(20 * scale, 0.7 * cell);
   const h = Math.max(5 * scale, 0.11 * cell);
   const left = x - w / 2;
@@ -1754,13 +1799,14 @@ export function drawFelling(ctx: CanvasRenderingContext2D, x: number, y: number,
   if (done > 0.5) {
     ctx.beginPath();
     roundRect(ctx, left, top, Math.max(h, done), h, h / 2);
-    ctx.fillStyle = FELL_COLOR;
+    ctx.fillStyle = stone ? MINE_COLOR : FELL_COLOR;
     ctx.fill();
   }
 }
 
-/** The bar of a tree being felled. */
+/** The bar of a tree being felled, and of a boulder being mined. */
 const FELL_COLOR = '#f0b44c';
+const MINE_COLOR = '#c9d3dc';
 
 /** A layer to draw the jeep on while it fades in or out. */
 let jeepLayer: HTMLCanvasElement | null = null;

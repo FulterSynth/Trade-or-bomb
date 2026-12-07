@@ -8,13 +8,13 @@
 // - a hall's claim chunk key matches its position, and no other hall stands in
 //   the same chunk or close enough in the 8 chunks around it for territories
 //   to touch;
-// - a player writes the zones, felled trees, worker slots, things on the
-//   ground, crops, warehouses, marks to gather, road past the border and work
-//   time only of their own town halls (their browser runs
+// - a player writes the zones, felled trees, mined stone, worker slots, things
+//   on the ground, crops, warehouses, marks to gather, road past the border and
+//   work time only of their own town halls (their browser runs
 //   their people, and catches up on the work done while they were away in
 //   one write, so the rules check the shape of what is stored, not how fast
 //   it grows);
-// - felled trees never come back; a working building's slots take 0 to
+// - felled trees and mined boulders never come back; a working building's slots take 0 to
 //   SLOTS workers; the work time is the server's time of the write;
 // - jobs are whole numbers;
 // - only the admin player may wipe the map.
@@ -77,6 +77,10 @@ const count = (s: string, c: string) => `(${s}.length - ${s}.replace('${c}', '')
 const felled = (s: string) => `(${count(s, '1')} + 2 * ${count(s, '2')} + 3 * ${count(s, '3')} + 4 * ${count(s, '4')})`;
 /** Felled trees never come back. */
 const neverFewer = `(!data.exists() || ${felled('newData.val()')} >= ${felled('data.val()')})`;
+/** Boulders mined in a stone string: each cell's digit is how many ('0'-'9'). */
+const mined = (s: string) => [1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => (d === 1 ? count(s, '1') : `${d} * ${count(s, String(d))}`)).join(' + ');
+/** Mined boulders never come back. */
+const neverUnmined = `(!data.exists() || (${mined('newData.val()')}) >= (${mined('data.val()')}))`;
 /** The owner of a hall writes for it. */
 const ownHall = "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid";
 /** Every zone kind the game knows: '0'-'9' and then letters. */
@@ -177,6 +181,20 @@ const rules = {
         },
       },
     },
+    // stone/<uid>/<hall key>: per cell of the square around the hall, how many
+    // of the boulders lying there were mined ('0'-'9'), by gatherers; then,
+    // once any were mined there, the same for each cell past the border where
+    // its people walk (see gather.ts).
+    stone: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          '.validate': `${reach('0-9')} && ${neverUnmined}`,
+        },
+      },
+    },
     // items/<uid>/<hall key>: per cell of the square around the hall, the things
     // lying there: '0' none, or 'a' + (kind - 1) * STACK + count - 1.
     items: {
@@ -218,8 +236,9 @@ const rules = {
     },
     // gather/<uid>/<hall key>: per cell of the square around the hall, what the
     // player marked to gather there: '0' nothing, '1' the trees for logs, '2'
-    // the wild wheat for seed; then, once any is marked there, the same for each
-    // cell past the border where its people walk (see gather.ts).
+    // the wild wheat for seed, '4' the boulders for stone; then, once any is
+    // marked there, the same for each cell past the border where its people
+    // walk (see gather.ts).
     gather: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,

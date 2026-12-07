@@ -99,6 +99,16 @@
         }
       }
     },
+    "stone": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$uid": {
+        "$hall": {
+          ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid",
+          ".validate": "newData.isString() && (newData.val().length === 1089 || newData.val().length === 3541) && newData.val().matches(/^[0-9]+$/) && (!data.exists() || ((newData.val().length - newData.val().replace('1', '').length) + 2 * (newData.val().length - newData.val().replace('2', '').length) + 3 * (newData.val().length - newData.val().replace('3', '').length) + 4 * (newData.val().length - newData.val().replace('4', '').length) + 5 * (newData.val().length - newData.val().replace('5', '').length) + 6 * (newData.val().length - newData.val().replace('6', '').length) + 7 * (newData.val().length - newData.val().replace('7', '').length) + 8 * (newData.val().length - newData.val().replace('8', '').length) + 9 * (newData.val().length - newData.val().replace('9', '').length)) >= ((data.val().length - data.val().replace('1', '').length) + 2 * (data.val().length - data.val().replace('2', '').length) + 3 * (data.val().length - data.val().replace('3', '').length) + 4 * (data.val().length - data.val().replace('4', '').length) + 5 * (data.val().length - data.val().replace('5', '').length) + 6 * (data.val().length - data.val().replace('6', '').length) + 7 * (data.val().length - data.val().replace('7', '').length) + 8 * (data.val().length - data.val().replace('8', '').length) + 9 * (data.val().length - data.val().replace('9', '').length)))"
+        }
+      }
+    },
     "items": {
       ".read": "auth != null",
       ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
@@ -135,7 +145,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid",
-          ".validate": "newData.isString() && (newData.val().length === 1089 || newData.val().length === 3541) && newData.val().matches(/^[012]+$/)"
+          ".validate": "newData.isString() && (newData.val().length === 1089 || newData.val().length === 3541) && newData.val().matches(/^[0124]+$/)"
         }
       }
     },

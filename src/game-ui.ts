@@ -9,9 +9,28 @@ import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
 import type { HallDraw, Scene } from './renderer';
-import { BUILD_CELL, BUILD_ROAD, BUILDING, CHOP_TREE, type Jobs, jobCounts, population, type Post, Sim, SOW_FIELD, TILL_FIELD, type Town, type TownData, type TownState, TRANSPORT, WORKERS } from './people';
-import { ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, SEED, STACK, WHEAT } from './items';
-import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachOf } from './gather';
+import {
+  BUILD_CELL,
+  BUILD_ROAD,
+  BUILDING,
+  CHOP_TREE,
+  type Jobs,
+  jobCounts,
+  MINE_STONE,
+  population,
+  type Post,
+  Sim,
+  SOW_FIELD,
+  TILL_FIELD,
+  type Town,
+  type TownData,
+  type TownState,
+  TRANSPORT,
+  WORKERS,
+} from './people';
+import { ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, SEED, STACK, STONE, WHEAT } from './items';
+import { rockCount } from './rocks';
+import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
 import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, type Tree, treeCount, wildLeft, wildSeeds, wildWheat, wrapCol } from './trees';
 import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
@@ -87,6 +106,7 @@ const AREA_MODE = 9;
 const GATHER_MODE = 10;
 /** How long a tree takes to fell and a cell of road to lay, in words. */
 const CHOP_MINUTES = `${CHOP_TREE / 60} хв`;
+const MINE_MINUTES = `${MINE_STONE / 60} хв`;
 const ROAD_MINUTES = `${BUILD_ROAD / 60} хв`;
 type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 /** Tools where a tap puts a building down (and drags move the map). */
@@ -318,6 +338,8 @@ const FIELD_ICON =
 const SEED_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><ellipse cx="12" cy="6.8" rx="3" ry="4.4" transform="rotate(18 12 6.8)"/>' +
   '<ellipse cx="6.8" cy="15.6" rx="3" ry="4.4" transform="rotate(-38 6.8 15.6)"/><ellipse cx="16.8" cy="16" rx="3" ry="4.4" transform="rotate(52 16.8 16)"/></svg>';
+const STONE_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3.5 17.6l2.2-6.4 4.6-4.6 5.6.9 3.9 4.6.7 5.2-3.2 2.4H6.2z"/></svg>';
 const WHEAT_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="11.1" y="9" width="1.8" height="13" rx="0.9"/><ellipse cx="12" cy="4.4" rx="1.8" ry="2.6"/>' +
   '<ellipse cx="9.4" cy="8.2" rx="1.6" ry="2.5" transform="rotate(-32 9.4 8.2)"/><ellipse cx="14.6" cy="8.2" rx="1.6" ry="2.5" transform="rotate(32 14.6 8.2)"/>' +
@@ -332,6 +354,7 @@ const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [LOG]: { icon: LOG_ICON, color: '#8a5a34' },
   [SEED]: { icon: SEED_ICON, color: '#b0924a' },
   [WHEAT]: { icon: WHEAT_ICON, color: '#dca12a' },
+  [STONE]: { icon: STONE_ICON, color: '#8b8780' },
 };
 const TRUCK_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
@@ -490,11 +513,21 @@ export class GameUi {
         const hall = hallOf(key);
         if (hall) this.game.completeSite(hall, changes).catch((error) => console.error(error));
       },
-      // Trees as the map shows them: none until the land there has loaded in full.
+      // Trees and boulders as the map shows them: none until the land there has loaded in full.
       grown: (col, row) => (land.isDetailed(col, row) ? treeCount(wrapCol(col), row, land.byte(col, row)) : 0),
       fell: (key, index, grown) => {
         const hall = hallOf(key);
         if (hall) this.game.fellTree(hall, index, grown).catch((error) => console.error(error));
+      },
+      rocks: (col, row) => {
+        if (!land.isDetailed(col, row)) return 0;
+        const c = wrapCol(col);
+        const byte = land.byte(col, row);
+        return rockCount(c, row, byte, treeCount(c, row, byte));
+      },
+      mine: (key, index, rocks) => {
+        const hall = hallOf(key);
+        if (hall) this.game.mineStone(hall, index, rocks).catch((error) => console.error(error));
       },
       items: (key, items) => {
         const hall = hallOf(key);
@@ -823,6 +856,8 @@ export class GameUi {
       jobs: (mine && this.pendingJobs) || country.jobs || null,
       founded: typeof country.created === 'number' ? country.created : null,
       felled: this.game.felledOf(hall),
+      // Without the server keeping mined stone nobody mines.
+      mined: this.game.stoneReady ? this.game.minedOf(hall) : undefined,
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),
@@ -1024,15 +1059,18 @@ export class GameUi {
     );
   }
 
-  /** The marks to gather once the drag is let go: the cells of the rectangle with trees or wild wheat marked, or their marks cleared. */
+  /** The marks to gather once the drag is let go: the cells of the rectangle with trees, boulders or wild wheat people can get to marked, or their marks cleared. */
   private gatherAfterDrag(hall: Hall, drag: { start: Cell; end: Cell; erase: boolean }): GatherGrid {
     const rect = { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row };
     const town = this.sim.peek(hall.key);
-    const kindAt = (i: number) => {
-      const res = town?.resourceAt(i);
-      return res ? gatherKindOf(res.trees, res.wild) : 0;
-    };
+    const kindAt = (i: number) => this.gatherKind(town?.resourceAt(i));
     return applyGather(this.game.gatherOf(hall), hall, rect, drag.erase, kindAt);
+  }
+
+  /** What a cell is marked to gather for, from what is there (boulders only once the server keeps mined stone); 0 where people cannot get to it. */
+  private gatherKind(res: ReturnType<Town['resourceAt']> | undefined): number {
+    if (!res || !res.reachable) return 0;
+    return gatherKindOf(res.trees, this.game.stoneReady ? res.rocks : 0, res.wild);
   }
 
   /** A drag of the gathering tool ended: the marks are stored, and the player told if nobody will gather. */
@@ -1041,7 +1079,7 @@ export class GameUi {
     const after = this.gatherAfterDrag(hall, drag);
     this.view.refresh();
     if (after === before || (!before && !after.some((v) => v !== 0))) {
-      if (!drag.erase) this.toast(`Тут немає дерев чи дикої пшениці, до яких дійдуть ваші люди: у своїй країні або до ${WALK_BEYOND} клітинок за кордоном, не в чужій країні й не на дорозі.`, true);
+      if (!drag.erase) this.toast(`Тут немає дерев, каміння чи дикої пшениці, до яких дійдуть ваші люди: у своїй країні або до ${WALK_BEYOND} клітинок за кордоном, не в чужій країні й не на дорозі. У гори не заходять: каміння добувають з краю.`, true, 6400);
       return;
     }
     if (!this.game.gatherReady) {
@@ -1908,8 +1946,8 @@ export class GameUi {
 
   /**
    * A cell of the player's own country, or past its border where its people
-   * walk, with trees or wild wheat on it (or marked to gather), to open its
-   * window; null for any other.
+   * walk, with trees, boulders or wild wheat on it (or marked to gather), to
+   * open its window; null for any other.
    */
   private resourceAt(cell: Cell): { hall: Hall; index: number } | null {
     const hall = this.game.myHall;
@@ -1920,23 +1958,24 @@ export class GameUi {
     const town = this.sim.peek(hall.key);
     if (index < 0 || !gatherable(index) || !town) return null;
     const res = town.resourceAt(index);
-    return res.trees > 0 || res.wild || this.game.gatherOf(hall)?.[index] ? { hall, index } : null;
+    return res.trees > 0 || res.rocks > 0 || res.wild || this.game.gatherOf(hall)?.[index] ? { hall, index } : null;
   }
 
   /**
-   * The window of a cell with trees or wild wheat: what grows there, whether
-   * it is marked to gather, the buttons to mark it (or not) and to mark a
-   * whole area, and who gathers: workers in no working building's slot.
-   * A mark is done once: the trees felled and the wild wheat gathered, it goes.
+   * The window of a cell with trees, boulders or wild wheat: what is there,
+   * whether it is marked to gather, the buttons to mark it (or not) and to
+   * mark a whole area, and who gathers: workers in no working building's
+   * slot. A mark is done once: the trees felled, the boulders mined and the
+   * wild wheat gathered, it goes.
    */
   private showResource(hall: Hall, country: Country, i: number): void {
     const mine = hall.uid === this.game.user?.uid;
     const town = this.townOf(hall);
-    const res = town?.resourceAt(i) ?? { trees: 0, wild: false, ready: false, tufts: 0 };
+    const res = town?.resourceAt(i) ?? { trees: 0, rocks: 0, wild: false, ready: false, tufts: 0, reachable: false };
     const marks = this.game.gatherOf(hall);
     const marked = (marks?.[i] ?? 0) !== 0;
     const out = isOut(i);
-    this.placeTitle.textContent = res.trees > 0 ? 'Дерева' : res.wild ? 'Дика пшениця' : 'Видобуток';
+    this.placeTitle.textContent = res.trees > 0 ? 'Дерева' : res.rocks > 0 ? 'Каміння' : res.wild ? 'Дика пшениця' : 'Видобуток';
     this.placeSub.textContent = `${out ? 'За кордоном · нічия земля' : `${country.name} (${country.nick})`}${marked ? ' · позначено для видобутку' : ''}`;
     const put = out ? 'несе додому й кладе на вільну землю країни' : 'кладе поруч';
     const rows: string[] = [];
@@ -1947,6 +1986,15 @@ export class GameUi {
           `<span>Одне дерево дає одну колоду. Робітник рубає його ${CHOP_MINUTES} (над деревом видно, скільки лишилось) і ${put} колоду, звідти її заберуть транспортувальники.</span></div></div>`,
       );
     }
+    if (res.rocks > 0) {
+      const [dc, dr] = reachAt(i);
+      const mountain = this.lookup.code(wrapCol(hall.col + dc), hall.row + dr) >= 4;
+      rows.push(
+        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[STONE].color}" aria-hidden="true">${STONE_ICON}</span>` +
+          `<div class="place-text"><strong>Валунів тут: ${res.rocks}</strong>` +
+          `<span>Один валун дає один камінь. Робітник видобуває його ${MINE_MINUTES} (над валуном видно, скільки лишилось)${res.trees > 0 ? ', коли зрубають дерева,' : ''} і ${put} камінь.${mountain ? ' У гори люди не заходять: добувають, стоячи біля краю.' : ''}${this.game.stoneReady ? '' : ' Поки сервер гри не оновлено, каміння не добувають.'}</span></div></div>`,
+      );
+    }
     if (res.wild) {
       rows.push(
         `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[WHEAT].color}" aria-hidden="true">${WHEAT_ICON}</span>` +
@@ -1954,15 +2002,21 @@ export class GameUi {
           `<span>Кожен кущик дає одну насінину за ${GATHER_SEED} с і зникає, не відростає. ${res.ready ? '' : 'Спершу зрубають дерево. '}Насінину робітник ${put}.</span></div></div>`,
       );
     }
+    if (!res.reachable && (res.trees > 0 || res.rocks > 0 || res.wild)) {
+      rows.push(
+        `<div class="place-row alert"><span class="job-icon" style="--job:#9a6b45" aria-hidden="true">${SLOT_PERSON}</span>` +
+          '<div class="place-text"><strong>Люди сюди не дійдуть</strong><span>Немає шляху: це глибоко в горах, за водою чи за чужою землею. Добувають лише те, до чого можна підійти.</span></div></div>',
+      );
+    }
     const free = town?.freeWorkers() ?? 0;
     const count = gatherCount(marks);
     rows.push(
       `<div class="place-row${!free && count ? ' alert' : ''}"><span class="job-icon" style="--job:${JOB_COLORS[WORKERS]}" aria-hidden="true">${SLOT_PERSON}</span>` +
         `<div class="place-text"><strong>Добувають: ${free} ${free === 1 ? 'робітник' : free >= 2 && free <= 4 ? 'робітники' : 'робітників'}</strong>` +
-        `<span>Позначену клітинку добувають повністю робітники, яких не поставили в робочу будівлю: зрубають усі дерева, зберуть дику пшеницю, і позначка зникне. За кордоном (до ${WALK_BEYOND} клітинок) теж: туди ходять і несуть добуте додому.${free ? '' : ' Зараз таких робітників немає: додайте людям роботу «Робітники» в ратуші.'} Позначено ${count} ${cellsWord(count)}.</span></div></div>`,
+        `<span>Позначену клітинку добувають повністю робітники, яких не поставили в робочу будівлю: зрубають усі дерева, видобудуть каміння, зберуть дику пшеницю, і позначка зникне. За кордоном (до ${WALK_BEYOND} клітинок) теж: туди ходять і несуть добуте додому.${free ? '' : ' Зараз таких робітників немає: додайте людям роботу «Робітники» в ратуші.'} Позначено ${count} ${cellsWord(count)}.</span></div></div>`,
     );
     if (mine) {
-      const can = res.trees > 0 || res.wild;
+      const can = this.gatherKind(res) !== 0;
       rows.push(
         '<div class="place-actions">' +
           (marked || can ? `<button type="button" class="button secondary place-action" data-act="${marked ? 'stop' : 'mark'}">${marked ? 'Не добувати' : 'Добувати'}</button>` : '') +
@@ -1990,8 +2044,11 @@ export class GameUi {
       return;
     }
     const res = this.sim.peek(hall.key)?.resourceAt(i);
-    const kind = act === 'mark' && res ? gatherKindOf(res.trees, res.wild) : 0;
-    if (act === 'mark' && !kind) return;
+    const kind = act === 'mark' ? this.gatherKind(res) : 0;
+    if (act === 'mark' && !kind) {
+      if (res && res.rocks > 0 && !this.game.stoneReady) this.toast('Видобуток каміння поки не зберігається: сервер гри ще не оновлено.', true);
+      return;
+    }
     const grid = (this.game.gatherOf(hall) ?? new Uint8Array(REACH_CELLS)).slice();
     grid[i] = kind;
     this.game.saveGather(hall, grid).then(
@@ -2034,6 +2091,7 @@ export class GameUi {
     const notes: string[] = [];
     let what: string | null = null;
     let trees = 0;
+    let rocks = 0;
     let wild = false;
     const mine = this.game.myHall;
     const hall = owner ? ownerOf(this.game.halls.values(), col, row) : null;
@@ -2059,6 +2117,7 @@ export class GameUi {
       if (town && i >= 0) {
         const res = town.resourceAt(i);
         trees = res.trees;
+        rocks = res.rocks;
         wild = res.wild;
         const { kind, n } = town.thingsAt(i);
         if (n) notes.push(`лежить ${itemsText(kind, n)}`);
@@ -2071,21 +2130,33 @@ export class GameUi {
       const growsWild = wildWheat(wrapCol(col), row, byte, grown);
       const seeds = growsWild ? wildSeeds(wrapCol(col), row, grown) : 0;
       let tufts = seeds;
+      const lying = rockCount(wrapCol(col), row, byte, grown);
+      rocks = lying;
       for (const other of this.game.halls.values()) {
         const v = wayAtCell(this.game.waysOf(other), col, row);
         const felled = this.game.felledOf(other);
-        const g = felled ? reachOf(other, col, row) : -1;
+        const mined = this.game.minedOf(other);
+        const g = felled || mined ? reachOf(other, col, row) : -1;
         if (g >= 0 && isOut(g)) {
-          trees = Math.min(trees, Math.max(0, grown - felled![g]));
-          tufts = Math.min(tufts, wildLeft(seeds, grown, felled![g]));
+          if (felled) {
+            trees = Math.min(trees, Math.max(0, grown - felled[g]));
+            tufts = Math.min(tufts, wildLeft(seeds, grown, felled[g]));
+          }
+          if (mined) rocks = Math.min(rocks, Math.max(0, lying - mined[g]));
         }
         if (!v) continue;
         trees = Math.min(trees, wayTrees(v));
+        rocks = 0;
         const country = this.game.countryOf(other);
         what = v === WAY_ROAD ? 'Дорога' : 'Креслення дороги';
         if (country) notes.push(`${v === WAY_ROAD ? 'проклала' : 'креслення'} ${country.name}`);
       }
       wild = !what && tufts > 0;
+    }
+    if (rocks > 0) {
+      // On a mountain the panel says so (its land); elsewhere the boulders are what is there.
+      if (!what && trees <= 0 && this.lookup.code(col, row) < 4) what = 'Каміння';
+      notes.unshift(`${rocks} ${rocksWord(rocks)}`);
     }
     if (trees > 0) {
       if (!what) what = 'Ліс';
@@ -2139,6 +2210,7 @@ export class GameUi {
         inner: hexToRgb(inner),
         zones: game.zonesOf(hall),
         felled: game.felledOf(hall),
+        mined: game.minedOf(hall),
         stores: this.storeIdsOf(hall),
         gather: hall.uid === uid ? game.gatherOf(hall) : null,
         ways: game.waysOf(hall),
@@ -2209,7 +2281,7 @@ export class GameUi {
     } else if (this.zoneMode === AREA_MODE) {
       text = this.areaText();
     } else if (this.zoneMode === GATHER_MODE) {
-      text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами й дикою пшеницею. Кожну робітники без робочої будівлі добудуть повністю: усі дерева, тоді дику пшеницю. Почніть на позначеному, щоб стерти.';
+      text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами, камінням і дикою пшеницею. Кожну робітники без робочої будівлі добудуть повністю: усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
     } else if (this.zoneMode === RESIDENTIAL) {
       text = 'Житлова зона: проведіть по своїй землі. Будівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину. Почніть на зоні, щоб стерти.';
     } else if (this.zoneMode === FARM_MODE) {
@@ -2379,7 +2451,7 @@ export class GameUi {
     if (free > 0) {
       work.push(
         `<div class="post post-note" style="--job:${JOB_COLORS[WORKERS]}"><span class="job-icon" aria-hidden="true">${TREE_ICON}</span>` +
-          `<span class="post-name">Без робочої будівлі<small>добувають позначене: дерева, дику пшеницю</small></span><span></span>` +
+          `<span class="post-name">Без робочої будівлі<small>добувають позначене: дерева, каміння, дику пшеницю</small></span><span></span>` +
           `<span class="post-count">${free}</span></div>`,
       );
     }
@@ -2862,6 +2934,15 @@ function tuftsWord(n: number): string {
   if (d === 1 && dd !== 11) return 'кущик';
   if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'кущики';
   return 'кущиків';
+}
+
+/** Ukrainian word for boulders after a number. */
+function rocksWord(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'валун';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'валуни';
+  return 'валунів';
 }
 
 /** Ukrainian word for trees after a number. */

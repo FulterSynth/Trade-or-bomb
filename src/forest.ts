@@ -4,15 +4,16 @@ import type { LandMask } from './land';
 import { wrapDx } from './territory';
 import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn, wheatTufts, wildLeft, wildSeeds, wildWheat } from './trees';
 import { reachIndex } from './gather';
+import { type Rock, ROCK_CORNERS, rockCount, rocksLeft, rocksOn } from './rocks';
 import { chunkId, WAY_R, wayAtCell, type WayChunks, wayTrees } from './ways';
 import { keepsTrees, treeMask, ZONE_SIDE } from './zones';
 
-// The trees (and wild wheat), drawn close up. Painting thousands of little trees every frame
+// The trees (and wild wheat and boulders), drawn close up. Painting thousands of little trees every frame
 // would be far too slow, so they are painted once into square pictures of
 // TILE × TILE device pixels at a few fixed scales (device pixels per cell,
 // powers of two) and the pictures are drawn, scaled a little, every frame.
-// Within a country the pictures are painted again when its zones or felled
-// trees change.
+// Within a country the pictures are painted again when its zones, felled
+// trees or mined boulders change.
 
 /** Device pixels along each side of a picture of trees. */
 const TILE = 256;
@@ -25,13 +26,14 @@ const MAX_SCALE = 128;
 const STRETCH = 1.4;
 const R = TERRITORY_RADIUS;
 
-/** A town hall as the trees need it: where it is, its zones and how many trees were felled on each cell of its square. */
+/** A town hall as the trees need it: where it is, its zones and how many trees were felled (and boulders mined) on each cell of its reach. */
 export interface ForestHall {
   key: string;
   col: number;
   row: number;
   zones: Uint8Array | null;
   felled: Uint8Array | null;
+  mined?: Uint8Array | null;
   /** Road past its border (see ways.ts), chunk by chunk: the trees on it felled. */
   ways?: WayChunks | null;
 }
@@ -39,7 +41,7 @@ export interface ForestHall {
 interface TreeTile {
   /** Null when no tree stands in it. */
   canvas: HTMLCanvasElement | null;
-  /** What it was painted from: [key, col, row, zones, felled] of each hall reaching into it. */
+  /** What it was painted from: [key, col, row, zones, felled, mined] of each hall reaching into it. */
   deps: unknown[];
   used: number;
 }
@@ -59,6 +61,12 @@ const LIGHTS: Record<number, string> = {
   [SNOWY_FIR]: '#f2f7f5',
 };
 const SHADOW = 'rgba(28, 52, 30, 0.2)';
+/** Boulders: grey, or sandy in the desert (body, lit top, edge), and the shade they cast. */
+const ROCK_LOOKS = [
+  { body: '#8f8a83', top: '#b6b1a8', edge: '#4c4843', dot: '#7c776f' },
+  { body: '#b09068', top: '#d0b68e', edge: '#6c5338', dot: '#9c7f5a' },
+];
+const ROCK_SHADOW = 'rgba(34, 36, 40, 0.26)';
 /** Wild wheat: the grass of each tuft, and its ears. */
 const WHEAT_GRASS = '#93b852';
 const WHEAT_EARS = '#d9b84f';
@@ -70,6 +78,11 @@ class TreePainter {
   private lights: Path2D[] = [];
   private ears = new Path2D();
   private hearts = new Path2D();
+  private rockShadow = new Path2D();
+  private rockBodies = [new Path2D(), new Path2D()];
+  private rockTops = [new Path2D(), new Path2D()];
+  private rockDots = [new Path2D(), new Path2D()];
+  private rockEdge = 0.6;
   private any = false;
 
   constructor() {
@@ -146,11 +159,44 @@ class TreePainter {
     }
   }
 
+  /**
+   * A boulder with its middle at (x, y), `r` from its middle to its rim, in
+   * device pixels: a lumpy outline (see Rock.corners) lit from the
+   * north-west, with its shade to the south-east; sandy in the desert.
+   */
+  rock(rock: Rock, x: number, y: number, r: number, sandy: boolean): void {
+    this.any = true;
+    const k = sandy ? 1 : 0;
+    if (r < 2.6) {
+      // Small on screen: a speck the colour of the stone, no more.
+      circle(this.rockDots[k], x, y, Math.max(0.6, 0.85 * r));
+      return;
+    }
+    outline(this.rockShadow, rock, x + 0.22 * r, y + 0.28 * r, r);
+    outline(this.rockBodies[k], rock, x, y, r);
+    outline(this.rockTops[k], rock, x - 0.22 * r, y - 0.26 * r, 0.42 * r);
+    this.rockEdge = Math.max(this.rockEdge, Math.min(2.5, 0.12 * r));
+  }
+
   fill(ctx: CanvasRenderingContext2D): void {
     ctx.fillStyle = WHEAT_GRASS;
     ctx.fill(this.hearts);
     ctx.fillStyle = WHEAT_EARS;
     ctx.fill(this.ears);
+    ctx.fillStyle = ROCK_SHADOW;
+    ctx.fill(this.rockShadow);
+    ctx.lineWidth = this.rockEdge;
+    ctx.lineJoin = 'round';
+    ROCK_LOOKS.forEach((look, k) => {
+      ctx.fillStyle = look.dot;
+      ctx.fill(this.rockDots[k]);
+      ctx.fillStyle = look.body;
+      ctx.fill(this.rockBodies[k]);
+      ctx.strokeStyle = look.edge;
+      ctx.stroke(this.rockBodies[k]);
+      ctx.fillStyle = look.top;
+      ctx.fill(this.rockTops[k]);
+    });
     ctx.fillStyle = SHADOW;
     ctx.fill(this.shadow);
     for (const kind of [BROADLEAF, FIR, PALM, SNOWY_FIR]) {
@@ -174,6 +220,17 @@ export function drawTrees(ctx: CanvasRenderingContext2D, trees: Tree[]): void {
 function circle(path: Path2D, x: number, y: number, r: number): void {
   path.moveTo(x + r, y);
   path.arc(x, y, r, 0, 2 * Math.PI);
+}
+
+/** A boulder's lumpy outline round (x, y), `r` from its middle to its rim. */
+function outline(path: Path2D, rock: Rock, x: number, y: number, r: number): void {
+  for (let k = 0; k < ROCK_CORNERS; k++) {
+    const a = rock.turn + (k * 2 * Math.PI) / ROCK_CORNERS;
+    const d = r * rock.corners[k];
+    if (k) path.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+    else path.moveTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+  }
+  path.closePath();
 }
 
 function star(path: Path2D, x: number, y: number, outer: number, inner: number, points: number, turn: number): void {
@@ -203,6 +260,7 @@ export class TreeLayer {
   private readonly tiles = new Map<string, TreeTile>();
   private readonly spare: HTMLCanvasElement[] = [];
   private readonly trees: Tree[] = [];
+  private readonly rocks: Rock[] = [];
 
   constructor(private readonly land: LandMask) {}
 
@@ -319,7 +377,7 @@ export class TreeLayer {
     const ids = corners.filter((id, k) => corners.indexOf(id) === k);
     for (const hall of halls) {
       let near = Math.abs(wrapDx(hall.col - (col0 + mid))) <= reach && Math.abs(hall.row - (row0 + mid)) <= reach;
-      if (near) deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled);
+      if (near) deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled, hall.mined ?? null);
       const ways = hall.ways;
       if (!ways) continue;
       for (const id of ids) {
@@ -334,7 +392,7 @@ export class TreeLayer {
   }
 
   private paint(scale: number, wtx: number, ty: number, deps: unknown[], halls: ForestHall[], old?: TreeTile): TreeTile {
-    const { land, trees } = this;
+    const { land, trees, rocks: rockList } = this;
     const n = TILE / scale;
     const col0 = wtx * n;
     const row0 = ty * n;
@@ -348,11 +406,14 @@ export class TreeLayer {
         if (byte % CODES === 0) continue;
         const grown = treeCount(col, r, byte);
         const wild = wildWheat(col, r, byte, grown);
-        if (!grown && !wild) continue;
+        const rocks = rockCount(col, r, byte, grown);
+        if (!grown && !wild && !rocks) continue;
         let count = grown;
         /** Tufts of wild wheat left: each country's gatherers take them from its own count (see wildLeft). */
         let tufts = wild ? wildSeeds(col, r, grown) : 0;
         const seeds = tufts;
+        /** Boulders left: likewise, from each country's count of those it mined. */
+        let stones = rocks;
         let zoned = false;
         let inside = false;
         for (let k = 0; k < near.length; k++) {
@@ -363,29 +424,43 @@ export class TreeLayer {
           const i = (dr + R) * ZONE_SIDE + dc + R;
           count = standing(grown, dc, dr, keepsTrees(masks[k], i), hall.felled ? hall.felled[i] : 0);
           tufts = wildLeft(seeds, grown, hall.felled ? hall.felled[i] : 0);
-          // Wild wheat goes where a country marks anything, and under its town hall.
+          // Wild wheat goes where a country marks anything, and under its town hall; boulders too, and off the ground cleared round it.
           zoned = (Math.abs(dc) <= 1 && Math.abs(dr) <= 1) || (hall.zones !== null && hall.zones[i] !== 0);
+          stones = rocksLeft(rocks, dc, dr, hall.zones !== null && hall.zones[i] !== 0, hall.mined ? hall.mined[i] : 0);
           inside = true;
           break;
         }
-        // Past every border: road laid there by any country, with the trees on it felled, and trees felled there by any country's gatherers.
+        // Past every border: road laid there by any country, with the trees on it felled (and no boulders), and trees felled and boulders mined there by any country's gatherers.
         for (let k = 0; !inside && k < near.length; k++) {
           const hall = near[k];
           const v = wayAtCell(hall.ways, col, r);
           if (v) {
             count = Math.min(count, wayTrees(v));
             zoned = true;
+            stones = 0;
             continue;
           }
-          if (!hall.felled) continue;
+          if (!hall.felled && !hall.mined) continue;
           const g = reachIndex(wrapDx(col - hall.col), r - hall.row);
           if (g < 0) continue;
-          count = Math.min(count, Math.max(0, grown - (hall.felled[g] ?? 0)));
-          tufts = Math.min(tufts, wildLeft(seeds, grown, hall.felled[g] ?? 0));
+          if (hall.felled) {
+            count = Math.min(count, Math.max(0, grown - (hall.felled[g] ?? 0)));
+            tufts = Math.min(tufts, wildLeft(seeds, grown, hall.felled[g] ?? 0));
+          }
+          if (hall.mined) stones = Math.min(stones, Math.max(0, rocks - (hall.mined[g] ?? 0)));
         }
         if (wild && !zoned) {
           // Gathered tufts go from the last drawn, the same for everyone.
           for (const [u, v] of wheatTufts(col, r).slice(0, tufts)) painter.wheat((c - col0 + u) * scale, (r - row0 + v) * scale, 0.13 * scale, (u + v) * 7);
+        }
+        if (stones > 0) {
+          // Mined boulders go from the last drawn, the same for everyone.
+          const sandy = byte % CODES === 2 || byte % CODES === 5;
+          const k = rocksOn(col, r, byte, rocks, grown, stones, rockList);
+          for (let j = 0; j < k; j++) {
+            const rock = rockList[j];
+            painter.rock(rock, (c - col0 + rock.x) * scale, (r - row0 + rock.y) * scale, rock.r * scale, sandy);
+          }
         }
         if (!count) continue;
         const k = treesOn(col, r, byte, grown, count, trees);

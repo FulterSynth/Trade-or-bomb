@@ -30,21 +30,22 @@ export interface Tree {
 /** Around the town hall the land is cleared: this many cells from its middle cell, each way. */
 export const CLEARING = 2;
 
-function hash(a: number, b: number, c: number): number {
+/** A well-mixed number from three, the same every time (for what grows where). */
+export function hash(a: number, b: number, c: number): number {
   let h = Math.imul(a | 0, 0x27d4eb2d) ^ Math.imul(b | 0, 0x165667b1) ^ Math.imul((c + 0x3c6ef372) | 0, 0x85ebca6b);
   h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
   h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
   return (h ^ (h >>> 15)) >>> 0;
 }
-const unit = (h: number) => h / 4294967296;
+export const unit = (h: number) => h / 4294967296;
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
-const smooth = (t: number) => {
+export const smooth = (t: number) => {
   const k = clamp01(t);
   return k * k * (3 - 2 * k);
 };
 
 /** Smooth random values on a lattice (value noise), 0–1. */
-function noise(x: number, y: number, seed: number): number {
+export function noise(x: number, y: number, seed: number): number {
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
   const fx = x - x0;
@@ -163,7 +164,7 @@ function greenShare(lat: number, lon: number): number {
   return top + (bottom - top) * ty;
 }
 
-const latOf = (row: number) => 90 - (row + 0.5) * CELL_DEG;
+export const latOf = (row: number) => 90 - (row + 0.5) * CELL_DEG;
 const lonOf = (col: number) => (col + 0.5) * CELL_DEG - 180;
 
 /** What part of the land around a cell is woodland (0–1), by its biome, height and place on Earth. */

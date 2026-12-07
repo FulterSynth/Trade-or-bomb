@@ -3,7 +3,7 @@ import { type Unsubscribe, onValue, ref, runTransaction, serverTimestamp, set, u
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
-import { decodeFelled, decodeGather, encodeFelled, encodeGather, type GatherGrid, REACH_CELLS } from './gather';
+import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, encodeMined, type GatherGrid, REACH_CELLS } from './gather';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { emailToNick } from './nick';
@@ -73,6 +73,10 @@ export class Game {
   /** Trees felled on each cell of a hall's square, by `<owner uid>/<hall key>`. */
   readonly forest = new Map<string, Uint8Array>();
   private forestTexts = new Map<string, string>();
+  /** Boulders mined on each cell of a hall's reach (see gather.ts), by `<owner uid>/<hall key>`, and whether the rules let players keep them. */
+  readonly stone = new Map<string, Uint8Array>();
+  private stoneTexts = new Map<string, string>();
+  stoneReady = false;
   /** Workers wanted at each working building (by anchor), by `<owner uid>/<hall key>`. */
   readonly staff = new Map<string, Map<number, number>>();
   /** The rules let players keep felled trees and slots (false until published, like zonesReady). */
@@ -167,6 +171,11 @@ export class Game {
   /** How many trees were felled on each cell of a hall's square, if any were. */
   felledOf(hall: Hall): Uint8Array | null {
     return this.forest.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** How many boulders were mined on each cell of a hall's reach, if any were. */
+  minedOf(hall: Hall): Uint8Array | null {
+    return this.stone.get(`${hall.uid}/${hall.key}`) ?? null;
   }
 
   /** Workers wanted at each working building of a hall, by anchor (empty when none were set). */
@@ -303,6 +312,7 @@ export class Game {
     const changes: Record<string, unknown> = {};
     if (after.changed.zones && this.zonesReady) changes[`zones/${user.uid}/${hall.key}`] = encodeZones(after.zones);
     if (after.changed.felled && this.forestReady) changes[`forest/${user.uid}/${hall.key}`] = encodeFelled(after.felled);
+    if (after.changed.mined && this.stoneReady) changes[`stone/${user.uid}/${hall.key}`] = encodeMined(after.mined);
     if (this.itemsReady) {
       this.itemsOut.delete(hall.key);
       changes[`items/${user.uid}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
@@ -345,6 +355,30 @@ export class Game {
         const felled = Number(chars[index]) || 0;
         if (felled >= grown || felled >= 4) return undefined;
         chars[index] = String(felled + 1);
+        return chars.join('');
+      });
+      return result.committed;
+    } catch (error) {
+      if (storedOver(error)) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * A worker mined a boulder on a cell of one of the player's halls (where
+   * `rocks` lay): counts it, unless they are all mined already.
+   */
+  async mineStone(hall: Hall, index: number, rocks: number): Promise<boolean> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.stoneReady || index < 0 || index >= REACH_CELLS) return false;
+    try {
+      const result = await runTransaction(ref(db, `stone/${user.uid}/${hall.key}`), (text: unknown) => {
+        const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
+        // Past the border the string grows to take those cells too.
+        if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
+        const mined = Number(chars[index]) || 0;
+        if (mined >= rocks || mined >= 9) return undefined;
+        chars[index] = String(mined + 1);
         return chars.join('');
       });
       return result.committed;
@@ -445,11 +479,12 @@ export class Game {
     });
   }
 
-  /** Removes every country and town hall, and their zones, felled trees, slots, things and times. Only the admin is allowed to by the database rules. */
+  /** Removes every country and town hall, and their zones, felled trees, mined stone, slots, things and times. Only the admin is allowed to by the database rules. */
   async wipe(): Promise<void> {
     const all: Record<string, null> = { halls: null, countries: null };
     if (this.zonesReady) all.zones = null;
     if (this.forestReady) all.forest = null;
+    if (this.stoneReady) all.stone = null;
     if (this.staffReady) all.staff = null;
     if (this.itemsReady) all.items = null;
     if (this.clockReady) all.clock = null;
@@ -476,6 +511,9 @@ export class Game {
     this.zonesReady = false;
     this.forest.clear();
     this.forestTexts.clear();
+    this.stone.clear();
+    this.stoneTexts.clear();
+    this.stoneReady = false;
     this.staff.clear();
     this.forestReady = false;
     this.staffReady = false;
@@ -600,6 +638,39 @@ export class Game {
           if (this.user === user) {
             this.forestReady = false;
             this.heard.forest = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'stone'),
+        (snapshot) => {
+          const before = new Map(this.stone);
+          const texts = new Map<string, string>();
+          this.stone.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, text] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const old = before.get(id);
+              // An unchanged hall keeps its array, so the boulders drawn for it stay as painted.
+              const mined = old && this.stoneTexts.get(id) === text ? old : decodeMined(text);
+              if (!mined) continue;
+              this.stone.set(id, mined);
+              texts.set(id, text as string);
+            }
+          }
+          this.stoneTexts = texts;
+          this.stoneReady = true;
+          this.heard.stone = true;
+          this.emit();
+        },
+        (error) => {
+          // Rules without stone yet: nobody mines (the marks of boulders are not kept either).
+          console.warn('Mined stone is not available:', error);
+          if (this.user === user) {
+            this.stoneReady = false;
+            this.heard.stone = true;
             this.emit();
           }
         },
@@ -822,7 +893,7 @@ export class Game {
 const NO_STAFF: Map<number, number> = new Map();
 /** A chunk of road as stored: null when nothing is left on it. */
 const wayText = (chunk: Uint8Array | undefined) => (chunk && anyWay(chunk) ? encodeChunk(chunk) : null);
-const NOT_HEARD = { zones: false, forest: false, staff: false, items: false, clock: false, crops: false, stores: false, gather: false, ways: false };
+const NOT_HEARD = { zones: false, forest: false, stone: false, staff: false, items: false, clock: false, crops: false, stores: false, gather: false, ways: false };
 /** A crops string with anything growing on it (one with nothing is not stored). */
 const GROWING = /[^0]/;
 

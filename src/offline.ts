@@ -1,12 +1,12 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachMiddle } from './gather';
-import { itemCount, type Items, LOG, SEED } from './items';
+import { itemCount, type Items, LOG, SEED, STONE } from './items';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
-import { BUILD_ROAD, CHOP_TREE, jobCounts, type Jobs, PACE, SOW_FIELD } from './work';
+import { BUILD_ROAD, CHOP_TREE, jobCounts, type Jobs, MINE_STONE, PACE, SOW_FIELD } from './work';
 import { WAY_ROAD, wayFell, wayTrees } from './ways';
 import {
   type Building,
@@ -32,7 +32,8 @@ import {
 // planned road (past the border too), the workers of farms till, sow a seed
 // at a time (from where it lies or from wild wheat) and cut the ripe wheat,
 // the wheat grows, sawmills' workers fell, free workers gather what was
-// marked, and carriers stack things in the warehouses. It keeps to the rules
+// marked (trees, boulders, wild wheat), and carriers stack things in the
+// warehouses. It keeps to the rules
 // the people themselves follow (what gets built first, where things go
 // down, that a full yard stops the work) in steps of a few seconds of work,
 // and stops as soon as there is nothing left to do.
@@ -82,6 +83,11 @@ export interface Away {
    * on it, and whether it is near enough to carry the logs home from.
    */
   ways?: AwayWays | null;
+  /** Boulders lying on each cell of the hall's reach before any were mined, where they count (see Town.rocksAt), and how many were mined; without them nobody mines (the server keeps no mined stone). */
+  rocks?: Uint8Array;
+  mined?: Uint8Array | null;
+  /** Per cell of the hall's reach, 1 where people can get to work at it (see Town.workable); everywhere when left out. */
+  reach?: Uint8Array | null;
 }
 
 export interface AwayWays {
@@ -94,6 +100,8 @@ export interface AwayWays {
 export interface CaughtUp {
   zones: ZoneGrid;
   felled: Uint8Array;
+  /** Boulders mined on each cell of the hall's reach. */
+  mined: Uint8Array;
   items: Items;
   crops: Crops;
   /** The planned road past the border after it, cell for cell as it was given (null when there was none to work on). */
@@ -102,7 +110,7 @@ export interface CaughtUp {
   wayChunks?: Map<number, string | null>;
   /** The marks to gather after it: those of cells done gone (see gather.ts). */
   gather: GatherGrid | null;
-  changed: { zones: boolean; felled: boolean; items: boolean; crops: boolean; ways: boolean; gather: boolean };
+  changed: { zones: boolean; felled: boolean; items: boolean; crops: boolean; ways: boolean; gather: boolean; mined: boolean };
   /** Seconds reckoned: the time away, or less when everything was done before it was over. */
   seconds: number;
   /** The time away (seconds, at most MAX_AWAY). */
@@ -121,6 +129,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const zones = away.zones ? away.zones.slice() : new Uint8Array(ZONE_CELLS);
   const felled = new Uint8Array(REACH_CELLS);
   if (away.felled) felled.set(away.felled.subarray(0, REACH_CELLS));
+  const mined = new Uint8Array(REACH_CELLS);
+  if (away.mined) mined.set(away.mined.subarray(0, REACH_CELLS));
   const stock = new Stock();
   if (away.items) stock.items = away.items.slice();
   const [, carriers, builders, workers] = jobCounts(away.people, away.jobs);
@@ -132,8 +142,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let mask = treeMask(zones);
   // Past the border nothing is built: only the trees felled there go.
   const trees = (i: number) => (isOut(i) ? Math.max(0, (away.grown[i] ?? 0) - felled[i]) : standing(away.grown[i], dcs[i], drs[i], keepsTrees(mask, i), felled[i]));
+  /** Boulders still lying on a cell. */
+  const rocks = (i: number) => Math.max(0, (away.rocks?.[i] ?? 0) - mined[i]);
+  /** Nothing is put down where trees stand or boulders lie. */
+  const blocks = (i: number) => trees(i) + rocks(i);
   const things = (i: number) => itemCount(stock.items[i]);
-  const changed = { zones: false, felled: false, items: false, crops: false, ways: false, gather: false };
+  const changed = { zones: false, felled: false, items: false, crops: false, ways: false, gather: false, mined: false };
   const ways = away.ways ? { ...away.ways, values: away.ways.values.slice() } : null;
   /** Cells of planned road past the border people can get to, nearest first (by their place in `ways`). */
   const wayPlan = ways ? ways.cells.map((_, k) => k) : [];
@@ -147,21 +161,23 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let farms: { b: Building; hands: number; fields: number[] }[] = [];
   /** Workers in no working building's slot: they gather what the player marked. */
   let free = 0;
-  /** The marks to gather, each gone once its cell is done (its trees felled, then its wild wheat gathered). */
+  /** The marks to gather, each gone once its cell is done (its trees felled, then its boulders mined or its wild wheat gathered). */
   const gather = away.gather ? away.gather.slice() : null;
   const marked: number[] = [];
-  if (gather) for (let i = 0; i < gather.length; i++) if (gather[i] === LOG || gather[i] === SEED) marked.push(i);
+  if (gather) for (let i = 0; i < gather.length; i++) if (gather[i] === LOG || gather[i] === SEED || gather[i] === STONE) marked.push(i);
   /** Tufts of wild wheat left on a cell (see wildLeft): its trees are counted in `felled` first, then its tufts gathered. */
   const tufts = (i: number) => (away.wild?.[i] ? wildLeft(away.wild[i], away.grown[i] ?? 0, felled[i]) : 0);
   const wildHere = (i: number) => tufts(i) > 0 && (isOut(i) || zones[i] === 0);
   /** Wild wheat that gives seed: tufts left and no tree standing among them. */
   const wildReady = (i: number) => wildHere(i) && felled[i] >= (away.grown[i] ?? 0);
-  /** A marked cell done: its wild wheat next if its trees were done, otherwise no mark. */
+  /** A marked cell done: what comes next there (boulders after its trees, wild wheat after either), otherwise no mark. */
   const markDone = (i: number) => {
     if (!gather?.[i]) return;
-    gather[i] = gather[i] === LOG ? gatherKindOf(0, wildHere(i)) : 0;
+    gather[i] = gather[i] === LOG ? gatherKindOf(0, rocks(i), wildHere(i)) : gather[i] === STONE ? gatherKindOf(0, 0, wildHere(i)) : 0;
     changed.gather = true;
   };
+  /** Whether a marked cell is done: nothing of what it is marked for left there. */
+  const doneHere = (i: number) => (gather![i] === LOG ? trees(i) <= 0 : gather![i] === STONE ? !!away.rocks && rocks(i) <= 0 : gather![i] === SEED ? !wildHere(i) : false);
   let stores: number[] = [];
   /** Seconds of work put in and not yet used up, by site (or `mill:<anchor>`, `carry`). */
   const banks = new Map<string, number>();
@@ -206,8 +222,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
   /** Where a farm's worker lays down what they cut: by the farm, or anywhere with room. */
   const farmDrop = (b: Building, kind: number, from: number): number => {
-    const yard = stock.yardOf(b, kind, trees);
-    return yard >= 0 ? yard : stock.dropNear(middle(from)[0], middle(from)[1], kind, trees);
+    const yard = stock.yardOf(b, kind, blocks);
+    return yard >= 0 ? yard : stock.dropNear(middle(from)[0], middle(from)[1], kind, blocks);
   };
 
   /** The nearest wild wheat that gives seed, or -1. */
@@ -241,7 +257,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (from !== undefined) {
         const kind = tree !== undefined ? LOG : stock.kind(from);
         const [x, y] = middle(from);
-        const to = stock.dropNear(x, y, kind, trees, (i) => !site.cells.includes(i));
+        const to = stock.dropNear(x, y, kind, blocks, (i) => !site.cells.includes(i));
         if (to < 0) break;
         did = true;
         const cost = (tree !== undefined ? CHOP_TREE : 0) + (2 * dist(from, to)) / PACE + 2 * HANDLE;
@@ -323,7 +339,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           let to = -1;
           let cost = CHOP_TREE + HANDLE + wayDist(k) / (5 * PACE);
           if (ways.home[k]) {
-            to = stock.dropNear(x, y, LOG, trees);
+            to = stock.dropNear(x, y, LOG, blocks);
             if (to < 0) {
               stop = true;
               break;
@@ -447,9 +463,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       let did = false;
       for (;;) {
         // With the yard full, its own trees are cleared first and those logs go wherever there is room.
-        let to = stock.yardOf(mill.b, LOG, trees);
+        let to = stock.yardOf(mill.b, LOG, blocks);
         const tree = nearestTree(mill, to < 0);
-        if (tree >= 0 && to < 0) to = stock.dropNear(middle(tree)[0], middle(tree)[1], LOG, trees, (i) => i !== tree);
+        if (tree >= 0 && to < 0) to = stock.dropNear(middle(tree)[0], middle(tree)[1], LOG, blocks, (i) => i !== tree);
         if (tree < 0 || to < 0) break;
         did = true;
         const cost = CHOP_TREE + (2 * dist(tree, to)) / PACE + 2 * HANDLE;
@@ -463,7 +479,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (did) busy = true;
     }
 
-    // Workers in no slot: the marked trees nearest the town hall felled and wild wheat gathered, each thing put down nearby.
+    // Workers in no slot: the marked trees nearest the town hall felled, boulders mined and wild wheat gathered, each thing put down nearby.
     if (free > 0 && marked.length) {
       let bank = (banks.get('gather') ?? 0) + free * h * EFF;
       let did = false;
@@ -471,11 +487,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         let best = -1;
         let bestD = Infinity;
         for (const i of marked) {
-          // Cells done some other way (trees felled by others, wild wheat gone under a zone) lose their marks too.
-          if (gather![i] === LOG && trees(i) <= 0) markDone(i);
-          if (gather![i] === SEED && !wildHere(i)) markDone(i);
+          // Cells done some other way (trees felled by others, wild wheat gone under a zone) lose their marks too: a mark goes on to what is next there.
+          while (gather![i] && doneHere(i)) markDone(i);
           const kind = gather![i];
-          if (!kind) continue;
+          if (!kind || (away.reach && !away.reach[i]) || (kind === STONE && !away.rocks)) continue;
           if (kind === SEED && !wildReady(i)) continue;
           const d = dist(i, away.door);
           if (d < bestD) {
@@ -487,16 +502,21 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         // From past the border too: they carry it home, onto open ground of the country.
         const kind = gather![best];
         const [x, y] = reachMiddle(best);
-        const to = stock.dropNear(x, y, kind, trees, (i) => i !== best);
+        const to = stock.dropNear(x, y, kind, blocks, (i) => i !== best);
         if (to < 0) break;
         did = true;
-        const cost = (kind === LOG ? CHOP_TREE : GATHER_SEED) + (2 * dist(best, to)) / PACE + 2 * HANDLE;
+        const cost = (kind === LOG ? CHOP_TREE : kind === STONE ? MINE_STONE : GATHER_SEED) + (2 * dist(best, to)) / PACE + 2 * HANDLE;
         if (bank < cost) break;
         bank -= cost;
-        // A tree felled or a tuft of wild wheat gathered: both counted in `felled` (see wildLeft).
-        felled[best]++;
-        changed.felled = true;
-        if (kind === LOG ? trees(best) <= 0 : !wildHere(best)) markDone(best);
+        if (kind === STONE) {
+          mined[best]++;
+          changed.mined = true;
+        } else {
+          // A tree felled or a tuft of wild wheat gathered: both counted in `felled` (see wildLeft).
+          felled[best]++;
+          changed.felled = true;
+        }
+        if (doneHere(best)) markDone(best);
         stock.put(to, kind);
         changed.items = true;
       }
@@ -543,7 +563,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (now - started > BUDGET_MS) break;
   }
-  // Marks of cells done meanwhile by others (trees felled by builders or a sawmill) go too.
-  if (gather) for (const i of marked) if ((gather[i] === LOG && trees(i) <= 0) || (gather[i] === SEED && !wildHere(i))) markDone(i);
-  return { zones, felled, items: stock.items, crops, ways, gather, changed, seconds: Math.min(total, t), away: total };
+  // Marks of cells done meanwhile by others (trees felled by builders or a sawmill) go too, on to what is next there.
+  if (gather) for (const i of marked) while (gather[i] && doneHere(i)) markDone(i);
+  return { zones, felled, mined, items: stock.items, crops, ways, gather, changed, seconds: Math.min(total, t), away: total };
 }

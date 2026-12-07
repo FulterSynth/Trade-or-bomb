@@ -25,6 +25,8 @@ export const TILL_FIELD = 10;
 export const SOW_FIELD = 3;
 /** Seconds of one person's work to fell a tree, which gives one log. */
 export const CHOP_TREE = 180;
+/** Seconds of one person's work to mine a boulder, which gives one stone. */
+export const MINE_STONE = 240;
 /** Seconds of one builder's work to lay a cell of road, once its ground is clear. */
 export const BUILD_ROAD = 60;
 /** Most builders on one building site. */
