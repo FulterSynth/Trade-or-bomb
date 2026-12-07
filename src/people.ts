@@ -28,7 +28,8 @@ import {
   PLANTS,
   unitsOf,
 } from './crops';
-import { accepts, decodeItems, encodeItems, itemCount, itemKind, type Items, KNOWN_ITEMS, LOG, SEED, STACK, STONE, WOODS } from './items';
+import { accepts, decodeItems, encodeItems, isSapling, itemCount, itemKind, type Items, KNOWN_ITEMS, LOG, SAPLING, SEED, STACK, STONE, woodIndex, WOODS } from './items';
+import { copyGrove, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, noGrove, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type Away, type CaughtUp, catchUp } from './offline';
 import {
@@ -60,7 +61,7 @@ import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stoc
 import { NO_STORES, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
 import { rocksLeft } from './rocks';
-import { standing, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
+import { CLEARING, standing, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import {
   anyWay,
   BEYOND,
@@ -160,7 +161,7 @@ export const HALL = -1;
 /** Not inside any building. */
 const NOWHERE = -2;
 /** What people do standing at their work (they move about a little while at it). */
-const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'plant', 'fellWay', 'buildWay']);
+const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'plant', 'setTree', 'dig', 'fellWay', 'buildWay']);
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
 export const PERSON_RADIUS = 0.115;
 /** How close two people come before they step out of each other's way. */
@@ -317,6 +318,8 @@ type Then =
   | { kind: 'harvest'; cell: number }
   | { kind: 'gather'; cell: number }
   | { kind: 'plant'; cell: number }
+  | { kind: 'setTree'; cell: number }
+  | { kind: 'dig'; cell: number }
   | { kind: 'fellWay'; cell: number }
   | { kind: 'buildWay'; cell: number };
 
@@ -345,6 +348,8 @@ type Doing =
   | { kind: 'harvest'; cell: number; until: number }
   | { kind: 'gather'; cell: number; until: number }
   | { kind: 'plant'; cell: number; until: number }
+  | { kind: 'setTree'; cell: number; until: number }
+  | { kind: 'dig'; cell: number; until: number }
   | { kind: 'fellWay'; cell: number }
   | { kind: 'buildWay'; cell: number }
   | { kind: 'build'; site: string };
@@ -417,6 +422,10 @@ export interface TownData {
   mined?: Uint8Array | null;
   /** Whether the server keeps logs of every wood and homes built of them: without it every tree gives an oak log and homes are of no wood. */
   woods?: boolean;
+  /** What the foresters planted round the hall (see grove.ts): undefined where the server keeps none (nothing is planted then), null when nothing is. */
+  grove?: Grove | null;
+  /** Saplings dug from the wild trees on each cell of the hall's reach: undefined where the server keeps none (none are dug then), null when none were. */
+  dug?: Uint8Array | null;
   /** Workers wanted in each working building's slots, by its north-west cell. */
   staff?: Map<number, number> | null;
   /** What lies on each cell (undefined: not known yet; null: nothing anywhere). */
@@ -451,6 +460,8 @@ export interface TownHooks {
   saved?: () => TownState | null;
   /** How the wheat grows changed: what grows where now, in the database's form. */
   onCrops?: (crops: string) => void;
+  /** What the foresters planted, in the database's form. */
+  onGrove?: (grove: string) => void;
   /** Takes up what the database has now (what was just stored included), as between two frames: while time away is lived through. */
   refresh?: () => void;
   /** Time away was lived through (seconds), to tell the player. */
@@ -495,6 +506,9 @@ export interface TownState {
   mining?: [number, number][];
   /** Road being laid past the border: the cell (dc, dr from the hall) and seconds of work done on it. */
   outLaid?: [number, number, number][];
+  /** What the foresters planted, in the database's form; and, closer than that keeps it, how far along each tree growing is. */
+  grove?: string;
+  groveGrowth?: [number, number][];
 }
 
 /** Where trees grow and boulders lie: how many on a cell of the map, and what the owner's browser does when one is felled or mined. */
@@ -503,6 +517,8 @@ export interface Woods {
   felled(index: number, grown: number): void;
   rocks?(col: number, row: number): number;
   mined?(index: number, rocks: number): void;
+  /** A sapling was dug from the wild trees on a cell of the hall's reach where `trees` stand. */
+  dug?(index: number, trees: number): void;
 }
 const NO_WOODS: Woods = { grown: () => 0, felled: () => {} };
 
@@ -580,6 +596,20 @@ export class Town {
   private cropsTaken: Crops | null | undefined = undefined;
   private cropsDirty = false;
   private cropsReported = 0;
+  /**
+   * The trees the foresters planted (see grove.ts), as they grow here, and
+   * the cells they are on; cells someone is on the way to plant a sapling
+   * on, or to dig one at, by who; saplings dug here and not yet in the
+   * database, as `cuts` for trees.
+   */
+  private grove: Grove = noGrove();
+  private groveCells: number[] = [];
+  private groveTaken: Grove | null | undefined = undefined;
+  private groveDirty = false;
+  private groveReported = 0;
+  private plants = new Map<number, number>();
+  private digs = new Map<number, number>();
+  private digCuts = new Map<number, { n: number; base: number; at: number }>();
   private storesSeen: StoreData | null | undefined = undefined;
   /** The marks to gather from as they are here (one done goes at once, before the database has it), the cells marked, and the marks the database gave. */
   private marks: GatherGrid | null = null;
@@ -674,7 +704,7 @@ export class Town {
   private next = new Int32Array(0);
   private readonly treesFn = (i: number) => this.treesAt(i);
   /** What keeps things from being put down on a cell: trees standing or boulders lying there. */
-  private readonly blockFn = (i: number) => this.treesAt(i) + this.rocksAt(i);
+  private readonly blockFn = (i: number) => this.treesAt(i) + this.rocksAt(i) + (i < ZONE_CELLS && this.grove.wood[i] ? 1 : 0);
 
   constructor(
     readonly hall: { key: string; col: number; row: number },
@@ -701,6 +731,7 @@ export class Town {
     if (data.jobs !== before.jobs || data.staff !== before.staff) this.unsettled = true;
     this.takeItems();
     this.takeCrops();
+    this.takeGrove();
     if (data.gather !== this.marksSeen) {
       this.marksSeen = data.gather;
       this.takeMarks(data.gather ?? null);
@@ -748,6 +779,12 @@ export class Town {
         this.crops.growth[i] = 0;
         this.crops.units[i] = 0;
         this.crops.plants[i] = 0;
+      }
+      if (kind !== 0 && this.grove.wood[i]) {
+        // Built over, or marked for something: the tree planted there is gone.
+        this.grove.wood[i] = 0;
+        this.grove.growth[i] = 0;
+        this.groveDirty = true;
       }
       if (kind === FIELD_SOWN) {
         const k = farmOf(layout, i);
@@ -974,6 +1011,69 @@ export class Town {
     this.crops = crops ? copyCrops(crops) : noCrops();
   }
 
+  /**
+   * What the foresters planted, as stored: taken up once by the owner's
+   * browser (which then grows it itself and stores it), and every time it
+   * changes in anyone else's.
+   */
+  private takeGrove(): void {
+    const grove = this.data.grove;
+    if (grove === undefined || grove === this.groveTaken) return;
+    if (this.owner && this.groveTaken !== undefined) return;
+    this.groveTaken = grove;
+    this.grove = grove ? copyGrove(grove) : noGrove();
+    const zones = this.data.zones;
+    if (zones) for (let i = 0; i < ZONE_CELLS; i++) if (zones[i]) this.grove.wood[i] = 0;
+    this.listGrove();
+  }
+
+  /** The cells trees are planted on, after the grove changed. */
+  private listGrove(): void {
+    this.groveCells = [];
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.grove.wood[i]) this.groveCells.push(i);
+  }
+
+  /** A tree was planted or felled: stored soon, not with the slow growth. */
+  private groveChanged(): void {
+    this.listGrove();
+    this.groveDirty = true;
+    this.groveReported = -Infinity;
+  }
+
+  /** The planted trees grow; stored as they show on the map (a ninth of the way at a time), not at every step, to keep writes few. */
+  private growTrees(h: number): void {
+    const g = this.grove;
+    for (const i of this.groveCells) {
+      if (!g.wood[i] || g.growth[i] >= 1) continue;
+      const before = stageOf(g.growth[i]);
+      g.growth[i] = Math.min(1, g.growth[i] + h / GROW_TREE);
+      if (stageOf(g.growth[i]) !== before) this.groveDirty = true;
+    }
+  }
+
+  /** What the foresters planted, as it grows here. */
+  get groveState(): Grove {
+    return this.grove;
+  }
+
+  /** The tree the foresters planted on a cell of the hall's square, if any: its wood (1 oak, 2 fir, 3 palm) and how far it has grown (1 grown). */
+  plantedAt(i: number): { wood: number; growth: number } | null {
+    return i >= 0 && i < ZONE_CELLS && this.grove.wood[i] ? { wood: this.grove.wood[i], growth: this.grove.growth[i] } : null;
+  }
+
+  /** The trees planted round a sawmill (by its north-west cell): growing and grown. */
+  plantedAround(anchor: number): { growing: number; grown: number } {
+    const mill = this.building(anchor);
+    const out = { growing: 0, grown: 0 };
+    if (mill?.kind !== 'sawmill') return out;
+    for (const i of sawReach(this.data.zones, mill)) {
+      if (!this.grove.wood[i]) continue;
+      if (this.grove.growth[i] >= 1) out.grown++;
+      else out.growing++;
+    }
+    return out;
+  }
+
   /** How many trees grow and stand on each cell, from the land, the zones and the felled trees (`land`: the land changed too). */
   private countTrees(land: boolean): void {
     const zones = this.data.zones;
@@ -1034,6 +1134,66 @@ export class Town {
     const felled = this.data.felled?.[i] ?? 0;
     const pending = cut && this.cuts.has(i) ? Math.max(0, cut.base + cut.n - felled) : 0;
     return Math.max(0, this.wood[i] - pending);
+  }
+
+  /** Whether the server keeps what the foresters plant and the saplings they dig: only then do they plant (else the trees would go again, and the saplings come back). */
+  get groveOn(): boolean {
+    return this.data.grove !== undefined && this.data.dug !== undefined;
+  }
+
+  /** Saplings dug from the wild trees of a cell of the hall's reach, the ones just dug here and not yet in the database too. */
+  private dugAt(i: number): number {
+    const dug = this.data.dug?.[i] ?? 0;
+    const cut = this.digCuts.get(i);
+    if (cut && this.lastMs - cut.at > CONFIRM_MS) this.digCuts.delete(i);
+    return cut && this.digCuts.has(i) ? Math.max(dug, cut.base + cut.n) : dug;
+  }
+
+  /** Saplings left to dig on a cell of the hall's reach: one a wild tree standing there (none while the server keeps no grove). */
+  saplingsAt(i: number): number {
+    return this.groveOn ? saplingsLeft(this.treesAt(i), this.dugAt(i)) : 0;
+  }
+
+  /** The sapling dug next on a cell: of the wood of the tree it is dug under (they are dug from the first tree on, and felled from the last). */
+  private nextSapling(i: number): number {
+    const [dc, dr] = reachAt(i);
+    return saplingOf(woodIndex(this.woodOf(dc, dr, this.dugAt(i))));
+  }
+
+  /** A sapling dug on a cell: counted here at once, until the database has it; which it is. */
+  private digUp(cell: number): number {
+    const kind = this.nextSapling(cell);
+    const cut = this.digCuts.get(cell);
+    if (cut) {
+      cut.n++;
+      cut.at = this.lastMs;
+    } else this.digCuts.set(cell, { n: 1, base: this.data.dug?.[cell] ?? 0, at: this.lastMs });
+    if (this.owner) this.woods.dug?.(cell, this.treesAt(cell));
+    return kind;
+  }
+
+  /** Whether a grown tree the foresters planted stands on a cell, to be felled. */
+  private ripeTree(i: number): boolean {
+    return i < ZONE_CELLS && this.grove.wood[i] > 0 && this.grove.growth[i] >= 1;
+  }
+
+  /** Whether there is a tree to fell on a cell: a wild one, or a grown one the foresters planted. */
+  private fellable(i: number): boolean {
+    return this.treesAt(i) > 0 || this.ripeTree(i);
+  }
+
+  /** The log the tree felled next on a cell gives. */
+  private logAt(i: number): number {
+    return this.treesAt(i) > 0 ? this.woodAt(i) : logOf(this.grove.wood[i]);
+  }
+
+  /** Whether a sawmill's forester can plant on a cell: open flat ground in its reach, not its yard or round the town hall, with nothing on it or on its way there, and nothing marked. */
+  private plantSpot(mill: Building, i: number): boolean {
+    const zones = this.data.zones;
+    if (!zones || zones[i] !== 0 || !this.flat[i] || this.grove.wood[i] || this.marks?.[i] || this.stock.inYard(mill, i)) return false;
+    if (this.treesAt(i) > 0 || this.rocksAt(i) > 0 || this.stock.count(i) > 0 || this.stock.incoming[i] > 0) return false;
+    const [dc, dr] = cellAt(i);
+    return Math.abs(dc) > CLEARING || Math.abs(dr) > CLEARING;
   }
 
   /**
@@ -1225,6 +1385,7 @@ export class Town {
       this.settle(endMs - dt * 1000);
       for (const p of this.people) this.step(p, h);
       this.grow(h);
+      this.growTrees(h);
       this.measure();
       this.steer(h);
       this.makeRoom(h);
@@ -1301,9 +1462,10 @@ export class Town {
       wayProgress.set(mapCell(dc, dr), Math.min(1, done / BUILD_ROAD));
     }
     // A tree shows how far it is felled from the first stroke of the axe.
+    // A planted tree too (no wild trees standing there: the bar goes over it, in the middle of the cell).
     for (const [i, done] of this.chopDone) {
       const trees = this.treesAt(i);
-      if (done <= 0 || trees <= 0) continue;
+      if (done <= 0 || (trees <= 0 && !this.ripeTree(i))) continue;
       const [dc, dr] = reachAt(i);
       fell(mapCell(dc, dr), done, trees);
     }
@@ -1563,6 +1725,14 @@ export class Town {
     return out;
   }
 
+  /** Saplings dug per cell of the hall's reach for the time away: as stored, with the ones just dug here. */
+  private awayDug(): Uint8Array {
+    const out = new Uint8Array(REACH_CELLS);
+    if (this.data.dug) out.set(this.data.dug.subarray(0, REACH_CELLS));
+    for (const [i, cut] of this.digCuts) out[i] = Math.max(out[i], Math.min(4, cut.base + cut.n));
+    return out;
+  }
+
   /** Works out what got done in `seconds` while nobody watched, and starts everyone afresh on the country as it is now. */
   private catchUp(seconds: number): void {
     const felled = new Uint8Array(REACH_CELLS);
@@ -1593,11 +1763,19 @@ export class Town {
         mined,
         reach: this.workable().slice(),
         woodAt: this.data.woods ? (dc, dr, k) => this.woodOf(dc, dr, k) : undefined,
+        grove: this.groveOn ? this.grove : undefined,
+        dug: this.groveOn ? this.awayDug() : undefined,
       },
       seconds,
     );
     const changed = after.changed;
-    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined) return;
+    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug) return;
+    if (changed.grove && after.grove) {
+      // Stored with the rest of the catching up.
+      this.grove = after.grove;
+      this.groveDirty = false;
+      this.listGrove();
+    }
     if (after.changed.gather) {
       // Stored with the rest of the catching up.
       this.takeMarks(after.gather);
@@ -1627,6 +1805,8 @@ export class Town {
     this.harvests.clear();
     this.gathers.clear();
     this.plantings.clear();
+    this.plants.clear();
+    this.digs.clear();
     this.stock.forget();
     this.chops.clear();
     this.chopDone.clear();
@@ -1643,10 +1823,17 @@ export class Town {
     this.groundStale = true;
     this.itemsDirty = false;
     // Everyone carries on in the country as it now is, with what got built and felled meanwhile (the database has it too once that is stored).
-    if (changed.zones || changed.felled || changed.mined) {
+    if (changed.zones || changed.felled || changed.mined || changed.dug) {
       const zones = changed.zones ? after.zones : this.data.zones;
+      this.digCuts.clear();
       this.sync(
-        { ...this.data, zones, felled: changed.felled ? after.felled : this.data.felled, mined: changed.mined ? after.mined : this.data.mined },
+        {
+          ...this.data,
+          zones,
+          felled: changed.felled ? after.felled : this.data.felled,
+          mined: changed.mined ? after.mined : this.data.mined,
+          dug: changed.dug && after.dug ? after.dug : this.data.dug,
+        },
         this.landVersion,
       );
     }
@@ -1673,6 +1860,11 @@ export class Town {
       this.cropsDirty = false;
       this.cropsReported = this.clock;
       this.hooks.onCrops?.(encodeCrops(this.crops, this.data.zones));
+    }
+    if (this.groveDirty && this.groveOn && this.clock - this.groveReported >= CROPS_EVERY) {
+      this.groveDirty = false;
+      this.groveReported = this.clock;
+      this.hooks.onGrove?.(encodeGrove(this.grove));
     }
     if (this.clock - this.clockAt >= CLOCK_EVERY) {
       this.clockAt = this.clock;
@@ -1758,10 +1950,16 @@ export class Town {
       crops: encodeCrops(this.crops, this.data.zones),
       growth: this.sown.filter((i) => !this.crops.units[i]).map((i) => [i, r(this.crops.growth[i])]),
       spots: this.looseSpots(),
-      felling: [...this.chopDone].filter(([i, done]) => done > 0 && this.treesAt(i) > 0).map(([i, done]) => [i, r(done)]),
+      felling: [...this.chopDone].filter(([i, done]) => done > 0 && this.fellable(i)).map(([i, done]) => [i, r(done)]),
       outFelling: [...this.wayChopDone].filter(([w, done]) => done > 0 && this.treesAtWay(w) > 0).map(([w, done]) => [...this.wayCell(w), r(done)]),
       outLaid: [...this.wayLaid].filter(([, done]) => done > 0).map(([w, done]) => [...this.wayCell(w), r(done)]),
       mining: [...this.mineDone].filter(([i, done]) => done > 0 && this.rocksAt(i) > 0).map(([i, done]) => [i, r(done)]),
+      ...(this.groveOn
+        ? {
+            grove: encodeGrove(this.grove),
+            groveGrowth: this.groveCells.filter((i) => this.grove.wood[i] && this.grove.growth[i] < 1).map((i): [number, number] => [i, r(this.grove.growth[i])]),
+          }
+        : {}),
     };
   }
 
@@ -1812,7 +2010,7 @@ export class Town {
     }
     // Trees as far felled, and road past the border as far laid, as they were.
     const below = (v: number, most: number) => Math.min(v, most - 0.01);
-    for (const [i, done] of saved.felling ?? []) if (this.treesAt(i) > 0) this.chopDone.set(i, Math.max(this.chopDone.get(i) ?? 0, below(done, CHOP_TREE)));
+    for (const [i, done] of saved.felling ?? []) if (this.fellable(i)) this.chopDone.set(i, Math.max(this.chopDone.get(i) ?? 0, below(done, CHOP_TREE)));
     for (const [i, done] of saved.mining ?? []) if (this.rocksAt(i) > 0) this.mineDone.set(i, Math.max(this.mineDone.get(i) ?? 0, below(done, MINE_STONE)));
     const outCell = (dc: number, dr: number) => {
       const w = wayIndex(dc, dr);
@@ -1839,6 +2037,17 @@ export class Town {
         } else if (!this.crops.units[i] && !crops.units[i] && crops.plants[i] > this.crops.plants[i]) {
           this.crops.plants[i] = crops.plants[i];
           this.cropsDirty = true;
+        }
+      }
+    }
+    const grove = saved.grove && this.groveOn ? decodeGrove(saved.grove) : null;
+    if (grove) {
+      for (const [i, g] of saved.groveGrowth ?? []) if (grove.wood[i] && grove.growth[i] < 1) grove.growth[i] = Math.max(grove.growth[i], Math.min(g, 0.999));
+      for (const i of this.groveCells) {
+        // As far along as either the page or the database had it, where both have the same tree.
+        if (grove.wood[i] === this.grove.wood[i] && grove.growth[i] > this.grove.growth[i]) {
+          this.grove.growth[i] = grove.growth[i];
+          this.groveDirty = true;
         }
       }
     }
@@ -2088,7 +2297,7 @@ export class Town {
         if (this.clock >= d.until) this.think(p);
         break;
       case 'chop': {
-        if (this.treesAt(d.cell) <= 0 || this.chops.get(d.cell) !== p.id) {
+        if (!this.fellable(d.cell) || this.chops.get(d.cell) !== p.id) {
           // Felled already (or let go): on to the next.
           if (this.chops.get(d.cell) === p.id) this.chops.delete(d.cell);
           this.think(p);
@@ -2189,6 +2398,33 @@ export class Town {
           this.think(p);
         }
         break;
+      case 'setTree': {
+        const mill = p.farm >= 0 ? this.building(p.farm) : null;
+        if (this.plants.get(d.cell) !== p.id || !isSapling(p.load) || mill?.kind !== 'sawmill' || !this.plantSpot(mill, d.cell)) {
+          if (this.plants.get(d.cell) === p.id) this.plants.delete(d.cell);
+          this.think(p);
+        } else if (this.clock >= d.until) {
+          // Planted: it grows from now on.
+          this.plants.delete(d.cell);
+          this.grove.wood[d.cell] = woodIndex(p.load);
+          this.grove.growth[d.cell] = 0;
+          p.load = 0;
+          this.groveChanged();
+          this.think(p);
+        }
+        break;
+      }
+      case 'dig':
+        if (this.digs.get(d.cell) !== p.id || p.load || this.saplingsAt(d.cell) <= 0) {
+          if (this.digs.get(d.cell) === p.id) this.digs.delete(d.cell);
+          this.think(p);
+        } else if (this.clock >= d.until) {
+          // A sapling from under a wild tree, which stands on: they take it to plant by the sawmill.
+          this.digs.delete(d.cell);
+          p.load = this.digUp(d.cell);
+          this.think(p);
+        }
+        break;
       case 'build': {
         const site = this.sites.get(d.site);
         if (!site || !site.by.includes(p.id) || site.doneAt) {
@@ -2228,11 +2464,18 @@ export class Town {
 
   /** Someone felled the tree they were at: counted (by the owner's browser), and they pick up its log to put it down. */
   private fell(p: Person, cell: number): void {
-    const wood = this.woodAt(cell);
+    // A grown tree the foresters planted (no wild one left there) gives its sapling back: one of its wood is planted where it stood.
+    const planted = this.treesAt(cell) <= 0 && this.ripeTree(cell);
+    const wood = this.logAt(cell);
     this.chops.delete(cell);
     this.chopDone.delete(cell);
-    this.take(cell);
-    if (this.owner) this.woods.felled(cell, this.grownAt[cell]);
+    if (planted) {
+      this.grove.growth[cell] = 0;
+      this.groveChanged();
+    } else {
+      this.take(cell);
+      if (this.owner) this.woods.felled(cell, this.grownAt[cell]);
+    }
     p.load = wood;
     this.groundStale = true;
     if (this.marks?.[cell] === LOG && this.treesAt(cell) <= 0) this.markDone(cell);
@@ -2665,7 +2908,7 @@ export class Town {
         break;
       case 'chop':
         p.speed = 0;
-        if (this.treesAt(then.cell) > 0 && this.chops.get(then.cell) === p.id) p.doing = { kind: 'chop', cell: then.cell };
+        if (this.fellable(then.cell) && this.chops.get(then.cell) === p.id) p.doing = { kind: 'chop', cell: then.cell };
         else {
           if (this.chops.get(then.cell) === p.id) this.chops.delete(then.cell);
           this.think(p);
@@ -2715,6 +2958,22 @@ export class Town {
         if (this.wildAt(then.cell) && this.gathers.get(then.cell) === p.id) p.doing = { kind: 'gather', cell: then.cell, until: this.clock + GATHER_SEED };
         else {
           if (this.gathers.get(then.cell) === p.id) this.gathers.delete(then.cell);
+          this.think(p);
+        }
+        break;
+      case 'setTree':
+        p.speed = 0;
+        if (this.plants.get(then.cell) === p.id && isSapling(p.load)) p.doing = { kind: 'setTree', cell: then.cell, until: this.clock + PLANT_TREE };
+        else {
+          if (this.plants.get(then.cell) === p.id) this.plants.delete(then.cell);
+          this.think(p);
+        }
+        break;
+      case 'dig':
+        p.speed = 0;
+        if (this.digs.get(then.cell) === p.id && !p.load && this.saplingsAt(then.cell) > 0) p.doing = { kind: 'dig', cell: then.cell, until: this.clock + DIG_SAPLING };
+        else {
+          if (this.digs.get(then.cell) === p.id) this.digs.delete(then.cell);
           this.think(p);
         }
         break;
@@ -2851,6 +3110,8 @@ export class Town {
     // Whatever they carry, they put down first (a farm's worker sows the seed they carry).
     if (p.load) {
       if (p.load === SEED && p.job === WORKERS && this.data.ready !== false && this.sowWith(p)) return;
+      // A forester plants the sapling they carry.
+      if (isSapling(p.load) && p.job === WORKERS && this.data.ready !== false && this.plantWith(p)) return;
       this.deliver(p);
       return;
     }
@@ -3132,6 +3393,97 @@ export class Town {
       if ((q.load === SEED && !sowing) || fetching || gathering) coming++;
     }
     return coming < open;
+  }
+
+  /** The open spot round a sawmill nearest it (and a little nearer the forester) that nobody else is to plant on; -1 when there is none. */
+  private spotFor(p: Person, mill: Building): number {
+    const cx = mill.dc + mill.w / 2;
+    const cy = mill.dr + mill.h / 2;
+    let best = -1;
+    let bestD = Infinity;
+    for (const i of sawReach(this.data.zones, mill)) {
+      const by = this.plants.get(i);
+      if ((by !== undefined && by !== p.id) || this.skipping(i) || !this.plantSpot(mill, i)) continue;
+      const [x, y] = middle(i);
+      const d = Math.hypot(x - cx, y - cy) + 0.3 * Math.hypot(x - p.x, y - p.y);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /** A sawmill's forester carrying a sapling plants it on an open spot round the sawmill; false when there is none (they put it down then). */
+  private plantWith(p: Person): boolean {
+    const mill = p.farm >= 0 ? this.building(p.farm) : null;
+    if (mill?.kind !== 'sawmill' || !this.groveOn) return false;
+    const spot = this.spotFor(p, mill);
+    if (spot < 0) return false;
+    this.plants.set(spot, p.id);
+    if (this.goTo(p, spot, { kind: 'setTree', cell: spot })) return true;
+    this.plants.delete(spot);
+    this.skipCells.set(spot, this.clock + SKIP_SECONDS);
+    return false;
+  }
+
+  /**
+   * Whether a sawmill has open ground round it to plant on, more than its
+   * foresters have saplings for already (carried, or on their way to get).
+   */
+  private plantWanted(mill: Building, p: Person): boolean {
+    let open = 0;
+    for (const i of sawReach(this.data.zones, mill)) if (!this.plants.has(i) && this.plantSpot(mill, i)) open++;
+    if (open <= 0) return false;
+    let coming = 0;
+    for (const q of this.people) {
+      if (q === p || q.farm !== mill.anchor || q.job !== WORKERS) continue;
+      const d = q.doing;
+      const planting = d.kind === 'setTree' || (d.kind === 'walk' && d.then.kind === 'setTree');
+      const digging = d.kind === 'dig' || (d.kind === 'walk' && d.then.kind === 'dig');
+      const fetching = q.from >= 0 && isSapling(this.stock.kind(q.from));
+      if ((isSapling(q.load) && !planting) || digging || fetching) coming++;
+    }
+    return coming < open;
+  }
+
+  /**
+   * A sawmill's forester with no tree to fell gets a sapling to plant round
+   * the sawmill, while there is open ground there: one lying about, else
+   * one dug under the wild tree nearest them (the tree stands on; anywhere
+   * its people work, past the border too). False when there is nowhere to
+   * plant or nothing to plant.
+   */
+  private plantWork(p: Person, mill: Building): boolean {
+    if (!this.groveOn || !this.plantWanted(mill, p)) return false;
+    const from = this.stock.freeNear(p.x, p.y, SAPLING, (i) => this.skipping(i));
+    if (from >= 0) {
+      this.stock.claim(from);
+      p.from = from;
+      if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
+      this.release(p);
+      this.skipCells.set(from, this.clock + SKIP_SECONDS);
+    }
+    const reach = this.workable();
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < REACH_CELLS; i++) {
+      if (!reach[i] || this.skipping(i) || this.saplingsAt(i) <= 0) continue;
+      const by = this.digs.get(i);
+      if (by !== undefined && by !== p.id) continue;
+      const [x, y] = reachMiddle(i);
+      const d = Math.hypot(x - p.x, y - p.y);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    if (best < 0) return false;
+    this.digs.set(best, p.id);
+    if (this.goTo(p, best, { kind: 'dig', cell: best })) return true;
+    this.digs.delete(best);
+    this.skipCells.set(best, this.clock + SKIP_SECONDS);
+    return false;
   }
 
   /** Off to the nearest seed lying anywhere (a warehouse or not) to take it; false when there is none. */
@@ -3449,7 +3801,7 @@ export class Town {
     if (tree >= 0) {
       this.chops.set(tree, p.id);
       // The place by the sawmill for this log is held from now on, so two workers never count on the same one.
-      const wood = this.woodAt(tree);
+      const wood = this.logAt(tree);
       const yard = room ? this.stock.yardOf(mill, wood, this.blockFn) : -1;
       if (yard >= 0) {
         this.stock.hold(yard, wood);
@@ -3466,6 +3818,8 @@ export class Town {
       this.idle(p, 0.5);
       return;
     }
+    // Nothing to fell: a sapling planted, where there is open ground round the sawmill.
+    if (this.plantWork(p, mill)) return;
     if (!room && this.treesNear(mill.anchor) > 0) {
       // Logs all round the sawmill: the work waits until the carriers take some away.
       const [x] = frontOf(mill);
@@ -3490,7 +3844,7 @@ export class Town {
     let best = -1;
     let bestD = Infinity;
     for (const i of sawReach(this.data.zones, mill)) {
-      if (this.treesAt(i) <= 0 || (yardOnly && !this.stock.inYard(mill, i))) continue;
+      if (!this.fellable(i) || (yardOnly && !this.stock.inYard(mill, i))) continue;
       const by = this.chops.get(i);
       if (by !== undefined && by !== p.id) continue;
       if (this.skipping(i)) continue;
@@ -3820,6 +4174,10 @@ export interface SimHooks {
   rocks?: (col: number, row: number) => number;
   /** A boulder was mined on a cell (where `rocks` lay). */
   mine?: (hallKey: string, index: number, rocks: number) => void;
+  /** A sapling was dug under the wild trees on a cell of a hall's reach where `trees` stand. */
+  dig?: (hallKey: string, index: number, trees: number) => void;
+  /** What the foresters planted round a hall changed (its database string). */
+  grove?: (hallKey: string, grove: string) => void;
   /** Things were moved about. */
   items?: (hallKey: string, items: Items) => void;
   /** The work is done up to now. */
@@ -3866,6 +4224,7 @@ export class Sim {
           felled: (index, grown) => hooks.fell?.(hall.key, index, grown),
           rocks: hooks.rocks,
           mined: (index, rocks) => hooks.mine?.(hall.key, index, rocks),
+          dug: (index, trees) => hooks.dig?.(hall.key, index, trees),
         },
         {
           onItems: (items) => hooks.items?.(hall.key, items),
@@ -3873,6 +4232,7 @@ export class Sim {
           onCatchUp: (after) => hooks.caughtUp?.(hall.key, after),
           saved: () => hooks.saved?.(hall.key) ?? null,
           onCrops: (crops) => hooks.crops?.(hall.key, crops),
+          onGrove: (grove) => hooks.grove?.(hall.key, grove),
           refresh: () => {
             const now = hooks.data?.(hall.key);
             if (now) made.sync(now.data, now.land);
@@ -3917,6 +4277,12 @@ function validState(s: TownState): boolean {
   }
   for (const q of s.sites) if (!Array.isArray(q) || typeof q[0] !== 'string' || !ok(q[1], 0, 1)) return false;
   if (s.crops !== undefined && typeof s.crops !== 'string') return false;
+  if (s.grove !== undefined && typeof s.grove !== 'string') return false;
+  if (
+    s.groveGrowth !== undefined &&
+    (!Array.isArray(s.groveGrowth) || !s.groveGrowth.every((q) => Array.isArray(q) && ok(q[0], 0, ZONE_CELLS - 1) && Number.isInteger(q[0]) && ok(q[1], 0, 1)))
+  )
+    return false;
   if (
     s.growth !== undefined &&
     (!Array.isArray(s.growth) || !s.growth.every((q) => Array.isArray(q) && ok(q[0], 0, ZONE_CELLS - 1) && Number.isInteger(q[0]) && ok(q[1], 0, 1)))

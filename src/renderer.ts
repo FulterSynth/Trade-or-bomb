@@ -116,6 +116,8 @@ export interface HallDraw {
   felled: Uint8Array | null;
   /** How many boulders were mined on each cell of the hall's reach (see gather.ts), if any were. */
   mined?: Uint8Array | null;
+  /** The trees its foresters planted (see grove.ts), if the server keeps them. */
+  grove?: import('./grove').Grove | null;
   /** Which warehouse each cell of its warehouse ground belongs to (0: none), so warehouses side by side show apart. */
   stores?: Uint8Array | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
@@ -1232,9 +1234,9 @@ export class MapRenderer {
         if (x0 < -zoom || y0 < -zoom || x0 > width + zoom || y0 > height + zoom) continue;
         const byte = this.land.byte(col, row);
         const n = treesOn(col, row, byte, treeCount(col, row, byte), standing, trees);
-        // The last of the trees standing there goes first (see treesOn).
+        // The last of the trees standing there goes first (see treesOn); with none standing, it is a planted tree, grown, in the middle of the cell.
         const t = n > 0 ? trees[n - 1] : null;
-        drawFelling(this.ctx, x0 + (t ? t.x : 0.5) * zoom, y0 + (t ? t.y - t.r : 0.2) * zoom, zoom, scale, share);
+        drawFelling(this.ctx, x0 + (t ? t.x : 0.5) * zoom, y0 + (t ? t.y - t.r : 0.13) * zoom, zoom, scale, share);
       }
       for (const [cell, { share, rocks: lying }] of view.mining) {
         const col = cell % GRID_COLS;

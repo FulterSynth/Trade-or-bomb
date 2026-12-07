@@ -4,6 +4,7 @@ import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
 import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, encodeMined, type GatherGrid, REACH_CELLS } from './gather';
+import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, planted } from './grove';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { emailToNick } from './nick';
@@ -77,6 +78,12 @@ export class Game {
   readonly stone = new Map<string, Uint8Array>();
   private stoneTexts = new Map<string, string>();
   stoneReady = false;
+  /** What the foresters planted round each hall, and the saplings dug on each cell of its reach (see grove.ts), by `<owner uid>/<hall key>`, and whether the rules let players keep them. */
+  readonly grove = new Map<string, Grove>();
+  readonly dug = new Map<string, Uint8Array>();
+  private groveTexts = new Map<string, string>();
+  groveReady = false;
+  private groveOut = new Map<string, string>();
   /** Whether the server keeps logs of every wood and homes built of them (the rules have features/woods): until then every tree gives an oak log. */
   woodsReady = false;
   /** Workers wanted at each working building (by anchor), by `<owner uid>/<hall key>`. */
@@ -178,6 +185,18 @@ export class Game {
   /** How many boulders were mined on each cell of a hall's reach, if any were. */
   minedOf(hall: Hall): Uint8Array | null {
     return this.stone.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** What the foresters planted round a hall: undefined where the server keeps none (or has not answered yet), null for nothing. */
+  groveOf(hall: Hall): Grove | null | undefined {
+    if (!this.groveReady) return undefined;
+    return this.grove.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** Saplings dug on each cell of a hall's reach: undefined where the server keeps none (or has not answered yet), null for none. */
+  dugOf(hall: Hall): Uint8Array | null | undefined {
+    if (!this.groveReady) return undefined;
+    return this.dug.get(`${hall.uid}/${hall.key}`) ?? null;
   }
 
   /** Workers wanted at each working building of a hall, by anchor (empty when none were set). */
@@ -282,7 +301,7 @@ export class Game {
     clearTimeout(this.itemsTimer);
     this.itemsTimer = 0;
     const user = this.user;
-    if (!user || (!this.itemsOut.size && !this.cropsOut.size)) return;
+    if (!user || (!this.itemsOut.size && !this.cropsOut.size && !this.groveOut.size)) return;
     const changes: Record<string, unknown> = {};
     for (const [key, items] of this.itemsOut) {
       changes[`items/${user.uid}/${key}`] = items.some((v) => v !== 0) ? encodeItems(items) : null;
@@ -292,8 +311,10 @@ export class Game {
       changes[`crops/${user.uid}/${key}`] = GROWING.test(text) ? text : null;
       if (this.clockReady) changes[`clock/${user.uid}/${key}`] = serverTimestamp();
     }
+    for (const [key, text] of this.groveOut) changes[`grove/${user.uid}/${key}/t`] = /[^0]/.test(text) ? text : null;
     this.itemsOut.clear();
     this.cropsOut.clear();
+    this.groveOut.clear();
     update(ref(db), changes).catch((error) => console.error(error));
   }
 
@@ -315,6 +336,11 @@ export class Game {
     if (after.changed.zones && this.zonesReady) changes[`zones/${user.uid}/${hall.key}`] = encodeZones(after.zones);
     if (after.changed.felled && this.forestReady) changes[`forest/${user.uid}/${hall.key}`] = encodeFelled(after.felled);
     if (after.changed.mined && this.stoneReady) changes[`stone/${user.uid}/${hall.key}`] = encodeMined(after.mined);
+    if (this.groveReady && after.changed.grove && after.grove) {
+      this.groveOut.delete(hall.key);
+      changes[`grove/${user.uid}/${hall.key}/t`] = planted(after.grove) ? encodeGrove(after.grove) : null;
+    }
+    if (this.groveReady && after.changed.dug && after.dug) changes[`grove/${user.uid}/${hall.key}/s`] = encodeDug(after.dug);
     if (this.itemsReady) {
       this.itemsOut.delete(hall.key);
       changes[`items/${user.uid}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
@@ -381,6 +407,39 @@ export class Game {
         const mined = Number(chars[index]) || 0;
         if (mined >= rocks || mined >= 9) return undefined;
         chars[index] = String(mined + 1);
+        return chars.join('');
+      });
+      return result.committed;
+    } catch (error) {
+      if (storedOver(error)) return false;
+      throw error;
+    }
+  }
+
+  /** What the foresters planted round one of the player's halls changed: stored with the things moved about. */
+  saveGrove(hall: Hall, text: string): void {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.groveReady) return;
+    this.groveOut.set(hall.key, text);
+    if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
+  }
+
+  /**
+   * A forester dug a sapling under the wild trees on a cell of one of the
+   * player's halls (where `trees` stand): counts it, unless every tree there
+   * has given one already.
+   */
+  async digSapling(hall: Hall, index: number, trees: number): Promise<boolean> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.groveReady || index < 0 || index >= REACH_CELLS) return false;
+    try {
+      const result = await runTransaction(ref(db, `grove/${user.uid}/${hall.key}/s`), (text: unknown) => {
+        const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
+        // Past the border the string grows to take those cells too.
+        if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
+        const dug = Number(chars[index]) || 0;
+        if (dug >= trees || dug >= 4) return undefined;
+        chars[index] = String(dug + 1);
         return chars.join('');
       });
       return result.committed;
@@ -487,6 +546,7 @@ export class Game {
     if (this.zonesReady) all.zones = null;
     if (this.forestReady) all.forest = null;
     if (this.stoneReady) all.stone = null;
+    if (this.groveReady) all.grove = null;
     if (this.staffReady) all.staff = null;
     if (this.itemsReady) all.items = null;
     if (this.clockReady) all.clock = null;
@@ -517,6 +577,11 @@ export class Game {
     this.stoneTexts.clear();
     this.stoneReady = false;
     this.woodsReady = false;
+    this.grove.clear();
+    this.dug.clear();
+    this.groveTexts.clear();
+    this.groveReady = false;
+    this.groveOut.clear();
     this.staff.clear();
     this.forestReady = false;
     this.staffReady = false;
@@ -691,6 +756,45 @@ export class Game {
           if (this.user === user) {
             this.stoneReady = false;
             this.heard.stone = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'grove'),
+        (snapshot) => {
+          const texts = new Map<string, string>();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          const before = new Map(this.grove);
+          const dugBefore = new Map(this.dug);
+          this.grove.clear();
+          this.dug.clear();
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, node] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const t = (node as { t?: unknown } | null)?.t;
+              const s = (node as { s?: unknown } | null)?.s;
+              // An unchanged hall keeps its arrays, so the trees drawn for it stay as painted.
+              const text = `${typeof t === 'string' ? t : ''}|${typeof s === 'string' ? s : ''}`;
+              const same = this.groveTexts.get(id) === text;
+              const grove = same ? before.get(id) : decodeGrove(t);
+              const dug = same ? dugBefore.get(id) : decodeDug(s);
+              if (grove) this.grove.set(id, grove);
+              if (dug) this.dug.set(id, dug);
+              texts.set(id, text);
+            }
+          }
+          this.groveTexts = texts;
+          this.groveReady = true;
+          this.heard.grove = true;
+          this.emit();
+        },
+        (error) => {
+          // Rules without the grove yet: nobody plants or digs saplings.
+          console.warn('Planted trees are not available:', error);
+          if (this.user === user) {
+            this.groveReady = false;
+            this.heard.grove = true;
             this.emit();
           }
         },
@@ -913,7 +1017,7 @@ export class Game {
 const NO_STAFF: Map<number, number> = new Map();
 /** A chunk of road as stored: null when nothing is left on it. */
 const wayText = (chunk: Uint8Array | undefined) => (chunk && anyWay(chunk) ? encodeChunk(chunk) : null);
-const NOT_HEARD = { zones: false, forest: false, stone: false, woods: false, staff: false, items: false, clock: false, crops: false, stores: false, gather: false, ways: false };
+const NOT_HEARD = { zones: false, forest: false, stone: false, woods: false, grove: false, staff: false, items: false, clock: false, crops: false, stores: false, gather: false, ways: false };
 /** A crops string with anything growing on it (one with nothing is not stored). */
 const GROWING = /[^0]/;
 

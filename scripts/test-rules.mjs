@@ -144,6 +144,24 @@ check('Mined stone is a string of the square', (await write(a, stoneOfA('21'))).
 check('B cannot mine A’s boulders', (await write(b, stoneOfA(square('9999')))).status !== 200);
 check('A mines boulders past the border', (await write(a, stoneOfA(square('9321') + '2'.repeat(OUT_CELLS)))).status === 200);
 check('Boulders mined past the border do not come back', (await write(a, stoneOfA(square('9321')))).status !== 200);
+
+// The grove: trees the foresters planted (a character a cell), and saplings dug under wild trees (never fewer).
+const groveOfA = (node) => ({ [`grove/${a.uid}/27_11`]: node });
+const plantedOfA = (text) => ({ [`grove/${a.uid}/27_11/t`]: text });
+const dugOfA = (text) => ({ [`grove/${a.uid}/27_11/s`]: text });
+check('A plants trees', (await write(a, plantedOfA(square('1au')))).status === 200);
+check('Players can read the grove', typeof (await read(b, 'grove')).body?.[a.uid]?.['27_11']?.t === 'string');
+check('Planted trees are of three woods and ten stages', (await write(a, plantedOfA(square('1av')))).status !== 200);
+check('Planted trees are a string of the square', (await write(a, plantedOfA('1a'))).status !== 200);
+check('A digs saplings', (await write(a, dugOfA(square('1')))).status === 200);
+check('Many saplings at once after time away, past the border too', (await write(a, dugOfA(square('4321') + '1'.repeat(OUT_CELLS)))).status === 200);
+check('Dug saplings do not come back', (await write(a, dugOfA(square('4320') + '1'.repeat(OUT_CELLS)))).status !== 200);
+check('At most four saplings a cell', (await write(a, dugOfA(square('5321') + '1'.repeat(OUT_CELLS)))).status !== 200);
+check('A fells a planted tree and plants again', (await write(a, plantedOfA(square('10u')))).status === 200);
+check('Nothing else is kept in the grove', (await write(a, { [`grove/${a.uid}/27_11/x`]: 'a' })).status !== 200);
+check('The grove of a hall is not a string', (await write(a, groveOfA('1'))).status !== 200);
+check('B cannot plant on A’s land', (await write(b, plantedOfA(square('1')))).status !== 200);
+check('B cannot dig for A', (await write(b, dugOfA(square('4421') + '1'.repeat(OUT_CELLS)))).status !== 200);
 // Things on the ground.
 const itemsOfA = (text) => ({ [`items/${a.uid}/27_11`]: text });
 check('A stores things on the ground', (await write(a, itemsOfA(square('abcdef')))).status === 200);
@@ -280,10 +298,11 @@ check('A cannot keep places for an unknown kind', (await write(a, storesOfA('/q/
 check('A stores crops again before the wipe', (await write(a, cropsOfA(square('3')))).status === 200);
 check('A sets a slot again before the wipe', (await write(a, slotOfA(1062, 1))).status === 200);
 check('A stores things again before the wipe', (await write(a, { ...itemsOfA(square('a')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);
-const everything = { halls: null, countries: null, zones: null, forest: null, stone: null, staff: null, items: null, clock: null, crops: null, stores: null, gather: null, ways: null };
+const everything = { halls: null, countries: null, zones: null, forest: null, stone: null, grove: null, staff: null, items: null, clock: null, crops: null, stores: null, gather: null, ways: null };
 check('A player cannot wipe the map', (await write(b, everything)).status !== 200);
 check('A player cannot wipe the felled trees', (await write(b, { forest: null })).status !== 200);
 check('A player cannot wipe the mined stone', (await write(b, { stone: null })).status !== 200);
+check('A player cannot wipe the grove', (await write(b, { grove: null })).status !== 200);
 check('A player cannot wipe the things', (await write(b, { items: null })).status !== 200);
 check('A player cannot wipe the crops', (await write(b, { crops: null })).status !== 200);
 check('A player cannot wipe the warehouses', (await write(b, { stores: null })).status !== 200);
@@ -297,6 +316,7 @@ check(
 check('Crops and warehouses are gone too', (await read(a, 'crops')).body === null && (await read(a, 'stores')).body === null);
 check('Marks to gather and road past the border are gone too', (await read(a, 'gather')).body === null && (await read(a, 'ways')).body === null);
 check('Mined stone is gone too', (await read(a, 'stone')).body === null);
+check('The grove is gone too', (await read(a, 'grove')).body === null);
 check(
   'The map is empty after the wipe',
   (await read(a, 'halls')).body === null && (await read(a, 'countries')).body === null && (await read(a, 'zones')).body === null,

@@ -2,7 +2,8 @@ import type { Camera } from './camera';
 import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './config';
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
-import { BROADLEAF, FIR, PALM, SNOWY_FIR, type Tree, standing, treeCount, treesOn, wheatTufts, wildLeft, wildSeeds, wildWheat } from './trees';
+import { BROADLEAF, FIR, hash, PALM, SIZES, SNOWY_FIR, type Tree, standing, treeCount, treesOn, unit, wheatTufts, wildLeft, wildSeeds, wildWheat } from './trees';
+import { type Grove, sizeOf, treeOfWood } from './grove';
 import { reachIndex } from './gather';
 import { type Rock, ROCK_CORNERS, rockCount, rocksLeft, rocksOn } from './rocks';
 import { chunkId, WAY_R, wayAtCell, type WayChunks, wayTrees } from './ways';
@@ -36,6 +37,8 @@ export interface ForestHall {
   mined?: Uint8Array | null;
   /** Road past its border (see ways.ts), chunk by chunk: the trees on it felled. */
   ways?: WayChunks | null;
+  /** The trees its foresters planted (see grove.ts). */
+  grove?: Grove | null;
 }
 
 interface TreeTile {
@@ -260,6 +263,19 @@ export class TreeLayer {
   private readonly tiles = new Map<string, TreeTile>();
   private readonly spare: HTMLCanvasElement[] = [];
   private readonly trees: Tree[] = [];
+  private readonly plantedTree: Tree = { x: 0, y: 0, r: 0, kind: BROADLEAF, shade: 0, turn: 0 };
+
+  /** Whether a country near planted a tree on a cell of the map. */
+  private plantedNear(near: ForestHall[], col: number, row: number): boolean {
+    for (const hall of near) {
+      if (!hall.grove) continue;
+      const dc = wrapDx(col - hall.col);
+      const dr = row - hall.row;
+      if (Math.abs(dc) > R || Math.abs(dr) > R || dc * dc + dr * dr > TERRITORY_R2) continue;
+      if (hall.grove.wood[(dr + R) * ZONE_SIDE + dc + R]) return true;
+    }
+    return false;
+  }
   private readonly rocks: Rock[] = [];
 
   constructor(private readonly land: LandMask) {}
@@ -377,7 +393,7 @@ export class TreeLayer {
     const ids = corners.filter((id, k) => corners.indexOf(id) === k);
     for (const hall of halls) {
       let near = Math.abs(wrapDx(hall.col - (col0 + mid))) <= reach && Math.abs(hall.row - (row0 + mid)) <= reach;
-      if (near) deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled, hall.mined ?? null);
+      if (near) deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled, hall.mined ?? null, hall.grove ?? null);
       const ways = hall.ways;
       if (!ways) continue;
       for (const id of ids) {
@@ -407,7 +423,7 @@ export class TreeLayer {
         const grown = treeCount(col, r, byte);
         const wild = wildWheat(col, r, byte, grown);
         const rocks = rockCount(col, r, byte, grown);
-        if (!grown && !wild && !rocks) continue;
+        if (!grown && !wild && !rocks && !this.plantedNear(near, col, r)) continue;
         let count = grown;
         /** Tufts of wild wheat left: each country's gatherers take them from its own count (see wildLeft). */
         let tufts = wild ? wildSeeds(col, r, grown) : 0;
@@ -416,6 +432,9 @@ export class TreeLayer {
         let stones = rocks;
         let zoned = false;
         let inside = false;
+        /** A tree the country's foresters planted there: its wood and how far it has grown. */
+        let plantedWood = 0;
+        let plantedGrowth = 0;
         for (let k = 0; k < near.length; k++) {
           const hall = near[k];
           const dc = wrapDx(col - hall.col);
@@ -427,6 +446,10 @@ export class TreeLayer {
           // Wild wheat goes where a country marks anything, and under its town hall; boulders too, and off the ground cleared round it.
           zoned = (Math.abs(dc) <= 1 && Math.abs(dr) <= 1) || (hall.zones !== null && hall.zones[i] !== 0);
           stones = rocksLeft(rocks, dc, dr, hall.zones !== null && hall.zones[i] !== 0, hall.mined ? hall.mined[i] : 0);
+          if (hall.grove?.wood[i] && !(hall.zones !== null && hall.zones[i] !== 0)) {
+            plantedWood = hall.grove.wood[i];
+            plantedGrowth = hall.grove.growth[i];
+          }
           inside = true;
           break;
         }
@@ -461,6 +484,20 @@ export class TreeLayer {
             const rock = rockList[j];
             painter.rock(rock, (c - col0 + rock.x) * scale, (r - row0 + rock.y) * scale, rock.r * scale, sandy);
           }
+        }
+        if (plantedWood) {
+          // A planted tree stands in the middle of its cell, as big as it has grown.
+          const kind = treeOfWood(plantedWood, byte % CODES === 3);
+          const h = hash(col, r, 401);
+          const [, hi] = SIZES[kind];
+          const t = this.plantedTree;
+          t.x = 0.5 + ((h & 255) / 255 - 0.5) * 0.12;
+          t.y = 0.5 + (((h >>> 8) & 255) / 255 - 0.5) * 0.12;
+          t.r = hi * 1.1 * sizeOf(plantedGrowth);
+          t.kind = kind;
+          t.shade = (h >>> 16) % 3;
+          t.turn = unit(hash(col, r, 409)) * Math.PI * 2;
+          painter.add(t, (c - col0 + t.x) * scale, (r - row0 + t.y) * scale, t.r * scale);
         }
         if (!count) continue;
         const k = treesOn(col, r, byte, grown, count, trees);

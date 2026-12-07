@@ -28,7 +28,8 @@ import {
   TRANSPORT,
   WORKERS,
 } from './people';
-import { amountOf, FIR_LOG, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, PALM_LOG, SEED, STACK, STONE, WHEAT, WOOD } from './items';
+import { amountOf, FIR_LOG, FIR_SAPLING, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT, WOOD } from './items';
+import { GROW_TREE, logOf } from './grove';
 import { rockCount } from './rocks';
 import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
@@ -351,6 +352,8 @@ const STORE_ICON =
 const FOLD_ICON =
   '<svg class="fold-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg>';
 /** Each kind of thing: its icon and colour in the windows. */
+const SAPLING_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M11 21v-7.2C7.6 13.6 5 11.4 4.6 7.6 8.4 7.6 11 10 11.4 12.6 11.8 8.4 14.6 5.4 19.4 5c-.2 4.8-3 7.8-6.4 8.4V21z"/><rect x="6" y="20" width="12" height="2" rx="1"/></svg>';
 const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [LOG]: { icon: LOG_ICON, color: '#8a5a34' },
   [FIR_LOG]: { icon: LOG_ICON, color: '#b8733c' },
@@ -359,6 +362,9 @@ const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [SEED]: { icon: SEED_ICON, color: '#b0924a' },
   [WHEAT]: { icon: WHEAT_ICON, color: '#dca12a' },
   [STONE]: { icon: STONE_ICON, color: '#8b8780' },
+  [OAK_SAPLING]: { icon: SAPLING_ICON, color: '#5f9e46' },
+  [FIR_SAPLING]: { icon: SAPLING_ICON, color: '#3f8350' },
+  [PALM_SAPLING]: { icon: SAPLING_ICON, color: '#7cb94f' },
 };
 
 /** "4 колоди, 2 камені": what a building takes. */
@@ -545,6 +551,14 @@ export class GameUi {
       mine: (key, index, rocks) => {
         const hall = hallOf(key);
         if (hall) this.game.mineStone(hall, index, rocks).catch((error) => console.error(error));
+      },
+      dig: (key, index, trees) => {
+        const hall = hallOf(key);
+        if (hall) this.game.digSapling(hall, index, trees).catch((error) => console.error(error));
+      },
+      grove: (key, text) => {
+        const hall = hallOf(key);
+        if (hall) this.game.saveGrove(hall, text);
       },
       items: (key, items) => {
         const hall = hallOf(key);
@@ -876,6 +890,8 @@ export class GameUi {
       // Without the server keeping mined stone nobody mines.
       mined: this.game.stoneReady ? this.game.minedOf(hall) : undefined,
       woods: this.game.woodsReady,
+      grove: this.game.groveOf(hall),
+      dug: this.game.dugOf(hall),
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),
@@ -1605,6 +1621,7 @@ export class GameUi {
           `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:#8a5a34" aria-hidden="true">${LOG_ICON}</span>` +
             `<div class="place-text"><strong>${full ? 'Робота стоїть: поруч немає місця' : `Колод біля лісопилки: ${yard}`}</strong>` +
             `<span>Робітники кладуть колоди на землю поруч, по ${STACK} на клітинку. Транспортувальники відносять їх на склад${full ? ', тоді робота піде далі' : ''}.</span></div></div>`,
+          this.groveRow(b, town),
         );
       } else {
         const fields = fieldsOf(grid, b.anchor);
@@ -2192,6 +2209,16 @@ export class GameUi {
         wild = res.wild;
         const { kind, n } = town.thingsAt(i);
         if (n) notes.push(`лежить ${itemsText(kind, n)}`);
+        // A tree the foresters planted: how far along it is.
+        const tree = town.plantedAt(i);
+        if (tree && !what) {
+          const name = treeWord(logOf(tree.wood), 1);
+          what = tree.growth >= 1 ? 'Посаджене дерево' : 'Саджанець';
+          const left = Math.max(1, Math.ceil(((1 - tree.growth) * GROW_TREE) / 60));
+          notes.push(tree.growth >= 1 ? `${name}, виросло: його зрубають лісники` : `${name}, виросте за ${left} хв`);
+        }
+        const saplings = trees > 0 ? town.saplingsAt(i) : 0;
+        if (saplings > 0) notes.push(`можна викопати ${itemsText(OAK_SAPLING, saplings).replace(/ дуба$/, '')}`);
       }
     } else if (this.land.isDetailed(col, row)) {
       // Past every border: nobody's. Road laid there is too, whoever laid it.
@@ -2245,6 +2272,22 @@ export class GameUi {
   }
 
   /** "2 ялини, 1 дуб": the trees standing on a cell of the map (the first `n` it grows), by kind. */
+  /** The sawmill window's row about the trees its foresters plant. */
+  private groveRow(b: Building, town: Town | null | undefined): string {
+    const on = this.game.groveReady;
+    const { growing, grown } = town?.plantedAround(b.anchor) ?? { growing: 0, grown: 0 };
+    const title = growing + grown ? `Посаджено дерев: ${growing + grown}${grown ? `, виросло ${grown}` : ''}` : 'Посаджених дерев ще немає';
+    const how =
+      `Коли рубати поруч нічого, робітники садять дерева на вільній землі до ${SAW_REACH} клітинок навколо. ` +
+      `Саджанці вони викопують у дикому лісі (з кожного дерева один, дерево лишається) або беруть зі складу: з якого дерева саджанець, таке дерево й виросте. ` +
+      `Дерево росте ${Math.round(GROW_TREE / 60)} хв, тоді його рубають, а на його місці садять новий саджанець того ж дерева.`;
+    const note = on ? '' : ' Поки сервер гри не оновлено, дерев не садять.';
+    return (
+      `<div class="place-row"><span class="job-icon" style="--job:#5f9e46" aria-hidden="true">${SAPLING_ICON}</span>` +
+      `<div class="place-text"><strong>${title}</strong><span>${how}${note}</span></div></div>`
+    );
+  }
+
   private treesText(col: number, row: number, n: number): string {
     const c = wrapCol(col);
     const byte = this.land.isDetailed(c, row) ? this.land.byte(c, row) : this.lookup.code(c, row);
@@ -2294,6 +2337,7 @@ export class GameUi {
         zones: game.zonesOf(hall),
         felled: game.felledOf(hall),
         mined: game.minedOf(hall),
+        grove: game.groveOf(hall) ?? null,
         stores: this.storeIdsOf(hall),
         gather: hall.uid === uid ? game.gatherOf(hall) : null,
         ways: game.waysOf(hall),
@@ -2618,7 +2662,7 @@ export class GameUi {
     if (!hall || !b || !grid) return '';
     if (b.kind === 'sawmill') {
       const trees = this.treesAround(hall, grid, b.anchor);
-      return `Межі роботи лісопилки: до ${SAW_REACH} клітинок навколо. Дерев усередині: ${trees}. Робітники рубають найближчі.`;
+      return `Межі роботи лісопилки: до ${SAW_REACH} клітинок навколо. Дерев усередині: ${trees}. Робітники рубають найближчі, а на вільній землі тут садять нові.`;
     }
     const fields = fieldsOf(grid, b.anchor).length;
     return `Межі роботи ферми: поле можна позначити до ${FIELD_REACH} клітинок навколо. Поля зараз: ${fields} ${cellsWord(fields)}.`;
@@ -2926,7 +2970,7 @@ export class GameUi {
     sawmill.innerHTML =
       `<span class="build-art">${SAWMILL_ART}</span><span class="build-name">Лісопилка 2×2</span>` +
       priceHtml(costOf('sawmill', 2, 2)) +
-      `<span class="build-note">Ставте біля лісу. Будівельники приносять ${costText(costOf('sawmill', 2, 2))} і зводять її. Робітники в її ячейках рубають дерева до ${SAW_REACH} клітинок навколо й носять колоди.</span>`;
+      `<span class="build-note">Ставте біля лісу. Будівельники приносять ${costText(costOf('sawmill', 2, 2))} і зводять її. Робітники в її ячейках рубають дерева до ${SAW_REACH} клітинок навколо й носять колоди, а на вільній землі там садять нові дерева з саджанців, викопаних у дикому лісі.</span>`;
     sawmill.addEventListener('click', () => {
       this.closeModal(this.buildModal);
       this.setZoneMode(SAWMILL_MODE);

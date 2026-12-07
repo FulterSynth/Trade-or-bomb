@@ -203,6 +203,25 @@ const rules = {
         },
       },
     },
+    // grove/<uid>/<hall key>: what the foresters of the hall's sawmills
+    // planted and dug (see grove.ts). `t`: per cell of the square round the
+    // hall, '0' nothing planted, otherwise the wood and how far it has grown
+    // ('1'-'9', 'a'-'u'). `s`: per cell of the square and then, once any was
+    // dug there, of each cell past the border where its people walk, how
+    // many saplings were dug under its wild trees ('0'-'4'), never fewer.
+    grove: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          '.validate': 'newData.hasChildren()',
+          t: { '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-9a-u]+$/)` },
+          s: { '.validate': `${reach('0-4')} && ${neverFewer}` },
+          $other: { '.validate': false },
+        },
+      },
+    },
     // features/<name>: nothing is kept here. The game reads it to know what
     // these rules let it store: woods, logs of every wood (things of the
     // kinds past the first four) and homes built of them (zones past 'n').

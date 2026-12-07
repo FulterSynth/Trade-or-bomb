@@ -260,7 +260,8 @@ const LAYOUTS: [number, number][][] = [
     [0.71, 0.71],
   ],
 ];
-const SIZES: Record<TreeKind, [number, number]> = {
+/** How big a tree's crown is (its radius, in cells), smallest and biggest, by kind. */
+export const SIZES: Record<TreeKind, [number, number]> = {
   [BROADLEAF]: [0.26, 0.34],
   [FIR]: [0.23, 0.29],
   [PALM]: [0.25, 0.32],

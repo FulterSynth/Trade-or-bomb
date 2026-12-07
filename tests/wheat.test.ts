@@ -180,7 +180,7 @@ describe('warehouses', () => {
     expect(new Set([...a, ...b].map((i) => old[i])).size).toBe(1);
     // Read back as stored.
     // Room kept in places (p), or in whole cells as before (k): places win.
-    const back = decodeStores({ cells: encodeStoreCells(ids), q: { '1': { k1: 1, k9: 3 }, '0': { k1: 2 }, z: { k3: 2.7 }, '2': { p1: 5, k3: 1, p3: 4, k1: 0 } } });
+    const back = decodeStores({ cells: encodeStoreCells(ids), q: { '1': { k1: 1, k15: 3 }, '0': { k1: 2 }, z: { k3: 2.7 }, '2': { p1: 5, k3: 1, p3: 4, k1: 0 } } });
     expect(back.cells![a[0]]).toBe(1);
     expect(back.quotas.get(1)).toEqual(new Map([[LOG, STACK]]));
     expect(back.quotas.get(35)).toEqual(new Map([[WHEAT, 2 * STACK]]));
