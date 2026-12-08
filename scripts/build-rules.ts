@@ -9,8 +9,8 @@
 //   the same chunk or close enough in the 8 chunks around it for territories
 //   to touch;
 // - a player writes the zones, felled trees, mined stone, worker slots, things
-//   on the ground, crops, warehouses, marks to gather, road past the border and
-//   work time only of their own town halls (their browser runs
+//   on the ground, crops, warehouses, marks to gather, road past the border,
+//   births and work time only of their own town halls (their browser runs
 //   their people, and catches up on the work done while they were away in
 //   one write, so the rules check the shape of what is stored, not how fast
 //   it grows);
@@ -28,6 +28,7 @@ import { GATHERED, REACH_CELLS } from '../src/gather';
 import { CHUNK_CELLS, WAY_ROAD } from '../src/ways';
 import { MAX_UNITS } from '../src/crops';
 import { MAX_STORES } from '../src/stores';
+import { FOLK_CHARS } from '../src/folk';
 import { SLOTS, ZONE_CELLS, ZONE_KINDS, kindChar } from '../src/zones';
 
 const C = CLAIM_CHUNK;
@@ -221,6 +222,21 @@ const rules = {
           t: { '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-9a-u]+$/)` },
           s: { '.validate': `${reach('0-4')} && ${neverFewer}` },
           $other: { '.validate': false },
+        },
+      },
+    },
+    // folk/<uid>/<hall key>: when the hall's people were born (see folk.ts):
+    // numbers in base 36 joined by '.', the number of the first one listed,
+    // when they were born (seconds since 2025 began), then for each one after
+    // them the seconds after the one before. The dead and gone drop off the
+    // front.
+    folk: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          '.validate': `newData.isString() && newData.val().length <= ${FOLK_CHARS} && newData.val().matches(/^[0-9a-z]{1,8}([.][0-9a-z]{1,8})*$/)`,
         },
       },
     },

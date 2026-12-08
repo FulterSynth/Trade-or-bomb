@@ -14,6 +14,7 @@ import {
   BUILD_ROAD,
   BUILDING,
   CHOP_TREE,
+  crowdSize,
   type Jobs,
   jobCounts,
   MINE_STONE,
@@ -30,6 +31,7 @@ import {
 } from './people';
 import { amountOf, FIR_LOG, FIR_SAPLING, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT, WOOD } from './items';
 import { GROW_TREE, logOf } from './grove';
+import { BIRTH_EVERY, type Census, censusOf, GROW_UP, LIFE } from './folk';
 import { rockCount } from './rocks';
 import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
@@ -560,6 +562,10 @@ export class GameUi {
         const hall = hallOf(key);
         if (hall) this.game.saveGrove(hall, text);
       },
+      folk: (key, text) => {
+        const hall = hallOf(key);
+        if (hall) this.game.saveFolk(hall, text);
+      },
       items: (key, items) => {
         const hall = hallOf(key);
         if (hall) this.game.saveItems(hall, items);
@@ -685,9 +691,15 @@ export class GameUi {
       const hall = this.game.myHall;
       if (hall && this.game.status === 'ready') this.townOf(hall);
       if (++ticks % 12 === 0) this.keepTown();
+      // People are born, grow up and die by themselves: counted again every second.
+      const count = ticks % 4 === 0;
+      if (count) this.showPopulation();
       // Who is at home, and how the work goes, changes as people come and go.
       if (this.placeShown && !this.placeModal.hidden) this.showPlace();
-      if (this.hallShown && !this.hallModal.hidden) this.showPosts(this.hallShown);
+      if (this.hallShown && !this.hallModal.hidden) {
+        if (count) this.showHall(this.hallShown);
+        else this.showPosts(this.hallShown);
+      }
     }, 250);
     for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.placeModal]) {
       modal.addEventListener('click', (e) => {
@@ -893,6 +905,7 @@ export class GameUi {
       mixed: this.game.mixedReady,
       grove: this.game.groveOf(hall),
       dug: this.game.dugOf(hall),
+      folk: this.game.folkOf(hall),
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),
@@ -1083,7 +1096,7 @@ export class GameUi {
     const numbered = store ? this.storeIdsAfter(hall, after) : null;
     this.game.saveZones(hall, after, numbered?.ids, numbered?.gone).then(
       () => {
-        if (homes && jobCounts(population(), this.jobsOf(hall))[BUILDING] === 0) this.needBuilders(hall);
+        if (homes && jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] === 0) this.needBuilders(hall);
         else if (homes && this.shortOf(hall, [[WOOD, 1]])) this.toast('Домівки зводять з колод, по колоді на клітинку, а колод у країні немає: позначте дерева кнопкою видобутку.', true, 5600);
         if (extended) this.toast(`Склад розширено: тепер у ньому ${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}.`, false, 4200);
         else if (stores) this.needCarriers(hall);
@@ -1141,7 +1154,7 @@ export class GameUi {
 
   /** Tells the player when nobody will build what they have just planned. */
   private needBuilders(hall: Hall): void {
-    if (jobCounts(population(), this.jobsOf(hall))[BUILDING] > 0) return;
+    if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] > 0) return;
     this.toast('Будівельників немає: дайте людям роботу «Будівництво» в ратуші, і вони збудують.', true, 5600);
   }
 
@@ -1156,7 +1169,7 @@ export class GameUi {
 
   /** Tells the player when nobody will carry things to the warehouse they have just marked. */
   private needCarriers(hall: Hall): void {
-    if (jobCounts(population(), this.jobsOf(hall))[TRANSPORT] > 0) {
+    if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[TRANSPORT] > 0) {
       this.toast(`Новий склад позначено. Транспортувальники зноситимуть сюди все, що лежить, по ${STACK} на клітинку. Розподілити місце під ресурси можна у вікні складу.`, false, 5600);
       return;
     }
@@ -1198,7 +1211,7 @@ export class GameUi {
             ? ` За кордоном ${beyond} ${cellsWord(beyond)}: туди виходять будівельники. Колоди несуть додому з перших ${WALK_BEYOND} клітинок за кордоном, далі ліс лише розчищають.`
             : '';
         const part = edit.refused > 0 ? ` ${edit.refused} ${cellsWord(edit.refused)} не позначено: там вода, чужа країна або шлях відірвався від вашої землі й дороги.` : '';
-        const none = jobCounts(population(), this.jobsOf(hall))[BUILDING] <= 0;
+        const none = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
         const who = none ? ' Будівельників немає: дайте людям роботу «Будівництво» в ратуші.' : '';
         this.toast(`Креслення дороги готове. Будівельники прокладуть її: зрубають дерева й приберуть речі на шляху, тоді ${ROAD_MINUTES} на клітинку.${who}${out}${part}`, none, 8000);
       },
@@ -1985,7 +1998,7 @@ export class GameUi {
 
   /** A country's workers not wanted in any slot (fewer than none when slots want more than there are). */
   private spareWorkers(hall: Hall): number {
-    let left = jobCounts(population(), this.jobsOf(hall))[WORKERS];
+    let left = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[WORKERS];
     for (const b of layoutOf(this.game.zonesOf(hall)).buildings) {
       if ((b.kind === 'farm' || b.kind === 'sawmill') && !b.planned) left -= this.wantedAt(hall, b);
     }
@@ -2537,25 +2550,34 @@ export class GameUi {
     this.hallShown = hall;
     const country = this.game.countryOf(hall);
     const mine = hall.uid === this.game.user?.uid;
-    const total = population();
+    const people = this.peopleOf(hall);
+    const total = people.living;
+    // Jobs go to the grown-ups only.
+    const adults = people.adults;
     const housed = this.housedIn(hall, total);
+    const born = this.folkOn(hall);
     byId('hall-country').textContent = country ? `${country.name} (${country.nick})` : '';
     byId('hall-pop').textContent = String(total);
     byId('hall-pop-word').textContent = peopleWord(total);
     byId('hall-pop-note').textContent =
-      `Мають домівку: ${housed} з ${total}. У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ` +
+      `Мають домівку: ${housed} з ${total}. ` +
+      (people.children ? `Дітей: ${people.children}. Дитина росте ${GROW_UP / 3600} год і лише тоді бере роботу. ` : '') +
+      'У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ' +
+      (born
+        ? `Двоє дорослих у домівках народжують дитину раз на ${BIRTH_EVERY / 3600} год, коли в житловій зоні є місце. Люди живуть близько ${LIFE / 86400} діб і з віком біліють. `
+        : '') +
       (mine ? 'Нову роботу люди беруть тут, у ратуші: прийдуть і вийдуть уже з нею.' : 'Розподіляти людей може лише господар.');
     this.showPosts(hall);
-    const counts = jobCounts(total, this.jobsOf(hall));
+    const counts = jobCounts(adults, this.jobsOf(hall));
     this.hallJobs.forEach(({ input, meter, value }, job) => {
       value.textContent = String(counts[job]);
-      meter.style.width = `${total ? (100 * counts[job]) / total : 0}%`;
+      meter.style.width = `${adults ? (100 * counts[job]) / adults : 0}%`;
       if (!input) return;
-      input.max = String(total);
+      input.max = String(adults);
       input.disabled = !mine;
       // Leave a slider alone while the player is dragging it.
       if (document.activeElement !== input || !mine) input.value = String(counts[job]);
-      input.setAttribute('aria-valuetext', `${counts[job]} з ${total}`);
+      input.setAttribute('aria-valuetext', `${counts[job]} з ${adults}`);
     });
   }
 
@@ -2644,11 +2666,16 @@ export class GameUi {
 
   /** The population counters at the top: how many people the player's country has, and how many of them live in homes. */
   private showPopulation(): void {
-    const n = this.game.me ? population() : 0;
+    const hall = this.game.myHall;
+    const people = this.game.me && hall ? this.peopleOf(hall) : { living: 0, adults: 0, children: 0 };
+    const n = people.living;
     const text = String(n);
     if (this.popCount.textContent !== text) this.popCount.textContent = text;
-    this.popButton.setAttribute('aria-label', `Населення: ${n} ${peopleWord(n)}. Відкрити ратушу`);
-    const hall = this.game.myHall;
+    const label = `Населення: ${n} ${peopleWord(n)}${people.children ? `, з них дітей: ${people.children}` : ''}`;
+    if (this.popButton.title !== label) {
+      this.popButton.setAttribute('aria-label', `${label}. Відкрити ратушу`);
+      this.popButton.title = label;
+    }
     const housed = hall ? this.housedIn(hall, n) : 0;
     const shown = `${housed}/${n}`;
     if (this.housedCount.textContent !== shown) {
@@ -2656,6 +2683,24 @@ export class GameUi {
       this.housedButton.setAttribute('aria-label', `Живуть у домівках: ${housed} з ${n}. Відкрити ратушу`);
       this.housedButton.title = `Живуть у домівках: ${housed} з ${n}`;
     }
+  }
+
+  /**
+   * How many people a country has now, and how many of them are grown up
+   * (they take jobs) or children: as who was born when has it (see folk.ts,
+   * with children just born that are not stored yet), or its founders while
+   * nothing of that is kept.
+   */
+  private peopleOf(hall: Hall): Census {
+    const folk = this.folkOn(hall) ? (this.sim.peek(hall.key)?.folkState ?? this.game.folkOf(hall)) : null;
+    if (folk) return censusOf(folk, hall.key, this.game.now() / 1000);
+    const n = population();
+    return { living: n, adults: n, children: 0 };
+  }
+
+  /** Whether a country's people are born, grow old and die (the server keeps who was born when, and the game is not tried out with a fixed crowd). */
+  private folkOn(hall: Hall): boolean {
+    return this.sim.peek(hall.key)?.folkOn ?? (this.game.folkOf(hall) !== undefined && crowdSize() === null);
   }
 
   /** How many of a country's `total` people have a home: a cell of a home each, the rest live in the town hall. */
@@ -2683,7 +2728,8 @@ export class GameUi {
   private jobInput(key: keyof Jobs, input: HTMLInputElement): void {
     const hall = this.hallShown;
     if (!hall || hall.uid !== this.game.user?.uid) return;
-    const total = population();
+    // Only the grown-ups take jobs.
+    const total = this.peopleOf(hall).adults;
     // Shown counts, so jobs asked for beyond the people there are do not block the others.
     const counts = jobCounts(total, this.jobsOf(hall));
     const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3] };

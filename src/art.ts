@@ -1,4 +1,5 @@
-import { bedOf, farmBox, HALL_TABLE, homeBox, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
+import { bedOf, farmBox, HALL_TABLE, homeBox, type Point, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
+import { hexToRgb } from './colors';
 import { FIR_LOG, FIR_SAPLING, isSapling, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
@@ -1837,13 +1838,35 @@ export interface PersonSpot {
   alpha: number;
   /** How high they are in their step (0–1) while walking. */
   bob: number;
+  /** How big: 1 grown up, less for a child. */
+  size: number;
+  /** How white with age: 0 young, 1 white as a body. */
+  pale: number;
 }
+
+/** `a` mixed toward `b` by `k` (0–1), as a CSS colour. */
+function mixColor(a: string, b: string, k: number, alpha = 1): string {
+  const x = hexToRgb(a);
+  const y = hexToRgb(b);
+  const c = (i: number) => Math.round((x[i] + (y[i] - x[i]) * k) * 255);
+  return `rgba(${c(0)}, ${c(1)}, ${c(2)}, ${alpha})`;
+}
+
+/** The white of the dead, and of the old as they near the end. */
+const BONE = '#f6f7f8';
+/** How many shades of white old age is drawn in. */
+const PALE_STEPS = 8;
+/** Body colours by job, then by shade of white. */
+const PALE_BODIES = JOB_COLORS.map((color) => Array.from({ length: PALE_STEPS }, (_, k) => (k ? mixColor(color, BONE, k / (PALE_STEPS - 1)) : color)));
+/** The white ring greys as they whiten, so the old still stand out from the ground. */
+const PALE_RINGS = Array.from({ length: PALE_STEPS }, (_, k) => mixColor('#ffffff', '#9ba5af', k / (PALE_STEPS - 1), 0.95));
 
 /**
  * People: round figures in their job's colour, ringed in white, with a soft
- * shadow under each, all `r` device pixels in radius wherever they are. They
- * bob along as they walk, whoever carries a log has it on their shoulder,
- * builders and farm hands at work hammer away. `time` is in seconds.
+ * shadow under each, all `r` device pixels in radius wherever they are
+ * (children smaller). They whiten with age. They bob along as they walk,
+ * whoever carries a log has it on their shoulder, builders and farm hands at
+ * work hammer away. `time` is in seconds.
  */
 export function drawPeople(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: number, time: number, fade = 1): void {
   if (!people.length) return;
@@ -1860,7 +1883,9 @@ export function drawPeople(ctx: CanvasRenderingContext2D, people: PersonSpot[], 
 
 function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: number, time: number): void {
   const shadows = new Path2D();
-  const byJob = JOB_COLORS.map(() => new Path2D());
+  // By job, then by shade of white; only the shades someone is in get drawn.
+  const byJob = JOB_COLORS.map(() => Array.from({ length: PALE_STEPS }, () => new Path2D()));
+  const shades = new Set<number>();
   const crates = new Path2D();
   // Logs carried, by wood: oak, fir, palm.
   const woods = [LOG_LOOK, FIR_LOOK, PALM_LOOK];
@@ -1876,7 +1901,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const leaves = saplings.map(() => new Path2D());
   const balls = new Path2D();
   for (const p of people) {
-    const s = r;
+    const s = r * p.size;
     // A hop with every step; builders hammer away with a quicker one.
     const lift = p.work ? Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * s : p.bob * 0.32 * s;
     const y = p.y - lift;
@@ -1884,7 +1909,10 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     const sr = s * (1.15 - 0.12 * (lift / s));
     shadows.moveTo(p.x + sr, p.y + 0.35 * s);
     shadows.arc(p.x, p.y + 0.35 * s, sr, 0, Math.PI * 2);
-    const dots = byJob[p.job] ?? byJob[0];
+    const job = byJob[p.job] ? p.job : 0;
+    const shade = Math.min(PALE_STEPS - 1, Math.max(0, Math.round(p.pale * (PALE_STEPS - 1))));
+    shades.add(job * PALE_STEPS + shade);
+    const dots = byJob[job][shade];
     dots.moveTo(p.x + s, y);
     dots.arc(p.x, y, s, 0, Math.PI * 2);
     if (p.load === SEED) grains(seeds, p.x + 0.8 * s, y - 0.9 * s, 0.4, 9 * s);
@@ -1909,12 +1937,15 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
   ctx.fill(shadows);
   ctx.lineWidth = Math.max(1, r * 0.42);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-  byJob.forEach((dots, job) => {
+  for (const k of [...shades].sort((a, b) => a - b)) {
+    const job = Math.floor(k / PALE_STEPS);
+    const shade = k % PALE_STEPS;
+    const dots = byJob[job][shade];
+    ctx.strokeStyle = PALE_RINGS[shade];
     ctx.stroke(dots);
-    ctx.fillStyle = JOB_COLORS[job];
+    ctx.fillStyle = PALE_BODIES[job][shade];
     ctx.fill(dots);
-  });
+  }
   ctx.lineWidth = Math.max(1, r * 0.25);
   ctx.strokeStyle = '#7a5a2e';
   ctx.fillStyle = '#e8b85a';
@@ -1952,6 +1983,31 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   });
   ctx.fillStyle = OAK_SAPLING_LOOK.detail;
   ctx.fill(balls);
+}
+
+/**
+ * The dead: white figures lying on the ground, a head at one end, edged in
+ * grey, `r` device pixels as the living are (see drawPeople).
+ */
+export function drawBodies(ctx: CanvasRenderingContext2D, bodies: Point[], r: number, fade = 1): void {
+  if (!bodies.length) return;
+  const shadows = new Path2D();
+  const figures = new Path2D();
+  for (const [x, y] of bodies) {
+    shadows.ellipse(x + 0.05 * r, y + 0.3 * r, 1.75 * r, 0.75 * r, 0, 0, Math.PI * 2);
+    figures.ellipse(x + 0.3 * r, y, 1.15 * r, 0.6 * r, 0, 0, Math.PI * 2);
+    figures.moveTo(x - 0.65 * r, y);
+    figures.arc(x - 1.1 * r, y, 0.45 * r, 0, Math.PI * 2);
+  }
+  ctx.globalAlpha = fade;
+  ctx.fillStyle = 'rgba(30, 36, 44, 0.22)';
+  ctx.fill(shadows);
+  ctx.lineWidth = Math.max(1, r * 0.3);
+  ctx.strokeStyle = '#8d97a1';
+  ctx.stroke(figures);
+  ctx.fillStyle = BONE;
+  ctx.fill(figures);
+  ctx.globalAlpha = 1;
 }
 
 /** Road colours: the kerb, the road itself, and the line it is from far away. */

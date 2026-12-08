@@ -5,6 +5,7 @@ import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
 import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, encodeMined, type GatherGrid, REACH_CELLS } from './gather';
 import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, planted } from './grove';
+import { decodeFolk, encodeFolk, type Folk } from './folk';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { emailToNick } from './nick';
@@ -84,6 +85,10 @@ export class Game {
   private groveTexts = new Map<string, string>();
   groveReady = false;
   private groveOut = new Map<string, string>();
+  /** Who was born when in each country (see folk.ts), by `<owner uid>/<hall key>`, and whether the rules let players keep it. */
+  readonly folk = new Map<string, Folk>();
+  private folkTexts = new Map<string, string>();
+  folkReady = false;
   /** Whether the server keeps logs of every wood and homes built of them (the rules have features/woods): until then every tree gives an oak log. */
   woodsReady = false;
   /** Whether the server keeps a warehouse's cells with things of several kinds together (the rules have features/mixed): until then each cell holds one kind. */
@@ -199,6 +204,19 @@ export class Game {
   dugOf(hall: Hall): Uint8Array | null | undefined {
     if (!this.groveReady) return undefined;
     return this.dug.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** Who was born when in a hall's country: undefined where the server keeps none (or has not answered yet), null when none is kept yet. */
+  folkOf(hall: Hall): Folk | null | undefined {
+    if (!this.folkReady) return undefined;
+    return this.folk.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** Children were born in one of the player's halls (or its founders came): stored at once. */
+  saveFolk(hall: Hall, text: string): void {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.folkReady) return;
+    set(ref(db, `folk/${user.uid}/${hall.key}`), text).catch((error) => console.error(error));
   }
 
   /** Workers wanted at each working building of a hall, by anchor (empty when none were set). */
@@ -343,6 +361,7 @@ export class Game {
       changes[`grove/${user.uid}/${hall.key}/t`] = planted(after.grove) ? encodeGrove(after.grove) : null;
     }
     if (this.groveReady && after.changed.dug && after.dug) changes[`grove/${user.uid}/${hall.key}/s`] = encodeDug(after.dug);
+    if (this.folkReady && after.changed.folk && after.folk) changes[`folk/${user.uid}/${hall.key}`] = encodeFolk(after.folk);
     if (this.itemsReady) {
       this.itemsOut.delete(hall.key);
       changes[`items/${user.uid}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
@@ -549,6 +568,7 @@ export class Game {
     if (this.forestReady) all.forest = null;
     if (this.stoneReady) all.stone = null;
     if (this.groveReady) all.grove = null;
+    if (this.folkReady) all.folk = null;
     if (this.staffReady) all.staff = null;
     if (this.itemsReady) all.items = null;
     if (this.clockReady) all.clock = null;
@@ -585,6 +605,9 @@ export class Game {
     this.groveTexts.clear();
     this.groveReady = false;
     this.groveOut.clear();
+    this.folk.clear();
+    this.folkTexts.clear();
+    this.folkReady = false;
     this.staff.clear();
     this.forestReady = false;
     this.staffReady = false;
@@ -820,6 +843,38 @@ export class Game {
         },
       ),
       onValue(
+        ref(db, 'folk'),
+        (snapshot) => {
+          const texts = new Map<string, string>();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          const before = new Map(this.folk);
+          this.folk.clear();
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, text] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              // An unchanged record keeps its object, so the towns know nothing changed.
+              const folk = this.folkTexts.get(id) === text ? before.get(id) : decodeFolk(text);
+              if (!folk) continue;
+              this.folk.set(id, folk);
+              texts.set(id, text as string);
+            }
+          }
+          this.folkTexts = texts;
+          this.folkReady = true;
+          this.heard.folk = true;
+          this.emit();
+        },
+        (error) => {
+          // Rules without the people's births yet: nobody is born or dies.
+          console.warn('Births are not available:', error);
+          if (this.user === user) {
+            this.folkReady = false;
+            this.heard.folk = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
         ref(db, 'staff'),
         (snapshot) => {
           this.staff.clear();
@@ -1037,7 +1092,22 @@ export class Game {
 const NO_STAFF: Map<number, number> = new Map();
 /** A chunk of road as stored: null when nothing is left on it. */
 const wayText = (chunk: Uint8Array | undefined) => (chunk && anyWay(chunk) ? encodeChunk(chunk) : null);
-const NOT_HEARD = { zones: false, forest: false, stone: false, woods: false, mixed: false, grove: false, staff: false, items: false, clock: false, crops: false, stores: false, gather: false, ways: false };
+const NOT_HEARD = {
+  zones: false,
+  forest: false,
+  stone: false,
+  woods: false,
+  mixed: false,
+  grove: false,
+  folk: false,
+  staff: false,
+  items: false,
+  clock: false,
+  crops: false,
+  stores: false,
+  gather: false,
+  ways: false,
+};
 /** A crops string with anything growing on it (one with nothing is not stored). */
 const GROWING = /[^0]/;
 
