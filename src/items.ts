@@ -3,7 +3,8 @@ import { TERRITORY_RADIUS } from './config';
 import { ZONE_CELLS, ZONE_SIDE } from './zones';
 
 // Things people make and carry: logs of three woods (oak, fir and palm, as
-// the trees they were felled from), seed, sheaves of wheat and stone. A
+// the trees they were felled from), saplings of those trees (to plant, see
+// grove.ts), seed, sheaves of wheat and stone. A
 // person carries one at a time. Each cell of a hall's square holds up to
 // STACK things of one kind: on a warehouse's ground in rows, each in its own
 // place; on open ground wherever they were put down or pushed to (see
@@ -21,22 +22,35 @@ export const WHEAT = 3;
 export const STONE = 4;
 export const FIR_LOG = 5;
 export const PALM_LOG = 6;
+export const OAK_SAPLING = 7;
+export const FIR_SAPLING = 8;
+export const PALM_SAPLING = 9;
 /** The kinds this version knows, in the order the windows list them. */
-export const KNOWN_ITEMS = [LOG, FIR_LOG, PALM_LOG, STONE, SEED, WHEAT];
+export const KNOWN_ITEMS = [LOG, FIR_LOG, PALM_LOG, STONE, SEED, WHEAT, OAK_SAPLING, FIR_SAPLING, PALM_SAPLING];
 /** Logs, by wood: oak (from broadleaf trees), fir and palm. */
 export const WOODS = [LOG, FIR_LOG, PALM_LOG];
 export const isWood = (kind: number) => kind === LOG || kind === FIR_LOG || kind === PALM_LOG;
+/** Saplings, by wood, in the same order as WOODS. */
+export const SAPLINGS = [OAK_SAPLING, FIR_SAPLING, PALM_SAPLING];
+export const isSapling = (kind: number) => kind === OAK_SAPLING || kind === FIR_SAPLING || kind === PALM_SAPLING;
+/** Which wood (1 oak, 2 fir, 3 palm; 0 none) a log or a sapling is of. */
+export const woodIndex = (kind: number) => WOODS.indexOf(kind) + 1 || SAPLINGS.indexOf(kind) + 1;
 /**
  * Not a thing but what most buildings are built of: a log of any wood. It
  * stands in what a building costs and in what a cell of its site waits for
  * (see sites.ts); whichever log is brought is the one used.
  */
 export const WOOD = 16;
-/** Whether a thing of `kind` is what `want` asks for (a kind of thing, or WOOD). */
-export const accepts = (want: number, kind: number) => kind > 0 && (want === WOOD ? isWood(kind) : kind === want);
-/** How many of what `want` asks for a count per kind holds (for WOOD, logs of every wood). */
+/** Likewise a sapling of any wood: what a forester fetches to plant (see grove.ts). */
+export const SAPLING = 17;
+/** Whether a thing of `kind` is what `want` asks for (a kind of thing, WOOD or SAPLING). */
+export const accepts = (want: number, kind: number) =>
+  kind > 0 && (want === WOOD ? isWood(kind) : want === SAPLING ? isSapling(kind) : kind === want);
+/** How many of what `want` asks for a count per kind holds (for WOOD, logs of every wood; for SAPLING, saplings of every wood). */
 export const amountOf = (counts: readonly (number | undefined)[], want: number) =>
-  want === WOOD ? WOODS.reduce((n, kind) => n + (counts[kind] ?? 0), 0) : (counts[want] ?? 0);
+  want === WOOD || want === SAPLING
+    ? (want === WOOD ? WOODS : SAPLINGS).reduce((n, kind) => n + (counts[kind] ?? 0), 0)
+    : (counts[want] ?? 0);
 /** Kinds with stored letters of their own: 'a'-'x' and 'A'-'L'. */
 export const OLD_KINDS = 4;
 /** Kinds there can be (a cell's value keeps the kind in four bits); those after OLD_KINDS are stored as a count and a letter. */
@@ -61,6 +75,9 @@ export const ITEM_NAMES: Record<number, { one: string; few: string; many: string
   [SEED]: { one: 'насінина', few: 'насінини', many: 'насінин' },
   [WHEAT]: { one: 'сніп пшениці', few: 'снопи пшениці', many: 'снопів пшениці' },
   [STONE]: { one: 'камінь', few: 'камені', many: 'каменів' },
+  [OAK_SAPLING]: { one: 'саджанець дуба', few: 'саджанці дуба', many: 'саджанців дуба' },
+  [FIR_SAPLING]: { one: 'саджанець ялини', few: 'саджанці ялини', many: 'саджанців ялини' },
+  [PALM_SAPLING]: { one: 'саджанець пальми', few: 'саджанці пальми', many: 'саджанців пальми' },
   [WOOD]: { one: 'колода', few: 'колоди', many: 'колод' },
 };
 
@@ -72,6 +89,9 @@ export const ITEM_TITLES: Record<number, string> = {
   [SEED]: 'Насіння',
   [WHEAT]: 'Пшениця',
   [STONE]: 'Каміння',
+  [OAK_SAPLING]: 'Саджанці дуба',
+  [FIR_SAPLING]: 'Саджанці ялини',
+  [PALM_SAPLING]: 'Саджанці пальми',
   [WOOD]: 'Колоди',
 };
 

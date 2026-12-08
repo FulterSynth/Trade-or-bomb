@@ -1,10 +1,11 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle } from './gather';
-import { accepts, itemCount, type Items, LOG, SEED, STONE, WOODS } from './items';
+import { accepts, itemCount, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS } from './items';
+import { copyGrove, DIG_SAPLING, GROW_TREE, type Grove, logOf, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
-import { standing, wildLeft } from './trees';
+import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
 import { BUILD_ROAD, CHOP_TREE, jobCounts, type Jobs, MINE_STONE, PACE, SOW_FIELD } from './work';
 import { WAY_ROAD, wayFell, wayTrees } from './ways';
@@ -96,6 +97,9 @@ export interface Away {
    * and homes are of no wood.
    */
   woodAt?: (dc: number, dr: number, k: number) => number;
+  /** What the foresters planted round the hall, and the saplings dug from the wild trees on each cell of its reach; without them nobody plants or digs (the server keeps no grove). */
+  grove?: Grove | null;
+  dug?: Uint8Array | null;
 }
 
 export interface AwayWays {
@@ -118,7 +122,10 @@ export interface CaughtUp {
   wayChunks?: Map<number, string | null>;
   /** The marks to gather after it: those of cells done gone (see gather.ts). */
   gather: GatherGrid | null;
-  changed: { zones: boolean; felled: boolean; items: boolean; crops: boolean; ways: boolean; gather: boolean; mined: boolean };
+  /** What the foresters planted after it, and the saplings dug per cell of the hall's reach (null where the server keeps no grove). */
+  grove: Grove | null;
+  dug: Uint8Array | null;
+  changed: { zones: boolean; felled: boolean; items: boolean; crops: boolean; ways: boolean; gather: boolean; mined: boolean; grove: boolean; dug: boolean };
   /** Seconds reckoned: the time away, or less when everything was done before it was over. */
   seconds: number;
   /** The time away (seconds, at most MAX_AWAY). */
@@ -152,8 +159,17 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const trees = (i: number) => (isOut(i) ? Math.max(0, (away.grown[i] ?? 0) - felled[i]) : standing(away.grown[i], dcs[i], drs[i], keepsTrees(mask, i), felled[i]));
   /** Boulders still lying on a cell. */
   const rocks = (i: number) => Math.max(0, (away.rocks?.[i] ?? 0) - mined[i]);
-  /** Nothing is put down where trees stand or boulders lie. */
-  const blocks = (i: number) => trees(i) + rocks(i);
+  /** What the foresters planted, and the saplings dug (see grove.ts): only where the server keeps them. */
+  const grove = away.grove && away.dug ? copyGrove(away.grove) : null;
+  const dug = new Uint8Array(REACH_CELLS);
+  if (away.dug) dug.set(away.dug.subarray(0, REACH_CELLS));
+  const groveCells: number[] = [];
+  if (grove) for (let i = 0; i < ZONE_CELLS; i++) if (grove.wood[i]) groveCells.push(i);
+  const planted = (i: number) => (grove && i < ZONE_CELLS && grove.wood[i] ? 1 : 0);
+  /** A grown planted tree, to be felled. */
+  const ripe = (i: number) => !!grove && i < ZONE_CELLS && grove.wood[i] > 0 && grove.growth[i] >= 1;
+  /** Nothing is put down where trees stand (planted ones too) or boulders lie. */
+  const blocks = (i: number) => trees(i) + rocks(i) + planted(i);
   const things = (i: number) => itemCount(stock.items[i]);
   /** The log the next tree felled on a cell of the hall's reach gives. */
   const woodAt = (i: number) => {
@@ -161,7 +177,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const [dc, dr] = reachAt(i);
     return away.woodAt(dc, dr, trees(i) - 1);
   };
-  const changed = { zones: false, felled: false, items: false, crops: false, ways: false, gather: false, mined: false };
+  const changed = { zones: false, felled: false, items: false, crops: false, ways: false, gather: false, mined: false, grove: false, dug: false };
   const ways = away.ways ? { ...away.ways, values: away.ways.values.slice() } : null;
   /** Cells of planned road past the border people can get to, nearest first (by their place in `ways`). */
   const wayPlan = ways ? ways.cells.map((_, k) => k) : [];
@@ -203,6 +219,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     dirty = false;
     const layout = layoutOf(zones);
     mask = treeMask(zones);
+    // Built over: the trees planted there are gone.
+    if (grove) {
+      for (let i = 0; i < ZONE_CELLS; i++) {
+        if (!zones[i] || !grove.wood[i]) continue;
+        grove.wood[i] = 0;
+        grove.growth[i] = 0;
+        changed.grove = true;
+      }
+    }
     stock.lay(zones, away.flat, doorCells(layout, away.door));
     if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas);
     stores = [];
@@ -336,14 +361,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return did ? budget : 0;
   };
 
-  /** The standing tree nearest a sawmill within its reach, or -1. */
+  /** The standing tree nearest a sawmill within its reach (a wild one, or a grown one the foresters planted), or -1. */
   const nearestTree = (mill: { b: Building; reach: number[] }, yardOnly: boolean): number => {
     const x = mill.b.dc + mill.b.w / 2;
     const y = mill.b.dr + mill.b.h / 2;
     let best = -1;
     let bestD = Infinity;
     for (const i of mill.reach) {
-      if (trees(i) <= 0 || (yardOnly && !stock.inYard(mill.b, i))) continue;
+      if ((trees(i) <= 0 && !ripe(i)) || (yardOnly && !stock.inYard(mill.b, i))) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - x, my - y);
       if (d < bestD) {
@@ -352,6 +377,62 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
     }
     return best;
+  };
+
+  /** Whether a sawmill's foresters plant on a cell (see Town.plantSpot). */
+  const plantSpot = (b: Building, i: number) =>
+    !!grove &&
+    zones[i] === 0 &&
+    away.flat(i) &&
+    !grove.wood[i] &&
+    !gather?.[i] &&
+    !stock.inYard(b, i) &&
+    trees(i) <= 0 &&
+    rocks(i) <= 0 &&
+    things(i) <= 0 &&
+    (Math.abs(dcs[i]) > CLEARING || Math.abs(drs[i]) > CLEARING);
+  /** The open spot round a sawmill nearest it, or -1. */
+  const spotNear = (mill: { b: Building; reach: number[] }): number => {
+    const x = mill.b.dc + mill.b.w / 2;
+    const y = mill.b.dr + mill.b.h / 2;
+    let best = -1;
+    let bestD = Infinity;
+    for (const i of mill.reach) {
+      if (!plantSpot(mill.b, i)) continue;
+      const [mx, my] = middle(i);
+      const d = Math.hypot(mx - x, my - y);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  };
+  /** Cells with saplings to dig under their wild trees, where people get to (worked out when first wanted: they only ever get fewer). */
+  let wildSaplings: number[] | null = null;
+  const saplingNear = (to: number): number => {
+    if (!wildSaplings) {
+      wildSaplings = [];
+      for (let i = 0; i < REACH_CELLS; i++) if ((!away.reach || away.reach[i]) && saplingsLeft(trees(i), dug[i]) > 0) wildSaplings.push(i);
+    }
+    let best = -1;
+    let bestD = Infinity;
+    for (const i of wildSaplings) {
+      if (saplingsLeft(trees(i), dug[i]) <= 0) continue;
+      const d = dist(i, to);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    if (best < 0) wildSaplings = [];
+    return best;
+  };
+  /** The sapling dug next under the wild trees of a cell (see Town.nextSapling). */
+  const nextSapling = (i: number) => {
+    if (!away.woodAt) return saplingOf(1);
+    const [dc, dr] = reachAt(i);
+    return saplingOf(woodIndex(away.woodAt(dc, dr, dug[i])));
   };
 
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -416,6 +497,16 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
       banks.set('ways', did ? bank : 0);
       if (did) busy = true;
+    }
+
+    // The trees the foresters planted grow.
+    if (grove) {
+      for (const i of groveCells) {
+        if (!grove.wood[i] || grove.growth[i] >= 1) continue;
+        busy = true;
+        grove.growth[i] = Math.min(1, grove.growth[i] + h / GROW_TREE);
+        changed.grove = true;
+      }
     }
 
     // The wheat grows, and ripens.
@@ -507,22 +598,61 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       const key = `mill:${mill.b.anchor}`;
       let bank = (banks.get(key) ?? 0) + mill.hands * h;
       let did = false;
+      /** Set when the time ran out on a tree to fell: no planting then. */
+      let spent = false;
       for (;;) {
         // With the yard full, its own trees are cleared first and those logs go wherever there is room.
         const room = WOODS.some((w) => stock.yardOf(mill.b, w, blocks) >= 0);
         const tree = nearestTree(mill, !room);
         if (tree < 0) break;
-        const wood = woodAt(tree);
+        const wild = trees(tree) > 0;
+        const wood = wild ? woodAt(tree) : logOf(grove!.wood[tree]);
         let to = room ? stock.yardOf(mill.b, wood, blocks) : -1;
         if (to < 0) to = stock.dropNear(middle(tree)[0], middle(tree)[1], wood, blocks, (i) => i !== tree);
         if (to < 0) break;
         did = true;
         const cost = CHOP_TREE + (2 * dist(tree, to)) / PACE + 2 * HANDLE;
+        if (bank < cost) {
+          spent = true;
+          break;
+        }
+        bank -= cost;
+        if (wild) {
+          felled[tree]++;
+          changed.felled = true;
+        } else {
+          // A planted tree gives its sapling back: one of its wood is planted where it stood.
+          grove!.growth[tree] = 0;
+          changed.grove = true;
+        }
+        stock.put(to, wood);
+        changed.items = true;
+      }
+      // Nothing (more) to fell: saplings planted on the open ground round the sawmill, one lying about fetched, else one dug under the nearest wild tree.
+      while (grove && !spent) {
+        const spot = spotNear(mill);
+        if (spot < 0) break;
+        const [sx, sy] = middle(spot);
+        const from = stock.freeNear(sx, sy, SAPLING);
+        const source = from >= 0 ? -1 : saplingNear(spot);
+        if (from < 0 && source < 0) break;
+        did = true;
+        const cost = from >= 0 ? PLANT_TREE + (2 * dist(from, spot)) / PACE + 2 * HANDLE : DIG_SAPLING + PLANT_TREE + (2 * dist(source, spot)) / PACE + HANDLE;
         if (bank < cost) break;
         bank -= cost;
-        felled[tree]++;
-        stock.put(to, wood);
-        changed.felled = changed.items = true;
+        let kind: number;
+        if (from >= 0) {
+          kind = stock.take(from);
+          changed.items = true;
+        } else {
+          kind = nextSapling(source);
+          dug[source]++;
+          changed.dug = true;
+        }
+        grove.wood[spot] = woodIndex(kind);
+        grove.growth[spot] = 0;
+        groveCells.push(spot);
+        changed.grove = true;
       }
       banks.set(key, did ? bank : 0);
       if (did) busy = true;
@@ -615,5 +745,5 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   }
   // Marks of cells done meanwhile by others (trees felled by builders or a sawmill) go too, on to what is next there.
   if (gather) for (const i of marked) while (gather[i] && doneHere(i)) markDone(i);
-  return { zones, felled, mined, items: stock.items, crops, ways, gather, changed, seconds: Math.min(total, t), away: total };
+  return { zones, felled, mined, items: stock.items, crops, ways, gather, grove, dug: grove ? dug : null, changed, seconds: Math.min(total, t), away: total };
 }

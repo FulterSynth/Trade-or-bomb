@@ -1,0 +1,267 @@
+import { describe, expect, it } from 'vitest';
+import { REACH_CELLS } from '../src/gather';
+import { GRID_COLS } from '../src/config';
+import { decodeDug, decodeGrove, encodeDug, encodeGrove, GROWN, type Grove, noGrove, saplingsLeft, stageOf } from '../src/grove';
+import { accepts, amountOf, FIR_LOG, FIR_SAPLING, isSapling, itemCount, itemKind, type Items, OAK_SAPLING, PALM_SAPLING, SAPLING, woodIndex } from '../src/items';
+import { catchUp } from '../src/offline';
+import { Town, type TownData } from '../src/people';
+import { cellIndex } from '../src/routes';
+import { treeKindOf, woodOfTree } from '../src/trees';
+import { applySawmill, applyZones, RESIDENTIAL, SAWMILL, sawReach, layoutOf, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
+
+// Forestry: a sawmill's foresters dig saplings under wild trees (which stand
+// on), plant them on open ground round the sawmill, and once a planted tree
+// has grown, fell it for a log and plant a sapling of it in its place.
+
+const hall = { key: '27_13', col: 1000, row: 500 };
+const T0 = 1_800_000_000_000;
+const OLD = T0 - 3_600_000;
+const at = (col: number, row: number) => zoneIndex(hall, col, row);
+/** Tundra everywhere: its trees are snowy firs, which give fir logs and fir saplings. */
+const TUNDRA = () => 3;
+const firAt = (dc: number, dr: number, k: number) => woodOfTree(treeKindOf(hall.col + dc, hall.row + dr, 3, k));
+
+function run(town: Town, from: number, seconds: number, each?: (now: number) => void): number {
+  let now = from;
+  for (let k = 0; k < seconds * 10; k++) {
+    now += 100;
+    town.advance(now);
+    each?.(now);
+  }
+  return now;
+}
+
+const total = (items: Items, kind: number) => items.reduce((n, v) => n + (v && itemKind(v) === kind ? itemCount(v) : 0), 0);
+
+/** A built sawmill at (1003, 505), two cells wide. */
+function millZones(): ZoneGrid {
+  const zones = applySawmill(null, hall, 1003, 505, TUNDRA)!;
+  zones[at(1003, 505)] = SAWMILL;
+  return zones;
+}
+const MILL = at(1003, 505);
+const millReach = (zones: ZoneGrid) => sawReach(zones, layoutOf(zones).buildings.find((b) => b.kind === 'sawmill')!);
+const planted = (g: Grove, cells: number[]) => cells.filter((i) => g.wood[i]);
+
+describe('saplings and the grove', () => {
+  it('saplings are things of three woods, and SAPLING takes any of them', () => {
+    expect([OAK_SAPLING, FIR_SAPLING, PALM_SAPLING].map(woodIndex)).toEqual([1, 2, 3]);
+    expect(isSapling(FIR_SAPLING) && !isSapling(FIR_LOG)).toBe(true);
+    expect(accepts(SAPLING, PALM_SAPLING) && !accepts(SAPLING, FIR_LOG)).toBe(true);
+    const counts: number[] = [];
+    counts[OAK_SAPLING] = 2;
+    counts[FIR_SAPLING] = 3;
+    counts[FIR_LOG] = 9;
+    expect(amountOf(counts, SAPLING)).toBe(5);
+  });
+
+  it('what was planted is stored a character a cell: the wood and how far it has grown', () => {
+    const g = noGrove();
+    g.wood[0] = 1;
+    g.growth[0] = 0;
+    g.wood[1] = 2;
+    g.growth[1] = 0.5;
+    g.wood[2] = 3;
+    g.growth[2] = 1;
+    const text = encodeGrove(g);
+    expect(text.length).toBe(ZONE_CELLS);
+    expect(text.slice(0, 4)).toBe('1fu0');
+    const back = decodeGrove(text)!;
+    expect([...back.wood.slice(0, 3)]).toEqual([1, 2, 3]);
+    expect(stageOf(back.growth[1])).toBe(4);
+    expect(back.growth[2]).toBe(1);
+    expect(stageOf(0.999)).toBe(GROWN - 1);
+    expect(decodeGrove('1'.repeat(ZONE_CELLS - 1) + 'v')).toBeNull();
+    expect(decodeGrove('1')).toBeNull();
+  });
+
+  it('saplings dug are stored a digit a cell, the cells past the border only once any was dug there', () => {
+    const dug = new Uint8Array(REACH_CELLS);
+    dug[5] = 2;
+    expect(encodeDug(dug).length).toBe(ZONE_CELLS);
+    dug[REACH_CELLS - 1] = 1;
+    const text = encodeDug(dug);
+    expect(text.length).toBe(REACH_CELLS);
+    expect([...decodeDug(text)!]).toEqual([...dug]);
+    expect(decodeDug('5'.repeat(ZONE_CELLS))).toBeNull();
+    // A tree gives one sapling while it stands.
+    expect(saplingsLeft(3, 1)).toBe(2);
+    expect(saplingsLeft(1, 2)).toBe(0);
+  });
+});
+
+describe('foresters', () => {
+  /** A town with a built sawmill and one forester; wild trees (snowy firs) where `trees` says. */
+  function millTown(trees: (col: number, row: number) => number, grove: Grove | undefined, zones = millZones()) {
+    const state = {
+      zones,
+      felled: new Uint8Array(REACH_CELLS),
+      dug: new Uint8Array(REACH_CELLS),
+      digs: [] as number[],
+      carried: new Set<number>(),
+    };
+    const data = (): TownData => ({
+      zones: state.zones,
+      jobs: { work: 1 },
+      founded: OLD,
+      felled: state.felled,
+      staff: new Map([[MILL, 1]]),
+      items: new Uint8Array(ZONE_CELLS),
+      woods: true,
+      grove,
+      dug: grove ? state.dug : undefined,
+    });
+    const town: Town = new Town(hall, true, TUNDRA, () => {}, {
+      grown: trees,
+      felled: (index) => {
+        const next = state.felled.slice();
+        next[index]++;
+        state.felled = next;
+        town.sync(data(), 0);
+      },
+      dug: (index) => {
+        state.digs.push(index);
+        const next = state.dug.slice();
+        next[index]++;
+        state.dug = next;
+        town.sync(data(), 0);
+      },
+    });
+    town.sync(data(), 0);
+    return { town, state, data };
+  }
+
+  it('dig a sapling under a wild tree further off, leave the tree standing and plant the sapling by the sawmill', () => {
+    // A fir seven cells east: past the sawmill's reach, so nobody fells it.
+    const { town, state } = millTown((col, row) => (col === 1010 && row === 505 ? 1 : 0), noGrove());
+    run(town, T0, 300, (now) => {
+      for (const p of town.view(now).walkers) if (p.load) state.carried.add(p.load);
+    });
+    expect(state.digs).toEqual([at(1010, 505)]);
+    expect(state.felled[at(1010, 505)]).toBe(0);
+    expect(state.carried.has(FIR_SAPLING)).toBe(true);
+    const trees = planted(town.groveState, millReach(state.zones));
+    expect(trees.length).toBe(1);
+    expect(town.groveState.wood[trees[0]]).toBe(2);
+    // No more saplings there: the one tree gave its one.
+    expect(town.saplingsAt(at(1010, 505))).toBe(0);
+  });
+
+  it('fell a grown planted tree for a log of its wood, and plant one of it again where it stood', () => {
+    const grove = noGrove();
+    const cell = at(1006, 508);
+    grove.wood[cell] = 2;
+    grove.growth[cell] = 1;
+    const { town, state } = millTown(() => 0, grove);
+    expect(millReach(state.zones)).toContain(cell);
+    // While it is being felled, a bar over it shows how far along (no wild trees there).
+    let bar = 0;
+    run(town, T0, 300, (now) => {
+      const view = town.view(now);
+      for (const p of view.walkers) if (p.load) state.carried.add(p.load);
+      const felling = view.felling.get(508 * GRID_COLS + 1006);
+      if (felling) {
+        expect(felling.trees).toBe(0);
+        bar = Math.max(bar, felling.share);
+      }
+    });
+    expect(bar).toBeGreaterThan(0.5);
+    expect(state.carried.has(FIR_LOG)).toBe(true);
+    expect(town.groveState.wood[cell]).toBe(2);
+    expect(town.groveState.growth[cell]).toBeLessThan(0.2);
+    expect(town.plantedAt(cell)).toMatchObject({ wood: 2 });
+  });
+
+  it('plant nothing while the server keeps no grove', () => {
+    const { town, state } = millTown((col, row) => (col === 1010 && row === 505 ? 1 : 0), undefined);
+    run(town, T0, 300);
+    expect(state.digs).toEqual([]);
+    expect(planted(town.groveState, millReach(state.zones))).toEqual([]);
+  });
+
+  it('lose a planted tree where something is marked over it', () => {
+    const grove = noGrove();
+    const cell = at(1006, 508);
+    grove.wood[cell] = 1;
+    grove.growth[cell] = 0.5;
+    const { town, state, data } = millTown(() => 0, grove);
+    state.zones = applyZones(state.zones, hall, { col0: 1006, row0: 508, col1: 1006, row1: 508 }, RESIDENTIAL, false, TUNDRA)!;
+    town.sync(data(), 0);
+    expect(town.groveState.wood[cell]).toBe(0);
+  });
+});
+
+describe('foresters while nobody watches', () => {
+  function away(grown: Uint8Array, grove: Grove | null | undefined, dug: Uint8Array | undefined, seconds: number) {
+    return catchUp(
+      {
+        zones: millZones(),
+        felled: null,
+        items: null,
+        staff: new Map([[MILL, 1]]),
+        jobs: { work: 1 },
+        people: 4,
+        seed: 7,
+        grown,
+        flat: () => true,
+        door: cellIndex(0, 2),
+        woodAt: firAt,
+        grove,
+        dug,
+      },
+      seconds,
+    );
+  }
+  const firs = () => {
+    const grown = new Uint8Array(REACH_CELLS);
+    grown[at(1010, 505)] = 2;
+    return grown;
+  };
+
+  it('dig saplings, plant them, and fell the trees once grown, planting again', () => {
+    const after = away(firs(), noGrove(), new Uint8Array(REACH_CELLS), 2 * 3600);
+    // Both firs gave a sapling, and stand on.
+    expect(after.dug![at(1010, 505)]).toBe(2);
+    expect(after.felled[at(1010, 505)]).toBe(0);
+    const trees = planted(after.grove!, millReach(after.zones));
+    expect(trees.length).toBe(2);
+    expect(trees.every((i) => after.grove!.wood[i] === 2)).toBe(true);
+    // Grown within the first hour, felled, and planted again: growing anew.
+    expect(total(after.items, FIR_LOG)).toBe(2);
+    expect(trees.every((i) => after.grove!.growth[i] < 1)).toBe(true);
+    expect(after.changed.grove && after.changed.dug).toBe(true);
+  });
+
+  it('plant nothing where the server keeps no grove', () => {
+    const after = away(firs(), undefined, undefined, 2 * 3600);
+    expect(after.grove).toBeNull();
+    expect(after.dug).toBeNull();
+    expect(total(after.items, FIR_LOG)).toBe(0);
+  });
+
+  it('take a sapling lying about before digging one', () => {
+    const items = new Uint8Array(ZONE_CELLS);
+    items[at(1001, 509)] = PALM_SAPLING * 16 + 1;
+    const after = catchUp(
+      {
+        zones: millZones(),
+        felled: null,
+        items,
+        staff: new Map([[MILL, 1]]),
+        jobs: { work: 1 },
+        people: 4,
+        seed: 7,
+        grown: new Uint8Array(REACH_CELLS),
+        flat: () => true,
+        door: cellIndex(0, 2),
+        woodAt: firAt,
+        grove: noGrove(),
+        dug: new Uint8Array(REACH_CELLS),
+      },
+      600,
+    );
+    const trees = planted(after.grove!, millReach(after.zones));
+    expect(trees.map((i) => after.grove!.wood[i])).toEqual([3]);
+    expect(total(after.items, PALM_SAPLING)).toBe(0);
+  });
+});
