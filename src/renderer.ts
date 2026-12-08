@@ -17,6 +17,7 @@ import {
   drawHomeSites,
   drawItems,
   drawJeep,
+  drawBodies,
   drawPeople,
   drawRoads,
   drawSawmills,
@@ -48,6 +49,7 @@ import {
 } from './art';
 import { STACK } from './items';
 import type { Camera } from './camera';
+import type { Point } from './buildings';
 import {
   COARSE_STEP,
   CODES,
@@ -1165,9 +1167,10 @@ export class MapRenderer {
   }
 
   /**
-   * People in every country in view, and the jeep of a country being founded.
-   * Everyone is the same size, out of doors, indoors and in the jeep. Under
-   * the roofs nobody inside shows (they fade as they go in).
+   * People in every country in view, the dead lying where they fell, and the
+   * jeep of a country being founded. Every grown-up is the same size, out of
+   * doors, indoors and in the jeep; children are smaller. Under the roofs
+   * nobody inside shows (they fade as they go in).
    */
   private drawPeople(
     halls: HallDraw[],
@@ -1180,6 +1183,7 @@ export class MapRenderer {
     roofs: boolean,
   ): void {
     const people: PersonSpot[] = [];
+    const bodies: Point[] = [];
     // Their size in cells, but never too small to make out.
     const r = Math.max(1.6 * scale, PERSON_RADIUS * zoom);
     // Fade in as they come into view, so they do not pop up.
@@ -1189,12 +1193,15 @@ export class MapRenderer {
       if (!view) continue;
       const x0 = near(hall.col);
       const y0 = Y(hall.row);
+      for (const [x, y] of view.dead) bodies.push([x0 + x * zoom, y0 + y * zoom]);
       for (const w of view.walkers) {
         const alpha = roofs ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
-        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob });
+        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale });
       }
     }
+    // The dead lie under the feet of the living.
+    drawBodies(this.ctx, bodies, r, fade);
     drawPeople(this.ctx, people, r, now / 1000, fade);
     for (const hall of halls) {
       const jeep = views.get(hall.key)?.jeep;

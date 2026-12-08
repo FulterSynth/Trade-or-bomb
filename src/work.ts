@@ -35,11 +35,17 @@ export const MAX_CREW = 4;
 export const PACE = 1;
 
 /**
- * People in a country: its four founders. Homes give them somewhere to live;
- * they do not bring more people.
+ * People in a country while the server keeps nobody's births (see folk.ts):
+ * its four founders. Homes give them somewhere to live; they do not bring
+ * more people.
  */
 export function population(): number {
   return crowd ?? BASE_PEOPLE;
+}
+
+/** The crowd every country has instead, when the game is tried out with one (people are then neither born nor die); null otherwise. */
+export function crowdSize(): number | null {
+  return crowd;
 }
 
 /** People in every country instead, for trying the game out with crowds (only on a test server, see main.ts). */

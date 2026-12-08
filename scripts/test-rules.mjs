@@ -162,6 +162,19 @@ check('Nothing else is kept in the grove', (await write(a, { [`grove/${a.uid}/27
 check('The grove of a hall is not a string', (await write(a, groveOfA('1'))).status !== 200);
 check('B cannot plant on A’s land', (await write(b, plantedOfA(square('1')))).status !== 200);
 check('B cannot dig for A', (await write(b, dugOfA(square('4421') + '1'.repeat(OUT_CELLS)))).status !== 200);
+// Who was born when: base-36 numbers joined by dots, the first one listed, then births.
+const folkOfA = (text) => ({ [`folk/${a.uid}/27_11`]: text });
+check('A keeps who was born when', (await write(a, folkOfA('0.zk3l1.4zk.4zk.4zk'))).status === 200);
+check('Players can read who was born when', typeof (await read(b, 'folk')).body?.[a.uid]?.['27_11'] === 'string');
+check('Births are numbers joined by dots', (await write(a, folkOfA('0..1'))).status !== 200);
+check('No capitals or other marks among births', (await write(a, folkOfA('0.Zk3-1'))).status !== 200);
+check('Births are a string', (await write(a, folkOfA(5))).status !== 200);
+check('A number among births is at most eight characters', (await write(a, folkOfA('0.123456789'))).status !== 200);
+check('A record of the most people listed fits', (await write(a, folkOfA(['zzzzzzzz', ...Array(1998).fill('zzzzzzzz')].join('.')))).status === 200);
+check('A longer record does not', (await write(a, folkOfA(['zzzzzzzz', ...Array(1999).fill('zzzzzzzz')].join('.')))).status !== 200);
+check('Nothing else is kept with births', (await write(a, { [`folk/${a.uid}/27_11/x`]: '1' })).status !== 200);
+check('B cannot change who was born in A’s country', (await write(b, folkOfA('0.1'))).status !== 200);
+check('B cannot keep births for a hall of A’s', (await write(b, { [`folk/${b.uid}/27_11`]: '0.1' })).status !== 200);
 // Things on the ground.
 const itemsOfA = (text) => ({ [`items/${a.uid}/27_11`]: text });
 check('A stores things on the ground', (await write(a, itemsOfA(square('abcdef')))).status === 200);
@@ -308,11 +321,12 @@ check('A cannot keep places for an unknown kind', (await write(a, storesOfA('/q/
 check('A stores crops again before the wipe', (await write(a, cropsOfA(square('3')))).status === 200);
 check('A sets a slot again before the wipe', (await write(a, slotOfA(1062, 1))).status === 200);
 check('A stores things again before the wipe', (await write(a, { ...itemsOfA(square('a')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);
-const everything = { halls: null, countries: null, zones: null, forest: null, stone: null, grove: null, staff: null, items: null, clock: null, crops: null, stores: null, gather: null, ways: null };
+const everything = { halls: null, countries: null, zones: null, forest: null, stone: null, grove: null, folk: null, staff: null, items: null, clock: null, crops: null, stores: null, gather: null, ways: null };
 check('A player cannot wipe the map', (await write(b, everything)).status !== 200);
 check('A player cannot wipe the felled trees', (await write(b, { forest: null })).status !== 200);
 check('A player cannot wipe the mined stone', (await write(b, { stone: null })).status !== 200);
 check('A player cannot wipe the grove', (await write(b, { grove: null })).status !== 200);
+check('A player cannot wipe who was born when', (await write(b, { folk: null })).status !== 200);
 check('A player cannot wipe the things', (await write(b, { items: null })).status !== 200);
 check('A player cannot wipe the crops', (await write(b, { crops: null })).status !== 200);
 check('A player cannot wipe the warehouses', (await write(b, { stores: null })).status !== 200);
@@ -327,6 +341,7 @@ check('Crops and warehouses are gone too', (await read(a, 'crops')).body === nul
 check('Marks to gather and road past the border are gone too', (await read(a, 'gather')).body === null && (await read(a, 'ways')).body === null);
 check('Mined stone is gone too', (await read(a, 'stone')).body === null);
 check('The grove is gone too', (await read(a, 'grove')).body === null);
+check('Who was born when is gone too', (await read(a, 'folk')).body === null);
 check(
   'The map is empty after the wipe',
   (await read(a, 'halls')).body === null && (await read(a, 'countries')).body === null && (await read(a, 'zones')).body === null,

@@ -1,0 +1,201 @@
+import { BASE_PEOPLE, hashString, MAX_PEOPLE } from './work';
+import { homeRoom, type Layout, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from './zones';
+
+// People are born, grow up, grow old and die. A child is born in a home: two
+// grown-ups living in homes make a couple, and a couple has a child every
+// BIRTH_EVERY while the residential zone has room for one more (a cell of
+// home a person, built or still to be built). A child grows for GROW_UP
+// before they can be given a job, and is drawn smaller meanwhile. Everyone
+// lives about LIFE, whitening as they grow old, and the dead lie where they
+// fell, white, for LIE. A country left with nobody at all gets four new
+// settlers, like its founders.
+//
+// Only the owner's browser decides who is born (live, or reckoned for the
+// time away, see offline.ts); everyone's browser counts ages from the same
+// birth times, so everyone grows up, grows old and dies at the same moment
+// everywhere.
+//
+// Stored per hall (folk/<uid>/<hall key>) as numbers in base 36 joined by
+// '.': the number of the first person listed, then when they were born
+// (seconds since 2025 began), then for each one after them the seconds
+// after the one before. People are numbered in the order they were born,
+// the founders from 0.
+
+/** Seconds a child grows before they are grown up and take a job: three real hours. */
+export const GROW_UP = 3 * 3600;
+/** Seconds a person lives, give or take LIFE_SPREAD of it (see lifeOf): three real days. */
+export const LIFE = 72 * 3600;
+export const LIFE_SPREAD = 0.1;
+/** Seconds between two children of a couple. */
+export const BIRTH_EVERY = 2 * 3600;
+/** Seconds the dead lie where they fell. */
+export const LIE = 30 * 60;
+/** The ages of the founders (and of settlers to a country left empty), the eldest first: grown up, six hours apart, so they grow old one after another. */
+export const FOUNDER_AGES = [GROW_UP + 18 * 3600, GROW_UP + 12 * 3600, GROW_UP + 6 * 3600, GROW_UP];
+/** Birth times are stored as seconds since 2025 began. */
+const EPOCH = 1_735_689_600;
+/** The most people listed in a stored record, and its longest form (8 characters a number with its '.'). */
+const MOST_LISTED = 2 * MAX_PEOPLE;
+export const FOLK_CHARS = 9 * (MOST_LISTED + 1);
+
+/** The people of a country: the number of the first one listed, and when each one listed was born (server seconds, in the order they were). */
+export interface Folk {
+  first: number;
+  born: number[];
+}
+
+export const copyFolk = (f: Folk): Folk => ({ first: f.first, born: f.born.slice() });
+
+/** The number the next one born gets. */
+export const nextId = (f: Folk) => f.first + f.born.length;
+
+/** The founders of a country (or settlers to one left empty), arriving at `t` (server seconds), numbered from `first`. */
+export function founders(t: number, first = 0): Folk {
+  return { first, born: FOUNDER_AGES.slice(0, BASE_PEOPLE).map((age) => Math.floor(t - age)) };
+}
+
+/** Settlers come to a country left with nobody at `t`: listed after everyone before them. */
+export function newSettlers(f: Folk, t: number): void {
+  for (const age of FOUNDER_AGES.slice(0, BASE_PEOPLE)) f.born.push(Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(t - age)));
+}
+
+export function encodeFolk(f: Folk): string {
+  let out = f.first.toString(36);
+  let last = 0;
+  f.born.forEach((t, k) => {
+    const s = Math.max(k ? last : 0, Math.floor(t) - EPOCH);
+    out += '.' + (k ? s - last : s).toString(36);
+    last = s;
+  });
+  return out;
+}
+
+/** The people of a country from their stored form; null when it is not one. */
+export function decodeFolk(text: unknown): Folk | null {
+  if (typeof text !== 'string' || text.length > FOLK_CHARS || !/^[0-9a-z]{1,8}(\.[0-9a-z]{1,8})*$/.test(text)) return null;
+  const parts = text.split('.');
+  if (parts.length - 1 > MOST_LISTED) return null;
+  const first = parseInt(parts[0], 36);
+  const born: number[] = [];
+  let s = 0;
+  for (let k = 1; k < parts.length; k++) {
+    s = k === 1 ? parseInt(parts[k], 36) : s + parseInt(parts[k], 36);
+    born.push(EPOCH + s);
+  }
+  return { first, born };
+}
+
+/** How long person `id` of the country of hall `key` lives (seconds): LIFE, give or take LIFE_SPREAD, the same in every browser. */
+export function lifeOf(key: string, id: number): number {
+  const u = hashString(`${key}:${id}`) / 4294967296;
+  return Math.round(LIFE * (1 + LIFE_SPREAD * (2 * u - 1)));
+}
+
+/** How long each one listed in a record lives, worked out once (a record is counted over and over, see offline.ts). */
+const lifeCache = new WeakMap<Folk, { key: string; first: number; lives: number[] }>();
+
+function livesOf(f: Folk, key: string): number[] {
+  let c = lifeCache.get(f);
+  if (!c || c.key !== key || f.first < c.first || f.first - c.first > c.lives.length) {
+    c = { key, first: f.first, lives: [] };
+    lifeCache.set(f, c);
+  } else if (f.first > c.first) {
+    // Those at the front were dropped (see prune).
+    c.lives.splice(0, f.first - c.first);
+    c.first = f.first;
+  }
+  const { lives } = c;
+  if (lives.length > f.born.length) lives.length = f.born.length;
+  for (let k = lives.length; k < f.born.length; k++) lives.push(lifeOf(key, f.first + k));
+  return lives;
+}
+
+/** How many of a country are alive at `t` (server seconds), and how many of them grown up or still children. */
+export interface Census {
+  living: number;
+  adults: number;
+  children: number;
+}
+
+export function censusOf(f: Folk, key: string, t: number): Census {
+  const lives = livesOf(f, key);
+  let adults = 0;
+  let children = 0;
+  for (let k = 0; k < f.born.length; k++) {
+    const born = f.born[k];
+    if (born > t || t >= born + lives[k]) continue;
+    if (t - born < GROW_UP) children++;
+    else adults++;
+  }
+  return { living: adults + children, adults, children };
+}
+
+/** The next moment after `t` that anyone listed is born, grows up, dies or is gone from where they lay (Infinity: none). */
+export function nextChange(f: Folk, key: string, t: number): number {
+  const lives = livesOf(f, key);
+  let next = Infinity;
+  for (let k = 0; k < f.born.length; k++) {
+    const born = f.born[k];
+    const death = born + lives[k];
+    const at = born > t ? born : born + GROW_UP > t ? born + GROW_UP : death > t ? death : death + LIE > t ? death + LIE : Infinity;
+    if (at < next) next = at;
+  }
+  return next;
+}
+
+/** Those listed from the start who are dead and gone (they lay their time), dropped from the record; true when any were. */
+export function prune(f: Folk, key: string, t: number): boolean {
+  const lives = livesOf(f, key);
+  let n = 0;
+  while (n < f.born.length - 1 && f.born[n] + lives[n] + LIE <= t) n++;
+  if (!n) return false;
+  f.born.splice(0, n);
+  f.first += n;
+  return true;
+}
+
+/** Couples who can have children: two grown-ups living in homes each (grown-ups get the beds first, a cell of home a person). */
+export const couplesOf = (adults: number, homeCells: number) => Math.floor(Math.min(adults, homeCells) / 2);
+
+/** When the next child is due: BIRTH_EVERY after the last one, shared between the couples (Infinity with none). */
+export function birthDue(f: Folk, couples: number): number {
+  if (couples <= 0) return Infinity;
+  const last = f.born.length ? f.born[f.born.length - 1] : -Infinity;
+  return last + BIRTH_EVERY / couples;
+}
+
+/**
+ * Children born between `from` and `to` (server seconds), added to the
+ * record: one whenever one is due, while `couples` couples live in homes and
+ * the residential zone has room for one more than the `living` (room for
+ * `room` people in all, and never more than MAX_PEOPLE). How many were.
+ */
+export function bear(f: Folk, from: number, to: number, couples: number, room: number, living: number): number {
+  let n = 0;
+  while (living + n < Math.min(room, MAX_PEOPLE) && f.born.length < MOST_LISTED) {
+    const due = Math.max(birthDue(f, couples), from);
+    if (!(due <= to)) break;
+    f.born.push(Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(due)));
+    n++;
+  }
+  return n;
+}
+
+/** Room for people in a country: cells of its finished homes, and those and the open residential plots (where homes go up as people need them). */
+export function housingOf(zones: ZoneGrid | null, layout: Layout, plot: (i: number) => boolean): { homes: number; room: number } {
+  let homes = 0;
+  for (const b of layout.buildings) if (b.kind === 'home') homes += homeRoom(b);
+  let plots = 0;
+  if (zones) for (let i = 0; i < ZONE_CELLS; i++) if (zones[i] === RESIDENTIAL && plot(i)) plots++;
+  return { homes, room: homes + plots };
+}
+
+/** How big a person is drawn at `age` (seconds): a child grows from a little over half the size of a grown-up. */
+export const sizeAt = (age: number) => (age >= GROW_UP ? 1 : 0.55 + (0.45 * Math.max(0, age)) / GROW_UP);
+
+/** How white a person is at `age` of a life of `life` seconds: not at all until grown up, then more and more, near white when old; the dead all white (1). */
+export function palenessAt(age: number, life: number): number {
+  if (age >= life) return 1;
+  const k = (age - GROW_UP) / (life - GROW_UP);
+  return k <= 0 ? 0 : 0.85 * k ** 1.6;
+}

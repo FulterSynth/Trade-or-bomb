@@ -1,0 +1,405 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BIRTH_EVERY,
+  bear,
+  censusOf,
+  decodeFolk,
+  encodeFolk,
+  type Folk,
+  founders,
+  GROW_UP,
+  LIE,
+  LIFE,
+  lifeOf,
+  nextChange,
+  nextId,
+  palenessAt,
+  prune,
+  sizeAt,
+} from '../src/folk';
+import { REACH_CELLS } from '../src/gather';
+import { type Items, LOG, noItems, setThings, totalOf } from '../src/items';
+import { catchUp } from '../src/offline';
+import { Town, type TownData, TRANSPORT, UNEMPLOYED } from '../src/people';
+import { cellIndex, cellOfPoint } from '../src/routes';
+import { applyZones, HOME, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
+
+// People are born in homes, grow up in three hours, grow old and die,
+// whitening as they do, and lie white where they fell for a while.
+
+const hall = { key: '27_13', col: 1000, row: 500 };
+// Flat land with a sea east of column 1008.
+const code = (col: number) => (col < 1008 ? 1 : 0);
+const T0 = 1_800_000_000_000;
+const NOW = T0 / 1000;
+/** A country founded long ago, so no jeep comes. */
+const OLD = T0 - 3_600_000;
+const HOUR = 3600;
+const at = (col: number, row: number) => zoneIndex(hall, col, row);
+
+/** Homes of a cell each (room for one), and plots of residential zone. */
+function homesAnd(homes: [number, number][], plots: [number, number][] = []): ZoneGrid {
+  const zones: ZoneGrid = new Uint8Array(ZONE_CELLS);
+  for (const [col, row] of homes) zones[at(col, row)] = HOME;
+  for (const [col, row] of plots) zones[at(col, row)] = RESIDENTIAL;
+  return zones;
+}
+const FOUR_HOMES: [number, number][] = [
+  [994, 504],
+  [996, 504],
+  [994, 506],
+  [996, 506],
+];
+const TWO_PLOTS: [number, number][] = [
+  [998, 504],
+  [998, 506],
+];
+
+function run(town: Town, from: number, seconds: number, each?: (now: number) => void): number {
+  let now = from;
+  for (let k = 0; k < seconds * 10; k++) {
+    now += 100;
+    town.advance(now);
+    each?.(now);
+  }
+  return now;
+}
+
+/** A town whose record of who was born when is stored as the database would have it. */
+function folkTown(zones: ZoneGrid | null, jobs: TownData['jobs'], record: Folk | null, owner = true, items: Items | null = null) {
+  const state = { folk: record, stored: [] as string[] };
+  const data = (): TownData => ({ zones, jobs, founded: OLD, items, folk: state.folk });
+  const town: Town = new Town(hall, owner, code, () => {}, undefined, {
+    onFolk: (text) => {
+      state.stored.push(text);
+      state.folk = decodeFolk(text);
+      town.sync(data(), 0);
+    },
+  });
+  town.sync(data(), 0);
+  return {
+    town,
+    state,
+    /** The database's record changes (another browser stored it). */
+    store(next: Folk) {
+      state.folk = next;
+      town.sync(data(), 0);
+    },
+  };
+}
+
+const byId = (town: Town, id: number) => town.snapshot().find((p) => p.id === id);
+
+describe('who was born when', () => {
+  it('is kept in a few characters a person, and read back', () => {
+    const f = founders(NOW);
+    expect(f.born).toEqual([NOW - 21 * HOUR, NOW - 15 * HOUR, NOW - 9 * HOUR, NOW - 3 * HOUR]);
+    const text = encodeFolk(f);
+    expect(text).toMatch(/^0(\.[0-9a-z]+){4}$/);
+    expect(text.length).toBeLessThan(30);
+    expect(decodeFolk(text)).toEqual(f);
+    const later = { first: 37, born: [NOW, NOW + 5, NOW + 3600] };
+    expect(decodeFolk(encodeFolk(later))).toEqual(later);
+    expect(nextId(later)).toBe(40);
+    for (const junk of ['', '0..1', '0.A', 'x'.repeat(9), 5, null]) expect(decodeFolk(junk)).toBeNull();
+  });
+
+  it('each lives about three days, give or take a tenth, the same in every browser', () => {
+    const lives = Array.from({ length: 200 }, (_, id) => lifeOf(hall.key, id));
+    expect(Math.min(...lives)).toBeGreaterThanOrEqual(LIFE * 0.9);
+    expect(Math.max(...lives)).toBeLessThanOrEqual(LIFE * 1.1);
+    expect(new Set(lives).size).toBeGreaterThan(150);
+    expect(lifeOf(hall.key, 7)).toBe(lives[7]);
+    expect(lifeOf('28_13', 7)).not.toBe(lives[7]);
+  });
+
+  it('counts the living, the grown-ups and the children, knows when that next changes, and drops the dead and gone', () => {
+    const f = founders(NOW);
+    f.born.push(NOW - HOUR);
+    expect(censusOf(f, hall.key, NOW)).toEqual({ living: 5, adults: 4, children: 1 });
+    // The child grows up two hours on.
+    expect(nextChange(f, hall.key, NOW)).toBe(NOW + 2 * HOUR);
+    expect(censusOf(f, hall.key, NOW + 2 * HOUR)).toEqual({ living: 5, adults: 5, children: 0 });
+    // The eldest dies, lies their time, and is dropped.
+    const death = f.born[0] + lifeOf(hall.key, 0);
+    expect(censusOf(f, hall.key, death).living).toBe(4);
+    expect(prune(f, hall.key, death + LIE - 1)).toBe(false);
+    expect(prune(f, hall.key, death + LIE)).toBe(true);
+    expect(f.first).toBe(1);
+    expect(f.born.length).toBe(4);
+    // Somebody always stays listed, to number the next one born.
+    const gone = founders(NOW - 30 * 24 * HOUR);
+    prune(gone, hall.key, NOW);
+    expect(gone.born.length).toBe(1);
+    expect(gone.first).toBe(3);
+  });
+
+  it('a couple has a child every two hours, two couples one every hour, while there is room', () => {
+    const f = founders(NOW);
+    // One couple: the youngest founder came three hours ago, so one is due at once, then two hours on.
+    expect(bear(f, NOW, NOW + 3 * HOUR, 1, 10, 4)).toBe(2);
+    expect(f.born.slice(4)).toEqual([NOW, NOW + BIRTH_EVERY]);
+    const g = founders(NOW);
+    expect(bear(g, NOW, NOW + 3 * HOUR, 2, 10, 4)).toBe(4);
+    expect(g.born.slice(4)).toEqual([NOW, NOW + HOUR, NOW + 2 * HOUR, NOW + 3 * HOUR]);
+    // Room for six: two are born.
+    const h = founders(NOW);
+    expect(bear(h, NOW, NOW + 10 * HOUR, 2, 6, 4)).toBe(2);
+    // No couple, no child.
+    expect(bear(founders(NOW), NOW, NOW + 10 * HOUR, 0, 10, 4)).toBe(0);
+  });
+
+  it('children are drawn smaller; the old whiter and whiter, the dead white', () => {
+    expect(sizeAt(0)).toBeCloseTo(0.55);
+    expect(sizeAt(GROW_UP / 2)).toBeGreaterThan(0.7);
+    expect(sizeAt(GROW_UP)).toBe(1);
+    expect(palenessAt(GROW_UP, LIFE)).toBe(0);
+    const pale = [0.25, 0.5, 0.75, 0.99].map((k) => palenessAt(GROW_UP + k * (LIFE - GROW_UP), LIFE));
+    expect(pale).toEqual([...pale].sort((a, b) => a - b));
+    expect(pale[0]).toBeLessThan(0.15);
+    expect(pale[3]).toBeGreaterThan(0.8);
+    expect(palenessAt(LIFE, LIFE)).toBe(1);
+  });
+});
+
+describe('births', () => {
+  it('a child is born in a home as soon as one is due, smaller, and takes no job', () => {
+    const { town, state } = folkTown(homesAnd(FOUR_HOMES, TWO_PLOTS), { transport: 5 }, founders(NOW));
+    let born: { inside: boolean; cell: number } | null = null;
+    let size = 1;
+    run(town, T0, 5, (now) => {
+      const child = byId(town, 4);
+      if (!child || born) return;
+      born = { inside: child.inside, cell: cellOfPoint(child.x, child.y) };
+      size = town.view(now).walkers[4].size;
+    });
+    // Stored at once, born the moment it was due.
+    expect(state.stored.length).toBe(1);
+    const record = decodeFolk(state.stored[0])!;
+    expect(record.born.length).toBe(5);
+    expect(record.born[4]).toBe(NOW);
+    expect(town.count).toBe(5);
+    expect(born).not.toBeNull();
+    expect(born!.inside).toBe(true);
+    expect(FOUR_HOMES.map(([col, row]) => at(col, row))).toContain(born!.cell);
+    expect(size).toBeLessThan(0.6);
+    // The grown-ups take the jobs, the child does not.
+    expect(byId(town, 4)!.job).toBe(UNEMPLOYED);
+    expect(town.snapshot().filter((p) => p.job === TRANSPORT).length).toBe(4);
+    // The next one comes an hour on (two couples), not before.
+    run(town, T0 + 5000, 5);
+    expect(state.stored.length).toBe(1);
+  });
+
+  it('a child grows up in three hours and takes a job then', () => {
+    const f = founders(NOW);
+    f.born.push(NOW - GROW_UP + 2);
+    const { town } = folkTown(homesAnd(FOUR_HOMES), { transport: 5 }, f, false);
+    run(town, T0, 1);
+    expect(byId(town, 4)!.job).toBe(UNEMPLOYED);
+    expect(town.view(T0 + 1000).walkers[4].size).toBeLessThan(1);
+    run(town, T0 + 1000, 4);
+    expect(town.view(T0 + 5000).walkers[4].size).toBe(1);
+    run(town, T0 + 5000, 5);
+    expect(byId(town, 4)!.want).toBe(TRANSPORT);
+  });
+
+  it('no child without two grown-ups living in homes, nor without room for one more, nor in anyone else’s browser', () => {
+    // No homes.
+    const homeless = folkTown(homesAnd([], TWO_PLOTS), null, founders(NOW));
+    run(homeless.town, T0, 5);
+    expect(homeless.state.stored).toEqual([]);
+    expect(homeless.town.count).toBe(4);
+    // Homes for the four, but no room for more.
+    const full = folkTown(homesAnd(FOUR_HOMES), null, founders(NOW));
+    run(full.town, T0, 5);
+    expect(full.state.stored).toEqual([]);
+    // Someone else's country: born only when its owner stores it.
+    const other = folkTown(homesAnd(FOUR_HOMES, TWO_PLOTS), null, founders(NOW), false);
+    run(other.town, T0, 5);
+    expect(other.state.stored).toEqual([]);
+    expect(other.town.count).toBe(4);
+    const next = founders(NOW);
+    next.born.push(NOW);
+    other.store(next);
+    run(other.town, T0 + 5000, 1);
+    expect(other.town.count).toBe(5);
+  });
+
+  it('the founders of a country nobody kept births for are listed as they arrive', () => {
+    const { town, state } = folkTown(null, null, null);
+    run(town, T0, 2);
+    expect(state.stored.length).toBe(1);
+    const record = decodeFolk(state.stored[0])!;
+    expect(record.first).toBe(0);
+    expect(record.born.length).toBe(4);
+    expect(censusOf(record, hall.key, NOW).adults).toBe(4);
+    expect(town.count).toBe(4);
+  });
+});
+
+describe('death', () => {
+  it('the old die and lie white where they fell for half an hour; what they carried goes down by them', () => {
+    // Logs to carry to a warehouse.
+    const items = noItems();
+    setThings(items, cellIndex(-4, 1), LOG, 9);
+    const zones = applyZones(null, hall, { col0: 994, row0: 504, col1: 995, row1: 505 }, WAREHOUSE, false, code)!;
+    const f = founders(NOW);
+    const { town, store } = folkTown(zones, { transport: 4 }, f, false, items);
+    let now = T0;
+    let carrier = -1;
+    for (let k = 0; k < 600 && carrier < 0; k++) {
+      now = run(town, now, 0.1);
+      carrier = town.snapshot().find((p) => p.load === LOG)?.id ?? -1;
+    }
+    expect(carrier).toBeGreaterThanOrEqual(0);
+    const logs = () => totalOf(town.view(now).items, LOG) + town.snapshot().filter((p) => p.load === LOG).length;
+    const before = logs();
+    const where = byId(town, carrier)!;
+    // Their time is up now.
+    const dead = { first: f.first, born: f.born.slice() };
+    dead.born[carrier] = Math.floor(now / 1000) - lifeOf(hall.key, carrier);
+    store(dead);
+    now = run(town, now, 0.1);
+    expect(byId(town, carrier)).toBeUndefined();
+    expect(town.count).toBe(3);
+    expect(logs()).toBe(before);
+    const bodies = town.view(now).dead;
+    expect(bodies.length).toBe(1);
+    expect(Math.hypot(bodies[0][0] - where.x, bodies[0][1] - where.y)).toBeLessThan(0.5);
+    // Still there 29 minutes on, gone after half an hour.
+    now = run(town, now + 29 * 60_000, 0.1);
+    expect(town.view(now).dead.length).toBe(1);
+    now = run(town, now + 60_000, 0.1);
+    expect(town.view(now).dead.length).toBe(0);
+  });
+
+  it('a country left with nobody gets four settlers', () => {
+    const { town, state } = folkTown(null, null, founders(NOW - 100 * HOUR));
+    run(town, T0, 3);
+    expect(state.stored.length).toBe(1);
+    const record = decodeFolk(state.stored[0])!;
+    // The dead and gone are dropped; the settlers are numbered on from them.
+    expect(record.first).toBe(4);
+    expect(record.born.length).toBe(4);
+    expect(censusOf(record, hall.key, NOW + 3).adults).toBe(4);
+    expect(town.snapshot().map((p) => p.id)).toEqual([4, 5, 6, 7]);
+  });
+
+  it('the page keeps everyone with their number', () => {
+    const f = founders(NOW - 100 * HOUR);
+    const { town } = folkTown(null, { transport: 2 }, f);
+    run(town, T0, 3);
+    const saved = town.state()!;
+    expect(saved.people.map((row) => row[9])).toEqual([4, 5, 6, 7]);
+  });
+});
+
+describe('while nobody watches', () => {
+  function away(zones: ZoneGrid, folk: Folk, seconds: number) {
+    return catchUp(
+      {
+        zones,
+        felled: null,
+        items: null,
+        staff: null,
+        jobs: { transport: 2 },
+        people: 4,
+        seed: 7,
+        grown: new Uint8Array(REACH_CELLS),
+        flat: () => true,
+        door: cellIndex(0, 2),
+        folk,
+        key: hall.key,
+        start: NOW,
+      },
+      seconds,
+    );
+  }
+  // Four homes for the founders, room for six more.
+  const town = () => homesAnd(FOUR_HOMES, [...TWO_PLOTS, [998, 508], [996, 508], [994, 508], [992, 508]]);
+
+  it('children are born as they are due while there is room, and grow up', () => {
+    const after = away(town(), founders(NOW), 24 * HOUR);
+    expect(after.changed.folk).toBe(true);
+    const f = after.folk!;
+    expect(f.first).toBe(0);
+    // Two couples: one child an hour, until the ten have room.
+    expect(f.born.slice(4)).toEqual([0, 1, 2, 3, 4, 5].map((h) => NOW + h * HOUR));
+    expect(censusOf(f, hall.key, NOW + 24 * HOUR)).toEqual({ living: 10, adults: 10, children: 0 });
+  });
+
+  it('the old die and the young are born in their place, for days on end, quickly', () => {
+    const started = performance.now();
+    const after = away(town(), founders(NOW), 7 * 24 * HOUR);
+    expect(performance.now() - started).toBeLessThan(2000);
+    const f = after.folk!;
+    // The founders are dead and gone, and dropped.
+    expect(f.first).toBeGreaterThanOrEqual(4);
+    expect(nextId(f)).toBeGreaterThan(20);
+    const end = NOW + after.seconds;
+    const c = censusOf(f, hall.key, end);
+    expect(c.living).toBeGreaterThan(4);
+    expect(c.living).toBeLessThanOrEqual(10);
+    // Reckoned to the end of the week, or to when nothing more changes before it.
+    expect(nextChange(f, hall.key, end)).toBeGreaterThan(end);
+  });
+
+  it('a big town grows for a week without the reckoning running out of time', () => {
+    // Sixty homes and two hundred plots, every other cell round the town hall.
+    const zones: ZoneGrid = new Uint8Array(ZONE_CELLS);
+    let homes = 0;
+    let plots = 0;
+    for (let dr = -16; dr <= 16; dr++) {
+      for (let dc = -16; dc <= 16; dc++) {
+        if ((Math.abs(dc) <= 3 && Math.abs(dr) <= 3) || (dc + dr) % 2) continue;
+        const i = zoneIndex(hall, hall.col + dc, hall.row + dr);
+        if (homes < 60) {
+          zones[i] = HOME;
+          homes++;
+        } else if (plots < 200) {
+          zones[i] = RESIDENTIAL;
+          plots++;
+        }
+      }
+    }
+    const started = performance.now();
+    const after = away(zones, founders(NOW), 7 * 24 * HOUR);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(after.seconds).toBeGreaterThan(6.9 * 24 * HOUR);
+    const c = censusOf(after.folk!, hall.key, NOW + after.seconds);
+    expect(c.living).toBeGreaterThan(200);
+    expect(c.living).toBeLessThanOrEqual(261);
+    expect(encodeFolk(after.folk!).length).toBeLessThan(2000);
+  });
+
+  it('settlers come to a country left with nobody', () => {
+    const after = away(homesAnd([]), founders(NOW), 4 * 24 * HOUR);
+    const f = after.folk!;
+    expect(f.first).toBeGreaterThanOrEqual(4);
+    const c = censusOf(f, hall.key, NOW + 4 * 24 * HOUR);
+    expect(c.living).toBe(4);
+    // Nobody with a home, so nobody born: only the four settlers after the founders.
+    expect(nextId(f)).toBe(8);
+  });
+
+  it('nobody is born or dies where the server keeps no births', () => {
+    const after = catchUp(
+      {
+        zones: town(),
+        felled: null,
+        items: null,
+        staff: null,
+        jobs: null,
+        people: 4,
+        seed: 7,
+        grown: new Uint8Array(REACH_CELLS),
+        flat: () => true,
+        door: cellIndex(0, 2),
+      },
+      24 * HOUR,
+    );
+    expect(after.folk).toBeNull();
+    expect(after.changed.folk).toBe(false);
+  });
+});

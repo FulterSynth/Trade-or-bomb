@@ -30,6 +30,24 @@ import {
 } from './crops';
 import { accepts, decodeItems, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS } from './items';
 import { copyGrove, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, noGrove, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
+import {
+  bear,
+  censusOf,
+  copyFolk,
+  couplesOf,
+  encodeFolk,
+  type Folk,
+  founders,
+  GROW_UP,
+  housingOf,
+  LIE,
+  lifeOf,
+  newSettlers,
+  nextId,
+  palenessAt,
+  prune,
+  sizeAt,
+} from './folk';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type Away, type CaughtUp, catchUp } from './offline';
 import {
@@ -90,7 +108,23 @@ import {
   wayTrees,
   zoneOf,
 } from './ways';
-import { BUILD_ROAD, BUILDING, CHOP_TREE, hashString, type Job, jobCounts, MINE_STONE, PACE, population, SOW_FIELD, TRANSPORT, UNEMPLOYED, WORKERS } from './work';
+import {
+  BASE_PEOPLE,
+  BUILD_ROAD,
+  BUILDING,
+  CHOP_TREE,
+  crowdSize,
+  hashString,
+  type Job,
+  jobCounts,
+  MINE_STONE,
+  PACE,
+  population,
+  SOW_FIELD,
+  TRANSPORT,
+  UNEMPLOYED,
+  WORKERS,
+} from './work';
 import {
   type Building,
   farmOf,
@@ -112,6 +146,7 @@ export {
   BUILD_ROAD,
   BUILDING,
   CHOP_TREE,
+  crowdSize,
   hashString,
   type Job,
   jobCounts,
@@ -244,6 +279,9 @@ export interface Walker {
   inside: number;
   /** How high they are in their step (0–1), while they walk. */
   bob: number;
+  /** How big they are drawn (a child is smaller, see sizeAt), and how white with age (0–1, see palenessAt). */
+  size: number;
+  pale: number;
 }
 
 /** A home being built, or waiting for builders: where, how big, how far along. */
@@ -291,6 +329,8 @@ export interface TownView {
   felling: Map<number, Felling>;
   /** Boulders being mined, by cell of the map. */
   mining: Map<number, Mining>;
+  /** The dead lying where they fell (cells, as `walkers`). */
+  dead: Point[];
 }
 
 /** A tree being felled: how far along (0–1), and how many trees stand on its cell (it is the last of them, see treesOn). */
@@ -404,6 +444,11 @@ interface Person {
   loops: number;
   worked: boolean;
   alpha: number;
+  /** When they were born (server seconds; -Infinity while nobody's births are kept, see folk.ts) and how long they live (seconds). */
+  born: number;
+  life: number;
+  /** Their place in the list of people this step. */
+  k: number;
 }
 
 /** A piece of work on the ground as it goes. */
@@ -437,6 +482,8 @@ export interface TownData {
   dug?: Uint8Array | null;
   /** Workers wanted in each working building's slots, by its north-west cell. */
   staff?: Map<number, number> | null;
+  /** Who was born when (see folk.ts): undefined where the server keeps none (nobody is born or dies then), null when none is kept yet. */
+  folk?: Folk | null;
   /** What lies on each cell (undefined: not known yet; null: nothing anywhere). */
   items?: Items | null;
   /** Changes when the owner's browser has to take up the stored things again (after catching up on time away). */
@@ -471,6 +518,8 @@ export interface TownHooks {
   onCrops?: (crops: string) => void;
   /** What the foresters planted, in the database's form. */
   onGrove?: (grove: string) => void;
+  /** Children were born (or the founders came), in the database's form (see folk.ts): stored at once. */
+  onFolk?: (folk: string) => void;
   /** Takes up what the database has now (what was just stored included), as between two frames: while time away is lived through. */
   refresh?: () => void;
   /** Time away was lived through (seconds), to tell the player. */
@@ -491,7 +540,7 @@ export interface TownState {
   /** When it was taken (server milliseconds), and when the country was founded (so a new country never takes up an old one's). */
   at: number;
   founded: number | null;
-  /** Per person by id: x, y, the way they face (dx, dy), job, job given, what they carry, the building they are in (or NOWHERE), the workplace whose slot they fill. */
+  /** Per person: x, y, the way they face (dx, dy), job, job given, what they carry, the building they are in (or NOWHERE), the workplace whose slot they fill, and their number (pages from before people were born and died kept them in order instead). */
   people: number[][];
   /** Work under way on the ground: share done by site. */
   sites: [string, number][];
@@ -537,7 +586,26 @@ const NO_WOODS: Woods = { grown: () => 0, felled: () => {} };
  * get stored, through `onComplete`, `woods` and `hooks`.
  */
 export class Town {
+  /** Everyone alive, in the order they were born (by number). */
   private people: Person[] = [];
+  /**
+   * Who was born when (see folk.ts), as this browser has it (the owner's
+   * own children in it at once), and the database's as last taken up; when
+   * anyone next comes, grows up or dies (server seconds), to look again then;
+   * the owner's browser: when births were last looked at, and the time now.
+   */
+  private folk: Folk | null = null;
+  private folkSeen: Folk | null | undefined = undefined;
+  private folkDue = -Infinity;
+  private bornAt = -Infinity;
+  private nowSec = 0;
+  /** The dead lying where they fell, until when (server seconds). */
+  private corpses: { id: number; x: number; y: number; until: number }[] = [];
+  /** Room for people (see housingOf), worked out for the zones of `housingVersion`. */
+  private housed = { homes: 0, room: 0 };
+  private housingVersion = -1;
+  /** What the page kept of each person, by number (see TownState.people). */
+  private resumeRows: Map<number, number[]> | null = null;
   private data: TownData = { zones: null, jobs: null, founded: null };
   private ground: Ground;
   /** Trees were felled or things moved: the ground is worked out again before the next step (ways already planned stay). */
@@ -707,6 +775,7 @@ export class Town {
     fells: [] as Felling[],
     mining: new Map<number, Mining>(),
     mines: [] as Mining[],
+    dead: [] as Point[],
   };
   /** People by square: the first in each, and the next in the same one. */
   private readonly head = new Int32Array(BUCKETS * BUCKETS);
@@ -801,12 +870,22 @@ export class Town {
         if (k >= 0) this.fields.get(layout.buildings[k].anchor)?.push(i);
       }
     }
+    this.planWork();
+  }
+
+  /**
+   * The work to be done on the ground as it is now, homes for everyone
+   * among it (children too: everyone needs a cell of home); work under way
+   * keeps what was done on it. Planned again when the zones change, and
+   * when people are born or die.
+   */
+  private planWork(): void {
     // Homes under way, or with logs brought for them, stay where they are.
     const going = [...this.sites.values()].filter((s) => s.kind === 'home' && (s.progress > 0 || this.brought(s)));
     const plans = planSites(
-      zones,
-      layout,
-      population(),
+      this.data.zones,
+      this.layout,
+      this.headcount(),
       (i) => this.ground.cost[i] > 0,
       this.treesFn,
       hashString(this.hall.key),
@@ -1428,10 +1507,15 @@ export class Town {
     // The same objects every frame, filled in afresh: a view is drawn at once and not kept.
     const walkers = this.walkers;
     const n = this.people.length;
+    const now = nowMs / 1000;
     for (let k = 0; k < n; k++) {
       const p = this.people[k];
       const moving = p.doing.kind === 'walk' && p.speed > 0.05;
-      const w = (walkers[k] ??= { x: 0, y: 0, job: p.job, load: 0, work: false, alpha: 0, inside: 0, bob: 0 });
+      const w = (walkers[k] ??= { x: 0, y: 0, job: p.job, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0 });
+      // Children are smaller, and everyone whitens with age.
+      const age = now - p.born;
+      w.size = age < GROW_UP ? sizeAt(age) : 1;
+      w.pale = p.born > -Infinity ? palenessAt(age, p.life) : 0;
       w.x = p.x + p.ox + p.cx;
       w.y = p.y + p.oy + p.cy;
       w.job = p.job;
@@ -1495,10 +1579,21 @@ export class Town {
       it.rocks = rocks;
       mining.set(mapCell(dc, dr), it);
     }
+    // The dead, where they lie.
+    const dead = this.shown.dead;
+    let c = 0;
+    for (const body of this.corpses) {
+      if (body.until <= now) continue;
+      const at = (dead[c++] ??= [0, 0]);
+      at[0] = body.x;
+      at[1] = body.y;
+    }
+    dead.length = c;
     return {
       walkers,
       progress,
       homeSites,
+      dead,
       jeep: this.jeepView(nowMs),
       door: this.ground.door.side,
       items: this.stock.items,
@@ -1519,6 +1614,33 @@ export class Town {
   /** How many people live here now. */
   get count(): number {
     return this.people.length;
+  }
+
+  /** How many people live here now, and how many of them are grown up (they take jobs) or still children. */
+  census(): { living: number; adults: number; children: number } {
+    let children = 0;
+    for (const p of this.people) if (!this.grown(p)) children++;
+    return { living: this.people.length, adults: this.people.length - children, children };
+  }
+
+  /** Whether people here are born, grow old and die: the server keeps who was born when (and the game is not tried out with a fixed crowd). */
+  get folkOn(): boolean {
+    return this.data.folk !== undefined && crowdSize() === null;
+  }
+
+  /** Who was born when, as this browser has it (see folk.ts); null when nothing is kept. */
+  get folkState(): Folk | null {
+    return this.folk;
+  }
+
+  /** Whether someone is grown up, and takes a job. */
+  private grown(p: Person): boolean {
+    return this.nowSec - p.born >= GROW_UP;
+  }
+
+  /** How many people there are, children too (everyone needs a cell of home): as many as live here, or the founders while nobody's births are kept. */
+  private headcount(): number {
+    return this.folkOn ? (this.folk ? this.people.length : Math.max(this.people.length, BASE_PEOPLE)) : population();
   }
 
   /** Who lives in the home at `anchor`, and how many of them are in it now. */
@@ -1646,7 +1768,9 @@ export class Town {
         since = saved.at;
         this.scatterDue = false;
       } else this.resumeData = null;
-      this.goOn(Math.max(Math.min(GAP_SECONDS, gap), since !== null ? (nowMs - since) / 1000 : 0), nowMs);
+      const seconds = Math.max(Math.min(GAP_SECONDS, gap), since !== null ? (nowMs - since) / 1000 : 0);
+      if (this.folkOn) this.startFolk(nowMs / 1000 - seconds);
+      this.goOn(seconds, nowMs);
       this.clockAt = this.clock;
       this.hooks.onClock?.();
       return true;
@@ -1654,6 +1778,23 @@ export class Town {
     if (gap <= GAP_SECONDS) return false;
     this.goOn(gap, nowMs);
     return true;
+  }
+
+  /**
+   * The owner's browser, about to live through the time since `at` (server
+   * seconds): who was born when as stored, or the founders (arriving then)
+   * when nothing is kept yet; children are born from then on.
+   */
+  private startFolk(at: number): void {
+    const stored = this.data.folk ?? null;
+    this.folkSeen = stored;
+    if (stored && (!this.folk || nextId(stored) >= nextId(this.folk))) this.folk = copyFolk(stored);
+    if (!this.folk) {
+      this.folk = founders(at);
+      this.hooks.onFolk?.(encodeFolk(this.folk));
+    }
+    this.folkDue = -Infinity;
+    this.bornAt = at;
   }
 
   /**
@@ -1666,7 +1807,7 @@ export class Town {
   private goOn(seconds: number, nowMs: number): void {
     const live = seconds <= LIVE_AWAY ? seconds : LIVE_TAIL;
     if (seconds - live > 1) {
-      this.catchUp(seconds - live);
+      this.catchUp(seconds - live, nowMs / 1000 - seconds);
       this.hooks.refresh?.();
     }
     const started = performance.now();
@@ -1678,7 +1819,7 @@ export class Town {
       this.hooks.refresh?.();
       if (performance.now() - started > LIVE_AWAY_MS) break;
     }
-    if (left > 1) this.catchUp(left);
+    if (left > 1) this.catchUp(left, nowMs / 1000 - left);
     if (seconds >= 1) this.hooks.onAway?.(seconds);
   }
 
@@ -1742,8 +1883,8 @@ export class Town {
     return out;
   }
 
-  /** Works out what got done in `seconds` while nobody watched, and starts everyone afresh on the country as it is now. */
-  private catchUp(seconds: number): void {
+  /** Works out what got done in `seconds` from `from` (server seconds) while nobody watched, and starts everyone afresh on the country as it is now. */
+  private catchUp(seconds: number, from: number): void {
     const felled = new Uint8Array(REACH_CELLS);
     if (this.data.felled) felled.set(this.data.felled.subarray(0, REACH_CELLS));
     for (const [i, cut] of this.cuts) felled[i] = Math.max(felled[i], Math.min(4, cut.base + cut.n));
@@ -1757,7 +1898,7 @@ export class Town {
         items: this.stock.items,
         staff: this.data.staff ?? null,
         jobs: this.data.jobs,
-        people: population(),
+        people: this.headcount(),
         seed: hashString(this.hall.key),
         grown: this.awayGrown(),
         flat: (i) => this.flat[i] === 1,
@@ -1775,11 +1916,25 @@ export class Town {
         mixed: this.data.mixed === true,
         grove: this.groveOn ? this.grove : undefined,
         dug: this.groveOn ? this.awayDug() : undefined,
+        folk: this.folkOn && this.folk ? this.folk : undefined,
+        key: this.hall.key,
+        start: from,
       },
       seconds,
     );
+    // Children are born from where the reckoning got to on.
+    if (this.folkOn) this.bornAt = Math.max(this.bornAt, from + seconds);
     const changed = after.changed;
-    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug) return;
+    if (changed.folk && after.folk) {
+      // Stored with the rest of the catching up; everyone comes and goes as it has it in a moment.
+      this.folk = after.folk;
+      this.folkDue = -Infinity;
+    }
+    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug) {
+      // Only children born (or settlers come): stored by themselves.
+      if (changed.folk && after.folk) this.hooks.onFolk?.(encodeFolk(after.folk));
+      return;
+    }
     if (changed.grove && after.grove) {
       // Stored with the rest of the catching up.
       this.grove = after.grove;
@@ -1894,27 +2049,40 @@ export class Town {
 
   /** Brings in the founders as they arrive, has people take on the jobs they are given, and sends workers to the farms that want them. */
   private settle(nowMs: number): void {
-    const target = population();
+    this.nowSec = nowMs / 1000;
     const t = this.data.founded === null ? Infinity : (nowMs - this.data.founded) / 1000;
     let added = false;
     // People to be put back where the page left them come once the country's data is in, straight there.
     const holding = this.resumeState() !== null && !this.caught;
-    for (let id = this.people.length; id < target && !holding; id++) {
-      const p = this.spawn(id, t);
-      if (!p) break;
-      this.people.push(p);
-      added = true;
+    if (this.folkOn) {
+      // Born, grown up and dead as the record has it.
+      if (!holding && this.liveOn(this.nowSec, t)) added = true;
+    } else {
+      for (let id = this.people.length; id < population() && !holding; id++) {
+        const p = this.spawn(id, t);
+        if (!p) break;
+        this.people.push(p);
+        added = true;
+      }
     }
-    if (this.caught && this.resumeData) this.resumeData = null;
+    if (this.caught && this.resumeData) {
+      this.resumeData = null;
+      this.resumeRows = null;
+    }
     if (added) {
-      this.house();
+      this.reindex();
+      // Homes for everyone (more or fewer of them now), and who lives where.
+      if (this.folkOn) this.planWork();
+      else this.house();
       this.unsettled = true;
     }
+    if (this.corpses.length && this.corpses.some((body) => body.until <= this.nowSec)) this.corpses = this.corpses.filter((body) => body.until > this.nowSec);
     // Jobs and slots change rarely: shared out again when they do, and once a second besides.
     if (!this.unsettled && this.clock < this.settleAt) return;
     this.unsettled = false;
     this.settleAt = this.clock + 1;
-    this.assign(jobCounts(target, this.data.jobs));
+    // Only the grown-ups take jobs.
+    this.assign(jobCounts(this.census().adults, this.data.jobs));
     this.staffing();
     for (const p of this.people) {
       if (p.want === p.seen) continue;
@@ -1944,6 +2112,183 @@ export class Town {
   }
 
   /**
+   * Brings the people in line with who was born when (see folk.ts), at `now`
+   * (server seconds; `t` seconds since the founding): the owner's browser
+   * has children born first, as they are due. True when anyone came or went.
+   */
+  private liveOn(now: number, t: number): boolean {
+    const stored = this.data.folk ?? null;
+    if (stored !== this.folkSeen) {
+      this.folkSeen = stored;
+      // The database's, unless this browser's own is further on (its children not stored yet).
+      if (stored && (!this.folk || nextId(stored) >= nextId(this.folk))) this.folk = copyFolk(stored);
+      this.folkDue = -Infinity;
+    }
+    if (this.owner && this.caught && this.folk && now - this.bornAt >= 1) this.births(now);
+    if (now < this.folkDue) return false;
+    return this.reconcile(now, t);
+  }
+
+  /**
+   * The owner's browser: the children born since births were last looked
+   * at, one whenever one was due (couples living in homes, room in the
+   * residential zone); settlers to a country left with nobody. Stored at once.
+   */
+  private births(now: number): void {
+    const f = this.folk!;
+    const from = this.bornAt;
+    this.bornAt = now;
+    const c = censusOf(f, this.hall.key, now);
+    if (c.living) {
+      const { homes, room } = this.housing();
+      if (!bear(f, from, now, couplesOf(c.adults, homes), room, c.living)) return;
+    } else newSettlers(f, now);
+    prune(f, this.hall.key, now);
+    this.folkDue = -Infinity;
+    this.hooks.onFolk?.(encodeFolk(f));
+  }
+
+  /** Room for people in the country as it is now (see housingOf). */
+  private housing(): { homes: number; room: number } {
+    if (this.housingVersion !== this.version) {
+      this.housingVersion = this.version;
+      this.housed = housingOf(this.data.zones, this.layout, (i) => this.ground.cost[i] > 0);
+    }
+    return this.housed;
+  }
+
+  /**
+   * Everyone listed who is alive at `now` is here, in the order they were
+   * born: those new come (the founders from the jeep, a child just born out
+   * of a home, anyone else from where the page left them or the town hall),
+   * and those whose time is up die. True when anyone came or went.
+   */
+  private reconcile(now: number, t: number): boolean {
+    const f = this.folk;
+    let changed = false;
+    this.unsettled = true;
+    if (!f) {
+      // Nothing kept yet: the founders, as before.
+      for (let id = this.people.length; id < BASE_PEOPLE; id++) {
+        const p = this.spawn(id, t);
+        if (!p) break;
+        this.people.push(p);
+        changed = true;
+      }
+      // Looked at again once the record comes, or while some are still in the jeep.
+      this.folkDue = this.people.length < BASE_PEOPLE ? -Infinity : Infinity;
+      return changed;
+    }
+    const key = this.hall.key;
+    const out: Person[] = [];
+    const before = this.people;
+    let j = 0;
+    let next = Infinity;
+    for (let k = 0; k < f.born.length; k++) {
+      const id = f.first + k;
+      // Anyone here no longer listed (the record began again) is gone, without a trace.
+      while (j < before.length && before[j].id < id) {
+        this.gone(before[j++]);
+        changed = true;
+      }
+      const p = j < before.length && before[j].id === id ? before[j++] : null;
+      const born = f.born[k];
+      const life = lifeOf(key, id);
+      if (born > now) {
+        // Not born yet here (the owner's clock is a little ahead).
+        if (p) {
+          this.gone(p);
+          changed = true;
+        }
+        next = Math.min(next, born);
+        continue;
+      }
+      if (now >= born + life) {
+        if (p) {
+          this.die(p, born + life + LIE);
+          changed = true;
+        }
+        continue;
+      }
+      next = Math.min(next, born + life, born + GROW_UP > now ? born + GROW_UP : Infinity);
+      if (p) {
+        p.born = born;
+        p.life = life;
+        out.push(p);
+        continue;
+      }
+      const q = this.spawn(id, t, born);
+      if (!q) {
+        // Still in the jeep: looked at again in a moment.
+        next = -Infinity;
+        continue;
+      }
+      q.born = born;
+      q.life = life;
+      out.push(q);
+      changed = true;
+    }
+    while (j < before.length) {
+      this.gone(before[j++]);
+      changed = true;
+    }
+    this.people = out;
+    this.folkDue = next;
+    return changed;
+  }
+
+  /** Someone no longer listed leaves without a trace: whatever they were at is let go. */
+  private gone(p: Person): void {
+    this.release(p);
+    for (const [cell, id] of this.plants) if (id === p.id) this.plants.delete(cell);
+    for (const [cell, id] of this.digs) if (id === p.id) this.digs.delete(cell);
+  }
+
+  /**
+   * Someone's time is up: whatever they were at is let go, what they carry
+   * goes down by them, and they lie where they fell (out of the door of the
+   * building they were in, so they can be seen) until `until`.
+   */
+  private die(p: Person, until: number): void {
+    this.gone(p);
+    let x = p.x + p.ox + p.cx;
+    let y = p.y + p.oy + p.cy;
+    if (depthIn(HALL_BOX, 0, 0, p.x, p.y) > 0) [x, y] = this.ground.door.out;
+    else if (this.depth(p.x, p.y) > 0) {
+      const b = this.builtAt(cellOfPoint(p.x, p.y));
+      if (b) [x, y] = frontOf(b);
+    }
+    if (p.load) {
+      const cell = this.stock.dropNear(x, y, p.load, this.blockFn);
+      if (cell >= 0 && this.stock.put(cell, p.load, x, y)) this.moved(cell);
+      p.load = 0;
+    }
+    if (until > this.nowSec) this.corpses.push({ id: p.id, x, y, until });
+  }
+
+  /** The home a child is born in: the one where most grown-ups live (at least two), or any home. */
+  private birthHome(): Building | null {
+    const grown = new Map<number, number>();
+    for (const p of this.people) if (p.home !== HALL && this.grown(p)) grown.set(p.home, (grown.get(p.home) ?? 0) + 1);
+    let best: Building | null = null;
+    let most = 1;
+    for (const h of this.homes) {
+      const n = grown.get(h.anchor) ?? 0;
+      if (n > most) {
+        most = n;
+        best = h;
+      }
+    }
+    return best ?? this.homes[0] ?? null;
+  }
+
+  /** Everyone's place in the list, after people came or went (what was worked out by place is worked out afresh). */
+  private reindex(): void {
+    this.people.forEach((p, k) => (p.k = k));
+    this.slows.fill(1);
+  }
+
+  /**
    * What to keep of the owner's people and their work when the page closes:
    * everyone where they are, what they carry and what lies where, at the
    * moment the town was last stepped to. Null until it ran with all its data.
@@ -1955,7 +2300,7 @@ export class Town {
       v: 1,
       at: Math.round(this.lastMs),
       founded: this.data.founded,
-      people: this.people.map((p) => [r(p.x), r(p.y), r(p.dx), r(p.dy), p.job, p.want, p.load, p.doing.kind === 'inside' ? p.doing.building : NOWHERE, p.farm]),
+      people: this.people.map((p) => [r(p.x), r(p.y), r(p.dx), r(p.dy), p.job, p.want, p.load, p.doing.kind === 'inside' ? p.doing.building : NOWHERE, p.farm, p.id]),
       sites: [...this.sites].filter(([, site]) => site.progress > 0).map(([key, site]) => [key, r(site.progress)]),
       items: encodeItems(this.stock.items),
       crops: encodeCrops(this.crops, this.data.zones),
@@ -1988,6 +2333,19 @@ export class Town {
       out.push(row);
     }
     return out;
+  }
+
+  /** What the page kept of person `id` when it last closed, if anything. */
+  private resumeRow(id: number): number[] | null {
+    const saved = this.resumeData;
+    if (!saved) return null;
+    if (!this.resumeRows) {
+      const rows = new Map<number, number[]>();
+      // Kept with their numbers; pages from before people were born and died kept them in order.
+      saved.people.forEach((row, k) => rows.set(row.length > 9 ? row[9] : k, row));
+      this.resumeRows = rows;
+    }
+    return this.resumeRows.get(id) ?? null;
   }
 
   /** What the page kept when it last closed, looked at once, if the owner's people are to carry on from it. */
@@ -2118,6 +2476,8 @@ export class Town {
     const need = counts.slice();
     const free: Person[] = [];
     for (const p of this.people) {
+      // Children have no job (they never had one): they take one once grown up.
+      if (!this.grown(p)) continue;
       if (need[p.want] > 0) need[p.want]--;
       else free.push(p);
     }
@@ -2214,8 +2574,13 @@ export class Town {
     }
   }
 
-  /** A founder, or null while they are still in the jeep. Without a jeep they are in the town hall from the start. */
-  private spawn(id: number, t: number): Person | null {
+  /**
+   * Someone who comes (born at `born`, server seconds, when that is kept):
+   * where the page left them; a founder from the jeep (null while they are
+   * still in it); a child just born in the home they were born in; anyone
+   * else in the town hall. Each comes out in a moment.
+   */
+  private spawn(id: number, t: number, born = -Infinity): Person | null {
     const p: Person = {
       id,
       job: UNEMPLOYED,
@@ -2247,16 +2612,20 @@ export class Town {
       loops: 0,
       worked: false,
       alpha: 1,
+      born,
+      life: Infinity,
+      k: this.people.length,
     };
-    const saved = this.resumeData?.people[id];
+    const saved = this.resumeRow(id);
     if (saved && this.caught) {
       this.putBack(p, saved);
       return p;
     }
     const exit = this.jeep ? this.jeep.exits[id] : null;
     if (!exit || t > exit.t + 6) {
-      [p.x, p.y] = this.takeSpot(p, HALL);
-      p.doing = { kind: 'inside', building: HALL, until: this.clock + this.rand() * 5 };
+      const home = this.nowSec - born < 60 ? this.birthHome() : null;
+      [p.x, p.y] = this.takeSpot(p, home ? home.anchor : HALL);
+      p.doing = { kind: 'inside', building: p.place, until: this.clock + (home ? 3 : 0) + this.rand() * 5 };
       return p;
     }
     if (t < exit.t && !this.skipped) return null;
@@ -2589,7 +2958,7 @@ export class Town {
     // Easing off over the last few steps, and speeding up gently from a standstill.
     target *= Math.min(1, 0.35 + this.toGo(p, walk) / 0.5);
     // Slower, or waiting, for whoever is in the way (see steer).
-    const slow = this.slows[p.id] ?? 1;
+    const slow = this.slows[p.k] ?? 1;
     target *= slow;
     p.speed += (target - p.speed) * Math.min(1, h * 5);
     // Creeping on at the least, unless they wait for someone.
@@ -2649,6 +3018,7 @@ export class Town {
     this.head.fill(-1);
     for (let i = 0; i < n; i++) {
       const p = this.people[i];
+      p.k = i;
       const depth = (this.depths[i] = this.depth(p.x, p.y));
       const x = (this.posX[i] = p.x + p.ox + p.cx);
       const y = (this.posY[i] = p.y + p.oy + p.cy);
@@ -2796,7 +3166,7 @@ export class Town {
         k = 1;
         if (p.held > patience + 1.5) p.held = 0;
       }
-      this.slows[p.id] = k;
+      this.slows[i] = k;
       want = Math.max(-room, Math.min(room, want));
       // No room (a doorway): straight onto the line they walk.
       p.side = Math.max(-room, Math.min(room, p.side));
@@ -4172,6 +4542,8 @@ export interface SimHooks {
   dig?: (hallKey: string, index: number, trees: number) => void;
   /** What the foresters planted round a hall changed (its database string). */
   grove?: (hallKey: string, grove: string) => void;
+  /** Children were born in a hall's country, or its founders came (who was born when, its database string, see folk.ts). */
+  folk?: (hallKey: string, folk: string) => void;
   /** Things were moved about. */
   items?: (hallKey: string, items: Items) => void;
   /** The work is done up to now. */
@@ -4227,6 +4599,7 @@ export class Sim {
           saved: () => hooks.saved?.(hall.key) ?? null,
           onCrops: (crops) => hooks.crops?.(hall.key, crops),
           onGrove: (grove) => hooks.grove?.(hall.key, grove),
+          onFolk: (folk) => hooks.folk?.(hall.key, folk),
           refresh: () => {
             const now = hooks.data?.(hall.key);
             if (now) made.sync(now.data, now.land);
@@ -4263,7 +4636,8 @@ function validState(s: TownState): boolean {
   if (!Array.isArray(s.people) || !Array.isArray(s.sites) || typeof s.items !== 'string') return false;
   // People may be out on the road, anywhere on the map.
   for (const q of s.people) {
-    if (!Array.isArray(q) || q.length !== 9) return false;
+    if (!Array.isArray(q) || (q.length !== 9 && q.length !== 10)) return false;
+    if (q.length === 10 && !(Number.isInteger(q[9]) && q[9] >= 0)) return false;
     const [x, y, dx, dy, job, want, load, place, farm] = q;
     if (!ok(x, -GRID_COLS, GRID_COLS) || !ok(y, -GRID_ROWS, GRID_ROWS) || !ok(dx, -1.01, 1.01) || !ok(dy, -1.01, 1.01)) return false;
     if (!ok(job, 0, 3) || !ok(want, 0, 3) || !(load === 0 || KNOWN_ITEMS.includes(load)) || !ok(place, NOWHERE, ZONE_CELLS - 1) || !ok(farm, -1, ZONE_CELLS - 1)) return false;
