@@ -5,7 +5,7 @@ import { inDisc, wrapDx } from './territory';
 // homes (residential) or for shops and offices (commercial), plans roads and
 // farms, and marks fields by its farms. Each town hall keeps one grid of the
 // square around it, a byte per cell, stored in the database as a string of
-// one character per cell (zones/<uid>/<hall key>): '0'-'9', then 'a'-'n'.
+// one character per cell (zones/<uid>/<hall key>): '0'-'9', then 'a'-'z'.
 // People tread planned road into road as they walk it; builders fell the
 // trees where something is to stand, put up homes on residential plots and
 // build planned farms and sawmills; a farm's workers till its fields and sow
@@ -14,7 +14,8 @@ import { inDisc, wrapDx } from './territory';
 // stands where.
 //
 // A building that takes more than one cell is stored at its north-west cell
-// (its anchor), whose kind says its shape; its other cells are parts.
+// (its anchor), whose kind says its shape (and for a home what wood it was
+// built of); its other cells are parts.
 
 /** What a cell holds: see the constants below (0 none). */
 export type ZoneKind = number;
@@ -49,8 +50,17 @@ export const WAREHOUSE = 21;
 /** A tilled field marked to be sown, and a sown one. */
 export const FIELD_TO_SOW = 22;
 export const FIELD_SOWN = 23;
-/** How many kinds there are: the database takes '0'-'9' and 'a'-'n'. */
-export const ZONE_KINDS = 24;
+/**
+ * Homes built of logs, by their anchor: of oak, fir and palm (the order of
+ * WOODS in items.ts), each of the four shapes above in their order. Homes of
+ * the kinds above went up before homes took logs, and look the way of their
+ * land.
+ */
+export const HOME_OF_WOOD = 24;
+/** Woods a home can be built of. */
+export const HOME_WOODS = 3;
+/** How many kinds there are: the database takes '0'-'9' and 'a'-'z'. */
+export const ZONE_KINDS = 36;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
 export const FIELD_REACH = 3;
 /** How far from its sawmill (in cells beyond its own cells) its workers fell trees. */
@@ -71,8 +81,9 @@ const HALF = (HALL_SIZE - 1) / 2;
 
 /** Whether a cell kind is road, built or planned. */
 export const isRoad = (kind: number) => kind === ROAD || kind === ROAD_PLAN;
-/** Whether a cell is part of a home (its anchor or another of its cells). */
-export const isHome = (kind: number) => kind >= HOME && kind <= HOME_PART;
+/** Whether a cell kind is a home's anchor, and whether it is part of a home (its anchor or another of its cells). */
+export const isHomeAnchor = (kind: number) => (kind >= HOME && kind <= HOME_BIG) || (kind >= HOME_OF_WOOD && kind < HOME_OF_WOOD + 4 * HOME_WOODS);
+export const isHome = (kind: number) => kind === HOME_PART || isHomeAnchor(kind);
 /** Whether a cell is part of a farm, planned or built (a farm's other cells are shared with sawmills). */
 export const isFarm = (kind: number) => (kind >= FARM_PLAN_WIDE && kind <= FARM_TALL_WORKED) || kind === FARM_PART;
 export const isField = (kind: number) => kind === FIELD || kind === FIELD_TILLED || kind === FIELD_TO_SOW || kind === FIELD_SOWN;
@@ -119,13 +130,25 @@ export function treeMask(grid: ZoneGrid | null | undefined): Uint8Array {
 /** Whether trees still stand on cell `i` until felled, by a mask from treeMask. */
 export const keepsTrees = (mask: Uint8Array, i: number) => mask.length === 0 || mask[i] === 1;
 
-/** Cells across and down of a home of a kind (its anchor), and the kind of a home of a size. */
+/** Home shapes in the order of their kinds: 1 × 1, 2 × 1, 1 × 2, 2 × 2. */
+const HOME_SHAPES: [number, number][] = [
+  [1, 1],
+  [2, 1],
+  [1, 2],
+  [2, 2],
+];
+/** Cells across and down of a home of a kind (its anchor). */
 export function homeSize(kind: number): [number, number] {
-  return kind === HOME_WIDE ? [2, 1] : kind === HOME_TALL ? [1, 2] : kind === HOME_BIG ? [2, 2] : [1, 1];
+  const shape = kind >= HOME_OF_WOOD ? (kind - HOME_OF_WOOD) % 4 : kind - HOME;
+  return HOME_SHAPES[shape] ?? [1, 1];
 }
-export function homeKind(w: number, h: number): number {
-  return w === 2 ? (h === 2 ? HOME_BIG : HOME_WIDE) : h === 2 ? HOME_TALL : HOME;
+/** The kind of a home of a size, built of a wood (1 oak, 2 fir, 3 palm; 0 for homes from before homes took logs). */
+export function homeKind(w: number, h: number, wood = 0): number {
+  const shape = w === 2 ? (h === 2 ? 3 : 1) : h === 2 ? 2 : 0;
+  return wood >= 1 && wood <= HOME_WOODS ? HOME_OF_WOOD + (wood - 1) * 4 + shape : HOME + shape;
 }
+/** The wood a home (by its anchor's kind) was built of: 1 oak, 2 fir, 3 palm, 0 none known. */
+export const homeWood = (kind: number) => (kind >= HOME_OF_WOOD && kind < HOME_OF_WOOD + 4 * HOME_WOODS ? Math.floor((kind - HOME_OF_WOOD) / 4) + 1 : 0);
 /** Cells across and down of a farm: 3 × 2 lying wide, 2 × 3 standing tall. */
 export const farmSize = (wide: boolean): [number, number] => (wide ? [3, 2] : [2, 3]);
 const farmWide = (kind: number) => kind === FARM_PLAN_WIDE || kind === FARM_WIDE || kind === FARM_WIDE_WORKED;
@@ -163,14 +186,15 @@ export function encodeZones(grid: ZoneGrid): string {
 
 /**
  * A grid from its database string; null when the string is not one. A
- * kind this version does not know yet (from a newer one) reads as empty.
+ * kind this version does not know yet (from a newer one: a letter past the
+ * known ones, or a capital) reads as empty.
  */
 export function decodeZones(text: unknown): ZoneGrid | null {
   if (typeof text !== 'string' || text.length !== ZONE_CELLS) return null;
   const grid = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const c = text.charCodeAt(i);
-    const v = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c < 87 + ZONE_KINDS ? c - 87 : c >= 97 && c <= 122 ? 0 : -1;
+    const v = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c < 87 + ZONE_KINDS ? c - 87 : (c >= 97 && c <= 122) || (c >= 65 && c <= 90) ? 0 : -1;
     if (v < 0) return null;
     grid[i] = v;
   }
@@ -205,6 +229,8 @@ export interface Building {
   planned: boolean;
   /** A farm given its worker the old way (before slots): one worker unless its slots say otherwise. */
   worked: boolean;
+  /** A home: the wood it was built of (see homeWood; 0 none known). */
+  wood?: number;
   cells: number[];
 }
 
@@ -257,9 +283,10 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
     const kind = grid[i];
     const x = i % ZONE_SIDE;
     const base = { anchor: i, dc: x - TERRITORY_RADIUS, dr: (i - x) / ZONE_SIDE - TERRITORY_RADIUS, planned: false, worked: false };
-    if (kind >= HOME && kind <= HOME_BIG) {
+    if (isHomeAnchor(kind)) {
       const [w, h] = homeSize(kind);
-      if (!take({ ...base, kind: 'home', w, h }, HOME_PART)) take({ ...base, kind: 'home', w: 1, h: 1 }, HOME_PART);
+      const wood = homeWood(kind);
+      if (!take({ ...base, kind: 'home', w, h, wood }, HOME_PART)) take({ ...base, kind: 'home', w: 1, h: 1, wood }, HOME_PART);
     } else if (kind === COMMERCIAL) {
       take({ ...base, kind: 'shop', w: 1, h: 1 }, -1);
     } else if (kind >= FARM_PLAN_WIDE && kind <= FARM_TALL_WORKED) {
@@ -287,10 +314,10 @@ export function footprint(anchor: number, w: number, h: number): number[] | null
   return cells;
 }
 
-/** The grid with a finished home of `w` × `h` cells on the residential plots from `anchor`. */
-export function withHome(grid: ZoneGrid, anchor: number, w: number, h: number): ZoneGrid {
+/** The grid with a finished home of `w` × `h` cells on the residential plots from `anchor` (of a wood, see homeKind). */
+export function withHome(grid: ZoneGrid, anchor: number, w: number, h: number, wood = 0): ZoneGrid {
   const out = grid.slice();
-  for (const i of footprint(anchor, w, h) ?? []) out[i] = i === anchor ? homeKind(w, h) : HOME_PART;
+  for (const i of footprint(anchor, w, h) ?? []) out[i] = i === anchor ? homeKind(w, h, wood) : HOME_PART;
   return out;
 }
 

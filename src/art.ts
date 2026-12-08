@@ -1,5 +1,5 @@
 import { bedOf, farmBox, HALL_TABLE, homeBox, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
-import { LOG, SEED, STACK, STONE, WHEAT } from './items';
+import { FIR_LOG, isWood, PALM_LOG, SEED, STACK, STONE, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -370,18 +370,26 @@ function drawShops(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: numbe
   ctx.fill(units);
 }
 
-/** Land a home stands on, which decides how it is built: grass, desert (sandstone) or tundra (ice). */
+/**
+ * How a home is built: the way of its land for homes from before homes took
+ * logs (grass, desert: sandstone, tundra: ice), or of the wood its logs were
+ * (oak, fir, palm).
+ */
 export const GRASS = 1;
 export const DESERT = 2;
 export const TUNDRA = 3;
+export const OAK = 4;
+export const FIR = 5;
+export const PALM = 6;
 
-/** A home on screen: its north-west corner in device pixels, its size in cells, the land under it, and a number to vary its look. */
+/** A home on screen: its north-west corner in device pixels, its size in cells, the land under it, its wood (0 none, 1 oak, 2 fir, 3 palm), and a number to vary its look. */
 export interface HomeSpot {
   x: number;
   y: number;
   w: number;
   h: number;
   biome: number;
+  wood?: number;
   seed: number;
 }
 
@@ -390,63 +398,86 @@ const HOME_STYLES = {
   [GRASS]: { far: '#d9a957', edge: '#7a5236', wall: '#8f6446', floor: '#f3e3c3', blankets: ['#d9805e', '#d6a15e', '#c97f78'], door: '#4a3020' },
   [DESERT]: { far: '#e2b77d', edge: '#a86f3e', wall: '#cf9a5f', floor: '#f6e6c8', blankets: ['#c0563b', '#2f7f8a', '#d08a2e'], door: '#6b4423' },
   [TUNDRA]: { far: '#e4f3fb', edge: '#8fb4cc', wall: '#b9dcef', floor: '#f4fafd', blankets: ['#b49a82', '#9c8572', '#c7b39d'], door: '#4f7389' },
+  [OAK]: { far: '#d9a957', edge: '#5a3720', wall: '#6f4528', floor: '#efdcb9', blankets: ['#c8553d', '#d6a15e', '#7f9a4a'], door: '#3a2414' },
+  [FIR]: { far: '#a2603a', edge: '#6e4428', wall: '#b77d4b', floor: '#f4e5c8', blankets: ['#5d8fb5', '#c45c4a', '#8aa65a'], door: '#4a2c18' },
+  [PALM]: { far: '#a9b862', edge: '#8a7552', wall: '#c4aa7a', floor: '#f6ebd2', blankets: ['#e07a3a', '#2f9aa0', '#e0b23a'], door: '#5c4630' },
 } as const;
 
-const styleOf = (biome: number) => HOME_STYLES[biome === DESERT || biome === TUNDRA ? biome : GRASS];
+/** Which way a home is built (see GRASS … PALM). */
+const homeLook = (h: HomeSpot) => (h.wood && h.wood >= 1 && h.wood <= 3 ? OAK + h.wood - 1 : h.biome === DESERT || h.biome === TUNDRA ? h.biome : GRASS);
+const LOOK_ORDER = [GRASS, DESERT, TUNDRA, OAK, FIR, PALM] as const;
+const styleOf = (look: number) => HOME_STYLES[(LOOK_ORDER as readonly number[]).includes(look) ? (look as (typeof LOOK_ORDER)[number]) : GRASS];
 
 /**
- * Homes, built the way of their land: thatched huts on grass (round ones of
- * one cell, longhouses with a hipped roof), houses of sandstone with a flat
- * roof in the desert, and ice in the tundra (an igloo, or a bungalow of ice
- * blocks). With `open` the roof is off: a bed for everyone who lives there.
+ * Homes. Those from before homes took logs are built the way of their land:
+ * thatched huts on grass (round ones of one cell, longhouses with a hipped
+ * roof), houses of sandstone with a flat roof in the desert, and ice in the
+ * tundra (an igloo, or a bungalow of ice blocks). Those built of logs show
+ * their wood: oak huts of dark logs under straw, fir log cabins with a
+ * shingled gable roof (snowed over in the tundra), and palm huts thatched
+ * with fronds. With `open` the roof is off: a bed for everyone who lives
+ * there.
  */
 export function drawHomes(ctx: CanvasRenderingContext2D, homes: HomeSpot[], cell: number, scale: number, open: boolean): void {
   if (!homes.length) return;
   const u = cell;
   if (cell < 10 * scale) {
     // Middling distance: one block per home in the colour of its roof.
-    for (const biome of [GRASS, DESERT, TUNDRA]) {
+    for (const look of LOOK_ORDER) {
       const blocks = new Path2D();
+      // Fir roofs are under snow in the tundra.
+      const snowy = new Path2D();
       for (const h of homes) {
-        if ((h.biome === DESERT || h.biome === TUNDRA ? h.biome : GRASS) !== biome) continue;
+        if (homeLook(h) !== look) continue;
         const b = homeBox(h.w, h.h);
-        blocks.rect(h.x + b.x * u, h.y + b.y * u, b.w * u, b.h * u);
+        (look === FIR && h.biome === TUNDRA ? snowy : blocks).rect(h.x + b.x * u, h.y + b.y * u, b.w * u, b.h * u);
       }
-      ctx.fillStyle = styleOf(biome).far;
+      ctx.fillStyle = styleOf(look).far;
       ctx.fill(blocks);
+      if (look === FIR) {
+        ctx.fillStyle = '#e8f1f6';
+        ctx.fill(snowy);
+      }
     }
     return;
   }
   // The dark south side of every home first, then each kind's roof (or its insides).
-  for (const biome of [GRASS, DESERT, TUNDRA]) {
-    const mine = homes.filter((h) => (h.biome === DESERT || h.biome === TUNDRA ? h.biome : GRASS) === biome);
+  for (const look of LOOK_ORDER) {
+    const mine = homes.filter((h) => homeLook(h) === look);
     if (!mine.length) continue;
-    const style = styleOf(biome);
+    const style = styleOf(look);
     const edges = new Path2D();
     for (const h of mine) {
       const b = homeBox(h.w, h.h);
       const x = h.x + b.x * u;
       const y = h.y + b.y * u;
-      if (round(h, biome)) {
+      if (round(h, look)) {
         const r = Math.min(b.w, b.h) * u * 0.5;
         edges.moveTo(x + b.w * u * 0.5 + r, y + b.h * u * 0.5 + 0.08 * u);
         edges.arc(x + b.w * u * 0.5, y + b.h * u * 0.5 + 0.08 * u, r, 0, Math.PI * 2);
-      } else roundRect(edges, x, y + 0.08 * u, b.w * u, b.h * u, biome === DESERT ? 0.04 * u : 0.14 * u);
+      } else roundRect(edges, x, y + 0.08 * u, b.w * u, b.h * u, corner(look) * u);
     }
     ctx.fillStyle = style.edge;
     ctx.fill(edges);
-    if (open) drawRooms(ctx, mine, u, biome);
-    else if (biome === GRASS) drawHuts(ctx, mine, u);
-    else if (biome === DESERT) drawSandstone(ctx, mine, u);
-    else drawIce(ctx, mine, u);
+    if (open) drawRooms(ctx, mine, u, look);
+    else if (look === GRASS) drawHuts(ctx, mine, u, GRASS);
+    else if (look === DESERT) drawSandstone(ctx, mine, u);
+    else if (look === TUNDRA) drawIce(ctx, mine, u);
+    else if (look === OAK) drawHuts(ctx, mine, u, OAK);
+    else if (look === FIR) {
+      drawCabins(ctx, mine.filter((h) => h.biome !== TUNDRA), u, false);
+      drawCabins(ctx, mine.filter((h) => h.biome === TUNDRA), u, true);
+    } else drawPalmHuts(ctx, mine, u);
   }
 }
 
-/** One-cell huts and igloos are round. */
-const round = (h: HomeSpot, biome: number) => h.w === 1 && h.h === 1 && biome !== DESERT;
+/** One-cell huts, igloos and palm huts are round. */
+const round = (h: HomeSpot, look: number) => h.w === 1 && h.h === 1 && look !== DESERT && look !== FIR;
+/** How round the corners of a home's walls are (cells): sharp for sandstone and log cabins. */
+const corner = (look: number) => (look === DESERT ? 0.04 : look === FIR ? 0.03 : 0.14);
 
-/** Thatched huts: a round one with a cone of straw, or a longhouse with a hipped roof, its sunny north side lighter. */
-function drawHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): void {
+/** Thatched huts: a round one with a cone of straw, or a longhouse with a hipped roof, its sunny north side lighter (an oak hut's straw over dark log walls). */
+function drawHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, look: number): void {
   const rims = new Path2D();
   const facets = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
   const lines = new Path2D();
@@ -459,7 +490,7 @@ function drawHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): 
     const w = b.w * u;
     const d = b.h * u;
     const cx = x + w / 2;
-    if (round(h, GRASS)) {
+    if (round(h, look)) {
       const cy = y + d / 2;
       const r = Math.min(w, d) / 2;
       rims.moveTo(cx + r, cy);
@@ -500,7 +531,188 @@ function drawHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): 
   ctx.lineCap = 'butt';
   ctx.fillStyle = '#9c6f2c';
   ctx.fill(tips);
-  ctx.fillStyle = HOME_STYLES[GRASS].door;
+  ctx.fillStyle = styleOf(look).door;
+  ctx.fill(doors);
+}
+
+/**
+ * Fir log cabins: a gable roof of shingles along the longer side, its north
+ * (or west) slope lit and the other in shade, courses of shingles along the
+ * ridge, a stone chimney at one end, and log ends at the corners; snowed
+ * over in the tundra.
+ */
+function drawCabins(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, snowy: boolean): void {
+  if (!homes.length) return;
+  const lit = new Path2D();
+  const shade = new Path2D();
+  const courses = new Path2D();
+  const ridges = new Path2D();
+  const chimneys = new Path2D();
+  const chimneyTops = new Path2D();
+  const ends = new Path2D();
+  const doors = new Path2D();
+  for (const h of homes) {
+    const b = homeBox(h.w, h.h);
+    const x = h.x + b.x * u;
+    const y = h.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    const across = w >= d;
+    if (across) {
+      // Ridge from west to east: the north slope lit, the south one in shade.
+      lit.rect(x, y, w, d / 2);
+      shade.rect(x, y + d / 2, w, d / 2);
+      for (let k = 1; k < 4; k++) {
+        courses.moveTo(x + 0.03 * u, y + (d / 2) * (k / 4));
+        courses.lineTo(x + w - 0.03 * u, y + (d / 2) * (k / 4));
+        courses.moveTo(x + 0.03 * u, y + d / 2 + (d / 2) * (k / 4));
+        courses.lineTo(x + w - 0.03 * u, y + d / 2 + (d / 2) * (k / 4));
+      }
+      ridges.rect(x, y + d / 2 - 0.02 * u, w, 0.04 * u);
+    } else {
+      // Ridge from north to south: the west slope lit, the east one in shade.
+      lit.rect(x, y, w / 2, d);
+      shade.rect(x + w / 2, y, w / 2, d);
+      for (let k = 1; k < 4; k++) {
+        courses.moveTo(x + (w / 2) * (k / 4), y + 0.03 * u);
+        courses.lineTo(x + (w / 2) * (k / 4), y + d - 0.03 * u);
+        courses.moveTo(x + w / 2 + (w / 2) * (k / 4), y + 0.03 * u);
+        courses.lineTo(x + w / 2 + (w / 2) * (k / 4), y + d - 0.03 * u);
+      }
+      ridges.rect(x + w / 2 - 0.02 * u, y, 0.04 * u, d);
+    }
+    // Log ends sticking out at the corners.
+    const e = 0.05 * u;
+    for (const [cx, cy] of [
+      [x, y],
+      [x + w, y],
+      [x, y + d],
+      [x + w, y + d],
+    ]) {
+      ends.moveTo(cx + e, cy);
+      ends.arc(cx, cy, e, 0, Math.PI * 2);
+    }
+    const c = 0.13 * u;
+    const cx = across ? (h.seed & 1 ? x + 0.12 * u : x + w - 0.12 * u - c) : x + w / 2 + 0.06 * u;
+    const cy = across ? y + d / 2 - c - 0.04 * u : h.seed & 1 ? y + 0.12 * u : y + d - 0.12 * u - c;
+    chimneys.rect(cx, cy, c, c);
+    chimneyTops.rect(cx + 0.03 * u, cy + 0.03 * u, c - 0.06 * u, c - 0.06 * u);
+    doors.rect(x + w / 2 - 0.07 * u, y + d - 0.01 * u, 0.14 * u, 0.09 * u);
+  }
+  ctx.fillStyle = snowy ? '#f3f8fb' : '#b46c3e';
+  ctx.fill(lit);
+  ctx.fillStyle = snowy ? '#d9e7f0' : '#8e5232';
+  ctx.fill(shade);
+  ctx.lineWidth = Math.max(1, 0.022 * u);
+  ctx.strokeStyle = snowy ? 'rgba(150, 180, 200, 0.55)' : 'rgba(70, 35, 15, 0.42)';
+  ctx.stroke(courses);
+  ctx.fillStyle = snowy ? '#c4d6e2' : '#6a3a20';
+  ctx.fill(ridges);
+  ctx.fillStyle = '#c99a62';
+  ctx.fill(ends);
+  ctx.fillStyle = '#8b8780';
+  ctx.fill(chimneys);
+  ctx.fillStyle = '#4f4b46';
+  ctx.fill(chimneyTops);
+  ctx.fillStyle = HOME_STYLES[FIR].door;
+  ctx.fill(doors);
+}
+
+/**
+ * Palm huts thatched with fronds: a round one under a cone of leaves, a
+ * longer one under a hipped roof of them, both with ribs down the slopes and
+ * frond tips hanging over the eaves.
+ */
+function drawPalmHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): void {
+  const fringe = new Path2D();
+  const facets = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+  const ribs = new Path2D();
+  const tops = new Path2D();
+  const doors = new Path2D();
+  /** A frond tip hanging over the eaves at (px, py), pointing along (dx, dy). */
+  const tip = (px: number, py: number, dx: number, dy: number) => {
+    const l = 0.09 * u;
+    const wd = 0.035 * u;
+    fringe.moveTo(px - dy * wd, py + dx * wd);
+    fringe.lineTo(px + dx * l, py + dy * l);
+    fringe.lineTo(px + dy * wd, py - dx * wd);
+    fringe.closePath();
+  };
+  for (const h of homes) {
+    const b = homeBox(h.w, h.h);
+    const x = h.x + b.x * u;
+    const y = h.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    const cx = x + w / 2;
+    if (round(h, PALM)) {
+      const cy = y + d / 2;
+      const r = Math.min(w, d) / 2;
+      for (let a = 0; a < 14; a++) {
+        const t = (a / 14) * Math.PI * 2 + (h.seed & 3) * 0.2;
+        tip(cx + Math.cos(t) * (r - 0.03 * u), cy + Math.sin(t) * (r - 0.03 * u), Math.cos(t), Math.sin(t));
+      }
+      const k = r - 0.02 * u;
+      facets[0].moveTo(cx, cy);
+      facets[0].arc(cx, cy, k, Math.PI * 0.75, Math.PI * 1.75);
+      facets[0].closePath();
+      facets[2].moveTo(cx, cy);
+      facets[2].arc(cx, cy, k, -Math.PI * 0.25, Math.PI * 0.75);
+      facets[2].closePath();
+      for (let a = 0; a < 10; a++) {
+        const t = (a / 10) * Math.PI * 2 + 0.15;
+        ribs.moveTo(cx + Math.cos(t) * 0.05 * u, cy + Math.sin(t) * 0.05 * u);
+        ribs.lineTo(cx + Math.cos(t) * k * 0.95, cy + Math.sin(t) * k * 0.95);
+      }
+      tops.moveTo(cx + 0.055 * u, cy);
+      tops.arc(cx, cy, 0.055 * u, 0, Math.PI * 2);
+      doors.rect(cx - 0.065 * u, cy + r - 0.02 * u, 0.13 * u, 0.1 * u);
+      continue;
+    }
+    // Frond tips along every side.
+    const step = 0.16 * u;
+    for (let px = x + step / 2; px < x + w; px += step) {
+      tip(px, y + 0.02 * u, 0, -1);
+      tip(px, y + d - 0.02 * u, 0, 1);
+    }
+    for (let py = y + step / 2; py < y + d; py += step) {
+      tip(x + 0.02 * u, py, -1, 0);
+      tip(x + w - 0.02 * u, py, 1, 0);
+    }
+    const i = 0.02 * u;
+    hipRoof(facets, ribs, x + i, y + i, w - 2 * i, d - 2 * i);
+    // Ribs of fronds down the long slopes.
+    if (w >= d) {
+      for (let px = x + d / 2 + step; px < x + w - d / 2 - step / 2; px += step) {
+        ribs.moveTo(px, y + d / 2);
+        ribs.lineTo(px, y + i + 0.02 * u);
+        ribs.moveTo(px, y + d / 2);
+        ribs.lineTo(px, y + d - i - 0.02 * u);
+      }
+    } else {
+      for (let py = y + w / 2 + step; py < y + d - w / 2 - step / 2; py += step) {
+        ribs.moveTo(x + w / 2, py);
+        ribs.lineTo(x + i + 0.02 * u, py);
+        ribs.moveTo(x + w / 2, py);
+        ribs.lineTo(x + w - i - 0.02 * u, py);
+      }
+    }
+    doors.rect(cx - 0.07 * u, y + d - 0.01 * u, 0.14 * u, 0.09 * u);
+  }
+  ctx.fillStyle = '#7f9440';
+  ctx.fill(fringe);
+  ['#c3cf72', '#aebd5e', '#97a84c', '#b8c568'].forEach((color, k) => {
+    ctx.fillStyle = color;
+    ctx.fill(facets[k]);
+  });
+  ctx.lineWidth = Math.max(1, 0.026 * u);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(80, 100, 30, 0.6)';
+  ctx.stroke(ribs);
+  ctx.lineCap = 'butt';
+  ctx.fillStyle = '#7a6a40';
+  ctx.fill(tops);
+  ctx.fillStyle = HOME_STYLES[PALM].door;
   ctx.fill(doors);
 }
 
@@ -701,8 +913,8 @@ function drawIce(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): v
 }
 
 /** Homes with the roof off: the walls, the floor inside them, the doorway, and a bed under a blanket for each who lives there. */
-function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, biome: number): void {
-  const style = styleOf(biome);
+function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, look: number): void {
+  const style = styleOf(look);
   const walls = new Path2D();
   const floors = new Path2D();
   const blankets = style.blankets.map(() => new Path2D());
@@ -714,7 +926,7 @@ function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, 
     const y = h.y + b.y * u;
     const w = b.w * u;
     const d = b.h * u;
-    if (round(h, biome)) {
+    if (round(h, look)) {
       const cx = x + w / 2;
       const cy = y + d / 2;
       const r = Math.min(w, d) / 2;
@@ -724,8 +936,8 @@ function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, 
       floors.arc(cx, cy, r - wall, 0, Math.PI * 2);
       floors.rect(cx - 0.07 * u, cy + r - wall - 1, 0.14 * u, wall + 2);
     } else {
-      roundRect(walls, x, y, w, d, biome === DESERT ? 0.04 * u : 0.12 * u);
-      roundRect(floors, x + wall, y + wall, w - 2 * wall, d - 2 * wall, biome === DESERT ? 0.02 * u : 0.09 * u);
+      roundRect(walls, x, y, w, d, Math.min(0.12, corner(look)) * u);
+      roundRect(floors, x + wall, y + wall, w - 2 * wall, d - 2 * wall, Math.min(0.09, corner(look) / 2) * u);
       floors.rect(x + w / 2 - 0.07 * u, y + d - wall - 1, 0.14 * u, wall + 2);
     }
     for (let k = 0; k < h.w * h.h; k++) {
@@ -1335,13 +1547,17 @@ export interface ThingSpot {
   angle: number;
 }
 
-/** Colours of things: logs, seed, sheaves of wheat, stone (fill, edge, and the detail on them). */
+/** Colours of things: oak logs, seed, sheaves of wheat, stone, fir logs, palm logs (fill, edge, and the detail on them). */
 const LOG_LOOK = { fill: '#8a5a34', edge: '#5c3b22', detail: '#e7c48d' };
 const SEED_LOOK = { fill: '#d8b765', edge: '#8a6526', detail: '#f3e2a6' };
 const WHEAT_LOOK = { fill: '#e8c35a', edge: '#a8842c', detail: '#9a6f1e' };
 const STONE_LOOK = { fill: '#b3aea6', edge: '#625d57', detail: '#dcd7ce' };
-const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK];
-const lookOf = (kind: number) => (kind === SEED ? SEED_LOOK : kind === WHEAT ? WHEAT_LOOK : kind === STONE ? STONE_LOOK : LOG_LOOK);
+const FIR_LOOK = { fill: '#b8733c', edge: '#7a4420', detail: '#f6e3ae' };
+const PALM_LOOK = { fill: '#9d9479', edge: '#5f5847', detail: '#dccf9f' };
+const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK];
+/** Which of LOOKS a kind of thing has. */
+const lookIndex = (kind: number) => (kind === SEED ? 1 : kind === WHEAT ? 2 : kind === STONE ? 3 : kind === FIR_LOG ? 4 : kind === PALM_LOG ? 5 : 0);
+const lookOf = (kind: number) => LOOKS[lookIndex(kind)];
 
 /** A block of stone: `w` long and `h` wide with its corners knocked off, its middle at (x, y), turned by `angle`. */
 function block(path: Path2D, x: number, y: number, angle: number, w: number, h: number): void {
@@ -1422,8 +1638,8 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     }
   }
   if (!things.length) return;
-  const bodies = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
-  const details = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+  const bodies = LOOKS.map(() => new Path2D());
+  const details = LOOKS.map(() => new Path2D());
   const len = 0.25 * u;
   const wide = 0.12 * u;
   for (const it of things) {
@@ -1445,11 +1661,13 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
         details[2].arc(ex, ey, 0.018 * u, 0, Math.PI * 2);
       }
     } else {
-      capsule(bodies[0], it.x, it.y, ux, uy, len, wide);
+      // A log, in the colours of its wood: its cut end showing.
+      const k = lookIndex(it.kind);
+      capsule(bodies[k], it.x, it.y, ux, uy, len, wide);
       const ex = it.x + ux * (len / 2 - wide / 2);
       const ey = it.y + uy * (len / 2 - wide / 2);
-      details[0].moveTo(ex + wide * 0.36, ey);
-      details[0].arc(ex, ey, wide * 0.36, 0, Math.PI * 2);
+      details[k].moveTo(ex + wide * 0.36, ey);
+      details[k].arc(ex, ey, wide * 0.36, 0, Math.PI * 2);
     }
   }
   ctx.lineWidth = Math.max(1, 0.022 * u);
@@ -1596,8 +1814,10 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const shadows = new Path2D();
   const byJob = JOB_COLORS.map(() => new Path2D());
   const crates = new Path2D();
-  const logs = new Path2D();
-  const logEnds = new Path2D();
+  // Logs carried, by wood: oak, fir, palm.
+  const woods = [LOG_LOOK, FIR_LOOK, PALM_LOOK];
+  const logs = woods.map(() => new Path2D());
+  const logEnds = woods.map(() => new Path2D());
   const seeds = new Path2D();
   const sheaves = new Path2D();
   const bands = new Path2D();
@@ -1623,12 +1843,12 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
       // A block of stone carried on the shoulder.
       block(stones, p.x + 0.3 * s, y - 0.95 * s, 0, 1.7 * s, 1.15 * s);
       block(stoneTops, p.x + 0.2 * s, y - 1.08 * s, 0, 1.0 * s, 0.5 * s);
-    } else if (p.load && p.load !== LOG) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
-    if (p.load === LOG) {
-      roundRect(logs, p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
-      logEnds.moveTo(p.x + 1.15 * s, y - 0.84 * s);
-      logEnds.arc(p.x + 0.89 * s, y - 0.84 * s, 0.24 * s, 0, Math.PI * 2);
-    }
+    } else if (isWood(p.load)) {
+      const k = p.load === FIR_LOG ? 1 : p.load === PALM_LOG ? 2 : 0;
+      roundRect(logs[k], p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
+      logEnds[k].moveTo(p.x + 1.15 * s, y - 0.84 * s);
+      logEnds[k].arc(p.x + 0.89 * s, y - 0.84 * s, 0.24 * s, 0, Math.PI * 2);
+    } else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
   }
   ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
   ctx.fill(shadows);
@@ -1644,12 +1864,14 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.fillStyle = '#e8b85a';
   ctx.fill(crates);
   ctx.stroke(crates);
-  ctx.strokeStyle = '#5c3b22';
-  ctx.fillStyle = '#8a5a34';
-  ctx.fill(logs);
-  ctx.stroke(logs);
-  ctx.fillStyle = '#e7c48d';
-  ctx.fill(logEnds);
+  woods.forEach((look, k) => {
+    ctx.strokeStyle = look.edge;
+    ctx.fillStyle = look.fill;
+    ctx.fill(logs[k]);
+    ctx.stroke(logs[k]);
+    ctx.fillStyle = look.detail;
+    ctx.fill(logEnds[k]);
+  });
   ctx.strokeStyle = SEED_LOOK.edge;
   ctx.fillStyle = SEED_LOOK.fill;
   ctx.fill(seeds);

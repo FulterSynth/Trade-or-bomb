@@ -1,5 +1,5 @@
 import { planHomes } from './homes';
-import { LOG, STONE } from './items';
+import { STONE, WOOD, WOODS } from './items';
 import { cellAt } from './routes';
 import { BUILD_CELL, BUILD_ROAD, MAX_CREW, SOW_FIELD, TILL_FIELD } from './work';
 import {
@@ -26,29 +26,30 @@ import {
 // The work a country's ground calls for: buildings to put up, road to lay,
 // fields to till and sow, and ground to clear of trees and of things lying
 // on it before anything is built, laid or tilled there. A building is put
-// up from logs and stone: its builders bring them onto its ground first, a
-// thing on each of its cells (see COSTS), and build once all are there; the
-// building takes them up when it is done. Shared by the people at work
+// up from logs (of any wood) and stone: its builders bring them onto its
+// ground first, a thing on each of its cells (see COSTS), and build once all
+// are there; the building takes them up when it is done, and a home is of
+// the wood most of its logs were. Shared by the people at work
 // (people.ts) and the reckoning of what they did while nobody watched
 // (offline.ts).
 
 export type SiteKind = 'home' | 'farm' | 'sawmill' | 'field' | 'sow' | 'road' | 'clear';
 
-/** What a farm and a sawmill take to build: kinds of things and how many. A home takes a log a cell (see costOf). */
+/** What a farm and a sawmill take to build: kinds of things (WOOD: logs of any wood) and how many. A home takes a log a cell (see costOf). */
 export const COSTS: Record<'farm' | 'sawmill', [number, number][]> = {
   farm: [
-    [LOG, 4],
+    [WOOD, 4],
     [STONE, 2],
   ],
   sawmill: [
-    [LOG, 2],
+    [WOOD, 2],
     [STONE, 2],
   ],
 };
 
 /** What a building of a kind and size takes to build: kinds of things and how many (nothing for road, fields and ground to clear). */
 export function costOf(kind: SiteKind, w: number, h: number): [number, number][] {
-  if (kind === 'home') return [[LOG, w * h]];
+  if (kind === 'home') return [[WOOD, w * h]];
   return kind === 'farm' || kind === 'sawmill' ? COSTS[kind] : [];
 }
 
@@ -155,8 +156,24 @@ export function planSites(
   return out;
 }
 
-/** What a finished piece of work changes on the grid (nothing for clearing alone). */
-export function siteChanges(zones: ZoneGrid, site: SitePlan): CellChange[] {
+/**
+ * The wood a home is of, from the things brought to build it (their kinds,
+ * cell by cell): the wood most of its logs are, on a tie the first of those
+ * (1 oak, 2 fir, 3 palm, as homeKind takes it); 0 with no logs.
+ */
+export function woodOfLogs(kinds: number[]): number {
+  const counts = [0, 0, 0, 0];
+  for (const kind of kinds) counts[WOODS.indexOf(kind) + 1]++;
+  let best = 0;
+  for (const kind of kinds) {
+    const wood = WOODS.indexOf(kind) + 1;
+    if (wood > 0 && (!best || counts[wood] > counts[best])) best = wood;
+  }
+  return best;
+}
+
+/** What a finished piece of work changes on the grid (nothing for clearing alone); a home is of `wood` (see woodOfLogs). */
+export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChange[] {
   switch (site.kind) {
     case 'field':
       return [{ index: site.anchor, from: FIELD, to: FIELD_TILLED }];
@@ -172,7 +189,7 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan): CellChange[] {
       return (footprint(site.anchor, site.w, site.h) ?? []).map((i) => ({
         index: i,
         from: RESIDENTIAL,
-        to: i === site.anchor ? homeKind(site.w, site.h) : HOME_PART,
+        to: i === site.anchor ? homeKind(site.w, site.h, wood) : HOME_PART,
       }));
     default:
       return [];

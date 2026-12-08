@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { ADMIN_NICK, CHUNK_COLS, CHUNK_ROWS, CLAIM_CHUNK, MIN_HALL_DIST2 } from '../src/config';
 import { nickToEmail } from '../src/nick';
 import { MAX_PEOPLE } from '../src/people';
-import { ITEM_KINDS, LOW, STACK } from '../src/items';
+import { ITEM_KINDS, LOW, OLD_KINDS, STACK } from '../src/items';
 import { GATHERED, REACH_CELLS } from '../src/gather';
 import { CHUNK_CELLS, WAY_ROAD } from '../src/ways';
 import { MAX_UNITS } from '../src/crops';
@@ -85,8 +85,16 @@ const neverUnmined = `(!data.exists() || (${mined('newData.val()')}) >= (${mined
 const ownHall = "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid";
 /** Every zone kind the game knows: '0'-'9' and then letters. */
 const zoneChars = `0-9a-${kindChar(ZONE_KINDS - 1)}`;
-/** Things on a cell: '0' none, or a letter for the kind and how many: small letters for one to LOW, capitals for more. */
-const itemChars = `0a-${String.fromCharCode(96 + ITEM_KINDS * LOW)}A-${String.fromCharCode(64 + ITEM_KINDS * (STACK - LOW))}`;
+/**
+ * Things on a cell: '0' none; for the first OLD_KINDS kinds a letter for the
+ * kind and how many (small letters for one to LOW, capitals for more); for
+ * the kinds after them how many ('1'-'9') and a letter for the kind.
+ */
+const itemToken = `([0a-${String.fromCharCode(96 + OLD_KINDS * LOW)}A-${String.fromCharCode(64 + OLD_KINDS * (STACK - LOW))}]|[1-9][a-${String.fromCharCode(96 + ITEM_KINDS - OLD_KINDS)}])`;
+/** Things on every cell of a hall's square: a token a cell (see itemToken), one or two characters each. */
+const itemsValid = `newData.isString() && newData.val().length >= ${ZONE_CELLS} && newData.val().length <= ${2 * ZONE_CELLS} && newData.val().matches(/^${itemToken}+$/)`;
+/** A kind of thing in a warehouse's quotas: 1 to ITEM_KINDS. */
+const kindNumber = `([1-9]|1[0-${ITEM_KINDS - 10}])`;
 /** A string of one character per cell of a hall's square, of these characters. */
 const square = (chars: string) => `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[${chars}]+$/)`;
 /** The same, or one more character per cell past the border where the hall's people walk (see gather.ts). */
@@ -195,15 +203,22 @@ const rules = {
         },
       },
     },
+    // features/<name>: nothing is kept here. The game reads it to know what
+    // these rules let it store: woods, logs of every wood (things of the
+    // kinds past the first four) and homes built of them (zones past 'n').
+    features: {
+      woods: { '.read': 'auth != null' },
+    },
     // items/<uid>/<hall key>: per cell of the square around the hall, the things
-    // lying there: '0' none, or 'a' + (kind - 1) * STACK + count - 1.
+    // lying there: '0' none, a letter for the first kinds and how many, or how
+    // many and a letter for the later kinds (see items.ts).
     items: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $uid: {
         $hall: {
           '.write': ownHall,
-          '.validate': square(itemChars),
+          '.validate': itemsValid,
         },
       },
     },
@@ -282,7 +297,7 @@ const rules = {
               '.validate': `$store.matches(/^[${storeChars}]$/)`,
               $kind: {
                 // k<kind>: whole cells, as kept before; p<kind>: places, one thing each.
-                '.validate': `newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k[1-${ITEM_KINDS}]$/) && newData.val() <= ${ZONE_CELLS}) || ($kind.matches(/^p[1-${ITEM_KINDS}]$/) && newData.val() <= ${ZONE_CELLS * STACK}))`,
+                '.validate': `newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k${kindNumber}$/) && newData.val() <= ${ZONE_CELLS}) || ($kind.matches(/^p${kindNumber}$/) && newData.val() <= ${ZONE_CELLS * STACK}))`,
               },
             },
           },

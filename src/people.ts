@@ -28,7 +28,7 @@ import {
   PLANTS,
   unitsOf,
 } from './crops';
-import { decodeItems, encodeItems, ITEM_KINDS, itemCount, itemKind, type Items, LOG, SEED, STACK, STONE } from './items';
+import { accepts, decodeItems, encodeItems, itemCount, itemKind, type Items, KNOWN_ITEMS, LOG, SEED, STACK, STONE, WOODS } from './items';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type Away, type CaughtUp, catchUp } from './offline';
 import {
@@ -54,13 +54,13 @@ import {
   type Space,
   underHall,
 } from './routes';
-import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan } from './sites';
+import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan, woodOfLogs } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, WAY_TO_REACH } from './gather';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
 import { rocksLeft } from './rocks';
-import { standing, wildLeft, wildSeeds, wildWheat, wrapCol } from './trees';
+import { standing, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import {
   anyWay,
   BEYOND,
@@ -415,6 +415,8 @@ export interface TownData {
   felled?: Uint8Array | null;
   /** Boulders mined on each cell of the hall's reach (see gather.ts), if any were; left out where the server keeps none (nobody mines then). */
   mined?: Uint8Array | null;
+  /** Whether the server keeps logs of every wood and homes built of them: without it every tree gives an oak log and homes are of no wood. */
+  woods?: boolean;
   /** Workers wanted in each working building's slots, by its north-west cell. */
   staff?: Map<number, number> | null;
   /** What lies on each cell (undefined: not known yet; null: nothing anywhere). */
@@ -1055,6 +1057,20 @@ export class Town {
     return this.data.mined !== undefined;
   }
 
+  /** The log the k-th tree (from 0) on the cell at (dc, dr) from the town hall gives; oak for all until the server keeps logs of every wood. */
+  private woodOf(dc: number, dr: number, k: number): number {
+    if (!this.data.woods) return LOG;
+    const col = wrapCol(this.hall.col + dc);
+    const row = this.hall.row + dr;
+    return woodOfTree(treeKindOf(col, row, this.code(col, row), Math.max(0, k)));
+  }
+
+  /** The log the next tree felled on a cell of the hall's reach gives (the last one standing goes first). */
+  private woodAt(i: number): number {
+    const [dc, dr] = reachAt(i);
+    return this.woodOf(dc, dr, this.treesAt(i) - 1);
+  }
+
   /** Boulders mined on a cell, the ones just mined here and not yet in the database too. */
   private minedNow(i: number): number {
     const mined = this.data.mined?.[i] ?? 0;
@@ -1116,7 +1132,7 @@ export class Town {
         if (!kind) return;
         const row = out.get(kind) ?? { kind, need: 0, have: 0 };
         row.need++;
-        if (this.stock.kind(i) === kind && this.stock.count(i) > 0) row.have++;
+        if (accepts(kind, this.stock.kind(i)) && this.stock.count(i) > 0) row.have++;
         out.set(kind, row);
       });
       return [...out.values()];
@@ -1132,12 +1148,12 @@ export class Town {
 
   /** Whether anything was brought for a building site: a thing it takes lies on one of its cells. */
   private brought(site: SitePlan): boolean {
-    return site.need.some((kind, k) => kind > 0 && this.stock.kind(site.cells[k]) === kind && this.stock.count(site.cells[k]) > 0);
+    return site.need.some((kind, k) => kind > 0 && accepts(kind, this.stock.kind(site.cells[k])) && this.stock.count(site.cells[k]) > 0);
   }
 
   /** Whether everything a building site takes lies on its cells. */
   private stockedSite(site: SitePlan): boolean {
-    return site.need.every((kind, k) => !kind || (this.stock.kind(site.cells[k]) === kind && this.stock.count(site.cells[k]) >= SITE_THINGS));
+    return site.need.every((kind, k) => !kind || (accepts(kind, this.stock.kind(site.cells[k])) && this.stock.count(site.cells[k]) >= SITE_THINGS));
   }
 
   /** Things lying round a working building (on its yard, two cells deep). */
@@ -1162,7 +1178,7 @@ export class Town {
 
   /** A sawmill's yard is full of logs while there are trees left to fell. */
   private stalled(b: Building): boolean {
-    if (this.stock.yardOf(b, LOG, this.blockFn) >= 0) return false;
+    if (WOODS.some((wood) => this.stock.yardOf(b, wood, this.blockFn) >= 0)) return false;
     let yardTrees = false;
     let trees = false;
     for (const i of sawReach(this.data.zones, b)) {
@@ -1576,6 +1592,7 @@ export class Town {
         rocks: this.canMine ? this.awayRocks() : undefined,
         mined,
         reach: this.workable().slice(),
+        woodAt: this.data.woods ? (dc, dr, k) => this.woodOf(dc, dr, k) : undefined,
       },
       seconds,
     );
@@ -2109,11 +2126,13 @@ export class Town {
           break;
         }
         // Near home the log is carried back, onto open ground of the country; further out it is left by the road.
+        const [wdc, wdr] = this.wayCell(d.cell);
+        const wood = this.woodOf(wdc, wdr, this.treesAtWay(d.cell) - 1);
         this.wayChopDone.delete(d.cell);
         this.wayChops.delete(d.cell);
         this.setWay(d.cell, wayFell(this.ways[d.cell]));
         if (d.cell < WAY_CELLS && WAY_REGION[d.cell] === BEYOND) {
-          p.load = LOG;
+          p.load = wood;
           this.groundStale = true;
         }
         this.think(p);
@@ -2209,11 +2228,12 @@ export class Town {
 
   /** Someone felled the tree they were at: counted (by the owner's browser), and they pick up its log to put it down. */
   private fell(p: Person, cell: number): void {
+    const wood = this.woodAt(cell);
     this.chops.delete(cell);
     this.chopDone.delete(cell);
     this.take(cell);
     if (this.owner) this.woods.felled(cell, this.grownAt[cell]);
-    p.load = LOG;
+    p.load = wood;
     this.groundStale = true;
     if (this.marks?.[cell] === LOG && this.treesAt(cell) <= 0) this.markDone(cell);
     this.think(p);
@@ -2262,16 +2282,20 @@ export class Town {
     site.by = [];
     site.doneAt = this.lastMs;
     let used = false;
+    const logs: number[] = [];
     site.need.forEach((kind, k) => {
       const i = site.cells[k];
-      if (!kind || this.stock.kind(i) !== kind || !this.stock.count(i)) return;
+      const has = this.stock.kind(i);
+      if (!kind || !accepts(kind, has) || !this.stock.count(i)) return;
+      logs.push(has);
       this.stock.take(i);
       used = true;
     });
     if (used) this.itemsDirty = true;
     const zones = this.data.zones;
     if (!this.owner || !zones) return;
-    const changes = siteChanges(zones, site);
+    // A home is of the wood most of its logs were (once the server keeps homes of woods).
+    const changes = siteChanges(zones, site, this.data.woods ? woodOfLogs(logs) : 0);
     if (used && this.caught) {
       this.itemsDirty = false;
       this.itemsReported = this.clock;
@@ -2759,7 +2783,7 @@ export class Town {
     const v = s.items[i];
     if (itemCount(v) && itemKind(v) !== kind) return false;
     // A building site's cell takes only the one thing it waits for.
-    const room = s.ground[i] !== SITE_GROUND ? STACK : kind === s.want[i] ? SITE_THINGS : 0;
+    const room = s.ground[i] !== SITE_GROUND ? STACK : accepts(s.want[i], kind) ? SITE_THINGS : 0;
     return itemCount(v) + s.incoming[i] - (held ? 1 : 0) < room;
   }
 
@@ -3419,20 +3443,22 @@ export class Town {
    * home now and then.
    */
   private sawWork(p: Person, mill: Building): void {
-    const yard = this.stock.yardOf(mill, LOG, this.blockFn);
-    const room = yard >= 0;
+    // Room by the sawmill for a log: an empty place, or one by a stack of its wood.
+    const room = WOODS.some((wood) => this.stock.yardOf(mill, wood, this.blockFn) >= 0);
     const tree = this.pickTree(p, mill, !room);
     if (tree >= 0) {
       this.chops.set(tree, p.id);
       // The place by the sawmill for this log is held from now on, so two workers never count on the same one.
-      if (room) {
-        this.stock.hold(yard, LOG);
+      const wood = this.woodAt(tree);
+      const yard = room ? this.stock.yardOf(mill, wood, this.blockFn) : -1;
+      if (yard >= 0) {
+        this.stock.hold(yard, wood);
         p.to = yard;
       }
       if (this.goTo(p, tree, { kind: 'chop', cell: tree })) return;
       // No way there: left for a while.
       this.chops.delete(tree);
-      if (room) {
+      if (yard >= 0) {
         this.stock.unhold(yard);
         p.to = -1;
       }
@@ -3585,7 +3611,8 @@ export class Town {
       if (from < 0) continue;
       this.stock.claim(from);
       p.from = from;
-      this.stock.hold(cell, kind);
+      // Held for what lies there (for WOOD a log of whichever wood is nearest).
+      this.stock.hold(cell, this.stock.kind(from));
       p.to = cell;
       if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
       this.stock.unclaim(from);
@@ -3601,7 +3628,7 @@ export class Town {
   private siteCellFor(p: Person): number {
     for (const site of this.sites.values()) {
       if (!site.need.length || !site.by.includes(p.id)) continue;
-      for (const i of site.cells) if (this.stock.want[i] === p.load && this.stock.waiting(i) && !this.blockFn(i) && !this.skipping(i)) return i;
+      for (const i of site.cells) if (accepts(this.stock.want[i], p.load) && this.stock.waiting(i) && !this.blockFn(i) && !this.skipping(i)) return i;
     }
     return -1;
   }
@@ -3885,7 +3912,7 @@ function validState(s: TownState): boolean {
     if (!Array.isArray(q) || q.length !== 9) return false;
     const [x, y, dx, dy, job, want, load, place, farm] = q;
     if (!ok(x, -GRID_COLS, GRID_COLS) || !ok(y, -GRID_ROWS, GRID_ROWS) || !ok(dx, -1.01, 1.01) || !ok(dy, -1.01, 1.01)) return false;
-    if (!ok(job, 0, 3) || !ok(want, 0, 3) || !ok(load, 0, ITEM_KINDS) || !ok(place, NOWHERE, ZONE_CELLS - 1) || !ok(farm, -1, ZONE_CELLS - 1)) return false;
+    if (!ok(job, 0, 3) || !ok(want, 0, 3) || !(load === 0 || KNOWN_ITEMS.includes(load)) || !ok(place, NOWHERE, ZONE_CELLS - 1) || !ok(farm, -1, ZONE_CELLS - 1)) return false;
     if (![job, want, load, place, farm].every(Number.isInteger)) return false;
   }
   for (const q of s.sites) if (!Array.isArray(q) || typeof q[0] !== 'string' || !ok(q[1], 0, 1)) return false;

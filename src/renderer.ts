@@ -1135,7 +1135,7 @@ export class MapRenderer {
       const col = hall.col + b.dc;
       const row = hall.row + b.dr;
       const progress = b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1;
-      if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, seed: cellHash(col, row) });
+      if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, seed: cellHash(col, row) });
       else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress });
       else mills.push({ x, y, progress });
     }

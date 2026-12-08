@@ -109,7 +109,7 @@ check('Players can read the zones', typeof (await read(b, 'zones')).body?.[a.uid
 check('A cannot mark zones around B’s town hall', (await write(a, { [`zones/${a.uid}/28_11`]: zones() })).status !== 200);
 check('A cannot mark zones for B', (await write(a, { [`zones/${b.uid}/28_11`]: zones() })).status !== 200);
 check('A cannot store zones of the wrong size', (await write(a, { [`zones/${a.uid}/27_11`]: '0101' })).status !== 200);
-check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'o') })).status !== 200);
+check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', '-') })).status !== 200);
 check('A cannot store a capital letter', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'A') })).status !== 200);
 const zonesOfA = (text) => ({ [`zones/${a.uid}/27_11`]: text });
 const square = (head, fill = '0') => head + fill.repeat(ZONE_CELLS - head.length);
@@ -118,6 +118,7 @@ check('People tread road, several cells at once', (await write(a, zonesOfA(squar
 check('A marks warehouse ground', (await write(a, zonesOfA(square('33344' + 'llll')))).status === 200);
 check('A marks fields to sow and they get sown', (await write(a, zonesOfA(square('33344' + 'llll' + 'diiiii' + 'ghmn')))).status === 200);
 check('Time away is caught up on: homes, farms and a sawmill at once', (await write(a, zonesOfA(square('33333' + 'llll' + 'fiiiii' + 'hhnn' + '8999' + '5' + 'kiii')))).status === 200);
+check('Homes built of oak, fir and palm logs', (await write(a, zonesOfA(square('33333' + 'llll' + 'fiiiii' + 'hhnn' + 'r999' + 'o' + 'v9' + 'z999')))).status === 200);
 check('Nothing was paid in gold', (await read(a, `countries/${a.uid}/gold`)).body === null);
 check('C starts with what they like in their zones', (await write(c, { [`zones/${c.uid}/83_25`]: zones('0', 'k') })).status === 200);
 // Felled trees: by builders, farm hands and sawmill workers, many at once after time away, never back.
@@ -151,6 +152,13 @@ check('Things are a string of the square', (await write(a, itemsOfA('abc'))).sta
 check('No unknown letters among things', (await write(a, itemsOfA(square('y')))).status !== 200);
 check('Seven to nine things a cell take capital letters', (await write(a, itemsOfA(square('ACL')))).status === 200);
 check('No capital letters past L among things', (await write(a, itemsOfA(square('M')))).status !== 200);
+/** Things a cell, each one or two characters, then nothing on the rest of the square. */
+const things = (...tokens) => tokens.join('') + '0'.repeat(ZONE_CELLS - tokens.length);
+check('Fir and palm logs take how many, then a letter', (await write(a, itemsOfA(things('1a', '9b', 'a', 'L', '5a')))).status === 200);
+check('A count needs its kind after it', (await write(a, itemsOfA('1' + '0'.repeat(ZONE_CELLS - 1)))).status !== 200);
+check('No kinds past the fifteenth', (await write(a, itemsOfA(things('1l')))).status !== 200);
+check('Things are no longer than two characters a cell', (await write(a, itemsOfA('1a'.repeat(ZONE_CELLS) + '0'))).status !== 200);
+check('A square of two-character cells is fine', (await write(a, itemsOfA('3b'.repeat(ZONE_CELLS)))).status === 200);
 check('B cannot move A’s things', (await write(b, itemsOfA(square('f')))).status !== 200);
 check('B cannot store things around A’s hall', (await write(b, { [`items/${b.uid}/27_11`]: square('a') })).status !== 200);
 // The work time.
@@ -198,6 +206,11 @@ check('B marks zones too', (await write(b, { [`zones/${b.uid}/28_11`]: zones('2'
 check('A cannot clear B’s zones', (await write(a, { [`zones/${b.uid}/28_11`]: null })).status !== 200);
 check('Signed-out visitors cannot read the zones', (await read(null, 'zones')).status !== 200);
 check('Signed-out visitors cannot read the things', (await read(null, 'items')).status !== 200);
+// What these rules let the game store.
+check('Players can see that logs of every wood are kept', (await read(a, 'features/woods')).status === 200);
+check('Signed-out visitors cannot read the features', (await read(null, 'features/woods')).status !== 200);
+check('Nobody can write the features', (await write(a, { 'features/woods': true })).status !== 200);
+check('Nothing else under features can be read', (await read(a, 'features/other')).status !== 200);
 // Wheat on the fields and warehouses, per hall.
 const cropsOfA = (text) => ({ [`crops/${a.uid}/27_11`]: text });
 check('A stores what grows on their fields', (await write(a, cropsOfA(square('0').slice(0, -3) + '5af'))).status === 200);
@@ -248,7 +261,12 @@ check('A keeps cells of a warehouse for logs', (await write(a, storesOfA('/q/1/k
 check('A keeps cells of warehouse z for wheat', (await write(a, storesOfA('/q/z/k3', 2))).status === 200);
 check('A numbers warehouses and marks their zones in one write', (await write(a, { ...storesOfA('/cells', storeCells), [`zones/${a.uid}/27_11`]: zones('0', 'l') })).status === 200);
 check('A cannot number a warehouse 0 in the list', (await write(a, storesOfA('/q/0/k1', 1))).status !== 200);
-check('A cannot keep cells for an unknown kind', (await write(a, storesOfA('/q/1/k9', 1))).status !== 200);
+check('A cannot keep cells for an unknown kind', (await write(a, storesOfA('/q/1/k16', 1))).status !== 200);
+check('A keeps places for fir logs', (await write(a, storesOfA('/q/1/p5', 9))).status === 200);
+check('A keeps places for palm logs', (await write(a, storesOfA('/q/1/p6', 18))).status === 200);
+check('A keeps places for a kind still to come', (await write(a, storesOfA('/q/1/p15', 1))).status === 200);
+check('A cannot keep places for kind 0', (await write(a, storesOfA('/q/1/p0', 1))).status !== 200);
+check('A frees the places for kinds still to come', (await write(a, storesOfA('/q/1/p15', null))).status === 200);
 check('A cannot keep a fraction of a cell', (await write(a, storesOfA('/q/1/k1', 1.5))).status !== 200);
 check('A cannot keep more cells than the square has', (await write(a, storesOfA('/q/1/k1', 2000))).status !== 200);
 check('A cannot number cells with capitals', (await write(a, storesOfA('/cells', square('0').slice(0, -1) + 'A'))).status !== 200);
@@ -258,7 +276,7 @@ check('A frees the cells kept for logs', (await write(a, storesOfA('/q/1/k1', nu
 check('A keeps places of a warehouse for logs, one at a time', (await write(a, storesOfA('/q/1/p1', 5))).status === 200);
 check('A can keep every place of the square', (await write(a, storesOfA('/q/1/p1', ZONE_CELLS * 9))).status === 200);
 check('A cannot keep more places than the square has', (await write(a, storesOfA('/q/1/p1', ZONE_CELLS * 9 + 1))).status !== 200);
-check('A cannot keep places for an unknown kind', (await write(a, storesOfA('/q/1/p9', 1))).status !== 200);
+check('A cannot keep places for an unknown kind', (await write(a, storesOfA('/q/1/p16', 1))).status !== 200);
 check('A stores crops again before the wipe', (await write(a, cropsOfA(square('3')))).status === 200);
 check('A sets a slot again before the wipe', (await write(a, slotOfA(1062, 1))).status === 200);
 check('A stores things again before the wipe', (await write(a, { ...itemsOfA(square('a')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);

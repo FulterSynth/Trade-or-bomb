@@ -85,7 +85,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid",
-          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0-9a-n]+$/)"
+          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0-9a-z]+$/)"
         }
       }
     },
@@ -109,13 +109,18 @@
         }
       }
     },
+    "features": {
+      "woods": {
+        ".read": "auth != null"
+      }
+    },
     "items": {
       ".read": "auth != null",
       ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
       "$uid": {
         "$hall": {
           ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid",
-          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0a-xA-L]+$/)"
+          ".validate": "newData.isString() && newData.val().length >= 1089 && newData.val().length <= 2178 && newData.val().matches(/^([0a-xA-L]|[1-9][a-k])+$/)"
         }
       }
     },
@@ -175,7 +180,7 @@
             "$store": {
               ".validate": "$store.matches(/^[1-9a-z]$/)",
               "$kind": {
-                ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k[1-4]$/) && newData.val() <= 1089) || ($kind.matches(/^p[1-4]$/) && newData.val() <= 9801))"
+                ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k([1-9]|1[0-5])$/) && newData.val() <= 1089) || ($kind.matches(/^p([1-9]|1[0-5])$/) && newData.val() <= 9801))"
               }
             }
           },

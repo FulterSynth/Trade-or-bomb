@@ -1,8 +1,8 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
-import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachMiddle } from './gather';
-import { itemCount, type Items, LOG, SEED, STONE } from './items';
+import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle } from './gather';
+import { accepts, itemCount, type Items, LOG, SEED, STONE, WOODS } from './items';
 import { cellAt, middle, type Point } from './routes';
-import { planSites, siteChanges, siteKey, type SitePlan } from './sites';
+import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
@@ -89,6 +89,13 @@ export interface Away {
   mined?: Uint8Array | null;
   /** Per cell of the hall's reach, 1 where people can get to work at it (see Town.workable); everywhere when left out. */
   reach?: Uint8Array | null;
+  /**
+   * The log the k-th tree (from 0) on the cell at (dc, dr) from the town
+   * hall gives (the last one standing is felled first). Left out where the
+   * server keeps no logs of other woods: every tree gives an oak log then,
+   * and homes are of no wood.
+   */
+  woodAt?: (dc: number, dr: number, k: number) => number;
 }
 
 export interface AwayWays {
@@ -148,6 +155,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** Nothing is put down where trees stand or boulders lie. */
   const blocks = (i: number) => trees(i) + rocks(i);
   const things = (i: number) => itemCount(stock.items[i]);
+  /** The log the next tree felled on a cell of the hall's reach gives. */
+  const woodAt = (i: number) => {
+    if (!away.woodAt) return LOG;
+    const [dc, dr] = reachAt(i);
+    return away.woodAt(dc, dr, trees(i) - 1);
+  };
   const changed = { zones: false, felled: false, items: false, crops: false, ways: false, gather: false, mined: false };
   const ways = away.ways ? { ...away.ways, values: away.ways.values.slice() } : null;
   /** Cells of planned road past the border people can get to, nearest first (by their place in `ways`). */
@@ -196,7 +209,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (let i = 0; i < ZONE_CELLS; i++) if (stock.ground[i] === STORE_GROUND) stores.push(i);
     // Homes under way, or with logs brought for them, stay where they are.
     const going = sites
-      .filter((s) => s.kind === 'home' && (built.has(siteKey(s.kind, s.anchor, s.w, s.h)) || s.need.some((kind, k) => kind > 0 && stock.kind(s.cells[k]) === kind && things(s.cells[k]) > 0)))
+      .filter((s) => s.kind === 'home' && (built.has(siteKey(s.kind, s.anchor, s.w, s.h)) || s.need.some((kind, k) => kind > 0 && accepts(kind, stock.kind(s.cells[k])) && things(s.cells[k]) > 0)))
       .map((s) => ({ ...s, progress: (built.get(siteKey(s.kind, s.anchor, s.w, s.h)) ?? 0) / s.seconds }));
     sites = planSites(zones, layout, away.people, away.flat, trees, away.seed, going);
     stock.laySites(sites);
@@ -258,9 +271,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       const thing = tree === undefined && !site.keepThings ? site.cells.find((i) => stock.extra(i) > 0) : undefined;
       const from = tree ?? thing;
       if (from !== undefined) {
-        const kind = tree !== undefined ? LOG : stock.kind(from);
+        const kind = tree !== undefined ? woodAt(tree) : stock.kind(from);
         const [x, y] = middle(from);
-        const into = site.cells.find((i) => i !== from && stock.want[i] === kind && stock.waiting(i) && blocks(i) <= 0);
+        const into = site.cells.find((i) => i !== from && accepts(stock.want[i], kind) && stock.waiting(i) && blocks(i) <= 0);
         const to = into ?? stock.dropNear(x, y, kind, blocks, (i) => !site.cells.includes(i));
         if (to < 0) break;
         did = true;
@@ -279,15 +292,16 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       // Then what it is built of: a thing to each of its cells, carried over from wherever the nearest lies.
       const waiting = site.cells.find((i) => stock.waiting(i));
       if (waiting !== undefined) {
-        const kind = stock.want[waiting];
         const [x, y] = middle(waiting);
-        const source = stock.freeNear(x, y, kind);
+        // For WOOD, a log of whichever wood lies nearest.
+        const source = stock.freeNear(x, y, stock.want[waiting]);
         // Nothing of it anywhere: the building waits.
         if (source < 0) break;
         did = true;
         const cost = (2 * dist(source, waiting)) / PACE + 2 * HANDLE;
         if (bank < cost) break;
         bank -= cost;
+        const kind = stock.kind(source);
         stock.take(source);
         stock.put(waiting, kind);
         changed.items = true;
@@ -300,14 +314,17 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         bank = 0;
         break;
       }
-      // Built: what was brought goes into it.
+      // Built: what was brought goes into it (a home is of the wood most of its logs were).
+      const logs: number[] = [];
       site.need.forEach((kind, k) => {
-        if (kind && stock.kind(site.cells[k]) === kind && things(site.cells[k]) > 0) {
+        const has = stock.kind(site.cells[k]);
+        if (kind && accepts(kind, has) && things(site.cells[k]) > 0) {
+          logs.push(has);
           stock.take(site.cells[k]);
           changed.items = true;
         }
       });
-      for (const c of siteChanges(zones, site)) zones[c.index] = c.to;
+      for (const c of siteChanges(zones, site, away.woodAt ? woodOfLogs(logs) : 0)) zones[c.index] = c.to;
       changed.zones = true;
       built.delete(key);
       banks.delete(key);
@@ -364,10 +381,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         while (wayTrees(ways.values[k]) > 0) {
           const x = ways.cells[k][0] + 0.5;
           const y = ways.cells[k][1] + 0.5;
+          const wood = away.woodAt ? away.woodAt(ways.cells[k][0], ways.cells[k][1], wayTrees(ways.values[k]) - 1) : LOG;
           let to = -1;
           let cost = CHOP_TREE + HANDLE + wayDist(k) / (5 * PACE);
           if (ways.home[k]) {
-            to = stock.dropNear(x, y, LOG, blocks);
+            to = stock.dropNear(x, y, wood, blocks);
             if (to < 0) {
               stop = true;
               break;
@@ -384,7 +402,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           ways.values[k] = wayFell(ways.values[k]);
           changed.ways = true;
           if (to >= 0) {
-            stock.put(to, LOG);
+            stock.put(to, wood);
             changed.items = true;
           }
         }
@@ -491,16 +509,19 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       let did = false;
       for (;;) {
         // With the yard full, its own trees are cleared first and those logs go wherever there is room.
-        let to = stock.yardOf(mill.b, LOG, blocks);
-        const tree = nearestTree(mill, to < 0);
-        if (tree >= 0 && to < 0) to = stock.dropNear(middle(tree)[0], middle(tree)[1], LOG, blocks, (i) => i !== tree);
-        if (tree < 0 || to < 0) break;
+        const room = WOODS.some((w) => stock.yardOf(mill.b, w, blocks) >= 0);
+        const tree = nearestTree(mill, !room);
+        if (tree < 0) break;
+        const wood = woodAt(tree);
+        let to = room ? stock.yardOf(mill.b, wood, blocks) : -1;
+        if (to < 0) to = stock.dropNear(middle(tree)[0], middle(tree)[1], wood, blocks, (i) => i !== tree);
+        if (to < 0) break;
         did = true;
         const cost = CHOP_TREE + (2 * dist(tree, to)) / PACE + 2 * HANDLE;
         if (bank < cost) break;
         bank -= cost;
         felled[tree]++;
-        stock.put(to, LOG);
+        stock.put(to, wood);
         changed.felled = changed.items = true;
       }
       banks.set(key, did ? bank : 0);
@@ -529,8 +550,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (best < 0) break;
         // From past the border too: they carry it home, onto open ground of the country.
         const kind = gather![best];
+        const thing = kind === LOG ? woodAt(best) : kind;
         const [x, y] = reachMiddle(best);
-        const to = stock.dropNear(x, y, kind, blocks, (i) => i !== best);
+        const to = stock.dropNear(x, y, thing, blocks, (i) => i !== best);
         if (to < 0) break;
         did = true;
         const cost = (kind === LOG ? CHOP_TREE : kind === STONE ? MINE_STONE : GATHER_SEED) + (2 * dist(best, to)) / PACE + 2 * HANDLE;
@@ -545,7 +567,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           changed.felled = true;
         }
         if (doneHere(best)) markDone(best);
-        stock.put(to, kind);
+        stock.put(to, thing);
         changed.items = true;
       }
       banks.set('gather', did ? bank : 0);
