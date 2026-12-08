@@ -46,7 +46,7 @@ import {
   TILLED,
   TO_SOW,
 } from './art';
-import { itemCount, itemKind, STACK } from './items';
+import { STACK } from './items';
 import type { Camera } from './camera';
 import {
   COARSE_STEP,
@@ -269,15 +269,11 @@ export function groundSums(views: Map<string, TownView>): { now: number; soon: n
       mix(step(share));
     }
     const { items, things } = view;
-    for (let i = 0; i < items.length; i++) {
-      const v = items[i];
-      if (!v) continue;
-      for (let k = 0, n = itemCount(v); k < n; k++) {
-        const at = i * STACK + k;
-        mix(Math.round(things.px[at] * 64));
-        mix(Math.round(things.py[at] * 64));
-        mix(Math.round(things.pa[at] * 16));
-      }
+    for (let at = 0; at < items.length; at++) {
+      if (!items[at]) continue;
+      mix(Math.round(things.px[at] * 64));
+      mix(Math.round(things.py[at] * 64));
+      mix(Math.round(things.pa[at] * 16));
     }
     mix(-1);
   }
@@ -286,10 +282,10 @@ export function groundSums(views: Map<string, TownView>): { now: number; soon: n
   for (const view of views.values()) {
     mix(view.door);
     const { items, crops } = view;
-    for (let i = 0; i < items.length; i++) {
-      const v = items[i];
+    for (let at = 0; at < items.length; at++) {
+      const v = items[at];
       if (!v) continue;
-      mix(i);
+      mix(at);
       mix(v);
     }
     for (let i = 0; i < crops.plants.length; i++) {
@@ -1110,20 +1106,26 @@ export class MapRenderer {
     if (lying && spots) {
       const near = zoom >= 8 * scale;
       for (let i = 0; i < ZONE_CELLS; i++) {
-        const v = lying[i];
-        if (!v) continue;
+        if (!lying[i * STACK]) continue;
         const x = x0 + ((i % ZONE_SIDE) - TERRITORY_RADIUS) * zoom;
         const y = y0 + (Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS) * zoom;
         if (!onScreen(x, y, 1, 1)) continue;
-        const kind = itemKind(v);
-        const n = itemCount(v);
+        let n = 0;
+        while (n < STACK && lying[i * STACK + n]) n++;
         if (!near) {
-          items.push({ x, y, kind, count: n });
+          // A block per cell, a band of it per kind (things of a kind lie together).
+          for (let k = 0; k < n; ) {
+            const kind = lying[i * STACK + k];
+            let run = 1;
+            while (k + run < n && lying[i * STACK + k + run] === kind) run++;
+            items.push({ x, y, kind, count: run, below: k, total: n });
+            k += run;
+          }
           continue;
         }
         for (let k = 0; k < n; k++) {
           const at = i * STACK + k;
-          things.push({ x: x0 + spots.px[at] * zoom, y: y0 + spots.py[at] * zoom, kind, angle: spots.pa[at] });
+          things.push({ x: x0 + spots.px[at] * zoom, y: y0 + spots.py[at] * zoom, kind: lying[at], angle: spots.pa[at] });
         }
       }
     }

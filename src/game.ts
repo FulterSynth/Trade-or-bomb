@@ -86,6 +86,8 @@ export class Game {
   private groveOut = new Map<string, string>();
   /** Whether the server keeps logs of every wood and homes built of them (the rules have features/woods): until then every tree gives an oak log. */
   woodsReady = false;
+  /** Whether the server keeps a warehouse's cells with things of several kinds together (the rules have features/mixed): until then each cell holds one kind. */
+  mixedReady = false;
   /** Workers wanted at each working building (by anchor), by `<owner uid>/<hall key>`. */
   readonly staff = new Map<string, Map<number, number>>();
   /** The rules let players keep felled trees and slots (false until published, like zonesReady). */
@@ -577,6 +579,7 @@ export class Game {
     this.stoneTexts.clear();
     this.stoneReady = false;
     this.woodsReady = false;
+    this.mixedReady = false;
     this.grove.clear();
     this.dug.clear();
     this.groveTexts.clear();
@@ -723,6 +726,23 @@ export class Game {
           if (this.user === user) {
             this.woodsReady = false;
             this.heard.woods = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep a warehouse's cells with things of several kinds (see items.ts).
+        ref(db, 'features/mixed'),
+        () => {
+          this.mixedReady = true;
+          this.heard.mixed = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Cells of several kinds of things are not available:', error);
+          if (this.user === user) {
+            this.mixedReady = false;
+            this.heard.mixed = true;
             this.emit();
           }
         },
@@ -1017,7 +1037,7 @@ export class Game {
 const NO_STAFF: Map<number, number> = new Map();
 /** A chunk of road as stored: null when nothing is left on it. */
 const wayText = (chunk: Uint8Array | undefined) => (chunk && anyWay(chunk) ? encodeChunk(chunk) : null);
-const NOT_HEARD = { zones: false, forest: false, stone: false, woods: false, grove: false, staff: false, items: false, clock: false, crops: false, stores: false, gather: false, ways: false };
+const NOT_HEARD = { zones: false, forest: false, stone: false, woods: false, mixed: false, grove: false, staff: false, items: false, clock: false, crops: false, stores: false, gather: false, ways: false };
 /** A crops string with anything growing on it (one with nothing is not stored). */
 const GROWING = /[^0]/;
 

@@ -6,14 +6,14 @@ import {
   decodeItems,
   encodeItems,
   FIR_LOG,
-  itemCount,
-  itemKind,
   type Items,
-  itemValue,
   LOG,
+  noItems,
   PALM_LOG,
   SEED,
+  setThings,
   STONE,
+  totalOf,
   WOOD,
 } from '../src/items';
 import { catchUp } from '../src/offline';
@@ -67,28 +67,28 @@ function run(town: Town, from: number, seconds: number, each?: (now: number) => 
 }
 
 function lying(...piles: [number, number, number, number][]): Items {
-  const items = new Uint8Array(ZONE_CELLS);
-  for (const [kind, n, col, row] of piles) items[at(col, row)] = itemValue(kind, n);
+  const items = noItems();
+  for (const [kind, n, col, row] of piles) setThings(items, at(col, row), kind, n);
   return items;
 }
 
-const total = (items: Items, kind: number) => items.reduce((n, v) => n + (v && itemKind(v) === kind ? itemCount(v) : 0), 0);
+const total = (items: Items, kind: number) => totalOf(items, kind);
 const homesOf = (zones: ZoneGrid) => layoutOf(zones).buildings.filter((b) => b.kind === 'home');
 
 describe('logs of three woods', () => {
   it('are stored a letter a cell as before, and the later kinds as how many and a letter', () => {
-    const items = new Uint8Array(ZONE_CELLS);
-    items[0] = itemValue(FIR_LOG, 1);
-    items[1] = itemValue(PALM_LOG, 9);
-    items[2] = itemValue(LOG, 7);
-    items[5] = itemValue(STONE, 2);
+    const items = noItems();
+    setThings(items, 0, FIR_LOG, 1);
+    setThings(items, 1, PALM_LOG, 9);
+    setThings(items, 2, LOG, 7);
+    setThings(items, 5, STONE, 2);
     const text = encodeItems(items);
     expect(text.slice(0, 8)).toBe('1a9bA00t');
     expect(text).toHaveLength(ZONE_CELLS + 2);
     expect(decodeItems(text)).toEqual(items);
     // Without the later kinds the string is what older versions stored.
-    const old = new Uint8Array(ZONE_CELLS);
-    old[3] = itemValue(SEED, 4);
+    const old = noItems();
+    setThings(old, 3, SEED, 4);
     expect(encodeItems(old)).toHaveLength(ZONE_CELLS);
     expect(decodeItems(encodeItems(old))).toEqual(old);
     // Anything else is no string of things: a cell too many or too few, a count with no kind after it.
@@ -180,7 +180,7 @@ describe('homes of a wood', () => {
   function plotTown(woods: boolean) {
     const zones = applyZones(null, hall, { col0: 1004, row0: 496, col1: 1004, row1: 496 }, RESIDENTIAL, false, TUNDRA)!;
     const state = { zones, felled: new Uint8Array(ZONE_CELLS), carried: new Set<number>() };
-    const data = (): TownData => ({ zones: state.zones, jobs: { build: 1 }, founded: OLD, felled: state.felled, items: new Uint8Array(ZONE_CELLS), woods });
+    const data = (): TownData => ({ zones: state.zones, jobs: { build: 1 }, founded: OLD, felled: state.felled, items: noItems(), woods });
     const town: Town = new Town(
       hall,
       true,

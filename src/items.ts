@@ -6,12 +6,15 @@ import { ZONE_CELLS, ZONE_SIDE } from './zones';
 // the trees they were felled from), saplings of those trees (to plant, see
 // grove.ts), seed, sheaves of wheat and stone. A
 // person carries one at a time. Each cell of a hall's square holds up to
-// STACK things of one kind: on a warehouse's ground in rows, each in its own
-// place; on open ground wherever they were put down or pushed to (see
-// stock.ts). Stored per hall as a string (items/<uid>/<hall key>) of a
-// character or two per cell: '0' nothing; for the first four kinds a letter
-// for the kind and how many, 'a'-'x' one to six (six letters a kind: 'a'-'f'
-// oak logs), 'A'-'L' seven to nine (three a kind: 'A'-'C' oak logs); for the
+// STACK things, each in a place of its own: on a warehouse's ground in rows,
+// of any kinds together (once the server keeps such cells, see
+// Stock.mixing); elsewhere of one kind, wherever they were put down or
+// pushed to (see stock.ts). Stored per hall as a string (items/<uid>/<hall
+// key>) of a few characters per cell: '0' nothing; otherwise a run of
+// things of one kind, or several runs joined by '-' ('c-2a': three oak logs
+// and two fir logs). A run is, for the first four kinds, a letter for the
+// kind and how many, 'a'-'x' one to six (six letters a kind: 'a'-'f' oak
+// logs), 'A'-'L' seven to nine (three a kind: 'A'-'C' oak logs); for the
 // kinds after them how many ('1'-'9') and then a letter for the kind ('a'
 // the fifth, 'b' the sixth, and so on).
 
@@ -60,12 +63,60 @@ export const STACK = 9;
 /** How many of a kind the first letters of the stored form say ('a'-'x'); more take the capital letters. */
 export const LOW = 6;
 
-/** Per cell of a hall's square: kind * 16 + how many (0: nothing there). */
+/** Kinds a cell's counts per kind run to (kinds of things are below it): for arrays by cell * KINDS + kind. */
+export const KINDS = 16;
+
+/**
+ * The things on each cell of a hall's square, a place each: by cell * STACK
+ * + place, the kind of the thing there (0: nothing). A cell's things take
+ * its first places, one after another.
+ */
 export type Items = Uint8Array;
 
-export const itemKind = (v: number) => v >> 4;
-export const itemCount = (v: number) => v & 15;
-export const itemValue = (kind: number, count: number) => (count > 0 ? kind * 16 + count : 0);
+/** No things anywhere. */
+export const noItems = (): Items => new Uint8Array(ZONE_CELLS * STACK);
+
+/** How many things lie on cell `i`. */
+export function thingsOn(items: Items, i: number): number {
+  let n = 0;
+  while (n < STACK && items[i * STACK + n]) n++;
+  return n;
+}
+
+/** The kind of the first thing on cell `i` (0: nothing there): what the cell holds, where it holds one kind. */
+export const kindOn = (items: Items, i: number) => items[i * STACK];
+
+/** How many things on cell `i` are of what `want` asks for (a kind of thing, WOOD or SAPLING). */
+export function amountOn(items: Items, i: number, want: number): number {
+  let n = 0;
+  for (let k = 0; k < STACK; k++) {
+    const kind = items[i * STACK + k];
+    if (!kind) break;
+    if (accepts(want, kind)) n++;
+  }
+  return n;
+}
+
+/** The kinds on cell `i` and how many of each, in the order they lie. */
+export function kindsOn(items: Items, i: number): { kind: number; n: number }[] {
+  const out: { kind: number; n: number }[] = [];
+  for (let k = 0; k < STACK; k++) {
+    const kind = items[i * STACK + k];
+    if (!kind) break;
+    const row = out.find((r) => r.kind === kind);
+    if (row) row.n++;
+    else out.push({ kind, n: 1 });
+  }
+  return out;
+}
+
+/** Lays `n` things of `kind` on cell `i`, in place of what lay there. */
+export function setThings(items: Items, i: number, kind: number, n: number): void {
+  for (let k = 0; k < STACK; k++) items[i * STACK + k] = k < n && kind > 0 ? kind : 0;
+}
+
+/** Things of `kind` everywhere (of every kind, for 0). */
+export const totalOf = (items: Items, kind = 0) => items.reduce((n, v) => n + (v && (!kind || v === kind) ? 1 : 0), 0);
 
 /** Names for the place windows. */
 export const ITEM_NAMES: Record<number, { one: string; few: string; many: string }> = {
@@ -104,31 +155,46 @@ export function itemsText(kind: number, n: number): string {
   return `${n} ${word}`;
 }
 
+/** What joins the runs of a cell holding things of different kinds: '-'. */
+const JOIN = 45;
+/** The most characters a cell takes stored: a run for each thing, of two characters, joined. */
+export const CELL_CHARS = 3 * STACK - 1;
+
 /** Things per cell from their database string; null when it is not one. A kind this version does not know yet reads as nothing. */
 export function decodeItems(text: unknown): Items | null {
-  if (typeof text !== 'string' || text.length < ZONE_CELLS || text.length > 2 * ZONE_CELLS) return null;
-  const out = new Uint8Array(ZONE_CELLS);
+  if (typeof text !== 'string' || text.length < ZONE_CELLS || text.length > CELL_CHARS * ZONE_CELLS) return null;
+  const out = noItems();
   let at = 0;
   for (let i = 0; i < ZONE_CELLS; i++) {
     if (at >= text.length) return null;
-    const c = text.charCodeAt(at++);
-    if (c === 48) continue;
-    let kind: number;
-    let count: number;
-    if (c >= 97 && c < 97 + OLD_KINDS * LOW) {
-      kind = Math.floor((c - 97) / LOW) + 1;
-      count = ((c - 97) % LOW) + 1;
-    } else if (c >= 65 && c < 65 + OLD_KINDS * (STACK - LOW)) {
-      kind = Math.floor((c - 65) / (STACK - LOW)) + 1;
-      count = ((c - 65) % (STACK - LOW)) + LOW + 1;
-    } else if (c >= 49 && c <= 57 && at < text.length) {
-      // How many, then which kind.
-      count = c - 48;
-      const k = text.charCodeAt(at++) - 97;
-      if (k < 0 || k >= ITEM_KINDS - OLD_KINDS) return null;
-      kind = OLD_KINDS + 1 + k;
-    } else return null;
-    out[i] = KNOWN_ITEMS.includes(kind) ? itemValue(kind, count) : 0;
+    if (text.charCodeAt(at) === 48) {
+      at++;
+      continue;
+    }
+    let n = 0;
+    for (;;) {
+      if (at >= text.length) return null;
+      const c = text.charCodeAt(at++);
+      let kind: number;
+      let count: number;
+      if (c >= 97 && c < 97 + OLD_KINDS * LOW) {
+        kind = Math.floor((c - 97) / LOW) + 1;
+        count = ((c - 97) % LOW) + 1;
+      } else if (c >= 65 && c < 65 + OLD_KINDS * (STACK - LOW)) {
+        kind = Math.floor((c - 65) / (STACK - LOW)) + 1;
+        count = ((c - 65) % (STACK - LOW)) + LOW + 1;
+      } else if (c >= 49 && c <= 57 && at < text.length) {
+        // How many, then which kind.
+        count = c - 48;
+        const k = text.charCodeAt(at++) - 97;
+        if (k < 0 || k >= ITEM_KINDS - OLD_KINDS) return null;
+        kind = OLD_KINDS + 1 + k;
+      } else return null;
+      if (KNOWN_ITEMS.includes(kind)) for (let k = 0; k < count && n < STACK; k++) out[i * STACK + n++] = kind;
+      // More runs on the same cell.
+      if (at < text.length && text.charCodeAt(at) === JOIN) at++;
+      else break;
+    }
   }
   return at === text.length ? out : null;
 }
@@ -141,11 +207,20 @@ export function itemChar(kind: number, count: number): string {
   return n <= LOW ? String.fromCharCode(97 + (kind - 1) * LOW + n - 1) : String.fromCharCode(65 + (kind - 1) * (STACK - LOW) + n - LOW - 1);
 }
 
+/** The stored form of the things on every cell: a run for each kind in the order they lie (a cell of one kind as it always was). */
 export function encodeItems(items: Items): string {
   let out = '';
-  for (let i = 0; i < items.length; i++) {
-    const v = items[i];
-    out += itemChar(itemKind(v), itemCount(v));
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    let k = 0;
+    let cell = '';
+    while (k < STACK && items[i * STACK + k]) {
+      const kind = items[i * STACK + k];
+      let n = 1;
+      while (k + n < STACK && items[i * STACK + k + n] === kind) n++;
+      cell += (cell ? '-' : '') + itemChar(kind, n);
+      k += n;
+    }
+    out += cell || '0';
   }
   return out;
 }

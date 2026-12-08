@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { REACH_CELLS } from '../src/gather';
 import { GRID_COLS } from '../src/config';
 import { decodeDug, decodeGrove, encodeDug, encodeGrove, GROWN, type Grove, noGrove, saplingsLeft, stageOf } from '../src/grove';
-import { accepts, amountOf, FIR_LOG, FIR_SAPLING, isSapling, itemCount, itemKind, type Items, OAK_SAPLING, PALM_SAPLING, SAPLING, woodIndex } from '../src/items';
+import { accepts, amountOf, FIR_LOG, FIR_SAPLING, isSapling, type Items, noItems, OAK_SAPLING, PALM_SAPLING, SAPLING, setThings, totalOf, woodIndex } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
@@ -31,7 +31,7 @@ function run(town: Town, from: number, seconds: number, each?: (now: number) => 
   return now;
 }
 
-const total = (items: Items, kind: number) => items.reduce((n, v) => n + (v && itemKind(v) === kind ? itemCount(v) : 0), 0);
+const total = (items: Items, kind: number) => totalOf(items, kind);
 
 /** A built sawmill at (1003, 505), two cells wide. */
 function millZones(): ZoneGrid {
@@ -106,7 +106,7 @@ describe('foresters', () => {
       founded: OLD,
       felled: state.felled,
       staff: new Map([[MILL, 1]]),
-      items: new Uint8Array(ZONE_CELLS),
+      items: noItems(),
       woods: true,
       grove,
       dug: grove ? state.dug : undefined,
@@ -240,8 +240,8 @@ describe('foresters while nobody watches', () => {
   });
 
   it('take a sapling lying about before digging one', () => {
-    const items = new Uint8Array(ZONE_CELLS);
-    items[at(1001, 509)] = PALM_SAPLING * 16 + 1;
+    const items = noItems();
+    setThings(items, at(1001, 509), PALM_SAPLING, 1);
     const after = catchUp(
       {
         zones: millZones(),
