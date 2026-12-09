@@ -21,6 +21,7 @@ import {
   drawPeople,
   drawRoads,
   drawSawmills,
+  drawWorkshops,
   drawGather,
   drawStores,
   drawZone,
@@ -43,6 +44,7 @@ import {
   type RoadSpot,
   roundRect,
   type SawmillSpot,
+  type WorkshopSpot,
   SOWN,
   TILLED,
   TO_SOW,
@@ -1134,6 +1136,7 @@ export class MapRenderer {
     const homes: HomeSpot[] = [];
     const farms: FarmSpot[] = [];
     const mills: SawmillSpot[] = [];
+    const workshops: WorkshopSpot[] = [];
     for (const b of layoutOf(grid).buildings) {
       const x = x0 + b.dc * zoom;
       const y = y0 + b.dr * zoom;
@@ -1143,7 +1146,8 @@ export class MapRenderer {
       const progress = b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1;
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, seed: cellHash(col, row) });
       else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress });
-      else mills.push({ x, y, progress });
+      else if (b.kind === 'sawmill') mills.push({ x, y, progress });
+      else workshops.push({ x, y, kind: b.kind, progress });
     }
     const sites: HomeSiteSpot[] = [];
     for (const site of view?.homeSites ?? []) {
@@ -1164,6 +1168,8 @@ export class MapRenderer {
     drawHomes(this.ctx, homes, zoom, scale, open);
     drawFarms(this.ctx, farms, zoom, scale, open);
     drawSawmills(this.ctx, mills, zoom, scale, open);
+    // Drawn with the ground, now and then: the sails stand still.
+    drawWorkshops(this.ctx, workshops, zoom, scale, open, 0);
   }
 
   /**

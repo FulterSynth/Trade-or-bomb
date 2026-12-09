@@ -85,7 +85,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid",
-          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0-9a-z]+$/)"
+          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0-9a-zA-D]+$/)"
         }
       }
     },
@@ -143,6 +143,9 @@
         ".read": "auth != null"
       },
       "mixed": {
+        ".read": "auth != null"
+      },
+      "food": {
         ".read": "auth != null"
       }
     },

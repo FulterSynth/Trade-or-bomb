@@ -33,6 +33,8 @@ import {
   roadCount,
   SAW_REACH,
   SAWMILL,
+  MILL,
+  BAKERY_PLAN,
   SAWMILL_PLAN,
   sameZones,
   sawReach,
@@ -56,15 +58,17 @@ describe('zones', () => {
     const grid = new Uint8Array(ZONE_CELLS).map((_, i) => i % ZONE_KINDS);
     const text = encodeZones(grid);
     expect(text).toHaveLength(ZONE_CELLS);
-    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghijklmnopqrstuvwxyz');
+    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghijklmnopqrstuvwxyzABCD');
     expect(decodeZones(text)).toEqual(grid);
     expect(decodeZones(text.slice(1))).toBeNull();
     for (const bad of ['-', ' ', '_']) expect(decodeZones(`${bad}${text.slice(1)}`)).toBeNull();
-    // A kind from a newer version of the game (a capital, past the small letters) reads as empty, and the rest of the grid stays.
-    const newer = decodeZones(`A${text.slice(1)}`);
+    // A kind from a newer version of the game (a capital past the known ones) reads as empty, and the rest of the grid stays.
+    const newer = decodeZones(`Z${text.slice(1)}`);
     expect(newer?.[0]).toBe(0);
     expect(newer?.slice(1)).toEqual(grid.slice(1));
     expect(decodeZones(`k${text.slice(1)}`)?.[0]).toBe(SAWMILL);
+    expect(decodeZones(`B${text.slice(1)}`)?.[0]).toBe(MILL);
+    expect(decodeZones(`C${text.slice(1)}`)?.[0]).toBe(BAKERY_PLAN);
     expect(decodeZones(`4${text.slice(1)}`)?.[0]).toBe(ROAD_PLAN);
     expect(decodeZones(`5${text.slice(1)}`)?.[0]).toBe(HOME);
     expect(decodeZones(`h${text.slice(1)}`)?.[0]).toBe(FIELD_TILLED);

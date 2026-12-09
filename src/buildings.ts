@@ -14,7 +14,7 @@ export interface Box {
 
 /** A building on a hall's grid, as far as walls and doors go: its north-west cell (relative to the hall's centre cell) and its size in cells. */
 export interface Footprint {
-  kind: 'home' | 'shop' | 'farm' | 'sawmill';
+  kind: 'home' | 'shop' | 'farm' | 'sawmill' | 'mill' | 'bakery';
   dc: number;
   dr: number;
   w: number;
@@ -42,7 +42,7 @@ const TABLE_CLEAR = TABLE_RADIUS + 0.14;
 
 /** The walls of a building. */
 export function boxOf(b: Footprint): Box {
-  if (b.kind === 'sawmill') return SAWMILL_BOX;
+  if (b.kind === 'sawmill' || b.kind === 'mill' || b.kind === 'bakery') return SAWMILL_BOX;
   return b.kind === 'shop' ? SHOP_BOX : b.kind === 'farm' ? farmBox(b.w, b.h) : homeBox(b.w, b.h);
 }
 

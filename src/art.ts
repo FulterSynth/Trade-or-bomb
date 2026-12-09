@@ -1,6 +1,6 @@
 import { bedOf, farmBox, HALL_TABLE, homeBox, type Point, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
 import { hexToRgb } from './colors';
-import { FIR_LOG, FIR_SAPLING, isSapling, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT } from './items';
+import { BREAD, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -1275,6 +1275,244 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
   }
 }
 
+/** A mill or a bakery on screen: its north-west corner in device pixels, which it is, and `progress` while it is being built (0–1), or -1 once it stands. */
+export interface WorkshopSpot {
+  x: number;
+  y: number;
+  kind: 'mill' | 'bakery';
+  progress: number;
+}
+
+/**
+ * Mills and bakeries, 2 × 2 cells with their door to the south. A mill: a
+ * round tower of grey stone under a dark cone roof, with four sails of
+ * slats on a cross turning in the wind. A bakery: a house of red brick
+ * under a tiled roof, a chimney with a puff of smoke and a loaf hung over
+ * the door. Being built, their frame fills in as a sawmill's does. With
+ * `open` the roof is off: a mill's millstones, a bakery's oven and table.
+ * `time` (seconds) turns the sails and puffs the smoke.
+ */
+export function drawWorkshops(ctx: CanvasRenderingContext2D, shops: WorkshopSpot[], cell: number, scale: number, open: boolean, time: number): void {
+  if (!shops.length) return;
+  const u = cell;
+  const far = cell < 10 * scale;
+  const b = SAWMILL_BOX;
+  const line = Math.max(1, 0.025 * u);
+  for (const m of shops) {
+    const mill = m.kind === 'mill';
+    const x = m.x + b.x * u;
+    const y = m.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    if (m.progress >= 0) {
+      if (m.progress > 0) {
+        ctx.fillStyle = mill ? 'rgba(150, 150, 140, 0.6)' : 'rgba(184, 92, 64, 0.55)';
+        ctx.fillRect(x, y + d * (1 - m.progress), w, d * m.progress);
+      }
+      ctx.lineWidth = Math.max(scale, 0.05 * u);
+      ctx.strokeStyle = mill ? '#5f625f' : '#7a3a26';
+      ctx.setLineDash([0.1 * u, 0.07 * u]);
+      ctx.strokeRect(x, y, w, d);
+      ctx.setLineDash([]);
+      if (!far && m.progress > 0) {
+        ctx.fillStyle = 'rgba(40, 50, 60, 0.25)';
+        ctx.fillRect(x, m.y + 0.03 * u, w, 0.07 * u);
+        ctx.fillStyle = '#45a85a';
+        ctx.fillRect(x, m.y + 0.03 * u, w * m.progress, 0.07 * u);
+      }
+      continue;
+    }
+    const cx = x + w / 2;
+    const cy = y + d / 2;
+    if (mill) {
+      // The tower: a round wall of stone, its south side in shadow.
+      const r = Math.min(w, d) * 0.5;
+      ctx.fillStyle = '#6d6c66';
+      ctx.beginPath();
+      ctx.arc(cx, cy + 0.08 * u, r, 0, Math.PI * 2);
+      ctx.fill();
+      if (far) {
+        ctx.fillStyle = '#a9a69c';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
+      if (open) {
+        ctx.fillStyle = '#8f8c83';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e9e1cf';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r - 0.07 * u, 0, Math.PI * 2);
+        ctx.fill();
+        // The millstones, a dusting of flour round them.
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 0.32 * u, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#b3aea6';
+        ctx.strokeStyle = '#625d57';
+        ctx.lineWidth = line;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 0.22 * u, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#625d57';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 0.045 * u, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // The cone roof: darker to the south-east, a light ridge to the north-west.
+        const roof = ctx.createRadialGradient(cx - 0.18 * u, cy - 0.18 * u, 0.02 * u, cx, cy, r);
+        roof.addColorStop(0, '#8a6a52');
+        roof.addColorStop(1, '#4f3a2b');
+        ctx.fillStyle = roof;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#f4efe6';
+        ctx.lineWidth = Math.max(1, 0.05 * u);
+        ctx.stroke();
+      }
+      // The door onto the yard.
+      const dx = cx - 0.15 * u;
+      ctx.fillStyle = '#4f3a2b';
+      ctx.fillRect(dx, cy + r - 0.02 * u, 0.3 * u, 0.12 * u);
+      ctx.strokeStyle = '#f4efe6';
+      ctx.lineWidth = line;
+      ctx.strokeRect(dx, cy + r - 0.02 * u, 0.3 * u, 0.12 * u);
+      // The sails, turning: four arms of slats on a cross.
+      const turn = time * 0.6 + 0.4;
+      const arm = 0.95 * u;
+      ctx.lineCap = 'round';
+      for (let k = 0; k < 4; k++) {
+        const a = turn + (k * Math.PI) / 2;
+        const ux = Math.cos(a);
+        const uy = Math.sin(a);
+        // The sail: a frame of slats along the arm, to one side of it.
+        const s0 = 0.18 * u;
+        const corners: [number, number][] = [
+          [cx + ux * s0, cy + uy * s0],
+          [cx + ux * arm, cy + uy * arm],
+          [cx + ux * arm - uy * 0.16 * u, cy + uy * arm + ux * 0.16 * u],
+          [cx + ux * s0 - uy * 0.16 * u, cy + uy * s0 + ux * 0.16 * u],
+        ];
+        ctx.fillStyle = 'rgba(244, 236, 214, 0.92)';
+        ctx.beginPath();
+        corners.forEach(([px, py], j) => (j ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#7a5a3a';
+        ctx.lineWidth = line;
+        ctx.stroke();
+        ctx.beginPath();
+        for (let t = 0.3; t < 0.95; t += 0.13) {
+          const px = cx + ux * arm * t;
+          const py = cy + uy * arm * t;
+          ctx.moveTo(px, py);
+          ctx.lineTo(px - uy * 0.16 * u, py + ux * 0.16 * u);
+        }
+        ctx.stroke();
+        // The arm itself.
+        ctx.strokeStyle = '#5c3b22';
+        ctx.lineWidth = Math.max(1, 0.045 * u);
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + ux * arm, cy + uy * arm);
+        ctx.stroke();
+      }
+      ctx.lineCap = 'butt';
+      ctx.fillStyle = '#3d2b1e';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 0.07 * u, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    // A bakery. The dark south side.
+    ctx.fillStyle = '#7a3a26';
+    ctx.fillRect(x, y + 0.1 * u, w, d);
+    if (far) {
+      ctx.fillStyle = '#c0583a';
+      ctx.fillRect(x, y, w, d);
+      continue;
+    }
+    if (open) {
+      const wall = 0.07 * u;
+      ctx.fillStyle = '#a84a30';
+      ctx.fillRect(x, y, w, d);
+      ctx.fillStyle = '#efe2c8';
+      ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
+      ctx.fillRect(cx - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
+      // The oven along the back wall, its fire glowing, and a table with loaves.
+      ctx.fillStyle = '#8b8780';
+      roundRectFill(ctx, x + 0.14 * u, y + wall + 0.04 * u, 0.62 * u, 0.42 * u, 0.12 * u);
+      ctx.fillStyle = '#f08a2a';
+      roundRectFill(ctx, x + 0.3 * u, y + wall + 0.26 * u, 0.3 * u, 0.16 * u, 0.06 * u);
+      ctx.fillStyle = '#b8824e';
+      ctx.fillRect(x + w - 0.78 * u, y + d * 0.5, 0.6 * u, 0.26 * u);
+      const crust = new Path2D();
+      const cuts = new Path2D();
+      for (const k of [0, 1, 2]) loaf(crust, cuts, x + w - 0.66 * u + k * 0.18 * u, y + d * 0.5 + 0.13 * u, 0, 1, u * 0.8);
+      ctx.fillStyle = BREAD_LOOK.fill;
+      ctx.strokeStyle = BREAD_LOOK.edge;
+      ctx.lineWidth = line;
+      ctx.fill(crust);
+      ctx.stroke(crust);
+      continue;
+    }
+    // A tiled roof, gabled along its length, the sunny side lighter, rows of tiles across it.
+    ctx.fillStyle = '#d0654a';
+    ctx.fillRect(x, y, w, d / 2);
+    ctx.fillStyle = '#ae4b33';
+    ctx.fillRect(x, y + d / 2, w, d / 2);
+    ctx.strokeStyle = 'rgba(90, 30, 14, 0.3)';
+    ctx.lineWidth = line;
+    ctx.beginPath();
+    for (let by = y + 0.15 * u; by < y + d - 0.05 * u; by += 0.15 * u) ctx.moveTo(x, by), ctx.lineTo(x + w, by);
+    ctx.stroke();
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = Math.max(1, 0.05 * u);
+    ctx.strokeRect(x, y, w, d);
+    ctx.beginPath();
+    ctx.moveTo(x, y + d / 2);
+    ctx.lineTo(x + w, y + d / 2);
+    ctx.stroke();
+    // The chimney, and a puff of smoke drifting off it.
+    const chx = x + w * 0.76;
+    const chy = y + d * 0.2;
+    ctx.fillStyle = '#8f3d28';
+    ctx.fillRect(chx - 0.1 * u, chy - 0.1 * u, 0.2 * u, 0.2 * u);
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = line;
+    ctx.strokeRect(chx - 0.1 * u, chy - 0.1 * u, 0.2 * u, 0.2 * u);
+    for (let k = 0; k < 3; k++) {
+      const t = (time * 0.35 + k / 3) % 1;
+      ctx.fillStyle = `rgba(235, 238, 240, ${0.55 * (1 - t)})`;
+      ctx.beginPath();
+      ctx.arc(chx + 0.25 * u * t, chy - 0.15 * u - 0.45 * u * t, (0.07 + 0.1 * t) * u, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // The door onto the yard, a loaf hung over it.
+    const dx = cx - 0.18 * u;
+    ctx.fillStyle = '#5c3b22';
+    ctx.fillRect(dx, y + d, 0.36 * u, 0.1 * u);
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = line;
+    ctx.strokeRect(dx, y + d, 0.36 * u, 0.1 * u);
+    const crust = new Path2D();
+    const cuts = new Path2D();
+    loaf(crust, cuts, cx, y + d * 0.74, 1, 0, 1.5 * u);
+    ctx.fillStyle = BREAD_LOOK.fill;
+    ctx.strokeStyle = BREAD_LOOK.edge;
+    ctx.fill(crust);
+    ctx.stroke(crust);
+    ctx.strokeStyle = BREAD_LOOK.detail;
+    ctx.stroke(cuts);
+  }
+}
+
 /** A star (a saw blade's teeth) round (x, y): `points` points out to `outer`, in to `inner`. */
 function star(ctx: CanvasRenderingContext2D, x: number, y: number, outer: number, inner: number, points: number): void {
   for (let k = 0; k < 2 * points; k++) {
@@ -1566,7 +1804,10 @@ const PALM_LOOK = { fill: '#9d9479', edge: '#5f5847', detail: '#dccf9f' };
 const OAK_SAPLING_LOOK = { fill: '#67aa4f', edge: '#3f7432', detail: '#8a6542' };
 const FIR_SAPLING_LOOK = { fill: '#3f8350', edge: '#285a35', detail: '#8a6542' };
 const PALM_SAPLING_LOOK = { fill: '#8cc85f', edge: '#4f8034', detail: '#8a6542' };
-const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK];
+/** A sack of flour: pale linen tied at the neck; a loaf of bread: a golden crust with cuts across it. */
+const FLOUR_LOOK = { fill: '#f1ead8', edge: '#9c8f74', detail: '#c9b994' };
+const BREAD_LOOK = { fill: '#c9813a', edge: '#7d4a1d', detail: '#f0c98a' };
+const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK];
 /** Which of LOOKS a kind of thing has. */
 const lookIndex = (kind: number) =>
   kind === SEED
@@ -1585,7 +1826,11 @@ const lookIndex = (kind: number) =>
                 ? 7
                 : kind === PALM_SAPLING
                   ? 8
-                  : 0;
+                  : kind === FLOUR
+                    ? 9
+                    : kind === BREAD
+                      ? 10
+                      : 0;
 const lookOf = (kind: number) => LOOKS[lookIndex(kind)];
 
 /** A block of stone: `w` long and `h` wide with its corners knocked off, its middle at (x, y), turned by `angle`. */
@@ -1640,6 +1885,29 @@ function sapling(leaves: Path2D, ball: Path2D, x: number, y: number, ux: number,
   ball.arc(bx, by, 0.055 * u, 0, Math.PI * 2);
 }
 
+/** A sack of flour round (x, y), `u` a cell, turned by `angle`: a plump body (`body`) and its tied neck (`tie`). */
+function sack(body: Path2D, tie: Path2D, x: number, y: number, angle: number, u: number): void {
+  const c = Math.cos(angle);
+  const sn = Math.sin(angle);
+  body.moveTo(x + 0.085 * u * c, y + 0.085 * u * sn);
+  body.ellipse(x, y, 0.085 * u, 0.07 * u, angle, 0, Math.PI * 2);
+  const nx = x - 0.095 * u * c;
+  const ny = y - 0.095 * u * sn;
+  tie.moveTo(nx + 0.03 * u, ny);
+  tie.ellipse(nx, ny, 0.03 * u, 0.04 * u, angle, 0, Math.PI * 2);
+}
+
+/** A loaf of bread round (x, y), `u` a cell, lying along (ux, uy): its crust (`crust`) and three cuts across the top (`cuts`). */
+function loaf(crust: Path2D, cuts: Path2D, x: number, y: number, ux: number, uy: number, u: number): void {
+  capsule(crust, x, y, ux, uy, 0.2 * u, 0.12 * u);
+  for (const t of [-0.05, 0, 0.05]) {
+    const cx = x + ux * t * u;
+    const cy = y + uy * t * u;
+    cuts.moveTo(cx - uy * 0.035 * u + ux * 0.012 * u, cy + ux * 0.035 * u + uy * 0.012 * u);
+    cuts.lineTo(cx + uy * 0.035 * u - ux * 0.012 * u, cy - ux * 0.035 * u - uy * 0.012 * u);
+  }
+}
+
 /** A few grains of seed round (x, y), `u` a cell, turned by `angle`: what one seed of the game looks like. */
 function grains(path: Path2D, x: number, y: number, angle: number, u: number): void {
   const c = Math.cos(angle);
@@ -1691,6 +1959,8 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     const ux = Math.cos(it.angle);
     const uy = Math.sin(it.angle);
     if (it.kind === SEED) grains(bodies[1], it.x, it.y, it.angle, u);
+    else if (it.kind === FLOUR) sack(bodies[9], details[9], it.x, it.y, it.angle, u);
+    else if (it.kind === BREAD) loaf(bodies[10], details[10], it.x, it.y, ux, uy, u);
     else if (it.kind === STONE) {
       // A block of stone, its top lit whichever way it lies.
       block(bodies[3], it.x, it.y, it.angle, 0.22 * u, 0.15 * u);
@@ -1726,8 +1996,15 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     ctx.fill(bodies[k]);
     ctx.stroke(bodies[k]);
     if (k === 1) return;
+    if (k === 10) {
+      // The cuts in a loaf's crust are lines.
+      ctx.strokeStyle = look.detail;
+      ctx.stroke(details[k]);
+      return;
+    }
     ctx.fillStyle = look.detail;
     ctx.fill(details[k]);
+    if (k === 9) ctx.stroke(details[k]);
   });
 }
 
@@ -1900,6 +2177,10 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const saplings = [OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK];
   const leaves = saplings.map(() => new Path2D());
   const balls = new Path2D();
+  const sacks = new Path2D();
+  const sackTies = new Path2D();
+  const loaves = new Path2D();
+  const loafCuts = new Path2D();
   for (const p of people) {
     const s = r * p.size;
     // A hop with every step; builders hammer away with a quicker one.
@@ -1932,7 +2213,9 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
       // A sapling held up in front, its leaves on top.
       const k = p.load === FIR_SAPLING ? 1 : p.load === PALM_SAPLING ? 2 : 0;
       sapling(leaves[k], balls, p.x + 0.55 * s, y - 1.0 * s, 0, -1, -Math.PI / 2, 9 * s);
-    } else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
+    } else if (p.load === FLOUR) sack(sacks, sackTies, p.x + 0.4 * s, y - 1.0 * s, -0.3, 11 * s);
+    else if (p.load === BREAD) loaf(loaves, loafCuts, p.x + 0.4 * s, y - 1.0 * s, 1, 0, 10 * s);
+    else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
   }
   ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
   ctx.fill(shadows);
@@ -1983,6 +2266,19 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   });
   ctx.fillStyle = OAK_SAPLING_LOOK.detail;
   ctx.fill(balls);
+  ctx.strokeStyle = FLOUR_LOOK.edge;
+  ctx.fillStyle = FLOUR_LOOK.fill;
+  ctx.fill(sacks);
+  ctx.stroke(sacks);
+  ctx.fillStyle = FLOUR_LOOK.detail;
+  ctx.fill(sackTies);
+  ctx.stroke(sackTies);
+  ctx.strokeStyle = BREAD_LOOK.edge;
+  ctx.fillStyle = BREAD_LOOK.fill;
+  ctx.fill(loaves);
+  ctx.stroke(loaves);
+  ctx.strokeStyle = BREAD_LOOK.detail;
+  ctx.stroke(loafCuts);
 }
 
 /**

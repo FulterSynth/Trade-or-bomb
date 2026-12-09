@@ -93,6 +93,8 @@ export class Game {
   woodsReady = false;
   /** Whether the server keeps a warehouse's cells with things of several kinds together (the rules have features/mixed): until then each cell holds one kind. */
   mixedReady = false;
+  /** Whether the server keeps mills and bakeries (the rules have features/food, and take zones 'A'-'D'): until then neither can be planned. */
+  foodReady = false;
   /** Workers wanted at each working building (by anchor), by `<owner uid>/<hall key>`. */
   readonly staff = new Map<string, Map<number, number>>();
   /** The rules let players keep felled trees and slots (false until published, like zonesReady). */
@@ -600,6 +602,7 @@ export class Game {
     this.stoneReady = false;
     this.woodsReady = false;
     this.mixedReady = false;
+    this.foodReady = false;
     this.grove.clear();
     this.dug.clear();
     this.groveTexts.clear();
@@ -766,6 +769,21 @@ export class Game {
           if (this.user === user) {
             this.mixedReady = false;
             this.heard.mixed = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep mills and bakeries in the zones (see zones.ts).
+        ref(db, 'features/food'),
+        () => {
+          this.foodReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Mills and bakeries are not available:', error);
+          if (this.user === user) {
+            this.foodReady = false;
             this.emit();
           }
         },

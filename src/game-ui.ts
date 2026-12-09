@@ -29,7 +29,8 @@ import {
   TRANSPORT,
   WORKERS,
 } from './people';
-import { amountOf, FIR_LOG, FIR_SAPLING, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT, WOOD } from './items';
+import { BAKE_BREAD, GRIND_WHEAT } from './work';
+import { amountOf, BREAD, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { BIRTH_EVERY, type Census, censusOf, GROW_UP, LIFE } from './folk';
 import { rockCount } from './rocks';
@@ -45,6 +46,11 @@ import {
   applyRoads,
   applySawmill,
   applySow,
+  applyWorkshop,
+  isWorkplace,
+  isWorkshop,
+  SHOP_SIZE,
+  type Workshop,
   applyZones,
   type Building,
   cellsBetween,
@@ -108,13 +114,22 @@ const STORE_MODE = 7;
 const SOW_MODE = 8;
 const AREA_MODE = 9;
 const GATHER_MODE = 10;
+const MILL_MODE = 11;
+const BAKERY_MODE = 12;
+/** The workshop a tool places, if it places one. */
+const workshopOf = (mode: Mode): Workshop | null => (mode === MILL_MODE ? 'mill' : mode === BAKERY_MODE ? 'bakery' : null);
+/** A mill's and a bakery's names: on their own, as what is built ("звести млин"), and what it is ("він", "вона"). */
+const SHOP_NAMES: Record<Workshop, { title: string; acc: string; it: string; ready: string }> = {
+  mill: { title: 'Млин', acc: 'млин', it: 'його', ready: 'Коли він буде готовий' },
+  bakery: { title: 'Пекарня', acc: 'пекарню', it: 'її', ready: 'Коли вона буде готова' },
+};
 /** How long a tree takes to fell and a cell of road to lay, in words. */
 const CHOP_MINUTES = `${CHOP_TREE / 60} хв`;
 const MINE_MINUTES = `${MINE_STONE / 60} хв`;
 const ROAD_MINUTES = `${BUILD_ROAD / 60} хв`;
-type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 /** Tools where a tap puts a building down (and drags move the map). */
-const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE;
+const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE || mode === MILL_MODE || mode === BAKERY_MODE;
 /** Colours of what is being marked: fields like their soil, fields to sow like shoots, warehouses like the Економіка category. */
 const FIELD_COLOR = '#9a6b45';
 const SOW_COLOR = '#4f9e40';
@@ -319,6 +334,28 @@ const FARM_ART =
   '<circle cx="9.5" cy="43.5" r="2.6" fill="#e8c35a" stroke="#c49a3a"/><circle cx="27.5" cy="43.5" r="2.6" fill="#e8c35a" stroke="#c49a3a"/>' +
   '</svg>';
 
+const MILL_ART =
+  '<svg viewBox="0 0 64 48" aria-hidden="true">' +
+  '<rect width="64" height="48" rx="9" fill="#a3cf7d"/>' +
+  '<g fill="#e8c35a" stroke="#a8842c" stroke-width="0.8"><rect x="48" y="30" width="10" height="5" rx="2.5"/><rect x="50" y="36" width="10" height="5" rx="2.5"/></g>' +
+  '<circle cx="24" cy="25.5" r="13" fill="#6d6c66"/><circle cx="24" cy="24" r="13" fill="#7a5c45" stroke="#f4efe6" stroke-width="1.6"/>' +
+  '<g stroke="#5c3b22" stroke-width="1.6" fill="#f4ecd6"><path d="M24 24L8 8l-3 3z"/><path d="M24 24L40 8l3 3z"/><path d="M24 24L8 40l3 3z"/><path d="M24 24L40 40l-3 3z"/></g>' +
+  '<circle cx="24" cy="24" r="2.2" fill="#3d2b1e"/>' +
+  '</svg>';
+
+const BAKERY_ART =
+  '<svg viewBox="0 0 64 48" aria-hidden="true">' +
+  '<rect width="64" height="48" rx="9" fill="#a3cf7d"/>' +
+  '<rect x="8" y="9" width="32" height="24" fill="#7a3a26"/>' +
+  '<rect x="8" y="6" width="32" height="12" fill="#d0654a"/><rect x="8" y="18" width="32" height="12" fill="#ae4b33"/>' +
+  '<path d="M8 10h32M8 14h32M8 22h32M8 26h32" stroke="rgba(90,30,14,0.3)" stroke-width="1"/>' +
+  '<rect x="8" y="6" width="32" height="24" fill="none" stroke="#f4efe6" stroke-width="1.6"/>' +
+  '<rect x="31" y="8" width="5" height="5" fill="#8f3d28" stroke="#f4efe6" stroke-width="0.8"/>' +
+  '<circle cx="38" cy="5" r="2.6" fill="rgba(235,238,240,0.8)"/><circle cx="42" cy="3" r="2" fill="rgba(235,238,240,0.6)"/>' +
+  '<rect x="20" y="30" width="8" height="3.4" fill="#5c3b22" stroke="#f4efe6" stroke-width="0.9"/>' +
+  '<g fill="#c9813a" stroke="#7d4a1d" stroke-width="0.9"><rect x="46" y="31" width="12" height="6" rx="3"/><rect x="48" y="38" width="12" height="6" rx="3"/></g>' +
+  '</svg>';
+
 const SAWMILL_ART =
   '<svg viewBox="0 0 64 48" aria-hidden="true">' +
   '<rect width="64" height="48" rx="9" fill="#a3cf7d"/>' +
@@ -356,6 +393,11 @@ const FOLD_ICON =
 /** Each kind of thing: its icon and colour in the windows. */
 const SAPLING_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M11 21v-7.2C7.6 13.6 5 11.4 4.6 7.6 8.4 7.6 11 10 11.4 12.6 11.8 8.4 14.6 5.4 19.4 5c-.2 4.8-3 7.8-6.4 8.4V21z"/><rect x="6" y="20" width="12" height="2" rx="1"/></svg>';
+const FLOUR_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8.6 3.5h6.8l-1.3 3.2c3.6 1.4 5.9 4.6 5.9 8.4 0 3.6-3 5.4-8 5.4s-8-1.8-8-5.4c0-3.8 2.3-7 5.9-8.4z"/><rect x="8.4" y="6.6" width="7.2" height="1.6" rx=".8" fill="#fff" opacity=".7"/></svg>';
+const BREAD_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3 13.2C3 9 7 6 12 6s9 3 9 7.2c0 2.9-2.2 4.8-5 4.8H8c-2.8 0-5-1.9-5-4.8z"/>' +
+  '<path d="M8.4 9.4l-1.6 3.2M12.8 9l-1.6 3.6M17 9.6l-1.4 3" stroke="#fff" stroke-width="1.5" stroke-linecap="round" opacity=".75"/></svg>';
 const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [LOG]: { icon: LOG_ICON, color: '#8a5a34' },
   [FIR_LOG]: { icon: LOG_ICON, color: '#b8733c' },
@@ -367,6 +409,8 @@ const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [OAK_SAPLING]: { icon: SAPLING_ICON, color: '#5f9e46' },
   [FIR_SAPLING]: { icon: SAPLING_ICON, color: '#3f8350' },
   [PALM_SAPLING]: { icon: SAPLING_ICON, color: '#7cb94f' },
+  [FLOUR]: { icon: FLOUR_ICON, color: '#b59a6a' },
+  [BREAD]: { icon: BREAD_ICON, color: '#c9813a' },
 };
 
 /** "4 колоди, 2 камені": what a building takes. */
@@ -1367,7 +1411,7 @@ export class GameUi {
 
   /** The farm or sawmill being placed, as the cells it would take around `centre`: north-west cell and size. */
   private farmCells(centre: Cell): { col: number; row: number; w: number; h: number } {
-    const [w, h] = this.zoneMode === SAWMILL_MODE ? [SAWMILL_SIZE, SAWMILL_SIZE] : farmSize(this.farmWide);
+    const [w, h] = this.zoneMode === SAWMILL_MODE ? [SAWMILL_SIZE, SAWMILL_SIZE] : workshopOf(this.zoneMode) ? [SHOP_SIZE, SHOP_SIZE] : farmSize(this.farmWide);
     return { col: centre.col - Math.floor((w - 1) / 2), row: centre.row - Math.floor((h - 1) / 2), w, h };
   }
 
@@ -1377,6 +1421,8 @@ export class GameUi {
     if (!hall) return null;
     const { col, row } = this.farmCells(centre);
     if (this.zoneMode === SAWMILL_MODE) return applySawmill(this.game.zonesOf(hall), hall, col, row, this.lookup.code);
+    const shop = workshopOf(this.zoneMode);
+    if (shop) return applyWorkshop(this.game.zonesOf(hall), hall, col, row, this.lookup.code, shop);
     return applyFarm(this.game.zonesOf(hall), hall, col, row, this.farmWide, this.lookup.code);
   }
 
@@ -1426,25 +1472,26 @@ export class GameUi {
     const at = this.farmAt;
     const grid = at && this.farmGrid(at);
     const sawmill = this.zoneMode === SAWMILL_MODE;
-    const name = sawmill ? 'Лісопилку' : 'Ферму';
+    const shop = workshopOf(this.zoneMode);
+    const name = shop ? SHOP_NAMES[shop].title : sawmill ? 'Лісопилку' : 'Ферму';
     if (!hall || !grid) {
       this.toast(`${name} можна поставити лише на вільній рівній землі своєї країни, поза ратушею, дорогами й будинками.`, true);
       return;
     }
-    if (!this.game.zonesReady) {
-      this.toast('Будівлі поки не зберігаються: сервер гри ще не оновлено.', true);
+    if (!this.game.zonesReady || (shop && !this.game.foodReady)) {
+      this.toast(shop ? `${SHOP_NAMES[shop].title} поки не будується: сервер гри ще не оновлено.` : 'Будівлі поки не зберігаються: сервер гри ще не оновлено.', true);
       return;
     }
     this.setZoneMode(0);
     this.game.saveZones(hall, grid).then(
       () => {
-        const cost = costOf(sawmill ? 'sawmill' : 'farm', 2, 3);
-        this.toast(`${name} позначено. Будівельники принесуть ${costText(cost)} і зведуть її: ${BUILD_CELL} с на клітинку.${this.shortOf(hall, cost)}`, false, 5600);
+        const cost = shop ? costOf(shop, SHOP_SIZE, SHOP_SIZE) : costOf(sawmill ? 'sawmill' : 'farm', 2, 3);
+        this.toast(`${name} позначено. Будівельники принесуть ${costText(cost)} і зведуть ${shop ? SHOP_NAMES[shop].it : 'її'}: ${BUILD_CELL} с на клітинку.${this.shortOf(hall, cost)}`, false, 5600);
         this.needBuilders(hall);
       },
       (error) => {
         console.error(error);
-        this.toast(`Сервер не зберіг ${sawmill ? 'лісопилку' : 'ферму'}: правила бази ще не оновлено.`, true);
+        this.toast(`Сервер не зберіг ${shop ? SHOP_NAMES[shop].acc : sawmill ? 'лісопилку' : 'ферму'}: правила бази ще не оновлено.`, true);
       },
     );
   }
@@ -1599,12 +1646,13 @@ export class GameUi {
       return;
     }
     const sawmill = b.kind === 'sawmill';
-    this.placeTitle.textContent = sawmill ? 'Лісопилка' : 'Ферма';
+    const shop = isWorkshop(b.kind) ? b.kind : null;
+    this.placeTitle.textContent = shop ? SHOP_NAMES[shop].title : sawmill ? 'Лісопилка' : 'Ферма';
     const rows: string[] = [];
     if (b.planned) {
       const progress = town?.view(this.game.now()).progress.get(b.anchor) ?? 0;
       const trees = town ? this.treesOn(town, b) : 0;
-      const cost = costOf(sawmill ? 'sawmill' : 'farm', b.w, b.h);
+      const cost = costOf(shop ?? (sawmill ? 'sawmill' : 'farm'), b.w, b.h);
       const stuff = town?.materials(b.anchor) ?? cost.map(([kind, need]) => ({ kind, need, have: 0 }));
       const short = stuff.filter((m) => m.have < m.need);
       const state =
@@ -1615,17 +1663,22 @@ export class GameUi {
             : progress > 0
               ? `Будується: ${Math.floor(progress * 100)}%`
               : 'Чекає на будівельників';
-      const after = sawmill ? 'Коли вона буде готова, у її ячейки можна поставити робітників.' : 'Коли вона буде готова, у її ячейки можна поставити робітників і позначити поле.';
+      const after = shop
+        ? `${SHOP_NAMES[shop].ready}, у ${shop === 'mill' ? 'його' : 'її'} ячейки можна поставити робітників.`
+        : sawmill
+          ? 'Коли вона буде готова, у її ячейки можна поставити робітників.'
+          : 'Коли вона буде готова, у її ячейки можна поставити робітників і позначити поле.';
       rows.push(
         `<div class="place-row"><div class="place-text"><strong>${state}</strong>` +
-          `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${sawmill ? 'лісопилку' : 'ферму'}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи. Дерева з місця будівництва вони спершу зрубають. ${after}</span></div></div>`,
+          `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${shop ? SHOP_NAMES[shop].acc : sawmill ? 'лісопилку' : 'ферму'}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи. Дерева з місця будівництва вони спершу зрубають. ${after}</span></div></div>`,
         ...this.materialRows(town, stuff),
       );
       if (mine) rows.push('<button type="button" class="button secondary place-action" data-act="cancel">Скасувати будівництво</button>');
     } else {
       rows.push(this.slotsRow(hall, b, town, mine));
       const area = '<button type="button" class="button secondary place-action" data-act="area">Межі роботи</button>';
-      if (sawmill) {
+      if (shop) rows.push(...this.workshopRows(b, shop, town));
+      else if (sawmill) {
         const trees = this.treesAround(hall, grid, b.anchor);
         const yard = town?.yardCount(b.anchor) ?? 0;
         const full = town?.yardFull(b.anchor) ?? false;
@@ -1960,6 +2013,36 @@ export class GameUi {
     return rows;
   }
 
+  /**
+   * A mill's or a bakery's window: what it makes of what (where the nearest
+   * of that is, how much there is in the warehouses), and what lies by it.
+   */
+  private workshopRows(b: Building, shop: Workshop, town: Town | null): string[] {
+    const input = WORKSHOP_INPUT[shop];
+    const output = WORKSHOP_OUTPUT[shop];
+    const { kept, loose } = town?.stores() ?? { kept: [], loose: [] };
+    const stored = kept[input] ?? 0;
+    const lying = loose[input] ?? 0;
+    const yard = town?.yardCount(b.anchor) ?? 0;
+    const full = town?.yardFull(b.anchor) ?? false;
+    const seconds = shop === 'mill' ? GRIND_WHEAT : BAKE_BREAD;
+    const how =
+      shop === 'mill'
+        ? `Робітник бере сніп пшениці (зі складу чи звідки лежить найближчий), несе в млин і меле ${seconds} с: з одного снопа мішок борошна.`
+        : `Робітник бере мішок борошна (зі складу чи звідки лежить найближчий), несе в пекарню і пече ${seconds} с: з одного мішка хлібина.`;
+    const none = stored + lying === 0;
+    const inLook = ITEM_LOOKS[input];
+    const outLook = ITEM_LOOKS[output];
+    return [
+      `<div class="place-row${none ? ' alert' : ''}"><span class="job-icon" style="--job:${inLook.color}" aria-hidden="true">${inLook.icon}</span>` +
+        `<div class="place-text"><strong>${ITEM_TITLES[input]} у складах: ${stored}</strong>` +
+        `<span>${lying ? `Ще ${itemsText(input, lying)} поза складами. ` : ''}${how}${none ? (shop === 'mill' ? ' Пшениці немає: її жнуть на фермах.' : ' Борошна немає: його мелють у млині.') : ''}</span></div></div>`,
+      `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:${outLook.color}" aria-hidden="true">${outLook.icon}</span>` +
+        `<div class="place-text"><strong>${full ? 'Робота стоїть: поруч немає місця' : `${ITEM_TITLES[output]} біля ${shop === 'mill' ? 'млина' : 'пекарні'}: ${yard}`}</strong>` +
+        `<span>Робітники кладуть ${shop === 'mill' ? 'мішки' : 'хліб'} на землю поруч, по ${STACK} на клітинку. Транспортувальники відносять ${shop === 'mill' ? 'їх' : 'його'} на склад${full ? ', тоді робота піде далі' : ''}.</span></div></div>`,
+    ];
+  }
+
   /** Workers wanted in a working building's slots: as set, or one on a farm given its worker the old way. */
   private wantedAt(hall: Hall, b: Building): number {
     return Math.min(SLOTS, this.game.staffOf(hall).get(b.anchor) ?? (b.worked ? 1 : 0));
@@ -2000,7 +2083,7 @@ export class GameUi {
   private spareWorkers(hall: Hall): number {
     let left = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[WORKERS];
     for (const b of layoutOf(this.game.zonesOf(hall)).buildings) {
-      if ((b.kind === 'farm' || b.kind === 'sawmill') && !b.planned) left -= this.wantedAt(hall, b);
+      if (isWorkplace(b.kind) && !b.planned) left -= this.wantedAt(hall, b);
     }
     return left;
   }
@@ -2218,7 +2301,7 @@ export class GameUi {
         const b = k >= 0 ? layout.buildings[k] : null;
         if (b?.kind === 'home') what = homeName(b, this.lookup.code(col, row));
         else if (b?.kind === 'shop') what = 'Крамниця';
-        else if (b) what = `${b.kind === 'farm' ? 'Ферма' : 'Лісопилка'}${b.planned ? ', будується' : ''}`;
+        else if (b) what = `${isWorkshop(b.kind) ? SHOP_NAMES[b.kind].title : b.kind === 'farm' ? 'Ферма' : 'Лісопилка'}${b.planned ? ', будується' : ''}`;
         else if (z === RESIDENTIAL) what = town?.siteAt(i)?.kind === 'home' ? 'Дім, будується' : 'Житлова зона';
         else if (z === COMMERCIAL) what = 'Комерційна зона';
         // A building going up there: what it takes and how much of it the builders brought.
@@ -2450,6 +2533,13 @@ export class GameUi {
         const trees = this.treesAround(hall, grid, zoneIndex(hall, col, row));
         text = `Лісопилка 2×2: дерев поруч ${trees}. Натисніть «Поставити», або оберіть інше місце.`;
       } else text = 'Тут лісопилка не вміщається: потрібна вільна рівна земля своєї країни, без доріг і будинків.';
+    } else if (workshopOf(this.zoneMode)) {
+      const shop = workshopOf(this.zoneMode)!;
+      const name = `${SHOP_NAMES[shop].title} ${SHOP_SIZE}×${SHOP_SIZE}`;
+      const ok = this.farmAt && this.farmGrid(this.farmAt);
+      if (!this.farmAt) text = `${name}: натисніть на вільну рівну землю своєї країни, краще ближче до ${shop === 'mill' ? 'ферм і складу' : 'млина і складу'}.`;
+      else if (ok) text = `${name}: натисніть «Поставити», або оберіть інше місце.`;
+      else text = `Тут ${SHOP_NAMES[shop].acc} не вміститься: потрібна вільна рівна земля своєї країни, без доріг і будинків.`;
     } else if (this.zoneMode === FIELD_MODE) {
       text = `Поле ферми: проведіть по вільній землі поруч із фермою (до ${FIELD_REACH} клітинок від неї). Почніть на полі, щоб стерти.`;
     } else if (this.zoneMode) {
@@ -2593,17 +2683,20 @@ export class GameUi {
     const grid = this.game.zonesOf(hall);
     const posts: Post[] = town?.posts() ?? [];
     const work: string[] = [];
-    const seen = { farm: 0, sawmill: 0 };
+    const seen = { farm: 0, sawmill: 0, mill: 0, bakery: 0 };
     for (const post of posts) {
       const n = ++seen[post.kind];
-      const name = `${post.kind === 'farm' ? 'Ферма' : 'Лісопилка'} ${n}`;
+      const shop = isWorkshop(post.kind) ? post.kind : null;
+      const name = `${shop ? SHOP_NAMES[shop].title : post.kind === 'farm' ? 'Ферма' : 'Лісопилка'} ${n}`;
       let dots = '';
       for (let k = 0; k < SLOTS; k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : k < post.want ? 'waiting' : ''}"></span>`;
-      const full = post.kind === 'sawmill' && town?.yardFull(post.anchor);
+      const full = (post.kind === 'sawmill' || shop) && town?.yardFull(post.anchor);
+      const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
+      const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'хліба' : 'колод';
       work.push(
         `<button type="button" class="post" data-anchor="${post.anchor}" style="--job:${JOB_COLORS[WORKERS]}">` +
-          `<span class="job-icon" aria-hidden="true">${post.kind === 'farm' ? FIELD_ICON : TREE_ICON}</span>` +
-          `<span class="post-name">${name}${full ? '<small>робота стоїть: немає місця для колод</small>' : ''}</span>` +
+          `<span class="job-icon" aria-hidden="true">${icon}</span>` +
+          `<span class="post-name">${name}${full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
           `<span class="post-dots" aria-hidden="true">${dots}</span>` +
           `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers}</span></button>`,
       );
@@ -3033,6 +3126,32 @@ export class GameUi {
       this.closeModal(this.buildModal);
       this.setZoneMode(SAWMILL_MODE);
     });
+    // The mill and the bakery, under Промисловість too.
+    const workshopItem = (shop: Workshop, art: string, note: string) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'build-item';
+      item.style.setProperty('--cat', CATEGORIES[INDUSTRY].color);
+      const cost = costOf(shop, SHOP_SIZE, SHOP_SIZE);
+      item.innerHTML =
+        `<span class="build-art">${art}</span><span class="build-name">${SHOP_NAMES[shop].title} ${SHOP_SIZE}×${SHOP_SIZE}</span>` +
+        priceHtml(cost) +
+        `<span class="build-note">Будівельники приносять ${costText(cost)} і зводять ${SHOP_NAMES[shop].it}. ${note}${this.game.foodReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
+      item.addEventListener('click', () => {
+        this.closeModal(this.buildModal);
+        if (!this.game.foodReady) {
+          this.toast(`${SHOP_NAMES[shop].title} поки не будується: сервер гри ще не оновлено.`, true);
+          return;
+        }
+        this.setZoneMode(shop === 'mill' ? MILL_MODE : BAKERY_MODE);
+      });
+      return item;
+    };
+    const industry = () => [
+      sawmill,
+      workshopItem('mill', MILL_ART, `Робітники в його ячейках носять снопи пшениці й мелють їх на борошно: ${GRIND_WHEAT} с на сніп, мішок борошна з кожного.`),
+      workshopItem('bakery', BAKERY_ART, `Робітники в її ячейках носять борошно й печуть хліб: ${BAKE_BREAD} с на мішок, хлібина з кожного.`),
+    ];
     const select = (index: number) => {
       buttons.forEach((b, i) => {
         b.setAttribute('aria-selected', String(i === index));
@@ -3041,7 +3160,7 @@ export class GameUi {
       if (index === LOGISTICS) list.replaceChildren(road);
       else if (index === ECONOMY) list.replaceChildren(store);
       else if (index === GROWTH) list.replaceChildren(farm);
-      else if (index === INDUSTRY) list.replaceChildren(sawmill);
+      else if (index === INDUSTRY) list.replaceChildren(...industry());
       else {
         const empty = document.createElement('p');
         empty.className = 'build-empty';

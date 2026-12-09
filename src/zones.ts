@@ -59,14 +59,26 @@ export const FIELD_SOWN = 23;
 export const HOME_OF_WOOD = 24;
 /** Woods a home can be built of. */
 export const HOME_WOODS = 3;
-/** How many kinds there are: the database takes '0'-'9' and 'a'-'z'. */
-export const ZONE_KINDS = 36;
+/**
+ * A mill (it grinds sheaves of wheat into flour) and a bakery (it bakes
+ * flour into bread), 2 × 2 cells each, by their anchor: planned, and built.
+ * Stored as capitals 'A'-'D'.
+ */
+export const MILL_PLAN = 36;
+export const MILL = 37;
+export const BAKERY_PLAN = 38;
+export const BAKERY = 39;
+/** Kinds stored as 'a'-'z'; those after them are capitals, 'A' on. */
+const LOWER_KINDS = 36;
+/** How many kinds there are: the database takes '0'-'9', 'a'-'z' and 'A'-'D'. */
+export const ZONE_KINDS = 40;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
 export const FIELD_REACH = 3;
 /** How far from its sawmill (in cells beyond its own cells) its workers fell trees. */
 export const SAW_REACH = 4;
-/** Cells across and down of a sawmill. */
+/** Cells across and down of a sawmill, and of a mill or a bakery. */
 export const SAWMILL_SIZE = 2;
+export const SHOP_SIZE = 2;
 /** Workers a working building (a farm, a sawmill) takes at most: its slots. */
 export const SLOTS = 3;
 
@@ -117,7 +129,7 @@ export function treeMask(grid: ZoneGrid | null | undefined): Uint8Array {
   for (let i = 0; i < ZONE_CELLS; i++) {
     const kind = grid[i];
     if (kind === 0 || kind === RESIDENTIAL || kind === ROAD_PLAN || kind === FIELD || kind === WAREHOUSE) mask[i] = 1;
-    else if (kind === FARM_PLAN_WIDE || kind === FARM_PLAN_TALL || kind === SAWMILL_PLAN) mask[i] = 1;
+    else if (kind === FARM_PLAN_WIDE || kind === FARM_PLAN_TALL || kind === SAWMILL_PLAN || kind === MILL_PLAN || kind === BAKERY_PLAN) mask[i] = 1;
     else if (kind === FARM_PART) {
       const b = layout.at[i] >= 0 ? layout.buildings[layout.at[i]] : null;
       mask[i] = b && b.planned ? 1 : 0;
@@ -176,7 +188,7 @@ export function zoneAt(grid: ZoneGrid | null | undefined, hall: { col: number; r
 }
 
 /** The character a kind is stored as. */
-export const kindChar = (kind: number) => (kind < 10 ? String(kind) : String.fromCharCode(87 + kind));
+export const kindChar = (kind: number) => (kind < 10 ? String(kind) : kind < LOWER_KINDS ? String.fromCharCode(87 + kind) : String.fromCharCode(65 + kind - LOWER_KINDS));
 
 export function encodeZones(grid: ZoneGrid): string {
   let out = '';
@@ -194,7 +206,16 @@ export function decodeZones(text: unknown): ZoneGrid | null {
   const grid = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const c = text.charCodeAt(i);
-    const v = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c < 87 + ZONE_KINDS ? c - 87 : (c >= 97 && c <= 122) || (c >= 65 && c <= 90) ? 0 : -1;
+    const v =
+      c >= 48 && c <= 57
+        ? c - 48
+        : c >= 97 && c <= 122
+          ? c - 87
+          : c >= 65 && c < 65 + ZONE_KINDS - LOWER_KINDS
+            ? c - 65 + LOWER_KINDS
+            : c >= 65 && c <= 90
+              ? 0
+              : -1;
     if (v < 0) return null;
     grid[i] = v;
   }
@@ -215,9 +236,16 @@ export function roadCount(grid: ZoneGrid | null | undefined): number {
 
 // Buildings
 
-/** A building on a hall's grid: a home, a shop (one per commercial cell), a farm or a sawmill. */
+/** Workshops: a mill grinds wheat into flour, a bakery bakes flour into bread. */
+export type Workshop = 'mill' | 'bakery';
+export const isWorkshop = (kind: string): kind is Workshop => kind === 'mill' || kind === 'bakery';
+/** Buildings with slots for workers: farms, sawmills, mills and bakeries. */
+export type WorkKind = 'farm' | 'sawmill' | Workshop;
+export const isWorkplace = (kind: string): kind is WorkKind => kind === 'farm' || kind === 'sawmill' || isWorkshop(kind);
+
+/** A building on a hall's grid: a home, a shop (one per commercial cell), a farm, a sawmill, a mill or a bakery. */
 export interface Building {
-  kind: 'home' | 'shop' | 'farm' | 'sawmill';
+  kind: 'home' | 'shop' | WorkKind;
   /** Its north-west cell, and that cell relative to the hall's centre cell. */
   anchor: number;
   dc: number;
@@ -294,6 +322,8 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
       take({ ...base, kind: 'farm', w, h, planned: kind <= FARM_PLAN_TALL, worked: kind >= FARM_WIDE_WORKED }, FARM_PART);
     } else if (kind === SAWMILL_PLAN || kind === SAWMILL) {
       take({ ...base, kind: 'sawmill', w: SAWMILL_SIZE, h: SAWMILL_SIZE, planned: kind === SAWMILL_PLAN }, FARM_PART);
+    } else if (kind >= MILL_PLAN && kind <= BAKERY) {
+      take({ ...base, kind: kind <= MILL ? 'mill' : 'bakery', w: SHOP_SIZE, h: SHOP_SIZE, planned: kind === MILL_PLAN || kind === BAKERY_PLAN }, FARM_PART);
     }
   }
   const layout = { buildings, at };
@@ -496,12 +526,12 @@ export function applyFarm(
   return out;
 }
 
-/** The grid without the farm or sawmill at `anchor` (only a planned one can go), a farm's fields left as they are. */
+/** The grid without the farm, sawmill, mill or bakery at `anchor` (only a planned one can go), a farm's fields left as they are. */
 export function withoutFarm(grid: ZoneGrid, anchor: number): ZoneGrid {
   const layout = layoutOf(grid);
   const b = layout.at[anchor] >= 0 ? layout.buildings[layout.at[anchor]] : null;
   const out = grid.slice();
-  if ((b?.kind === 'farm' || b?.kind === 'sawmill') && b.planned) for (const i of b.cells) out[i] = 0;
+  if (b && isWorkplace(b.kind) && b.planned) for (const i of b.cells) out[i] = 0;
   return out;
 }
 
@@ -516,6 +546,7 @@ export function applySawmill(
   col: number,
   row: number,
   code: (col: number, row: number) => number,
+  plan: number = SAWMILL_PLAN,
 ): ZoneGrid | null {
   const out = grid ? grid.slice() : new Uint8Array(ZONE_CELLS);
   const anchor = zoneIndex(hall, col, row);
@@ -525,9 +556,19 @@ export function applySawmill(
     const { col: c, row: r } = zoneCell(hall, i);
     if (!isFree(out[i]) || !zoneable(hall, c, r, code)) return null;
   }
-  for (const i of cells) out[i] = i === anchor ? SAWMILL_PLAN : FARM_PART;
+  for (const i of cells) out[i] = i === anchor ? plan : FARM_PART;
   return out;
 }
+
+/** A mill or a bakery of 2 × 2 cells planned with its north-west cell at (col, row), as a sawmill (see applySawmill). */
+export const applyWorkshop = (
+  grid: ZoneGrid | null | undefined,
+  hall: { col: number; row: number },
+  col: number,
+  row: number,
+  code: (col: number, row: number) => number,
+  kind: Workshop,
+) => applySawmill(grid, hall, col, row, code, kind === 'mill' ? MILL_PLAN : BAKERY_PLAN);
 
 /**
  * The cells whose trees a sawmill's workers fell: within SAW_REACH of it, in
