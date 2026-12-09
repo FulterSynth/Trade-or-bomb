@@ -1020,8 +1020,8 @@ export class GameUi {
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
       others: this.othersOf(hall),
-      // The player's own people wait until everything stored about the country, and its land, is in.
-      ready: mine ? this.game.settled && this.landAround(hall) : undefined,
+      // People wait until everything stored about the country, and its land, is in (the player's own to catch up on time away, others' to get going, see Town.warmUp).
+      ready: this.game.settled && this.landAround(hall),
     };
   }
 

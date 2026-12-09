@@ -456,6 +456,32 @@ describe('while nobody watches', () => {
     expect(other.folkState).toEqual(back);
   });
 
+  it('someone else’s country, first seen, has its people already about their work, not all just out of the town hall', () => {
+    // Its player left two days ago: the founders are old, and children have been born to take their place.
+    const zones = homesAnd(FOUR_HOMES);
+    const left = T0 - 50 * HOUR * 1000;
+    const record = foundersSince(left);
+    let loaded = false;
+    // Until everything stored is in, nothing of the country is known yet (and nothing said it was not ready, as it used to be for others' countries).
+    const data = (): TownData =>
+      loaded
+        ? { zones, jobs: { build: 1, transport: 1, work: 2 }, founded: OLD, items: null, folk: record, clock: left, ready: true }
+        : { zones, jobs: null, founded: OLD, items: undefined, folk: undefined, clock: undefined };
+    const other: Town = new Town(hall, false, code, () => {}, undefined, {});
+    other.sync(data(), 0);
+    let now = T0;
+    for (let k = 0; k < 20; k++) other.advance((now += 100));
+    loaded = true;
+    other.sync(data(), 0);
+    for (let k = 0; k < 80; k++) other.advance((now += 100));
+    const people = other.snapshot();
+    expect(people.length).toBe(censusOf(other.folkState!, hall.key, now / 1000).living);
+    // They have been out and about for a while: not one bunch coming out of the town hall's door.
+    const byHall = people.filter((p) => Math.hypot(p.x, p.y - 2) < 2).length;
+    expect(byHall).toBeLessThanOrEqual(1);
+    expect(people.some((p) => p.work || p.inside)).toBe(true);
+  });
+
   it('while its player plays, everyone else shows its people as stored', () => {
     const zones = homesAnd(FOUR_HOMES);
     const record = founders(NOW - 40 * HOUR);
