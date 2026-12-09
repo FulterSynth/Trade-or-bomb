@@ -18,6 +18,7 @@ import {
   palenessAt,
   parentsOf,
   prune,
+  reckonBirths,
   roomForChild,
   happinessOf,
   sizeAt,
@@ -413,6 +414,57 @@ describe('while nobody watches', () => {
     expect(c.living).toBeGreaterThan(260);
     expect(c.living - c.old).toBeLessThanOrEqual(260);
     expect(encodeFolk(after.folk!).length).toBeLessThan(2000);
+  });
+
+  /** Who of a record is alive at `t` (server seconds), by number, with when they were born. */
+  const alive = (f: Folk, t: number) => f.born.map((born, k) => [f.first + k, born]).filter(([id, born]) => born <= t && t < born + lifeOf(hall.key, id));
+
+  it('everyone else reckons the children born while its player is away, just as their browser does when they come back', () => {
+    // Four homes for the four founders, nowhere else to build: a child is born each time one of them grows old, and so on.
+    const zones = homesAnd(FOUR_HOMES);
+    const days = 3 * 24 * HOUR;
+    const theirs = away(zones, founders(NOW), days).folk!;
+    const reckoned = founders(NOW);
+    expect(reckonBirths(reckoned, hall.key, NOW, NOW + days, 4, 4)).toBeGreaterThan(0);
+    expect(alive(reckoned, NOW + days)).toEqual(alive(theirs, NOW + days));
+    // With plots to build on (and no logs to build with), likewise.
+    const withPlots = away(town(), founders(NOW), days).folk!;
+    const plotted = founders(NOW);
+    reckonBirths(plotted, hall.key, NOW, NOW + days, 4, 10);
+    expect(alive(plotted, NOW + days)).toEqual(alive(withPlots, NOW + days));
+
+    // Another player's browser, three days after the country was last worked on: the same people.
+    const record = founders(NOW);
+    let clock: number | null = T0;
+    let folk = record;
+    const data = (): TownData => ({ zones, jobs: { transport: 2 }, founded: OLD, items: null, folk, clock });
+    const other: Town = new Town(hall, false, code, () => {}, undefined, {});
+    other.sync(data(), 0);
+    const later = run(other, T0 + days * 1000, 1) / 1000;
+    expect(alive(other.folkState!, later)).toEqual(alive(theirs, later));
+    expect(other.count).toBe(censusOf(theirs, hall.key, later).living);
+    // Nothing of it is stored: that is for their browser.
+    expect(folk).toBe(record);
+    expect(record.born.length).toBe(4);
+
+    // They come back and store the record their browser reckoned: everyone takes it up as it is.
+    const back = founders(NOW - HOUR);
+    folk = back;
+    clock = T0 + days * 1000;
+    other.sync(data(), 0);
+    run(other, T0 + days * 1000 + 2000, 1);
+    expect(other.folkState).toEqual(back);
+  });
+
+  it('while its player plays, everyone else shows its people as stored', () => {
+    const zones = homesAnd(FOUR_HOMES);
+    const record = founders(NOW - 40 * HOUR);
+    // Worked on a minute ago: the player is still there, and their browser stores the children as they are born.
+    const data = (): TownData => ({ zones, jobs: { transport: 2 }, founded: OLD, items: null, folk: record, clock: T0 - 60_000 });
+    const other: Town = new Town(hall, false, code, () => {}, undefined, {});
+    other.sync(data(), 0);
+    run(other, T0, 2);
+    expect(other.folkState).toEqual(record);
   });
 
   it('the old have no children', () => {

@@ -48,10 +48,11 @@ import {
   palenessAt,
   parentsOf,
   prune,
+  reckonBirths,
   sizeAt,
 } from './folk';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
-import { type Away, type CaughtUp, catchUp } from './offline';
+import { type Away, type CaughtUp, catchUp, MAX_AWAY } from './offline';
 import {
   cellAt,
   cellIndex,
@@ -267,6 +268,8 @@ const GAP_SECONDS = 2;
 /** The owner's browser stores things moved about at most this often, and the time worked up to this often (seconds). */
 const ITEMS_EVERY = 2;
 const CLOCK_EVERY = 30;
+/** A player is away once their country has not been worked on for this long (seconds): their browser stores the time every CLOCK_EVERY while they play. */
+const AWAY_AFTER = 5 * 60;
 /** Seconds between reports of how the wheat grows (only when something changed). */
 const CROPS_EVERY = 3;
 /** How much later than the page's own record the database may say the country was last worked on, and the page still carry on from its record. */
@@ -612,6 +615,8 @@ export class Town {
   private folkSeen: Folk | null | undefined = undefined;
   private folkDue = -Infinity;
   private bornAt = -Infinity;
+  /** Someone else's country: when it was last worked on (server seconds), as last taken up (see othersBirths). */
+  private clockSeen: number | null | undefined = undefined;
   private nowSec = 0;
   /** The dead lying where they fell, until when (server seconds). */
   private corpses: { id: number; x: number; y: number; until: number }[] = [];
@@ -2139,7 +2144,8 @@ export class Town {
    */
   private liveOn(now: number, t: number): boolean {
     const stored = this.data.folk ?? null;
-    if (stored !== this.folkSeen) {
+    if (!this.owner) this.othersBirths(now, stored);
+    else if (stored !== this.folkSeen) {
       this.folkSeen = stored;
       // The database's, unless this browser's own is further on (its children not stored yet).
       if (stored && (!this.folk || nextId(stored) >= nextId(this.folk))) this.folk = copyFolk(stored);
@@ -2148,6 +2154,31 @@ export class Town {
     if (this.owner && this.caught && this.folk && now - this.bornAt >= 1) this.births(now);
     if (now < this.folkDue) return false;
     return this.reconcile(now, t);
+  }
+
+  /**
+   * Someone else's country: who was born when as stored and, while its
+   * player is away, the children born since they left, as their browser
+   * reckons them when they come back (see reckonBirths, and catchUp for at
+   * most how long), so that everyone sees the same people meanwhile. Taken
+   * up afresh whenever the database's record or the time the country was
+   * last worked on changes.
+   */
+  private othersBirths(now: number, stored: Folk | null): void {
+    const clock = typeof this.data.clock === 'number' ? this.data.clock / 1000 : null;
+    if (stored !== this.folkSeen || clock !== this.clockSeen) {
+      this.folkSeen = stored;
+      this.clockSeen = clock;
+      this.folk = stored ? copyFolk(stored) : null;
+      this.bornAt = clock ?? Infinity;
+      this.folkDue = -Infinity;
+    }
+    if (!this.folk || clock === null || now - clock < AWAY_AFTER) return;
+    const to = Math.min(now, clock + MAX_AWAY);
+    if (to - this.bornAt < 1) return;
+    const { homes, room } = this.housing();
+    if (reckonBirths(this.folk, this.hall.key, this.bornAt, to, homes, room)) this.folkDue = -Infinity;
+    this.bornAt = to;
   }
 
   /**
