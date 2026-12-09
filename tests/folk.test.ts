@@ -13,7 +13,9 @@ import {
   lifeOf,
   nextChange,
   nextId,
+  oldAge,
   palenessAt,
+  parentsOf,
   prune,
   sizeAt,
 } from '../src/folk';
@@ -116,10 +118,10 @@ describe('who was born when', () => {
   it('counts the living, the grown-ups and the children, knows when that next changes, and drops the dead and gone', () => {
     const f = founders(NOW);
     f.born.push(NOW - HOUR);
-    expect(censusOf(f, hall.key, NOW)).toEqual({ living: 5, adults: 4, children: 1 });
+    expect(censusOf(f, hall.key, NOW)).toEqual({ living: 5, adults: 4, children: 1, old: 0 });
     // The child grows up two hours on.
     expect(nextChange(f, hall.key, NOW)).toBe(NOW + 2 * HOUR);
-    expect(censusOf(f, hall.key, NOW + 2 * HOUR)).toEqual({ living: 5, adults: 5, children: 0 });
+    expect(censusOf(f, hall.key, NOW + 2 * HOUR)).toEqual({ living: 5, adults: 5, children: 0, old: 0 });
     // The eldest dies, lies their time, and is dropped.
     const death = f.born[0] + lifeOf(hall.key, 0);
     expect(censusOf(f, hall.key, death).living).toBe(4);
@@ -326,7 +328,7 @@ describe('while nobody watches', () => {
     expect(f.first).toBe(0);
     // Two couples: one child an hour, until the ten have room.
     expect(f.born.slice(4)).toEqual([0, 1, 2, 3, 4, 5].map((h) => NOW + h * HOUR));
-    expect(censusOf(f, hall.key, NOW + 24 * HOUR)).toEqual({ living: 10, adults: 10, children: 0 });
+    expect(censusOf(f, hall.key, NOW + 24 * HOUR)).toEqual({ living: 10, adults: 10, children: 0, old: 2 });
   });
 
   it('the old die and the young are born in their place, for days on end, quickly', () => {
@@ -368,9 +370,31 @@ describe('while nobody watches', () => {
     expect(performance.now() - started).toBeLessThan(1000);
     expect(after.seconds).toBeGreaterThan(6.9 * 24 * HOUR);
     const c = censusOf(after.folk!, hall.key, NOW + after.seconds);
-    expect(c.living).toBeGreaterThan(200);
+    // Those born together grow old together and have no more children, so the town fills, greys, thins out as they die and fills again.
+    expect(c.living).toBeGreaterThan(150);
     expect(c.living).toBeLessThanOrEqual(261);
     expect(encodeFolk(after.folk!).length).toBeLessThan(2000);
+  });
+
+  it('the old have no children', () => {
+    // Two couples, all four grey: nobody is born, however long they are away.
+    const greying = { first: 0, born: [0, 1, 2, 3].map((k) => NOW - oldAge(lifeOf(hall.key, k)) - k) };
+    const c = censusOf(greying, hall.key, NOW);
+    expect(c).toEqual({ living: 4, adults: 4, children: 0, old: 4 });
+    expect(parentsOf(c)).toBe(0);
+    const after = away(town(), greying, 12 * HOUR);
+    expect(after.folk!.born.length).toBe(4);
+    // A young couple among them do.
+    const mixed = { first: 0, born: [NOW - oldAge(lifeOf(hall.key, 0)), NOW - oldAge(lifeOf(hall.key, 1)), NOW - 5 * HOUR, NOW - 5 * HOUR] };
+    expect(parentsOf(censusOf(mixed, hall.key, NOW))).toBe(2);
+    expect(away(town(), mixed, 3 * HOUR).folk!.born.length).toBeGreaterThan(4);
+  });
+
+  it('grows old halfway through grown-up life, as they grey', () => {
+    const life = lifeOf(hall.key, 0);
+    const f = { first: 0, born: [NOW - GROW_UP] };
+    expect(nextChange(f, hall.key, NOW)).toBe(NOW - GROW_UP + oldAge(life));
+    expect(palenessAt(oldAge(life), life)).toBeGreaterThan(0.2);
   });
 
   it('settlers come to a country left with nobody', () => {

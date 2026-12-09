@@ -2562,9 +2562,10 @@ export class GameUi {
     byId('hall-pop-note').textContent =
       `Мають домівку: ${housed} з ${total}. ` +
       (people.children ? `Дітей: ${people.children}. Дитина росте ${GROW_UP / 3600} год і лише тоді бере роботу. ` : '') +
+      (people.old ? `Старих: ${people.old}. ` : '') +
       'У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ' +
       (born
-        ? `Двоє дорослих у домівках народжують дитину раз на ${BIRTH_EVERY / 3600} год, коли в житловій зоні є місце. Люди живуть близько ${LIFE / 86400} діб і з віком біліють. `
+        ? `Двоє дорослих у домівках народжують дитину раз на ${BIRTH_EVERY / 3600} год, коли в житловій зоні є місце. Люди живуть близько ${LIFE / 86400} діб і з віком біліють, а сиві старі вже не народжують. `
         : '') +
       (mine ? 'Нову роботу люди беруть тут, у ратуші: прийдуть і вийдуть уже з нею.' : 'Розподіляти людей може лише господар.');
     this.showPosts(hall);
@@ -2667,7 +2668,7 @@ export class GameUi {
   /** The population counters at the top: how many people the player's country has, and how many of them live in homes. */
   private showPopulation(): void {
     const hall = this.game.myHall;
-    const people = this.game.me && hall ? this.peopleOf(hall) : { living: 0, adults: 0, children: 0 };
+    const people = this.game.me && hall ? this.peopleOf(hall) : { living: 0, adults: 0, children: 0, old: 0 };
     const n = people.living;
     const text = String(n);
     if (this.popCount.textContent !== text) this.popCount.textContent = text;
@@ -2695,7 +2696,7 @@ export class GameUi {
     const folk = this.folkOn(hall) ? (this.sim.peek(hall.key)?.folkState ?? this.game.folkOf(hall)) : null;
     if (folk) return censusOf(folk, hall.key, this.game.now() / 1000);
     const n = population();
-    return { living: n, adults: n, children: 0 };
+    return { living: n, adults: n, children: 0, old: 0 };
   }
 
   /** Whether a country's people are born, grow old and die (the server keeps who was born when, and the game is not tried out with a fixed crowd). */

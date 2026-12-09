@@ -28,6 +28,10 @@ export const LIFE = 72 * 3600;
 export const LIFE_SPREAD = 0.1;
 /** Seconds between two children of a couple. */
 export const BIRTH_EVERY = 2 * 3600;
+/** How far through grown-up life (0–1) a person is old: from then they are greying (see palenessAt) and have no more children. */
+export const OLD_AT = 0.5;
+/** The age (seconds) a person with a life of `life` seconds is old. */
+export const oldAge = (life: number) => GROW_UP + OLD_AT * (life - GROW_UP);
 /** Seconds the dead lie where they fell. */
 export const LIE = 30 * 60;
 /** The ages of the founders (and of settlers to a country left empty), the eldest first: grown up, six hours apart, so they grow old one after another. */
@@ -110,34 +114,41 @@ function livesOf(f: Folk, key: string): number[] {
   return lives;
 }
 
-/** How many of a country are alive at `t` (server seconds), and how many of them grown up or still children. */
+/** How many of a country are alive at `t` (server seconds), how many of them grown up or still children, and how many of the grown-ups old (they work, but have no more children). */
 export interface Census {
   living: number;
   adults: number;
   children: number;
+  old: number;
 }
 
 export function censusOf(f: Folk, key: string, t: number): Census {
   const lives = livesOf(f, key);
   let adults = 0;
   let children = 0;
+  let old = 0;
   for (let k = 0; k < f.born.length; k++) {
     const born = f.born[k];
     if (born > t || t >= born + lives[k]) continue;
     if (t - born < GROW_UP) children++;
-    else adults++;
+    else {
+      adults++;
+      if (t - born >= oldAge(lives[k])) old++;
+    }
   }
-  return { living: adults + children, adults, children };
+  return { living: adults + children, adults, children, old };
 }
 
-/** The next moment after `t` that anyone listed is born, grows up, dies or is gone from where they lay (Infinity: none). */
+/** The next moment after `t` that anyone listed is born, grows up, grows old, dies or is gone from where they lay (Infinity: none). */
 export function nextChange(f: Folk, key: string, t: number): number {
   const lives = livesOf(f, key);
   let next = Infinity;
   for (let k = 0; k < f.born.length; k++) {
     const born = f.born[k];
     const death = born + lives[k];
-    const at = born > t ? born : born + GROW_UP > t ? born + GROW_UP : death > t ? death : death + LIE > t ? death + LIE : Infinity;
+    const old = born + oldAge(lives[k]);
+    const at =
+      born > t ? born : born + GROW_UP > t ? born + GROW_UP : old > t ? old : death > t ? death : death + LIE > t ? death + LIE : Infinity;
     if (at < next) next = at;
   }
   return next;
@@ -154,8 +165,11 @@ export function prune(f: Folk, key: string, t: number): boolean {
   return true;
 }
 
-/** Couples who can have children: two grown-ups living in homes each (grown-ups get the beds first, a cell of home a person). */
+/** Couples who can have children: two grown-ups not yet old living in homes each (grown-ups get the beds first, a cell of home a person). */
 export const couplesOf = (adults: number, homeCells: number) => Math.floor(Math.min(adults, homeCells) / 2);
+
+/** The grown-ups of a census who can still have children: those not yet old. */
+export const parentsOf = (c: Census) => c.adults - c.old;
 
 /** When the next child is due: BIRTH_EVERY after the last one, shared between the couples (Infinity with none). */
 export function birthDue(f: Folk, couples: number): number {
