@@ -8,7 +8,8 @@ import type { Country, Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
-import type { HallDraw, Scene } from './renderer';
+import type { HallDraw, RuinDraw, Scene } from './renderer';
+import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import {
   BUILD_CELL,
   BUILD_ROAD,
@@ -32,12 +33,12 @@ import {
 import { BAKE_BREAD, GRIND_WHEAT } from './work';
 import { amountOf, BREAD, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
-import { BIRTH_EVERY, type Census, censusOf, GROW_UP, LIFE } from './folk';
-import { rockCount } from './rocks';
+import { BIRTH_EVERY, type Census, censusOf, GROW_UP, LIE, LIFE, happinessOf } from './folk';
+import { rockCount, rocksLeft } from './rocks';
 import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
 import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
-import { BROADLEAF, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
+import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
 import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
 import {
@@ -67,6 +68,7 @@ import {
   inZone,
   isField,
   isRoad,
+  keepsTrees,
   layoutOf,
   RESIDENTIAL,
   ROAD,
@@ -75,6 +77,7 @@ import {
   sameZones,
   sawReach,
   SLOTS,
+  treeMask,
   WAREHOUSE,
   withoutFarm,
   workArea,
@@ -92,6 +95,19 @@ export const CHOOSE_MIN_ZOOM = 1.5;
 const CHOOSE_ZOOM = 4;
 /** Zoom to look at a town hall from. */
 const HALL_VIEW_ZOOM = 12;
+/** The roof and dome of a town hall in ruins, once its country's colours have faded off them. */
+const RUIN_ROOF: [number, number, number] = [0.64, 0.6, 0.53];
+const RUIN_DOME: [number, number, number] = [0.8, 0.77, 0.7];
+/** What is left of each kind of building in a town in ruins: abandoned, then (once the roofs fall in) ruins. */
+const RUIN_NAMES: Record<'hall' | Building['kind'], [string, string]> = {
+  hall: ['Покинута ратуша', 'Руїни ратуші'],
+  home: ['Покинутий дім', 'Руїни дому'],
+  shop: ['Покинута крамниця', 'Руїни крамниці'],
+  farm: ['Покинута ферма', 'Руїни ферми'],
+  sawmill: ['Покинута лісопилка', 'Руїни лісопилки'],
+  mill: ['Покинутий млин', 'Руїни млина'],
+  bakery: ['Покинута пекарня', 'Руїни пекарні'],
+};
 
 // The database rules allow country names of 2 to 24 UTF-16 code units.
 const NAME_MIN = 2;
@@ -479,6 +495,8 @@ export class GameUi {
   private readonly popCount = byId('pop-count');
   private readonly housedButton = byId<HTMLButtonElement>('housed');
   private readonly housedCount = byId('housed-count');
+  private readonly happyButton = byId<HTMLButtonElement>('happy');
+  private readonly happyCount = byId('happy-count');
   private readonly dock = byId('dock');
   private readonly wipeButton = byId<HTMLButtonElement>('player-wipe');
   private readonly sheet = byId<HTMLFormElement>('found');
@@ -527,6 +545,9 @@ export class GameUi {
   private colors: BorderColors = randomBorderColors();
   private editing: keyof BorderColors = 'outer';
   private halls: HallDraw[] = [];
+  /** Towns of countries that died out, to draw falling apart, and how far each has (with whether its last people still lie there): the map is drawn again when that changes. */
+  private ruinList: RuinDraw[] = [];
+  private ruinLook = '';
   private markerList: Marker[] = [];
   private founding = false;
   private uid: string | null = null;
@@ -609,6 +630,13 @@ export class GameUi {
       folk: (key, text) => {
         const hall = hallOf(key);
         if (hall) this.game.saveFolk(hall, text);
+      },
+      // The last of the player's people died: their country falls into ruins, and they may found a new one.
+      fallen: (key, at) => {
+        const hall = hallOf(key);
+        if (!hall || !this.game.ruinsReady) return;
+        this.game.markFallen(hall, at);
+        this.toast('Ваш народ вимер. Без людей місто занепадає й за кілька днів стане руїнами. Оберіть місце й заснуйте нову країну.', true, 9000);
       },
       items: (key, items) => {
         const hall = hallOf(key);
@@ -722,7 +750,7 @@ export class GameUi {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.keepTown();
     });
-    for (const button of [this.popButton, this.housedButton]) {
+    for (const button of [this.popButton, this.housedButton, this.happyButton]) {
       button.addEventListener('click', () => {
         const hall = this.game.myHall;
         if (hall) this.openHall(hall);
@@ -738,6 +766,17 @@ export class GameUi {
       // People are born, grow up and die by themselves: counted again every second.
       const count = ticks % 4 === 0;
       if (count) this.showPopulation();
+      // Towns in ruins fall apart further as time goes by (and their last people's bodies go): drawn again then.
+      if (count && this.game.ruins.size) {
+        const look = this.ruinLookNow();
+        if (look !== this.ruinLook) {
+          this.ruinLook = look;
+          this.ruinList = [...this.game.ruins.values()].map((ruin) => this.ruinDraw(ruin));
+          this.view.refresh();
+        }
+      }
+      // Countries whose player never came back are marked as fallen once nobody can be alive there.
+      if (ticks % 120 === 0) this.game.markAbandoned();
       // Who is at home, and how the work goes, changes as people come and go.
       if (this.placeShown && !this.placeModal.hidden) this.showPlace();
       if (this.hallShown && !this.hallModal.hidden) {
@@ -761,9 +800,9 @@ export class GameUi {
     this.sync();
   }
 
-  /** Signed in, connected, and without a country yet: the next tap picks a place. */
+  /** Signed in, connected, and without a country yet (or theirs died out): the next tap picks a place. */
   get choosing(): boolean {
-    return this.game.status === 'ready' && this.game.me === null;
+    return this.game.canFound;
   }
 
   /** A dialog that takes the keyboard is open. */
@@ -905,6 +944,15 @@ export class GameUi {
         const town = hall && this.townOf(hall);
         return town ? town.view(this.game.now()) : null;
       },
+      ruins: this.ruinList,
+      now: this.game.now(),
+      // The last people of a country lie where they fell for a while after it died out (where this page saw them die).
+      ruinBodies: (ruin) => {
+        const now = this.game.now();
+        if (now > ruin.fell + LIE * 1000 + 60_000) return null;
+        const dead = this.sim.peek(ruin.key)?.view(now).dead;
+        return dead?.length ? dead : null;
+      },
     };
   }
 
@@ -958,6 +1006,7 @@ export class GameUi {
       stores: this.game.storesOf(hall),
       gather: this.game.gatherOf(hall),
       ways: this.game.waysOf(hall),
+      ruins: this.game.ruinsReady,
       others: this.othersOf(hall),
       // The player's own people wait until everything stored about the country, and its land, is in.
       ready: mine ? this.game.settled && this.landAround(hall) : undefined,
@@ -2337,6 +2386,32 @@ export class GameUi {
       let tufts = seeds;
       const lying = rockCount(wrapCol(col), row, byte, grown);
       rocks = lying;
+      // A town in ruins: what is left of what its people built, how long ago they died out, and the trees and boulders as they left them.
+      const ruined = this.ruinAt(col, row);
+      if (ruined) {
+        const { ruin, index: i } = ruined;
+        const since = Math.max(0, (this.game.now() - (ruin.fell ?? 0)) / 1000);
+        const stage = decayOf(since);
+        const grid = this.game.zonesOf(ruin);
+        const z = grid ? grid[i] : 0;
+        const b = grid ? layoutOf(grid).buildings[layoutOf(grid).at[i]] : undefined;
+        const fallen = stage >= 3 ? 1 : 0;
+        if (hallAt([ruin], col, row)) what = RUIN_NAMES.hall[fallen];
+        else if (b && !b.planned) what = RUIN_NAMES[b.kind][fallen];
+        else if (z === WAREHOUSE && stage <= 3) what = 'Покинутий склад';
+        else if (isField(z) && stage <= 2) what = 'Покинуте поле';
+        else if (z === ROAD) what = 'Стара дорога';
+        if (what) notes.push(`${ruin.name ? `«${ruin.name}» вимерла` : 'Країна вимерла'} ${agoText(since)}: ${DECAY_NAMES[stage]}`);
+        const dc = wrapDx(col - ruin.col);
+        const dr = row - ruin.row;
+        if (dc * dc + dr * dr <= TERRITORY_R2) {
+          const felled = this.game.felledOf(ruin)?.[i] ?? 0;
+          const zoned = z !== 0 || (Math.abs(dc) <= 1 && Math.abs(dr) <= 1);
+          trees = standing(grown, dc, dr, keepsTrees(treeMask(grid), i), felled);
+          tufts = zoned ? 0 : wildLeft(seeds, grown, felled);
+          rocks = rocksLeft(lying, dc, dr, zoned, this.game.minedOf(ruin)?.[i] ?? 0);
+        }
+      }
       for (const other of this.game.halls.values()) {
         const v = wayAtCell(this.game.waysOf(other), col, row);
         const felled = this.game.felledOf(other);
@@ -2427,10 +2502,16 @@ export class GameUi {
       this.closeHall();
     }
 
-    const me = game.me;
+    const mine = game.myHall;
     this.halls = [];
     this.markerList = [];
-    this.sim.keep(new Set(game.halls.keys()));
+    // The towns of countries just fallen are kept a while: their last people lie where they fell.
+    const now = game.now();
+    const kept = new Set(game.halls.keys());
+    for (const ruin of game.ruins.values()) if (now < (ruin.fell ?? 0) + LIE * 1000 + 60_000) kept.add(ruin.key);
+    this.sim.keep(kept);
+    this.ruinList = [...game.ruins.values()].map((ruin) => this.ruinDraw(ruin));
+    this.ruinLook = this.ruinLookNow();
     for (const hall of game.halls.values()) {
       const country = game.countryOf(hall);
       const outer = country?.color ?? '';
@@ -2455,12 +2536,14 @@ export class GameUi {
       }
     }
 
-    document.body.classList.toggle('has-country', me !== null);
-    this.popButton.hidden = me === null;
-    this.housedButton.hidden = me === null;
+    // A country whose people all died is no country to run any more.
+    document.body.classList.toggle('has-country', mine !== null);
+    this.popButton.hidden = mine === null;
+    this.housedButton.hidden = mine === null;
+    this.happyButton.hidden = mine === null;
     this.showPopulation();
-    this.dock.hidden = me === null;
-    if (me === null) {
+    this.dock.hidden = mine === null;
+    if (mine === null) {
       this.closeModal(this.buildModal);
       this.setZoneMode(0);
     }
@@ -2481,12 +2564,67 @@ export class GameUi {
 
     if (!this.welcomed && game.status === 'ready') {
       this.welcomed = true;
-      const hall = game.myHall;
+      // Back to their country, or to what is left of it.
+      const hall = game.myHall ?? game.myRuin;
       if (hall && this.view.zoom() < CHOOSE_MIN_ZOOM) this.view.flyTo(hall.col, hall.row, HALL_VIEW_ZOOM, 1400);
     }
+    game.markAbandoned();
 
     this.updateBanner();
     this.view.refresh();
+  }
+
+  /** A town hall of a country that died out, to draw: its town as it was left, its hall in its country's colours fading to stone (the flag is gone). */
+  private ruinDraw(ruin: Hall): RuinDraw {
+    const { game } = this;
+    const country = game.countryOf(ruin);
+    const own = country && country.capital === ruin.key;
+    const stage = decayOf((game.now() - (ruin.fell ?? 0)) / 1000);
+    const fade = (hex: string | undefined, to: [number, number, number]): [number, number, number] => {
+      const from = hex ? hexToRgb(hex) : to;
+      const k = own ? 0.3 + (0.7 * stage) / RUINS : 1;
+      return [from[0] + (to[0] - from[0]) * k, from[1] + (to[1] - from[1]) * k, from[2] + (to[2] - from[2]) * k];
+    };
+    return {
+      key: ruin.key,
+      col: ruin.col,
+      row: ruin.row,
+      fell: ruin.fell ?? 0,
+      color: fade(country?.color, RUIN_ROOF),
+      inner: fade(country?.inner ?? country?.color, RUIN_DOME),
+      zones: game.zonesOf(ruin),
+      felled: game.felledOf(ruin),
+      mined: game.minedOf(ruin),
+      grove: game.groveOf(ruin) ?? null,
+      stores: this.storeIdsOf(ruin),
+      gather: null,
+      ways: game.waysOf(ruin),
+      reach: wayReach(ruin, game.waysOf(ruin)),
+    };
+  }
+
+  /** How far every town in ruins has fallen apart, and whether its last people still lie there: when it changes, the map is drawn again. */
+  private ruinLookNow(): string {
+    const now = this.game.now();
+    let out = '';
+    for (const ruin of this.game.ruins.values()) {
+      const since = (now - (ruin.fell ?? 0)) / 1000;
+      out += `${ruin.key}:${decayOf(since)}${since < LIE + 60 ? '+' : ''};`;
+    }
+    return out;
+  }
+
+  /** The town in ruins whose square holds a cell, outside every living country, and which cell of it that is. */
+  private ruinAt(col: number, row: number): { ruin: Hall; index: number } | null {
+    let found: { ruin: Hall; index: number } | null = null;
+    for (const ruin of this.game.ruins.values()) {
+      const i = zoneIndex(ruin, col, row);
+      if (i < 0) continue;
+      // Where two lie close, the one that built on the cell.
+      if (this.game.zonesOf(ruin)?.[i] || hallAt([ruin], col, row)) return { ruin, index: i };
+      found ??= { ruin, index: i };
+    }
+    return found;
   }
 
   private updateBanner(): void {
@@ -2545,10 +2683,12 @@ export class GameUi {
     } else if (this.zoneMode) {
       text = `${ZONE_NAMES[this.zoneMode as 1 | 2]} зона: проведіть по своїй землі, щоб позначити клітинки. Почніть на позначеній, щоб стерти.`;
     } else if (this.choosing && this.sheet.hidden) {
+      // Their country died out: they start again, anywhere free (on its ruins too).
+      const fallen = this.game.myRuin ? 'Ваш народ вимер, місто стає руїнами. ' : '';
       text =
         this.view.zoom() < CHOOSE_MIN_ZOOM
-          ? 'Оберіть, де буде ваша країна: натисніть на мапу, щоб наблизитися.'
-          : 'Натисніть на рівну землю, щоб поставити там ратушу.';
+          ? `${fallen}Оберіть, де буде ваша ${fallen ? 'нова ' : ''}країна: натисніть на мапу, щоб наблизитися.`
+          : `${fallen}Натисніть на рівну землю, щоб поставити там ратушу${fallen ? ' нової країни (можна й на руїнах)' : ''}.`;
     }
     if (this.banner.textContent !== text) this.banner.textContent = text;
     this.banner.hidden = text === '';
@@ -2650,12 +2790,12 @@ export class GameUi {
     byId('hall-pop').textContent = String(total);
     byId('hall-pop-word').textContent = peopleWord(total);
     byId('hall-pop-note').textContent =
-      `Мають домівку: ${housed} з ${total}. ` +
+      `Мають домівку: ${housed} з ${total}, щастя ${happinessOf(housed)}: кожен, хто живе в домі, дає 1, а без домівки нічого. ` +
       (people.children ? `Дітей: ${people.children}. Дитина росте ${GROW_UP / 3600} год і лише тоді бере роботу. ` : '') +
       (people.old ? `Старих: ${people.old}. ` : '') +
       'У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ' +
       (born
-        ? `Двоє дорослих у домівках народжують дитину раз на ${BIRTH_EVERY / 3600} год, коли в житловій зоні є місце. Люди живуть близько ${LIFE / 86400} діб і з віком біліють, а сиві старі вже не народжують. `
+        ? `Двоє дорослих у домівках народжують дитину раз на ${BIRTH_EVERY / 3600} год, коли в житловій зоні є місце (старі його не забирають: як треба, доживають у ратуші). Люди живуть близько ${LIFE / 86400} діб і з віком біліють, а сиві старі вже не народжують. `
         : '') +
       (mine ? 'Нову роботу люди беруть тут, у ратуші: прийдуть і вийдуть уже з нею.' : 'Розподіляти людей може лише господар.');
     this.showPosts(hall);
@@ -2758,7 +2898,7 @@ export class GameUi {
     }
   }
 
-  /** The population counters at the top: how many people the player's country has, and how many of them live in homes. */
+  /** The counters at the top: how many people the player's country has, how many of them live in homes, and how happy they are. */
   private showPopulation(): void {
     const hall = this.game.myHall;
     const people = this.game.me && hall ? this.peopleOf(hall) : { living: 0, adults: 0, children: 0, old: 0 };
@@ -2776,6 +2916,14 @@ export class GameUi {
       this.housedCount.textContent = shown;
       this.housedButton.setAttribute('aria-label', `Живуть у домівках: ${housed} з ${n}. Відкрити ратушу`);
       this.housedButton.title = `Живуть у домівках: ${housed} з ${n}`;
+    }
+    const happy = happinessOf(housed);
+    const happyText = String(happy);
+    if (this.happyCount.textContent !== happyText) {
+      this.happyCount.textContent = happyText;
+      const why = `Щастя: ${happy}. Кожен, хто живе в домі, дає 1, а без домівки нічого`;
+      this.happyButton.setAttribute('aria-label', `${why}. Відкрити ратушу`);
+      this.happyButton.title = why;
     }
   }
 
@@ -2883,6 +3031,15 @@ export class GameUi {
     this.candidate = cell;
     this.refused = null;
     if (this.sheet.hidden) {
+      // Founding again after their country died out: its name and colours to start from.
+      const old = this.game.me;
+      if (old && !this.nameInput.value) {
+        this.nameInput.value = old.name;
+        if (/^#[0-9a-f]{6}$/i.test(old.color)) {
+          this.colors = { outer: old.color, inner: old.inner && /^#[0-9a-f]{6}$/i.test(old.inner) ? old.inner : old.color };
+          this.editSide(this.editing);
+        }
+      }
       this.sheet.hidden = false;
       this.foundError.hidden = true;
       // On touch screens the keyboard would cover the map, so it waits for a tap on the field.

@@ -9,6 +9,7 @@ import { decodeFolk, encodeFolk, type Folk } from './folk';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { emailToNick } from './nick';
+import { abandonedFall } from './ruins';
 import type { CaughtUp } from './offline';
 import { decodeStores, encodeStoreCells, kindKey, oldKindKey, type StoreData, storeKey } from './stores';
 import { type Hall, claimChunk } from './territory';
@@ -59,7 +60,13 @@ export class Game {
   user: User | null = null;
   nick = '';
   status: GameStatus = 'signed-out';
+  /** The town halls of living countries. */
   readonly halls = new Map<string, Hall>();
+  /** Town halls of countries that died out, fallen into ruins (see ruins.ts), and whether the server keeps them (the rules have features/ruins): until then a country left with nobody gets settlers instead. */
+  readonly ruins = new Map<string, Hall>();
+  ruinsReady = false;
+  /** Countries whose player never came back that this browser has marked as fallen (or tried to), by hall key. */
+  private marked = new Set<string>();
   /** Counts the changes to the halls, so what depends on them is worked out again only then. */
   hallsVersion = 0;
   readonly countries = new Map<string, Country>();
@@ -168,9 +175,63 @@ export class Game {
     return (this.user && this.countries.get(this.user.uid)) || null;
   }
 
+  /** The town hall of the signed-in player's country, while its people live. */
   get myHall(): Hall | null {
     const me = this.me;
     return (me && this.halls.get(me.capital)) || null;
+  }
+
+  /** The ruins the signed-in player's country left when it died out, until they found a new one. */
+  get myRuin(): Hall | null {
+    const me = this.me;
+    const ruin = me && this.ruins.get(me.capital);
+    return ruin && ruin.uid === me.uid ? ruin : null;
+  }
+
+  /** Whether the signed-in player may found a country: they have none, or theirs died out (and the server lets them found another). */
+  get canFound(): boolean {
+    if (this.status !== 'ready') return false;
+    const me = this.me;
+    return me === null || (this.ruinsReady && this.myHall === null);
+  }
+
+  /**
+   * One of the player's countries died out: its last person died at `at`
+   * (server seconds). Its town hall is marked as fallen, with the country's
+   * name, so its border goes and everyone sees it fall into ruins.
+   */
+  markFallen(hall: Hall, at: number): void {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.ruinsReady || hall.fell !== undefined) return;
+    this.flushItems();
+    // Never later than the server's clock (the rules check it).
+    const fell = Math.floor(Math.min(at * 1000, this.now() - 2000));
+    const changes: Record<string, unknown> = { [`halls/${hall.key}/fell`]: fell };
+    const country = this.me;
+    if (country && country.capital === hall.key) changes[`halls/${hall.key}/name`] = country.name;
+    update(ref(db), changes).catch((error) => console.error(error));
+  }
+
+  /**
+   * Countries whose player never came back, so that nobody can be alive
+   * there any more (see ruins.ts), are marked as fallen by whoever sees them
+   * first, at the moment they certainly were; the database checks that.
+   */
+  markAbandoned(): void {
+    const user = this.user;
+    if (!user || !this.ruinsReady || !this.clockReady || !this.heard.clock || this.status !== 'ready') return;
+    const now = this.now();
+    for (const hall of this.halls.values()) {
+      if (hall.uid === user.uid || this.marked.has(hall.key) || typeof hall.at !== 'number') continue;
+      const fell = abandonedFall(this.clocks.get(`${hall.uid}/${hall.key}`), hall.at);
+      // A little after, so the server's clock is surely past it too.
+      if (fell > now - 60_000) continue;
+      this.marked.add(hall.key);
+      const changes: Record<string, unknown> = { [`halls/${hall.key}/fell`]: fell };
+      const country = this.countries.get(hall.uid);
+      if (country && country.capital === hall.key) changes[`halls/${hall.key}/name`] = country.name;
+      update(ref(db), changes).catch((error) => console.warn('Could not mark an abandoned country as fallen:', error));
+    }
   }
 
   get isAdmin(): boolean {
@@ -545,12 +606,26 @@ export class Game {
     await set(ref(db, `countries/${user.uid}/jobs`), jobs);
   }
 
-  /** Founds the player's country with its town hall centred on a cell. Rejects if the database says no. */
+  /**
+   * Founds the player's country with its town hall centred on a cell (a new
+   * one in place of a country that died out too). Rejects if the database
+   * says no.
+   */
   async found(col: number, row: number, name: string, color: string, inner: string): Promise<void> {
     const user = this.user;
     if (!user) throw new Error('Not signed in');
     const { cx, cy, key } = claimChunk(col, row);
+    const changes: Record<string, unknown> = {};
+    // Founding again where their own country died out: what its people left there goes, so the new country starts afresh.
+    if (this.ruins.get(key)?.uid === user.uid) {
+      const parts = ['zones', 'forest', 'stone', 'grove', 'folk', 'staff', 'items', 'clock', 'crops', 'stores', 'gather', 'ways'];
+      for (const part of parts) changes[`${part}/${user.uid}/${key}`] = null;
+      this.itemsOut.delete(key);
+      this.cropsOut.delete(key);
+      this.groveOut.delete(key);
+    }
     await update(ref(db), {
+      ...changes,
       [`halls/${key}`]: { uid: user.uid, col, row, cx, cy, at: serverTimestamp() },
       [`countries/${user.uid}`]: {
         name,
@@ -591,6 +666,9 @@ export class Game {
     for (const unsubscribe of this.unsubscribers) unsubscribe();
     this.unsubscribers = [];
     this.halls.clear();
+    this.ruins.clear();
+    this.ruinsReady = false;
+    this.marked.clear();
     this.countries.clear();
     this.zones.clear();
     this.zoneTexts.clear();
@@ -658,9 +736,11 @@ export class Game {
         ref(db, 'halls'),
         (snapshot) => {
           this.halls.clear();
+          this.ruins.clear();
           this.hallsVersion++;
           const value = (snapshot.val() ?? {}) as Record<string, Omit<Hall, 'key'>>;
-          for (const [key, hall] of Object.entries(value)) this.halls.set(key, { ...hall, key });
+          // Those of countries that died out stand as ruins: no border, the land free.
+          for (const [key, hall] of Object.entries(value)) (typeof hall.fell === 'number' ? this.ruins : this.halls).set(key, { ...hall, key });
           loaded('halls');
         },
         failed,
@@ -784,6 +864,23 @@ export class Game {
           console.warn('Mills and bakeries are not available:', error);
           if (this.user === user) {
             this.foodReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep countries that died out as ruins, and let their players found new ones (see ruins.ts).
+        ref(db, 'features/ruins'),
+        () => {
+          this.ruinsReady = true;
+          this.heard.ruins = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Ruins are not available:', error);
+          if (this.user === user) {
+            this.ruinsReady = false;
+            this.heard.ruins = true;
             this.emit();
           }
         },
@@ -1116,6 +1213,7 @@ const NOT_HEARD = {
   stone: false,
   woods: false,
   mixed: false,
+  ruins: false,
   grove: false,
   folk: false,
   staff: false,

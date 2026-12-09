@@ -36,6 +36,7 @@ import {
   copyFolk,
   couplesOf,
   encodeFolk,
+  extinctAt,
   type Folk,
   founders,
   GROW_UP,
@@ -507,6 +508,8 @@ export interface TownData {
   gather?: GatherGrid | null;
   /** Road past the border (see ways.ts), if any. */
   ways?: WayChunks | null;
+  /** Whether the server keeps ruins (see ruins.ts): a country left with nobody falls then, instead of getting four settlers. */
+  ruins?: boolean;
   /** The middle cells of other countries' town halls near enough for their land to matter: nobody walks or lays road there. Kept the same object while they stay the same. */
   others?: readonly { col: number; row: number }[] | null;
 }
@@ -527,6 +530,8 @@ export interface TownHooks {
   onGrove?: (grove: string) => void;
   /** Children were born (or the founders came), in the database's form (see folk.ts): stored at once. */
   onFolk?: (folk: string) => void;
+  /** Nobody is left: the country fell when its last person died, at `at` (server seconds; see ruins.ts). Told once, unless the time away caught up on tells it (see CaughtUp.fell). */
+  onFell?: (at: number) => void;
   /** Takes up what the database has now (what was just stored included), as between two frames: while time away is lived through. */
   refresh?: () => void;
   /** Time away was lived through (seconds), to tell the player. */
@@ -602,6 +607,8 @@ export class Town {
    * the owner's browser: when births were last looked at, and the time now.
    */
   private folk: Folk | null = null;
+  /** When the country died out, once this browser found it did (server seconds). */
+  private fellAt: number | null = null;
   private folkSeen: Folk | null | undefined = undefined;
   private folkDue = -Infinity;
   private bornAt = -Infinity;
@@ -1927,9 +1934,13 @@ export class Town {
         folk: this.folkOn && this.folk ? this.folk : undefined,
         key: this.hall.key,
         start: from,
+        ruins: this.data.ruins === true,
       },
       seconds,
     );
+    // Nobody left meanwhile: the country fell then (told once the rest of the catching up is stored).
+    const fell = after.fell !== null && this.fellAt === null ? after.fell : null;
+    if (fell !== null) this.fellAt = fell;
     // Children are born from where the reckoning got to on.
     if (this.folkOn) this.bornAt = Math.max(this.bornAt, from + seconds);
     const changed = after.changed;
@@ -1941,6 +1952,7 @@ export class Town {
     if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug) {
       // Only children born (or settlers come): stored by themselves.
       if (changed.folk && after.folk) this.hooks.onFolk?.(encodeFolk(after.folk));
+      if (fell !== null) this.hooks.onFell?.(fell);
       return;
     }
     if (changed.grove && after.grove) {
@@ -2012,6 +2024,7 @@ export class Town {
       );
     }
     this.hooks.onCatchUp?.(after);
+    if (fell !== null) this.hooks.onFell?.(fell);
   }
 
   /** In the owner's browser: things moved about are reported now and then, and so is the time worked up to. */
@@ -2140,7 +2153,8 @@ export class Town {
   /**
    * The owner's browser: the children born since births were last looked
    * at, one whenever one was due (couples living in homes, room in the
-   * residential zone); settlers to a country left with nobody. Stored at once.
+   * residential zone). Stored at once. A country left with nobody falls
+   * (told once); where the server keeps no ruins, settlers come instead.
    */
   private births(now: number): void {
     const f = this.folk!;
@@ -2149,7 +2163,13 @@ export class Town {
     const c = censusOf(f, this.hall.key, now);
     if (c.living) {
       const { homes, room } = this.housing();
-      if (!bear(f, from, now, couplesOf(parentsOf(c), homes), room, c.living)) return;
+      if (!bear(f, from, now, couplesOf(parentsOf(c), homes), room, c.living, c.old)) return;
+    } else if (this.data.ruins) {
+      if (this.fellAt === null) {
+        this.fellAt = extinctAt(f, this.hall.key, now) ?? now;
+        this.hooks.onFell?.(this.fellAt);
+      }
+      return;
     } else newSettlers(f, now);
     prune(f, this.hall.key, now);
     this.folkDue = -Infinity;
@@ -4605,6 +4625,8 @@ export interface SimHooks {
   grove?: (hallKey: string, grove: string) => void;
   /** Children were born in a hall's country, or its founders came (who was born when, its database string, see folk.ts). */
   folk?: (hallKey: string, folk: string) => void;
+  /** Nobody is left in a hall's country: it fell when its last person died, at `at` (server seconds; see ruins.ts). */
+  fallen?: (hallKey: string, at: number) => void;
   /** Things were moved about. */
   items?: (hallKey: string, items: Items) => void;
   /** The work is done up to now. */
@@ -4661,6 +4683,7 @@ export class Sim {
           onCrops: (crops) => hooks.crops?.(hall.key, crops),
           onGrove: (grove) => hooks.grove?.(hall.key, grove),
           onFolk: (folk) => hooks.folk?.(hall.key, folk),
+          onFell: (at) => hooks.fallen?.(hall.key, at),
           refresh: () => {
             const now = hooks.data?.(hall.key);
             if (now) made.sync(now.data, now.land);

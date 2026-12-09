@@ -2,7 +2,7 @@ import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle } from './gather';
 import { accepts, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, DIG_SAPLING, GROW_TREE, type Grove, logOf, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
-import { bear, birthDue, censusOf, copyFolk, couplesOf, type Folk, housingOf, newSettlers, nextChange, parentsOf, prune } from './folk';
+import { bear, birthDue, censusOf, copyFolk, couplesOf, extinctAt, type Folk, housingOf, newSettlers, nextChange, parentsOf, prune, roomForChild } from './folk';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
@@ -41,7 +41,8 @@ import {
 // bakeries bake it into bread, free workers gather what was
 // marked (trees, boulders, wild wheat), and carriers stack things in the
 // warehouses; children are born, grow up and take jobs, and people die (see
-// folk.ts). It keeps to the rules
+// folk.ts), until perhaps nobody is left and the country falls (see
+// ruins.ts), and all work there ends. It keeps to the rules
 // the people themselves follow (what gets built first, where things go
 // down, that a full yard stops the work) in steps of a few seconds of work,
 // and stops as soon as there is nothing left to do.
@@ -117,6 +118,8 @@ export interface Away {
   /** The hall's key (how long each person lives comes of it, see lifeOf), and when the time away began (server seconds). */
   key?: string;
   start?: number;
+  /** Whether the server keeps ruins (see ruins.ts): a country left with nobody falls then, instead of getting four settlers. */
+  ruins?: boolean;
 }
 
 export interface AwayWays {
@@ -144,6 +147,8 @@ export interface CaughtUp {
   dug: Uint8Array | null;
   /** Who was born when after it, the children born meanwhile with them (null where nobody's births are kept). */
   folk: Folk | null;
+  /** When the country died out meanwhile (server seconds: its last person died), and so fell; null if it did not. Nothing was done there after that. */
+  fell: number | null;
   changed: {
     zones: boolean;
     felled: boolean;
@@ -201,6 +206,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     lifeAt = nextChange(folk, key, start);
   }
   let bornAt = start;
+  /** When the country died out, if it did (see ruins.ts). */
+  let fell: number | null = null;
   let housing = { homes: 0, room: 0 };
   let [, carriers, builders, workers] = jobCounts(adults, away.jobs);
   const tick = Math.max(5, Math.min(60, total / 3000));
@@ -311,8 +318,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   };
 
   /** Jobs for the grown-ups, and workers in the slots building by building. */
-  const restaff = () => {
+  const restaff = (anew = true) => {
+    const before = workers;
     [, carriers, builders, workers] = jobCounts(adults, away.jobs);
+    // Who works in which building changes only with how many work in them (or with the town, see refresh).
+    if (!anew && workers === before) return;
     let left = workers;
     mills = [];
     farms = [];
@@ -510,8 +520,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /**
    * Who is born, grows up and dies by the end of a step at `now` (server
    * seconds): children born as they were due (couples living in homes, room
-   * in the residential zone), settlers to a country left with nobody. When
-   * the people changed, the work is shared out again.
+   * in the residential zone); a country left with nobody falls (or, where the
+   * server keeps no ruins, gets settlers). When the people changed, the work
+   * is shared out again.
    */
   const live = (now: number): void => {
     if (!folk) return;
@@ -523,10 +534,17 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       parents = parentsOf(c);
       lifeAt = nextChange(folk, key, now);
     };
+    // A child is born no sooner than there is room for it and a couple to have it: where it took a change in the people (someone grew up or old, or died), from that change on.
+    const could = roomForChild(living, adults - parents, housing.room) && couplesOf(parents, housing.homes) > 0;
+    const change = lifeAt;
     if (now >= lifeAt) count();
+    const from = could ? bornAt : Math.max(bornAt, Math.min(change, now));
     let born = 0;
-    if (living) born = bear(folk, bornAt, now, couplesOf(parents, housing.homes), housing.room, living);
-    else {
+    if (living) born = bear(folk, from, now, couplesOf(parents, housing.homes), housing.room, living, adults - parents);
+    else if (away.ruins) {
+      fell = extinctAt(folk, key, now) ?? now;
+      return;
+    } else {
       newSettlers(folk, now);
       born = 1;
     }
@@ -538,14 +556,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       count();
     }
     // Homes planned for everyone there is (and a quarter more), and the work shared out among the grown-ups, again.
-    if (living > plannedFor) replan(Math.min(housing.room, living + Math.max(2, Math.floor(living / 4))));
-    if (adults !== was) restaff();
+    // (Those beyond the room live in the town hall: no more homes for them.)
+    if (Math.min(living, housing.room) > plannedFor) replan(Math.min(housing.room, living + Math.max(2, Math.floor(living / 4))));
+    if (adults !== was) restaff(false);
   };
   /** When anything about the people can next change by itself: someone grows up or dies, or a child is due (with room for one), or settlers come to nobody. */
   const lifeNext = (): number => {
     if (!folk) return Infinity;
     if (!living) return bornAt;
-    const due = living < housing.room ? birthDue(folk, couplesOf(parents, housing.homes)) : Infinity;
+    const due = roomForChild(living, adults - parents, housing.room) ? birthDue(folk, couplesOf(parents, housing.homes)) : Infinity;
     return Math.min(lifeAt, Math.max(due, bornAt));
   };
 
@@ -556,6 +575,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const h = Math.min(tick, total - t);
     let busy = false;
     live(start + t + h);
+    // Nobody left: the country fell, and nothing more is done there.
+    if (fell !== null) break;
 
     // Builders: the nearest site with room first, a few on each.
     let hands = builders * h * EFF;
@@ -895,5 +916,5 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   if (folk && changed.folk) prune(folk, key, start + Math.min(total, t + tick));
   // Marks of cells done meanwhile by others (trees felled by builders or a sawmill) go too, on to what is next there.
   if (gather) for (const i of marked) while (gather[i] && doneHere(i)) markDone(i);
-  return { zones, felled, mined, items: stock.items, crops, ways, gather, grove, dug: grove ? dug : null, folk, changed, seconds: Math.min(total, t), away: total };
+  return { zones, felled, mined, items: stock.items, crops, ways, gather, grove, dug: grove ? dug : null, folk, fell, changed, seconds: Math.min(total, t), away: total };
 }

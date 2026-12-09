@@ -197,7 +197,7 @@ body {
   outline-offset: 2px;
 }
 
-/* Under it: how many of the people live in homes (the rest live in the town hall). */
+/* Under it: how many of the people live in homes (the rest live in the town hall), and how happy they are. */
 .pop.housed {
   gap: 6px;
   padding: 4px 13px 4px 6px;
@@ -1283,9 +1283,9 @@ body.has-banner .hint {
     bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px);
   }
 
-  /* Below the population counters, which a country adds under the brand. */
+  /* Below the population counters (people, housed, happiness), which a country adds under the brand. */
   body.has-country .banner {
-    top: calc(max(16px, env(safe-area-inset-top)) + 142px);
+    top: calc(max(16px, env(safe-area-inset-top)) + 180px);
   }
 
   .build-card {

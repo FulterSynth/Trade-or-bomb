@@ -7,8 +7,10 @@ import { homeRoom, type Layout, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from '.
 // home a person, built or still to be built). A child grows for GROW_UP
 // before they can be given a job, and is drawn smaller meanwhile. Everyone
 // lives about LIFE, whitening as they grow old, and the dead lie where they
-// fell, white, for LIE. A country left with nobody at all gets four new
-// settlers, like its founders.
+// fell, white, for LIE. A country left with nobody at all has died out: its
+// town falls into ruins (see ruins.ts) and its player may found a new one.
+// (Until the server keeps ruins, four new settlers come instead, like its
+// founders.)
 //
 // Only the owner's browser decides who is born (live, or reckoned for the
 // time away, see offline.ts); everyone's browser counts ages from the same
@@ -58,7 +60,7 @@ export function founders(t: number, first = 0): Folk {
   return { first, born: FOUNDER_AGES.slice(0, BASE_PEOPLE).map((age) => Math.floor(t - age)) };
 }
 
-/** Settlers come to a country left with nobody at `t`: listed after everyone before them. */
+/** Settlers come to a country left with nobody at `t`: listed after everyone before them (only where the server keeps no ruins, see ruins.ts). */
 export function newSettlers(f: Folk, t: number): void {
   for (const age of FOUNDER_AGES.slice(0, BASE_PEOPLE)) f.born.push(Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(t - age)));
 }
@@ -154,6 +156,22 @@ export function nextChange(f: Folk, key: string, t: number): number {
   return next;
 }
 
+/**
+ * When a country died out: the moment the last of those listed died, when
+ * nobody listed is alive at `t` (server seconds) and nobody is still to be
+ * born; null while anyone lives (or is to come).
+ */
+export function extinctAt(f: Folk, key: string, t: number): number | null {
+  const lives = livesOf(f, key);
+  let last = -Infinity;
+  for (let k = 0; k < f.born.length; k++) {
+    const death = f.born[k] + lives[k];
+    if (death > t) return null;
+    if (death > last) last = death;
+  }
+  return last > -Infinity ? last : null;
+}
+
 /** Those listed from the start who are dead and gone (they lay their time), dropped from the record; true when any were. */
 export function prune(f: Folk, key: string, t: number): boolean {
   const lives = livesOf(f, key);
@@ -179,14 +197,22 @@ export function birthDue(f: Folk, couples: number): number {
 }
 
 /**
+ * Whether a child can be born among `living` people, `old` of them old, where
+ * the residential zone has room for `room`: the old don't take up room for
+ * the young (they live out their days where they can, in the town hall if
+ * need be), so a town full of homes keeps renewing itself as its people
+ * age. Never more than MAX_PEOPLE in all.
+ */
+export const roomForChild = (living: number, old: number, room: number) => living - old < room && living < MAX_PEOPLE;
+
+/**
  * Children born between `from` and `to` (server seconds), added to the
  * record: one whenever one is due, while `couples` couples live in homes and
- * the residential zone has room for one more than the `living` (room for
- * `room` people in all, and never more than MAX_PEOPLE). How many were.
+ * there is room for one more (see roomForChild). How many were.
  */
-export function bear(f: Folk, from: number, to: number, couples: number, room: number, living: number): number {
+export function bear(f: Folk, from: number, to: number, couples: number, room: number, living: number, old = 0): number {
   let n = 0;
-  while (living + n < Math.min(room, MAX_PEOPLE) && f.born.length < MOST_LISTED) {
+  while (roomForChild(living + n, old, room) && f.born.length < MOST_LISTED) {
     const due = Math.max(birthDue(f, couples), from);
     if (!(due <= to)) break;
     f.born.push(Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(due)));
@@ -194,6 +220,9 @@ export function bear(f: Folk, from: number, to: number, couples: number, room: n
   }
   return n;
 }
+
+/** A country's happiness (Щастя): 1 for each person who lives in a home; those without one (in the town hall) give none. */
+export const happinessOf = (housed: number) => housed;
 
 /** Room for people in a country: cells of its finished homes, and those and the open residential plots (where homes go up as people need them). */
 export function housingOf(zones: ZoneGrid | null, layout: Layout, plot: (i: number) => boolean): { homes: number; room: number } {

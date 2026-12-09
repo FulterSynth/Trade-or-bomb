@@ -8,6 +8,8 @@ const DB = 'http://127.0.0.1:9000';
 const NS = 'ns=demo-kovel-default-rtdb';
 const CHUNK = 36;
 const ZONE_CELLS = 33 * 33;
+// After this long without its owner's browser working on it nobody can be alive in a country (src/ruins.ts ABANDONED_AFTER, in milliseconds).
+const ABANDONED_MS = 893_520_000;
 const WAY_CELLS = 65 * 65;
 const CHUNK_CELLS = 36 * 36;
 // The hall's square, then the cells past its border where its people walk (see src/gather.ts).
@@ -110,7 +112,7 @@ check('A cannot mark zones around B’s town hall', (await write(a, { [`zones/${
 check('A cannot mark zones for B', (await write(a, { [`zones/${b.uid}/28_11`]: zones() })).status !== 200);
 check('A cannot store zones of the wrong size', (await write(a, { [`zones/${a.uid}/27_11`]: '0101' })).status !== 200);
 check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', '-') })).status !== 200);
-check('A cannot store a capital letter', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'A') })).status !== 200);
+check('A cannot store a capital letter past the known zones', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'Z') })).status !== 200);
 const zonesOfA = (text) => ({ [`zones/${a.uid}/27_11`]: text });
 const square = (head, fill = '0') => head + fill.repeat(ZONE_CELLS - head.length);
 check('A plans road, free', (await write(a, zonesOfA(square('44444')))).status === 200);
@@ -348,6 +350,63 @@ check(
 );
 check('A can found again after the wipe', (await write(a, founding(a, 1000, 400))).status === 200);
 check('Things of a hall that is gone cannot be stored', (await write(b, { [`items/${b.uid}/28_11`]: square('a') })).status !== 200);
+
+// Countries that die out: their halls fall into ruins, their borders go, and their players found new ones.
+const d = await signUp(`d${stamp}@test.dev`);
+const fellOf = (key, at, name) => ({ [`halls/${key}/fell`]: at, ...(name === undefined ? {} : { [`halls/${key}/name`]: name }) });
+check('Players can see that ruins are kept', (await read(a, 'features/ruins')).status === 200);
+check('B settles next to A', (await write(b, founding(b, 1034, 400))).status === 200);
+check('B marks zones', (await write(b, { [`zones/${b.uid}/28_11`]: zones('0', '5'), [`folk/${b.uid}/28_11`]: '0.1' })).status === 200);
+check('A cannot found a second country while theirs lives', (await write(a, founding(a, 5000, 2000))).status !== 200);
+check('B cannot mark A’s living country fallen', (await write(b, fellOf('27_11', Date.now() - 1000))).status !== 200);
+check('A cannot mark their country fallen in the future', (await write(a, fellOf('27_11', Date.now() + 3600_000))).status !== 200);
+check('A cannot mark it fallen at a fraction of a millisecond', (await write(a, fellOf('27_11', Date.now() - 1000.5))).status !== 200);
+check('A cannot mark it fallen with a name not its own', (await write(a, fellOf('27_11', Date.now() - 1000, 'Інша'))).status !== 200);
+check('A cannot give a name without the fall', (await write(a, { 'halls/27_11/name': 'Країна' })).status !== 200);
+check('A cannot change their hall otherwise', (await write(a, { 'halls/27_11/col': 1001 })).status !== 200);
+const fellA = Date.now() - 5000;
+check('A’s last person died: A marks their country fallen, with its name', (await write(a, fellOf('27_11', fellA, 'Країна'))).status === 200);
+const ruinA = (await read(b, 'halls/27_11')).body;
+check('Everyone sees when it fell, and its name', ruinA?.fell === fellA && ruinA?.name === 'Країна' && ruinA?.uid === a.uid);
+check('Nobody takes the fall back', (await write(a, { 'halls/27_11/fell': null })).status !== 200);
+check('Nobody changes when it fell', (await write(a, fellOf('27_11', fellA - 5))).status !== 200);
+check('Nobody renames the ruins', (await write(a, { 'halls/27_11/name': 'Інша' })).status !== 200);
+check('Nothing more is stored for a fallen hall', (await write(a, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
+check('Nor born there', (await write(a, { [`folk/${a.uid}/27_11`]: '0.1' })).status !== 200);
+check('What a fallen hall left may only be taken away', (await write(a, { [`items/${a.uid}/27_11`]: null })).status === 200);
+check('Its border is gone: C founds right by the ruins', (await write(c, founding(c, 1000, 432))).status === 200);
+check('A cannot found too close to C’s living country', (await write(a, founding(a, 1010, 445))).status !== 200);
+check('A founds a new country elsewhere', (await write(a, founding(a, 2000, 900, { country: { name: 'Нова' } }))).status === 200);
+check('A’s country is the new one', (await read(a, `countries/${a.uid}/capital`)).body === '55_25' && (await read(a, `countries/${a.uid}/name`)).body === 'Нова');
+check('A cannot found a third country while the new one lives', (await write(a, founding(a, 3000, 900))).status !== 200);
+check('A’s ruins stand on', (await read(a, 'halls/27_11/fell')).body === fellA);
+// A country whose player never came back: anyone marks it fallen once nobody can be alive there, at just that moment.
+const longAgo = Date.now() - ABANDONED_MS - 120_000;
+await fetch(`${DB}/.json?${NS}`, { method: 'PATCH', headers: { Authorization: 'Bearer owner' }, body: JSON.stringify({ [`clock/${b.uid}/28_11`]: longAgo }) });
+check('C cannot mark B’s abandoned country fallen at another moment', (await write(c, fellOf('28_11', longAgo + ABANDONED_MS + 1))).status !== 200);
+check('C cannot mark it fallen with another name', (await write(c, fellOf('28_11', longAgo + ABANDONED_MS, 'Інша'))).status !== 200);
+check('C marks B’s abandoned country fallen when nobody can be alive there', (await write(c, fellOf('28_11', longAgo + ABANDONED_MS, 'Країна'))).status === 200);
+const atNew = (await read(a, 'halls/55_25/at')).body;
+check('Nobody marks a country just founded as abandoned', (await write(c, fellOf('55_25', atNew + ABANDONED_MS))).status !== 200);
+check('Nor a living one at any time', (await write(c, fellOf('55_25', Date.now() - 1000))).status !== 200);
+check(
+  'B founds again in place of their ruins, taking away what was left there',
+  (
+    await write(b, {
+      ...founding(b, 1030, 410),
+      [`zones/${b.uid}/28_11`]: null,
+      [`folk/${b.uid}/28_11`]: null,
+      [`clock/${b.uid}/28_11`]: null,
+    })
+  ).status === 200,
+);
+const hallB = (await read(b, 'halls/28_11')).body;
+check('B’s new hall stands where the ruins were, without their fall', hallB?.uid === b.uid && hallB?.col === 1030 && hallB?.fell === undefined && (await read(b, `zones/${b.uid}/28_11`)).body === null);
+check('B stores for the new hall again', (await write(b, { [`zones/${b.uid}/28_11`]: zones() })).status === 200);
+check('D cannot found too close to B’s living country', (await write(d, founding(d, 1000, 410))).status !== 200);
+check('D founds in place of A’s ruins', (await write(d, founding(d, 975, 400))).status === 200);
+check('A’s ruins are gone under D’s hall', (await read(d, 'halls/27_11')).body?.uid === d.uid);
+check('A cannot store for that chunk', (await write(a, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
 
 console.log(failures ? `\n${failures} rule checks failed` : '\nAll rule checks passed');
 process.exit(failures ? 1 : 0);

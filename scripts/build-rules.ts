@@ -4,7 +4,14 @@
 //
 // The rules are the only thing standing between players and the data, so they
 // enforce the game's founding rules on their own:
-// - a player founds exactly one country, together with its first town hall;
+// - a player founds exactly one country, together with its first town hall,
+//   and a new one only once theirs died out (its hall fell into ruins);
+// - a country's hall is marked fallen by its owner (whenever they say its
+//   people died), or by anyone once its owner's browser has not worked on it
+//   for so long that nobody can be alive there (see src/ruins.ts), at exactly
+//   that moment; a fallen hall stays so, its border gone: another hall may be
+//   founded close by, or in its place, and nothing more of it is stored (only
+//   taken away);
 // - a hall's claim chunk key matches its position, and no other hall stands in
 //   the same chunk or close enough in the 8 chunks around it for territories
 //   to touch;
@@ -29,6 +36,7 @@ import { CHUNK_CELLS, WAY_ROAD } from '../src/ways';
 import { MAX_UNITS } from '../src/crops';
 import { MAX_STORES } from '../src/stores';
 import { FOLK_CHARS } from '../src/folk';
+import { ABANDONED_AFTER } from '../src/ruins';
 import { SLOTS, ZONE_CELLS, ZONE_KINDS, kindChar } from '../src/zones';
 
 const C = CLAIM_CHUNK;
@@ -39,14 +47,52 @@ const row = v('row');
 const cx = v('cx');
 const cy = v('cy');
 
-/** The neighbouring chunk (dx, dy) is empty, or its hall is far enough away. */
+/** The neighbouring chunk (dx, dy) is empty, or its hall fell into ruins (no border any more), or it is far enough away. */
 function neighbourClear(dx: number, dy: number): string {
   const key = `(${cx} + ${dx}) + '_' + (${cy} + ${dy})`;
   const other = (field: string) => `root.child('halls/' + ${key} + '/${field}').val()`;
   const ddx = `(${other('col')} - ${col})`;
   const ddy = `(${other('row')} - ${row})`;
-  return `(!root.child('halls/' + ${key}).exists() || ${ddx} * ${ddx} + ${ddy} * ${ddy} >= ${MIN_HALL_DIST2})`;
+  return `(!root.child('halls/' + ${key}).exists() || root.child('halls/' + ${key} + '/fell').exists() || ${ddx} * ${ddx} + ${ddy} * ${ddy} >= ${MIN_HALL_DIST2})`;
 }
+
+/** A player has no living country: none, or its capital fell into ruins (or is no hall of theirs any more). */
+function noLivingCountry(uid: string): string {
+  const capital = `root.child('countries/' + ${uid} + '/capital').val()`;
+  return `(!root.child('countries/' + ${uid}).exists() || root.child('halls/' + ${capital} + '/fell').exists() || root.child('halls/' + ${capital} + '/uid').val() !== ${uid})`;
+}
+
+/** Writing a hall's fall (and its name then) leaves the rest of it as it was, and nothing takes the fall back. */
+const hallKept = [
+  'data.exists()',
+  ...['uid', 'col', 'row', 'cx', 'cy', 'at'].map((field) => `newData.child('${field}').val() === data.child('${field}').val()`),
+  "newData.child('fell').exists()",
+  "(!data.child('fell').exists() || newData.child('fell').val() === data.child('fell').val())",
+].join(' && ');
+
+/** Whose a hall is, and when its owner's browser last stored its work. */
+const hallUid = "root.child('halls/' + $chunk + '/uid').val()";
+const hallClock = `root.child('clock/' + ${hallUid} + '/' + $chunk)`;
+const abandonedMs = ABANDONED_AFTER * 1000;
+/**
+ * When a hall fell (server milliseconds): written once, never later than
+ * now; by its owner, or by anyone at exactly ABANDONED_AFTER after its work
+ * was last stored (after it was founded, if never), when nobody can be alive
+ * there any more.
+ */
+const fellValidate = [
+  'newData.isNumber()',
+  '((data.exists() && newData.val() === data.val()) || (' +
+    [
+      '!data.exists()',
+      'newData.val() % 1 === 0',
+      'newData.val() <= now',
+      `(${hallUid} === auth.uid || (${hallClock}.exists() && newData.val() === ${hallClock}.val() + ${abandonedMs}) || (!${hallClock}.exists() && newData.val() === root.child('halls/' + $chunk + '/at').val() + ${abandonedMs}))`,
+    ].join(' && ') +
+    '))',
+].join(' && ');
+/** The name of the country whose hall fell, as it was: written with the fall. */
+const fallenName = `newData.isString() && newData.parent().child('fell').exists() && ((data.exists() && newData.val() === data.val()) || (!data.exists() && newData.val() === root.child('countries/' + ${hallUid} + '/name').val()))`;
 
 const neighbours: string[] = [];
 for (let dy = -1; dy <= 1; dy++) {
@@ -55,6 +101,8 @@ for (let dy = -1; dy <= 1; dy++) {
 
 const hallValidate = [
   `newData.hasChildren(['uid', 'col', 'row', 'cx', 'cy', 'at'])`,
+  // Founded now (a hall in ruins is not brought back as it was).
+  `${v('at')} === now`,
   `${v('uid')} === auth.uid`,
   // Whole numbers only, so the chunk arithmetic below means what it says.
   `${col} % 1 === 0 && ${row} % 1 === 0 && ${cx} % 1 === 0 && ${cy} % 1 === 0`,
@@ -82,8 +130,9 @@ const neverFewer = `(!data.exists() || ${felled('newData.val()')} >= ${felled('d
 const mined = (s: string) => [1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => (d === 1 ? count(s, '1') : `${d} * ${count(s, String(d))}`)).join(' + ');
 /** Mined boulders never come back. */
 const neverUnmined = `(!data.exists() || (${mined('newData.val()')}) >= (${mined('data.val()')}))`;
-/** The owner of a hall writes for it. */
-const ownHall = "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid";
+/** The owner of a hall writes for it, until it falls into ruins (then they may only take things away). */
+const ownHall =
+  "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())";
 /** Every zone kind the game knows: '0'-'9' and then letters. */
 const zoneChars = `0-9a-zA-${kindChar(ZONE_KINDS - 1)}`;
 /**
@@ -124,14 +173,18 @@ const rules = {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $chunk: {
-        '.write': `auth != null && !data.exists() && newData.exists() && !root.child('countries/' + auth.uid).exists()`,
-        '.validate': hallValidate,
+        // Founded where nothing stands, or in place of a hall in ruins, by a player without a living country.
+        '.write': `auth != null && newData.exists() && (!data.exists() || data.child('fell').exists()) && ${noLivingCountry('auth.uid')}`,
+        '.validate': `(${hallKept}) || (${hallValidate})`,
         uid: { '.validate': 'newData.isString()' },
         col: { '.validate': 'newData.isNumber()' },
         row: { '.validate': 'newData.isNumber()' },
         cx: { '.validate': 'newData.isNumber()' },
         cy: { '.validate': 'newData.isNumber()' },
         at: { '.validate': 'newData.val() === now' },
+        // Its country died out: when (see fellValidate), and the country's name then.
+        fell: { '.write': 'auth != null && !data.exists() && data.parent().exists()', '.validate': fellValidate },
+        name: { '.write': 'auth != null && !data.exists() && data.parent().exists()', '.validate': `${fallenName} && newData.val().length <= 24` },
         $other: { '.validate': false },
       },
     },
@@ -139,7 +192,8 @@ const rules = {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
       $uid: {
-        '.write': 'auth != null && auth.uid === $uid && !data.exists() && newData.exists()',
+        // Founded once, and again only after it died out.
+        '.write': `auth != null && auth.uid === $uid && newData.exists() && ${noLivingCountry('$uid')}`,
         '.validate': countryValidate,
         name: { '.validate': 'newData.isString() && newData.val().length >= 2 && newData.val().length <= 24' },
         color: { '.validate': 'newData.isString() && newData.val().matches(/^#[0-9a-f]{6}$/)' },
@@ -245,11 +299,13 @@ const rules = {
     // these rules let it store: woods, logs of every wood (things of the
     // kinds past the first four) and homes built of them (zones past 'n');
     // mixed, a warehouse's cells with things of several kinds together; food,
-    // mills and bakeries (zones 'A'-'D').
+    // mills and bakeries (zones 'A'-'D'); ruins, countries that died out
+    // (halls/<key>/fell), and new countries founded after.
     features: {
       woods: { '.read': 'auth != null' },
       mixed: { '.read': 'auth != null' },
       food: { '.read': 'auth != null' },
+      ruins: { '.read': 'auth != null' },
     },
     // items/<uid>/<hall key>: per cell of the square around the hall, the things
     // lying there: '0' none, a letter for the first kinds and how many, or how
