@@ -33,7 +33,7 @@ import {
 import { BAKE_BREAD, GRIND_WHEAT } from './work';
 import { amountOf, BREAD, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
-import { BIRTH_EVERY, type Census, censusOf, GROW_UP, LIE, LIFE, happinessOf } from './folk';
+import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, STARVE } from './folk';
 import { rockCount, rocksLeft } from './rocks';
 import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
@@ -173,13 +173,18 @@ function readRoofs(): boolean {
   }
 }
 
-function peopleWord(n: number): string {
+/** The word for `n` of something: one, few (2–4) or many. */
+function wordFor(n: number, one: string, few: string, many: string): string {
   const d = n % 10;
   const dd = n % 100;
-  if (d === 1 && dd !== 11) return 'людина';
-  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'людини';
-  return 'людей';
+  if (d === 1 && dd !== 11) return one;
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return few;
+  return many;
 }
+
+const peopleWord = (n: number) => wordFor(n, 'людина', 'людини', 'людей');
+const breadWord = (n: number) => wordFor(n, 'хлібина', 'хлібини', 'хлібин');
+const hungryWord = (n: number) => wordFor(n, 'голодний', 'голодні', 'голодних');
 
 /**
  * Building categories of the build window, each with its own colour that its
@@ -497,6 +502,8 @@ export class GameUi {
   private readonly housedCount = byId('housed-count');
   private readonly happyButton = byId<HTMLButtonElement>('happy');
   private readonly happyCount = byId('happy-count');
+  private readonly foodButton = byId<HTMLButtonElement>('food');
+  private readonly foodCount = byId('food-count');
   private readonly dock = byId('dock');
   private readonly wipeButton = byId<HTMLButtonElement>('player-wipe');
   private readonly sheet = byId<HTMLFormElement>('found');
@@ -631,6 +638,10 @@ export class GameUi {
         const hall = hallOf(key);
         if (hall) this.game.saveFolk(hall, text);
       },
+      meals: (key, text) => {
+        const hall = hallOf(key);
+        if (hall) this.game.saveMeals(hall, text);
+      },
       // The last of the player's people died: their country falls into ruins, and they may found a new one.
       fallen: (key, at) => {
         const hall = hallOf(key);
@@ -750,7 +761,7 @@ export class GameUi {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.keepTown();
     });
-    for (const button of [this.popButton, this.housedButton, this.happyButton]) {
+    for (const button of [this.popButton, this.housedButton, this.happyButton, this.foodButton]) {
       button.addEventListener('click', () => {
         const hall = this.game.myHall;
         if (hall) this.openHall(hall);
@@ -998,6 +1009,7 @@ export class GameUi {
       grove: this.game.groveOf(hall),
       dug: this.game.dugOf(hall),
       folk: this.game.folkOf(hall),
+      meals: this.game.mealsOf(hall),
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),
@@ -2541,6 +2553,7 @@ export class GameUi {
     this.popButton.hidden = mine === null;
     this.housedButton.hidden = mine === null;
     this.happyButton.hidden = mine === null;
+    this.foodButton.hidden = mine === null || !this.hungerOn(mine);
     this.showPopulation();
     this.dock.hidden = mine === null;
     if (mine === null) {
@@ -2793,6 +2806,10 @@ export class GameUi {
       `Мають домівку: ${housed} з ${total}, щастя ${happinessOf(housed)}: кожен, хто живе в домі, дає 1, а без домівки нічого. ` +
       (people.children ? `Дітей: ${people.children}. Дитина росте ${GROW_UP / 3600} год і лише тоді бере роботу. ` : '') +
       (people.old ? `Старих: ${people.old}. ` : '') +
+      (this.hungerOn(hall)
+        ? (people.hungry ? `Голодують: ${people.hungry}. ` : '') +
+          `Кожен, і дитина теж, з'їдає хлібину раз на ${FULL / 3600} год (з найближчого до ратуші складу чи звідки лежить). Коли хліба немає, людина голодує, її біла обводка стає пунктирною, і що голодніша, то більше, а після ${STARVE / 3600} год голоду вона помирає. `
+        : '') +
       'У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ' +
       (born
         ? `Двоє дорослих у домівках народжують дитину раз на ${BIRTH_EVERY / 3600} год, коли в житловій зоні є місце (старі його не забирають: як треба, доживають у ратуші). Люди живуть близько ${LIFE / 86400} діб і з віком біліють, а сиві старі вже не народжують. `
@@ -2901,7 +2918,7 @@ export class GameUi {
   /** The counters at the top: how many people the player's country has, how many of them live in homes, and how happy they are. */
   private showPopulation(): void {
     const hall = this.game.myHall;
-    const people = this.game.me && hall ? this.peopleOf(hall) : { living: 0, adults: 0, children: 0, old: 0 };
+    const people = this.game.me && hall ? this.peopleOf(hall) : { living: 0, adults: 0, children: 0, old: 0, hungry: 0, hungryYoung: 0 };
     const n = people.living;
     const text = String(n);
     if (this.popCount.textContent !== text) this.popCount.textContent = text;
@@ -2925,6 +2942,27 @@ export class GameUi {
       this.happyButton.setAttribute('aria-label', `${why}. Відкрити ратушу`);
       this.happyButton.title = why;
     }
+    // The bread there is to eat, and how many go hungry (red, with their number, while any do).
+    const town = hall && this.hungerOn(hall) ? this.sim.peek(hall.key) : undefined;
+    if (this.foodButton.hidden !== !town) this.foodButton.hidden = !town;
+    if (!town) return;
+    const bread = town.bread;
+    const hungry = people.hungry;
+    const foodText = hungry ? `${bread} · ${hungry} ${hungryWord(hungry)}` : String(bread);
+    if (this.foodCount.textContent !== foodText) {
+      this.foodCount.textContent = foodText;
+      this.foodButton.classList.toggle('hungry', hungry > 0);
+      const why =
+        `Хліб: ${bread} ${breadWord(bread)}. Хлібина ситить людину ${FULL / 3600} год, а без їжі після ${STARVE / 3600} год голоду людина помирає` +
+        (hungry ? `. Голодують: ${hungry}` : '');
+      this.foodButton.setAttribute('aria-label', `${why}. Відкрити ратушу`);
+      this.foodButton.title = why;
+    }
+  }
+
+  /** Whether the people of a country need food (the server keeps their births and meals). */
+  private hungerOn(hall: Hall): boolean {
+    return this.sim.peek(hall.key)?.hungerOn ?? (this.folkOn(hall) && this.game.mealsOf(hall) !== undefined);
   }
 
   /**
@@ -2937,7 +2975,7 @@ export class GameUi {
     const folk = this.folkOn(hall) ? (this.sim.peek(hall.key)?.folkState ?? this.game.folkOf(hall)) : null;
     if (folk) return censusOf(folk, hall.key, this.game.now() / 1000);
     const n = population();
-    return { living: n, adults: n, children: 0, old: 0 };
+    return { living: n, adults: n, children: 0, old: 0, hungry: 0, hungryYoung: 0 };
   }
 
   /** Whether a country's people are born, grow old and die (the server keeps who was born when, and the game is not tried out with a fixed crowd). */

@@ -197,11 +197,17 @@ body {
   outline-offset: 2px;
 }
 
-/* Under it: how many of the people live in homes (the rest live in the town hall), and how happy they are. */
+/* Under it: how many of the people live in homes (the rest live in the town hall), how happy they are, and the bread they have. */
 .pop.housed {
   gap: 6px;
   padding: 4px 13px 4px 6px;
   font-size: 15px;
+}
+
+/* Someone is hungry: the bread counter turns red and says how many. */
+.pop.food.hungry {
+  background: var(--ui-error-bg);
+  color: var(--ui-error);
 }
 
 .hint.gone {

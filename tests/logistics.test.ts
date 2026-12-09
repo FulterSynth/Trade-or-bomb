@@ -808,7 +808,7 @@ describe('time away', () => {
     let kept = 0;
     for (let i = 0; i < ZONE_CELLS; i++) if (after.zones[i] === WAREHOUSE) kept += thingsOn(after.items, i);
     expect(kept).toBeGreaterThan(felled / 2);
-    expect(after.changed).toEqual({ zones: false, felled: true, items: true, crops: false, ways: false, gather: false, mined: false, grove: false, dug: false, folk: false });
+    expect(after.changed).toEqual({ zones: false, felled: true, items: true, crops: false, ways: false, gather: false, mined: false, grove: false, dug: false, folk: false, meals: false });
   });
 
   it('with no room anywhere the sawmill stops, and the reckoning ends early', () => {

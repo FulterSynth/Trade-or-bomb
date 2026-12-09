@@ -123,10 +123,10 @@ describe('who was born when', () => {
   it('counts the living, the grown-ups and the children, knows when that next changes, and drops the dead and gone', () => {
     const f = founders(NOW);
     f.born.push(NOW - HOUR);
-    expect(censusOf(f, hall.key, NOW)).toEqual({ living: 5, adults: 4, children: 1, old: 0 });
+    expect(censusOf(f, hall.key, NOW)).toEqual({ living: 5, adults: 4, children: 1, old: 0, hungry: 0, hungryYoung: 0 });
     // The child grows up two hours on.
     expect(nextChange(f, hall.key, NOW)).toBe(NOW + 2 * HOUR);
-    expect(censusOf(f, hall.key, NOW + 2 * HOUR)).toEqual({ living: 5, adults: 5, children: 0, old: 0 });
+    expect(censusOf(f, hall.key, NOW + 2 * HOUR)).toEqual({ living: 5, adults: 5, children: 0, old: 0, hungry: 0, hungryYoung: 0 });
     // The eldest dies, lies their time, and is dropped.
     const death = f.born[0] + lifeOf(hall.key, 0);
     expect(censusOf(f, hall.key, death).living).toBe(4);
@@ -367,7 +367,7 @@ describe('while nobody watches', () => {
     expect(f.born.slice(4, 10)).toEqual([0, 1, 2, 3, 4, 5].map((h) => NOW + h * HOUR));
     // Then one as each of the two eldest grows old (the old take up no room for the young), not before.
     expect(f.born.slice(10)).toEqual([0, 1].map((k) => Math.floor(f.born[k] + oldAge(lifeOf(hall.key, k)))));
-    expect(censusOf(f, hall.key, NOW + 24 * HOUR)).toEqual({ living: 12, adults: 11, children: 1, old: 2 });
+    expect(censusOf(f, hall.key, NOW + 24 * HOUR)).toEqual({ living: 12, adults: 11, children: 1, old: 2, hungry: 0, hungryYoung: 0 });
   });
 
   it('the old die and the young are born in their place, for days on end, quickly', () => {
@@ -471,7 +471,7 @@ describe('while nobody watches', () => {
     // Two couples, all four grey: nobody is born, however long they are away.
     const greying = { first: 0, born: [0, 1, 2, 3].map((k) => NOW - oldAge(lifeOf(hall.key, k)) - k) };
     const c = censusOf(greying, hall.key, NOW);
-    expect(c).toEqual({ living: 4, adults: 4, children: 0, old: 4 });
+    expect(c).toEqual({ living: 4, adults: 4, children: 0, old: 4, hungry: 0, hungryYoung: 0 });
     expect(parentsOf(c)).toBe(0);
     const after = away(town(), greying, 12 * HOUR);
     expect(after.folk!.born.length).toBe(4);

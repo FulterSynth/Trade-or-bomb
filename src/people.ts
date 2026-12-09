@@ -28,21 +28,30 @@ import {
   PLANTS,
   unitsOf,
 } from './crops';
-import { accepts, decodeItems, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { accepts, BREAD, decodeItems, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, noGrove, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
   censusOf,
   copyFolk,
   couplesOf,
+  deathOf,
   encodeFolk,
+  encodeMeals,
   extinctAt,
+  fedFloorOf,
+  feedFrom,
   type Folk,
   founders,
+  FULL,
   GROW_UP,
   housingOf,
+  hungerAt,
+  hungryAt,
   LIE,
   lifeOf,
+  nextHunger,
+  type Meals,
   newSettlers,
   nextId,
   palenessAt,
@@ -270,6 +279,10 @@ const ITEMS_EVERY = 2;
 const CLOCK_EVERY = 30;
 /** A player is away once their country has not been worked on for this long (seconds): their browser stores the time every CLOCK_EVERY while they play. */
 const AWAY_AFTER = 5 * 60;
+/** Seconds before the owner's browser looks again for bread for those who went hungry. */
+const FEED_AGAIN = 5;
+/** Loaves of bread among the things stored. */
+const breadIn = (items: Items | null | undefined) => (items ? totalOf(items, BREAD) : 0);
 /** Seconds between reports of how the wheat grows (only when something changed). */
 const CROPS_EVERY = 3;
 /** How much later than the page's own record the database may say the country was last worked on, and the page still carry on from its record. */
@@ -293,6 +306,8 @@ export interface Walker {
   /** How big they are drawn (a child is smaller, see sizeAt), and how white with age (0–1, see palenessAt). */
   size: number;
   pale: number;
+  /** How hungry (0 full, up to 1 as they starve, see hungerAt): their ring is drawn broken, the more the hungrier. */
+  hunger: number;
 }
 
 /** A home being built, or waiting for builders: where, how big, how far along. */
@@ -458,6 +473,9 @@ interface Person {
   /** When they were born (server seconds; -Infinity while nobody's births are kept, see folk.ts) and how long they live (seconds). */
   born: number;
   life: number;
+  /** Until when they are full (server seconds; Infinity where nobody needs food), and when they die (of old age or hunger). */
+  fed: number;
+  death: number;
   /** Their place in the list of people this step. */
   k: number;
 }
@@ -495,6 +513,8 @@ export interface TownData {
   staff?: Map<number, number> | null;
   /** Who was born when (see folk.ts): undefined where the server keeps none (nobody is born or dies then), null when none is kept yet. */
   folk?: Folk | null;
+  /** Until when people are full (see folk.ts): undefined where the server keeps no meals (nobody needs food then), null when none is kept yet. */
+  meals?: Meals | null;
   /** What lies on each cell (undefined: not known yet; null: nothing anywhere). */
   items?: Items | null;
   /** Changes when the owner's browser has to take up the stored things again (after catching up on time away). */
@@ -533,6 +553,8 @@ export interface TownHooks {
   onGrove?: (grove: string) => void;
   /** Children were born (or the founders came), in the database's form (see folk.ts): stored at once. */
   onFolk?: (folk: string) => void;
+  /** People ate: until when everyone is full, in the database's form (see encodeMeals): stored at once. */
+  onMeals?: (meals: string) => void;
   /** Nobody is left: the country fell when its last person died, at `at` (server seconds; see ruins.ts). Told once, unless the time away caught up on tells it (see CaughtUp.fell). */
   onFell?: (at: number) => void;
   /** Takes up what the database has now (what was just stored included), as between two frames: while time away is lived through. */
@@ -614,7 +636,13 @@ export class Town {
   private fellAt: number | null = null;
   private folkSeen: Folk | null | undefined = undefined;
   private folkDue = -Infinity;
+  /** The meals as last taken up from the database; the owner's browser: when to look for the hungry again (server seconds). */
+  private mealsSeen: Meals | null | undefined = undefined;
+  private feedDue = -Infinity;
   private bornAt = -Infinity;
+  /** Someone else's country: the things stored as last taken up, and the bread its people have to eat while its player is away (see othersBirths). */
+  private breadSeen: Items | null | undefined = undefined;
+  private food = { bread: 0, ate: 0 };
   /** Someone else's country: when it was last worked on (server seconds), as last taken up (see othersBirths). */
   private clockSeen: number | null | undefined = undefined;
   private nowSec = 0;
@@ -1531,11 +1559,12 @@ export class Town {
     for (let k = 0; k < n; k++) {
       const p = this.people[k];
       const moving = p.doing.kind === 'walk' && p.speed > 0.05;
-      const w = (walkers[k] ??= { x: 0, y: 0, job: p.job, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0 });
+      const w = (walkers[k] ??= { x: 0, y: 0, job: p.job, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0 });
       // Children are smaller, and everyone whitens with age.
       const age = now - p.born;
       w.size = age < GROW_UP ? sizeAt(age) : 1;
       w.pale = p.born > -Infinity ? palenessAt(age, p.life) : 0;
+      w.hunger = hungerAt(p.fed, now);
       w.x = p.x + p.ox + p.cx;
       w.y = p.y + p.oy + p.cy;
       w.job = p.job;
@@ -1651,6 +1680,34 @@ export class Town {
   /** Who was born when, as this browser has it (see folk.ts); null when nothing is kept. */
   get folkState(): Folk | null {
     return this.folk;
+  }
+
+  /** Loaves of bread the country has (in warehouses and wherever they lie), as this browser has it. */
+  get bread(): number {
+    return breadIn(this.stock.items);
+  }
+
+  /** Whether people here need food: their births are kept, and the server keeps their meals. */
+  get hungerOn(): boolean {
+    return this.folkOn && this.data.meals !== undefined;
+  }
+
+  /**
+   * Gives the people as this browser has them until when each is full (see
+   * feedFrom): as the database keeps it, and never less than `own` had it
+   * (meals eaten here not stored yet). Nothing where nobody needs food.
+   */
+  private fedUp(own: Folk | null = null): void {
+    this.mealsSeen = this.data.meals;
+    if (!this.folk) return;
+    if (!this.hungerOn) {
+      delete this.folk.fed;
+      delete this.folk.floor;
+      return;
+    }
+    const founded = this.data.founded;
+    feedFrom(this.folk, this.data.meals ?? null, fedFloorOf(founded === null ? null : founded / 1000), own);
+    this.feedDue = -Infinity;
   }
 
   /** Whether someone is grown up, and takes a job. */
@@ -1808,11 +1865,13 @@ export class Town {
   private startFolk(at: number): void {
     const stored = this.data.folk ?? null;
     this.folkSeen = stored;
+    const own = this.folk;
     if (stored && (!this.folk || nextId(stored) >= nextId(this.folk))) this.folk = copyFolk(stored);
     if (!this.folk) {
       this.folk = founders(at);
       this.hooks.onFolk?.(encodeFolk(this.folk));
     }
+    this.fedUp(own);
     this.folkDue = -Infinity;
     this.bornAt = at;
   }
@@ -1949,14 +2008,16 @@ export class Town {
     // Children are born from where the reckoning got to on.
     if (this.folkOn) this.bornAt = Math.max(this.bornAt, from + seconds);
     const changed = after.changed;
-    if (changed.folk && after.folk) {
+    if ((changed.folk || changed.meals) && after.folk) {
       // Stored with the rest of the catching up; everyone comes and goes as it has it in a moment.
       this.folk = after.folk;
       this.folkDue = -Infinity;
+      this.feedDue = -Infinity;
     }
     if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug) {
       // Only children born (or settlers come): stored by themselves.
       if (changed.folk && after.folk) this.hooks.onFolk?.(encodeFolk(after.folk));
+      if (changed.meals && after.folk?.fed) this.hooks.onMeals?.(encodeMeals(after.folk));
       if (fell !== null) this.hooks.onFell?.(fell);
       return;
     }
@@ -2145,13 +2206,16 @@ export class Town {
   private liveOn(now: number, t: number): boolean {
     const stored = this.data.folk ?? null;
     if (!this.owner) this.othersBirths(now, stored);
-    else if (stored !== this.folkSeen) {
+    else if (stored !== this.folkSeen || this.data.meals !== this.mealsSeen) {
       this.folkSeen = stored;
       // The database's, unless this browser's own is further on (its children not stored yet).
+      const own = this.folk;
       if (stored && (!this.folk || nextId(stored) >= nextId(this.folk))) this.folk = copyFolk(stored);
+      this.fedUp(own);
       this.folkDue = -Infinity;
     }
     if (this.owner && this.caught && this.folk && now - this.bornAt >= 1) this.births(now);
+    if (this.owner && this.caught && this.folk?.fed && now >= this.feedDue) this.feed(now);
     if (now < this.folkDue) return false;
     return this.reconcile(now, t);
   }
@@ -2166,18 +2230,23 @@ export class Town {
    */
   private othersBirths(now: number, stored: Folk | null): void {
     const clock = typeof this.data.clock === 'number' ? this.data.clock / 1000 : null;
-    if (stored !== this.folkSeen || clock !== this.clockSeen) {
+    if (stored !== this.folkSeen || clock !== this.clockSeen || this.data.meals !== this.mealsSeen || this.data.items !== this.breadSeen) {
       this.folkSeen = stored;
       this.clockSeen = clock;
       this.folk = stored ? copyFolk(stored) : null;
+      this.fedUp();
       this.bornAt = clock ?? Infinity;
       this.folkDue = -Infinity;
+      // The bread its people have to eat while their player is away: what the database has (nothing more is baked meanwhile).
+      this.breadSeen = this.data.items;
+      this.food = { bread: breadIn(this.data.items), ate: 0 };
     }
     if (!this.folk || clock === null || now - clock < AWAY_AFTER) return;
     const to = Math.min(now, clock + MAX_AWAY);
     if (to - this.bornAt < 1) return;
     const { homes, room } = this.housing();
-    if (reckonBirths(this.folk, this.hall.key, this.bornAt, to, homes, room)) this.folkDue = -Infinity;
+    const ate = this.food.ate;
+    if (reckonBirths(this.folk, this.hall.key, this.bornAt, to, homes, room, this.folk.fed ? this.food : undefined) || this.food.ate !== ate) this.folkDue = -Infinity;
     this.bornAt = to;
   }
 
@@ -2205,6 +2274,35 @@ export class Town {
     prune(f, this.hall.key, now);
     this.folkDue = -Infinity;
     this.hooks.onFolk?.(encodeFolk(f));
+  }
+
+  /**
+   * The owner's browser: those who are hungry at `now` (server seconds) eat,
+   * the hungriest first, a loaf each from the country's bread (the nearest
+   * to the town hall that nobody is coming for, in a warehouse or wherever
+   * it lies). Stored at once. Looked at again when the next one gets hungry,
+   * or in a while while some go hungry.
+   */
+  private feed(now: number): void {
+    const f = this.folk!;
+    const hungry = hungryAt(f, this.hall.key, now);
+    let ate = 0;
+    if (hungry.length) {
+      const [x, y] = this.ground.door.out;
+      for (const k of hungry) {
+        const cell = this.stock.freeNear(x, y, BREAD);
+        if (cell < 0 || !this.stock.take(cell, BREAD)) break;
+        this.moved(cell);
+        f.fed![k] = Math.floor(now) + FULL;
+        ate++;
+      }
+    }
+    if (ate) {
+      this.hooks.onMeals?.(encodeMeals(f));
+      this.folkDue = -Infinity;
+    }
+    if (hungry.length > ate) this.feedDue = now + FEED_AGAIN;
+    else this.feedDue = nextHunger(f, now);
   }
 
   /** Room for people in the country as it is now (see housingOf). */
@@ -2253,6 +2351,8 @@ export class Town {
       const p = j < before.length && before[j].id === id ? before[j++] : null;
       const born = f.born[k];
       const life = lifeOf(key, id);
+      const fed = f.fed ? f.fed[k] : Infinity;
+      const death = deathOf(born, life, f.fed?.[k]);
       if (born > now) {
         // Not born yet here (the owner's clock is a little ahead).
         if (p) {
@@ -2262,17 +2362,19 @@ export class Town {
         next = Math.min(next, born);
         continue;
       }
-      if (now >= born + life) {
+      if (now >= death) {
         if (p) {
-          this.die(p, born + life + LIE);
+          this.die(p, death + LIE);
           changed = true;
         }
         continue;
       }
-      next = Math.min(next, born + life, born + GROW_UP > now ? born + GROW_UP : Infinity);
+      next = Math.min(next, death, born + GROW_UP > now ? born + GROW_UP : Infinity);
       if (p) {
         p.born = born;
         p.life = life;
+        p.fed = fed;
+        p.death = death;
         out.push(p);
         continue;
       }
@@ -2284,6 +2386,8 @@ export class Town {
       }
       q.born = born;
       q.life = life;
+      q.fed = fed;
+      q.death = death;
       out.push(q);
       changed = true;
     }
@@ -2673,6 +2777,8 @@ export class Town {
       alpha: 1,
       born,
       life: Infinity,
+      fed: Infinity,
+      death: Infinity,
       k: this.people.length,
     };
     const saved = this.resumeRow(id);
@@ -4656,6 +4762,8 @@ export interface SimHooks {
   grove?: (hallKey: string, grove: string) => void;
   /** Children were born in a hall's country, or its founders came (who was born when, its database string, see folk.ts). */
   folk?: (hallKey: string, folk: string) => void;
+  /** People ate in the player's country: until when everyone is full, in the database's form (see encodeMeals). */
+  meals?: (hallKey: string, meals: string) => void;
   /** Nobody is left in a hall's country: it fell when its last person died, at `at` (server seconds; see ruins.ts). */
   fallen?: (hallKey: string, at: number) => void;
   /** Things were moved about. */
@@ -4714,6 +4822,7 @@ export class Sim {
           onCrops: (crops) => hooks.crops?.(hall.key, crops),
           onGrove: (grove) => hooks.grove?.(hall.key, grove),
           onFolk: (folk) => hooks.folk?.(hall.key, folk),
+          onMeals: (meals) => hooks.meals?.(hall.key, meals),
           onFell: (at) => hooks.fallen?.(hall.key, at),
           refresh: () => {
             const now = hooks.data?.(hall.key);

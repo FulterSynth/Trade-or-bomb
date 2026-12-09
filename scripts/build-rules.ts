@@ -295,6 +295,21 @@ const rules = {
         },
       },
     },
+    // meals/<uid>/<hall key>: until when the hall's people are full (see
+    // folk.ts): numbers in base 36 joined by '.', the number of the first one
+    // listed, the earliest of the times (seconds since 2025 began), then for
+    // each one listed the seconds after that. Readable by everyone: every
+    // browser counts who goes hungry and who starves from it.
+    meals: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          '.validate': `newData.isString() && newData.val().length <= ${FOLK_CHARS} && newData.val().matches(/^[0-9a-z]{1,8}([.][0-9a-z]{1,8})+$/)`,
+        },
+      },
+    },
     // features/<name>: nothing is kept here. The game reads it to know what
     // these rules let it store: woods, logs of every wood (things of the
     // kinds past the first four) and homes built of them (zones past 'n');

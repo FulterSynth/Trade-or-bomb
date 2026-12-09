@@ -177,6 +177,16 @@ check('A longer record does not', (await write(a, folkOfA(['zzzzzzzz', ...Array(
 check('Nothing else is kept with births', (await write(a, { [`folk/${a.uid}/27_11/x`]: '1' })).status !== 200);
 check('B cannot change who was born in A’s country', (await write(b, folkOfA('0.1'))).status !== 200);
 check('B cannot keep births for a hall of A’s', (await write(b, { [`folk/${b.uid}/27_11`]: '0.1' })).status !== 200);
+const mealsOfA = (text) => ({ [`meals/${a.uid}/27_11`]: text });
+check('A keeps until when the people are full', (await write(a, mealsOfA('0.zk3l1.0.4zk.2'))).status === 200);
+check('Players can read until when people are full', typeof (await read(b, 'meals')).body?.[a.uid]?.['27_11'] === 'string');
+check('Meals are numbers joined by dots, two at least', (await write(a, mealsOfA('0'))).status !== 200 && (await write(a, mealsOfA('0..1'))).status !== 200);
+check('No capitals or other marks among meals', (await write(a, mealsOfA('0.Zk3-1'))).status !== 200);
+check('A record of meals of the most people listed fits', (await write(a, mealsOfA(['zzzzzzzz', ...Array(1998).fill('zzzzzzzz')].join('.')))).status === 200);
+check('A longer one does not', (await write(a, mealsOfA(['zzzzzzzz', ...Array(1999).fill('zzzzzzzz')].join('.')))).status !== 200);
+check('Nothing else is kept with meals', (await write(a, { [`meals/${a.uid}/27_11/x`]: '1' })).status !== 200);
+check('B cannot change when A’s people ate', (await write(b, mealsOfA('0.1'))).status !== 200);
+check('B cannot keep meals for a hall of A’s', (await write(b, { [`meals/${b.uid}/27_11`]: '0.1' })).status !== 200);
 // Things on the ground.
 const itemsOfA = (text) => ({ [`items/${a.uid}/27_11`]: text });
 check('A stores things on the ground', (await write(a, itemsOfA(square('abcdef')))).status === 200);
@@ -323,12 +333,13 @@ check('A cannot keep places for an unknown kind', (await write(a, storesOfA('/q/
 check('A stores crops again before the wipe', (await write(a, cropsOfA(square('3')))).status === 200);
 check('A sets a slot again before the wipe', (await write(a, slotOfA(1062, 1))).status === 200);
 check('A stores things again before the wipe', (await write(a, { ...itemsOfA(square('a')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);
-const everything = { halls: null, countries: null, zones: null, forest: null, stone: null, grove: null, folk: null, staff: null, items: null, clock: null, crops: null, stores: null, gather: null, ways: null };
+const everything = { halls: null, countries: null, zones: null, forest: null, stone: null, grove: null, folk: null, meals: null, staff: null, items: null, clock: null, crops: null, stores: null, gather: null, ways: null };
 check('A player cannot wipe the map', (await write(b, everything)).status !== 200);
 check('A player cannot wipe the felled trees', (await write(b, { forest: null })).status !== 200);
 check('A player cannot wipe the mined stone', (await write(b, { stone: null })).status !== 200);
 check('A player cannot wipe the grove', (await write(b, { grove: null })).status !== 200);
 check('A player cannot wipe who was born when', (await write(b, { folk: null })).status !== 200);
+check('A player cannot wipe the meals', (await write(b, { meals: null })).status !== 200);
 check('A player cannot wipe the things', (await write(b, { items: null })).status !== 200);
 check('A player cannot wipe the crops', (await write(b, { crops: null })).status !== 200);
 check('A player cannot wipe the warehouses', (await write(b, { stores: null })).status !== 200);
@@ -344,6 +355,7 @@ check('Marks to gather and road past the border are gone too', (await read(a, 'g
 check('Mined stone is gone too', (await read(a, 'stone')).body === null);
 check('The grove is gone too', (await read(a, 'grove')).body === null);
 check('Who was born when is gone too', (await read(a, 'folk')).body === null);
+check('The meals are gone too', (await read(a, 'meals')).body === null);
 check(
   'The map is empty after the wipe',
   (await read(a, 'halls')).body === null && (await read(a, 'countries')).body === null && (await read(a, 'zones')).body === null,
@@ -396,6 +408,7 @@ check(
       ...founding(b, 1030, 410),
       [`zones/${b.uid}/28_11`]: null,
       [`folk/${b.uid}/28_11`]: null,
+      [`meals/${b.uid}/28_11`]: null,
       [`clock/${b.uid}/28_11`]: null,
     })
   ).status === 200,
