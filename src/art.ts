@@ -2123,6 +2123,8 @@ export interface PersonSpot {
   size: number;
   /** How white with age: 0 young, 1 white as a body. */
   pale: number;
+  /** How hungry: 0 full, up to 1 as they starve (their ring broken into dashes, the more the hungrier). Left out: full. */
+  hunger?: number;
 }
 
 /** `a` mixed toward `b` by `k` (0–1), as a CSS colour. */
@@ -2139,6 +2141,12 @@ const BONE = '#f6f7f8';
 const PALE_STEPS = 8;
 /** Body colours by job, then by shade of white. */
 const PALE_BODIES = JOB_COLORS.map((color) => Array.from({ length: PALE_STEPS }, (_, k) => (k ? mixColor(color, BONE, k / (PALE_STEPS - 1)) : color)));
+/** How many steps of hunger a ring is drawn in: whole when full, then broken more and more. */
+const HUNGER_STEPS = 6;
+/** Dashes round a ring when hungry. */
+const HUNGER_DASHES = 8;
+/** The step of hunger (0 full) someone `hunger` (0–1) hungry is drawn at. */
+const hungerStep = (hunger = 0) => (hunger > 0 ? Math.min(HUNGER_STEPS - 1, 1 + Math.floor(hunger * (HUNGER_STEPS - 1))) : 0);
 /** The white ring greys as they whiten, so the old still stand out from the ground. */
 const PALE_RINGS = Array.from({ length: PALE_STEPS }, (_, k) => mixColor('#ffffff', '#9ba5af', k / (PALE_STEPS - 1), 0.95));
 
@@ -2167,6 +2175,9 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   // By job, then by shade of white; only the shades someone is in get drawn.
   const byJob = JOB_COLORS.map(() => Array.from({ length: PALE_STEPS }, () => new Path2D()));
   const shades = new Set<number>();
+  // The rings, by step of hunger (0: full, a whole ring) and then shade of white.
+  const rings = Array.from({ length: HUNGER_STEPS }, () => Array.from({ length: PALE_STEPS }, () => new Path2D()));
+  const hungers = new Set<number>();
   const crates = new Path2D();
   // Logs carried, by wood: oak, fir, palm.
   const woods = [LOG_LOOK, FIR_LOOK, PALM_LOOK];
@@ -2200,6 +2211,11 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     const dots = byJob[job][shade];
     dots.moveTo(p.x + s, y);
     dots.arc(p.x, y, s, 0, Math.PI * 2);
+    const hunger = hungerStep(p.hunger);
+    hungers.add(hunger * PALE_STEPS + shade);
+    const ring = rings[hunger][shade];
+    ring.moveTo(p.x + s, y);
+    ring.arc(p.x, y, s, 0, Math.PI * 2);
     if (p.load === SEED) grains(seeds, p.x + 0.8 * s, y - 0.9 * s, 0.4, 9 * s);
     else if (p.load === WHEAT) {
       roundRect(sheaves, p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
@@ -2224,12 +2240,20 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
   ctx.fill(shadows);
   ctx.lineWidth = Math.max(1, r * 0.42);
+  // Rings under the bodies: whole for the full, broken into dashes for the hungry, the gaps wider the hungrier they are.
+  const round = 2 * Math.PI * r;
+  for (const k of [...hungers].sort((a, b) => a - b)) {
+    const step = Math.floor(k / PALE_STEPS);
+    const gap = step ? (round / HUNGER_DASHES) * (0.2 + (0.55 * (step - 1)) / (HUNGER_STEPS - 2)) : 0;
+    ctx.setLineDash(step ? [round / HUNGER_DASHES - gap, gap] : []);
+    ctx.strokeStyle = PALE_RINGS[k % PALE_STEPS];
+    ctx.stroke(rings[step][k % PALE_STEPS]);
+  }
+  ctx.setLineDash([]);
   for (const k of [...shades].sort((a, b) => a - b)) {
     const job = Math.floor(k / PALE_STEPS);
     const shade = k % PALE_STEPS;
     const dots = byJob[job][shade];
-    ctx.strokeStyle = PALE_RINGS[shade];
-    ctx.stroke(dots);
     ctx.fillStyle = PALE_BODIES[job][shade];
     ctx.fill(dots);
   }

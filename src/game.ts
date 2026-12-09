@@ -5,7 +5,7 @@ import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
 import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, encodeMined, type GatherGrid, REACH_CELLS } from './gather';
 import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, planted } from './grove';
-import { decodeFolk, encodeFolk, type Folk, foundersSince } from './folk';
+import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { emailToNick } from './nick';
@@ -98,6 +98,10 @@ export class Game {
   private readonly comers = new Map<string, { since: number; folk: Folk }>();
   private folkTexts = new Map<string, string>();
   folkReady = false;
+  /** Until when people are full in each country (see folk.ts), by `<owner uid>/<hall key>`, and whether the rules let players keep it (until then nobody needs food). */
+  readonly meals = new Map<string, Meals>();
+  private mealsTexts = new Map<string, string>();
+  mealsReady = false;
   /** Whether the server keeps logs of every wood and homes built of them (the rules have features/woods): until then every tree gives an oak log. */
   woodsReady = false;
   /** Whether the server keeps a warehouse's cells with things of several kinds together (the rules have features/mixed): until then each cell holds one kind. */
@@ -297,6 +301,19 @@ export class Game {
     return folk;
   }
 
+  /** Until when the people of a hall's country are full: undefined where the server keeps no meals (or has not answered yet; nobody needs food then), null when none are kept. */
+  mealsOf(hall: Hall): Meals | null | undefined {
+    if (!this.mealsReady) return undefined;
+    return this.meals.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** People ate in one of the player's halls: until when everyone is full, stored at once. */
+  saveMeals(hall: Hall, text: string): void {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.mealsReady) return;
+    set(ref(db, `meals/${user.uid}/${hall.key}`), text).catch((error) => console.error(error));
+  }
+
   /** Children were born in one of the player's halls (or its founders came): stored at once. */
   saveFolk(hall: Hall, text: string): void {
     const user = this.user;
@@ -447,6 +464,7 @@ export class Game {
     }
     if (this.groveReady && after.changed.dug && after.dug) changes[`grove/${user.uid}/${hall.key}/s`] = encodeDug(after.dug);
     if (this.folkReady && after.changed.folk && after.folk) changes[`folk/${user.uid}/${hall.key}`] = encodeFolk(after.folk);
+    if (this.mealsReady && after.changed.meals && after.folk?.fed) changes[`meals/${user.uid}/${hall.key}`] = encodeMeals(after.folk);
     if (this.itemsReady) {
       this.itemsOut.delete(hall.key);
       changes[`items/${user.uid}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
@@ -641,6 +659,7 @@ export class Game {
     // Founding again where their own country died out: what its people left there goes, so the new country starts afresh.
     if (this.ruins.get(key)?.uid === user.uid) {
       const parts = ['zones', 'forest', 'stone', 'grove', 'folk', 'staff', 'items', 'clock', 'crops', 'stores', 'gather', 'ways'];
+      if (this.mealsReady) parts.push('meals');
       for (const part of parts) changes[`${part}/${user.uid}/${key}`] = null;
       this.itemsOut.delete(key);
       this.cropsOut.delete(key);
@@ -668,6 +687,7 @@ export class Game {
     if (this.stoneReady) all.stone = null;
     if (this.groveReady) all.grove = null;
     if (this.folkReady) all.folk = null;
+    if (this.mealsReady) all.meals = null;
     if (this.staffReady) all.staff = null;
     if (this.itemsReady) all.items = null;
     if (this.clockReady) all.clock = null;
@@ -712,6 +732,9 @@ export class Game {
     this.comers.clear();
     this.folkTexts.clear();
     this.folkReady = false;
+    this.meals.clear();
+    this.mealsTexts.clear();
+    this.mealsReady = false;
     this.staff.clear();
     this.forestReady = false;
     this.staffReady = false;
@@ -1013,6 +1036,38 @@ export class Game {
         },
       ),
       onValue(
+        ref(db, 'meals'),
+        (snapshot) => {
+          const texts = new Map<string, string>();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          const before = new Map(this.meals);
+          this.meals.clear();
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, text] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              // An unchanged record keeps its object, so the towns know nothing changed.
+              const meals = this.mealsTexts.get(id) === text ? before.get(id) : decodeMeals(text);
+              if (!meals) continue;
+              this.meals.set(id, meals);
+              texts.set(id, text as string);
+            }
+          }
+          this.mealsTexts = texts;
+          this.mealsReady = true;
+          this.heard.meals = true;
+          this.emit();
+        },
+        (error) => {
+          // Rules without meals yet: nobody needs food.
+          console.warn('Meals are not available:', error);
+          if (this.user === user) {
+            this.mealsReady = false;
+            this.heard.meals = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
         ref(db, 'staff'),
         (snapshot) => {
           this.staff.clear();
@@ -1239,6 +1294,7 @@ const NOT_HEARD = {
   ruins: false,
   grove: false,
   folk: false,
+  meals: false,
   staff: false,
   items: false,
   clock: false,

@@ -1376,7 +1376,7 @@ export class MapRenderer {
       for (const w of view.walkers) {
         const alpha = roofs ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
-        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale });
+        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger });
       }
     }
     // The dead lie under the feet of the living.

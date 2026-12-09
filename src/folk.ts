@@ -17,6 +17,13 @@ import { homeRoom, type Layout, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from '.
 // birth times, so everyone grows up, grows old and dies at the same moment
 // everywhere.
 //
+// People need food (once the server keeps their meals, see Meals): a loaf
+// of bread keeps someone full for FULL, and when it runs out they eat
+// another from the country's stock; with none to be had they go hungry,
+// and after STARVE of hunger they die. The owner's browser alone decides
+// who eats (live, or reckoned for the time away); everyone's browser counts
+// hunger and deaths from the same times.
+//
 // Stored per hall (folk/<uid>/<hall key>) as numbers in base 36 joined by
 // '.': the number of the first person listed, then when they were born
 // (seconds since 2025 began), then for each one after them the seconds
@@ -38,19 +45,44 @@ export const oldAge = (life: number) => GROW_UP + OLD_AT * (life - GROW_UP);
 export const LIE = 30 * 60;
 /** The ages of the founders (and of settlers to a country left empty), the eldest first: grown up, six hours apart, so they grow old one after another. */
 export const FOUNDER_AGES = [GROW_UP + 18 * 3600, GROW_UP + 12 * 3600, GROW_UP + 6 * 3600, GROW_UP];
+/** Seconds a loaf of bread keeps someone full: when it runs out they eat again, or go hungry. */
+export const FULL = 12 * 3600;
+/** Seconds someone lives on hungry, with nothing to eat, before they starve (the player's choice, 2026-12-09). */
+export const STARVE = 12 * 3600;
+/** When people began to need food (server seconds). */
+export const HUNGER_FROM = Date.UTC(2026, 11, 10, 6) / 1000;
+/** Seconds the founders of a country, and everyone alive when people began to need food, are full at first: time to bake bread. */
+export const GRACE = 24 * 3600;
+/** Until when those of a country with no meal kept are full at least: GRACE after it was founded (server seconds), or after people began to need food. */
+export const fedFloorOf = (founded: number | null | undefined) => Math.max(HUNGER_FROM, founded ?? 0) + GRACE;
 /** Birth times are stored as seconds since 2025 began. */
 const EPOCH = 1_735_689_600;
 /** The most people listed in a stored record, and its longest form (8 characters a number with its '.'). */
 const MOST_LISTED = 2 * MAX_PEOPLE;
 export const FOLK_CHARS = 9 * (MOST_LISTED + 1);
 
-/** The people of a country: the number of the first one listed, and when each one listed was born (server seconds, in the order they were). */
+/**
+ * The people of a country: the number of the first one listed, and when
+ * each one listed was born (server seconds, in the order they were). Where
+ * the server keeps meals, also until when each one listed is full (server
+ * seconds; see feedFrom), and how long at least those who came without a
+ * meal kept are (see fedFloorOf); without it nobody goes hungry.
+ */
 export interface Folk {
   first: number;
   born: number[];
+  fed?: number[];
+  floor?: number;
 }
 
-export const copyFolk = (f: Folk): Folk => ({ first: f.first, born: f.born.slice() });
+export function copyFolk(f: Folk): Folk {
+  const c: Folk = { first: f.first, born: f.born.slice() };
+  if (f.fed) {
+    c.fed = f.fed.slice();
+    c.floor = f.floor;
+  }
+  return c;
+}
 
 /** The number the next one born gets. */
 export const nextId = (f: Folk) => f.first + f.born.length;
@@ -71,7 +103,10 @@ export const foundersSince = (ms: number): Folk => founders(ms / 1000);
 
 /** Settlers come to a country left with nobody at `t`: listed after everyone before them (only where the server keeps no ruins, see ruins.ts). */
 export function newSettlers(f: Folk, t: number): void {
-  for (const age of FOUNDER_AGES.slice(0, BASE_PEOPLE)) f.born.push(Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(t - age)));
+  for (const age of FOUNDER_AGES.slice(0, BASE_PEOPLE)) {
+    f.born.push(Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(t - age)));
+    f.fed?.push(Math.floor(t) + GRACE);
+  }
 }
 
 export function encodeFolk(f: Folk): string {
@@ -99,6 +134,59 @@ export function decodeFolk(text: unknown): Folk | null {
   }
   return { first, born };
 }
+
+/** Until when people of a country are full, as stored (meals/<uid>/<hall key>): from person number `first` on. */
+export interface Meals {
+  first: number;
+  fed: number[];
+}
+
+/**
+ * Until when those listed are full, in the database's form: numbers in base
+ * 36 joined by '.', the number of the first one listed, the earliest of the
+ * times (seconds since 2025 began), then for each one listed how many
+ * seconds after that.
+ */
+export function encodeMeals(f: Folk): string {
+  const fed = f.fed ?? [];
+  const secs = fed.map((t) => Math.max(0, Math.floor(t) - EPOCH));
+  const base = secs.length ? Math.min(...secs) : 0;
+  return [f.first, base, ...secs.map((s) => s - base)].map((n) => n.toString(36)).join('.');
+}
+
+/** Until when people are full from its stored form; null when it is not one. */
+export function decodeMeals(text: unknown): Meals | null {
+  if (typeof text !== 'string' || text.length > FOLK_CHARS || !/^[0-9a-z]{1,8}(\.[0-9a-z]{1,8})+$/.test(text)) return null;
+  const parts = text.split('.').map((p) => parseInt(p, 36));
+  if (parts.length - 2 > MOST_LISTED) return null;
+  const base = EPOCH + parts[1];
+  return { first: parts[0], fed: parts.slice(2).map((d) => base + d) };
+}
+
+/**
+ * Gives those listed in `f` until when they are full: as `meals` keeps it
+ * (or, where it keeps nothing of someone, FULL after they were born, and at
+ * least until `floor`), and never less than `own` has it (meals eaten here
+ * and not stored yet).
+ */
+export function feedFrom(f: Folk, meals: Meals | null, floor: number, own?: Folk | null): Folk {
+  f.floor = floor;
+  f.fed = f.born.map((born, k) => {
+    const id = f.first + k;
+    const j = meals ? id - meals.first : -1;
+    let fed = meals && j >= 0 && j < meals.fed.length ? meals.fed[j] : Math.max(born + FULL, floor);
+    const o = own?.fed ? id - own.first : -1;
+    if (own?.fed && o >= 0 && o < own.fed.length) fed = Math.max(fed, own.fed[o]);
+    return fed;
+  });
+  return f;
+}
+
+/** How hungry someone full until `fed` is at `t` (server seconds): 0 while full, then up to 1 as they starve. */
+export const hungerAt = (fed: number, t: number) => (t <= fed ? 0 : Math.min(1, (t - fed) / STARVE));
+
+/** When someone born at `born`, with a life of `life` seconds and full until `fed`, dies: of old age, or of hunger. */
+export const deathOf = (born: number, life: number, fed: number | undefined) => (fed === undefined ? born + life : Math.min(born + life, fed + STARVE));
 
 /** How long person `id` of the country of hall `key` lives (seconds): LIFE, give or take LIFE_SPREAD, the same in every browser. */
 export function lifeOf(key: string, id: number): number {
@@ -140,49 +228,102 @@ function livesOf(f: Folk, key: string): Lives {
   return c;
 }
 
-/** How many of a country are alive at `t` (server seconds), how many of them grown up or still children, and how many of the grown-ups old (they work, but have no more children). */
+/**
+ * How many of a country are alive at `t` (server seconds), how many of them
+ * grown up or still children, how many of the grown-ups old (they work, but
+ * have no more children), how many of them all hungry, and how many of the
+ * grown-ups not yet old are hungry (they have no children while they are).
+ */
 export interface Census {
   living: number;
   adults: number;
   children: number;
   old: number;
+  hungry: number;
+  hungryYoung: number;
 }
 
 export function censusOf(f: Folk, key: string, t: number): Census {
-  const { living, adults, children, old } = censusUntil(f, key, t);
-  return { living, adults, children, old };
+  const { living, adults, children, old, hungry, hungryYoung } = censusUntil(f, key, t);
+  return { living, adults, children, old, hungry, hungryYoung };
 }
 
-/** The next moment after `t` that anyone listed is born, grows up, grows old, dies or is gone from where they lay (Infinity: none). */
+/** The next moment after `t` that anyone listed is born, grows up, grows old, gets hungry, dies or is gone from where they lay (Infinity: none). */
 export const nextChange = (f: Folk, key: string, t: number): number => censusUntil(f, key, t).until;
 
 /**
  * The census at `t` (server seconds) and until when it holds: the next
- * moment anyone listed is born, grows up, grows old, dies or is gone from
- * where they lay (Infinity: none). One look over the record for both, as a
- * big town is counted at every change while nobody watches (offline.ts).
+ * moment anyone listed is born, grows up, grows old, gets hungry, dies or
+ * is gone from where they lay (Infinity: none). One look over the record
+ * for both, as a big town is counted at every change while nobody watches
+ * (offline.ts).
  */
 export function censusUntil(f: Folk, key: string, t: number): Census & { until: number } {
   const { lives, olds } = livesOf(f, key);
+  const fed = f.fed;
   let adults = 0;
   let children = 0;
   let old = 0;
+  let hungry = 0;
+  let hungryYoung = 0;
   let until = Infinity;
   for (let k = 0; k < f.born.length; k++) {
     const born = f.born[k];
-    const death = born + lives[k];
+    const full = fed ? fed[k] : Infinity;
+    const death = Math.min(born + lives[k], full + STARVE);
     const greys = born + olds[k];
     const at =
       born > t ? born : born + GROW_UP > t ? born + GROW_UP : greys > t ? greys : death > t ? death : death + LIE > t ? death + LIE : Infinity;
     if (at < until) until = at;
     if (born > t || t >= death) continue;
+    // Someone alive who gets hungry later on.
+    const starving = full <= t;
+    if (!starving) {
+      if (full < until && full < death) until = full;
+    } else hungry++;
     if (t - born < GROW_UP) children++;
     else {
       adults++;
       if (t - born >= olds[k]) old++;
+      else if (starving) hungryYoung++;
     }
   }
-  return { living: adults + children, adults, children, old, until };
+  return { living: adults + children, adults, children, old, hungry, hungryYoung, until };
+}
+
+/** Those listed who are alive and hungry at `t` (server seconds), by their place in the record: the hungriest first. */
+export function hungryAt(f: Folk, key: string, t: number): number[] {
+  const fed = f.fed;
+  if (!fed) return [];
+  const { lives } = livesOf(f, key);
+  const out: number[] = [];
+  for (let k = 0; k < f.born.length; k++) {
+    const born = f.born[k];
+    if (born > t || fed[k] > t || t >= Math.min(born + lives[k], fed[k] + STARVE)) continue;
+    out.push(k);
+  }
+  return out.sort((a, b) => fed[a] - fed[b] || a - b);
+}
+
+/** When the next one alive at `t` (server seconds) and full gets hungry (Infinity: nobody will, or nobody needs food). */
+export function nextHunger(f: Folk, t: number): number {
+  const fed = f.fed;
+  if (!fed) return Infinity;
+  let next = Infinity;
+  for (let k = 0; k < f.born.length; k++) if (fed[k] > t && fed[k] < next && f.born[k] <= fed[k]) next = fed[k];
+  return next;
+}
+
+/** Those hungry at `t` (server seconds) eat, the hungriest first, as long as there is bread (`bread` loaves): full for FULL from then. How many loaves were eaten. */
+export function eat(f: Folk, key: string, t: number, bread: number): number {
+  if (!f.fed || bread <= 0) return 0;
+  let n = 0;
+  for (const k of hungryAt(f, key, t)) {
+    if (n >= bread) break;
+    f.fed[k] = Math.floor(t) + FULL;
+    n++;
+  }
+  return n;
 }
 
 /**
@@ -194,7 +335,7 @@ export function extinctAt(f: Folk, key: string, t: number): number | null {
   const { lives } = livesOf(f, key);
   let last = -Infinity;
   for (let k = 0; k < f.born.length; k++) {
-    const death = f.born[k] + lives[k];
+    const death = deathOf(f.born[k], lives[k], f.fed?.[k]);
     if (death > t) return null;
     if (death > last) last = death;
   }
@@ -205,9 +346,10 @@ export function extinctAt(f: Folk, key: string, t: number): number | null {
 export function prune(f: Folk, key: string, t: number): boolean {
   const { lives } = livesOf(f, key);
   let n = 0;
-  while (n < f.born.length - 1 && f.born[n] + lives[n] + LIE <= t) n++;
+  while (n < f.born.length - 1 && deathOf(f.born[n], lives[n], f.fed?.[n]) + LIE <= t) n++;
   if (!n) return false;
   f.born.splice(0, n);
+  f.fed?.splice(0, n);
   f.first += n;
   return true;
 }
@@ -215,8 +357,8 @@ export function prune(f: Folk, key: string, t: number): boolean {
 /** Couples who can have children: two grown-ups not yet old living in homes each (grown-ups get the beds first, a cell of home a person). */
 export const couplesOf = (adults: number, homeCells: number) => Math.floor(Math.min(adults, homeCells) / 2);
 
-/** The grown-ups of a census who can still have children: those not yet old. */
-export const parentsOf = (c: Census) => c.adults - c.old;
+/** The grown-ups of a census who can have children: those not yet old, and not hungry. */
+export const parentsOf = (c: Census) => c.adults - c.old - c.hungryYoung;
 
 /** When the next child is due: BIRTH_EVERY after the last one, shared between the couples (Infinity with none). */
 export function birthDue(f: Folk, couples: number): number {
@@ -244,7 +386,10 @@ export function bear(f: Folk, from: number, to: number, couples: number, room: n
   while (roomForChild(living + n, old, room) && f.born.length < MOST_LISTED) {
     const due = Math.max(birthDue(f, couples), from);
     if (!(due <= to)) break;
-    f.born.push(Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(due)));
+    const born = Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(due));
+    f.born.push(born);
+    // Born full.
+    f.fed?.push(Math.max(born + FULL, f.floor ?? -Infinity));
     n++;
   }
   return n;
@@ -256,13 +401,21 @@ export function bear(f: Folk, from: number, to: number, couples: number, room: n
  * live in offline.ts): one whenever one is due, while couples live in its
  * `homes` cells of home and there is room for `room` (see bear), with the
  * people as they are at each moment (growing up, growing old and dying as
- * they do meanwhile). Added to the record, the dead and gone dropped from
- * it; how many were born. Nobody is born once nobody is left.
+ * they do meanwhile). Where people need food, those who get hungry eat the
+ * `food.bread` loaves the country has, as long as they last (counted down;
+ * how many were eaten added to `food.ate`). Added to the record, the dead
+ * and gone dropped from it; how many were born. Nobody is born once nobody
+ * is left.
  */
-export function reckonBirths(f: Folk, key: string, from: number, to: number, homes: number, room: number): number {
+export function reckonBirths(f: Folk, key: string, from: number, to: number, homes: number, room: number, food?: { bread: number; ate: number }): number {
   let n = 0;
   let t = from;
   while (t < to) {
+    if (food && f.fed && food.bread > 0) {
+      const ate = eat(f, key, t, food.bread);
+      food.bread -= ate;
+      food.ate += ate;
+    }
     // The people stay as they are till the next change: children are born meanwhile as they are due.
     const c = censusUntil(f, key, t);
     if (!c.living) break;
@@ -270,7 +423,7 @@ export function reckonBirths(f: Folk, key: string, from: number, to: number, hom
     n += bear(f, t, until, couplesOf(parentsOf(c), homes), room, c.living, c.old);
     t = until;
   }
-  if (n) prune(f, key, to);
+  if (n || food?.ate) prune(f, key, to);
   return n;
 }
 
