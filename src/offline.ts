@@ -1,6 +1,6 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle } from './gather';
-import { accepts, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS } from './items';
+import { accepts, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, DIG_SAPLING, GROW_TREE, type Grove, logOf, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
 import { bear, birthDue, censusOf, copyFolk, couplesOf, type Folk, housingOf, newSettlers, nextChange, prune } from './folk';
 import { cellAt, middle, type Point } from './routes';
@@ -8,12 +8,15 @@ import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './si
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
-import { BUILD_ROAD, CHOP_TREE, jobCounts, type Jobs, MINE_STONE, PACE, SOW_FIELD } from './work';
+import { BAKE_BREAD, BUILD_ROAD, CHOP_TREE, GRIND_WHEAT, jobCounts, type Jobs, MINE_STONE, PACE, SOW_FIELD } from './work';
 import { WAY_ROAD, wayFell, wayTrees } from './ways';
 import {
   type Building,
   farmOf,
   FIELD_SOWN,
+  isWorkplace,
+  isWorkshop,
+  type Workshop,
   FIELD_TO_SOW,
   keepsTrees,
   layoutOf,
@@ -34,7 +37,8 @@ import {
 // building is built of (a thing at a time, from wherever the nearest lies),
 // build, and lay the planned road (past the border too), the workers of farms till, sow a seed
 // at a time (from where it lies or from wild wheat) and cut the ripe wheat,
-// the wheat grows, sawmills' workers fell, free workers gather what was
+// the wheat grows, sawmills' workers fell, mills grind wheat into flour and
+// bakeries bake it into bread, free workers gather what was
 // marked (trees, boulders, wild wheat), and carriers stack things in the
 // warehouses; children are born, grow up and take jobs, and people die (see
 // folk.ts). It keeps to the rules
@@ -235,6 +239,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let sites: SitePlan[] = [];
   let mills: { b: Building; hands: number; reach: number[] }[] = [];
   let farms: { b: Building; hands: number; fields: number[] }[] = [];
+  let shops: { b: Building; kind: Workshop; hands: number }[] = [];
   /** Workers in no working building's slot: they gather what the player marked. */
   let free = 0;
   /** The marks to gather, each gone once its cell is done (its trees felled, then its boulders mined or its wild wheat gathered). */
@@ -309,12 +314,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     let left = workers;
     mills = [];
     farms = [];
+    shops = [];
     for (const b of layout.buildings) {
-      if ((b.kind !== 'farm' && b.kind !== 'sawmill') || b.planned) continue;
+      if (!isWorkplace(b.kind) || b.planned) continue;
       const hands = Math.min(left, SLOTS, away.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       left -= hands;
       if (!hands) continue;
-      if (b.kind === 'sawmill') mills.push({ b, hands, reach: sawReach(zones, b) });
+      if (isWorkshop(b.kind)) shops.push({ b, kind: b.kind, hands });
+      else if (b.kind === 'sawmill') mills.push({ b, hands, reach: sawReach(zones, b) });
       else farms.push({ b, hands, fields: [] });
     }
     free = left;
@@ -758,6 +765,31 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         grove.growth[spot] = 0;
         groveCells.push(spot);
         changed.grove = true;
+      }
+      banks.set(key, did ? bank : 0);
+      if (did) busy = true;
+    }
+
+    // Mills and bakeries: the nearest sheaf (or sack of flour) fetched, ground (or baked) and what it makes laid down by the building while there is room.
+    for (const shop of shops) {
+      const key = `shop:${shop.b.anchor}`;
+      let bank = (banks.get(key) ?? 0) + shop.hands * h;
+      let did = false;
+      const input = WORKSHOP_INPUT[shop.kind];
+      const output = WORKSHOP_OUTPUT[shop.kind];
+      const work = shop.kind === 'mill' ? GRIND_WHEAT : BAKE_BREAD;
+      for (;;) {
+        const to = stock.yardOf(shop.b, output, blocks);
+        if (to < 0) break;
+        const from = stock.freeNear(middle(to)[0], middle(to)[1], input);
+        if (from < 0) break;
+        did = true;
+        const cost = work + (2 * dist(from, shop.b.anchor)) / PACE + 2 * HANDLE;
+        if (bank < cost) break;
+        bank -= cost;
+        stock.take(from, input);
+        stock.put(to, output);
+        changed.items = true;
       }
       banks.set(key, did ? bank : 0);
       if (did) busy = true;

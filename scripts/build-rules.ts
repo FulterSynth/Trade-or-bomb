@@ -85,7 +85,7 @@ const neverUnmined = `(!data.exists() || (${mined('newData.val()')}) >= (${mined
 /** The owner of a hall writes for it. */
 const ownHall = "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid";
 /** Every zone kind the game knows: '0'-'9' and then letters. */
-const zoneChars = `0-9a-${kindChar(ZONE_KINDS - 1)}`;
+const zoneChars = `0-9a-zA-${kindChar(ZONE_KINDS - 1)}`;
 /**
  * Things of a kind on a cell: for the first OLD_KINDS kinds a letter for the
  * kind and how many (small letters for one to LOW, capitals for more); for
@@ -165,9 +165,10 @@ const rules = {
     // 0 none, 1 residential, 2 commercial, 3 road, 4 planned road, 5–8 a home of
     // 1 × 1, 2 × 1, 1 × 2 or 2 × 2 (its north-west cell), 9 the rest of a home,
     // a–b a planned farm, c–f a built farm (without or with its worker), g a
-    // marked field, h a tilled field, i the rest of a farm or sawmill, j a
-    // planned sawmill, k a built one, l warehouse ground, m a field to sow, n a
-    // sown field.
+    // marked field, h a tilled field, i the rest of a farm, sawmill, mill or
+    // bakery, j a planned sawmill, k a built one, l warehouse ground, m a
+    // field to sow, n a sown field, o–z homes of a wood, A a planned mill, B a
+    // built one, C a planned bakery, D a built one.
     zones: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
@@ -243,10 +244,12 @@ const rules = {
     // features/<name>: nothing is kept here. The game reads it to know what
     // these rules let it store: woods, logs of every wood (things of the
     // kinds past the first four) and homes built of them (zones past 'n');
-    // mixed, a warehouse's cells with things of several kinds together.
+    // mixed, a warehouse's cells with things of several kinds together; food,
+    // mills and bakeries (zones 'A'-'D').
     features: {
       woods: { '.read': 'auth != null' },
       mixed: { '.read': 'auth != null' },
+      food: { '.read': 'auth != null' },
     },
     // items/<uid>/<hall key>: per cell of the square around the hall, the things
     // lying there: '0' none, a letter for the first kinds and how many, or how

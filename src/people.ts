@@ -28,7 +28,7 @@ import {
   PLANTS,
   unitsOf,
 } from './crops';
-import { accepts, decodeItems, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS } from './items';
+import { accepts, decodeItems, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, noGrove, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -109,11 +109,13 @@ import {
   zoneOf,
 } from './ways';
 import {
+  BAKE_BREAD,
   BASE_PEOPLE,
   BUILD_ROAD,
   BUILDING,
   CHOP_TREE,
   crowdSize,
+  GRIND_WHEAT,
   hashString,
   type Job,
   jobCounts,
@@ -128,6 +130,10 @@ import {
 import {
   type Building,
   farmOf,
+  isWorkplace,
+  isWorkshop,
+  type WorkKind,
+  type Workshop,
   FIELD_SOWN,
   FIELD_TO_SOW,
   keepsTrees,
@@ -295,7 +301,7 @@ export interface HomeSite {
 /** A working building's slots: its north-west cell and size, the workers there now and those wanted, and whether its work waits for room to put things down. */
 export interface Post {
   anchor: number;
-  kind: 'farm' | 'sawmill';
+  kind: WorkKind;
   w: number;
   h: number;
   workers: number;
@@ -346,8 +352,8 @@ export interface Mining {
 }
 
 type Then =
-  | { kind: 'enter'; building: number; stay: number }
-  | { kind: 'stay'; building: number; stay: number }
+  | { kind: 'enter'; building: number; stay: number; use?: number; make?: number }
+  | { kind: 'stay'; building: number; stay: number; use?: number; make?: number }
   | { kind: 'out' }
   | { kind: 'build'; site: string }
   | { kind: 'idle'; stay: number }
@@ -1424,8 +1430,9 @@ export class Town {
     return !!b && this.stalled(b);
   }
 
-  /** A sawmill's yard is full of logs while there are trees left to fell. */
+  /** A sawmill's yard is full of logs while there are trees left to fell; a mill's or bakery's is full of what it makes while there is more to make it of. */
   private stalled(b: Building): boolean {
+    if (isWorkshop(b.kind)) return this.stock.yardOf(b, WORKSHOP_OUTPUT[b.kind], this.blockFn) < 0 && this.stock.freeCount(WORKSHOP_INPUT[b.kind]) > 0;
     if (WOODS.some((wood) => this.stock.yardOf(b, wood, this.blockFn) >= 0)) return false;
     let yardTrees = false;
     let trees = false;
@@ -1676,10 +1683,10 @@ export class Town {
     const staff = this.data.staff;
     const out: Post[] = [];
     for (const b of this.layout.buildings) {
-      if ((b.kind !== 'farm' && b.kind !== 'sawmill') || b.planned) continue;
+      if (!isWorkplace(b.kind) || b.planned) continue;
       const want = Math.min(SLOTS, staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
-      // A sawmill with trees to fell and no room left round it for the logs.
-      const stalled = b.kind === 'sawmill' && want > 0 && this.stalled(b);
+      // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
+      const stalled = (b.kind === 'sawmill' || isWorkshop(b.kind)) && want > 0 && this.stalled(b);
       out.push({ anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled });
     }
     return out;
@@ -2493,7 +2500,7 @@ export class Town {
     const staff = this.data.staff;
     const out: { anchor: number; want: number }[] = [];
     for (const b of this.layout.buildings) {
-      if ((b.kind !== 'farm' && b.kind !== 'sawmill') || b.planned) continue;
+      if (!isWorkplace(b.kind) || b.planned) continue;
       const want = Math.min(SLOTS, staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       if (want > 0) out.push({ anchor: b.anchor, want });
     }
@@ -3286,11 +3293,13 @@ export class Town {
           const door = this.ground.door;
           path = curve([[p.x, p.y], door.in, ...aroundTable(door.in, spot), spot], 0.3);
         } else path = curve([[p.x, p.y], doorwayOf(b), spot], 0.12);
-        p.doing = this.walk(path, -1, spot, { kind: 'stay', building: then.building, stay: then.stay });
+        p.doing = this.walk(path, -1, spot, { kind: 'stay', building: then.building, stay: then.stay, use: then.use, make: then.make });
         break;
       }
       case 'stay':
         p.speed = 0;
+        // In a mill or a bakery: what they brought is ground or baked while they stay, and they carry out what it makes.
+        if (then.make && p.load === then.use) p.load = then.make;
         p.doing = { kind: 'inside', building: then.building, until: this.clock + then.stay };
         if (then.building === HALL && p.want !== p.job) this.change(p);
         break;
@@ -3497,6 +3506,8 @@ export class Town {
       if (p.load === SEED && p.job === WORKERS && this.data.ready !== false && this.sowWith(p)) return;
       // A forester plants the sapling they carry.
       if (isSapling(p.load) && p.job === WORKERS && this.data.ready !== false && this.plantWith(p)) return;
+      // A miller takes the sheaf they carry into the mill, a baker the flour into the bakery.
+      if (p.job === WORKERS && this.data.ready !== false && this.craftWith(p)) return;
       this.deliver(p);
       return;
     }
@@ -3541,6 +3552,10 @@ export class Town {
         if (post?.kind === 'farm' && this.farmWork(p, r)) return;
         if (post?.kind === 'sawmill') {
           this.sawWork(p, post);
+          return;
+        }
+        if (post && isWorkshop(post.kind)) {
+          this.shopWork(p, post, post.kind);
           return;
         }
         if (!post && this.gatherWork(p)) return;
@@ -3608,7 +3623,7 @@ export class Town {
       if (to >= 0) return to;
     }
     const work = p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
-    if (work?.kind === 'sawmill' || work?.kind === 'farm') {
+    if (work && isWorkplace(work.kind)) {
       // By the workplace; a log from clearing a sawmill's yard of trees, or a sheaf when a farm's yard is full, goes wherever there is room.
       const to = this.stock.yardOf(work, p.load, this.blockFn);
       if (to >= 0) return to;
@@ -4206,6 +4221,51 @@ export class Town {
     }
     p.worked = true;
     if (!this.go(p, this.doorCell(mill), frontOf(mill), { kind: 'enter', building: mill.anchor, stay: 10 + this.rand() * 6 })) this.stroll(p, 3);
+  }
+
+  /**
+   * A day at a mill or a bakery: fetching a sheaf of wheat (a mill) or a
+   * sack of flour (a bakery) from wherever the nearest lies, a warehouse
+   * most of the time, and taking it in to grind or bake (see craftWith);
+   * the place by the building for what it makes is held from the start, so
+   * the work stops while there is no room for it. With nothing to work, they
+   * work in the building, with a rest at home now and then.
+   */
+  private shopWork(p: Person, shop: Building, kind: Workshop): void {
+    const input = WORKSHOP_INPUT[kind];
+    const output = WORKSHOP_OUTPUT[kind];
+    const yard = this.stock.yardOf(shop, output, this.blockFn);
+    if (yard >= 0) {
+      const from = this.stock.freeNear(p.x, p.y, input, (i) => this.skipping(i));
+      if (from >= 0 && this.claimFor(p, from, input)) {
+        this.holdFor(p, yard, output);
+        if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return;
+        this.release(p);
+        this.skipCells.set(from, this.clock + SKIP_SECONDS);
+      }
+    } else if (this.stock.freeCount(input) > 0) {
+      // No room by it for what it makes: the work waits by the door until the carriers take some away.
+      const [x] = frontOf(shop);
+      const at: Point = [x + (this.rand() - 0.5) * 0.8, shop.dr + shop.h + 0.3];
+      const cell = cellOfPoint(at[0], at[1]);
+      if (cell < 0 || !this.go(p, cell, at, { kind: 'idle', stay: 3 + this.rand() * 2 })) this.idle(p, 3);
+      return;
+    }
+    if (p.worked) {
+      p.worked = false;
+      this.rest(p, 8 + this.rand() * 5);
+      return;
+    }
+    p.worked = true;
+    if (!this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: 10 + this.rand() * 6 })) this.stroll(p, 3);
+  }
+
+  /** A miller carrying a sheaf, or a baker carrying flour, takes it into their mill or bakery to make flour or bread of it; false otherwise (they put it down then). */
+  private craftWith(p: Person): boolean {
+    const shop = p.farm >= 0 ? this.building(p.farm) : null;
+    if (!shop || !isWorkshop(shop.kind) || p.load !== WORKSHOP_INPUT[shop.kind]) return false;
+    const stay = shop.kind === 'mill' ? GRIND_WHEAT : BAKE_BREAD;
+    return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay, use: p.load, make: WORKSHOP_OUTPUT[shop.kind] });
   }
 
   /** The cell of standing trees nearest a sawmill that nobody else has taken (with `yardOnly`, in its yard), or -1. */
