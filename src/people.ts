@@ -274,6 +274,8 @@ const LIVE_CHUNK = 0.5;
 const LIVE_AWAY_MS = 250;
 /** Gaps between two steps (seconds) longer than this are lived through as time away; shorter ones are stepped through at once. */
 const GAP_SECONDS = 2;
+/** How long (milliseconds) at most someone else's country's people take to get going when first seen (see warmUp). */
+const WARM_MS = 120;
 /** The owner's browser stores things moved about at most this often, and the time worked up to this often (seconds). */
 const ITEMS_EVERY = 2;
 const CLOCK_EVERY = 30;
@@ -669,6 +671,8 @@ export class Town {
   private clock = 0;
   private lastMs = 0;
   private started = false;
+  /** Someone else's country: whether its people were got going when it was first seen (see warmUp). */
+  private warmed = false;
   private plans = 0;
   private rand: () => number;
   private jeep: JeepPlan | null = null;
@@ -1503,9 +1507,35 @@ export class Town {
     }
     const gap = Math.max(0, (nowMs - this.lastMs) / 1000);
     this.lastMs = nowMs;
+    // Someone else's country, once its things are in: its people have been about their work all along, not just come out of the town hall.
+    if (!this.owner && !this.warmed && this.data.ready !== false && this.data.items !== undefined && this.data.clock !== undefined) {
+      this.warmed = true;
+      if (!this.jeep) {
+        this.warmUp(nowMs);
+        return;
+      }
+    }
     // The owner's people live through any time away; long gaps elsewhere (a country out of view) are not caught up on.
     if (!this.owner || !this.catchUpIfDue(nowMs, gap)) this.run(Math.min(GAP_SECONDS, gap), nowMs);
     if (this.owner) this.report();
+  }
+
+  /**
+   * Someone else's country, first seen: its people live through the last
+   * LIVE_TAIL seconds step by step, as the owner's browser has its own do
+   * after time away (see goOn), so that they are out at their work, in
+   * their homes and about the town, as if the page had been open all along.
+   * At most WARM_MS milliseconds go on it.
+   */
+  private warmUp(nowMs: number): void {
+    const started = performance.now();
+    let left = LIVE_TAIL;
+    while (left > 1e-4 && performance.now() - started < WARM_MS) {
+      const h = Math.min(LIVE_CHUNK, left);
+      left -= h;
+      this.run(h, nowMs - left * 1000);
+    }
+    if (left > 1e-4) this.run(GAP_SECONDS, nowMs);
   }
 
   /** Steps everyone forward `seconds` up to `endMs` (server milliseconds), a tenth of a second at a time. */
