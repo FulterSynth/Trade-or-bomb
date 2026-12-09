@@ -133,7 +133,7 @@ function weeds(ctx: CanvasRenderingContext2D, spots: [number, number, number][],
   const len = 0.13 * cell;
   for (const [x, y, seed] of spots) {
     for (let j = 0; j < 4; j++) {
-      const path = blades[(seed + j) % blades.length];
+      const path = blades[(((seed + j) % blades.length) + blades.length) % blades.length];
       const a = -Math.PI / 2 + (unit(seed, 200 + j) - 0.5) * 1.6;
       const l = len * (0.6 + 0.6 * unit(seed, 210 + j));
       path.moveTo(x + (j - 1.5) * 0.025 * cell, y);

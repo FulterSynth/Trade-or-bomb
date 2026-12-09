@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeFolk, extinctAt, type Folk, founders, GROW_UP, LIE, lifeOf, nextId } from '../src/folk';
+import { censusOf, decodeFolk, extinctAt, type Folk, founders, GROW_UP, LIE, lifeOf, nextId } from '../src/folk';
 import { REACH_CELLS } from '../src/gather';
 import { catchUp, MAX_AWAY } from '../src/offline';
 import { Town, type TownData } from '../src/people';
@@ -150,6 +150,23 @@ describe('dying out while nobody watches', () => {
     const after = away(zones, founders(NOW), 2 * 24 * HOUR);
     expect(after.fell).toBeNull();
     expect(after.folk!.born.length).toBeGreaterThan(4);
+  });
+
+  it('a town whose homes are all full renews itself, and lives through a whole week away', () => {
+    const zones: ZoneGrid = new Uint8Array(ZONE_CELLS);
+    for (const [col, row] of [
+      [994, 504],
+      [996, 504],
+      [994, 506],
+      [996, 506],
+    ])
+      zones[at(col, row)] = HOME;
+    const after = away(zones, founders(NOW), MAX_AWAY);
+    expect(after.fell).toBeNull();
+    // Room for four young ones, and the old living out their days besides.
+    const c = censusOf(after.folk!, hall.key, NOW + after.seconds);
+    expect(c.living - c.old).toBeGreaterThan(0);
+    expect(c.living - c.old).toBeLessThanOrEqual(4);
   });
 
   it('one already dead when the time away began fell when they died', () => {

@@ -2163,7 +2163,7 @@ export class Town {
     const c = censusOf(f, this.hall.key, now);
     if (c.living) {
       const { homes, room } = this.housing();
-      if (!bear(f, from, now, couplesOf(parentsOf(c), homes), room, c.living)) return;
+      if (!bear(f, from, now, couplesOf(parentsOf(c), homes), room, c.living, c.old)) return;
     } else if (this.data.ruins) {
       if (this.fellAt === null) {
         this.fellAt = extinctAt(f, this.hall.key, now) ?? now;

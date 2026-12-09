@@ -197,14 +197,22 @@ export function birthDue(f: Folk, couples: number): number {
 }
 
 /**
+ * Whether a child can be born among `living` people, `old` of them old, where
+ * the residential zone has room for `room`: the old don't take up room for
+ * the young (they live out their days where they can, in the town hall if
+ * need be), so a town full of homes keeps renewing itself as its people
+ * age. Never more than MAX_PEOPLE in all.
+ */
+export const roomForChild = (living: number, old: number, room: number) => living - old < room && living < MAX_PEOPLE;
+
+/**
  * Children born between `from` and `to` (server seconds), added to the
  * record: one whenever one is due, while `couples` couples live in homes and
- * the residential zone has room for one more than the `living` (room for
- * `room` people in all, and never more than MAX_PEOPLE). How many were.
+ * there is room for one more (see roomForChild). How many were.
  */
-export function bear(f: Folk, from: number, to: number, couples: number, room: number, living: number): number {
+export function bear(f: Folk, from: number, to: number, couples: number, room: number, living: number, old = 0): number {
   let n = 0;
-  while (living + n < Math.min(room, MAX_PEOPLE) && f.born.length < MOST_LISTED) {
+  while (roomForChild(living + n, old, room) && f.born.length < MOST_LISTED) {
     const due = Math.max(birthDue(f, couples), from);
     if (!(due <= to)) break;
     f.born.push(Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(due)));
@@ -212,6 +220,9 @@ export function bear(f: Folk, from: number, to: number, couples: number, room: n
   }
   return n;
 }
+
+/** A country's happiness (Щастя): 1 for each person who lives in a home; those without one (in the town hall) give none. */
+export const happinessOf = (housed: number) => housed;
 
 /** Room for people in a country: cells of its finished homes, and those and the open residential plots (where homes go up as people need them). */
 export function housingOf(zones: ZoneGrid | null, layout: Layout, plot: (i: number) => boolean): { homes: number; room: number } {

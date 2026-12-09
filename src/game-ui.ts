@@ -33,7 +33,7 @@ import {
 import { BAKE_BREAD, GRIND_WHEAT } from './work';
 import { amountOf, BREAD, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
-import { BIRTH_EVERY, type Census, censusOf, GROW_UP, LIE, LIFE } from './folk';
+import { BIRTH_EVERY, type Census, censusOf, GROW_UP, LIE, LIFE, happinessOf } from './folk';
 import { rockCount, rocksLeft } from './rocks';
 import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
@@ -495,6 +495,8 @@ export class GameUi {
   private readonly popCount = byId('pop-count');
   private readonly housedButton = byId<HTMLButtonElement>('housed');
   private readonly housedCount = byId('housed-count');
+  private readonly happyButton = byId<HTMLButtonElement>('happy');
+  private readonly happyCount = byId('happy-count');
   private readonly dock = byId('dock');
   private readonly wipeButton = byId<HTMLButtonElement>('player-wipe');
   private readonly sheet = byId<HTMLFormElement>('found');
@@ -748,7 +750,7 @@ export class GameUi {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.keepTown();
     });
-    for (const button of [this.popButton, this.housedButton]) {
+    for (const button of [this.popButton, this.housedButton, this.happyButton]) {
       button.addEventListener('click', () => {
         const hall = this.game.myHall;
         if (hall) this.openHall(hall);
@@ -2538,6 +2540,7 @@ export class GameUi {
     document.body.classList.toggle('has-country', mine !== null);
     this.popButton.hidden = mine === null;
     this.housedButton.hidden = mine === null;
+    this.happyButton.hidden = mine === null;
     this.showPopulation();
     this.dock.hidden = mine === null;
     if (mine === null) {
@@ -2787,12 +2790,12 @@ export class GameUi {
     byId('hall-pop').textContent = String(total);
     byId('hall-pop-word').textContent = peopleWord(total);
     byId('hall-pop-note').textContent =
-      `Мають домівку: ${housed} з ${total}. ` +
+      `Мають домівку: ${housed} з ${total}, щастя ${happinessOf(housed)}: кожен, хто живе в домі, дає 1, а без домівки нічого. ` +
       (people.children ? `Дітей: ${people.children}. Дитина росте ${GROW_UP / 3600} год і лише тоді бере роботу. ` : '') +
       (people.old ? `Старих: ${people.old}. ` : '') +
       'У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ' +
       (born
-        ? `Двоє дорослих у домівках народжують дитину раз на ${BIRTH_EVERY / 3600} год, коли в житловій зоні є місце. Люди живуть близько ${LIFE / 86400} діб і з віком біліють, а сиві старі вже не народжують. `
+        ? `Двоє дорослих у домівках народжують дитину раз на ${BIRTH_EVERY / 3600} год, коли в житловій зоні є місце (старі його не забирають: як треба, доживають у ратуші). Люди живуть близько ${LIFE / 86400} діб і з віком біліють, а сиві старі вже не народжують. `
         : '') +
       (mine ? 'Нову роботу люди беруть тут, у ратуші: прийдуть і вийдуть уже з нею.' : 'Розподіляти людей може лише господар.');
     this.showPosts(hall);
@@ -2895,7 +2898,7 @@ export class GameUi {
     }
   }
 
-  /** The population counters at the top: how many people the player's country has, and how many of them live in homes. */
+  /** The counters at the top: how many people the player's country has, how many of them live in homes, and how happy they are. */
   private showPopulation(): void {
     const hall = this.game.myHall;
     const people = this.game.me && hall ? this.peopleOf(hall) : { living: 0, adults: 0, children: 0, old: 0 };
@@ -2913,6 +2916,14 @@ export class GameUi {
       this.housedCount.textContent = shown;
       this.housedButton.setAttribute('aria-label', `Живуть у домівках: ${housed} з ${n}. Відкрити ратушу`);
       this.housedButton.title = `Живуть у домівках: ${housed} з ${n}`;
+    }
+    const happy = happinessOf(housed);
+    const happyText = String(happy);
+    if (this.happyCount.textContent !== happyText) {
+      this.happyCount.textContent = happyText;
+      const why = `Щастя: ${happy}. Кожен, хто живе в домі, дає 1, а без домівки нічого`;
+      this.happyButton.setAttribute('aria-label', `${why}. Відкрити ратушу`);
+      this.happyButton.title = why;
     }
   }
 

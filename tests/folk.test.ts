@@ -17,6 +17,8 @@ import {
   palenessAt,
   parentsOf,
   prune,
+  roomForChild,
+  happinessOf,
   sizeAt,
 } from '../src/folk';
 import { REACH_CELLS } from '../src/gather';
@@ -25,6 +27,7 @@ import { catchUp } from '../src/offline';
 import { Town, type TownData, TRANSPORT, UNEMPLOYED } from '../src/people';
 import { cellIndex, cellOfPoint } from '../src/routes';
 import { applyZones, HOME, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
+import { MAX_PEOPLE } from '../src/work';
 
 // People are born in homes, grow up in three hours, grow old and die,
 // whitening as they do, and lie white where they fell for a while.
@@ -149,6 +152,21 @@ describe('who was born when', () => {
     expect(bear(h, NOW, NOW + 10 * HOUR, 2, 6, 4)).toBe(2);
     // No couple, no child.
     expect(bear(founders(NOW), NOW, NOW + 10 * HOUR, 0, 10, 4)).toBe(0);
+  });
+
+  it('the old take up no room for children: a town full of homes renews itself', () => {
+    // Four living in room for four: no room, unless some of them are old.
+    expect(roomForChild(4, 0, 4)).toBe(false);
+    expect(roomForChild(4, 2, 4)).toBe(true);
+    expect(roomForChild(MAX_PEOPLE, MAX_PEOPLE, 2 * MAX_PEOPLE)).toBe(false);
+    // Room for four, four living, two of them old: two more can be born.
+    expect(bear(founders(NOW), NOW, NOW + 10 * HOUR, 2, 4, 4, 2)).toBe(2);
+    expect(bear(founders(NOW), NOW, NOW + 10 * HOUR, 2, 4, 4)).toBe(0);
+  });
+
+  it('happiness: one for each person living in a home, none for those without', () => {
+    expect(happinessOf(0)).toBe(0);
+    expect(happinessOf(7)).toBe(7);
   });
 
   it('children are drawn smaller; the old whiter and whiter, the dead white', () => {
@@ -327,8 +345,10 @@ describe('while nobody watches', () => {
     const f = after.folk!;
     expect(f.first).toBe(0);
     // Two couples: one child an hour, until the ten have room.
-    expect(f.born.slice(4)).toEqual([0, 1, 2, 3, 4, 5].map((h) => NOW + h * HOUR));
-    expect(censusOf(f, hall.key, NOW + 24 * HOUR)).toEqual({ living: 10, adults: 10, children: 0, old: 2 });
+    expect(f.born.slice(4, 10)).toEqual([0, 1, 2, 3, 4, 5].map((h) => NOW + h * HOUR));
+    // Then one as each of the two eldest grows old (the old take up no room for the young), not before.
+    expect(f.born.slice(10)).toEqual([0, 1].map((k) => Math.floor(f.born[k] + oldAge(lifeOf(hall.key, k)))));
+    expect(censusOf(f, hall.key, NOW + 24 * HOUR)).toEqual({ living: 12, adults: 11, children: 1, old: 2 });
   });
 
   it('the old die and the young are born in their place, for days on end, quickly', () => {
@@ -342,7 +362,8 @@ describe('while nobody watches', () => {
     const end = NOW + after.seconds;
     const c = censusOf(f, hall.key, end);
     expect(c.living).toBeGreaterThan(4);
-    expect(c.living).toBeLessThanOrEqual(10);
+    // Room for ten young ones; the old live out their days besides.
+    expect(c.living - c.old).toBeLessThanOrEqual(10);
     // Reckoned to the end of the week, or to when nothing more changes before it.
     expect(nextChange(f, hall.key, end)).toBeGreaterThan(end);
   });
@@ -370,9 +391,9 @@ describe('while nobody watches', () => {
     expect(performance.now() - started).toBeLessThan(1000);
     expect(after.seconds).toBeGreaterThan(6.9 * 24 * HOUR);
     const c = censusOf(after.folk!, hall.key, NOW + after.seconds);
-    // Those born together grow old together and have no more children, so the town fills, greys, thins out as they die and fills again.
-    expect(c.living).toBeGreaterThan(150);
-    expect(c.living).toBeLessThanOrEqual(261);
+    // Young ones are born in the place of those who grow old, who live out their days besides: the town keeps renewing itself.
+    expect(c.living).toBeGreaterThan(260);
+    expect(c.living - c.old).toBeLessThanOrEqual(260);
     expect(encodeFolk(after.folk!).length).toBeLessThan(2000);
   });
 

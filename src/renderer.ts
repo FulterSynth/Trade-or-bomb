@@ -1084,7 +1084,7 @@ export class MapRenderer {
       const box = boxOf(b);
       boxes.push({ x: x0 - left + (b.dc + box.x) * zoom, y: y0 - top + (b.dr + box.y) * zoom, w: box.w * zoom, h: box.h * zoom, seed: cellHash(ruin.col + b.dc, ruin.row + b.dr) });
     }
-    if (hall) boxes.push({ x: x0 - left + HALL_BOX.x * zoom, y: y0 - top + HALL_BOX.y * zoom, w: HALL_BOX.w * zoom, h: HALL_BOX.h * zoom, seed: cellHash(ruin.col, ruin.row) ^ 0x5bd1e995 });
+    if (hall) boxes.push({ x: x0 - left + HALL_BOX.x * zoom, y: y0 - top + HALL_BOX.y * zoom, w: HALL_BOX.w * zoom, h: HALL_BOX.h * zoom, seed: (cellHash(ruin.col, ruin.row) ^ 0x5bd1e995) >>> 0 });
     weather(octx, w, h, boxes, stage, zoom, scale);
     this.ctx = ground;
     ground.drawImage(off, 0, 0, w, h, left, top, w, h);

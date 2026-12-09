@@ -2,7 +2,7 @@ import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle } from './gather';
 import { accepts, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, DIG_SAPLING, GROW_TREE, type Grove, logOf, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
-import { bear, birthDue, censusOf, copyFolk, couplesOf, extinctAt, type Folk, housingOf, newSettlers, nextChange, parentsOf, prune } from './folk';
+import { bear, birthDue, censusOf, copyFolk, couplesOf, extinctAt, type Folk, housingOf, newSettlers, nextChange, parentsOf, prune, roomForChild } from './folk';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
@@ -318,8 +318,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   };
 
   /** Jobs for the grown-ups, and workers in the slots building by building. */
-  const restaff = () => {
+  const restaff = (anew = true) => {
+    const before = workers;
     [, carriers, builders, workers] = jobCounts(adults, away.jobs);
+    // Who works in which building changes only with how many work in them (or with the town, see refresh).
+    if (!anew && workers === before) return;
     let left = workers;
     mills = [];
     farms = [];
@@ -531,9 +534,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       parents = parentsOf(c);
       lifeAt = nextChange(folk, key, now);
     };
+    // A child is born no sooner than there is room for it and a couple to have it: where it took a change in the people (someone grew up or old, or died), from that change on.
+    const could = roomForChild(living, adults - parents, housing.room) && couplesOf(parents, housing.homes) > 0;
+    const change = lifeAt;
     if (now >= lifeAt) count();
+    const from = could ? bornAt : Math.max(bornAt, Math.min(change, now));
     let born = 0;
-    if (living) born = bear(folk, bornAt, now, couplesOf(parents, housing.homes), housing.room, living);
+    if (living) born = bear(folk, from, now, couplesOf(parents, housing.homes), housing.room, living, adults - parents);
     else if (away.ruins) {
       fell = extinctAt(folk, key, now) ?? now;
       return;
@@ -549,14 +556,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       count();
     }
     // Homes planned for everyone there is (and a quarter more), and the work shared out among the grown-ups, again.
-    if (living > plannedFor) replan(Math.min(housing.room, living + Math.max(2, Math.floor(living / 4))));
-    if (adults !== was) restaff();
+    // (Those beyond the room live in the town hall: no more homes for them.)
+    if (Math.min(living, housing.room) > plannedFor) replan(Math.min(housing.room, living + Math.max(2, Math.floor(living / 4))));
+    if (adults !== was) restaff(false);
   };
   /** When anything about the people can next change by itself: someone grows up or dies, or a child is due (with room for one), or settlers come to nobody. */
   const lifeNext = (): number => {
     if (!folk) return Infinity;
     if (!living) return bornAt;
-    const due = living < housing.room ? birthDue(folk, couplesOf(parents, housing.homes)) : Infinity;
+    const due = roomForChild(living, adults - parents, housing.room) ? birthDue(folk, couplesOf(parents, housing.homes)) : Infinity;
     return Math.min(lifeAt, Math.max(due, bornAt));
   };
 
