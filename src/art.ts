@@ -53,9 +53,10 @@ const HALL_DOORWAYS = [
  * A town hall on its 3 × 3 cells, (x, y) the north-west corner of them, `cell`
  * device pixels per cell: a stone square, the hall in the country's outer
  * colour with a dome in its inner colour, steps down from its door on side
- * `door` (0 south, 1 east, 2 west, 3 north), and the country's flag. With
- * `open` the roof is off: the floor inside, the walls round it, and the table
- * in the middle.
+ * `door` (0 south, 1 east, 2 west, 3 north), and the country's flag (none
+ * on the hall of a country that died out: `flag` false). With `open` the
+ * roof is off: the floor inside, the walls round it, and the table in the
+ * middle.
  */
 export function drawHall(
   ctx: CanvasRenderingContext2D,
@@ -67,6 +68,7 @@ export function drawHall(
   alpha = 1,
   door = 0,
   open = false,
+  flag = true,
 ): void {
   const u = cell; // one cell
   open = open && cell >= 8;
@@ -151,7 +153,7 @@ export function drawHall(
       ctx.stroke();
     }
   }
-  if (cell >= 6) {
+  if (cell >= 6 && flag) {
     // The flag over the north-east corner: a short pole and two stripes.
     const px = bx + bw - 0.3 * u;
     const py = by + 0.12 * u;
@@ -298,7 +300,8 @@ function drawRegion(ctx: CanvasRenderingContext2D, cells: RegionSpot[], cell: nu
 /**
  * Plots of one zone kind, as whole areas with one edge round each, and,
  * close up, the shops on commercial plots (`built`; homes are drawn on their
- * own). Far away the zone is a patch of colour.
+ * own). Far away the zone is a patch of colour. The shops of a town that
+ * died out stand without plots (its zones went with it).
  */
 export function drawZone(
   ctx: CanvasRenderingContext2D,
@@ -309,8 +312,8 @@ export function drawZone(
   scale: number,
   open = false,
 ): void {
-  if (!plots.length) return;
-  drawRegion(ctx, plots, cell, scale, ZONE_STYLE[kind], 0.8);
+  if (!plots.length && !built.length) return;
+  if (plots.length) drawRegion(ctx, plots, cell, scale, ZONE_STYLE[kind], 0.8);
   if (cell < 6 * scale || !built.length || kind !== 2) return;
   if (cell < 10 * scale) {
     // Middling distance: one block per shop.
@@ -2347,14 +2350,16 @@ function roadShape(cells: RoadSpot[], cell: number, width: number, rounded: bool
  * see-through plan (the road's shape barely tinted, a dashed line along its
  * middle) that fills in as it is laid (`progress`).
  * Each cell draws a middle and an arm to every side that leads on, so roads
- * join up as they are laid.
+ * join up as they are laid. Built road shows `alpha` strong.
  */
-export function drawRoads(ctx: CanvasRenderingContext2D, built: RoadSpot[], planned: (RoadSpot & { progress: number })[], cell: number, scale: number): void {
+export function drawRoads(ctx: CanvasRenderingContext2D, built: RoadSpot[], planned: (RoadSpot & { progress: number })[], cell: number, scale: number, alpha = 1): void {
   const far = cell < 6 * scale;
   if (far) {
     const width = Math.max(1.5 * scale, 0.34 * cell);
     ctx.fillStyle = ROAD_FAR;
+    ctx.globalAlpha = alpha;
     if (built.length) ctx.fill(roadShape(built, cell, width, false));
+    ctx.globalAlpha = 1;
     if (planned.length) {
       ctx.globalAlpha = PLAN_FAR_ALPHA;
       ctx.fill(roadShape(planned, cell, width, false));
@@ -2414,10 +2419,13 @@ export function drawRoads(ctx: CanvasRenderingContext2D, built: RoadSpot[], plan
   }
   ctx.globalAlpha = 1;
   if (!built.length) return;
+  // Built road of a town in ruins wears away (`alpha` under 1).
+  ctx.globalAlpha = alpha;
   ctx.fillStyle = ROAD_EDGE;
   ctx.fill(roadShape(built, cell, 0.62 * cell, true));
   ctx.fillStyle = ROAD_TOP;
   ctx.fill(roadShape(built, cell, 0.5 * cell, true));
+  ctx.globalAlpha = 1;
 }
 
 /**

@@ -16,6 +16,11 @@ export interface Hall {
   row: number;
   cx: number;
   cy: number;
+  /** When it was founded (server milliseconds). */
+  at?: number;
+  /** When its country died out and it fell into ruins (server milliseconds; see ruins.ts), and the country's name then. */
+  fell?: number;
+  name?: string;
 }
 
 /** What placement needs to know about the map. */

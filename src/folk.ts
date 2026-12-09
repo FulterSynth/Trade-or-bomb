@@ -7,8 +7,10 @@ import { homeRoom, type Layout, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from '.
 // home a person, built or still to be built). A child grows for GROW_UP
 // before they can be given a job, and is drawn smaller meanwhile. Everyone
 // lives about LIFE, whitening as they grow old, and the dead lie where they
-// fell, white, for LIE. A country left with nobody at all gets four new
-// settlers, like its founders.
+// fell, white, for LIE. A country left with nobody at all has died out: its
+// town falls into ruins (see ruins.ts) and its player may found a new one.
+// (Until the server keeps ruins, four new settlers come instead, like its
+// founders.)
 //
 // Only the owner's browser decides who is born (live, or reckoned for the
 // time away, see offline.ts); everyone's browser counts ages from the same
@@ -58,7 +60,7 @@ export function founders(t: number, first = 0): Folk {
   return { first, born: FOUNDER_AGES.slice(0, BASE_PEOPLE).map((age) => Math.floor(t - age)) };
 }
 
-/** Settlers come to a country left with nobody at `t`: listed after everyone before them. */
+/** Settlers come to a country left with nobody at `t`: listed after everyone before them (only where the server keeps no ruins, see ruins.ts). */
 export function newSettlers(f: Folk, t: number): void {
   for (const age of FOUNDER_AGES.slice(0, BASE_PEOPLE)) f.born.push(Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(t - age)));
 }
@@ -152,6 +154,22 @@ export function nextChange(f: Folk, key: string, t: number): number {
     if (at < next) next = at;
   }
   return next;
+}
+
+/**
+ * When a country died out: the moment the last of those listed died, when
+ * nobody listed is alive at `t` (server seconds) and nobody is still to be
+ * born; null while anyone lives (or is to come).
+ */
+export function extinctAt(f: Folk, key: string, t: number): number | null {
+  const lives = livesOf(f, key);
+  let last = -Infinity;
+  for (let k = 0; k < f.born.length; k++) {
+    const death = f.born[k] + lives[k];
+    if (death > t) return null;
+    if (death > last) last = death;
+  }
+  return last > -Infinity ? last : null;
 }
 
 /** Those listed from the start who are dead and gone (they lay their time), dropped from the record; true when any were. */

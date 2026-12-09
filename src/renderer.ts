@@ -51,7 +51,9 @@ import {
 } from './art';
 import { STACK } from './items';
 import type { Camera } from './camera';
-import type { Point } from './buildings';
+import { boxOf, HALL_BOX, type Point } from './buildings';
+import { decayOf, RUINS } from './ruins';
+import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
 import {
   COARSE_STEP,
   CODES,
@@ -132,9 +134,21 @@ export interface HallDraw {
   reach?: number;
 }
 
+/** The town hall of a country that died out, and its town, fallen into ruins (see ruins.ts). */
+export interface RuinDraw extends HallDraw {
+  /** When it fell (server milliseconds). */
+  fell: number;
+}
+
 /** What the game puts on the map besides the land itself. */
 export interface Scene {
   halls: HallDraw[];
+  /** Towns of countries that died out, falling apart. */
+  ruins: RuinDraw[];
+  /** The server's time now (milliseconds): how far each town in ruins has fallen apart goes by it. */
+  now: number;
+  /** The last people of a country that died out, lying where they fell for a while (cells from the hall, as TownView.dead); null for none. */
+  ruinBodies?(ruin: RuinDraw, now: number): Point[] | null;
   /** Where the player is about to found a country, and whether the place is free. */
   preview: { col: number; row: number; color: Rgb; inner: Rgb; valid: boolean } | null;
   /** A rectangle of cells being marked as a zone or a field (or cleared of it), in the colour of what it marks. */
@@ -218,6 +232,13 @@ interface Piece {
   used: number;
   /** One cell per sample: the shade of the woods over it, drawn while zoomed out (null where no tree grows). */
   wood: HTMLCanvasElement | null;
+}
+
+/** What shows of a town in ruins (see MapRenderer.ruinPartsOf). */
+interface RuinParts {
+  zones: ZoneGrid | null;
+  hall: boolean;
+  buildings: import('./zones').Building[];
 }
 
 const smoothstep = (a: number, b: number, v: number) => {
@@ -341,6 +362,10 @@ export class MapRenderer {
   /** Trees on a cell, worked out again for each tree being felled, and boulders for each being mined. */
   private readonly fellTrees: Tree[] = [];
   private readonly mineRocks: Rock[] = [];
+  /** A town in ruins is drawn here first, to weather it (see ruin-art.ts), then laid on the map. */
+  private ruinCanvas: HTMLCanvasElement | null = null;
+  /** What shows of each town in ruins (none of it under a living country), kept while that stays the same. */
+  private readonly ruinParts = new Map<string, { zones: ZoneGrid | null; near: string; parts: RuinParts }>();
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -395,6 +420,9 @@ export class MapRenderer {
 
     // As far as people may walk past the border, or further along a hall's road, and its people with it.
     const halls = hallsInView(camera, scene.halls, WAY_R + 1);
+    // Towns in ruins, and how far each has fallen apart.
+    const ruins = scene.ruins.length ? hallsInView(camera, scene.ruins, WAY_R + 1) : [];
+    const stages = ruins.map((ruin) => decayOf((scene.now - ruin.fell) / 1000));
     // People and building work in the countries on screen, close enough to see them, stepped forward to now.
     const views = new Map<string, TownView>();
     if (camera.zoom >= PEOPLE_MIN_ZOOM) {
@@ -426,6 +454,8 @@ export class MapRenderer {
       preview?.row ?? -1,
       preview?.valid,
       ...(preview ? [...preview.color, ...preview.inner] : []),
+      scene.ruins,
+      ...stages,
     ];
     const sums = groundSums(views);
     if (
@@ -441,7 +471,16 @@ export class MapRenderer {
       this.groundSoon = sums.soon;
       this.groundAt = started;
       this.ctx = this.ground;
-      this.drawGround(camera, palette, scene, halls, views, started, scale, zoom, X, Y, near);
+      this.drawGround(camera, palette, scene, halls, views, started, scale, zoom, X, Y, near, ruins, stages);
+    }
+    // The last people of a town just fallen, where they lie.
+    const bodies: Point[] = [];
+    if (camera.zoom >= PEOPLE_MIN_ZOOM && scene.ruinBodies) {
+      for (const ruin of ruins) {
+        const dead = scene.ruinBodies(ruin, now);
+        if (!dead) continue;
+        for (const [x, y] of dead) bodies.push([near(ruin.col) + x * zoom, Y(ruin.row) + y * zoom]);
+      }
     }
 
     // Over it, everyone where they are now, and what follows the pointer.
@@ -449,7 +488,7 @@ export class MapRenderer {
     const { ctx } = this;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (views.size) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs);
+    if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
     if (views.size && camera.zoom >= TREES_MIN_ZOOM) this.drawFelling(views, zoom, scale, near, Y);
     if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
@@ -475,6 +514,8 @@ export class MapRenderer {
     X: (c: number) => number,
     Y: (r: number) => number,
     near: (c: number) => number,
+    ruins: RuinDraw[] = [],
+    stages: number[] = [],
   ): void {
     const { ctx, canvas } = this;
     this.frame++;
@@ -500,13 +541,17 @@ export class MapRenderer {
     const treeAlpha = smoothstep(TREES_MIN_ZOOM * scale, TREES_FULL_ZOOM * scale, zoom);
     if (treeAlpha > 0) {
       const until = Math.max(performance.now() + 3, started + 9);
-      if (this.trees.draw(ctx, camera, canvas.width, canvas.height, zoom, treeAlpha, halls, X, Y, this.frame, until)) this.later();
+      // Living countries first: where a country stands on land a town in ruins had, it is theirs.
+      const forest = ruins.length ? [...halls, ...ruins] : halls;
+      if (this.trees.draw(ctx, camera, canvas.width, canvas.height, zoom, treeAlpha, forest, X, Y, this.frame, until)) this.later();
     }
     // Thin two-coloured borders: about 3 CSS pixels close up, never under 2 device pixels.
     const border = Math.min(3.5 * scale, Math.max(2, 0.14 * zoom));
     // Zoomed far out the overlay marks countries with dots instead.
     if (TERRITORY_RADIUS * camera.zoom >= 4) {
       for (const hall of halls) this.fillTerritory(near(hall.col), Y(hall.row), zoom, hall.inner, TERRITORY_FILL);
+      // Towns in ruins have no border; living countries' land and buildings go over them.
+      ruins.forEach((ruin, k) => this.drawRuin(ruin, stages[k], scene.halls, zoom, scale, near, Y, !scene.roofs, camera.zoom >= HALLS_MIN_ZOOM));
       for (const hall of halls) this.drawZones(hall, views.get(hall.key) ?? null, zoom, scale, near, Y, !scene.roofs);
       for (const hall of halls) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, hall.color, hall.inner);
     }
@@ -979,6 +1024,119 @@ export class MapRenderer {
    * fields, the homes the builders are to put up, homes and farms (with
    * `open`, their roofs off).
    */
+  /**
+   * A town in ruins (see ruins.ts), as far as it has fallen apart (`stage`):
+   * its road past the border, then its square drawn on a canvas of its own
+   * and weathered there (dust, cracks, holes), laid on the map, and rubble,
+   * weeds or, at the last, the remains of its walls over it. Nothing shows
+   * under a living country (`living`): the land is theirs now.
+   */
+  private drawRuin(
+    ruin: RuinDraw,
+    stage: number,
+    living: HallDraw[],
+    zoom: number,
+    scale: number,
+    near: (c: number) => number,
+    Y: (r: number) => number,
+    roofsOff: boolean,
+    withHall: boolean,
+  ): void {
+    if (ruin.ways) this.drawZones(ruin, null, zoom, scale, near, Y, false, stage, 'ways');
+    const R = TERRITORY_RADIUS;
+    const x0 = near(ruin.col);
+    const y0 = Y(ruin.row);
+    const { width, height } = this.canvas;
+    const left = Math.max(0, Math.floor(x0 - R * zoom - 2));
+    const top = Math.max(0, Math.floor(y0 - R * zoom - 2));
+    const right = Math.min(width, Math.ceil(x0 + (R + 1) * zoom + 2));
+    const bottom = Math.min(height, Math.ceil(y0 + (R + 1) * zoom + 2));
+    if (right <= left || bottom <= top) return;
+    const parts = this.ruinPartsOf(ruin, living);
+    const hall = withHall && parts.hall;
+    if (!parts.zones && !hall) return;
+    const w = right - left;
+    const h = bottom - top;
+    const off = this.ruinCanvas ?? document.createElement('canvas');
+    this.ruinCanvas = off;
+    if (off.width < w || off.height < h) {
+      off.width = Math.max(off.width, w);
+      off.height = Math.max(off.height, h);
+    }
+    const octx = off.getContext('2d');
+    if (!octx) return;
+    octx.setTransform(1, 0, 0, 1, 0, 0);
+    octx.clearRect(0, 0, w, h);
+    const ground = this.ctx;
+    this.ctx = octx;
+    // Roofless from the day the roofs fall in.
+    const open = roofsOff || stage >= 3;
+    if (parts.zones) this.drawZones({ ...ruin, zones: parts.zones, gather: null }, null, zoom, scale, (c) => near(c) - left, (r) => Y(r) - top, open, stage, 'square');
+    const hx = x0 - left - HALF * zoom;
+    const hy = y0 - top - HALF * zoom;
+    if (hall) {
+      if (stage >= RUINS) oldSquare(octx, hx, hy, zoom);
+      else drawHall(octx, hx, hy, zoom, ruin.color, ruin.inner, 1, this.doorOf(ruin), open, false);
+    }
+    // The walls of every building (the town hall's too), on the town's own canvas.
+    const boxes: RuinBox[] = [];
+    for (const b of parts.buildings) {
+      const box = boxOf(b);
+      boxes.push({ x: x0 - left + (b.dc + box.x) * zoom, y: y0 - top + (b.dr + box.y) * zoom, w: box.w * zoom, h: box.h * zoom, seed: cellHash(ruin.col + b.dc, ruin.row + b.dr) });
+    }
+    if (hall) boxes.push({ x: x0 - left + HALL_BOX.x * zoom, y: y0 - top + HALL_BOX.y * zoom, w: HALL_BOX.w * zoom, h: HALL_BOX.h * zoom, seed: cellHash(ruin.col, ruin.row) ^ 0x5bd1e995 });
+    weather(octx, w, h, boxes, stage, zoom, scale);
+    this.ctx = ground;
+    ground.drawImage(off, 0, 0, w, h, left, top, w, h);
+    for (const b of boxes) {
+      b.x += left;
+      b.y += top;
+    }
+    if (stage >= RUINS) remains(ground, boxes, zoom, scale);
+    else overgrow(ground, boxes, stage, zoom, scale);
+  }
+
+  /** What shows of a town in ruins: its zones and buildings but those on a living country's land, and whether its town hall does. */
+  private ruinPartsOf(ruin: RuinDraw, living: HallDraw[]): RuinParts {
+    const R = TERRITORY_RADIUS;
+    const reach = 2 * R + 2;
+    const over = living.filter((h) => Math.abs(wrapDx(h.col - ruin.col)) <= reach && Math.abs(h.row - ruin.row) <= reach);
+    const near = over.map((h) => `${h.col},${h.row}`).join(';');
+    const known = this.ruinParts.get(ruin.key);
+    if (known && known.zones === ruin.zones && known.near === near) return known.parts;
+    const taken = (dc: number, dr: number) =>
+      over.some((h) => {
+        const x = wrapDx(ruin.col + dc - h.col);
+        const y = ruin.row + dr - h.row;
+        return x * x + y * y <= TERRITORY_R2;
+      });
+    let zones = ruin.zones;
+    if (zones && over.length) {
+      const grid = zones.slice();
+      const cellOf = (i: number): [number, number] => [(i % ZONE_SIDE) - R, Math.floor(i / ZONE_SIDE) - R];
+      // A building partly on their land goes whole.
+      for (const b of layoutOf(zones).buildings) if (b.cells.some((i) => taken(...cellOf(i)))) for (const i of b.cells) grid[i] = 0;
+      for (let i = 0; i < ZONE_CELLS; i++) if (grid[i] && taken(...cellOf(i))) grid[i] = 0;
+      zones = grid.some((v) => v !== 0) ? grid : null;
+    }
+    let hall = true;
+    for (let dr = -HALF; dr <= HALF && hall; dr++) for (let dc = -HALF; dc <= HALF; dc++) if (taken(dc, dr)) hall = false;
+    // Only what was built falls apart (shops too).
+    const buildings = layoutOf(zones).buildings.filter((b) => !b.planned);
+    const parts = { zones, hall, buildings };
+    if (this.ruinParts.size > 200) this.ruinParts.clear();
+    this.ruinParts.set(ruin.key, { zones: ruin.zones, near, parts });
+    return parts;
+  }
+
+  /**
+   * A country's zones, roads, fields, things lying about and buildings. For
+   * a town in ruins `decay` is how far it has fallen apart (see ruins.ts; -1
+   * for a living country): its zones, plans and work under way are gone,
+   * its fields go back to grass, its roads fade and at last its buildings
+   * give way to their remains (drawn apart, see drawRuin). `part`: only its
+   * road past the border, or only what is on its square.
+   */
   private drawZones(
     hall: HallDraw,
     view: TownView | null,
@@ -987,9 +1145,12 @@ export class MapRenderer {
     near: (c: number) => number,
     Y: (r: number) => number,
     open: boolean,
+    decay = -1,
+    part: 'all' | 'ways' | 'square' = 'all',
   ): void {
-    const grid = hall.zones;
-    const ways = hall.ways ?? null;
+    const ruin = decay >= 0;
+    const grid = part === 'ways' ? null : hall.zones;
+    const ways = part === 'square' ? null : (hall.ways ?? null);
     // Marks to gather alone (a country with no zones yet) show too.
     if (!grid && !ways && !hall.gather) return;
     const { width, height } = this.canvas;
@@ -1051,6 +1212,8 @@ export class MapRenderer {
         const y = y0 + dr * zoom;
         // Within the territory road is a zone, whatever a chunk says.
         if (!onScreen(x, y, 1, 1) || dc * dc + dr * dr <= TERRITORY_R2) continue;
+        // Road only planned is forgotten with the country that planned it.
+        if (ruin && v !== WAY_ROAD) continue;
         const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
         if (v === WAY_ROAD) roads.push({ x, y, sides });
         else planned.push({ x, y, sides, progress: view?.wayProgress.get((r0 + kr) * GRID_COLS + c0 + kc) ?? 0 });
@@ -1065,9 +1228,15 @@ export class MapRenderer {
       const y = y0 + dr * zoom;
       if (!onScreen(x, y, 1, 1)) continue;
       if (isRoad(kind)) {
+        if (ruin && kind !== ROAD) continue;
         const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
         if (kind === ROAD) roads.push({ x, y, sides });
         else planned.push({ x, y, sides, progress: view?.progress.get(i) ?? 0 });
+      } else if (ruin) {
+        // A town in ruins: its zones went with its country (shops stand on, until they too are ruins); fields go back to grass; warehouse ground lasts a day.
+        if (kind === COMMERCIAL && decay < RUINS) shops.push({ x, y, col: hall.col + dc, row: hall.row + dr });
+        else if (isField(kind) && decay <= 2) fields.push({ x, y, stage: decay <= 1 ? TILLED : MARKED, progress: 0, growth: 0, units: 0, plants: 0 });
+        else if (kind === WAREHOUSE && decay <= 3) stores.push({ x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) });
       } else if (kind === RESIDENTIAL || isHome(kind)) {
         // The zone shows under its homes too.
         plots[1].push({ x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) });
@@ -1141,6 +1310,8 @@ export class MapRenderer {
       const x = x0 + b.dc * zoom;
       const y = y0 + b.dr * zoom;
       if (b.kind === 'shop' || !onScreen(x, y, b.w, b.h)) continue;
+      // Of a town in ruins only what was built stands, and at last only its remains.
+      if (ruin && (b.planned || decay >= RUINS)) continue;
       const col = hall.col + b.dc;
       const row = hall.row + b.dr;
       const progress = b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1;
@@ -1157,7 +1328,8 @@ export class MapRenderer {
       const y = y0 + dr * zoom;
       if (onScreen(x, y, site.w, site.h)) sites.push({ x, y, w: site.w, h: site.h, progress: site.progress });
     }
-    drawRoads(this.ctx, roads, planned, zoom, scale);
+    // The roads of a town in ruins wear away.
+    drawRoads(this.ctx, roads, planned, zoom, scale, !ruin ? 1 : decay >= RUINS ? 0.4 : decay >= 4 ? 0.7 : 1);
     drawZone(this.ctx, 1, plots[1], [], zoom, scale, open);
     drawZone(this.ctx, 2, plots[2], shops, zoom, scale, open);
     drawStores(this.ctx, stores, zoom, scale);
@@ -1187,9 +1359,10 @@ export class MapRenderer {
     Y: (r: number) => number,
     now: number,
     roofs: boolean,
+    fallen: Point[] = [],
   ): void {
     const people: PersonSpot[] = [];
-    const bodies: Point[] = [];
+    const bodies: Point[] = fallen.slice();
     // Their size in cells, but never too small to make out.
     const r = Math.max(1.6 * scale, PERSON_RADIUS * zoom);
     // Fade in as they come into view, so they do not pop up.
