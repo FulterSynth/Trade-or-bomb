@@ -2,7 +2,7 @@ import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle } from './gather';
 import { accepts, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, DIG_SAPLING, GROW_TREE, type Grove, logOf, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
-import { bear, birthDue, censusOf, copyFolk, couplesOf, extinctAt, type Folk, housingOf, newSettlers, nextChange, parentsOf, prune, roomForChild } from './folk';
+import { bear, birthDue, censusUntil, copyFolk, couplesOf, extinctAt, type Folk, GROW_UP, housingOf, newSettlers, parentsOf, prune, roomForChild } from './folk';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
@@ -199,11 +199,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let parents = away.people;
   let lifeAt = Infinity;
   if (folk) {
-    const c = censusOf(folk, key, start);
+    const c = censusUntil(folk, key, start);
     living = c.living;
     adults = c.adults;
     parents = parentsOf(c);
-    lifeAt = nextChange(folk, key, start);
+    lifeAt = c.until;
   }
   let bornAt = start;
   /** When the country died out, if it did (see ruins.ts). */
@@ -274,6 +274,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** Seconds of building done on each site whose ground is clear. */
   const built = new Map<string, number>();
   let dirty = true;
+  /** Whether any field may be sown (its wheat growing or ripe): with none, the wheat has nothing to do (a big town has no fields to look over at every step). */
+  let sown = zones.includes(FIELD_SOWN);
 
   /** The buildings of the zones as last laid out. */
   let layout = layoutOf(zones);
@@ -431,7 +433,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           changed.items = true;
         }
       });
-      for (const c of siteChanges(zones, site, away.woodAt ? woodOfLogs(logs) : 0)) zones[c.index] = c.to;
+      for (const c of siteChanges(zones, site, away.woodAt ? woodOfLogs(logs) : 0)) {
+        zones[c.index] = c.to;
+        if (c.to === FIELD_SOWN) sown = true;
+      }
       changed.zones = true;
       built.delete(key);
       banks.delete(key);
@@ -528,11 +533,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (!folk) return;
     const was = adults;
     const count = () => {
-      const c = censusOf(folk, key, now);
+      const c = censusUntil(folk, key, now);
       living = c.living;
       adults = c.adults;
       parents = parentsOf(c);
-      lifeAt = nextChange(folk, key, now);
+      lifeAt = c.until;
     };
     // A child is born no sooner than there is room for it and a couple to have it: where it took a change in the people (someone grew up or old, or died), from that change on.
     const could = roomForChild(living, adults - parents, housing.room) && couplesOf(parents, housing.homes) > 0;
@@ -553,7 +558,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       // The dead and gone drop off the record, so it stays short however long the time away.
       prune(folk, key, now);
       changed.folk = true;
-      count();
+      // Those just born are children till they grow up, and nothing else changed (those dropped counted for nothing): there is no need to count everyone again.
+      const n = folk.born.length;
+      const first = folk.born[n - born];
+      if (living && folk.born[n - 1] <= now && now - first < GROW_UP) {
+        living += born;
+        lifeAt = Math.min(lifeAt, first + GROW_UP);
+      } else count();
     }
     // Homes planned for everyone there is (and a quarter more), and the work shared out among the grown-ups, again.
     // (Those beyond the room live in the town hall: no more homes for them.)
@@ -646,13 +657,18 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
 
     // The wheat grows, and ripens.
-    for (let i = 0; i < ZONE_CELLS; i++) {
-      if (zones[i] !== FIELD_SOWN || crops.units[i] > 0) continue;
-      busy = true;
-      crops.plants[i] = Math.max(1, crops.plants[i]);
-      crops.growth[i] = Math.min(1, crops.growth[i] + h / GROW_SECONDS);
-      if (crops.growth[i] >= 1) crops.units[i] = unitsOf(crops.plants[i], away.fert?.[i] || 1);
-      changed.crops = true;
+    if (sown) {
+      sown = false;
+      for (let i = 0; i < ZONE_CELLS; i++) {
+        if (zones[i] !== FIELD_SOWN) continue;
+        sown = true;
+        if (crops.units[i] > 0) continue;
+        busy = true;
+        crops.plants[i] = Math.max(1, crops.plants[i]);
+        crops.growth[i] = Math.min(1, crops.growth[i] + h / GROW_SECONDS);
+        if (crops.growth[i] >= 1) crops.units[i] = unitsOf(crops.plants[i], away.fert?.[i] || 1);
+        changed.crops = true;
+      }
     }
 
     // Farm workers: ripe wheat cut and laid by the farm, marked fields tilled, beds sown a seed at a time with seed fetched or gathered.
@@ -716,6 +732,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           }
           if (zones[i] === FIELD_TO_SOW) {
             zones[i] = FIELD_SOWN;
+            sown = true;
             crops.growth[i] = 0;
             crops.units[i] = 0;
             crops.plants[i] = 1;

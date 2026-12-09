@@ -7,6 +7,7 @@ import {
   encodeFolk,
   type Folk,
   founders,
+  foundersSince,
   GROW_UP,
   LIE,
   LIFE,
@@ -255,6 +256,23 @@ describe('births', () => {
     expect(record.born.length).toBe(4);
     expect(censusOf(record, hall.key, NOW).adults).toBe(4);
     expect(town.count).toBe(4);
+  });
+
+  it('they come when the country was last worked on, as every other browser shows them meanwhile', () => {
+    // Its player last played three days ago, before people began to be born and die.
+    const clock = T0 - 3 * 24 * HOUR * 1000;
+    const stored: string[] = [];
+    const data = (): TownData => ({ zones: null, jobs: null, founded: clock - HOUR * 1000, items: null, folk: null, clock });
+    const town: Town = new Town(hall, true, code, () => {}, undefined, { onFolk: (text) => stored.push(text) });
+    town.sync(data(), 0);
+    run(town, T0, 1);
+    // What the player's browser brings when they come back is what the others have shown all along.
+    expect(decodeFolk(stored[0])).toEqual(foundersSince(clock));
+    // And someone else's browser shows those founders, three days older now: the eldest are dead.
+    const other = folkTown(null, null, foundersSince(clock), false);
+    run(other.town, T0, 1);
+    expect(other.town.count).toBe(censusOf(foundersSince(clock), hall.key, NOW).living);
+    expect(other.town.count).toBeLessThan(4);
   });
 });
 
