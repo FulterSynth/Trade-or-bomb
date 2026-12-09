@@ -5,7 +5,7 @@ import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
 import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, encodeMined, type GatherGrid, REACH_CELLS } from './gather';
 import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, planted } from './grove';
-import { decodeFolk, encodeFolk, type Folk } from './folk';
+import { decodeFolk, encodeFolk, type Folk, foundersSince } from './folk';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { emailToNick } from './nick';
@@ -94,6 +94,8 @@ export class Game {
   private groveOut = new Map<string, string>();
   /** Who was born when in each country (see folk.ts), by `<owner uid>/<hall key>`, and whether the rules let players keep it. */
   readonly folk = new Map<string, Folk>();
+  /** Founders as everyone sees them in other players' countries whose births are not kept yet, by owner/hall, with the moment they came (see folkOf). */
+  private readonly comers = new Map<string, { since: number; folk: Folk }>();
   private folkTexts = new Map<string, string>();
   folkReady = false;
   /** Whether the server keeps logs of every wood and homes built of them (the rules have features/woods): until then every tree gives an oak log. */
@@ -269,10 +271,30 @@ export class Game {
     return this.dug.get(`${hall.uid}/${hall.key}`) ?? null;
   }
 
-  /** Who was born when in a hall's country: undefined where the server keeps none (or has not answered yet), null when none is kept yet. */
+  /**
+   * Who was born when in a hall's country: undefined where the server keeps
+   * none (or has not answered yet), null when none is kept yet for the
+   * player's own (their browser brings the founders). For another player's
+   * country with none kept yet, the founders their browser will bring when
+   * they next play (see foundersSince), so that everyone sees the same people
+   * ageing meanwhile.
+   */
   folkOf(hall: Hall): Folk | null | undefined {
     if (!this.folkReady) return undefined;
-    return this.folk.get(`${hall.uid}/${hall.key}`) ?? null;
+    const id = `${hall.uid}/${hall.key}`;
+    const kept = this.folk.get(id);
+    if (kept) return kept;
+    if (hall.uid === this.user?.uid) return null;
+    // When it was last worked on (or founded, if never since): nothing to go by until the clocks are heard.
+    const clock = this.clockOf(hall);
+    const since = typeof clock === 'number' ? clock : clock === null ? hall.at : undefined;
+    if (typeof since !== 'number') return null;
+    // The same object while nothing changes, so the towns know nothing changed.
+    const known = this.comers.get(id);
+    if (known && known.since === since) return known.folk;
+    const folk = foundersSince(since);
+    this.comers.set(id, { since, folk });
+    return folk;
   }
 
   /** Children were born in one of the player's halls (or its founders came): stored at once. */
@@ -687,6 +709,7 @@ export class Game {
     this.groveReady = false;
     this.groveOut.clear();
     this.folk.clear();
+    this.comers.clear();
     this.folkTexts.clear();
     this.folkReady = false;
     this.staff.clear();

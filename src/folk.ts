@@ -60,6 +60,15 @@ export function founders(t: number, first = 0): Folk {
   return { first, born: FOUNDER_AGES.slice(0, BASE_PEOPLE).map((age) => Math.floor(t - age)) };
 }
 
+/**
+ * The founders of a country whose births are not kept yet (its player has
+ * not played since people began to be born and die), as its player's
+ * browser brings them when they next play (see Town.startFolk): arriving
+ * at `ms` (server milliseconds), when the country was last worked on.
+ * Everyone else's browser shows them so meanwhile, ageing the same.
+ */
+export const foundersSince = (ms: number): Folk => founders(ms / 1000);
+
 /** Settlers come to a country left with nobody at `t`: listed after everyone before them (only where the server keeps no ruins, see ruins.ts). */
 export function newSettlers(f: Folk, t: number): void {
   for (const age of FOUNDER_AGES.slice(0, BASE_PEOPLE)) f.born.push(Math.max(f.born[f.born.length - 1] ?? -Infinity, Math.floor(t - age)));
