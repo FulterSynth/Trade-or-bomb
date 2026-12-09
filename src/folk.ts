@@ -250,6 +250,30 @@ export function bear(f: Folk, from: number, to: number, couples: number, room: n
   return n;
 }
 
+/**
+ * The children born from `from` to `to` (server seconds) in a country whose
+ * player is away, as their browser reckons them when they come back (see
+ * live in offline.ts): one whenever one is due, while couples live in its
+ * `homes` cells of home and there is room for `room` (see bear), with the
+ * people as they are at each moment (growing up, growing old and dying as
+ * they do meanwhile). Added to the record, the dead and gone dropped from
+ * it; how many were born. Nobody is born once nobody is left.
+ */
+export function reckonBirths(f: Folk, key: string, from: number, to: number, homes: number, room: number): number {
+  let n = 0;
+  let t = from;
+  while (t < to) {
+    // The people stay as they are till the next change: children are born meanwhile as they are due.
+    const c = censusUntil(f, key, t);
+    if (!c.living) break;
+    const until = Math.min(c.until, to);
+    n += bear(f, t, until, couplesOf(parentsOf(c), homes), room, c.living, c.old);
+    t = until;
+  }
+  if (n) prune(f, key, to);
+  return n;
+}
+
 /** A country's happiness (Щастя): 1 for each person who lives in a home; those without one (in the town hall) give none. */
 export const happinessOf = (housed: number) => housed;
 
