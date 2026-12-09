@@ -1293,9 +1293,10 @@ export interface WorkshopSpot {
  * under a tiled roof, a chimney with a puff of smoke and a loaf hung over
  * the door. Being built, their frame fills in as a sawmill's does. With
  * `open` the roof is off: a mill's millstones, a bakery's oven and table.
- * `time` (seconds) turns the sails and puffs the smoke.
+ * `time` (seconds) turns the sails and puffs the smoke; `cold` (nobody
+ * left to bake) puts the fire out.
  */
-export function drawWorkshops(ctx: CanvasRenderingContext2D, shops: WorkshopSpot[], cell: number, scale: number, open: boolean, time: number): void {
+export function drawWorkshops(ctx: CanvasRenderingContext2D, shops: WorkshopSpot[], cell: number, scale: number, open: boolean, time: number, cold = false): void {
   if (!shops.length) return;
   const u = cell;
   const far = cell < 10 * scale;
@@ -1490,7 +1491,7 @@ export function drawWorkshops(ctx: CanvasRenderingContext2D, shops: WorkshopSpot
     ctx.strokeStyle = '#f4efe6';
     ctx.lineWidth = line;
     ctx.strokeRect(chx - 0.1 * u, chy - 0.1 * u, 0.2 * u, 0.2 * u);
-    for (let k = 0; k < 3; k++) {
+    for (let k = 0; k < (cold ? 0 : 3); k++) {
       const t = (time * 0.35 + k / 3) % 1;
       ctx.fillStyle = `rgba(235, 238, 240, ${0.55 * (1 - t)})`;
       ctx.beginPath();

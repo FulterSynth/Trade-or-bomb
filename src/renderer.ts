@@ -1235,7 +1235,7 @@ export class MapRenderer {
       } else if (ruin) {
         // A town in ruins: its zones went with its country (shops stand on, until they too are ruins); fields go back to grass; warehouse ground lasts a day.
         if (kind === COMMERCIAL && decay < RUINS) shops.push({ x, y, col: hall.col + dc, row: hall.row + dr });
-        else if (isField(kind) && decay <= 2) fields.push({ x, y, stage: decay <= 1 ? TILLED : MARKED, progress: 0, growth: 0, units: 0, plants: 0 });
+        else if (isField(kind) && decay <= 2) fields.push({ x, y, stage: decay < 1 ? TILLED : MARKED, progress: 0, growth: 0, units: 0, plants: 0 });
         else if (kind === WAREHOUSE && decay <= 3) stores.push({ x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) });
       } else if (kind === RESIDENTIAL || isHome(kind)) {
         // The zone shows under its homes too.
@@ -1340,8 +1340,8 @@ export class MapRenderer {
     drawHomes(this.ctx, homes, zoom, scale, open);
     drawFarms(this.ctx, farms, zoom, scale, open);
     drawSawmills(this.ctx, mills, zoom, scale, open);
-    // Drawn with the ground, now and then: the sails stand still.
-    drawWorkshops(this.ctx, workshops, zoom, scale, open, 0);
+    // Drawn with the ground, now and then: the sails stand still (and in a town nobody lives in, no bread is baked).
+    drawWorkshops(this.ctx, workshops, zoom, scale, open, 0, ruin);
   }
 
   /**

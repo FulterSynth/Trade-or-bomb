@@ -23,7 +23,7 @@ export interface RuinBox {
 }
 
 /** How thick the dust over the town is at each stage (0 as left, to RUINS). */
-const DUST_ALPHA = [0, 0.16, 0.28, 0.38, 0.46, 0.5];
+const DUST_ALPHA = [0, 0.2, 0.3, 0.38, 0.46, 0.5];
 const DUST = 'rgb(134, 118, 94)';
 const CRACK = 'rgba(58, 46, 34, 0.6)';
 const STONE = '#9d958a';
