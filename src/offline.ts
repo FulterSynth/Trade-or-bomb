@@ -2,7 +2,7 @@ import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle } from './gather';
 import { accepts, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS } from './items';
 import { copyGrove, DIG_SAPLING, GROW_TREE, type Grove, logOf, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
-import { bear, birthDue, censusOf, copyFolk, couplesOf, type Folk, housingOf, newSettlers, nextChange, prune } from './folk';
+import { bear, birthDue, censusOf, copyFolk, couplesOf, type Folk, housingOf, newSettlers, nextChange, parentsOf, prune } from './folk';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, STORE_GROUND } from './stock';
@@ -187,11 +187,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const start = away.start ?? 0;
   let living = away.people;
   let adults = away.people;
+  let parents = away.people;
   let lifeAt = Infinity;
   if (folk) {
     const c = censusOf(folk, key, start);
     living = c.living;
     adults = c.adults;
+    parents = parentsOf(c);
     lifeAt = nextChange(folk, key, start);
   }
   let bornAt = start;
@@ -511,11 +513,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       const c = censusOf(folk, key, now);
       living = c.living;
       adults = c.adults;
+      parents = parentsOf(c);
       lifeAt = nextChange(folk, key, now);
     };
     if (now >= lifeAt) count();
     let born = 0;
-    if (living) born = bear(folk, bornAt, now, couplesOf(adults, housing.homes), housing.room, living);
+    if (living) born = bear(folk, bornAt, now, couplesOf(parents, housing.homes), housing.room, living);
     else {
       newSettlers(folk, now);
       born = 1;
@@ -535,7 +538,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const lifeNext = (): number => {
     if (!folk) return Infinity;
     if (!living) return bornAt;
-    const due = living < housing.room ? birthDue(folk, couplesOf(adults, housing.homes)) : Infinity;
+    const due = living < housing.room ? birthDue(folk, couplesOf(parents, housing.homes)) : Infinity;
     return Math.min(lifeAt, Math.max(due, bornAt));
   };
 

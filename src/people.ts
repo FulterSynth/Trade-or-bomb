@@ -45,6 +45,7 @@ import {
   newSettlers,
   nextId,
   palenessAt,
+  parentsOf,
   prune,
   sizeAt,
 } from './folk';
@@ -2141,7 +2142,7 @@ export class Town {
     const c = censusOf(f, this.hall.key, now);
     if (c.living) {
       const { homes, room } = this.housing();
-      if (!bear(f, from, now, couplesOf(c.adults, homes), room, c.living)) return;
+      if (!bear(f, from, now, couplesOf(parentsOf(c), homes), room, c.living)) return;
     } else newSettlers(f, now);
     prune(f, this.hall.key, now);
     this.folkDue = -Infinity;
