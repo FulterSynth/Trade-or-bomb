@@ -106,23 +106,38 @@ export function lifeOf(key: string, id: number): number {
   return Math.round(LIFE * (1 + LIFE_SPREAD * (2 * u - 1)));
 }
 
-/** How long each one listed in a record lives, worked out once (a record is counted over and over, see offline.ts). */
-const lifeCache = new WeakMap<Folk, { key: string; first: number; lives: number[] }>();
+/** How long each one listed in a record lives, and how old they are when they grow old, worked out once (a record is counted over and over, see offline.ts). */
+interface Lives {
+  key: string;
+  first: number;
+  lives: number[];
+  olds: number[];
+}
 
-function livesOf(f: Folk, key: string): number[] {
+const lifeCache = new WeakMap<Folk, Lives>();
+
+function livesOf(f: Folk, key: string): Lives {
   let c = lifeCache.get(f);
   if (!c || c.key !== key || f.first < c.first || f.first - c.first > c.lives.length) {
-    c = { key, first: f.first, lives: [] };
+    c = { key, first: f.first, lives: [], olds: [] };
     lifeCache.set(f, c);
   } else if (f.first > c.first) {
     // Those at the front were dropped (see prune).
     c.lives.splice(0, f.first - c.first);
+    c.olds.splice(0, f.first - c.first);
     c.first = f.first;
   }
-  const { lives } = c;
-  if (lives.length > f.born.length) lives.length = f.born.length;
-  for (let k = lives.length; k < f.born.length; k++) lives.push(lifeOf(key, f.first + k));
-  return lives;
+  const { lives, olds } = c;
+  if (lives.length > f.born.length) {
+    lives.length = f.born.length;
+    olds.length = f.born.length;
+  }
+  for (let k = lives.length; k < f.born.length; k++) {
+    const life = lifeOf(key, f.first + k);
+    lives.push(life);
+    olds.push(oldAge(life));
+  }
+  return c;
 }
 
 /** How many of a country are alive at `t` (server seconds), how many of them grown up or still children, and how many of the grown-ups old (they work, but have no more children). */
@@ -134,35 +149,40 @@ export interface Census {
 }
 
 export function censusOf(f: Folk, key: string, t: number): Census {
-  const lives = livesOf(f, key);
-  let adults = 0;
-  let children = 0;
-  let old = 0;
-  for (let k = 0; k < f.born.length; k++) {
-    const born = f.born[k];
-    if (born > t || t >= born + lives[k]) continue;
-    if (t - born < GROW_UP) children++;
-    else {
-      adults++;
-      if (t - born >= oldAge(lives[k])) old++;
-    }
-  }
-  return { living: adults + children, adults, children, old };
+  const { living, adults, children, old } = censusUntil(f, key, t);
+  return { living, adults, children, old };
 }
 
 /** The next moment after `t` that anyone listed is born, grows up, grows old, dies or is gone from where they lay (Infinity: none). */
-export function nextChange(f: Folk, key: string, t: number): number {
-  const lives = livesOf(f, key);
-  let next = Infinity;
+export const nextChange = (f: Folk, key: string, t: number): number => censusUntil(f, key, t).until;
+
+/**
+ * The census at `t` (server seconds) and until when it holds: the next
+ * moment anyone listed is born, grows up, grows old, dies or is gone from
+ * where they lay (Infinity: none). One look over the record for both, as a
+ * big town is counted at every change while nobody watches (offline.ts).
+ */
+export function censusUntil(f: Folk, key: string, t: number): Census & { until: number } {
+  const { lives, olds } = livesOf(f, key);
+  let adults = 0;
+  let children = 0;
+  let old = 0;
+  let until = Infinity;
   for (let k = 0; k < f.born.length; k++) {
     const born = f.born[k];
     const death = born + lives[k];
-    const old = born + oldAge(lives[k]);
+    const greys = born + olds[k];
     const at =
-      born > t ? born : born + GROW_UP > t ? born + GROW_UP : old > t ? old : death > t ? death : death + LIE > t ? death + LIE : Infinity;
-    if (at < next) next = at;
+      born > t ? born : born + GROW_UP > t ? born + GROW_UP : greys > t ? greys : death > t ? death : death + LIE > t ? death + LIE : Infinity;
+    if (at < until) until = at;
+    if (born > t || t >= death) continue;
+    if (t - born < GROW_UP) children++;
+    else {
+      adults++;
+      if (t - born >= olds[k]) old++;
+    }
   }
-  return next;
+  return { living: adults + children, adults, children, old, until };
 }
 
 /**
@@ -171,7 +191,7 @@ export function nextChange(f: Folk, key: string, t: number): number {
  * born; null while anyone lives (or is to come).
  */
 export function extinctAt(f: Folk, key: string, t: number): number | null {
-  const lives = livesOf(f, key);
+  const { lives } = livesOf(f, key);
   let last = -Infinity;
   for (let k = 0; k < f.born.length; k++) {
     const death = f.born[k] + lives[k];
@@ -183,7 +203,7 @@ export function extinctAt(f: Folk, key: string, t: number): number | null {
 
 /** Those listed from the start who are dead and gone (they lay their time), dropped from the record; true when any were. */
 export function prune(f: Folk, key: string, t: number): boolean {
-  const lives = livesOf(f, key);
+  const { lives } = livesOf(f, key);
   let n = 0;
   while (n < f.born.length - 1 && f.born[n] + lives[n] + LIE <= t) n++;
   if (!n) return false;

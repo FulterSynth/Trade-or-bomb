@@ -25,6 +25,31 @@ const SHAPES: Record<number, [number, number][]> = {
   4: [[2, 2]],
 };
 
+/** A shape of home, and how far from the town hall it stands by its north-west cell. */
+interface Shape {
+  w: number;
+  h: number;
+  far: Float64Array;
+}
+
+/** The shapes of a home for each size of household, with how far each would stand (worked out once: every place is weighed over and over, see place). */
+const SHAPED: Record<number, Shape[]> = Object.fromEntries(
+  Object.entries(SHAPES).map(([size, shapes]) => [
+    size,
+    shapes.map(([w, h]) => {
+      const far = new Float64Array(ZONE_CELLS);
+      for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
+        const ax = anchor % ZONE_SIDE;
+        const ay = (anchor - ax) / ZONE_SIDE;
+        const dx = ax - TERRITORY_RADIUS + w / 2 - 0.5;
+        const dy = ay - TERRITORY_RADIUS + h / 2 - 0.5;
+        far[anchor] = Math.hypot(dx, dy);
+      }
+      return { w, h, far };
+    }),
+  ]),
+);
+
 /** How likely each household size is, the bigger ones first. */
 const SIZES: [number, number][] = [
   [4, 1],
@@ -42,11 +67,14 @@ export function planHomes(free: Uint8Array, need: number, seed: number): HomePla
   const parts = households(need, rand);
   const open = free.slice();
   const plans: HomePlan[] = [];
+  /** The smallest home found not to fit: none as big fits later either, as plots are only ever taken. */
+  let tooBig = Infinity;
   while (parts.length) {
     const size = parts.shift()!;
-    const best = place(open, size, rand);
+    const best = size < tooBig ? place(open, size, rand) : null;
     if (!best) {
       // No room for a home this big: the household splits in two.
+      tooBig = Math.min(tooBig, size);
       if (size > 1) parts.unshift(size / 2, size / 2);
       else break;
       continue;
@@ -82,41 +110,29 @@ export function households(need: number, rand: () => number): number[] {
  * The best place for a home for `size` people: near the town hall, snug
  * against the edges of the zone and the other homes, and leaving no lone
  * plot that only the smallest home would fit on. Null when it fits nowhere.
+ * (Every place is weighed for every household, so this makes nothing it
+ * can do without: big towns plan homes over and over, see offline.ts.)
  */
 function place(open: Uint8Array, size: number, rand: () => number): HomePlan | null {
+  const shapes = SHAPED[size];
   let best: HomePlan | null = null;
   let bestScore = Infinity;
-  const isOpen = (x: number, y: number) => x >= 0 && y >= 0 && x < ZONE_SIDE && y < ZONE_SIDE && open[y * ZONE_SIDE + x] === 1;
   for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
     if (!open[anchor]) continue;
     const ax = anchor % ZONE_SIDE;
     const ay = (anchor - ax) / ZONE_SIDE;
-    for (const [w, h] of SHAPES[size]) {
-      const cells = footprint(anchor, w, h);
-      if (!cells || cells.some((i) => !open[i])) continue;
-      const inside = (x: number, y: number) => x >= ax && x < ax + w && y >= ay && y < ay + h;
+    for (const { w, h, far } of shapes) {
+      if (ax + w > ZONE_SIDE || ay + h > ZONE_SIDE || !allOpen(open, anchor, w, h)) continue;
       // The cells round it: how many are not open (snug), and how many open ones it would leave alone.
       let snug = 0;
       let lonely = 0;
-      const around: [number, number][] = [];
-      for (let x = ax; x < ax + w; x++) around.push([x, ay - 1], [x, ay + h]);
-      for (let y = ay; y < ay + h; y++) around.push([ax - 1, y], [ax + w, y]);
-      for (const [x, y] of around) {
-        if (!isOpen(x, y)) {
-          snug++;
-          continue;
-        }
-        const alone = [
-          [x + 1, y],
-          [x - 1, y],
-          [x, y + 1],
-          [x, y - 1],
-        ].every(([nx, ny]) => inside(nx, ny) || !isOpen(nx, ny));
-        if (alone) lonely++;
+      for (let k = 0; k < 2 * (w + h); k++) {
+        const x = k < 2 * w ? ax + (k >> 1) : k % 2 ? ax + w : ax - 1;
+        const y = k < 2 * w ? (k % 2 ? ay + h : ay - 1) : ay + ((k - 2 * w) >> 1);
+        if (!isOpen(open, x, y)) snug++;
+        else if (alone(open, x, y, ax, ay, w, h)) lonely++;
       }
-      const dx = ax - TERRITORY_RADIUS + w / 2 - 0.5;
-      const dy = ay - TERRITORY_RADIUS + h / 2 - 0.5;
-      const score = Math.hypot(dx, dy) + 0.9 * lonely - 0.12 * snug + 0.35 * rand();
+      const score = far[anchor] + 0.9 * lonely - 0.12 * snug + 0.35 * rand();
       if (score < bestScore) {
         bestScore = score;
         best = { anchor, w, h };
@@ -124,6 +140,27 @@ function place(open: Uint8Array, size: number, rand: () => number): HomePlan | n
     }
   }
   return best;
+}
+
+/** Whether cell (x, y) of the square is an open plot. */
+function isOpen(open: Uint8Array, x: number, y: number): boolean {
+  return x >= 0 && y >= 0 && x < ZONE_SIDE && y < ZONE_SIDE && open[y * ZONE_SIDE + x] === 1;
+}
+
+/** Whether all `w` × `h` cells from `anchor` are open plots (they lie within the square). */
+function allOpen(open: Uint8Array, anchor: number, w: number, h: number): boolean {
+  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) if (!open[anchor + r * ZONE_SIDE + c]) return false;
+  return true;
+}
+
+/** Whether the open plot (x, y) would be left alone by a home of `w` × `h` cells from (ax, ay): none of its neighbours open but those under the home. */
+function alone(open: Uint8Array, x: number, y: number, ax: number, ay: number, w: number, h: number): boolean {
+  return !beside(open, x + 1, y, ax, ay, w, h) && !beside(open, x - 1, y, ax, ay, w, h) && !beside(open, x, y + 1, ax, ay, w, h) && !beside(open, x, y - 1, ax, ay, w, h);
+}
+
+/** Whether cell (x, y) is an open plot not under a home of `w` × `h` cells from (ax, ay). */
+function beside(open: Uint8Array, x: number, y: number, ax: number, ay: number, w: number, h: number): boolean {
+  return !(x >= ax && x < ax + w && y >= ay && y < ay + h) && isOpen(open, x, y);
 }
 
 /** Small fast random numbers from a seed (mulberry32). */
