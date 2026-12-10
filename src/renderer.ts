@@ -1026,7 +1026,7 @@ export class MapRenderer {
    */
   /**
    * A town in ruins (see ruins.ts), as far as it has fallen apart (`stage`):
-   * its road past the border, then its square drawn on a canvas of its own
+   * its road past the border and its square drawn on a canvas of its own
    * and weathered there (dust, cracks, holes), laid on the map, and rubble,
    * weeds or, at the last, the remains of its walls over it. Nothing shows
    * under a living country (`living`): the land is theirs now.
@@ -1042,19 +1042,20 @@ export class MapRenderer {
     roofsOff: boolean,
     withHall: boolean,
   ): void {
-    if (ruin.ways) this.drawZones(ruin, null, zoom, scale, near, Y, false, stage, 'ways');
     const R = TERRITORY_RADIUS;
     const x0 = near(ruin.col);
     const y0 = Y(ruin.row);
     const { width, height } = this.canvas;
-    const left = Math.max(0, Math.floor(x0 - R * zoom - 2));
-    const top = Math.max(0, Math.floor(y0 - R * zoom - 2));
-    const right = Math.min(width, Math.ceil(x0 + (R + 1) * zoom + 2));
-    const bottom = Math.min(height, Math.ceil(y0 + (R + 1) * zoom + 2));
+    // Road past the border weathers with the rest of the town: it may go anywhere, so the whole map on screen is the town's canvas then.
+    const ways = !!ruin.ways?.size;
+    const left = ways ? 0 : Math.max(0, Math.floor(x0 - R * zoom - 2));
+    const top = ways ? 0 : Math.max(0, Math.floor(y0 - R * zoom - 2));
+    const right = ways ? width : Math.min(width, Math.ceil(x0 + (R + 1) * zoom + 2));
+    const bottom = ways ? height : Math.min(height, Math.ceil(y0 + (R + 1) * zoom + 2));
     if (right <= left || bottom <= top) return;
     const parts = this.ruinPartsOf(ruin, living);
     const hall = withHall && parts.hall;
-    if (!parts.zones && !hall) return;
+    if (!parts.zones && !hall && !ways) return;
     const w = right - left;
     const h = bottom - top;
     const off = this.ruinCanvas ?? document.createElement('canvas');
@@ -1071,6 +1072,7 @@ export class MapRenderer {
     this.ctx = octx;
     // Roofless from the day the roofs fall in.
     const open = roofsOff || stage >= 3;
+    if (ways) this.drawZones(ruin, null, zoom, scale, (c) => near(c) - left, (r) => Y(r) - top, false, stage, 'ways');
     if (parts.zones) this.drawZones({ ...ruin, zones: parts.zones, gather: null }, null, zoom, scale, (c) => near(c) - left, (r) => Y(r) - top, open, stage, 'square');
     const hx = x0 - left - HALF * zoom;
     const hy = y0 - top - HALF * zoom;
@@ -1233,9 +1235,8 @@ export class MapRenderer {
         if (kind === ROAD) roads.push({ x, y, sides });
         else planned.push({ x, y, sides, progress: view?.progress.get(i) ?? 0 });
       } else if (ruin) {
-        // A town in ruins: its zones, warehouses' ground too, went with its country (shops stand on, until they too are ruins); fields go back to grass.
+        // A town in ruins: its zones, warehouses' ground and fields too, went with its country (shops stand on, until they too are ruins).
         if (kind === COMMERCIAL && decay < RUINS) shops.push({ x, y, col: hall.col + dc, row: hall.row + dr });
-        else if (isField(kind) && decay <= 2) fields.push({ x, y, stage: decay < 1 ? TILLED : MARKED, progress: 0, growth: 0, units: 0, plants: 0 });
       } else if (kind === RESIDENTIAL || isHome(kind)) {
         // The zone shows under its homes too.
         plots[1].push({ x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) });
