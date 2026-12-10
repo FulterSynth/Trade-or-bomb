@@ -64,7 +64,7 @@ const LIGHTS: Record<number, string> = {
   [SNOWY_FIR]: '#f2f7f5',
 };
 const SHADOW = 'rgba(28, 52, 30, 0.2)';
-/** Boulders: grey, or sandy in the desert (body, lit top, edge), and the shade they cast. */
+/** Boulders: grey stone, or sandstone (most of the desert's) (body, lit top, edge), and the shade they cast. */
 const ROCK_LOOKS = [
   { body: '#8f8a83', top: '#b6b1a8', edge: '#4c4843', dot: '#7c776f' },
   { body: '#b09068', top: '#d0b68e', edge: '#6c5338', dot: '#9c7f5a' },
@@ -165,7 +165,7 @@ class TreePainter {
   /**
    * A boulder with its middle at (x, y), `r` from its middle to its rim, in
    * device pixels: a lumpy outline (see Rock.corners) lit from the
-   * north-west, with its shade to the south-east; sandy in the desert.
+   * north-west, with its shade to the south-east; yellowish for sandstone.
    */
   rock(rock: Rock, x: number, y: number, r: number, sandy: boolean): void {
     this.any = true;
@@ -478,11 +478,10 @@ export class TreeLayer {
         }
         if (stones > 0) {
           // Mined boulders go from the last drawn, the same for everyone.
-          const sandy = byte % CODES === 2 || byte % CODES === 5;
           const k = rocksOn(col, r, byte, rocks, grown, stones, rockList);
           for (let j = 0; j < k; j++) {
             const rock = rockList[j];
-            painter.rock(rock, (c - col0 + rock.x) * scale, (r - row0 + rock.y) * scale, rock.r * scale, sandy);
+            painter.rock(rock, (c - col0 + rock.x) * scale, (r - row0 + rock.y) * scale, rock.r * scale, rock.sand);
           }
         }
         if (plantedWood) {

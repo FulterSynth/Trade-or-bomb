@@ -31,10 +31,10 @@ import {
   WORKERS,
 } from './people';
 import { BAKE_BREAD, GRIND_WHEAT } from './work';
-import { amountOf, BREAD, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { amountOf, BREAD, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, STARVE } from './folk';
-import { rockCount, rocksLeft } from './rocks';
+import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
 import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
@@ -427,6 +427,8 @@ const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [SEED]: { icon: SEED_ICON, color: '#b0924a' },
   [WHEAT]: { icon: WHEAT_ICON, color: '#dca12a' },
   [STONE]: { icon: STONE_ICON, color: '#8b8780' },
+  [SANDSTONE]: { icon: STONE_ICON, color: '#c19a5f' },
+  [ANY_STONE]: { icon: STONE_ICON, color: '#8b8780' },
   [OAK_SAPLING]: { icon: SAPLING_ICON, color: '#5f9e46' },
   [FIR_SAPLING]: { icon: SAPLING_ICON, color: '#3f8350' },
   [PALM_SAPLING]: { icon: SAPLING_ICON, color: '#7cb94f' },
@@ -1808,10 +1810,10 @@ export class GameUi {
       const missing = need - have;
       const there = amountOf(kept, kind) + amountOf(loose, kind);
       const how =
-        kind === STONE
-          ? 'Позначте кнопкою видобутку гори чи кам’янисті місця, і робітники без робочої будівлі добудуть каміння.'
+        kind === ANY_STONE
+          ? 'Годиться і звичайний камінь, і пісковик. Позначте кнопкою видобутку гори чи кам’янисті місця, і робітники без робочої будівлі добудуть каміння.'
           : 'Позначте кнопкою видобутку дерева, і робітники без робочої будівлі їх зрубають.';
-      const none = kind === STONE ? 'Каміння в країні немає.' : 'Колод у країні немає.';
+      const none = kind === ANY_STONE ? 'Каміння в країні немає.' : 'Колод у країні немає.';
       const note =
         missing <= 0
           ? 'Усе вже тут.'
@@ -2240,11 +2242,16 @@ export class GameUi {
     }
     if (res.rocks > 0) {
       const [dc, dr] = reachAt(i);
-      const mountain = this.lookup.code(wrapCol(hall.col + dc), hall.row + dr) >= 4;
+      const col = wrapCol(hall.col + dc);
+      const code = this.lookup.code(col, hall.row + dr);
+      const mountain = code >= 4;
+      let sand = 0;
+      for (let k = 0; k < res.rocks; k++) if (rockIsSand(col, hall.row + dr, code, k)) sand++;
+      const what = sand === res.rocks ? ' (пісковик)' : sand > 0 ? ` (пісковикових ${sand}, звичайних ${res.rocks - sand})` : '';
       rows.push(
-        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[STONE].color}" aria-hidden="true">${STONE_ICON}</span>` +
-          `<div class="place-text"><strong>Валунів тут: ${res.rocks}</strong>` +
-          `<span>Один валун дає один камінь. Робітник видобуває його ${MINE_MINUTES} (над валуном видно, скільки лишилось)${res.trees > 0 ? ', коли зрубають дерева,' : ''} і ${put} камінь.${mountain ? ' У гори люди не заходять: добувають, стоячи біля краю.' : ''}${this.game.stoneReady ? '' : ' Поки сервер гри не оновлено, каміння не добувають.'}</span></div></div>`,
+        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[sand * 2 > res.rocks ? SANDSTONE : STONE].color}" aria-hidden="true">${STONE_ICON}</span>` +
+          `<div class="place-text"><strong>Валунів тут: ${res.rocks}${what}</strong>` +
+          `<span>${sand > 0 ? 'Жовтуватий пісковиковий валун дає пісковик, сірий дає звичайний камінь; будують з обох однаково.' : 'Один валун дає один камінь.'} Робітник видобуває його ${MINE_MINUTES} (над валуном видно, скільки лишилось)${res.trees > 0 ? ', коли зрубають дерева,' : ''} і ${put} камінь.${mountain ? ' У гори люди не заходять: добувають, стоячи біля краю.' : ''}${this.game.stoneReady ? '' : ' Поки сервер гри не оновлено, каміння не добувають.'}</span></div></div>`,
       );
     }
     if (res.wild) {

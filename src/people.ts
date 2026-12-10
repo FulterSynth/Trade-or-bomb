@@ -90,7 +90,7 @@ import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
-import { rocksLeft } from './rocks';
+import { rocksLeft, stoneOf } from './rocks';
 import { CLEARING, standing, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import {
   anyWay,
@@ -1371,6 +1371,14 @@ export class Town {
     return this.woodOf(dc, dr, this.treesAt(i) - 1);
   }
 
+  /** The stone the next boulder mined on a cell of the hall's reach gives (the last one lying goes first): sandstone or ordinary stone. */
+  private stoneAt(i: number): number {
+    const [dc, dr] = reachAt(i);
+    const col = wrapCol(this.hall.col + dc);
+    const row = this.hall.row + dr;
+    return stoneOf(col, row, this.code(col, row), Math.max(0, this.rocksAt(i) - 1));
+  }
+
   /** Boulders mined on a cell, the ones just mined here and not yet in the database too. */
   private minedNow(i: number): number {
     const mined = this.data.mined?.[i] ?? 0;
@@ -2022,6 +2030,11 @@ export class Town {
         mined,
         reach: this.workable().slice(),
         woodAt: this.data.woods ? (dc, dr, k) => this.woodOf(dc, dr, k) : undefined,
+        stoneAt: (dc, dr, k) => {
+          const col = wrapCol(this.hall.col + dc);
+          const row = this.hall.row + dr;
+          return stoneOf(col, row, this.code(col, row), Math.max(0, k));
+        },
         mixed: this.data.mixed === true,
         grove: this.groveOn ? this.grove : undefined,
         dug: this.groveOn ? this.awayDug() : undefined,
@@ -3085,6 +3098,7 @@ export class Town {
 
   /** Someone mined the boulder they were at: counted (by the owner's browser), and they carry the stone off to put it down. */
   private mineRock(p: Person, cell: number): void {
+    const stone = this.stoneAt(cell);
     this.mines.delete(cell);
     this.mineDone.delete(cell);
     // Counted here at once, until the database has it (a count it never took is let go first).
@@ -3095,7 +3109,7 @@ export class Town {
       cut.at = this.lastMs;
     } else this.rockCuts.set(cell, { n: 1, base: this.data.mined?.[cell] ?? 0, at: this.lastMs });
     if (this.owner) this.woods.mined?.(cell, this.rawRocks[cell]);
-    p.load = STONE;
+    p.load = stone;
     if (this.marks?.[cell] === STONE && this.rocksAt(cell) <= 0) this.markDone(cell);
     this.think(p);
   }

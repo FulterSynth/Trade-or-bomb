@@ -104,6 +104,8 @@ export interface Away {
    * and homes are of no wood.
    */
   woodAt?: (dc: number, dr: number, k: number) => number;
+  /** The stone the k-th boulder (from 0) on the cell at (dc, dr) from the town hall gives (the last one lying is mined first): sandstone or ordinary stone. Ordinary stone for all when left out. */
+  stoneAt?: (dc: number, dr: number, k: number) => number;
   /** Whether a warehouse's cells take things of several kinds together (the server keeps such cells); each holds one kind otherwise. */
   mixed?: boolean;
   /** What the foresters planted round the hall, and the saplings dug from the wild trees on each cell of its reach; without them nobody plants or digs (the server keeps no grove). */
@@ -238,6 +240,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** Nothing is put down where trees stand (planted ones too) or boulders lie. */
   const blocks = (i: number) => trees(i) + rocks(i) + planted(i);
   /** The log the next tree felled on a cell of the hall's reach gives. */
+  const stoneAt = (i: number) => {
+    if (!away.stoneAt) return STONE;
+    const [dc, dr] = reachAt(i);
+    return away.stoneAt(dc, dr, rocks(i) - 1);
+  };
   const woodAt = (i: number) => {
     if (!away.woodAt) return LOG;
     const [dc, dr] = reachAt(i);
@@ -882,7 +889,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (best < 0) break;
         // From past the border too: they carry it home, onto open ground of the country.
         const kind = gather![best];
-        const thing = kind === LOG ? woodAt(best) : kind;
+        const thing = kind === LOG ? woodAt(best) : kind === STONE ? stoneAt(best) : kind;
         const [x, y] = reachMiddle(best);
         const to = stock.dropNear(x, y, thing, blocks, (i) => i !== best);
         if (to < 0) break;
