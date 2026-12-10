@@ -4,7 +4,7 @@ import { ZONE_CELLS, ZONE_SIDE } from './zones';
 
 // Things people make and carry: logs of three woods (oak, fir and palm, as
 // the trees they were felled from), saplings of those trees (to plant, see
-// grove.ts), seed, sheaves of wheat, stone, sacks of flour and loaves of bread. A
+// grove.ts), seed, sheaves of wheat, stone (ordinary and sandstone), sacks of flour and loaves of bread. A
 // person carries one at a time. Each cell of a hall's square holds up to
 // STACK things, each in a place of its own: on a warehouse's ground in rows,
 // of any kinds together (once the server keeps such cells, see
@@ -31,8 +31,10 @@ export const PALM_SAPLING = 9;
 /** Sacks of flour (a mill grinds them of sheaves of wheat) and loaves of bread (a bakery bakes them of flour). */
 export const FLOUR = 10;
 export const BREAD = 11;
+/** Sandstone: what most boulders in the desert give (see rocks.ts); it builds as stone does. */
+export const SANDSTONE = 12;
 /** The kinds this version knows, in the order the windows list them. */
-export const KNOWN_ITEMS = [LOG, FIR_LOG, PALM_LOG, STONE, SEED, WHEAT, FLOUR, BREAD, OAK_SAPLING, FIR_SAPLING, PALM_SAPLING];
+export const KNOWN_ITEMS = [LOG, FIR_LOG, PALM_LOG, STONE, SANDSTONE, SEED, WHEAT, FLOUR, BREAD, OAK_SAPLING, FIR_SAPLING, PALM_SAPLING];
 /** Logs, by wood: oak (from broadleaf trees), fir and palm. */
 export const WOODS = [LOG, FIR_LOG, PALM_LOG];
 export const isWood = (kind: number) => kind === LOG || kind === FIR_LOG || kind === PALM_LOG;
@@ -49,13 +51,18 @@ export const woodIndex = (kind: number) => WOODS.indexOf(kind) + 1 || SAPLINGS.i
 export const WOOD = 16;
 /** Likewise a sapling of any wood: what a forester fetches to plant (see grove.ts). */
 export const SAPLING = 17;
+/** Likewise a stone of any rock, ordinary or sandstone: what buildings take besides logs. */
+export const ANY_STONE = 18;
+/** Stones, by rock: ordinary and sandstone. */
+export const STONES = [STONE, SANDSTONE];
+export const isStone = (kind: number) => kind === STONE || kind === SANDSTONE;
 /** Whether a thing of `kind` is what `want` asks for (a kind of thing, WOOD or SAPLING). */
 export const accepts = (want: number, kind: number) =>
-  kind > 0 && (want === WOOD ? isWood(kind) : want === SAPLING ? isSapling(kind) : kind === want);
-/** How many of what `want` asks for a count per kind holds (for WOOD, logs of every wood; for SAPLING, saplings of every wood). */
+  kind > 0 && (want === WOOD ? isWood(kind) : want === SAPLING ? isSapling(kind) : want === ANY_STONE ? isStone(kind) : kind === want);
+/** How many of what `want` asks for a count per kind holds (for WOOD, logs of every wood; for SAPLING, saplings of every wood; for ANY_STONE, stones of every rock). */
 export const amountOf = (counts: readonly (number | undefined)[], want: number) =>
-  want === WOOD || want === SAPLING
-    ? (want === WOOD ? WOODS : SAPLINGS).reduce((n, kind) => n + (counts[kind] ?? 0), 0)
+  want === WOOD || want === SAPLING || want === ANY_STONE
+    ? (want === WOOD ? WOODS : want === SAPLING ? SAPLINGS : STONES).reduce((n, kind) => n + (counts[kind] ?? 0), 0)
     : (counts[want] ?? 0);
 /** What a mill and a bakery take in (a sheaf of wheat, a sack of flour) and what they make of it (a sack of flour, a loaf of bread), one for one. */
 export const WORKSHOP_INPUT = { mill: WHEAT, bakery: FLOUR } as const;
@@ -132,6 +139,8 @@ export const ITEM_NAMES: Record<number, { one: string; few: string; many: string
   [SEED]: { one: 'насінина', few: 'насінини', many: 'насінин' },
   [WHEAT]: { one: 'сніп пшениці', few: 'снопи пшениці', many: 'снопів пшениці' },
   [STONE]: { one: 'камінь', few: 'камені', many: 'каменів' },
+  [SANDSTONE]: { one: 'пісковик', few: 'пісковики', many: 'пісковиків' },
+  [ANY_STONE]: { one: 'камінь', few: 'камені', many: 'каменів' },
   [OAK_SAPLING]: { one: 'саджанець дуба', few: 'саджанці дуба', many: 'саджанців дуба' },
   [FIR_SAPLING]: { one: 'саджанець ялини', few: 'саджанці ялини', many: 'саджанців ялини' },
   [PALM_SAPLING]: { one: 'саджанець пальми', few: 'саджанці пальми', many: 'саджанців пальми' },
@@ -148,6 +157,8 @@ export const ITEM_TITLES: Record<number, string> = {
   [SEED]: 'Насіння',
   [WHEAT]: 'Пшениця',
   [STONE]: 'Каміння',
+  [SANDSTONE]: 'Пісковик',
+  [ANY_STONE]: 'Каміння',
   [OAK_SAPLING]: 'Саджанці дуба',
   [FIR_SAPLING]: 'Саджанці ялини',
   [PALM_SAPLING]: 'Саджанці пальми',

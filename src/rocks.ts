@@ -1,4 +1,5 @@
 import { CODES } from './config';
+import { SANDSTONE, STONE } from './items';
 import { CLEARING, hash, noise, type Tree, treesOn, unit, wildWheat } from './trees';
 
 // Stone: boulders lying about on a cell, the same for everyone, worked out
@@ -9,6 +10,10 @@ import { CLEARING, hash, noise, type Tree, treesOn, unit, wildWheat } from './tr
 // boulder gives one stone and is gone once mined, for everyone. Within a
 // country they go where it marks anything, as wild wheat does, and from the
 // cleared ground round its town hall.
+//
+// In the desert (flat or mountain) most boulders are sandstone, yellowish,
+// and give sandstone; now and then one is ordinary grey stone. Which is
+// which is worked out per boulder, the same for everyone.
 
 /** Most boulders a cell holds (the database keeps up to 9 mined a cell). */
 export const MAX_ROCKS = 4;
@@ -50,6 +55,24 @@ export function rocksLeft(rocks: number, dc: number, dr: number, zoned: boolean,
   return Math.max(0, rocks - mined);
 }
 
+/** Share of the desert's boulders that are sandstone (the rest are ordinary stone). */
+export const SAND_SHARE = 0.8;
+
+/** Whether the k-th boulder (from 0) of a cell with land `code` (see CODES) is sandstone: most in the desert, none elsewhere. */
+export function rockIsSand(col: number, row: number, code: number, k: number): boolean {
+  return (code === 2 || code === 5) && unit(hash(col, row, 233 + k)) < SAND_SHARE;
+}
+
+/** The stone the k-th boulder of a cell gives: sandstone or ordinary stone. */
+export const stoneOf = (col: number, row: number, code: number, k: number) => (rockIsSand(col, row, code, k) ? SANDSTONE : STONE);
+
+/** Bits of the boulders of a cell that are sandstone (bit k: the k-th boulder, see rockIsSand). */
+export function sandMask(col: number, row: number, code: number, rocks: number): number {
+  let m = 0;
+  for (let k = 0; k < rocks; k++) if (rockIsSand(col, row, code, k)) m |= 1 << k;
+  return m;
+}
+
 /** A boulder on a cell: its middle (0–1 across the cell), its size (cells from its middle to its rim), turn (radians), and how far out each corner of its outline is (shares of its size). */
 export interface Rock {
   x: number;
@@ -57,6 +80,8 @@ export interface Rock {
   r: number;
   turn: number;
   corners: number[];
+  /** Sandstone (yellowish) rather than ordinary grey stone. */
+  sand: boolean;
 }
 
 /** Corners of a boulder's outline. */
@@ -103,12 +128,13 @@ export function rocksOn(col: number, row: number, byte: number, rocks: number, g
   for (let k = 0; k < n; k++) {
     const s = order[k];
     const [x, y] = spotOf(col, row, s, flip, turn);
-    const rock = out[k] ?? (out[k] = { x: 0, y: 0, r: 0, turn: 0, corners: new Array<number>(ROCK_CORNERS).fill(1) });
+    const rock = out[k] ?? (out[k] = { x: 0, y: 0, r: 0, turn: 0, corners: new Array<number>(ROCK_CORNERS).fill(1), sand: false });
     rock.x = x;
     rock.y = y;
     const size = (hash(col, row, 197 + s) & 255) / 255;
     rock.r = mountain ? 0.13 + 0.07 * size : 0.085 + 0.05 * size;
     rock.turn = unit(hash(col, row, 191 + s)) * Math.PI * 2;
+    rock.sand = rockIsSand(col, row, byte % CODES, k);
     for (let c = 0; c < ROCK_CORNERS; c++) rock.corners[c] = 0.72 + 0.28 * unit(hash(col, row, 211 + s * ROCK_CORNERS + c));
   }
   return n;

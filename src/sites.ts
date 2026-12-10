@@ -1,5 +1,5 @@
 import { planHomes } from './homes';
-import { STONE, WOOD, WOODS } from './items';
+import { ANY_STONE, WOOD, WOODS } from './items';
 import { cellAt } from './routes';
 import { BUILD_CELL, BUILD_ROAD, MAX_CREW, SOW_FIELD, TILL_FIELD } from './work';
 import {
@@ -45,20 +45,20 @@ export type SiteKind = 'home' | WorkKind | 'field' | 'sow' | 'road' | 'clear';
 export const COSTS: Record<WorkKind, [number, number][]> = {
   farm: [
     [WOOD, 4],
-    [STONE, 2],
+    [ANY_STONE, 2],
   ],
   sawmill: [
     [WOOD, 2],
-    [STONE, 2],
+    [ANY_STONE, 2],
   ],
   // A mill is a tower of stone; a bakery a house round its oven.
   mill: [
     [WOOD, 1],
-    [STONE, 3],
+    [ANY_STONE, 3],
   ],
   bakery: [
     [WOOD, 2],
-    [STONE, 2],
+    [ANY_STONE, 2],
   ],
 };
 

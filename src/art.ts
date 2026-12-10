@@ -1,6 +1,6 @@
 import { bedOf, farmBox, HALL_TABLE, homeBox, type Point, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
 import { hexToRgb } from './colors';
-import { BREAD, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SEED, STACK, STONE, WHEAT } from './items';
+import { BREAD, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STACK, STONE, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -1802,6 +1802,8 @@ const LOG_LOOK = { fill: '#8a5a34', edge: '#5c3b22', detail: '#e7c48d' };
 const SEED_LOOK = { fill: '#d8b765', edge: '#8a6526', detail: '#f3e2a6' };
 const WHEAT_LOOK = { fill: '#e8c35a', edge: '#a8842c', detail: '#9a6f1e' };
 const STONE_LOOK = { fill: '#b3aea6', edge: '#625d57', detail: '#dcd7ce' };
+/** A block of sandstone: yellowish, as the desert's boulders. */
+const SANDSTONE_LOOK = { fill: '#d4b27c', edge: '#7c5d34', detail: '#ecd6a8' };
 const FIR_LOOK = { fill: '#b8733c', edge: '#7a4420', detail: '#f6e3ae' };
 const PALM_LOOK = { fill: '#9d9479', edge: '#5f5847', detail: '#dccf9f' };
 /** Saplings: leaves in the green of their tree, over a ball of earth. */
@@ -1811,7 +1813,7 @@ const PALM_SAPLING_LOOK = { fill: '#8cc85f', edge: '#4f8034', detail: '#8a6542' 
 /** A sack of flour: pale linen tied at the neck; a loaf of bread: a golden crust with cuts across it. */
 const FLOUR_LOOK = { fill: '#f1ead8', edge: '#9c8f74', detail: '#c9b994' };
 const BREAD_LOOK = { fill: '#c9813a', edge: '#7d4a1d', detail: '#f0c98a' };
-const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK];
+const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK];
 /** Which of LOOKS a kind of thing has. */
 const lookIndex = (kind: number) =>
   kind === SEED
@@ -1834,7 +1836,9 @@ const lookIndex = (kind: number) =>
                     ? 9
                     : kind === BREAD
                       ? 10
-                      : 0;
+                      : kind === SANDSTONE
+                        ? 11
+                        : 0;
 const lookOf = (kind: number) => LOOKS[lookIndex(kind)];
 
 /** A block of stone: `w` long and `h` wide with its corners knocked off, its middle at (x, y), turned by `angle`. */
@@ -1965,10 +1969,11 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     if (it.kind === SEED) grains(bodies[1], it.x, it.y, it.angle, u);
     else if (it.kind === FLOUR) sack(bodies[9], details[9], it.x, it.y, it.angle, u);
     else if (it.kind === BREAD) loaf(bodies[10], details[10], it.x, it.y, ux, uy, u);
-    else if (it.kind === STONE) {
-      // A block of stone, its top lit whichever way it lies.
-      block(bodies[3], it.x, it.y, it.angle, 0.22 * u, 0.15 * u);
-      block(details[3], it.x - 0.012 * u, it.y - 0.016 * u, it.angle, 0.13 * u, 0.07 * u);
+    else if (isStone(it.kind)) {
+      // A block of stone (or sandstone), its top lit whichever way it lies.
+      const k = lookIndex(it.kind);
+      block(bodies[k], it.x, it.y, it.angle, 0.22 * u, 0.15 * u);
+      block(details[k], it.x - 0.012 * u, it.y - 0.016 * u, it.angle, 0.13 * u, 0.07 * u);
     } else if (isSapling(it.kind)) {
       // A sapling lying down: a tuft of leaves and the ball of earth round its roots.
       const k = lookIndex(it.kind);
@@ -2188,6 +2193,8 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const bands = new Path2D();
   const stones = new Path2D();
   const stoneTops = new Path2D();
+  const sandstones = new Path2D();
+  const sandstoneTops = new Path2D();
   // Saplings carried, by wood: oak, fir, palm.
   const saplings = [OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK];
   const leaves = saplings.map(() => new Path2D());
@@ -2220,10 +2227,11 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     else if (p.load === WHEAT) {
       roundRect(sheaves, p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
       bands.rect(p.x - 0.1 * s, y - 1.15 * s, 0.2 * s, 0.62 * s);
-    } else if (p.load === STONE) {
-      // A block of stone carried on the shoulder.
-      block(stones, p.x + 0.3 * s, y - 0.95 * s, 0, 1.7 * s, 1.15 * s);
-      block(stoneTops, p.x + 0.2 * s, y - 1.08 * s, 0, 1.0 * s, 0.5 * s);
+    } else if (isStone(p.load)) {
+      // A block of stone (or sandstone) carried on the shoulder.
+      const sand = p.load === SANDSTONE;
+      block(sand ? sandstones : stones, p.x + 0.3 * s, y - 0.95 * s, 0, 1.7 * s, 1.15 * s);
+      block(sand ? sandstoneTops : stoneTops, p.x + 0.2 * s, y - 1.08 * s, 0, 1.0 * s, 0.5 * s);
     } else if (isWood(p.load)) {
       const k = p.load === FIR_LOG ? 1 : p.load === PALM_LOG ? 2 : 0;
       roundRect(logs[k], p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
@@ -2286,6 +2294,12 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.stroke(stones);
   ctx.fillStyle = STONE_LOOK.detail;
   ctx.fill(stoneTops);
+  ctx.strokeStyle = SANDSTONE_LOOK.edge;
+  ctx.fillStyle = SANDSTONE_LOOK.fill;
+  ctx.fill(sandstones);
+  ctx.stroke(sandstones);
+  ctx.fillStyle = SANDSTONE_LOOK.detail;
+  ctx.fill(sandstoneTops);
   saplings.forEach((look, k) => {
     ctx.strokeStyle = look.edge;
     ctx.fillStyle = look.fill;

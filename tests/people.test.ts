@@ -22,7 +22,7 @@ import {
   WORKERS,
 } from '../src/people';
 import { CLEARING } from '../src/trees';
-import { type Items, LOG, noItems, setThings, STONE, WOOD } from '../src/items';
+import { ANY_STONE, type Items, LOG, noItems, setThings, STONE, WOOD } from '../src/items';
 import { materialsOf } from '../src/sites';
 import { cellAt, cellIndex, cellOfPoint, DOORS, doorSide, groundOf } from '../src/routes';
 import {
@@ -88,8 +88,8 @@ const SUPPLIES = lying([LOG, 9, -4, 1], [LOG, 9, -4, 2], [STONE, 9, -4, 3]);
 /** The things a building takes, already lying on its cells (as its builders would have brought them). */
 function onSite(kind: 'home' | 'farm' | 'sawmill', anchor: number, w: number, h: number, items = noItems()): Items {
   materialsOf(kind, w, h).forEach((thing, k) => {
-    // Logs of any wood: oak ones here.
-    if (thing) setThings(items, footprint(anchor, w, h)![k], thing === WOOD ? LOG : thing, 1);
+    // Logs of any wood: oak ones here; stone of any rock: ordinary stone here.
+    if (thing) setThings(items, footprint(anchor, w, h)![k], thing === WOOD ? LOG : thing === ANY_STONE ? STONE : thing, 1);
   });
   return items;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { REACH_CELLS } from '../src/gather';
-import { BREAD, FLOUR, type Items, LOG, noItems, setThings, STONE, totalOf, WHEAT } from '../src/items';
+import { ANY_STONE, BREAD, FLOUR, type Items, LOG, noItems, setThings, totalOf, WHEAT } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
@@ -85,7 +85,7 @@ describe('mills and bakeries on the map', () => {
   it('are built of logs and stone, a thing a cell', () => {
     expect(COSTS.mill.reduce((n, [, k]) => n + k, 0)).toBe(4);
     expect(COSTS.bakery.reduce((n, [, k]) => n + k, 0)).toBe(4);
-    expect(materialsOf('mill', 2, 2).filter((k) => k === STONE)).toHaveLength(3);
+    expect(materialsOf('mill', 2, 2).filter((k) => k === ANY_STONE)).toHaveLength(3);
     const zones = applyWorkshop(null, hall, 1003, 501, FLAT, 'mill')!;
     const sites = planSites(zones, layoutOf(zones), 0, () => false, () => 0, 1);
     const site = sites.find((s) => s.kind === 'mill')!;
