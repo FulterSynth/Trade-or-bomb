@@ -14,7 +14,7 @@ export interface Box {
 
 /** A building on a hall's grid, as far as walls and doors go: its north-west cell (relative to the hall's centre cell) and its size in cells. */
 export interface Footprint {
-  kind: 'home' | 'shop' | 'farm' | 'sawmill' | 'mill' | 'bakery';
+  kind: 'home' | 'shop' | 'farm' | 'sawmill' | 'mill' | 'bakery' | 'port';
   dc: number;
   dr: number;
   w: number;
@@ -31,6 +31,8 @@ export const SHOP_BOX: Box = { x: 0.14, y: 0.15, w: 0.72, h: 0.6 };
 export const farmBox = (w: number, h: number): Box => ({ x: 0.12, y: 0.12, w: w - 0.24, h: h - 0.42 });
 /** The shed of a sawmill (2 × 2 cells), with its log yard in front, on the south side. */
 export const SAWMILL_BOX: Box = { x: 0.14, y: 0.12, w: 1.72, h: 1.2 };
+/** The fishers' hut on a port's deck (4 × 2 cells lying wide, 2 × 4 tall), its door to the south onto the deck. */
+export const portBox = (w: number, h: number): Box => (w > h ? { x: 1.35, y: 0.18, w: 1.3, h: 0.9 } : { x: 0.35, y: 1.3, w: 1.3, h: 0.9 });
 /** The dark side shown below a building, part of the room it takes. */
 export const BUILDING_EDGE = 0.08;
 /** The town hall building on its stone square, in cells from its centre cell's corner. */
@@ -43,6 +45,7 @@ const TABLE_CLEAR = TABLE_RADIUS + 0.14;
 /** The walls of a building. */
 export function boxOf(b: Footprint): Box {
   if (b.kind === 'sawmill' || b.kind === 'mill' || b.kind === 'bakery') return SAWMILL_BOX;
+  if (b.kind === 'port') return portBox(b.w, b.h);
   return b.kind === 'shop' ? SHOP_BOX : b.kind === 'farm' ? farmBox(b.w, b.h) : homeBox(b.w, b.h);
 }
 

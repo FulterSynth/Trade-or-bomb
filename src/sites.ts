@@ -41,7 +41,7 @@ import {
 
 export type SiteKind = 'home' | WorkKind | 'field' | 'sow' | 'road' | 'clear';
 
-/** What a farm, a sawmill, a mill and a bakery take to build: kinds of things (WOOD: logs of any wood) and how many. A home takes a log a cell (see costOf). */
+/** What a farm, a sawmill, a mill, a bakery and a port take to build: kinds of things (WOOD: logs of any wood) and how many. A home takes a log a cell (see costOf). */
 export const COSTS: Record<WorkKind, [number, number][]> = {
   farm: [
     [WOOD, 4],
@@ -58,6 +58,11 @@ export const COSTS: Record<WorkKind, [number, number][]> = {
   ],
   bakery: [
     [WOOD, 2],
+    [ANY_STONE, 2],
+  ],
+  // A port is a deck of logs on piles, its hut on a footing of stone.
+  port: [
+    [WOOD, 6],
     [ANY_STONE, 2],
   ],
 };
@@ -202,6 +207,8 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
       return [{ index: site.anchor, from: MILL_PLAN, to: MILL }];
     case 'bakery':
       return [{ index: site.anchor, from: BAKERY_PLAN, to: BAKERY }];
+    case 'port':
+      return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 2 }];
     case 'road':
       return [{ index: site.anchor, from: ROAD_PLAN, to: ROAD }];
     case 'home':

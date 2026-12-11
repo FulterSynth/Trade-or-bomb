@@ -1,6 +1,6 @@
-import { bedOf, farmBox, HALL_TABLE, homeBox, type Point, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
+import { bedOf, farmBox, HALL_TABLE, homeBox, type Point, portBox, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
 import { hexToRgb } from './colors';
-import { BREAD, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STACK, STONE, WHEAT } from './items';
+import { BREAD, FISH, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STACK, STONE, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -1278,11 +1278,13 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
   }
 }
 
-/** A mill or a bakery on screen: its north-west corner in device pixels, which it is, and `progress` while it is being built (0–1), or -1 once it stands. */
+/** A mill, a bakery or a port on screen: its north-west corner in device pixels, which it is, its cells across and down, and `progress` while it is being built (0–1), or -1 once it stands. */
 export interface WorkshopSpot {
   x: number;
   y: number;
-  kind: 'mill' | 'bakery';
+  kind: 'mill' | 'bakery' | 'port';
+  w: number;
+  h: number;
   progress: number;
 }
 
@@ -1296,8 +1298,10 @@ export interface WorkshopSpot {
  * `time` (seconds) turns the sails and puffs the smoke; `cold` (nobody
  * left to bake) puts the fire out.
  */
-export function drawWorkshops(ctx: CanvasRenderingContext2D, shops: WorkshopSpot[], cell: number, scale: number, open: boolean, time: number, cold = false): void {
-  if (!shops.length) return;
+export function drawWorkshops(ctx: CanvasRenderingContext2D, all: WorkshopSpot[], cell: number, scale: number, open: boolean, time: number, cold = false): void {
+  if (!all.length) return;
+  drawPorts(ctx, all.filter((m) => m.kind === 'port'), cell, scale, open);
+  const shops = all.filter((m) => m.kind !== 'port');
   const u = cell;
   const far = cell < 10 * scale;
   const b = SAWMILL_BOX;
@@ -1514,6 +1518,180 @@ export function drawWorkshops(ctx: CanvasRenderingContext2D, shops: WorkshopSpot
     ctx.stroke(crust);
     ctx.strokeStyle = BREAD_LOOK.detail;
     ctx.stroke(cuts);
+  }
+}
+
+/**
+ * Ports on the water by the shore, 4 × 2 or 2 × 4 cells: a deck of planks
+ * laid across its length on piles, and on it the fishers' hut under a
+ * slate-blue roof, its door to the south; a net hung out to dry and a rod
+ * over the side. Being built, the piles stand and the planks go down as the
+ * work goes on. With `open` the hut's roof is off: its floor, a bench and
+ * baskets of fish.
+ */
+function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: number, scale: number, open: boolean): void {
+  if (!ports.length) return;
+  const u = cell;
+  const far = cell < 10 * scale;
+  const line = Math.max(1, 0.025 * u);
+  const inset = 0.06 * u;
+  for (const p of ports) {
+    const wide = p.w > p.h;
+    const x0 = p.x + inset;
+    const y0 = p.y + inset;
+    const dw = p.w * u - 2 * inset;
+    const dh = p.h * u - 2 * inset;
+    // The piles under the deck, at its corners and along its sides.
+    const piles = new Path2D();
+    const pr = 0.07 * u;
+    for (let k = 0; k <= p.w; k++) {
+      for (const yy of [y0 + pr, y0 + dh - pr]) {
+        const xx = Math.min(x0 + dw - pr, Math.max(x0 + pr, p.x + k * u));
+        piles.moveTo(xx + pr, yy);
+        piles.arc(xx, yy, pr, 0, Math.PI * 2);
+      }
+    }
+    for (let k = 1; k < p.h; k++) {
+      for (const xx of [x0 + pr, x0 + dw - pr]) {
+        const yy = p.y + k * u;
+        piles.moveTo(xx + pr, yy);
+        piles.arc(xx, yy, pr, 0, Math.PI * 2);
+      }
+    }
+    if (p.progress >= 0) {
+      // Being built: the piles in the water, the planks laid so far, the deck's outline dashed.
+      ctx.fillStyle = 'rgba(30, 50, 70, 0.25)';
+      ctx.fillRect(x0, y0 + 0.05 * u, dw, dh);
+      if (p.progress > 0) {
+        ctx.fillStyle = 'rgba(167, 123, 76, 0.85)';
+        if (wide) ctx.fillRect(x0, y0, dw * p.progress, dh);
+        else ctx.fillRect(x0, y0, dw, dh * p.progress);
+      }
+      ctx.fillStyle = '#5c3b22';
+      ctx.fill(piles);
+      ctx.lineWidth = Math.max(scale, 0.05 * u);
+      ctx.strokeStyle = '#6b4a2b';
+      ctx.setLineDash([0.1 * u, 0.07 * u]);
+      ctx.strokeRect(x0, y0, dw, dh);
+      ctx.setLineDash([]);
+      if (!far && p.progress > 0) {
+        ctx.fillStyle = 'rgba(40, 50, 60, 0.25)';
+        ctx.fillRect(x0, p.y + 0.03 * u, dw, 0.07 * u);
+        ctx.fillStyle = '#45a85a';
+        ctx.fillRect(x0, p.y + 0.03 * u, dw * p.progress, 0.07 * u);
+      }
+      continue;
+    }
+    const hut = portBox(p.w, p.h);
+    const hx = p.x + hut.x * u;
+    const hy = p.y + hut.y * u;
+    const hw = hut.w * u;
+    const hh = hut.h * u;
+    // The deck's shadow on the water, then the deck.
+    ctx.fillStyle = 'rgba(20, 40, 60, 0.3)';
+    ctx.fillRect(x0 + 0.04 * u, y0 + 0.08 * u, dw, dh);
+    ctx.fillStyle = '#a77b4c';
+    ctx.fillRect(x0, y0, dw, dh);
+    if (far) {
+      ctx.fillStyle = '#3f6e8c';
+      ctx.fillRect(hx, hy, hw, hh);
+      continue;
+    }
+    // Planks across the deck's length, their seams darker.
+    ctx.strokeStyle = 'rgba(92, 59, 34, 0.55)';
+    ctx.lineWidth = line;
+    ctx.beginPath();
+    const plank = 0.16 * u;
+    if (wide) for (let xx = x0 + plank; xx < x0 + dw - 0.02 * u; xx += plank) ctx.moveTo(xx, y0), ctx.lineTo(xx, y0 + dh);
+    else for (let yy = y0 + plank; yy < y0 + dh - 0.02 * u; yy += plank) ctx.moveTo(x0, yy), ctx.lineTo(x0 + dw, yy);
+    ctx.stroke();
+    ctx.fillStyle = '#5c3b22';
+    ctx.fill(piles);
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = Math.max(1, 0.04 * u);
+    ctx.strokeRect(x0, y0, dw, dh);
+    // A net hung out to dry on the deck, and a rod over the side with its line in the water.
+    const nx = wide ? x0 + 0.2 * u : x0 + 0.25 * u;
+    const ny = wide ? y0 + 0.25 * u : y0 + 0.2 * u;
+    const ns = 0.55 * u;
+    ctx.fillStyle = 'rgba(214, 196, 150, 0.5)';
+    ctx.fillRect(nx, ny, ns, ns * 0.8);
+    ctx.strokeStyle = 'rgba(110, 90, 60, 0.8)';
+    ctx.lineWidth = Math.max(1, 0.015 * u);
+    ctx.beginPath();
+    for (let t = 0; t <= 4; t++) {
+      ctx.moveTo(nx + (ns * t) / 4, ny);
+      ctx.lineTo(nx + (ns * t) / 4, ny + ns * 0.8);
+      ctx.moveTo(nx, ny + (ns * 0.8 * t) / 4);
+      ctx.lineTo(nx + ns, ny + (ns * 0.8 * t) / 4);
+    }
+    ctx.stroke();
+    const rx = x0 + dw - 0.2 * u;
+    const ry = y0 + dh - 0.25 * u;
+    ctx.strokeStyle = '#5c3b22';
+    ctx.lineWidth = Math.max(1, 0.035 * u);
+    ctx.beginPath();
+    ctx.moveTo(rx - 0.3 * u, ry - 0.05 * u);
+    ctx.lineTo(rx + 0.35 * u, ry + 0.25 * u);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(240, 244, 248, 0.85)';
+    ctx.lineWidth = Math.max(1, 0.012 * u);
+    ctx.beginPath();
+    ctx.moveTo(rx + 0.35 * u, ry + 0.25 * u);
+    ctx.lineTo(rx + 0.35 * u, ry + 0.45 * u);
+    ctx.stroke();
+    // The hut: its dark south side, then its roof (or, open, its inside).
+    ctx.fillStyle = '#284a5e';
+    ctx.fillRect(hx, hy + 0.08 * u, hw, hh);
+    if (open) {
+      const wall = 0.06 * u;
+      ctx.fillStyle = '#6b4a2b';
+      ctx.fillRect(hx, hy, hw, hh);
+      ctx.fillStyle = '#d9c3a0';
+      ctx.fillRect(hx + wall, hy + wall, hw - 2 * wall, hh - 2 * wall);
+      ctx.fillRect(hx + hw / 2 - 0.15 * u, hy + hh - wall - 1, 0.3 * u, wall + 2);
+      // A bench along the back wall and two baskets of fish.
+      ctx.fillStyle = '#8a5a34';
+      ctx.fillRect(hx + wall + 0.05 * u, hy + wall + 0.04 * u, hw - 2 * wall - 0.1 * u, 0.14 * u);
+      for (const k of [0, 1]) {
+        const bx = hx + hw * (0.3 + 0.4 * k);
+        const by = hy + hh * 0.62;
+        ctx.fillStyle = '#b38a52';
+        ctx.beginPath();
+        ctx.arc(bx, by, 0.12 * u, 0, Math.PI * 2);
+        ctx.fill();
+        const body = new Path2D();
+        const tail = new Path2D();
+        fish(body, tail, bx, by, 1, 0, 0.7 * u);
+        ctx.fillStyle = FISH_LOOK.fill;
+        ctx.fill(body);
+        ctx.fill(tail);
+      }
+      continue;
+    }
+    ctx.fillStyle = '#4b7d9b';
+    ctx.fillRect(hx, hy, hw, hh / 2);
+    ctx.fillStyle = '#3a6681';
+    ctx.fillRect(hx, hy + hh / 2, hw, hh / 2);
+    ctx.strokeStyle = 'rgba(20, 40, 55, 0.3)';
+    ctx.lineWidth = line;
+    ctx.beginPath();
+    for (let bx = hx + 0.13 * u; bx < hx + hw - 0.05 * u; bx += 0.13 * u) ctx.moveTo(bx, hy), ctx.lineTo(bx, hy + hh);
+    ctx.stroke();
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = Math.max(1, 0.05 * u);
+    ctx.strokeRect(hx, hy, hw, hh);
+    ctx.beginPath();
+    ctx.moveTo(hx, hy + hh / 2);
+    ctx.lineTo(hx + hw, hy + hh / 2);
+    ctx.stroke();
+    // The door onto the deck.
+    const dx = hx + hw / 2 - 0.15 * u;
+    ctx.fillStyle = '#5c3b22';
+    ctx.fillRect(dx, hy + hh, 0.3 * u, 0.1 * u);
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = line;
+    ctx.strokeRect(dx, hy + hh, 0.3 * u, 0.1 * u);
   }
 }
 
@@ -1813,7 +1991,9 @@ const PALM_SAPLING_LOOK = { fill: '#8cc85f', edge: '#4f8034', detail: '#8a6542' 
 /** A sack of flour: pale linen tied at the neck; a loaf of bread: a golden crust with cuts across it. */
 const FLOUR_LOOK = { fill: '#f1ead8', edge: '#9c8f74', detail: '#c9b994' };
 const BREAD_LOOK = { fill: '#c9813a', edge: '#7d4a1d', detail: '#f0c98a' };
-const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK];
+/** A fish: silver-blue with a darker back, its tail darker still. */
+const FISH_LOOK = { fill: '#9bb4c4', edge: '#4d6a7c', detail: '#5f7f93' };
+const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK];
 /** Which of LOOKS a kind of thing has. */
 const lookIndex = (kind: number) =>
   kind === SEED
@@ -1838,7 +2018,9 @@ const lookIndex = (kind: number) =>
                       ? 10
                       : kind === SANDSTONE
                         ? 11
-                        : 0;
+                        : kind === FISH
+                          ? 12
+                          : 0;
 const lookOf = (kind: number) => LOOKS[lookIndex(kind)];
 
 /** A block of stone: `w` long and `h` wide with its corners knocked off, its middle at (x, y), turned by `angle`. */
@@ -1916,6 +2098,22 @@ function loaf(crust: Path2D, cuts: Path2D, x: number, y: number, ux: number, uy:
   }
 }
 
+/** A fish lying along (ux, uy) round (x, y), `u` a cell: its body, and its tail behind it. */
+function fish(body: Path2D, tail: Path2D, x: number, y: number, ux: number, uy: number, u: number): void {
+  const a = Math.atan2(uy, ux);
+  const len = 0.12 * u;
+  body.moveTo(x + ux * len, y + uy * len);
+  body.ellipse(x, y, len, 0.045 * u, a, 0, Math.PI * 2);
+  const bx = x - ux * len * 0.9;
+  const by = y - uy * len * 0.9;
+  const tx = x - ux * len * 1.5;
+  const ty = y - uy * len * 1.5;
+  tail.moveTo(bx, by);
+  tail.lineTo(tx - uy * 0.06 * u, ty + ux * 0.06 * u);
+  tail.lineTo(tx + uy * 0.06 * u, ty - ux * 0.06 * u);
+  tail.closePath();
+}
+
 /** A few grains of seed round (x, y), `u` a cell, turned by `angle`: what one seed of the game looks like. */
 function grains(path: Path2D, x: number, y: number, angle: number, u: number): void {
   const c = Math.cos(angle);
@@ -1969,6 +2167,7 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     if (it.kind === SEED) grains(bodies[1], it.x, it.y, it.angle, u);
     else if (it.kind === FLOUR) sack(bodies[9], details[9], it.x, it.y, it.angle, u);
     else if (it.kind === BREAD) loaf(bodies[10], details[10], it.x, it.y, ux, uy, u);
+    else if (it.kind === FISH) fish(bodies[12], details[12], it.x, it.y, ux, uy, u);
     else if (isStone(it.kind)) {
       // A block of stone (or sandstone), its top lit whichever way it lies.
       const k = lookIndex(it.kind);
@@ -2013,7 +2212,7 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     }
     ctx.fillStyle = look.detail;
     ctx.fill(details[k]);
-    if (k === 9) ctx.stroke(details[k]);
+    if (k === 9 || k === 12) ctx.stroke(details[k]);
   });
 }
 
@@ -2203,6 +2402,8 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const sackTies = new Path2D();
   const loaves = new Path2D();
   const loafCuts = new Path2D();
+  const fishes = new Path2D();
+  const fishTails = new Path2D();
   for (const p of people) {
     const s = r * p.size;
     // A hop with every step; builders hammer away with a quicker one.
@@ -2243,6 +2444,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
       sapling(leaves[k], balls, p.x + 0.55 * s, y - 1.0 * s, 0, -1, -Math.PI / 2, 9 * s);
     } else if (p.load === FLOUR) sack(sacks, sackTies, p.x + 0.4 * s, y - 1.0 * s, -0.3, 11 * s);
     else if (p.load === BREAD) loaf(loaves, loafCuts, p.x + 0.4 * s, y - 1.0 * s, 1, 0, 10 * s);
+    else if (p.load === FISH) fish(fishes, fishTails, p.x + 0.4 * s, y - 1.0 * s, 1, 0.2, 10 * s);
     else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
   }
   ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
@@ -2321,6 +2523,13 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.stroke(loaves);
   ctx.strokeStyle = BREAD_LOOK.detail;
   ctx.stroke(loafCuts);
+  ctx.strokeStyle = FISH_LOOK.edge;
+  ctx.fillStyle = FISH_LOOK.fill;
+  ctx.fill(fishes);
+  ctx.stroke(fishes);
+  ctx.fillStyle = FISH_LOOK.detail;
+  ctx.fill(fishTails);
+  ctx.stroke(fishTails);
 }
 
 /**

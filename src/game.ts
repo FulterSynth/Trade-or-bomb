@@ -108,6 +108,8 @@ export class Game {
   mixedReady = false;
   /** Whether the server keeps mills and bakeries (the rules have features/food, and take zones 'A'-'D'): until then neither can be planned. */
   foodReady = false;
+  /** Whether the server keeps ports (the rules have features/port, and take zones 'E'-'H'): until then none can be planned. */
+  portReady = false;
   /** Workers wanted at each working building (by anchor), by `<owner uid>/<hall key>`. */
   readonly staff = new Map<string, Map<number, number>>();
   /** The rules let players keep felled trees and slots (false until published, like zonesReady). */
@@ -723,6 +725,7 @@ export class Game {
     this.woodsReady = false;
     this.mixedReady = false;
     this.foodReady = false;
+    this.portReady = false;
     this.grove.clear();
     this.dug.clear();
     this.groveTexts.clear();
@@ -895,6 +898,21 @@ export class Game {
           if (this.user === user) {
             this.mixedReady = false;
             this.heard.mixed = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep ports in the zones (see zones.ts).
+        ref(db, 'features/port'),
+        () => {
+          this.portReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Ports are not available:', error);
+          if (this.user === user) {
+            this.portReady = false;
             this.emit();
           }
         },

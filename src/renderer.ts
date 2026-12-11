@@ -1318,7 +1318,7 @@ export class MapRenderer {
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, seed: cellHash(col, row) });
       else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress });
       else if (b.kind === 'sawmill') mills.push({ x, y, progress });
-      else workshops.push({ x, y, kind: b.kind, progress });
+      else workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, progress });
     }
     const sites: HomeSiteSpot[] = [];
     for (const site of view?.homeSites ?? []) {

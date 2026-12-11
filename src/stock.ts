@@ -1,6 +1,6 @@
 import { frontOf } from './buildings';
 import { TERRITORY_R2 } from './config';
-import { accepts, type Items, itemSpot, KINDS, noItems, STACK } from './items';
+import { accepts, FOODS, type Items, itemSpot, KINDS, noItems, STACK } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import { quotaCells, type Quotas } from './stores';
 import { type Building, gapTo, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -630,6 +630,23 @@ export class Stock {
       if (d < bestD) {
         bestD = d;
         best = i;
+      }
+    }
+    return best;
+  }
+
+  /** The food (a loaf of bread or a fish, see FOODS) nearest (x, y) that nobody has come for, outside building sites: its cell and kind, or null. */
+  foodNear(x: number, y: number): { cell: number; kind: number } | null {
+    let best: { cell: number; kind: number } | null = null;
+    let bestD = Infinity;
+    for (const kind of FOODS) {
+      const cell = this.freeNear(x, y, kind);
+      if (cell < 0) continue;
+      const [mx, my] = middle(cell);
+      const d = Math.hypot(mx - x, my - y);
+      if (d < bestD) {
+        bestD = d;
+        best = { cell, kind };
       }
     }
     return best;

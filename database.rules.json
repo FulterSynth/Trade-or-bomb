@@ -93,7 +93,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())",
-          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0-9a-zA-D]+$/)"
+          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0-9a-zA-H]+$/)"
         }
       }
     },
@@ -164,6 +164,9 @@
         ".read": "auth != null"
       },
       "food": {
+        ".read": "auth != null"
+      },
+      "port": {
         ".read": "auth != null"
       },
       "ruins": {

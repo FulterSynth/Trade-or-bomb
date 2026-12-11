@@ -30,8 +30,8 @@ import {
   TRANSPORT,
   WORKERS,
 } from './people';
-import { BAKE_BREAD, GRIND_WHEAT } from './work';
-import { amountOf, BREAD, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
+import { amountOf, BREAD, FISH, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, STARVE } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
@@ -48,6 +48,8 @@ import {
   applySawmill,
   applySow,
   applyWorkshop,
+  applyPort,
+  portSize,
   isWorkplace,
   isWorkshop,
   SHOP_SIZE,
@@ -107,6 +109,7 @@ const RUIN_NAMES: Record<'hall' | Building['kind'], [string, string]> = {
   sawmill: ['Покинута лісопилка', 'Руїни лісопилки'],
   mill: ['Покинутий млин', 'Руїни млина'],
   bakery: ['Покинута пекарня', 'Руїни пекарні'],
+  port: ['Покинутий порт', 'Руїни порту'],
 };
 
 // The database rules allow country names of 2 to 24 UTF-16 code units.
@@ -132,20 +135,22 @@ const AREA_MODE = 9;
 const GATHER_MODE = 10;
 const MILL_MODE = 11;
 const BAKERY_MODE = 12;
-/** The workshop a tool places, if it places one. */
-const workshopOf = (mode: Mode): Workshop | null => (mode === MILL_MODE ? 'mill' : mode === BAKERY_MODE ? 'bakery' : null);
+const PORT_MODE = 13;
+/** The workshop a tool places, if it places one (a port is placed as a farm is, see PORT_MODE). */
+const workshopOf = (mode: Mode): Exclude<Workshop, 'port'> | null => (mode === MILL_MODE ? 'mill' : mode === BAKERY_MODE ? 'bakery' : null);
 /** A mill's and a bakery's names: on their own, as what is built ("звести млин"), and what it is ("він", "вона"). */
 const SHOP_NAMES: Record<Workshop, { title: string; acc: string; it: string; ready: string }> = {
   mill: { title: 'Млин', acc: 'млин', it: 'його', ready: 'Коли він буде готовий' },
   bakery: { title: 'Пекарня', acc: 'пекарню', it: 'її', ready: 'Коли вона буде готова' },
+  port: { title: 'Порт', acc: 'порт', it: 'його', ready: 'Коли він буде готовий' },
 };
 /** How long a tree takes to fell and a cell of road to lay, in words. */
 const CHOP_MINUTES = `${CHOP_TREE / 60} хв`;
 const MINE_MINUTES = `${MINE_STONE / 60} хв`;
 const ROAD_MINUTES = `${BUILD_ROAD / 60} хв`;
-type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
 /** Tools where a tap puts a building down (and drags move the map). */
-const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE || mode === MILL_MODE || mode === BAKERY_MODE;
+const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE || mode === MILL_MODE || mode === BAKERY_MODE || mode === PORT_MODE;
 /** Colours of what is being marked: fields like their soil, fields to sow like shoots, warehouses like the Економіка category. */
 const FIELD_COLOR = '#9a6b45';
 const SOW_COLOR = '#4f9e40';
@@ -184,6 +189,7 @@ function wordFor(n: number, one: string, few: string, many: string): string {
 
 const peopleWord = (n: number) => wordFor(n, 'людина', 'людини', 'людей');
 const breadWord = (n: number) => wordFor(n, 'хлібина', 'хлібини', 'хлібин');
+const fishWord = (n: number) => wordFor(n, 'рибина', 'рибини', 'рибин');
 const hungryWord = (n: number) => wordFor(n, 'голодний', 'голодні', 'голодних');
 
 /**
@@ -377,6 +383,18 @@ const BAKERY_ART =
   '<g fill="#c9813a" stroke="#7d4a1d" stroke-width="0.9"><rect x="46" y="31" width="12" height="6" rx="3"/><rect x="48" y="38" width="12" height="6" rx="3"/></g>' +
   '</svg>';
 
+const PORT_ART =
+  '<svg viewBox="0 0 64 48" aria-hidden="true">' +
+  '<rect width="64" height="48" rx="9" fill="#5f9fd0"/>' +
+  '<path d="M0 9a9 9 0 0 1 9-9h46a9 9 0 0 1 9 9v5H0z" fill="#a3cf7d"/>' +
+  '<path d="M6 24c3-1.4 5-1.4 8 0M40 36c3-1.4 5-1.4 8 0M48 22c3-1.4 5-1.4 8 0" stroke="#d6ecf8" stroke-width="1.4" fill="none" stroke-linecap="round"/>' +
+  '<rect x="18" y="12" width="26" height="30" fill="#a77b4c" stroke="#f4efe6" stroke-width="1.4"/>' +
+  '<path d="M18 17.5h26M18 23h26M18 28.5h26M18 34h26" stroke="#7a5532" stroke-width="1"/>' +
+  '<rect x="22" y="15" width="18" height="12" fill="#3f6e8c" stroke="#f4efe6" stroke-width="1.2"/>' +
+  '<path d="M22 21h18" stroke="#f4efe6" stroke-width="1"/>' +
+  '<path d="M44 40l10 -8" stroke="#5c3b22" stroke-width="1.4"/><path d="M54 32v8" stroke="#e8eef2" stroke-width="0.7"/>' +
+  '</svg>';
+
 const SAWMILL_ART =
   '<svg viewBox="0 0 64 48" aria-hidden="true">' +
   '<rect width="64" height="48" rx="9" fill="#a3cf7d"/>' +
@@ -419,6 +437,9 @@ const FLOUR_ICON =
 const BREAD_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3 13.2C3 9 7 6 12 6s9 3 9 7.2c0 2.9-2.2 4.8-5 4.8H8c-2.8 0-5-1.9-5-4.8z"/>' +
   '<path d="M8.4 9.4l-1.6 3.2M12.8 9l-1.6 3.6M17 9.6l-1.4 3" stroke="#fff" stroke-width="1.5" stroke-linecap="round" opacity=".75"/></svg>';
+const FISH_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.5 12c2.6-3.6 6-5.4 9.6-5.4 3.4 0 6 1.7 7.6 3.9L22 7.8v8.4l-2.3-2.7c-1.6 2.2-4.2 3.9-7.6 3.9-3.6 0-7-1.8-9.6-5.4z"/>' +
+  '<circle cx="7.4" cy="11" r="1.2" fill="#fff" opacity=".85"/></svg>';
 const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [LOG]: { icon: LOG_ICON, color: '#8a5a34' },
   [FIR_LOG]: { icon: LOG_ICON, color: '#b8733c' },
@@ -434,6 +455,7 @@ const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [PALM_SAPLING]: { icon: SAPLING_ICON, color: '#7cb94f' },
   [FLOUR]: { icon: FLOUR_ICON, color: '#b59a6a' },
   [BREAD]: { icon: BREAD_ICON, color: '#c9813a' },
+  [FISH]: { icon: FISH_ICON, color: '#6f8fa3' },
 };
 
 /** "4 колоди, 2 камені": what a building takes. */
@@ -1474,7 +1496,14 @@ export class GameUi {
 
   /** The farm or sawmill being placed, as the cells it would take around `centre`: north-west cell and size. */
   private farmCells(centre: Cell): { col: number; row: number; w: number; h: number } {
-    const [w, h] = this.zoneMode === SAWMILL_MODE ? [SAWMILL_SIZE, SAWMILL_SIZE] : workshopOf(this.zoneMode) ? [SHOP_SIZE, SHOP_SIZE] : farmSize(this.farmWide);
+    const [w, h] =
+      this.zoneMode === SAWMILL_MODE
+        ? [SAWMILL_SIZE, SAWMILL_SIZE]
+        : workshopOf(this.zoneMode)
+          ? [SHOP_SIZE, SHOP_SIZE]
+          : this.zoneMode === PORT_MODE
+            ? portSize(this.farmWide)
+            : farmSize(this.farmWide);
     return { col: centre.col - Math.floor((w - 1) / 2), row: centre.row - Math.floor((h - 1) / 2), w, h };
   }
 
@@ -1486,6 +1515,7 @@ export class GameUi {
     if (this.zoneMode === SAWMILL_MODE) return applySawmill(this.game.zonesOf(hall), hall, col, row, this.lookup.code);
     const shop = workshopOf(this.zoneMode);
     if (shop) return applyWorkshop(this.game.zonesOf(hall), hall, col, row, this.lookup.code, shop);
+    if (this.zoneMode === PORT_MODE) return applyPort(this.game.zonesOf(hall), hall, col, row, this.farmWide, this.lookup.code);
     return applyFarm(this.game.zonesOf(hall), hall, col, row, this.farmWide, this.lookup.code);
   }
 
@@ -1523,10 +1553,21 @@ export class GameUi {
   /** Shows the tools in the dock while a farm or sawmill is being placed (only a farm turns). */
   private updateFarmTools(): void {
     const on = placing(this.zoneMode);
-    this.rotateButton.hidden = this.zoneMode !== FARM_MODE;
+    const port = this.zoneMode === PORT_MODE;
+    this.rotateButton.hidden = this.zoneMode !== FARM_MODE && !port;
     this.placeButton.hidden = !on;
     this.placeButton.disabled = !(on && this.farmAt && this.farmGrid(this.farmAt));
-    this.rotateButton.setAttribute('aria-label', this.farmWide ? 'Поставити ферму вертикально (2×3)' : 'Покласти ферму горизонтально (3×2)');
+    this.rotateButton.title = port ? 'Повернути порт' : 'Повернути ферму';
+    this.rotateButton.setAttribute(
+      'aria-label',
+      port
+        ? this.farmWide
+          ? 'Поставити порт вертикально (2×4)'
+          : 'Покласти порт горизонтально (4×2)'
+        : this.farmWide
+          ? 'Поставити ферму вертикально (2×3)'
+          : 'Покласти ферму горизонтально (3×2)',
+    );
   }
 
   /** Plans the farm or sawmill where it was put: builders will build it. */
@@ -1535,20 +1576,25 @@ export class GameUi {
     const at = this.farmAt;
     const grid = at && this.farmGrid(at);
     const sawmill = this.zoneMode === SAWMILL_MODE;
-    const shop = workshopOf(this.zoneMode);
+    const shop: Workshop | null = this.zoneMode === PORT_MODE ? 'port' : workshopOf(this.zoneMode);
     const name = shop ? SHOP_NAMES[shop].title : sawmill ? 'Лісопилку' : 'Ферму';
     if (!hall || !grid) {
-      this.toast(`${name} можна поставити лише на вільній рівній землі своєї країни, поза ратушею, дорогами й будинками.`, true);
+      this.toast(
+        shop === 'port'
+          ? 'Порт можна поставити лише на воді своєї країни біля берега: усі його клітинки на воді, а хоч одна поруч із сушею.'
+          : `${name} можна поставити лише на вільній рівній землі своєї країни, поза ратушею, дорогами й будинками.`,
+        true,
+      );
       return;
     }
-    if (!this.game.zonesReady || (shop && !this.game.foodReady)) {
+    if (!this.game.zonesReady || (shop && !(shop === 'port' ? this.game.portReady : this.game.foodReady))) {
       this.toast(shop ? `${SHOP_NAMES[shop].title} поки не будується: сервер гри ще не оновлено.` : 'Будівлі поки не зберігаються: сервер гри ще не оновлено.', true);
       return;
     }
     this.setZoneMode(0);
     this.game.saveZones(hall, grid).then(
       () => {
-        const cost = shop ? costOf(shop, SHOP_SIZE, SHOP_SIZE) : costOf(sawmill ? 'sawmill' : 'farm', 2, 3);
+        const cost = shop ? costOf(shop, 2, 2) : costOf(sawmill ? 'sawmill' : 'farm', 2, 3);
         this.toast(`${name} позначено. Будівельники принесуть ${costText(cost)} і зведуть ${shop ? SHOP_NAMES[shop].it : 'її'}: ${BUILD_CELL} с на клітинку.${this.shortOf(hall, cost)}`, false, 5600);
         this.needBuilders(hall);
       },
@@ -1727,13 +1773,13 @@ export class GameUi {
               ? `Будується: ${Math.floor(progress * 100)}%`
               : 'Чекає на будівельників';
       const after = shop
-        ? `${SHOP_NAMES[shop].ready}, у ${shop === 'mill' ? 'його' : 'її'} ячейки можна поставити робітників.`
+        ? `${SHOP_NAMES[shop].ready}, у ${SHOP_NAMES[shop].it} ячейки можна поставити робітників.`
         : sawmill
           ? 'Коли вона буде готова, у її ячейки можна поставити робітників.'
           : 'Коли вона буде готова, у її ячейки можна поставити робітників і позначити поле.';
       rows.push(
         `<div class="place-row"><div class="place-text"><strong>${state}</strong>` +
-          `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${shop ? SHOP_NAMES[shop].acc : sawmill ? 'лісопилку' : 'ферму'}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи. Дерева з місця будівництва вони спершу зрубають. ${after}</span></div></div>`,
+          `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${shop ? SHOP_NAMES[shop].acc : sawmill ? 'лісопилку' : 'ферму'}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи.${shop === 'port' ? '' : ' Дерева з місця будівництва вони спершу зрубають.'} ${after}</span></div></div>`,
         ...this.materialRows(town, stuff),
       );
       if (mine) rows.push('<button type="button" class="button secondary place-action" data-act="cancel">Скасувати будівництво</button>');
@@ -2088,6 +2134,7 @@ export class GameUi {
     const lying = loose[input] ?? 0;
     const yard = town?.yardCount(b.anchor) ?? 0;
     const full = town?.yardFull(b.anchor) ?? false;
+    if (shop === 'port') return this.portRows(b, town);
     const seconds = shop === 'mill' ? GRIND_WHEAT : BAKE_BREAD;
     const how =
       shop === 'mill'
@@ -2103,6 +2150,18 @@ export class GameUi {
       `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:${outLook.color}" aria-hidden="true">${outLook.icon}</span>` +
         `<div class="place-text"><strong>${full ? 'Робота стоїть: поруч немає місця' : `${ITEM_TITLES[output]} біля ${shop === 'mill' ? 'млина' : 'пекарні'}: ${yard}`}</strong>` +
         `<span>Робітники кладуть ${shop === 'mill' ? 'мішки' : 'хліб'} на землю поруч, по ${STACK} на клітинку. Транспортувальники відносять ${shop === 'mill' ? 'їх' : 'його'} на склад${full ? ', тоді робота піде далі' : ''}.</span></div></div>`,
+    ];
+  }
+
+  /** A port's window: how its fishers fish, and the catch lying on the shore by it. */
+  private portRows(b: Building, town: Town | null): string[] {
+    const yard = town?.yardCount(b.anchor) ?? 0;
+    const full = town?.yardFull(b.anchor) ?? false;
+    const look = ITEM_LOOKS[FISH];
+    return [
+      `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:${look.color}" aria-hidden="true">${look.icon}</span>` +
+        `<div class="place-text"><strong>${full ? 'Робота стоїть: на березі немає місця' : `Риби біля порту: ${yard}`}</strong>` +
+        `<span>Робітник іде помостом до хатини рибалок і ловить ${CATCH_FISH / 60} хв: одна рибина за раз. Улов кладе на березі поруч, по ${STACK} на клітинку, а транспортувальники відносять його на склад${full ? ', тоді робота піде далі' : ''}. Рибу їдять, як хліб: рибина ситить людину ${FULL / 3600} год.</span></div></div>`,
     ];
   }
 
@@ -2691,6 +2750,12 @@ export class GameUi {
         const trees = this.treesAround(hall, grid, zoneIndex(hall, col, row));
         text = `Лісопилка 2×2: дерев поруч ${trees}. Натисніть «Поставити», або оберіть інше місце.`;
       } else text = 'Тут лісопилка не вміщається: потрібна вільна рівна земля своєї країни, без доріг і будинків.';
+    } else if (this.zoneMode === PORT_MODE) {
+      const [w, h] = portSize(this.farmWide);
+      const ok = this.farmAt && this.farmGrid(this.farmAt);
+      if (!this.farmAt) text = `Порт ${w}×${h}: натисніть на воду своєї країни біля берега. Усі його клітинки мають бути на воді, а хоч одна поруч із сушею.`;
+      else if (ok) text = `Порт ${w}×${h}: натисніть «Поставити», або оберіть інше місце. «Повернути» кладе його інакше.`;
+      else text = 'Тут порт не вміщається: усі його клітинки мають бути на воді своєї країни, а хоч одна поруч із берегом. «Повернути» кладе його інакше.';
     } else if (workshopOf(this.zoneMode)) {
       const shop = workshopOf(this.zoneMode)!;
       const name = `${SHOP_NAMES[shop].title} ${SHOP_SIZE}×${SHOP_SIZE}`;
@@ -2815,7 +2880,7 @@ export class GameUi {
       (people.old ? `Старих: ${people.old}. ` : '') +
       (this.hungerOn(hall)
         ? (people.hungry ? `Голодують: ${people.hungry}. ` : '') +
-          `Кожен, і дитина теж, з'їдає хлібину раз на ${FULL / 3600} год (з найближчого до ратуші складу чи звідки лежить). Коли хліба немає, людина голодує, її біла обводка стає пунктирною, і що голодніша, то більше, а після ${STARVE / 3600} год голоду вона помирає. `
+          `Кожен, і дитина теж, з'їдає хлібину чи рибину раз на ${FULL / 3600} год (з найближчого до ратуші складу чи звідки лежить). Коли їжі немає, людина голодує, її біла обводка стає пунктирною, і що голодніша, то більше, а після ${STARVE / 3600} год голоду вона помирає. `
         : '') +
       'У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ' +
       (born
@@ -2847,7 +2912,7 @@ export class GameUi {
     const grid = this.game.zonesOf(hall);
     const posts: Post[] = town?.posts() ?? [];
     const work: string[] = [];
-    const seen = { farm: 0, sawmill: 0, mill: 0, bakery: 0 };
+    const seen = { farm: 0, sawmill: 0, mill: 0, bakery: 0, port: 0 };
     for (const post of posts) {
       const n = ++seen[post.kind];
       const shop = isWorkshop(post.kind) ? post.kind : null;
@@ -2856,7 +2921,7 @@ export class GameUi {
       for (let k = 0; k < SLOTS; k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : k < post.want ? 'waiting' : ''}"></span>`;
       const full = (post.kind === 'sawmill' || shop) && town?.yardFull(post.anchor);
       const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
-      const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'хліба' : 'колод';
+      const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'хліба' : shop === 'port' ? 'риби' : 'колод';
       work.push(
         `<button type="button" class="post" data-anchor="${post.anchor}" style="--job:${JOB_COLORS[WORKERS]}">` +
           `<span class="job-icon" aria-hidden="true">${icon}</span>` +
@@ -2953,14 +3018,16 @@ export class GameUi {
     const town = hall && this.hungerOn(hall) ? this.sim.peek(hall.key) : undefined;
     if (this.foodButton.hidden !== !town) this.foodButton.hidden = !town;
     if (!town) return;
+    // All the food (bread and fish), and the fish among it.
     const bread = town.bread;
+    const fish = town.fish;
     const hungry = people.hungry;
     const foodText = hungry ? `${bread} · ${hungry} ${hungryWord(hungry)}` : String(bread);
     if (this.foodCount.textContent !== foodText) {
       this.foodCount.textContent = foodText;
       this.foodButton.classList.toggle('hungry', hungry > 0);
       const why =
-        `Хліб: ${bread} ${breadWord(bread)}. Хлібина ситить людину ${FULL / 3600} год, а без їжі після ${STARVE / 3600} год голоду людина помирає` +
+        `Їжа: ${bread - fish} ${breadWord(bread - fish)}${fish ? ` і ${fish} ${fishWord(fish)}` : ''}. Хлібина чи рибина ситить людину ${FULL / 3600} год, а без їжі після ${STARVE / 3600} год голоду людина помирає` +
         (hungry ? `. Голодують: ${hungry}` : '');
       this.foodButton.setAttribute('aria-label', `${why}. Відкрити ратушу`);
       this.foodButton.title = why;
@@ -3315,6 +3382,27 @@ export class GameUi {
       this.farmWide = false;
       this.setZoneMode(FARM_MODE);
     });
+    // The port, under Ріст too: it feeds people as the farms do (made afresh each time, so its note says whether the server keeps ports yet).
+    const portItem = () => {
+      const port = document.createElement('button');
+      port.type = 'button';
+      port.className = 'build-item';
+      port.style.setProperty('--cat', CATEGORIES[GROWTH].color);
+      port.innerHTML =
+        `<span class="build-art">${PORT_ART}</span><span class="build-name">Порт 4×2</span>` +
+        priceHtml(costOf('port', 4, 2)) +
+        `<span class="build-note">Ставиться на воду своєї країни біля берега. Будівельники приносять ${costText(costOf('port', 4, 2))} і зводять поміст із хатиною рибалок (${BUILD_CELL} с на клітинку). Робітники в його ячейках ловлять рибу: ${CATCH_FISH / 60} хв на рибину. Рибу їдять, як хліб.${this.game.portReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
+      port.addEventListener('click', () => {
+        this.closeModal(this.buildModal);
+        if (!this.game.portReady) {
+          this.toast('Порт поки не будується: сервер гри ще не оновлено.', true);
+          return;
+        }
+        this.farmWide = true;
+        this.setZoneMode(PORT_MODE);
+      });
+      return port;
+    };
     // The sawmill, under Промисловість.
     const sawmill = document.createElement('button');
     sawmill.type = 'button';
@@ -3361,7 +3449,7 @@ export class GameUi {
       });
       if (index === LOGISTICS) list.replaceChildren(road);
       else if (index === ECONOMY) list.replaceChildren(store);
-      else if (index === GROWTH) list.replaceChildren(farm);
+      else if (index === GROWTH) list.replaceChildren(farm, portItem());
       else if (index === INDUSTRY) list.replaceChildren(...industry());
       else {
         const empty = document.createElement('p');

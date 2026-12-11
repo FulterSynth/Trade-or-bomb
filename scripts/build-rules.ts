@@ -222,7 +222,8 @@ const rules = {
     // marked field, h a tilled field, i the rest of a farm, sawmill, mill or
     // bakery, j a planned sawmill, k a built one, l warehouse ground, m a
     // field to sow, n a sown field, o–z homes of a wood, A a planned mill, B a
-    // built one, C a planned bakery, D a built one.
+    // built one, C a planned bakery, D a built one, E–F a planned port (lying
+    // wide or tall), G–H a built one.
     zones: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
@@ -314,12 +315,13 @@ const rules = {
     // these rules let it store: woods, logs of every wood (things of the
     // kinds past the first four) and homes built of them (zones past 'n');
     // mixed, a warehouse's cells with things of several kinds together; food,
-    // mills and bakeries (zones 'A'-'D'); ruins, countries that died out
+    // mills and bakeries (zones 'A'-'D'); port, fishing ports (zones 'E'-'H'); ruins, countries that died out
     // (halls/<key>/fell), and new countries founded after.
     features: {
       woods: { '.read': 'auth != null' },
       mixed: { '.read': 'auth != null' },
       food: { '.read': 'auth != null' },
+      port: { '.read': 'auth != null' },
       ruins: { '.read': 'auth != null' },
     },
     // items/<uid>/<hall key>: per cell of the square around the hall, the things

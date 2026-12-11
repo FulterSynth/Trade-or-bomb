@@ -30,6 +30,8 @@ export const MINE_STONE = 240;
 /** Seconds of one worker's work in a mill to grind a sheaf of wheat into a sack of flour, and in a bakery to bake a sack of flour into a loaf of bread. */
 export const GRIND_WHEAT = 60;
 export const BAKE_BREAD = 90;
+/** Seconds of one fisher's work at a port to catch a fish. */
+export const CATCH_FISH = 180;
 /** Seconds of one builder's work to lay a cell of road, once its ground is clear. */
 export const BUILD_ROAD = 60;
 /** Most builders on one building site. */
