@@ -28,7 +28,7 @@ import {
   PLANTS,
   unitsOf,
 } from './crops';
-import { accepts, decodeItems, FISH, FOODS, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { accepts, amountOn, decodeItems, FISH, FOODS, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, noGrove, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -1462,6 +1462,14 @@ export class Town {
   /** Whether everything a building site takes lies on its cells. */
   private stockedSite(site: SitePlan): boolean {
     return site.need.every((kind, k) => !kind || this.stock.amount(site.cells[k], kind) >= SITE_THINGS);
+  }
+
+  /** Whether everything a building site takes lies on its cells as stored in the database (by the owner's browser). */
+  private ownerStocked(site: SitePlan): boolean {
+    const items = this.data.items;
+    if (!site.need.length) return true;
+    if (!items) return false;
+    return site.need.every((kind, k) => !kind || amountOn(items, site.cells[k], kind) >= SITE_THINGS);
   }
 
   /** Things lying round a working building (on its yard, two cells deep). */
@@ -3054,6 +3062,15 @@ export class Town {
           this.think(p);
           break;
         }
+        // Someone else's country: its owner's browser decides what gets built.
+        // A building goes up here only once everything it takes lies on its
+        // cells as the owner stored it (their builders brought it, and build
+        // it now); till then those here wait by it, as they would for
+        // whatever is still being brought.
+        if (!this.owner && !this.ownerStocked(site)) {
+          this.idle(p, 1 + this.rand());
+          break;
+        }
         // Everyone on a site adds their share: two builders build twice as fast.
         site.progress = Math.min(1, site.progress + h / site.seconds);
         if (site.progress >= 1) {
@@ -3148,6 +3165,8 @@ export class Town {
   private finish(site: Site): void {
     site.by = [];
     site.doneAt = this.lastMs;
+    // Someone else's country: what was built with stays as it lies until the owner's browser stores the building (and what it used up).
+    if (!this.owner && site.need.length) return;
     let used = false;
     const logs: number[] = [];
     site.need.forEach((kind, k) => {

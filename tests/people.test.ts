@@ -344,11 +344,18 @@ describe('people', () => {
     run(idle.town, T0, 60);
     expect(idle.state.done).toBe(0);
     let calls = 0;
+    // Someone else's country: with the logs still in the warehouse there (as its owner stored them) its builders build nothing yet.
     const viewer = new Town(hall, false, code, () => calls++);
     viewer.sync({ zones, jobs: { build: 4 }, founded: OLD, items: SUPPLIES }, 0);
     run(viewer, T0, 120);
     expect(calls).toBe(0);
-    expect(viewer.view(T0 + 60_000).homeSites.some((s) => s.progress > 0)).toBe(true);
+    expect(viewer.view(T0 + 120_000).homeSites.some((s) => s.progress > 0)).toBe(false);
+    // Once the owner's builders have brought them, they build too, but only the owner stores what is built.
+    const watching = new Town(hall, false, code, () => calls++);
+    watching.sync({ zones, jobs: { build: 4 }, founded: OLD, items: onSite('home', zoneIndex(hall, 995, 503), 2, 2, SUPPLIES.slice()) }, 0);
+    run(watching, T0, 120);
+    expect(calls).toBe(0);
+    expect(watching.view(T0 + 120_000).homeSites.some((s) => s.progress > 0)).toBe(true);
   });
 
   it('lay planned road only as builders, a cell a minute, its progress showing as it goes', () => {
