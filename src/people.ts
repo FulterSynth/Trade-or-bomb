@@ -14,6 +14,7 @@ import {
 } from './buildings';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
+import { encodeLive, framesAt, type LiveFrame, type LivePerson, LIVE_DELAY, LIVE_STALE } from './live';
 import {
   copyCrops,
   type Crops,
@@ -536,6 +537,8 @@ export interface TownData {
   ways?: WayChunks | null;
   /** Whether the server keeps ruins (see ruins.ts): a country left with nobody falls then, instead of getting four settlers. */
   ruins?: boolean;
+  /** What the owner's browser showed lately (see live.ts), oldest first: someone else's country is drawn from it while it keeps coming. */
+  live?: readonly LiveFrame[] | null;
   /** The middle cells of other countries' town halls near enough for their land to matter: nobody walks or lays road there. Kept the same object while they stay the same. */
   others?: readonly { col: number; row: number }[] | null;
 }
@@ -819,6 +822,10 @@ export class Town {
   private fineOf = new Int32Array(0);
   /** What view() gives of everyone and of the work under way, kept to be filled in again next frame. */
   private walkers: Walker[] = [];
+  /** Someone else's country drawn from what its owner's browser shows: those drawn, how faded in each is by id, and the things as last taken from a frame. */
+  private liveWalkers: Walker[] = [];
+  private liveAlpha = new Map<number, number>();
+  private liveItems = '';
   private readonly shown = {
     progress: new Map<number, number>(),
     homeSites: [] as HomeSite[],
@@ -1133,7 +1140,8 @@ export class Town {
       const epoch = this.data.itemsEpoch ?? 0;
       if (epoch === this.itemsEpoch) return;
       this.itemsEpoch = epoch;
-    } else if (items === this.lastItems) return;
+    } else if (items === this.lastItems || this.liveNow(this.lastMs)) return;
+    // (Someone else's country while its owner is in the game: the things come with what their browser shows, see showLive.)
     this.lastItems = items;
     this.stock.items = items ? items.slice() : noItems();
     this.groundStale = true;
@@ -1527,6 +1535,12 @@ export class Town {
     }
     const gap = Math.max(0, (nowMs - this.lastMs) / 1000);
     this.lastMs = nowMs;
+    // Someone else's country while its owner is in the game: drawn as their browser shows it (see view), nothing worked out here.
+    if (!this.owner && this.liveNow(nowMs)) {
+      this.warmed = true;
+      this.settle(nowMs);
+      return;
+    }
     // Someone else's country, once its things are in: its people have been about their work all along, not just come out of the town hall.
     if (!this.owner && !this.warmed && this.data.ready !== false && this.data.items !== undefined && this.data.clock !== undefined) {
       this.warmed = true;
@@ -1688,8 +1702,10 @@ export class Town {
       at[1] = body.y;
     }
     dead.length = c;
+    const live = this.owner ? null : this.liveNow(nowMs);
+    if (live) this.showLive(live, nowMs);
     return {
-      walkers,
+      walkers: live ? this.liveWalkers : walkers,
       progress,
       homeSites,
       dead,
@@ -1703,6 +1719,100 @@ export class Town {
       felling,
       mining,
     };
+  }
+
+  /** Someone else's country: the frames from its owner's browser to draw between now, while they keep coming (null once the owner is gone, or if none came). */
+  private liveNow(nowMs: number): { a: LiveFrame; b: LiveFrame; s: number } | null {
+    const frames = this.data.live;
+    if (!frames?.length || nowMs - frames[frames.length - 1].t > LIVE_STALE) return null;
+    return framesAt(frames, nowMs - LIVE_DELAY);
+  }
+
+  /**
+   * Someone else's country as its owner's browser shows it, a moment ago:
+   * its people where they were (moving smoothly from one frame to the next),
+   * the work as far along, and the things where they lay. Who they are (how
+   * old, how hungry) is as this browser has it.
+   */
+  private showLive({ a, b, s }: { a: LiveFrame; b: LiveFrame; s: number }, nowMs: number): void {
+    const now = nowMs / 1000;
+    const byId = new Map<number, Person>();
+    for (const p of this.people) byId.set(p.id, p);
+    const next = new Map<number, LivePerson>();
+    for (const q of b.people) next.set(q.id, q);
+    const out = this.liveWalkers;
+    const alpha = new Map<number, number>();
+    let n = 0;
+    const span = Math.max(1, b.t - a.t) / 1000;
+    for (const from of a.people) {
+      const to = next.get(from.id) ?? from;
+      const x = from.x + (to.x - from.x) * s;
+      const y = from.y + (to.y - from.y) * s;
+      const speed = Math.hypot(to.x - from.x, to.y - from.y) / span;
+      const fade = Math.min(1, (this.liveAlpha.get(from.id) ?? 0) + 0.05);
+      alpha.set(from.id, fade);
+      const p = byId.get(from.id);
+      const age = p ? now - p.born : Infinity;
+      const w = (out[n++] ??= { x: 0, y: 0, job: 0, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0 });
+      w.x = x;
+      w.y = y;
+      w.job = (s < 0.5 ? from.job : to.job) as Job;
+      w.load = s < 0.5 ? from.load : to.load;
+      w.work = s < 0.5 ? from.work : to.work;
+      w.inside = from.inside + (to.inside - from.inside) * s;
+      w.alpha = fade;
+      w.size = p && age < GROW_UP ? sizeAt(age) : 1;
+      w.pale = p && p.born > -Infinity ? palenessAt(age, p.life) : 0;
+      w.hunger = p ? hungerAt(p.fed, now) : 0;
+      w.bob = speed > 0.1 ? Math.abs(Math.sin(nowMs / 1000 * Math.PI * 2.4 * PACE)) * Math.min(1, speed / PACE) : 0;
+    }
+    out.length = n;
+    this.liveAlpha = alpha;
+    const { progress, homeSites, wayProgress, felling, mining } = this.shown;
+    progress.clear();
+    wayProgress.clear();
+    felling.clear();
+    mining.clear();
+    // Work goes on smoothly from one frame to the next too (where it is under way in both).
+    const later = (list: readonly (readonly number[])[], key: number, at = 1) => {
+      for (const row of list) if (row[0] === key) return row[at];
+      return undefined;
+    };
+    const along = (from: number, to: number | undefined) => (to === undefined || to < from ? from : from + (to - from) * s);
+    for (const [cell, done] of a.progress) progress.set(cell, along(done, later(b.progress, cell)));
+    homeSites.length = 0;
+    for (const [anchor, w, h, done] of a.homes) homeSites.push({ anchor, w, h, progress: along(done, later(b.homes, anchor, 3)) });
+    for (const [cell, done] of a.ways) wayProgress.set(cell, along(done, later(b.ways, cell)));
+    for (const [cell, share, trees] of a.felling) felling.set(cell, { share: along(share, later(b.felling, cell)), trees });
+    for (const [cell, share, rocks] of a.mining) mining.set(cell, { share: along(share, later(b.mining, cell)), rocks });
+    // The things as they lay then (the database's own record comes a little later, and is taken up as it changes).
+    if (a.items && a.itemsText !== this.liveItems) {
+      this.liveItems = a.itemsText;
+      this.stock.items = a.items.slice();
+      this.groundStale = true;
+    }
+  }
+
+  /**
+   * The owner's browser: what it shows of its country now, in the
+   * database's form (see live.ts), for everyone else to draw it from.
+   */
+  liveText(nowMs: number): string {
+    const view = this.view(nowMs);
+    const mapProgress = (m: Map<number, number>) => [...m].map(([c, v]) => [c, v] as [number, number]);
+    return encodeLive({
+      t: nowMs,
+      people: this.people.map((p, k) => {
+        const w = view.walkers[k];
+        return { id: p.id, x: w.x, y: w.y, job: w.job, load: w.load, work: w.work, inside: w.inside };
+      }),
+      homes: view.homeSites.map((h) => [h.anchor, h.w, h.h, h.progress] as [number, number, number, number]),
+      progress: mapProgress(view.progress),
+      ways: mapProgress(view.wayProgress),
+      felling: [...view.felling].map(([c, f]) => [c, f.share, f.trees] as [number, number, number]),
+      mining: [...view.mining].map(([c, m]) => [c, m.share, m.rocks] as [number, number, number]),
+      itemsText: encodeItems(this.stock.items),
+    });
   }
 
   /** In the owner's browser: the time away has been lived through, and the people are where they would be now. */

@@ -8,6 +8,7 @@ import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, planted } f
 import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
+import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
 import { emailToNick } from './nick';
 import { abandonedFall } from './ruins';
 import type { CaughtUp } from './offline';
@@ -153,6 +154,14 @@ export class Game {
   private serverOffset = 0;
   private readonly listeners = new Set<() => void>();
   private unsubscribers: Unsubscribe[] = [];
+  /** What the owners' browsers of other countries in view showed lately (by uid/hall key), and who is listened to for it, with when they were last asked for. */
+  private liveFrames = new Map<string, LiveFrame[]>();
+  private liveSubs = new Map<string, { off: Unsubscribe; wanted: number }>();
+  /** False once the database turned down reading or storing what owners' browsers show (rules without it yet). */
+  private liveReads = true;
+  private liveWrites = true;
+  /** When the player's browser last stored what it shows (page milliseconds). */
+  private liveSaved = 0;
   private loaded = { halls: false, countries: false };
 
   /** Whether the browser has said yet who is signed in (it takes a moment after the page opens). */
@@ -332,6 +341,58 @@ export class Game {
   itemsOf(hall: Hall): Items | null | undefined {
     if (!this.heard.items) return undefined;
     return this.items.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /**
+   * What the owner's browser of someone else's country showed lately (see
+   * live.ts), oldest first; null while nothing came. Listened for while it
+   * is asked for (the country is in view), and let go a while after.
+   */
+  liveOf(hall: Hall): LiveFrame[] | null {
+    const id = `${hall.uid}/${hall.key}`;
+    const now = Date.now();
+    let sub = this.liveSubs.get(id);
+    if (!sub && this.user && this.liveReads) {
+      const off = onValue(
+        ref(db, `live/${id}`),
+        (snapshot) => {
+          const frame = decodeLive(snapshot.val());
+          if (!frame) return;
+          const list = this.liveFrames.get(id) ?? [];
+          if (list.length && frame.t <= list[list.length - 1].t) return;
+          // A few seconds' worth, enough to draw a moment behind.
+          this.liveFrames.set(id, [...list.filter((f) => frame.t - f.t <= LIVE_DELAY + LIVE_STALE), frame]);
+        },
+        (error) => {
+          console.warn('What other players see is not available:', error);
+          this.liveReads = false;
+        },
+      );
+      sub = { off, wanted: now };
+      this.liveSubs.set(id, sub);
+    }
+    if (sub) sub.wanted = now;
+    for (const [other, s] of this.liveSubs) {
+      if (now - s.wanted < 20_000) continue;
+      s.off();
+      this.liveSubs.delete(other);
+      this.liveFrames.delete(other);
+    }
+    return this.liveFrames.get(id) ?? null;
+  }
+
+  /** The player's browser stores what it shows of their country (`text`, made only when it is due), about once a second, for everyone else to draw it from. */
+  saveLive(hall: Hall, text: () => string): void {
+    const user = this.user;
+    const now = Date.now();
+    if (!user || hall.uid !== user.uid || !this.liveWrites || now - this.liveSaved < LIVE_EVERY) return;
+    this.liveSaved = now;
+    const value = text();
+    if (value.length > LIVE_CHARS) return;
+    set(ref(db, `live/${user.uid}/${hall.key}`), value).catch((error) => {
+      console.warn('What the player sees is not stored:', error);
+      this.liveWrites = false;
+    });
   }
 
   /** When the owner's browser last stored a hall's work (server milliseconds): undefined until the database has answered, null for never. */
@@ -709,6 +770,9 @@ export class Game {
   private setUser(user: User | null): void {
     for (const unsubscribe of this.unsubscribers) unsubscribe();
     this.unsubscribers = [];
+    for (const sub of this.liveSubs.values()) sub.off();
+    this.liveSubs.clear();
+    this.liveFrames.clear();
     this.halls.clear();
     this.ruins.clear();
     this.ruinsReady = false;

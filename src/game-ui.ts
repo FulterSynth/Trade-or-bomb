@@ -1017,9 +1017,13 @@ export class GameUi {
   private townOf(hall: Hall): Town | null {
     const data = this.townData(hall);
     if (!data) return null;
-    const town = this.sim.town(hall, hall.uid === this.game.user?.uid);
+    const mine = hall.uid === this.game.user?.uid;
+    const town = this.sim.town(hall, mine);
     town.sync(data, this.land.version);
-    town.advance(this.game.now());
+    const now = this.game.now();
+    town.advance(now);
+    // What the player's people are doing, for everyone else to see it as it is.
+    if (mine && town.caughtUp && document.visibilityState === 'visible') this.game.saveLive(hall, () => town.liveText(now));
     return town;
   }
 
@@ -1051,6 +1055,7 @@ export class GameUi {
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
       others: this.othersOf(hall),
+      live: mine ? null : this.game.liveOf(hall),
       // People wait until everything stored about the country, and its land, is in (the player's own to catch up on time away, others' to get going, see Town.warmUp).
       ready: this.game.settled && this.landAround(hall),
     };

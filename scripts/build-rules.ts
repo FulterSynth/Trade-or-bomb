@@ -31,6 +31,7 @@ import { ADMIN_NICK, CHUNK_COLS, CHUNK_ROWS, CLAIM_CHUNK, MIN_HALL_DIST2 } from 
 import { nickToEmail } from '../src/nick';
 import { MAX_PEOPLE } from '../src/people';
 import { CELL_CHARS, ITEM_KINDS, LOW, OLD_KINDS, STACK } from '../src/items';
+import { LIVE_CHARS } from '../src/live';
 import { GATHERED, REACH_CELLS } from '../src/gather';
 import { CHUNK_CELLS, WAY_ROAD } from '../src/ways';
 import { MAX_UNITS } from '../src/crops';
@@ -335,6 +336,20 @@ const rules = {
         $hall: {
           '.write': ownHall,
           '.validate': itemsValid,
+        },
+      },
+    },
+    // live/<uid>/<hall key>: what the owner's browser shows of the hall's
+    // country right now (where its people are, what they do, how far the work
+    // is, what lies where; see live.ts), stored about once a second while they
+    // play, for everyone else to draw it from.
+    live: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          '.validate': `newData.isString() && newData.val().length <= ${LIVE_CHARS}`,
         },
       },
     },
