@@ -19,7 +19,7 @@ export interface Footprint {
   dr: number;
   w: number;
   h: number;
-  /** A port: the side its quay is on (0 north, 1 east, 2 south, 3 west). */
+  /** A port: the side made fast to the shore (0 north, 1 east, 2 south, 3 west). */
   shore?: number;
 }
 
@@ -33,7 +33,7 @@ export const SHOP_BOX: Box = { x: 0.14, y: 0.15, w: 0.72, h: 0.6 };
 export const farmBox = (w: number, h: number): Box => ({ x: 0.12, y: 0.12, w: w - 0.24, h: h - 0.42 });
 /** The shed of a sawmill (2 × 2 cells), with its log yard in front, on the south side. */
 export const SAWMILL_BOX: Box = { x: 0.14, y: 0.12, w: 1.72, h: 1.2 };
-/** The fishers' hut at the far end of a port's pier from its quay on side `shore` (0 north, 1 east, 2 south, 3 west), its door towards the quay. */
+/** The fishers' hut at the far end of a port's pier from its shore end on side `shore` (0 north, 1 east, 2 south, 3 west), its door towards the shore. */
 export function portBox(shore: number): Box {
   if (shore === 0) return { x: 0.35, y: 2.85, w: 1.3, h: 0.9 };
   if (shore === 2) return { x: 0.35, y: 0.25, w: 1.3, h: 0.9 };

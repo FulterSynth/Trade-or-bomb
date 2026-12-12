@@ -222,8 +222,8 @@ const rules = {
     // marked field, h a tilled field, i the rest of a farm, sawmill, mill or
     // bakery, j a planned sawmill, k a built one, l warehouse ground, m a
     // field to sow, n a sown field, o–z homes of a wood, A a planned mill, B a
-    // built one, C a planned bakery, D a built one, E–H a planned port (its
-    // quay to the north, east, south or west), I–L a built one.
+    // built one, C a planned bakery, D a built one, E–H a planned port (on
+    // the water, fastened to the shore to its north, east, south or west), I–L a built one.
     zones: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,

@@ -1192,7 +1192,7 @@ export class MapRenderer {
     const x0 = near(hall.col);
     const y0 = Y(hall.row);
     const onScreen = (x: number, y: number, w: number, h: number) => x + w * zoom >= 0 && y + h * zoom >= 0 && x <= width && y <= height;
-    // The quays of built ports, which road leads onto too.
+    // The shore ends of built ports, which road leads onto too.
     const quays = new Set<number>();
     for (const b of layoutOf(grid).buildings) {
       if (b.kind !== 'port' || b.planned) continue;
@@ -1204,7 +1204,7 @@ export class MapRenderer {
     const leads = (dc: number, dr: number) => {
       if (Math.abs(dc) <= HALF && Math.abs(dr) <= HALF) return true;
       if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && isRoad(grid[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS])) return true;
-      // A port's quay: road leads onto it.
+      // A port's shore end: road leads onto it.
       if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && quays.has((dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS)) return true;
       return wayAtCell(ways, hall.col + dc, hall.row + dr) > 0;
     };
