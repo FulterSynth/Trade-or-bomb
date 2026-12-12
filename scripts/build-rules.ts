@@ -31,6 +31,7 @@ import { ADMIN_NICK, CHUNK_COLS, CHUNK_ROWS, CLAIM_CHUNK, MIN_HALL_DIST2 } from 
 import { nickToEmail } from '../src/nick';
 import { MAX_PEOPLE } from '../src/people';
 import { CELL_CHARS, ITEM_KINDS, LOW, OLD_KINDS, STACK } from '../src/items';
+import { LIVE_CHARS } from '../src/live';
 import { GATHERED, REACH_CELLS } from '../src/gather';
 import { CHUNK_CELLS, WAY_ROAD } from '../src/ways';
 import { MAX_UNITS } from '../src/crops';
@@ -130,9 +131,13 @@ const neverFewer = `(!data.exists() || ${felled('newData.val()')} >= ${felled('d
 const mined = (s: string) => [1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => (d === 1 ? count(s, '1') : `${d} * ${count(s, String(d))}`)).join(' + ');
 /** Mined boulders never come back. */
 const neverUnmined = `(!data.exists() || (${mined('newData.val()')}) >= (${mined('data.val()')}))`;
-/** The owner of a hall writes for it, until it falls into ruins (then they may only take things away). */
+/**
+ * The owner of a hall writes for it, or whoever runs it while the owner is
+ * away (host/<hall key>, held a while), until it falls into ruins (then they
+ * may only take things away).
+ */
 const ownHall =
-  "auth != null && auth.uid === $uid && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())";
+  "auth != null && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())";
 /** Every zone kind the game knows: '0'-'9' and then letters. */
 const zoneChars = `0-9a-zA-${kindChar(ZONE_KINDS - 1)}`;
 /**
@@ -335,6 +340,36 @@ const rules = {
         $hall: {
           '.write': ownHall,
           '.validate': itemsValid,
+        },
+      },
+    },
+    // host/<hall key>: who runs the hall's country now and until when (server
+    // milliseconds): its owner whenever they like; anyone else only once the
+    // one before has let it go (the time is past), and for at most a minute
+    // at a time, renewed while they look at it.
+    host: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $hall: {
+        '.write':
+          "auth != null && root.child('halls/' + $hall).exists() && newData.exists() && newData.child('uid').val() === auth.uid && (root.child('halls/' + $hall + '/uid').val() === auth.uid || !data.exists() || data.child('uid').val() === auth.uid || data.child('until').val() < now)",
+        '.validate': "newData.hasChildren(['uid', 'until']) && newData.child('until').isNumber() && newData.child('until').val() <= now + 60000",
+        uid: { '.validate': 'newData.isString()' },
+        until: { '.validate': 'newData.isNumber()' },
+        $other: { '.validate': false },
+      },
+    },
+    // live/<uid>/<hall key>: what the owner's browser shows of the hall's
+    // country right now (where its people are, what they do, how far the work
+    // is, what lies where; see live.ts), stored about once a second while they
+    // play, for everyone else to draw it from.
+    live: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          '.validate': `newData.isString() && newData.val().length <= ${LIVE_CHARS}`,
         },
       },
     },

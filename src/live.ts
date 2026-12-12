@@ -1,0 +1,137 @@
+import { decodeItems, type Items } from './items';
+
+// What the owner's browser shows of its country right now, stored about
+// once a second while its player is in the game (live/<uid>/<hall key>):
+// where each of its people is and what they do, how far the work under way
+// is, and what lies where. Everyone else's browser draws the country from
+// it, a moment behind, moving people smoothly from one to the next, so that
+// they see what the owner sees and not a copy of their own that may go its
+// own way (see Town.view). Once the owner is gone the frames stop coming,
+// and other browsers carry on with a copy of their own again.
+
+/** How often the owner's browser stores what it shows (milliseconds). */
+export const LIVE_EVERY = 1000;
+/** How far behind the owner other browsers draw (milliseconds): a frame or so, and the time it takes to get there. */
+export const LIVE_DELAY = 2000;
+/** A frame older than this (milliseconds, by the server's time) means the owner is gone. */
+export const LIVE_STALE = 6000;
+/** The longest frame the rules let be stored (characters). */
+export const LIVE_CHARS = 120_000;
+/** Positions are kept to this many parts of a cell. */
+const SCALE = 32;
+
+/** One of the people as the owner's browser shows them. */
+export interface LivePerson {
+  id: number;
+  x: number;
+  y: number;
+  job: number;
+  load: number;
+  work: boolean;
+  /** How far inside a building (0–1). */
+  inside: number;
+}
+
+/** What the owner's browser showed at a moment. */
+export interface LiveFrame {
+  /** When (server milliseconds). */
+  t: number;
+  people: LivePerson[];
+  /** Homes to build: north-west cell, size, how far along (0–1). */
+  homes: [number, number, number, number][];
+  /** Other work under way inside the territory, by cell: how far along. */
+  progress: [number, number][];
+  /** Road being laid past the border, by cell of the map: how far along. */
+  ways: [number, number][];
+  /** Trees being felled, by cell of the map: how far along, and the trees there. */
+  felling: [number, number, number][];
+  /** Boulders being mined, by cell of the map: how far along, and the boulders there. */
+  mining: [number, number, number][];
+  /** What lies on each cell, in the database's form (see items.ts), and as things. */
+  itemsText: string;
+  items: Items | null;
+}
+
+const q = (v: number) => Math.round(v * SCALE);
+const share = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 1000);
+
+/** A frame in the database's form. */
+export function encodeLive(frame: Omit<LiveFrame, 'items'>): string {
+  const p: number[] = [];
+  for (const w of frame.people) p.push(w.id, q(w.x), q(w.y), w.job, w.load, (w.work ? 1 : 0) + 2 * Math.round(Math.min(1, Math.max(0, w.inside)) * 8));
+  return JSON.stringify({
+    t: Math.round(frame.t),
+    p,
+    h: frame.homes.flatMap(([a, w, h, s]) => [a, w, h, share(s)]),
+    g: frame.progress.flatMap(([c, s]) => [c, share(s)]),
+    w: frame.ways.flatMap(([c, s]) => [c, share(s)]),
+    f: frame.felling.flatMap(([c, s, n]) => [c, share(s), n]),
+    m: frame.mining.flatMap(([c, s, n]) => [c, share(s), n]),
+    i: frame.itemsText,
+  });
+}
+
+const ints = (v: unknown, each: number): number[] | null =>
+  Array.isArray(v) && v.length % each === 0 && v.every((n) => typeof n === 'number' && Number.isFinite(n)) ? (v as number[]) : null;
+
+function groups<T>(v: number[], each: number, make: (at: number) => T): T[] {
+  const out: T[] = [];
+  for (let k = 0; k < v.length; k += each) out.push(make(k));
+  return out;
+}
+
+/** A frame as stored; null for anything else. */
+export function decodeLive(text: unknown): LiveFrame | null {
+  if (typeof text !== 'string' || text.length > LIVE_CHARS) return null;
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== 'object' || typeof raw.t !== 'number') return null;
+  const p = ints(raw.p, 6);
+  const h = ints(raw.h ?? [], 4);
+  const g = ints(raw.g ?? [], 2);
+  const w = ints(raw.w ?? [], 2);
+  const f = ints(raw.f ?? [], 3);
+  const m = ints(raw.m ?? [], 3);
+  if (!p || !h || !g || !w || !f || !m) return null;
+  const itemsText = typeof raw.i === 'string' ? raw.i : '';
+  return {
+    t: raw.t,
+    people: groups(p, 6, (k) => ({
+      id: p[k],
+      x: p[k + 1] / SCALE,
+      y: p[k + 2] / SCALE,
+      job: p[k + 3],
+      load: p[k + 4],
+      work: (p[k + 5] & 1) === 1,
+      inside: (p[k + 5] >> 1) / 8,
+    })),
+    homes: groups(h, 4, (k) => [h[k], h[k + 1], h[k + 2], h[k + 3] / 1000] as [number, number, number, number]),
+    progress: groups(g, 2, (k) => [g[k], g[k + 1] / 1000] as [number, number]),
+    ways: groups(w, 2, (k) => [w[k], w[k + 1] / 1000] as [number, number]),
+    felling: groups(f, 3, (k) => [f[k], f[k + 1] / 1000, f[k + 2]] as [number, number, number]),
+    mining: groups(m, 3, (k) => [m[k], m[k + 1] / 1000, m[k + 2]] as [number, number, number]),
+    itemsText,
+    items: itemsText ? decodeItems(itemsText) : null,
+  };
+}
+
+/**
+ * The two frames to draw between at `at` (server milliseconds) and how far
+ * from the first to the second (0–1): the latest at or before `at` and the
+ * one after it; just the earliest or the latest when `at` is outside them.
+ */
+export function framesAt(frames: readonly LiveFrame[], at: number): { a: LiveFrame; b: LiveFrame; s: number } | null {
+  if (!frames.length) return null;
+  let a = frames[0];
+  if (at <= a.t) return { a, b: a, s: 0 };
+  for (let k = 1; k < frames.length; k++) {
+    const b = frames[k];
+    if (b.t > at) return { a, b, s: b.t > a.t ? (at - a.t) / (b.t - a.t) : 1 };
+    a = b;
+  }
+  return { a, b: a, s: 0 };
+}

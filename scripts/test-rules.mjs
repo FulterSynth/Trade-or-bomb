@@ -113,6 +113,21 @@ check('A cannot mark zones for B', (await write(a, { [`zones/${b.uid}/28_11`]: z
 check('A cannot store zones of the wrong size', (await write(a, { [`zones/${a.uid}/27_11`]: '0101' })).status !== 200);
 check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', '-') })).status !== 200);
 check('A cannot store a capital letter past the known zones', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'Z') })).status !== 200);
+// Running someone else's country while its owner is away (host/<hall key>).
+const hostOf = (user, until = Date.now() + 20_000) => ({ 'host/27_11': { uid: user.uid, until } });
+check('B cannot store A’s zones without running A’s country', (await write(b, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
+check('A takes on running their own country', (await write(a, hostOf(a))).status === 200);
+check('B cannot take it on while A runs it', (await write(b, hostOf(b))).status !== 200);
+check('A lets it go (their time is up)', (await write(a, hostOf(a, Date.now() - 1000))).status === 200);
+check('B cannot hold it for long', (await write(b, hostOf(b, Date.now() + 120_000))).status !== 200);
+check('B cannot take it on for someone else', (await write(b, { 'host/27_11': { uid: c.uid, until: Date.now() + 20_000 } })).status !== 200);
+check('B takes on A’s country while A is away', (await write(b, hostOf(b))).status === 200);
+check('C cannot take it from B meanwhile', (await write(c, hostOf(c))).status !== 200);
+check('B stores A’s zones while running it', (await write(b, { [`zones/${a.uid}/27_11`]: zones() })).status === 200);
+check('B cannot store them as their own', (await write(b, { [`zones/${b.uid}/27_11`]: zones() })).status !== 200);
+check('A comes back and takes it on again', (await write(a, hostOf(a))).status === 200);
+check('B can no longer store A’s zones', (await write(b, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
+check('Nobody runs a hall that is not there', (await write(b, { 'host/99_99': { uid: b.uid, until: Date.now() + 20_000 } })).status !== 200);
 const zonesOfA = (text) => ({ [`zones/${a.uid}/27_11`]: text });
 const square = (head, fill = '0') => head + fill.repeat(ZONE_CELLS - head.length);
 check('A plans road, free', (await write(a, zonesOfA(square('44444')))).status === 200);

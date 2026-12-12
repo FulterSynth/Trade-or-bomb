@@ -705,8 +705,8 @@ export class GameUi {
         const data = hall ? this.townData(hall) : null;
         return data ? { data, land: this.land.version } : null;
       },
-      away: (_key, seconds) => {
-        if (seconds >= 60) this.toast(`Поки вас не було (${awayText(seconds)}), люди працювали далі.`, false, 5200);
+      away: (key, seconds) => {
+        if (seconds >= 60 && key === this.game.myHall?.key) this.toast(`Поки вас не було (${awayText(seconds)}), люди працювали далі.`, false, 5200);
       },
       // Where everyone was when this page last closed, so they carry on from there.
       saved: (key) => {
@@ -1017,9 +1017,15 @@ export class GameUi {
   private townOf(hall: Hall): Town | null {
     const data = this.townData(hall);
     if (!data) return null;
-    const town = this.sim.town(hall, hall.uid === this.game.user?.uid);
+    // The player's own country, or someone else's they look at while its owner is away: this browser runs it.
+    this.game.host(hall);
+    const runs = this.game.runs(hall);
+    const town = this.sim.town(hall, runs);
     town.sync(data, this.land.version);
-    town.advance(this.game.now());
+    const now = this.game.now();
+    town.advance(now);
+    // What its people are doing, for everyone else to see it as it is.
+    if (runs && town.caughtUp && document.visibilityState === 'visible') this.game.saveLive(hall, () => town.liveText(now));
     return town;
   }
 
@@ -1051,6 +1057,7 @@ export class GameUi {
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
       others: this.othersOf(hall),
+      live: this.game.runs(hall) ? null : this.game.liveOf(hall),
       // People wait until everything stored about the country, and its land, is in (the player's own to catch up on time away, others' to get going, see Town.warmUp).
       ready: this.game.settled && this.landAround(hall),
     };
