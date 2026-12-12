@@ -17,6 +17,11 @@ import { type Hall, claimChunk } from './territory';
 import type { CellChange, Jobs } from './people';
 import { decodeZones, encodeZones, kindChar, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
 
+/** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
+const HOST_FOR = 30_000;
+const HOST_RENEW = 10_000;
+const HOST_MARGIN = 3_000;
+
 /** A working building's slots as stored: anchor cell 512 is the key `a512`. */
 export const staffKey = (anchor: number) => `a${anchor}`;
 
@@ -160,8 +165,20 @@ export class Game {
   /** False once the database turned down reading or storing what owners' browsers show (rules without it yet). */
   private liveReads = true;
   private liveWrites = true;
-  /** When the player's browser last stored what it shows (page milliseconds). */
-  private liveSaved = 0;
+  /** When the player's browser last stored what it shows of each hall it runs (page milliseconds). */
+  private liveSaved = new Map<string, number>();
+  /** Whose the halls are whose things wait to be stored (the player's own, or those they run while their owners are away). */
+  private ownerOf = new Map<string, string>();
+  /**
+   * Who runs each hall's country now (host/<hall key>): its owner while they
+   * play, else the player whose browser took it on as they looked at it (see
+   * runs), until when unless they hold on to it (server milliseconds).
+   */
+  readonly hosts = new Map<string, { uid: string; until: number }>();
+  /** False once the database turned down running halls (rules without it yet). */
+  private hostOk = true;
+  /** When this browser last tried to take on or hold each hall (page milliseconds). */
+  private hostTried = new Map<string, number>();
   private loaded = { halls: false, countries: false };
 
   /** Whether the browser has said yet who is signed in (it takes a moment after the page opens). */
@@ -321,15 +338,15 @@ export class Game {
   /** People ate in one of the player's halls: until when everyone is full, stored at once. */
   saveMeals(hall: Hall, text: string): void {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.mealsReady) return;
-    set(ref(db, `meals/${user.uid}/${hall.key}`), text).catch((error) => console.error(error));
+    if (!user || !this.runs(hall) || !this.mealsReady) return;
+    set(ref(db, `meals/${hall.uid}/${hall.key}`), text).catch((error) => console.error(error));
   }
 
   /** Children were born in one of the player's halls (or its founders came): stored at once. */
   saveFolk(hall: Hall, text: string): void {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.folkReady) return;
-    set(ref(db, `folk/${user.uid}/${hall.key}`), text).catch((error) => console.error(error));
+    if (!user || !this.runs(hall) || !this.folkReady) return;
+    set(ref(db, `folk/${hall.uid}/${hall.key}`), text).catch((error) => console.error(error));
   }
 
   /** Workers wanted at each working building of a hall, by anchor (empty when none were set). */
@@ -341,6 +358,47 @@ export class Game {
   itemsOf(hall: Hall): Items | null | undefined {
     if (!this.heard.items) return undefined;
     return this.items.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /**
+   * Whether this browser runs a hall's country: works out what its people
+   * do and stores it. The player's own always; someone else's while its
+   * owner is away and this player took it on (see host).
+   */
+  runs(hall: Hall): boolean {
+    const user = this.user;
+    if (!user) return false;
+    if (hall.uid === user.uid) return true;
+    const host = this.hosts.get(hall.key);
+    return !!host && host.uid === user.uid && host.until - HOST_MARGIN > this.now();
+  }
+
+  /**
+   * Keeps who runs a hall's country up to date, called as it is drawn: the
+   * owner holds their own hall while they play; anyone else looking at a
+   * country nobody runs (its owner away) takes it on, and holds it while
+   * they look. Nobody looking: it is left, and its owner's browser catches
+   * up on the time when they come back.
+   */
+  host(hall: Hall): void {
+    const user = this.user;
+    if (!user || !this.hostOk || hall.fell !== undefined || this.status !== 'ready' || !this.heard.host) return;
+    const now = this.now();
+    const page = Date.now();
+    const held = this.hosts.get(hall.key);
+    const mine = hall.uid === user.uid;
+    const ours = held?.uid === user.uid && held.until > now;
+    // Held long enough yet, or someone else (the owner, or another player while the owner is away) runs it.
+    if (ours && held.until - now > HOST_FOR - HOST_RENEW) return;
+    if (!ours && !mine && held && held.until > now) return;
+    if (page - (this.hostTried.get(hall.key) ?? 0) < 2000) return;
+    this.hostTried.set(hall.key, page);
+    runTransaction(ref(db, `host/${hall.key}`), (value: unknown) => {
+      const was = value as { uid?: unknown; until?: unknown } | null;
+      const taken = was && typeof was.uid === 'string' && was.uid !== user.uid && typeof was.until === 'number' && was.until > this.now();
+      if (taken && !mine) return undefined;
+      return { uid: user.uid, until: this.now() + HOST_FOR };
+    }).catch((error) => console.warn('Could not take on a country:', error));
   }
 
   /**
@@ -385,11 +443,11 @@ export class Game {
   saveLive(hall: Hall, text: () => string): void {
     const user = this.user;
     const now = Date.now();
-    if (!user || hall.uid !== user.uid || !this.liveWrites || now - this.liveSaved < LIVE_EVERY) return;
-    this.liveSaved = now;
+    if (!user || !this.runs(hall) || !this.liveWrites || now - (this.liveSaved.get(hall.key) ?? 0) < LIVE_EVERY) return;
+    this.liveSaved.set(hall.key, now);
     const value = text();
     if (value.length > LIVE_CHARS) return;
-    set(ref(db, `live/${user.uid}/${hall.key}`), value).catch((error) => {
+    set(ref(db, `live/${hall.uid}/${hall.key}`), value).catch((error) => {
       console.warn('What the player sees is not stored:', error);
       this.liveWrites = false;
     });
@@ -434,8 +492,8 @@ export class Game {
   /** The player's people changed a chunk of road past the border of one of their halls (a tree felled on it, a cell trodden): stored at once. */
   saveWayChunk(hall: Hall, chunk: number, text: string | null): void {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.waysReady) return;
-    set(ref(db, `ways/${user.uid}/${hall.key}/${chunkName(chunk)}`), text).catch((error) => console.error(error));
+    if (!user || !this.runs(hall) || !this.waysReady) return;
+    set(ref(db, `ways/${hall.uid}/${hall.key}/${chunkName(chunk)}`), text).catch((error) => console.error(error));
   }
 
   /** The player's people did cells marked to gather round one of their halls, so their marks went: stored at once (the next marking starts from it). */
@@ -447,8 +505,8 @@ export class Game {
   /** Stores what the player marked to gather round one of their halls. Rejects if the database says no. */
   async saveGather(hall: Hall, grid: GatherGrid): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    await set(ref(db, `gather/${user.uid}/${hall.key}`), grid.some((v) => v !== 0) ? encodeGather(grid) : null);
+    if (!user || !this.runs(hall)) throw new Error('Not your town hall');
+    await set(ref(db, `gather/${hall.uid}/${hall.key}`), grid.some((v) => v !== 0) ? encodeGather(grid) : null);
   }
 
   /** Changes when the things stored for a hall were replaced by catching up on time away. */
@@ -468,16 +526,18 @@ export class Game {
    */
   saveItems(hall: Hall, items: Items): void {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.itemsReady) return;
+    if (!user || !this.runs(hall) || !this.itemsReady) return;
     this.itemsOut.set(hall.key, items);
+    this.ownerOf.set(hall.key, hall.uid);
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
   /** The wheat on the fields round one of the player's halls changed: stored with the things moved about. */
   saveCrops(hall: Hall, text: string): void {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.cropsReady) return;
+    if (!user || !this.runs(hall) || !this.cropsReady) return;
     this.cropsOut.set(hall.key, text);
+    this.ownerOf.set(hall.key, hall.uid);
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
@@ -488,15 +548,16 @@ export class Game {
     const user = this.user;
     if (!user || (!this.itemsOut.size && !this.cropsOut.size && !this.groveOut.size)) return;
     const changes: Record<string, unknown> = {};
+    const uidOf = (key: string) => this.ownerOf.get(key) ?? user.uid;
     for (const [key, items] of this.itemsOut) {
-      changes[`items/${user.uid}/${key}`] = items.some((v) => v !== 0) ? encodeItems(items) : null;
-      if (this.clockReady) changes[`clock/${user.uid}/${key}`] = serverTimestamp();
+      changes[`items/${uidOf(key)}/${key}`] = items.some((v) => v !== 0) ? encodeItems(items) : null;
+      if (this.clockReady) changes[`clock/${uidOf(key)}/${key}`] = serverTimestamp();
     }
     for (const [key, text] of this.cropsOut) {
-      changes[`crops/${user.uid}/${key}`] = GROWING.test(text) ? text : null;
-      if (this.clockReady) changes[`clock/${user.uid}/${key}`] = serverTimestamp();
+      changes[`crops/${uidOf(key)}/${key}`] = GROWING.test(text) ? text : null;
+      if (this.clockReady) changes[`clock/${uidOf(key)}/${key}`] = serverTimestamp();
     }
-    for (const [key, text] of this.groveOut) changes[`grove/${user.uid}/${key}/t`] = /[^0]/.test(text) ? text : null;
+    for (const [key, text] of this.groveOut) changes[`grove/${uidOf(key)}/${key}/t`] = /[^0]/.test(text) ? text : null;
     this.itemsOut.clear();
     this.cropsOut.clear();
     this.groveOut.clear();
@@ -506,8 +567,8 @@ export class Game {
   /** The player's people worked on one of their halls up to now. */
   saveClock(hall: Hall): void {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.clockReady) return;
-    set(ref(db, `clock/${user.uid}/${hall.key}`), serverTimestamp()).catch((error) => console.error(error));
+    if (!user || !this.runs(hall) || !this.clockReady) return;
+    set(ref(db, `clock/${hall.uid}/${hall.key}`), serverTimestamp()).catch((error) => console.error(error));
   }
 
   /**
@@ -516,34 +577,34 @@ export class Game {
    */
   saveCatchUp(hall: Hall, after: CaughtUp): void {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) return;
+    if (!user || !this.runs(hall)) return;
     const changes: Record<string, unknown> = {};
-    if (after.changed.zones && this.zonesReady) changes[`zones/${user.uid}/${hall.key}`] = encodeZones(after.zones);
-    if (after.changed.felled && this.forestReady) changes[`forest/${user.uid}/${hall.key}`] = encodeFelled(after.felled);
-    if (after.changed.mined && this.stoneReady) changes[`stone/${user.uid}/${hall.key}`] = encodeMined(after.mined);
+    if (after.changed.zones && this.zonesReady) changes[`zones/${hall.uid}/${hall.key}`] = encodeZones(after.zones);
+    if (after.changed.felled && this.forestReady) changes[`forest/${hall.uid}/${hall.key}`] = encodeFelled(after.felled);
+    if (after.changed.mined && this.stoneReady) changes[`stone/${hall.uid}/${hall.key}`] = encodeMined(after.mined);
     if (this.groveReady && after.changed.grove && after.grove) {
       this.groveOut.delete(hall.key);
-      changes[`grove/${user.uid}/${hall.key}/t`] = planted(after.grove) ? encodeGrove(after.grove) : null;
+      changes[`grove/${hall.uid}/${hall.key}/t`] = planted(after.grove) ? encodeGrove(after.grove) : null;
     }
-    if (this.groveReady && after.changed.dug && after.dug) changes[`grove/${user.uid}/${hall.key}/s`] = encodeDug(after.dug);
-    if (this.folkReady && after.changed.folk && after.folk) changes[`folk/${user.uid}/${hall.key}`] = encodeFolk(after.folk);
-    if (this.mealsReady && after.changed.meals && after.folk?.fed) changes[`meals/${user.uid}/${hall.key}`] = encodeMeals(after.folk);
+    if (this.groveReady && after.changed.dug && after.dug) changes[`grove/${hall.uid}/${hall.key}/s`] = encodeDug(after.dug);
+    if (this.folkReady && after.changed.folk && after.folk) changes[`folk/${hall.uid}/${hall.key}`] = encodeFolk(after.folk);
+    if (this.mealsReady && after.changed.meals && after.folk?.fed) changes[`meals/${hall.uid}/${hall.key}`] = encodeMeals(after.folk);
     if (this.itemsReady) {
       this.itemsOut.delete(hall.key);
-      changes[`items/${user.uid}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
+      changes[`items/${hall.uid}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
     }
     if (this.cropsReady && after.changed.crops) {
       this.cropsOut.delete(hall.key);
       const text = encodeCrops(after.crops, after.zones);
-      changes[`crops/${user.uid}/${hall.key}`] = GROWING.test(text) ? text : null;
+      changes[`crops/${hall.uid}/${hall.key}`] = GROWING.test(text) ? text : null;
     }
     if (this.waysReady && after.changed.ways && after.wayChunks) {
-      for (const [id, text] of after.wayChunks) changes[`ways/${user.uid}/${hall.key}/${chunkName(id)}`] = text;
+      for (const [id, text] of after.wayChunks) changes[`ways/${hall.uid}/${hall.key}/${chunkName(id)}`] = text;
     }
     if (this.gatherReady && after.changed.gather) {
-      changes[`gather/${user.uid}/${hall.key}`] = after.gather?.some((v) => v !== 0) ? encodeGather(after.gather) : null;
+      changes[`gather/${hall.uid}/${hall.key}`] = after.gather?.some((v) => v !== 0) ? encodeGather(after.gather) : null;
     }
-    if (this.clockReady) changes[`clock/${user.uid}/${hall.key}`] = serverTimestamp();
+    if (this.clockReady) changes[`clock/${hall.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
     update(ref(db), changes).catch((error) => console.error(error));
   }
@@ -561,9 +622,9 @@ export class Game {
    */
   async fellTree(hall: Hall, index: number, grown: number): Promise<boolean> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.forestReady || index < 0 || index >= REACH_CELLS) return false;
+    if (!user || !this.runs(hall) || !this.forestReady || index < 0 || index >= REACH_CELLS) return false;
     try {
-      const result = await runTransaction(ref(db, `forest/${user.uid}/${hall.key}`), (text: unknown) => {
+      const result = await runTransaction(ref(db, `forest/${hall.uid}/${hall.key}`), (text: unknown) => {
         const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
         // Past the border the string grows to take those cells too.
         if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
@@ -585,9 +646,9 @@ export class Game {
    */
   async mineStone(hall: Hall, index: number, rocks: number): Promise<boolean> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.stoneReady || index < 0 || index >= REACH_CELLS) return false;
+    if (!user || !this.runs(hall) || !this.stoneReady || index < 0 || index >= REACH_CELLS) return false;
     try {
-      const result = await runTransaction(ref(db, `stone/${user.uid}/${hall.key}`), (text: unknown) => {
+      const result = await runTransaction(ref(db, `stone/${hall.uid}/${hall.key}`), (text: unknown) => {
         const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
         // Past the border the string grows to take those cells too.
         if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
@@ -606,8 +667,9 @@ export class Game {
   /** What the foresters planted round one of the player's halls changed: stored with the things moved about. */
   saveGrove(hall: Hall, text: string): void {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.groveReady) return;
+    if (!user || !this.runs(hall) || !this.groveReady) return;
     this.groveOut.set(hall.key, text);
+    this.ownerOf.set(hall.key, hall.uid);
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
@@ -618,9 +680,9 @@ export class Game {
    */
   async digSapling(hall: Hall, index: number, trees: number): Promise<boolean> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.groveReady || index < 0 || index >= REACH_CELLS) return false;
+    if (!user || !this.runs(hall) || !this.groveReady || index < 0 || index >= REACH_CELLS) return false;
     try {
-      const result = await runTransaction(ref(db, `grove/${user.uid}/${hall.key}/s`), (text: unknown) => {
+      const result = await runTransaction(ref(db, `grove/${hall.uid}/${hall.key}/s`), (text: unknown) => {
         const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
         // Past the border the string grows to take those cells too.
         if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
@@ -686,9 +748,9 @@ export class Game {
    */
   async completeSite(hall: Hall, changes: CellChange[]): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.zonesReady || !changes.length) return;
+    if (!user || !this.runs(hall) || !this.zonesReady || !changes.length) return;
     try {
-      await runTransaction(ref(db, `zones/${user.uid}/${hall.key}`), (text: unknown) => {
+      await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
         if (typeof text !== 'string') return undefined;
         const chars = text.split('');
         for (const { index, from, to } of changes) {
@@ -770,6 +832,8 @@ export class Game {
   private setUser(user: User | null): void {
     for (const unsubscribe of this.unsubscribers) unsubscribe();
     this.unsubscribers = [];
+    this.hosts.clear();
+    this.hostTried.clear();
     for (const sub of this.liveSubs.values()) sub.off();
     this.liveSubs.clear();
     this.liveFrames.clear();
@@ -1171,6 +1235,26 @@ export class Game {
         },
       ),
       onValue(
+        ref(db, 'host'),
+        (snapshot) => {
+          this.hosts.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, { uid?: unknown; until?: unknown }>;
+          for (const [key, held] of Object.entries(value)) {
+            if (held && typeof held.uid === 'string' && typeof held.until === 'number') this.hosts.set(key, { uid: held.uid, until: held.until });
+          }
+          this.heard.host = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Who runs which country is not available:', error);
+          if (this.user === user) {
+            this.hostOk = false;
+            this.heard.host = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
         ref(db, 'items'),
         (snapshot) => {
           const before = new Map(this.items);
@@ -1384,6 +1468,7 @@ const NOT_HEARD = {
   stores: false,
   gather: false,
   ways: false,
+  host: false,
 };
 /** A crops string with anything growing on it (one with nothing is not stored). */
 const GROWING = /[^0]/;
