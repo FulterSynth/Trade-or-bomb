@@ -792,7 +792,8 @@ const SITE_SPOTS: [number, number][] = [
 export function doorCells(layout: Layout, hallDoor: number): number[] {
   const out = [hallDoor];
   for (const b of layout.buildings) {
-    if (b.planned) continue;
+    // A port's door opens onto its own pier.
+    if (b.planned || b.kind === 'port') continue;
     const [x] = frontOf(b);
     out.push(cellIndex(Math.floor(x), b.dr + b.h));
   }

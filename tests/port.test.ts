@@ -13,28 +13,30 @@ import {
   encodeZones,
   HOME,
   layoutOf,
-  PORT_PLAN_TALL,
-  PORT_PLAN_WIDE,
-  PORT_WIDE,
+  PORT,
+  PORT_PLAN,
   withoutFarm,
   ZONE_CELLS,
   type ZoneGrid,
   zoneIndex,
 } from '../src/zones';
 
-// A port stands on the water by the shore: its deck is walked on, and its
-// workers catch fish there and lay it on the shore. Fish is eaten as bread is.
+// A port stands by the shore, its quay on land and its pier over the water:
+// both are walked on, and its workers catch fish there and lay it on the
+// shore. Fish is eaten as bread is.
 
 const hall = { key: '27_13', col: 1000, row: 500 };
-/** Land west of column 1006, sea from there on. */
-const code = (col: number) => (col < 1006 ? 1 : 0);
-const flatAt = (i: number) => cellAt(i)[0] < 6;
+/** Land west of column 1006 (and north of row 495), sea from there on. */
+const code = (col: number, row: number) => (col < 1006 || row < 495 ? 1 : 0);
+const flatAt = (i: number) => cellAt(i)[0] < 6 || cellAt(i)[1] < -5;
 const T0 = 1_800_000_000_000;
 const NOW = T0 / 1000;
 const OLD = T0 - 3_600_000;
 const HOUR = 3600;
 const at = (col: number, row: number) => zoneIndex(hall, col, row);
-const PORT_AT = at(1006, 501);
+const PORT_AT = at(1005, 501);
+/** Its quay on the west end. */
+const WEST = 3;
 
 function run(town: Town, from: number, seconds: number, each?: (now: number) => void): number {
   let now = from;
@@ -46,10 +48,10 @@ function run(town: Town, from: number, seconds: number, each?: (now: number) => 
   return now;
 }
 
-/** A built port lying wide on the water at (1006, 501), right by the shore. */
+/** A built port at (1005, 501): its quay on the shore there, its pier out over the water to the east. */
 function portZones(): ZoneGrid {
-  const zones = applyPort(null, hall, 1006, 501, true, code)!;
-  zones[PORT_AT] = PORT_WIDE;
+  const zones = applyPort(null, hall, 1005, 501, WEST, code)!;
+  zones[PORT_AT] = PORT + WEST;
   return zones;
 }
 
@@ -60,42 +62,45 @@ function lying(kind: number, n: number, dc: number, dr: number): Items {
 }
 
 describe('ports on the map', () => {
-  it('go on water by the shore only, wide or tall, and are stored as capitals', () => {
-    const wide = applyPort(null, hall, 1006, 501, true, code)!;
-    expect(wide[PORT_AT]).toBe(PORT_PLAN_WIDE);
-    const both = applyPort(wide, hall, 1006, 504, false, code)!;
-    expect(both[at(1006, 504)]).toBe(PORT_PLAN_TALL);
-    // Not on land, not partly on land, not out at sea away from the shore, not over another port.
-    expect(applyPort(null, hall, 1001, 504, true, code)).toBeNull();
-    expect(applyPort(null, hall, 1004, 504, true, code)).toBeNull();
-    expect(applyPort(null, hall, 1009, 504, true, code)).toBeNull();
-    expect(applyPort(both, hall, 1007, 502, true, code)).toBeNull();
+  it('stand with their quay on the shore and their pier on the water, any way round, stored as capitals', () => {
+    const wide = applyPort(null, hall, 1005, 501, WEST, code)!;
+    expect(wide[PORT_AT]).toBe(PORT_PLAN + WEST);
+    // Quay to the north, pier out south over the water.
+    const both = applyPort(wide, hall, 1010, 494, 0, code)!;
+    expect(both[at(1010, 494)]).toBe(PORT_PLAN);
+    // Not all on land, not all on water, not the wrong way round, not over another port.
+    expect(applyPort(null, hall, 1001, 504, WEST, code)).toBeNull();
+    expect(applyPort(null, hall, 1009, 504, WEST, code)).toBeNull();
+    expect(applyPort(null, hall, 1003, 504, 1, code)).toBeNull();
+    expect(applyPort(null, hall, 1002, 504, WEST, code)).toBeNull();
+    expect(applyPort(both, hall, 1005, 502, WEST, code)).toBeNull();
     const text = encodeZones(both);
+    expect(text).toContain('H');
     expect(text).toContain('E');
-    expect(text).toContain('F');
     expect(decodeZones(text)).toEqual(both);
     expect(layoutOf(both).buildings.map((b) => [b.kind, b.planned, b.w, b.h])).toEqual([
-      ['port', true, 4, 2],
       ['port', true, 2, 4],
+      ['port', true, 4, 2],
     ]);
+    expect(layoutOf(both).buildings.map((b) => b.shore)).toEqual([0, WEST]);
     expect(layoutOf(withoutFarm(both, PORT_AT)).buildings.map((b) => b.h)).toEqual([4]);
   });
 
-  it('are built of logs and stone, a thing a cell, and their deck is walked on', () => {
+  it('are built of logs and stone, a thing a cell, and their quay and pier are walked on as road', () => {
     expect(COSTS.port).toEqual([
       [WOOD, 6],
       [ANY_STONE, 2],
     ]);
     expect(materialsOf('port', 4, 2).every((k) => k)).toBe(true);
-    const zones = applyPort(null, hall, 1006, 501, true, code)!;
+    const zones = applyPort(null, hall, 1005, 501, WEST, code)!;
     const site = planSites(zones, layoutOf(zones), 0, flatAt, () => 0, 1).find((s) => s.kind === 'port')!;
     expect(site.need.filter((k) => k)).toHaveLength(8);
-    expect(siteChanges(zones, site)).toEqual([{ index: PORT_AT, from: PORT_PLAN_WIDE, to: PORT_WIDE }]);
+    expect(siteChanges(zones, site)).toEqual([{ index: PORT_AT, from: PORT_PLAN + WEST, to: PORT + WEST }]);
     const ground = groundOf(hall, portZones(), code);
-    expect(ground.cost[PORT_AT]).toBeGreaterThan(0);
-    expect(ground.cost[at(1009, 502)]).toBeGreaterThan(0);
-    // The water round it stays out of reach.
-    expect(ground.cost[at(1010, 502)]).toBe(0);
+    // Quay and pier as cheap to walk as road; the water round it stays out of reach.
+    expect(ground.cost[PORT_AT]).toBe(ground.cost[at(1008, 502)]);
+    expect(ground.cost[at(1008, 502)]).toBeLessThan(groundOf(hall, null, code).cost[at(1004, 502)]);
+    expect(ground.cost[at(1009, 502)]).toBe(0);
     expect(ground.cost[at(1006, 503)]).toBe(0);
   });
 });
@@ -103,7 +108,7 @@ describe('ports on the map', () => {
 describe('port builders', () => {
   it('carry logs and stone out onto the water and build the deck', () => {
     const state = {
-      zones: applyPort(null, hall, 1006, 501, true, code)!,
+      zones: applyPort(null, hall, 1005, 501, WEST, code)!,
       items: lying(WOOD_LOG, 9, 2, 4),
     };
     setThings(state.items, cellIndex(3, 4), STONE, 2);

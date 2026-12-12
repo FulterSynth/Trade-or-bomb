@@ -108,7 +108,7 @@ export class Game {
   mixedReady = false;
   /** Whether the server keeps mills and bakeries (the rules have features/food, and take zones 'A'-'D'): until then neither can be planned. */
   foodReady = false;
-  /** Whether the server keeps ports (the rules have features/port, and take zones 'E'-'H'): until then none can be planned. */
+  /** Whether the server keeps ports (the rules have features/port, and take zones 'E'-'L'): until then none can be planned. */
   portReady = false;
   /** Workers wanted at each working building (by anchor), by `<owner uid>/<hall key>`. */
   readonly staff = new Map<string, Map<number, number>>();

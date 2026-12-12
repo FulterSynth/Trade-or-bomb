@@ -89,6 +89,7 @@ import {
   isHome,
   isRoad,
   layoutOf,
+  onQuay,
   RESIDENTIAL,
   ROAD,
   WAREHOUSE,
@@ -1191,10 +1192,20 @@ export class MapRenderer {
     const x0 = near(hall.col);
     const y0 = Y(hall.row);
     const onScreen = (x: number, y: number, w: number, h: number) => x + w * zoom >= 0 && y + h * zoom >= 0 && x <= width && y <= height;
+    // The quays of built ports, which road leads onto too.
+    const quays = new Set<number>();
+    for (const b of layoutOf(grid).buildings) {
+      if (b.kind !== 'port' || b.planned) continue;
+      b.cells.forEach((i, k) => {
+        if (onQuay(b.shore ?? 2, k % b.w, Math.floor(k / b.w), b.w, b.h)) quays.add(i);
+      });
+    }
     // Road (built or planned, past the border too), or the town hall's square, which roads lead into.
     const leads = (dc: number, dr: number) => {
       if (Math.abs(dc) <= HALF && Math.abs(dr) <= HALF) return true;
       if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && isRoad(grid[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS])) return true;
+      // A port's quay: road leads onto it.
+      if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && quays.has((dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS)) return true;
       return wayAtCell(ways, hall.col + dc, hall.row + dr) > 0;
     };
     // Road past the border, chunk by chunk, on screen.
@@ -1318,7 +1329,7 @@ export class MapRenderer {
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, seed: cellHash(col, row) });
       else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress });
       else if (b.kind === 'sawmill') mills.push({ x, y, progress });
-      else workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, progress });
+      else workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress });
     }
     const sites: HomeSiteSpot[] = [];
     for (const site of view?.homeSites ?? []) {

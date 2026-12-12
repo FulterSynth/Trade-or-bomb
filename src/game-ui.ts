@@ -593,6 +593,8 @@ export class GameUi {
   private zoneMode: Mode = 0;
   /** The farm being placed: lying wide (3 × 2) or standing tall (2 × 3), and the cell picked for its middle. */
   private farmWide = false;
+  /** The side the quay of a port being placed is on (0 north, 1 east, 2 south, 3 west). */
+  private portShore = 2;
   private farmAt: Cell | null = null;
   /** The farm (its north-west cell, around the player's hall) whose fields are being marked, or marked to sow. */
   private fieldFarm = -1;
@@ -760,7 +762,8 @@ export class GameUi {
       if (back >= 0 && hall) this.openPlace(hall, back);
     });
     this.rotateButton.addEventListener('click', () => {
-      this.farmWide = !this.farmWide;
+      if (this.zoneMode === PORT_MODE) this.portShore = (this.portShore + 1) % 4;
+      else this.farmWide = !this.farmWide;
       this.updateFarmTools();
       this.updateBanner();
       this.view.refresh();
@@ -852,6 +855,10 @@ export class GameUi {
       // Placing a farm or sawmill: a tap puts it there (to look at, before it is placed).
       if (cell) {
         this.farmAt = cell;
+        // A port turns to whichever way fits there, its quay on the shore, starting from the way it was.
+        if (this.zoneMode === PORT_MODE) {
+          for (let k = 0; k < 4 && !this.farmGrid(cell); k++) this.portShore = (this.portShore + 1) % 4;
+        }
         this.updateFarmTools();
         this.updateBanner();
         this.view.refresh();
@@ -1502,7 +1509,7 @@ export class GameUi {
         : workshopOf(this.zoneMode)
           ? [SHOP_SIZE, SHOP_SIZE]
           : this.zoneMode === PORT_MODE
-            ? portSize(this.farmWide)
+            ? portSize(this.portShore)
             : farmSize(this.farmWide);
     return { col: centre.col - Math.floor((w - 1) / 2), row: centre.row - Math.floor((h - 1) / 2), w, h };
   }
@@ -1515,7 +1522,7 @@ export class GameUi {
     if (this.zoneMode === SAWMILL_MODE) return applySawmill(this.game.zonesOf(hall), hall, col, row, this.lookup.code);
     const shop = workshopOf(this.zoneMode);
     if (shop) return applyWorkshop(this.game.zonesOf(hall), hall, col, row, this.lookup.code, shop);
-    if (this.zoneMode === PORT_MODE) return applyPort(this.game.zonesOf(hall), hall, col, row, this.farmWide, this.lookup.code);
+    if (this.zoneMode === PORT_MODE) return applyPort(this.game.zonesOf(hall), hall, col, row, this.portShore, this.lookup.code);
     return applyFarm(this.game.zonesOf(hall), hall, col, row, this.farmWide, this.lookup.code);
   }
 
@@ -1561,9 +1568,7 @@ export class GameUi {
     this.rotateButton.setAttribute(
       'aria-label',
       port
-        ? this.farmWide
-          ? 'Поставити порт вертикально (2×4)'
-          : 'Покласти порт горизонтально (4×2)'
+        ? 'Повернути порт: причал на іншому боці'
         : this.farmWide
           ? 'Поставити ферму вертикально (2×3)'
           : 'Покласти ферму горизонтально (3×2)',
@@ -1581,7 +1586,7 @@ export class GameUi {
     if (!hall || !grid) {
       this.toast(
         shop === 'port'
-          ? 'Порт можна поставити лише на воді своєї країни біля берега: усі його клітинки на воді, а хоч одна поруч із сушею.'
+          ? 'Порт ставиться біля берега своєї країни: причал (2 клітинки з краю) на вільній рівній землі, решта на воді.'
           : `${name} можна поставити лише на вільній рівній землі своєї країни, поза ратушею, дорогами й будинками.`,
         true,
       );
@@ -2161,7 +2166,7 @@ export class GameUi {
     return [
       `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:${look.color}" aria-hidden="true">${look.icon}</span>` +
         `<div class="place-text"><strong>${full ? 'Робота стоїть: на березі немає місця' : `Риби біля порту: ${yard}`}</strong>` +
-        `<span>Робітник іде помостом до хатини рибалок і ловить ${CATCH_FISH / 60} хв: одна рибина за раз. Улов кладе на березі поруч, по ${STACK} на клітинку, а транспортувальники відносять його на склад${full ? ', тоді робота піде далі' : ''}. Рибу їдять, як хліб: рибина ситить людину ${FULL / 3600} год.</span></div></div>`,
+        `<span>Робітник іде з причалу помостом до хатини рибалок і ловить ${CATCH_FISH / 60} хв: одна рибина за раз. Улов кладе на березі поруч, по ${STACK} на клітинку, а транспортувальники відносять його на склад${full ? ', тоді робота піде далі' : ''}. Рибу їдять, як хліб: рибина ситить людину ${FULL / 3600} год.</span></div></div>`,
     ];
   }
 
@@ -2751,11 +2756,11 @@ export class GameUi {
         text = `Лісопилка 2×2: дерев поруч ${trees}. Натисніть «Поставити», або оберіть інше місце.`;
       } else text = 'Тут лісопилка не вміщається: потрібна вільна рівна земля своєї країни, без доріг і будинків.';
     } else if (this.zoneMode === PORT_MODE) {
-      const [w, h] = portSize(this.farmWide);
+      const [w, h] = portSize(this.portShore);
       const ok = this.farmAt && this.farmGrid(this.farmAt);
-      if (!this.farmAt) text = `Порт ${w}×${h}: натисніть на воду своєї країни біля берега. Усі його клітинки мають бути на воді, а хоч одна поруч із сушею.`;
-      else if (ok) text = `Порт ${w}×${h}: натисніть «Поставити», або оберіть інше місце. «Повернути» кладе його інакше.`;
-      else text = 'Тут порт не вміщається: усі його клітинки мають бути на воді своєї країни, а хоч одна поруч із берегом. «Повернути» кладе його інакше.';
+      if (!this.farmAt) text = `Порт ${w}×${h}: натисніть біля берега своєї країни. Причал (2 клітинки з краю) стає на березі, до нього можна підвести дорогу, а решта, поміст, на воді.`;
+      else if (ok) text = `Порт ${w}×${h}: натисніть «Поставити», або оберіть інше місце. «Повернути» ставить причал на інший бік.`;
+      else text = 'Тут порт не вміщається: причал (2 клітинки з краю) має бути на вільній рівній землі своєї країни, а решта на воді. «Повернути» ставить причал на інший бік.';
     } else if (workshopOf(this.zoneMode)) {
       const shop = workshopOf(this.zoneMode)!;
       const name = `${SHOP_NAMES[shop].title} ${SHOP_SIZE}×${SHOP_SIZE}`;
@@ -3389,16 +3394,15 @@ export class GameUi {
       port.className = 'build-item';
       port.style.setProperty('--cat', CATEGORIES[GROWTH].color);
       port.innerHTML =
-        `<span class="build-art">${PORT_ART}</span><span class="build-name">Порт 4×2</span>` +
-        priceHtml(costOf('port', 4, 2)) +
-        `<span class="build-note">Ставиться на воду своєї країни біля берега. Будівельники приносять ${costText(costOf('port', 4, 2))} і зводять поміст із хатиною рибалок (${BUILD_CELL} с на клітинку). Робітники в його ячейках ловлять рибу: ${CATCH_FISH / 60} хв на рибину. Рибу їдять, як хліб.${this.game.portReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
+        `<span class="build-art">${PORT_ART}</span><span class="build-name">Порт 2×4</span>` +
+        priceHtml(costOf('port', 2, 4)) +
+        `<span class="build-note">Ставиться біля берега: кам'яний причал на березі, до якого можна підвести дорогу, і поміст на воді. Будівельники приносять ${costText(costOf('port', 2, 4))} і зводять його з хатиною рибалок на краю помосту (${BUILD_CELL} с на клітинку). Робітники в його ячейках ловлять рибу: ${CATCH_FISH / 60} хв на рибину. Рибу їдять, як хліб.${this.game.portReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
       port.addEventListener('click', () => {
         this.closeModal(this.buildModal);
         if (!this.game.portReady) {
           this.toast('Порт поки не будується: сервер гри ще не оновлено.', true);
           return;
         }
-        this.farmWide = true;
         this.setZoneMode(PORT_MODE);
       });
       return port;

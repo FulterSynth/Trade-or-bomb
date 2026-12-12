@@ -69,18 +69,20 @@ export const MILL = 37;
 export const BAKERY_PLAN = 38;
 export const BAKERY = 39;
 /**
- * A fishing port, 4 × 2 cells (wide) or 2 × 4 (tall), by its anchor: planned
- * and built. It stands on water by the shore: a wooden deck people walk out
- * on, with a fishers' hut. Stored as capitals 'E'-'H'.
+ * A fishing port of 2 × 4 cells (or 4 × 2), by its anchor: planned, then
+ * built, each by the side its shore end faces (north, east, south, west, the
+ * order of SHORES). Its end row of two cells is a stone quay on the shore,
+ * where road leads in; the rest is a wooden pier out over the water with the
+ * fishers' hut at its far end. Stored as capitals 'E'-'L'.
  */
-export const PORT_PLAN_WIDE = 40;
-export const PORT_PLAN_TALL = 41;
-export const PORT_WIDE = 42;
-export const PORT_TALL = 43;
+export const PORT_PLAN = 40;
+export const PORT = 44;
+/** The side of a port its quay is on: north, east, south, west. */
+export const SHORES = 4;
 /** Kinds stored as 'a'-'z'; those after them are capitals, 'A' on. */
 const LOWER_KINDS = 36;
-/** How many kinds there are: the database takes '0'-'9', 'a'-'z' and 'A'-'H'. */
-export const ZONE_KINDS = 44;
+/** How many kinds there are: the database takes '0'-'9', 'a'-'z' and 'A'-'L'. */
+export const ZONE_KINDS = 48;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
 export const FIELD_REACH = 3;
 /** How far from its sawmill (in cells beyond its own cells) its workers fell trees. */
@@ -139,6 +141,7 @@ export function treeMask(grid: ZoneGrid | null | undefined): Uint8Array {
     const kind = grid[i];
     if (kind === 0 || kind === RESIDENTIAL || kind === ROAD_PLAN || kind === FIELD || kind === WAREHOUSE) mask[i] = 1;
     else if (kind === FARM_PLAN_WIDE || kind === FARM_PLAN_TALL || kind === SAWMILL_PLAN || kind === MILL_PLAN || kind === BAKERY_PLAN) mask[i] = 1;
+    else if (kind >= PORT_PLAN && kind < PORT_PLAN + SHORES) mask[i] = 1;
     else if (kind === FARM_PART) {
       const b = layout.at[i] >= 0 ? layout.buildings[layout.at[i]] : null;
       mask[i] = b && b.planned ? 1 : 0;
@@ -172,8 +175,11 @@ export function homeKind(w: number, h: number, wood = 0): number {
 export const homeWood = (kind: number) => (kind >= HOME_OF_WOOD && kind < HOME_OF_WOOD + 4 * HOME_WOODS ? Math.floor((kind - HOME_OF_WOOD) / 4) + 1 : 0);
 /** Cells across and down of a farm: 3 × 2 lying wide, 2 × 3 standing tall. */
 export const farmSize = (wide: boolean): [number, number] => (wide ? [3, 2] : [2, 3]);
-/** Cells across and down of a port lying wide (along a shore running east–west) or tall. */
-export const portSize = (wide: boolean): [number, number] => (wide ? [4, 2] : [2, 4]);
+/** Cells across and down of a port with its quay on side `shore` (0 north, 1 east, 2 south, 3 west): it reaches out from the shore. */
+export const portSize = (shore: number): [number, number] => (shore % 2 ? [4, 2] : [2, 4]);
+/** Whether cell (x, y) of a port's w × h cells (from its north-west one) is its quay, on the shore end. */
+export const onQuay = (shore: number, x: number, y: number, w: number, h: number) =>
+  shore === 0 ? y === 0 : shore === 1 ? x === w - 1 : shore === 2 ? y === h - 1 : x === 0;
 const farmWide = (kind: number) => kind === FARM_PLAN_WIDE || kind === FARM_WIDE || kind === FARM_WIDE_WORKED;
 
 /** Index of a cell in a hall's grid, or -1 outside its square. */
@@ -270,6 +276,8 @@ export interface Building {
   worked: boolean;
   /** A home: the wood it was built of (see homeWood; 0 none known). */
   wood?: number;
+  /** A port: the side its quay is on (see SHORES). */
+  shore?: number;
   cells: number[];
 }
 
@@ -335,9 +343,10 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
       take({ ...base, kind: 'sawmill', w: SAWMILL_SIZE, h: SAWMILL_SIZE, planned: kind === SAWMILL_PLAN }, FARM_PART);
     } else if (kind >= MILL_PLAN && kind <= BAKERY) {
       take({ ...base, kind: kind <= MILL ? 'mill' : 'bakery', w: SHOP_SIZE, h: SHOP_SIZE, planned: kind === MILL_PLAN || kind === BAKERY_PLAN }, FARM_PART);
-    } else if (kind >= PORT_PLAN_WIDE && kind <= PORT_TALL) {
-      const [w, h] = portSize(kind === PORT_PLAN_WIDE || kind === PORT_WIDE);
-      take({ ...base, kind: 'port', w, h, planned: kind <= PORT_PLAN_TALL }, FARM_PART);
+    } else if (kind >= PORT_PLAN && kind < PORT + SHORES) {
+      const shore = (kind - PORT_PLAN) % SHORES;
+      const [w, h] = portSize(shore);
+      take({ ...base, kind: 'port', w, h, shore, planned: kind < PORT }, FARM_PART);
     }
   }
   const layout = { buildings, at };
@@ -585,48 +594,35 @@ export const applyWorkshop = (
 ) => applySawmill(grid, hall, col, row, code, kind === 'mill' ? MILL_PLAN : BAKERY_PLAN);
 
 /**
- * A port planned with its north-west cell at (col, row), lying wide (4 × 2)
- * or tall (2 × 4): the grid with it, or null where it does not fit. Every
- * cell of it is open water of the territory, and at least one of them is
- * right by the shore (flat land of the territory next to it, side by side),
- * so people can step onto its deck.
+ * A port planned with its north-west cell at (col, row) and its quay on side
+ * `shore` (see SHORES): the grid with it, or null where it does not fit. Its
+ * quay, the two cells at that end, is open flat land of the territory (as
+ * for any building); the six cells of its pier are open water of the
+ * territory.
  */
 export function applyPort(
   grid: ZoneGrid | null | undefined,
   hall: { col: number; row: number },
   col: number,
   row: number,
-  wide: boolean,
+  shore: number,
   code: (col: number, row: number) => number,
 ): ZoneGrid | null {
   const out = grid ? grid.slice() : new Uint8Array(ZONE_CELLS);
-  const [w, h] = portSize(wide);
+  const [w, h] = portSize(shore);
   const anchor = zoneIndex(hall, col, row);
   const cells = footprint(anchor, w, h);
   if (!cells) return null;
-  let shore = false;
-  for (const i of cells) {
+  for (let k = 0; k < cells.length; k++) {
+    const i = cells[k];
     const { col: c, row: r } = zoneCell(hall, i);
-    if (out[i] !== 0 || !inDisc(hall, c, r) || code(c, r) !== 0) return null;
-    for (const [sx, sy] of SIDES) {
-      const nc = c + sx;
-      const nr = r + sy;
-      const inside = wrapDx(nc - col) >= 0 && wrapDx(nc - col) < w && nr >= row && nr < row + h;
-      if (!inside && zoneable(hall, nc, nr, code)) shore = true;
-    }
+    if (onQuay(shore, k % w, Math.floor(k / w), w, h)) {
+      if (!isFree(out[i]) || !zoneable(hall, c, r, code)) return null;
+    } else if (out[i] !== 0 || !inDisc(hall, c, r) || code(c, r) !== 0) return null;
   }
-  if (!shore) return null;
-  for (const i of cells) out[i] = i === anchor ? (wide ? PORT_PLAN_WIDE : PORT_PLAN_TALL) : FARM_PART;
+  for (const i of cells) out[i] = i === anchor ? PORT_PLAN + shore : FARM_PART;
   return out;
 }
-
-/** The four cells side by side with a cell. */
-const SIDES: [number, number][] = [
-  [1, 0],
-  [-1, 0],
-  [0, 1],
-  [0, -1],
-];
 
 /**
  * The cells whose trees a sawmill's workers fell: within SAW_REACH of it, in

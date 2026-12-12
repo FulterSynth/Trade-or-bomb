@@ -141,9 +141,9 @@ export function groundOf(
       // People have to get onto planned road, even up a mountain, and through the trees still on it.
       cost[i] = !flat ? COST_SLOPE : trees ? COST_WOOD : things ? COST_ITEMS : COST_PLAN;
       drive[i] = flat && !trees && !things ? 1 : 0;
-    } else if (!land && layout.at[i] >= 0 && layout.buildings[layout.at[i]].kind === 'port') {
-      // A port's deck over the water: people walk out on it (its builders too, on the piles of one being built).
-      cost[i] = layout.buildings[layout.at[i]].planned ? COST_LAND : COST_BUILT;
+    } else if (layout.at[i] >= 0 && layout.buildings[layout.at[i]].kind === 'port' && (!flat || !layout.buildings[layout.at[i]].planned)) {
+      // A port: its quay and pier are walked on as road (and the piles of one being built over the water by its builders).
+      cost[i] = layout.buildings[layout.at[i]].planned ? COST_LAND : COST_ROAD;
     } else if (flat) {
       const b = layout.at[i] >= 0 ? layout.buildings[layout.at[i]] : null;
       if (b && !b.planned) cost[i] = COST_BUILT;

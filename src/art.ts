@@ -1285,6 +1285,8 @@ export interface WorkshopSpot {
   kind: 'mill' | 'bakery' | 'port';
   w: number;
   h: number;
+  /** A port: the side its quay is on. */
+  shore?: number;
   progress: number;
 }
 
@@ -1522,12 +1524,13 @@ export function drawWorkshops(ctx: CanvasRenderingContext2D, all: WorkshopSpot[]
 }
 
 /**
- * Ports on the water by the shore, 4 × 2 or 2 × 4 cells: a deck of planks
- * laid across its length on piles, and on it the fishers' hut under a
- * slate-blue roof, its door to the south; a net hung out to dry and a rod
- * over the side. Being built, the piles stand and the planks go down as the
- * work goes on. With `open` the hut's roof is off: its floor, a bench and
- * baskets of fish.
+ * Ports, 2 × 4 cells reaching out from the shore: a quay of stone slabs on
+ * the shore end (side `shore`), with bollards, and a pier of planks laid
+ * across it on piles out over the water, the fishers' hut under a slate-blue
+ * roof at its far end, its door towards the quay; a net hung out to dry and
+ * a rod over the side. Being built, the piles stand and the planks go down
+ * from the shore out as the work goes on. With `open` the hut's roof is off:
+ * its floor, a bench and baskets of fish.
  */
 function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: number, scale: number, open: boolean): void {
   if (!ports.length) return;
@@ -1536,84 +1539,112 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
   const line = Math.max(1, 0.025 * u);
   const inset = 0.06 * u;
   for (const p of ports) {
-    const wide = p.w > p.h;
-    const x0 = p.x + inset;
-    const y0 = p.y + inset;
-    const dw = p.w * u - 2 * inset;
-    const dh = p.h * u - 2 * inset;
-    // The piles under the deck, at its corners and along its sides.
+    const shore = p.shore ?? 2;
+    // The quay's cells and the pier's, in device pixels.
+    const quay: [number, number, number, number] =
+      shore === 0 ? [p.x, p.y, 2 * u, u] : shore === 2 ? [p.x, p.y + 3 * u, 2 * u, u] : shore === 1 ? [p.x + 3 * u, p.y, u, 2 * u] : [p.x, p.y, u, 2 * u];
+    const pier: [number, number, number, number] =
+      shore === 0
+        ? [p.x + inset, p.y + u, 2 * u - 2 * inset, 3 * u - inset]
+        : shore === 2
+          ? [p.x + inset, p.y + inset, 2 * u - 2 * inset, 3 * u - inset]
+          : shore === 1
+            ? [p.x + inset, p.y + inset, 3 * u - inset, 2 * u - 2 * inset]
+            : [p.x + u, p.y + inset, 3 * u - inset, 2 * u - 2 * inset];
+    const [px, py, pw, ph] = pier;
+    const along = shore % 2 === 0; // the pier runs north–south
+    // The piles under the pier, along both its sides.
     const piles = new Path2D();
     const pr = 0.07 * u;
-    for (let k = 0; k <= p.w; k++) {
-      for (const yy of [y0 + pr, y0 + dh - pr]) {
-        const xx = Math.min(x0 + dw - pr, Math.max(x0 + pr, p.x + k * u));
-        piles.moveTo(xx + pr, yy);
-        piles.arc(xx, yy, pr, 0, Math.PI * 2);
-      }
-    }
-    for (let k = 1; k < p.h; k++) {
-      for (const xx of [x0 + pr, x0 + dw - pr]) {
-        const yy = p.y + k * u;
+    for (let k = 0; k <= 3; k++) {
+      const t = (k / 3) * ((along ? ph : pw) - 2 * pr) + pr;
+      for (const side of [pr, (along ? pw : ph) - pr]) {
+        const xx = along ? px + side : px + t;
+        const yy = along ? py + t : py + side;
         piles.moveTo(xx + pr, yy);
         piles.arc(xx, yy, pr, 0, Math.PI * 2);
       }
     }
     if (p.progress >= 0) {
-      // Being built: the piles in the water, the planks laid so far, the deck's outline dashed.
+      // Being built: the quay marked out, the piles in the water, the planks laid out from the shore so far.
       ctx.fillStyle = 'rgba(30, 50, 70, 0.25)';
-      ctx.fillRect(x0, y0 + 0.05 * u, dw, dh);
+      ctx.fillRect(px, py + 0.05 * u, pw, ph);
       if (p.progress > 0) {
         ctx.fillStyle = 'rgba(167, 123, 76, 0.85)';
-        if (wide) ctx.fillRect(x0, y0, dw * p.progress, dh);
-        else ctx.fillRect(x0, y0, dw, dh * p.progress);
+        const f = p.progress;
+        if (shore === 0) ctx.fillRect(px, py, pw, ph * f);
+        else if (shore === 2) ctx.fillRect(px, py + ph * (1 - f), pw, ph * f);
+        else if (shore === 3) ctx.fillRect(px, py, pw * f, ph);
+        else ctx.fillRect(px + pw * (1 - f), py, pw * f, ph);
+        ctx.fillStyle = 'rgba(185, 178, 166, 0.8)';
+        ctx.fillRect(quay[0] + inset, quay[1] + inset, quay[2] - 2 * inset, quay[3] - 2 * inset);
       }
       ctx.fillStyle = '#5c3b22';
       ctx.fill(piles);
       ctx.lineWidth = Math.max(scale, 0.05 * u);
       ctx.strokeStyle = '#6b4a2b';
       ctx.setLineDash([0.1 * u, 0.07 * u]);
-      ctx.strokeRect(x0, y0, dw, dh);
+      ctx.strokeRect(p.x + inset, p.y + inset, p.w * u - 2 * inset, p.h * u - 2 * inset);
       ctx.setLineDash([]);
       if (!far && p.progress > 0) {
         ctx.fillStyle = 'rgba(40, 50, 60, 0.25)';
-        ctx.fillRect(x0, p.y + 0.03 * u, dw, 0.07 * u);
+        ctx.fillRect(p.x + inset, p.y + 0.03 * u, p.w * u - 2 * inset, 0.07 * u);
         ctx.fillStyle = '#45a85a';
-        ctx.fillRect(x0, p.y + 0.03 * u, dw * p.progress, 0.07 * u);
+        ctx.fillRect(p.x + inset, p.y + 0.03 * u, (p.w * u - 2 * inset) * p.progress, 0.07 * u);
       }
       continue;
     }
-    const hut = portBox(p.w, p.h);
+    const hut = portBox(shore);
     const hx = p.x + hut.x * u;
     const hy = p.y + hut.y * u;
     const hw = hut.w * u;
     const hh = hut.h * u;
-    // The deck's shadow on the water, then the deck.
+    // The quay: slabs of stone over the shore end, edged where it meets the water.
+    ctx.fillStyle = '#b9b2a6';
+    ctx.fillRect(quay[0], quay[1], quay[2], quay[3]);
+    // The pier's shadow on the water, then the pier.
     ctx.fillStyle = 'rgba(20, 40, 60, 0.3)';
-    ctx.fillRect(x0 + 0.04 * u, y0 + 0.08 * u, dw, dh);
+    ctx.fillRect(px + 0.04 * u, py + 0.08 * u, pw, ph);
     ctx.fillStyle = '#a77b4c';
-    ctx.fillRect(x0, y0, dw, dh);
+    ctx.fillRect(px, py, pw, ph);
     if (far) {
       ctx.fillStyle = '#3f6e8c';
       ctx.fillRect(hx, hy, hw, hh);
       continue;
     }
-    // Planks across the deck's length, their seams darker.
+    ctx.strokeStyle = 'rgba(90, 84, 74, 0.45)';
+    ctx.lineWidth = line;
+    ctx.beginPath();
+    const slab = 0.25 * u;
+    for (let xx = quay[0] + slab; xx < quay[0] + quay[2] - 0.02 * u; xx += slab) ctx.moveTo(xx, quay[1]), ctx.lineTo(xx, quay[1] + quay[3]);
+    for (let yy = quay[1] + slab; yy < quay[1] + quay[3] - 0.02 * u; yy += slab) ctx.moveTo(quay[0], yy), ctx.lineTo(quay[0] + quay[2], yy);
+    ctx.stroke();
+    // Two bollards on the quay, by the pier.
+    ctx.fillStyle = '#4a4640';
+    for (const k of [0.22, 0.78]) {
+      const bx = along ? quay[0] + quay[2] * k : shore === 1 ? quay[0] + 0.22 * u : quay[0] + quay[2] - 0.22 * u;
+      const by = along ? (shore === 0 ? quay[1] + quay[3] - 0.22 * u : quay[1] + 0.22 * u) : quay[1] + quay[3] * k;
+      ctx.beginPath();
+      ctx.arc(bx, by, 0.07 * u, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Planks across the pier, their seams darker.
     ctx.strokeStyle = 'rgba(92, 59, 34, 0.55)';
     ctx.lineWidth = line;
     ctx.beginPath();
     const plank = 0.16 * u;
-    if (wide) for (let xx = x0 + plank; xx < x0 + dw - 0.02 * u; xx += plank) ctx.moveTo(xx, y0), ctx.lineTo(xx, y0 + dh);
-    else for (let yy = y0 + plank; yy < y0 + dh - 0.02 * u; yy += plank) ctx.moveTo(x0, yy), ctx.lineTo(x0 + dw, yy);
+    if (along) for (let yy = py + plank; yy < py + ph - 0.02 * u; yy += plank) ctx.moveTo(px, yy), ctx.lineTo(px + pw, yy);
+    else for (let xx = px + plank; xx < px + pw - 0.02 * u; xx += plank) ctx.moveTo(xx, py), ctx.lineTo(xx, py + ph);
     ctx.stroke();
     ctx.fillStyle = '#5c3b22';
     ctx.fill(piles);
     ctx.strokeStyle = '#f4efe6';
     ctx.lineWidth = Math.max(1, 0.04 * u);
-    ctx.strokeRect(x0, y0, dw, dh);
-    // A net hung out to dry on the deck, and a rod over the side with its line in the water.
-    const nx = wide ? x0 + 0.2 * u : x0 + 0.25 * u;
-    const ny = wide ? y0 + 0.25 * u : y0 + 0.2 * u;
-    const ns = 0.55 * u;
+    ctx.strokeRect(px, py, pw, ph);
+    // A net hung out to dry on the pier between the quay and the hut.
+    const ns = 0.5 * u;
+    const nx = along ? px + 0.12 * u : shore === 3 ? px + 0.45 * u : px + pw - 0.45 * u - ns;
+    const ny = along ? (shore === 0 ? py + 0.45 * u : py + ph - 0.45 * u - ns * 0.8) : py + 0.12 * u;
     ctx.fillStyle = 'rgba(214, 196, 150, 0.5)';
     ctx.fillRect(nx, ny, ns, ns * 0.8);
     ctx.strokeStyle = 'rgba(110, 90, 60, 0.8)';
@@ -1626,36 +1657,44 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
       ctx.lineTo(nx + ns, ny + (ns * 0.8 * t) / 4);
     }
     ctx.stroke();
-    const rx = x0 + dw - 0.2 * u;
-    const ry = y0 + dh - 0.25 * u;
+    // A rod over the east (or south) side of the pier, its line in the water.
+    const rx = along ? px + pw - 0.05 * u : px + pw / 2;
+    const ry = along ? py + ph / 2 : py + ph - 0.05 * u;
+    const [ex, ey] = along ? [rx + 0.4 * u, ry + 0.15 * u] : [rx + 0.15 * u, ry + 0.4 * u];
     ctx.strokeStyle = '#5c3b22';
     ctx.lineWidth = Math.max(1, 0.035 * u);
     ctx.beginPath();
-    ctx.moveTo(rx - 0.3 * u, ry - 0.05 * u);
-    ctx.lineTo(rx + 0.35 * u, ry + 0.25 * u);
+    ctx.moveTo(rx - (along ? 0.25 * u : 0), ry - (along ? 0 : 0.25 * u));
+    ctx.lineTo(ex, ey);
     ctx.stroke();
     ctx.strokeStyle = 'rgba(240, 244, 248, 0.85)';
     ctx.lineWidth = Math.max(1, 0.012 * u);
     ctx.beginPath();
-    ctx.moveTo(rx + 0.35 * u, ry + 0.25 * u);
-    ctx.lineTo(rx + 0.35 * u, ry + 0.45 * u);
+    ctx.moveTo(ex, ey);
+    ctx.lineTo(ex, ey + 0.2 * u);
     ctx.stroke();
     // The hut: its dark south side, then its roof (or, open, its inside).
     ctx.fillStyle = '#284a5e';
     ctx.fillRect(hx, hy + 0.08 * u, hw, hh);
+    // Its door, on the side towards the quay.
+    const door: [number, number, number, number] =
+      shore === 0
+        ? [hx + hw / 2 - 0.15 * u, hy - 0.1 * u, 0.3 * u, 0.1 * u]
+        : shore === 2
+          ? [hx + hw / 2 - 0.15 * u, hy + hh, 0.3 * u, 0.1 * u]
+          : shore === 1
+            ? [hx + hw, hy + hh / 2 - 0.15 * u, 0.1 * u, 0.3 * u]
+            : [hx - 0.1 * u, hy + hh / 2 - 0.15 * u, 0.1 * u, 0.3 * u];
     if (open) {
       const wall = 0.06 * u;
       ctx.fillStyle = '#6b4a2b';
       ctx.fillRect(hx, hy, hw, hh);
       ctx.fillStyle = '#d9c3a0';
       ctx.fillRect(hx + wall, hy + wall, hw - 2 * wall, hh - 2 * wall);
-      ctx.fillRect(hx + hw / 2 - 0.15 * u, hy + hh - wall - 1, 0.3 * u, wall + 2);
-      // A bench along the back wall and two baskets of fish.
-      ctx.fillStyle = '#8a5a34';
-      ctx.fillRect(hx + wall + 0.05 * u, hy + wall + 0.04 * u, hw - 2 * wall - 0.1 * u, 0.14 * u);
+      // Two baskets of fish.
       for (const k of [0, 1]) {
-        const bx = hx + hw * (0.3 + 0.4 * k);
-        const by = hy + hh * 0.62;
+        const bx = along ? hx + hw * (0.3 + 0.4 * k) : hx + hw / 2;
+        const by = along ? hy + hh / 2 : hy + hh * (0.3 + 0.4 * k);
         ctx.fillStyle = '#b38a52';
         ctx.beginPath();
         ctx.arc(bx, by, 0.12 * u, 0, Math.PI * 2);
@@ -1667,31 +1706,33 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
         ctx.fill(body);
         ctx.fill(tail);
       }
-      continue;
+    } else {
+      // A roof gabled along the pier, the sunny side lighter, boards across it.
+      ctx.fillStyle = '#4b7d9b';
+      if (along) ctx.fillRect(hx, hy, hw / 2, hh);
+      else ctx.fillRect(hx, hy, hw, hh / 2);
+      ctx.fillStyle = '#3a6681';
+      if (along) ctx.fillRect(hx + hw / 2, hy, hw / 2, hh);
+      else ctx.fillRect(hx, hy + hh / 2, hw, hh / 2);
+      ctx.strokeStyle = 'rgba(20, 40, 55, 0.3)';
+      ctx.lineWidth = line;
+      ctx.beginPath();
+      if (along) for (let by = hy + 0.13 * u; by < hy + hh - 0.05 * u; by += 0.13 * u) ctx.moveTo(hx, by), ctx.lineTo(hx + hw, by);
+      else for (let bx = hx + 0.13 * u; bx < hx + hw - 0.05 * u; bx += 0.13 * u) ctx.moveTo(bx, hy), ctx.lineTo(bx, hy + hh);
+      ctx.stroke();
+      ctx.strokeStyle = '#f4efe6';
+      ctx.lineWidth = Math.max(1, 0.05 * u);
+      ctx.strokeRect(hx, hy, hw, hh);
+      ctx.beginPath();
+      if (along) ctx.moveTo(hx + hw / 2, hy), ctx.lineTo(hx + hw / 2, hy + hh);
+      else ctx.moveTo(hx, hy + hh / 2), ctx.lineTo(hx + hw, hy + hh / 2);
+      ctx.stroke();
     }
-    ctx.fillStyle = '#4b7d9b';
-    ctx.fillRect(hx, hy, hw, hh / 2);
-    ctx.fillStyle = '#3a6681';
-    ctx.fillRect(hx, hy + hh / 2, hw, hh / 2);
-    ctx.strokeStyle = 'rgba(20, 40, 55, 0.3)';
-    ctx.lineWidth = line;
-    ctx.beginPath();
-    for (let bx = hx + 0.13 * u; bx < hx + hw - 0.05 * u; bx += 0.13 * u) ctx.moveTo(bx, hy), ctx.lineTo(bx, hy + hh);
-    ctx.stroke();
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = Math.max(1, 0.05 * u);
-    ctx.strokeRect(hx, hy, hw, hh);
-    ctx.beginPath();
-    ctx.moveTo(hx, hy + hh / 2);
-    ctx.lineTo(hx + hw, hy + hh / 2);
-    ctx.stroke();
-    // The door onto the deck.
-    const dx = hx + hw / 2 - 0.15 * u;
     ctx.fillStyle = '#5c3b22';
-    ctx.fillRect(dx, hy + hh, 0.3 * u, 0.1 * u);
+    ctx.fillRect(...door);
     ctx.strokeStyle = '#f4efe6';
     ctx.lineWidth = line;
-    ctx.strokeRect(dx, hy + hh, 0.3 * u, 0.1 * u);
+    ctx.strokeRect(...door);
   }
 }
 

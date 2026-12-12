@@ -26,6 +26,8 @@ import {
   isWorkplace,
   MILL,
   MILL_PLAN,
+  PORT,
+  PORT_PLAN,
   type WorkKind,
 } from './zones';
 
@@ -208,7 +210,7 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
     case 'bakery':
       return [{ index: site.anchor, from: BAKERY_PLAN, to: BAKERY }];
     case 'port':
-      return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 2 }];
+      return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + PORT - PORT_PLAN }];
     case 'road':
       return [{ index: site.anchor, from: ROAD_PLAN, to: ROAD }];
     case 'home':
