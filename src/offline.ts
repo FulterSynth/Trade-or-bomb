@@ -1,6 +1,6 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle } from './gather';
-import { accepts, BREAD, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { accepts, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, DIG_SAPLING, GROW_TREE, type Grove, logOf, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
 import { bear, birthDue, censusUntil, copyFolk, couplesOf, extinctAt, type Folk, FULL, GROW_UP, housingOf, hungryAt, newSettlers, parentsOf, prune, roomForChild } from './folk';
 import { cellAt, middle, type Point } from './routes';
@@ -8,7 +8,7 @@ import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './si
 import { doorCells, Stock, STORE_GROUND } from './stock';
 import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
-import { BAKE_BREAD, BUILD_ROAD, CHOP_TREE, GRIND_WHEAT, jobCounts, type Jobs, MINE_STONE, PACE, SOW_FIELD } from './work';
+import { BAKE_BREAD, BUILD_ROAD, CATCH_FISH, CHOP_TREE, GRIND_WHEAT, jobCounts, type Jobs, MINE_STONE, PACE, SOW_FIELD } from './work';
 import { WAY_ROAD, wayFell, wayTrees } from './ways';
 import {
   type Building,
@@ -559,12 +559,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const could = roomForChild(living, old, housing.room) && couplesOf(parents, housing.homes) > 0;
     const change = lifeAt;
     if (now >= lifeAt) count();
-    // The hungry eat, the hungriest first, a loaf each from the bread nearest the town hall, while there is any.
+    // The hungry eat, the hungriest first, a loaf or a fish each from the food nearest the town hall, while there is any.
     if (hungry && folk.fed) {
       let ate = 0;
       for (const k of hungryAt(folk, key, now)) {
-        const cell = stock.freeNear(doorAt[0], doorAt[1], BREAD);
-        if (cell < 0 || !stock.take(cell, BREAD)) break;
+        const food = stock.foodNear(doorAt[0], doorAt[1]);
+        if (!food || !stock.take(food.cell, food.kind)) break;
         folk.fed[k] = Math.floor(now) + FULL;
         ate++;
       }
@@ -842,24 +842,25 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (did) busy = true;
     }
 
-    // Mills and bakeries: the nearest sheaf (or sack of flour) fetched, ground (or baked) and what it makes laid down by the building while there is room.
+    // Mills, bakeries and ports: the nearest sheaf (or sack of flour) fetched, ground (or baked), or a fish caught, and what it makes laid down by the building while there is room.
     for (const shop of shops) {
       const key = `shop:${shop.b.anchor}`;
       let bank = (banks.get(key) ?? 0) + shop.hands * h;
       let did = false;
       const input = WORKSHOP_INPUT[shop.kind];
       const output = WORKSHOP_OUTPUT[shop.kind];
-      const work = shop.kind === 'mill' ? GRIND_WHEAT : BAKE_BREAD;
+      const work = shop.kind === 'mill' ? GRIND_WHEAT : shop.kind === 'bakery' ? BAKE_BREAD : CATCH_FISH;
       for (;;) {
         const to = stock.yardOf(shop.b, output, blocks);
         if (to < 0) break;
-        const from = stock.freeNear(middle(to)[0], middle(to)[1], input);
+        // A port's fishers bring nothing: they walk out to the hut and back with the catch.
+        const from = input ? stock.freeNear(middle(to)[0], middle(to)[1], input) : to;
         if (from < 0) break;
         did = true;
         const cost = work + (2 * dist(from, shop.b.anchor)) / PACE + 2 * HANDLE;
         if (bank < cost) break;
         bank -= cost;
-        stock.take(from, input);
+        if (input) stock.take(from, input);
         stock.put(to, output);
         changed.items = true;
       }

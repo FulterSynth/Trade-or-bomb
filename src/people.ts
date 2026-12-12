@@ -28,7 +28,7 @@ import {
   PLANTS,
   unitsOf,
 } from './crops';
-import { accepts, BREAD, decodeItems, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { accepts, decodeItems, FISH, FOODS, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, noGrove, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -123,6 +123,7 @@ import {
 import {
   BAKE_BREAD,
   BASE_PEOPLE,
+  CATCH_FISH,
   BUILD_ROAD,
   BUILDING,
   CHOP_TREE,
@@ -283,8 +284,8 @@ const CLOCK_EVERY = 30;
 const AWAY_AFTER = 5 * 60;
 /** Seconds before the owner's browser looks again for bread for those who went hungry. */
 const FEED_AGAIN = 5;
-/** Loaves of bread among the things stored. */
-const breadIn = (items: Items | null | undefined) => (items ? totalOf(items, BREAD) : 0);
+/** Food (loaves of bread and fish) among the things stored. */
+const breadIn = (items: Items | null | undefined) => (items ? FOODS.reduce((n, kind) => n + totalOf(items, kind), 0) : 0);
 /** Seconds between reports of how the wheat grows (only when something changed). */
 const CROPS_EVERY = 3;
 /** How much later than the page's own record the database may say the country was last worked on, and the page still carry on from its record. */
@@ -1485,7 +1486,10 @@ export class Town {
 
   /** A sawmill's yard is full of logs while there are trees left to fell; a mill's or bakery's is full of what it makes while there is more to make it of. */
   private stalled(b: Building): boolean {
-    if (isWorkshop(b.kind)) return this.stock.yardOf(b, WORKSHOP_OUTPUT[b.kind], this.blockFn) < 0 && this.stock.freeCount(WORKSHOP_INPUT[b.kind]) > 0;
+    if (isWorkshop(b.kind)) {
+      const input = WORKSHOP_INPUT[b.kind];
+      return this.stock.yardOf(b, WORKSHOP_OUTPUT[b.kind], this.blockFn) < 0 && (!input || this.stock.freeCount(input) > 0);
+    }
     if (WOODS.some((wood) => this.stock.yardOf(b, wood, this.blockFn) >= 0)) return false;
     let yardTrees = false;
     let trees = false;
@@ -1720,9 +1724,14 @@ export class Town {
     return this.folk;
   }
 
-  /** Loaves of bread the country has (in warehouses and wherever they lie), as this browser has it. */
+  /** Food (loaves of bread and fish) the country has (in warehouses and wherever they lie), as this browser has it. */
   get bread(): number {
     return breadIn(this.stock.items);
+  }
+
+  /** Fish among that food. */
+  get fish(): number {
+    return totalOf(this.stock.items, FISH);
   }
 
   /** Whether people here need food: their births are kept, and the server keeps their meals. */
@@ -2333,9 +2342,9 @@ export class Town {
     if (hungry.length) {
       const [x, y] = this.ground.door.out;
       for (const k of hungry) {
-        const cell = this.stock.freeNear(x, y, BREAD);
-        if (cell < 0 || !this.stock.take(cell, BREAD)) break;
-        this.moved(cell);
+        const food = this.stock.foodNear(x, y);
+        if (!food || !this.stock.take(food.cell, food.kind)) break;
+        this.moved(food.cell);
         f.fed![k] = Math.floor(now) + FULL;
         ate++;
       }
@@ -4437,7 +4446,19 @@ export class Town {
     const input = WORKSHOP_INPUT[kind];
     const output = WORKSHOP_OUTPUT[kind];
     const yard = this.stock.yardOf(shop, output, this.blockFn);
-    if (yard >= 0) {
+    if (!input) {
+      // A port: out along the deck to the hut, and fishing there; the place on the shore for the catch is held from the start.
+      if (yard >= 0 && !p.load) {
+        this.holdFor(p, yard, output);
+        if (this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: CATCH_FISH, use: 0, make: output })) return;
+        this.unholdFor(p);
+      }
+      if (yard < 0) {
+        // No room left on the shore for the catch: the fishers wait until the carriers take some away.
+        this.idle(p, 3 + this.rand() * 2);
+        return;
+      }
+    } else if (yard >= 0) {
       const from = this.stock.freeNear(p.x, p.y, input, (i) => this.skipping(i));
       if (from >= 0 && this.claimFor(p, from, input)) {
         this.holdFor(p, yard, output);
@@ -4445,7 +4466,7 @@ export class Town {
         this.release(p);
         this.skipCells.set(from, this.clock + SKIP_SECONDS);
       }
-    } else if (this.stock.freeCount(input) > 0) {
+    } else if (input && this.stock.freeCount(input) > 0) {
       // No room by it for what it makes: the work waits by the door until the carriers take some away.
       const [x] = frontOf(shop);
       const at: Point = [x + (this.rand() - 0.5) * 0.8, shop.dr + shop.h + 0.3];

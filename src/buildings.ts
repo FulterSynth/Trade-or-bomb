@@ -14,11 +14,13 @@ export interface Box {
 
 /** A building on a hall's grid, as far as walls and doors go: its north-west cell (relative to the hall's centre cell) and its size in cells. */
 export interface Footprint {
-  kind: 'home' | 'shop' | 'farm' | 'sawmill' | 'mill' | 'bakery';
+  kind: 'home' | 'shop' | 'farm' | 'sawmill' | 'mill' | 'bakery' | 'port';
   dc: number;
   dr: number;
   w: number;
   h: number;
+  /** A port: the side made fast to the shore (0 north, 1 east, 2 south, 3 west). */
+  shore?: number;
 }
 
 /** The walls of a home of w × h cells: a little in from the edges of its cells, with room in front of its door on the south side. */
@@ -31,6 +33,23 @@ export const SHOP_BOX: Box = { x: 0.14, y: 0.15, w: 0.72, h: 0.6 };
 export const farmBox = (w: number, h: number): Box => ({ x: 0.12, y: 0.12, w: w - 0.24, h: h - 0.42 });
 /** The shed of a sawmill (2 × 2 cells), with its log yard in front, on the south side. */
 export const SAWMILL_BOX: Box = { x: 0.14, y: 0.12, w: 1.72, h: 1.2 };
+/** The fishers' hut at the far end of a port's pier from its shore end on side `shore` (0 north, 1 east, 2 south, 3 west), its door towards the shore. */
+export function portBox(shore: number): Box {
+  if (shore === 0) return { x: 0.35, y: 2.85, w: 1.3, h: 0.9 };
+  if (shore === 2) return { x: 0.35, y: 0.25, w: 1.3, h: 0.9 };
+  if (shore === 1) return { x: 0.25, y: 0.35, w: 0.9, h: 1.3 };
+  return { x: 2.85, y: 0.35, w: 0.9, h: 1.3 };
+}
+/** A port's hut door: just inside it, and on the pier in front of it, from the north-west corner of the port. */
+function portDoor(shore: number): [Point, Point] {
+  const b = portBox(shore);
+  const mx = b.x + b.w / 2;
+  const my = b.y + b.h / 2;
+  if (shore === 0) return [[mx, b.y + 0.07], [mx, b.y - 0.3]];
+  if (shore === 2) return [[mx, b.y + b.h - 0.07], [mx, b.y + b.h + 0.3]];
+  if (shore === 1) return [[b.x + b.w - 0.07, my], [b.x + b.w + 0.3, my]];
+  return [[b.x + 0.07, my], [b.x - 0.3, my]];
+}
 /** The dark side shown below a building, part of the room it takes. */
 export const BUILDING_EDGE = 0.08;
 /** The town hall building on its stone square, in cells from its centre cell's corner. */
@@ -43,6 +62,7 @@ const TABLE_CLEAR = TABLE_RADIUS + 0.14;
 /** The walls of a building. */
 export function boxOf(b: Footprint): Box {
   if (b.kind === 'sawmill' || b.kind === 'mill' || b.kind === 'bakery') return SAWMILL_BOX;
+  if (b.kind === 'port') return portBox(b.shore ?? 2);
   return b.kind === 'shop' ? SHOP_BOX : b.kind === 'farm' ? farmBox(b.w, b.h) : homeBox(b.w, b.h);
 }
 
@@ -111,12 +131,20 @@ export function spotIn(b: Footprint, k: number): Point {
 
 /** Where people stand in front of a building: below its door, in the middle of its south wall. */
 export function frontOf(b: Footprint): Point {
+  if (b.kind === 'port') {
+    const [x, y] = portDoor(b.shore ?? 2)[1];
+    return [b.dc + x, b.dr + y];
+  }
   const box = boxOf(b);
   return [b.dc + box.x + box.w / 2, b.dr + b.h - 0.07];
 }
 
 /** Just inside the door of a building. */
 export function doorwayOf(b: Footprint): Point {
+  if (b.kind === 'port') {
+    const [x, y] = portDoor(b.shore ?? 2)[0];
+    return [b.dc + x, b.dr + y];
+  }
   const box = boxOf(b);
   return [b.dc + box.x + box.w / 2, b.dr + box.y + box.h - 0.07];
 }

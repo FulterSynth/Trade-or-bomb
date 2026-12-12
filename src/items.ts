@@ -4,7 +4,7 @@ import { ZONE_CELLS, ZONE_SIDE } from './zones';
 
 // Things people make and carry: logs of three woods (oak, fir and palm, as
 // the trees they were felled from), saplings of those trees (to plant, see
-// grove.ts), seed, sheaves of wheat, stone (ordinary and sandstone), sacks of flour and loaves of bread. A
+// grove.ts), seed, sheaves of wheat, stone (ordinary and sandstone), sacks of flour, loaves of bread and fish. A
 // person carries one at a time. Each cell of a hall's square holds up to
 // STACK things, each in a place of its own: on a warehouse's ground in rows,
 // of any kinds together (once the server keeps such cells, see
@@ -33,8 +33,12 @@ export const FLOUR = 10;
 export const BREAD = 11;
 /** Sandstone: what most boulders in the desert give (see rocks.ts); it builds as stone does. */
 export const SANDSTONE = 12;
+/** Fish: what a port's fishers catch. People eat it as they eat bread. */
+export const FISH = 13;
 /** The kinds this version knows, in the order the windows list them. */
-export const KNOWN_ITEMS = [LOG, FIR_LOG, PALM_LOG, STONE, SANDSTONE, SEED, WHEAT, FLOUR, BREAD, OAK_SAPLING, FIR_SAPLING, PALM_SAPLING];
+export const KNOWN_ITEMS = [LOG, FIR_LOG, PALM_LOG, STONE, SANDSTONE, SEED, WHEAT, FLOUR, BREAD, FISH, OAK_SAPLING, FIR_SAPLING, PALM_SAPLING];
+/** What people eat: a loaf of bread or a fish, one a meal. */
+export const FOODS = [BREAD, FISH];
 /** Logs, by wood: oak (from broadleaf trees), fir and palm. */
 export const WOODS = [LOG, FIR_LOG, PALM_LOG];
 export const isWood = (kind: number) => kind === LOG || kind === FIR_LOG || kind === PALM_LOG;
@@ -64,9 +68,9 @@ export const amountOf = (counts: readonly (number | undefined)[], want: number) 
   want === WOOD || want === SAPLING || want === ANY_STONE
     ? (want === WOOD ? WOODS : want === SAPLING ? SAPLINGS : STONES).reduce((n, kind) => n + (counts[kind] ?? 0), 0)
     : (counts[want] ?? 0);
-/** What a mill and a bakery take in (a sheaf of wheat, a sack of flour) and what they make of it (a sack of flour, a loaf of bread), one for one. */
-export const WORKSHOP_INPUT = { mill: WHEAT, bakery: FLOUR } as const;
-export const WORKSHOP_OUTPUT = { mill: FLOUR, bakery: BREAD } as const;
+/** What a mill and a bakery take in (a sheaf of wheat, a sack of flour) and what they make of it (a sack of flour, a loaf of bread), one for one; a port takes nothing in and its fishers bring out fish. */
+export const WORKSHOP_INPUT = { mill: WHEAT, bakery: FLOUR, port: 0 } as const;
+export const WORKSHOP_OUTPUT = { mill: FLOUR, bakery: BREAD, port: FISH } as const;
 /** Kinds with stored letters of their own: 'a'-'x' and 'A'-'L'. */
 export const OLD_KINDS = 4;
 /** Kinds there can be (a cell's value keeps the kind in four bits); those after OLD_KINDS are stored as a count and a letter. */
@@ -146,6 +150,7 @@ export const ITEM_NAMES: Record<number, { one: string; few: string; many: string
   [PALM_SAPLING]: { one: 'саджанець пальми', few: 'саджанці пальми', many: 'саджанців пальми' },
   [FLOUR]: { one: 'мішок борошна', few: 'мішки борошна', many: 'мішків борошна' },
   [BREAD]: { one: 'хлібина', few: 'хлібини', many: 'хлібин' },
+  [FISH]: { one: 'рибина', few: 'рибини', many: 'рибин' },
   [WOOD]: { one: 'колода', few: 'колоди', many: 'колод' },
 };
 
@@ -164,6 +169,7 @@ export const ITEM_TITLES: Record<number, string> = {
   [PALM_SAPLING]: 'Саджанці пальми',
   [FLOUR]: 'Борошно',
   [BREAD]: 'Хліб',
+  [FISH]: 'Риба',
   [WOOD]: 'Колоди',
 };
 
