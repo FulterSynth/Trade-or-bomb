@@ -526,8 +526,8 @@ const BUILDING_LABELS: Record<string, string> = {
   port: 'Порт',
 };
 
-/** How often a raid takes one thing (seconds). */
-export const STEAL_EVERY = 60;
+/** The least time between two things a raid takes (seconds); each waits until the thieves picked the last one up. */
+export const STEAL_EVERY = 15;
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const NO_TILES: number[] = [];
@@ -634,6 +634,10 @@ export class GameUi {
   private slideUntil = 0;
   /** A raid's write is on its way: the next waits for it. */
   private raidBusy = false;
+  /** What each hall's town was told of its player's raid, kept while it stays the same. */
+  private readonly raidData = new Map<string, { cell: number; waiting: number }>();
+  /** Things stolen that thieves picked up here, not to be picked up twice while the database catches up. */
+  private readonly lootTaken = new Set<string>();
   /** Raids on the player's country they were told of. */
   private readonly robbedSeen = new Set<string>();
   /** Sections of the town hall window opened: the working buildings (under «Робітники») and the warehouses. */
@@ -730,6 +734,7 @@ export class GameUi {
       },
       // Something picked up in the player's ruins: what lies there now.
       loot: (_key, ruinKey, items) => this.game.saveRuinItems(ruinKey, items),
+      steal: (key) => this.stealOne(key),
       // While time away is lived through, the town takes up what its people just stored, as it would between frames.
       data: (key) => {
         const hall = hallOf(key);
@@ -955,20 +960,17 @@ export class GameUi {
   }
 
   /**
-   * Raids on the countries this browser runs: every STEAL_EVERY seconds a
-   * raid takes one thing off its cell for the thief, and ends once the cell
-   * is bare. Things stolen for the countries it runs are laid by their town
-   * hall. One write at a time.
+   * Raids on the countries this browser runs: a raid's robbed country sets
+   * out one thing at a time on the robbed cell for the thief's people (taken
+   * off the cell and stored for them, see Game.giveLoot), the next once they
+   * picked the last one up and STEAL_EVERY seconds have gone by; the raid
+   * ends once the cell is bare. One write at a time.
    */
   private runRaids(): void {
     const game = this.game;
     if (this.raidBusy || !game.raidsReady || game.status !== 'ready' || document.hidden) return;
     const now = game.now();
     const me = game.user?.uid;
-    const finish = (done: Promise<void>) => {
-      this.raidBusy = true;
-      done.catch((error) => console.error(error)).finally(() => (this.raidBusy = false));
-    };
     for (const [key, thieves] of game.raids) {
       const hall = game.halls.get(key);
       if (!hall || !game.runs(hall)) continue;
@@ -976,33 +978,64 @@ export class GameUi {
       if (!town?.caughtUp) continue;
       for (const [thief, raid] of thieves) {
         if (now - raid.last < STEAL_EVERY * 1000) continue;
+        // One thing out at a time: the next when the thieves picked it up.
+        const out = game.loot.get(thief);
+        if (out && [...out.values()].some((l) => l.from === key)) continue;
         const kind = town.stealFrom(raid.cell);
         if (kind && hall.uid === me && !this.robbedSeen.has(`${key}/${thief}`)) {
           this.robbedSeen.add(`${key}/${thief}`);
           const by = [...game.countries.values()].find((c) => c.capital === raid.from);
           this.toast(`У вас крадуть${by ? `: ${by.name} (${by.nick})` : '!'}`, true, 6000);
         }
-        finish(kind ? game.giveLoot(hall, thief, kind, town.itemsNow()) : game.endRaid(hall, thief));
+        this.raidBusy = true;
+        (kind ? game.giveLoot(hall, thief, kind, town.itemsNow()) : game.endRaid(hall, thief))
+          .catch((error) => console.error(error))
+          .finally(() => (this.raidBusy = false));
         return;
       }
     }
-    for (const [uid, things] of game.loot) {
-      const capital = game.countries.get(uid)?.capital;
-      const hall = capital ? game.halls.get(capital) : undefined;
-      if (!hall || !game.runs(hall)) continue;
-      const town = this.sim.peek(hall.key);
-      if (!town?.caughtUp) continue;
-      const ids: string[] = [];
-      for (const [id, thing] of things) {
-        if (!town.receive(thing.kind)) break;
-        ids.push(id);
-      }
-      if (ids.length) {
-        if (uid === me) this.toast(`Вкрадено: ${ids.length} ${ids.length === 1 ? 'річ' : ids.length <= 4 ? 'речі' : 'речей'}, лежить біля ратуші.`, false, 4000);
-        finish(game.takeLoot(hall, ids, town.itemsNow()));
-        return;
+  }
+
+  /** The player's raid, for a hall of theirs: the cell of its reach their people steal from, and how many things wait for them there. */
+  private raidOf(hall: Hall): TownData['raid'] {
+    const uid = hall.uid;
+    if (uid !== this.game.user?.uid && !this.game.runs(hall)) return null;
+    for (const [key, thieves] of this.game.raids) {
+      const raid = thieves.get(uid);
+      if (!raid || raid.from !== hall.key) continue;
+      const robbed = this.game.halls.get(key);
+      if (!robbed) continue;
+      const { col, row } = zoneCell(robbed, raid.cell);
+      const cell = reachOf(hall, col, row);
+      if (cell < 0) continue;
+      let waiting = 0;
+      for (const l of this.game.loot.get(uid)?.values() ?? []) if (l.from === key) waiting++;
+      const last = this.raidData.get(hall.key);
+      if (last && last.cell === cell && last.waiting === waiting) return last;
+      const made = { cell, waiting };
+      this.raidData.set(hall.key, made);
+      return made;
+    }
+    this.raidData.delete(hall.key);
+    return null;
+  }
+
+  /** A thief of a hall's country picked up a thing set out for them: one of the things stolen for its player goes (stored at once). Its kind, or 0. */
+  private stealOne(key: string): number {
+    const hall = this.game.halls.get(key);
+    if (!hall || !this.game.runs(hall)) return 0;
+    for (const [robbed, thieves] of this.game.raids) {
+      const raid = thieves.get(hall.uid);
+      if (!raid || raid.from !== key) continue;
+      for (const [id, l] of this.game.loot.get(hall.uid) ?? []) {
+        if (l.from !== robbed || this.lootTaken.has(id)) continue;
+        this.lootTaken.add(id);
+        this.game.dropLoot(hall, id).catch((error) => console.error(error));
+        if (hall.uid === this.game.user?.uid) this.toast('Вкрали й несуть додому.', false, 2500);
+        return l.kind;
       }
     }
+    return 0;
   }
 
   /** The player's raid on a cell of another country: start or stop it. */
@@ -1031,7 +1064,10 @@ export class GameUi {
     if (raid && raid.cell === i) return [{ label: 'Не красти', run: () => this.raid(hall, -1) }];
     const town = this.sim.peek(hall.key);
     const things = town ? town.thingsAt(i).reduce((n, t) => n + t.n, 0) : 0;
-    return things > 0 ? [{ label: 'Вкрасти', primary: true, run: () => this.raid(hall, i) }] : [];
+    if (things <= 0) return [];
+    // Thieves walk there from home: only as far as the player's people go past their border.
+    const near = reachOf(mine, cell.col, cell.row) >= 0;
+    return [{ label: 'Вкрасти', primary: true, run: () => (near ? this.raid(hall, i) : this.toast(`Задалеко: ваші люди ходять лише до ${WALK_BEYOND} клітинок за кордон.`, true)) }];
   }
 
   /** The button that opens a building's window: what the building is. */
@@ -1222,6 +1258,7 @@ export class GameUi {
       stores: this.game.storesOf(hall),
       gather: this.game.gatherOf(hall),
       loot: this.lootOf(hall),
+      raid: this.raidOf(hall),
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
       others: this.othersOf(hall),

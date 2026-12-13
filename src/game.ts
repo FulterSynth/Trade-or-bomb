@@ -580,7 +580,12 @@ export class Game {
     const mine = this.myHall;
     if (!user || !mine) return Promise.reject(new Error('no country'));
     const path = `raids/${hall.key}/${user.uid}`;
-    if (cell < 0) return set(ref(db, path), null);
+    if (cell < 0) {
+      // What was set out for the thieves and not fetched yet is lost with the raid.
+      const changes: Record<string, unknown> = { [path]: null };
+      for (const [id, l] of this.loot.get(user.uid) ?? []) if (l.from === hall.key) changes[`loot/${user.uid}/${id}`] = null;
+      return update(ref(db), changes);
+    }
     return set(ref(db, path), { c: cell, h: mine.key, at: serverTimestamp() });
   }
 
@@ -605,13 +610,10 @@ export class Game {
     return set(ref(db, `raids/${hall.key}/${thief}`), null);
   }
 
-  /** The thief's country's runner laid a stolen thing by its town hall: the things there and the loot gone, in one write. */
-  takeLoot(hall: Hall, ids: string[], items: Items): Promise<void> {
+  /** A thief of a hall's country picked up a thing stolen for them: it goes from what waits. */
+  dropLoot(hall: Hall, id: string): Promise<void> {
     if (!this.runs(hall)) return Promise.reject(new Error('not running'));
-    this.itemsOut.delete(hall.key);
-    const changes: Record<string, unknown> = { [`items/${hall.uid}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null };
-    for (const id of ids) changes[`loot/${hall.uid}/${id}`] = null;
-    return update(ref(db), changes);
+    return set(ref(db, `loot/${hall.uid}/${id}`), null);
   }
 
   /** Stores the things (and what grows) waiting to be stored now. */

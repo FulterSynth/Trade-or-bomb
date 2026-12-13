@@ -218,7 +218,7 @@ export const HALL = -1;
 /** Not inside any building. */
 const NOWHERE = -2;
 /** What people do standing at their work (they move about a little while at it). */
-const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'salvage', 'plant', 'setTree', 'dig', 'fellWay', 'buildWay']);
+const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'salvage', 'steal', 'plant', 'setTree', 'dig', 'fellWay', 'buildWay']);
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
 export const PERSON_RADIUS = 0.115;
 /** How close two people come before they step out of each other's way. */
@@ -390,6 +390,7 @@ type Then =
   | { kind: 'harvest'; cell: number }
   | { kind: 'gather'; cell: number }
   | { kind: 'salvage'; cell: number }
+  | { kind: 'steal'; cell: number }
   | { kind: 'plant'; cell: number }
   | { kind: 'setTree'; cell: number }
   | { kind: 'dig'; cell: number }
@@ -421,6 +422,7 @@ type Doing =
   | { kind: 'harvest'; cell: number; until: number }
   | { kind: 'gather'; cell: number; until: number }
   | { kind: 'salvage'; cell: number; until: number }
+  | { kind: 'steal'; cell: number; until: number }
   | { kind: 'plant'; cell: number; until: number }
   | { kind: 'setTree'; cell: number; until: number }
   | { kind: 'dig'; cell: number; until: number }
@@ -542,6 +544,12 @@ export interface TownData {
   loot?: Loot | null;
   /** Road past the border (see ways.ts), if any. */
   ways?: WayChunks | null;
+  /**
+   * The player's raid on another country (see raids.ts), if any: the cell of
+   * the hall's reach its people go to steal from (across that country's land
+   * too), and how many things the robbed country has set out there for them.
+   */
+  raid?: { cell: number; waiting: number } | null;
   /** Whether the server keeps ruins (see ruins.ts): a country left with nobody falls then, instead of getting four settlers. */
   ruins?: boolean;
   /** What the owner's browser showed lately (see live.ts), oldest first: someone else's country is drawn from it while it keeps coming. */
@@ -584,6 +592,8 @@ export interface TownHooks {
   onGather?: (marks: GatherGrid) => void;
   /** Something was picked up in the ruins of one of the player's countries that died out (see salvage.ts): what lies there now, by the ruin's hall key. */
   onLoot?: (ruinKey: string, items: Items) => void;
+  /** A thief of the player's picked up one of the things set out for them on the cell they rob (see raids.ts): its kind, or 0 when none is left. */
+  onSteal?: () => number;
 }
 
 /**
@@ -740,6 +750,10 @@ export class Town {
   private loot: Loot | null = null;
   private lootSeen: Loot | null | undefined = undefined;
   private salvages = new Map<number, number>();
+  /** The cell of the hall's reach the player's people steal from (-1: none), and how many things wait for them there. */
+  private raidCell = -1;
+  private raidWaiting = 0;
+  private raidSeen: TownData['raid'] = undefined;
   /** Sown beds someone is on the way to sow another seed in, by who. */
   private plantings = new Map<number, number>();
   private cropsTaken: Crops | null | undefined = undefined;
@@ -890,16 +904,6 @@ export class Town {
     return kind;
   }
 
-  /** A thing stolen from another country arrives: put down near the town hall's door. False when there is no room for it. */
-  receive(kind: number): boolean {
-    if (!this.caught || kind <= 0) return false;
-    const [x, y] = this.ground.door.out;
-    const cell = this.stock.dropNear(x, y, kind, this.blockFn);
-    if (cell < 0 || !this.stock.put(cell, kind)) return false;
-    this.moved(cell);
-    return true;
-  }
-
   /** What lies round the hall now, to store. */
   itemsNow(): Items {
     return this.stock.items.slice();
@@ -927,6 +931,17 @@ export class Town {
     if (data.loot !== this.lootSeen) {
       this.lootSeen = data.loot;
       this.loot = data.loot ? copyLoot(data.loot) : null;
+    }
+    if (data.raid !== this.raidSeen) {
+      this.raidSeen = data.raid;
+      const cell = data.raid && data.raid.cell >= 0 && data.raid.cell < REACH_CELLS ? data.raid.cell : -1;
+      if (cell !== this.raidCell) {
+        // Thieves walk across the robbed country's land while the raid goes on.
+        this.raidCell = cell;
+        this.walkStale = true;
+        this.version++;
+      }
+      this.raidWaiting = cell >= 0 ? (data.raid?.waiting ?? 0) : 0;
     }
     if (data.gather !== this.marksSeen) {
       this.marksSeen = data.gather;
@@ -1039,10 +1054,22 @@ export class Town {
     const shared = this.shared;
     // Another country's road on an older neighbour's land within the territory: walked as road.
     for (const w of INSIDE_CELLS) cost[w] = shared[w] && !inner[WAY_TO_ZONE[w]] ? COST_ROAD : inner[WAY_TO_ZONE[w]];
+    // On a raid, thieves cross the territory's land an older neighbour holds, where it is open flat land.
+    const land = this.data.land;
+    if (this.raidCell >= 0 && land) {
+      for (const w of INSIDE_CELLS) {
+        const z = WAY_TO_ZONE[w];
+        if (cost[w] || land[z]) continue;
+        const [dc, dr] = wayAt(w);
+        const code = this.code(wrapCol(this.hall.col + dc), this.hall.row + dr);
+        if (code >= 1 && code <= 3) cost[w] = COST_OUT;
+      }
+    }
     if (!this.walkStale) return;
     this.walkStale = false;
+    const raiding = this.raidCell >= 0;
     for (const w of BEYOND_CELLS) {
-      if (this.outForeign[w]) {
+      if (this.outForeign[w] && !raiding) {
         cost[w] = 0;
         continue;
       }
@@ -1055,7 +1082,7 @@ export class Town {
     }
     // Further from the border people go only by road: laid over land, where nobody else's country was.
     const road = (v: number) => (v === WAY_ROAD ? COST_ROAD : v ? (wayTrees(v) ? COST_WOOD : COST_PLAN) : 0);
-    for (const w of CORNER_CELLS) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
+    for (const w of CORNER_CELLS) cost[w] = this.outForeign[w] ? (raiding && this.outCode[w] >= 1 && this.outCode[w] <= 3 ? COST_OUT : 0) : road(this.ways[w]);
     const end = WAY_CELLS + this.farAt.length;
     for (let w = WAY_CELLS; w < end; w++) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
     // Other countries' built road, in their land or past it: walked as road.
@@ -3246,6 +3273,10 @@ export class Town {
           this.think(p);
         }
         break;
+      case 'steal':
+        if (d.cell !== this.raidCell) this.think(p);
+        else if (this.clock >= d.until) this.steal(p);
+        break;
       case 'salvage':
         if (this.salvages.get(d.cell) !== p.id || lootOn(this.loot, d.cell) <= 0) {
           if (this.salvages.get(d.cell) === p.id) this.salvages.delete(d.cell);
@@ -3373,6 +3404,39 @@ export class Town {
     if (this.owner) this.woods.mined?.(cell, this.rawRocks[cell]);
     p.load = stone;
     if (this.marks?.[cell] === STONE && this.rocksAt(cell) <= 0) this.markDone(cell);
+    this.think(p);
+  }
+
+  /**
+   * A carrier goes to the cell the player robs while things are set out
+   * there for them (see raids.ts), across the robbed country's land, picks
+   * one up and carries it home to a warehouse, as anything they carry. False
+   * when there is nothing to fetch.
+   */
+  private stealWork(p: Person): boolean {
+    const g = this.raidCell;
+    if (g < 0 || !this.owner) return false;
+    // As many go as things wait there, the nearest first.
+    let going = 0;
+    for (const q of this.people) {
+      if (q === p) continue;
+      const d = q.doing;
+      if (d.kind === 'steal' || (d.kind === 'walk' && d.then.kind === 'steal')) going++;
+    }
+    if (going >= this.raidWaiting || this.skipping(g)) return false;
+    if (!this.workable()[g]) return false;
+    if (this.goTo(p, g, { kind: 'steal', cell: g })) return true;
+    this.skipCells.set(g, this.clock + SKIP_SECONDS);
+    return false;
+  }
+
+  /** A thief at the robbed cell picks up a thing set out there for them, if one is left, and carries it home. */
+  private steal(p: Person): void {
+    const kind = this.raidWaiting > 0 ? (this.hooks.onSteal?.() ?? 0) : 0;
+    if (kind) {
+      this.raidWaiting--;
+      p.load = kind;
+    }
     this.think(p);
   }
 
@@ -3853,6 +3917,11 @@ export class Town {
           this.think(p);
         }
         break;
+      case 'steal':
+        p.speed = 0;
+        if (then.cell === this.raidCell) p.doing = { kind: 'steal', cell: then.cell, until: this.clock + PICK_UP };
+        else this.think(p);
+        break;
       case 'salvage':
         p.speed = 0;
         if (lootOn(this.loot, then.cell) > 0 && this.salvages.get(then.cell) === p.id) p.doing = { kind: 'salvage', cell: then.cell, until: this.clock + PICK_UP };
@@ -4029,7 +4098,7 @@ export class Town {
           this.rest(p, 4 + this.rand() * 4);
           return;
         }
-        if (this.haul(p)) return;
+        if (this.stealWork(p) || this.haul(p)) return;
         // Nothing to carry: a rest, or a look around.
         if (r < 0.4) this.rest(p, 4 + this.rand() * 4);
         else this.stroll(p, 3);
@@ -5155,6 +5224,7 @@ export interface SimHooks {
   gather?: (hallKey: string, marks: GatherGrid) => void;
   /** Something was picked up in the ruins of a country that died out, by the people of a hall (see salvage.ts): what lies there now. */
   loot?: (hallKey: string, ruinKey: string, items: Items) => void;
+  steal?: (hallKey: string) => number;
 }
 
 /** Every country's town, made the first time it is needed. */
@@ -5203,6 +5273,7 @@ export class Sim {
           onWays: (chunk, text) => hooks.ways?.(hall.key, chunk, text),
           onGather: (marks) => hooks.gather?.(hall.key, marks),
           onLoot: (ruinKey, items) => hooks.loot?.(hall.key, ruinKey, items),
+          onSteal: () => hooks.steal?.(hall.key) ?? 0,
         },
       );
       town = made;
