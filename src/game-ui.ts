@@ -40,7 +40,7 @@ import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, is
 import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
-import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
+import { type Hall, type MapLookup, hallAt, landMask, ownerOf, placementProblem, wrapDx } from './territory';
 import {
   applyFarm,
   applyFields,
@@ -1006,6 +1006,8 @@ export class GameUi {
         color: hexToRgb(this.colors.outer),
         inner: hexToRgb(this.colors.inner),
         valid: this.problemAt(place) === null,
+        // The newest country: only the land no older neighbour has is its.
+        land: landMask({ key: '', col: place.col, row: place.row, at: Infinity }, this.game.halls.values()),
       },
       selection,
       ghost: placing(mode) ? this.farmGhost(hover) : null,
@@ -1090,6 +1092,7 @@ export class GameUi {
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
       others: this.othersOf(hall),
+      land: hall.land ?? null,
       live: this.game.runs(hall) ? null : this.game.liveOf(hall),
       // People wait until everything stored about the country, and its land, is in (the player's own to catch up on time away, others' to get going, see Town.warmUp).
       ready: this.game.settled && this.landAround(hall),
@@ -2646,6 +2649,7 @@ export class GameUi {
         color: hexToRgb(outer),
         inner: hexToRgb(inner),
         zones: game.zonesOf(hall),
+        land: hall.land ?? null,
         felled: game.felledOf(hall),
         mined: game.minedOf(hall),
         grove: game.groveOf(hall) ?? null,

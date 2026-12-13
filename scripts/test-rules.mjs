@@ -85,9 +85,9 @@ const admin = await signUp(ADMIN_EMAIL).then(async (u) =>
 check('A founds a country', (await write(a, founding(a, 1000, 400))).status === 200);
 check('A cannot found a second country', (await write(a, founding(a, 5000, 2000))).status !== 200);
 check('B cannot take the same chunk', (await write(b, founding(b, 1001, 401))).status !== 200);
-check('B cannot settle next door too close', (await write(b, founding(b, 1000 + 30, 400))).status !== 200);
-check('B cannot settle diagonally too close', (await write(b, founding(b, 1000 + 23, 400 + 23))).status !== 200);
-check('B can settle just far enough away', (await write(b, founding(b, 1000 + 34, 400))).status === 200);
+check('B cannot put a town hall on A’s land', (await write(b, founding(b, 1000 + 17, 400))).status !== 200);
+check('B cannot put it diagonally on A’s land', (await write(b, founding(b, 1000 + 12, 400 + 12))).status !== 200);
+check('B can settle right up against A, the territories touching', (await write(b, founding(b, 1000 + 18, 400))).status === 200);
 check('C cannot lie about the chunk key', (await write(c, founding(c, 3000, 900, { key: '90_20' }))).status !== 200);
 check('C cannot claim a fractional cell', (await write(c, founding(c, 3000.5, 900))).status !== 200);
 check('C cannot found with gold, which left the game', (await write(c, founding(c, 3000, 900, { country: { gold: 1000 } }))).status !== 200);
@@ -431,7 +431,7 @@ check(
 const hallB = (await read(b, 'halls/28_11')).body;
 check('B’s new hall stands where the ruins were, without their fall', hallB?.uid === b.uid && hallB?.col === 1030 && hallB?.fell === undefined && (await read(b, `zones/${b.uid}/28_11`)).body === null);
 check('B stores for the new hall again', (await write(b, { [`zones/${b.uid}/28_11`]: zones() })).status === 200);
-check('D cannot found too close to B’s living country', (await write(d, founding(d, 1000, 410))).status !== 200);
+check('D cannot put a town hall on B’s living country', (await write(d, founding(d, 1030, 395))).status !== 200);
 check('D founds in place of A’s ruins', (await write(d, founding(d, 975, 400))).status === 200);
 check('A’s ruins are gone under D’s hall', (await read(d, 'halls/27_11')).body?.uid === d.uid);
 check('A cannot store for that chunk', (await write(a, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
