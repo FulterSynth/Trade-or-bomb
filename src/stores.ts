@@ -11,7 +11,10 @@ import { WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 // places, one thing each; stored as k<kind>, whole cells, before places); it
 // takes as many cells as that needs, and the rest take anything. Warehouse ground marked before
 // warehouses had numbers gets them here: each patch of it that touches
-// together is one warehouse.
+// together is one warehouse. A working building can be tied to one warehouse
+// (stores/.../b/a<cell>: the warehouse's number, <cell> the building's
+// north-west cell): what lies in its yard is carried only there, and that
+// warehouse takes nothing else.
 
 /** Warehouses a hall can have: '1'-'9' and 'a'-'z'. */
 export const MAX_STORES = 35;
@@ -23,9 +26,14 @@ export type Quotas = Map<number, Map<number, number>>;
 export interface StoreData {
   cells: Uint8Array | null;
   quotas: Quotas;
+  /** Working buildings tied to a warehouse: north-west cell → warehouse. */
+  binds: Map<number, number>;
 }
 
-export const NO_STORES: StoreData = { cells: null, quotas: new Map() };
+export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map() };
+
+/** The database key of the tie of a working building (by its north-west cell) to a warehouse. */
+export const bindKey = (anchor: number) => `a${anchor}`;
 
 const idChar = (id: number) => (id < 10 ? String(id) : String.fromCharCode(87 + id));
 const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122 ? c - 87 : -1);
@@ -33,7 +41,7 @@ const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122
 /** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
 export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
-  const v = value as { cells?: unknown; q?: unknown };
+  const v = value as { cells?: unknown; q?: unknown; b?: unknown };
   let cells: Uint8Array | null = null;
   if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
     cells = new Uint8Array(ZONE_CELLS);
@@ -67,7 +75,15 @@ export function decodeStores(value: unknown): StoreData {
       if (map.size) quotas.set(id, map);
     }
   }
-  return { cells, quotas };
+  const binds = new Map<number, number>();
+  if (v.b && typeof v.b === 'object') {
+    for (const [key, id] of Object.entries(v.b as Record<string, unknown>)) {
+      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
+      if (anchor < 0 || anchor >= ZONE_CELLS || typeof id !== 'number' || !Number.isInteger(id) || id < 1 || id > MAX_STORES) continue;
+      binds.set(anchor, id);
+    }
+  }
+  return { cells, quotas, binds };
 }
 
 export function encodeStoreCells(ids: Uint8Array): string {

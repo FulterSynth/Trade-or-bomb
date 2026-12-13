@@ -345,6 +345,16 @@ check('A keeps places of a warehouse for logs, one at a time', (await write(a, s
 check('A can keep every place of the square', (await write(a, storesOfA('/q/1/p1', ZONE_CELLS * 9))).status === 200);
 check('A cannot keep more places than the square has', (await write(a, storesOfA('/q/1/p1', ZONE_CELLS * 9 + 1))).status !== 200);
 check('A cannot keep places for an unknown kind', (await write(a, storesOfA('/q/1/p16', 1))).status !== 200);
+check('A ties the working building at cell 1062 to warehouse 3', (await write(a, storesOfA('/b/a1062', 3))).status === 200);
+check('A ties a building to warehouse 35, the last', (await write(a, storesOfA('/b/a0', 35))).status === 200);
+check('A cannot tie a building to warehouse 0', (await write(a, storesOfA('/b/a5', 0))).status !== 200);
+check('A cannot tie a building to warehouse 36', (await write(a, storesOfA('/b/a5', 36))).status !== 200);
+check('A cannot tie a building to half a warehouse', (await write(a, storesOfA('/b/a5', 1.5))).status !== 200);
+check('A cannot tie a building past the square', (await write(a, storesOfA('/b/a1090', 1))).status !== 200);
+check('A cannot tie a building by a name', (await write(a, storesOfA('/b/mill', 1))).status !== 200);
+check('B cannot tie A’s buildings', (await write(b, storesOfA('/b/a1062', 1))).status !== 200);
+check('A unties the building', (await write(a, storesOfA('/b/a1062', null))).status === 200);
+check('Players can read whether buildings can be tied', (await read(b, 'features/bind')).status === 200);
 check('A stores crops again before the wipe', (await write(a, cropsOfA(square('3')))).status === 200);
 check('A sets a slot again before the wipe', (await write(a, slotOfA(1062, 1))).status === 200);
 check('A stores things again before the wipe', (await write(a, { ...itemsOfA(square('a')), ...clockOfA({ '.sv': 'timestamp' }) })).status === 200);

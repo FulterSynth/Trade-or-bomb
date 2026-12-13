@@ -1796,7 +1796,7 @@ export class GameUi {
       );
       if (mine) rows.push('<button type="button" class="button secondary place-action" data-act="cancel">Скасувати будівництво</button>');
     } else {
-      rows.push(this.slotsRow(hall, b, town, mine));
+      rows.push(this.slotsRow(hall, b, town, mine), ...this.bindRows(hall, b, mine));
       const area = '<button type="button" class="button secondary place-action" data-act="area">Межі роботи</button>';
       if (shop) rows.push(...this.workshopRows(b, shop, town));
       else if (sawmill) {
@@ -1957,6 +1957,15 @@ export class GameUi {
       rows.push(
         `<div class="place-row"><div class="place-text"><strong data-free>Під будь-що: ${free} ${placesWord(free)}</strong>` +
           `<span>${mine ? how : ''}Що вже лежить, лишається, доки його не заберуть.</span></div></div>`,
+      );
+    }
+    const tied = this.tiedTo(hall, id);
+    if (tied.length) {
+      rows.splice(
+        1,
+        0,
+        `<div class="place-row"><span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
+          `<div class="place-text"><strong>Прив'язано: ${tied.join(', ')}</strong><span>Сюди несуть лише те, що звідти, і все звідти несуть лише сюди. Відв'язати можна у вікні будівлі.</span></div></div>`,
       );
     }
     const loose = town?.stores().loose ?? [];
@@ -2213,6 +2222,47 @@ export class GameUi {
     );
   }
 
+  /**
+   * Which warehouse what a working building makes is carried to: any, or
+   * the one it is tied to (which then takes only from its tied buildings);
+   * the owner picks it with a button per warehouse.
+   */
+  private bindRows(hall: Hall, b: Building, mine: boolean): string[] {
+    const ids = this.storeIdsOf(hall);
+    const numbers = [...storeCells(ids).keys()].sort((x, y) => x - y);
+    const name = (id: number) => (numbers.length > 1 ? `Склад ${numbers.indexOf(id) + 1}` : 'Склад');
+    const tied = this.game.storesOf(hall)?.binds.get(b.anchor) ?? 0;
+    const bound = numbers.includes(tied) ? tied : 0;
+    const what = b.kind === 'sawmill' ? 'колоди' : b.kind === 'farm' ? 'снопи' : b.kind === 'port' ? 'рибу' : b.kind === 'mill' ? 'борошно' : 'хліб';
+    const note = bound
+      ? `Транспортувальники несуть ${what} звідси лише на ${name(bound).toLowerCase()}, а він бере лише те, що з прив'язаних до нього робочих будівель. Коли там немає місця, вони лишаються тут.`
+      : numbers.length
+        ? `Транспортувальники несуть ${what} звідси на найближчий склад, де є місце.${mine ? ' Прив\'яжіть будівлю до складу, щоб усе звідси йшло лише туди.' : ''}`
+        : 'Складів ще немає.';
+    const rows = [
+      `<div class="place-row"><span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
+        `<div class="place-text"><strong>Склад: ${bound ? name(bound) : 'будь-який'}</strong><span>${note}${mine && numbers.length && !this.game.bindReady ? ' Поки сервер гри не оновлено, прив\'язати не можна.' : ''}</span></div></div>`,
+    ];
+    if (mine && numbers.length && this.game.bindReady) {
+      const pick = (id: number, label: string) =>
+        `<button type="button" class="button ${id === bound ? 'primary' : 'secondary'} place-action" data-act="bind-${id}" aria-pressed="${id === bound}">${label}</button>`;
+      rows.push(`<div class="place-actions" role="group" aria-label="Склад для цієї будівлі">${pick(0, 'Будь-який')}${numbers.map((id) => pick(id, name(id))).join('')}</div>`);
+    }
+    return rows;
+  }
+
+  /** The built working buildings tied to warehouse `id`, by name. */
+  private tiedTo(hall: Hall, id: number): string[] {
+    const binds = this.game.storesOf(hall)?.binds;
+    if (!binds?.size) return [];
+    const out: string[] = [];
+    for (const b of layoutOf(this.game.zonesOf(hall)).buildings) {
+      if (!isWorkplace(b.kind) || b.planned || binds.get(b.anchor) !== id) continue;
+      out.push(isWorkshop(b.kind) ? SHOP_NAMES[b.kind].title.toLowerCase() : b.kind === 'sawmill' ? 'лісопилка' : 'ферма');
+    }
+    return out;
+  }
+
   /** A country's workers not wanted in any slot (fewer than none when slots want more than there are). */
   private spareWorkers(hall: Hall): number {
     let left = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[WORKERS];
@@ -2247,6 +2297,16 @@ export class GameUi {
       this.fieldFarm = b.anchor;
       this.updateBanner();
       this.view.flyTo(hall.col + b.dc + b.w / 2 - 0.5, hall.row + b.dr + b.h / 2 - 0.5, Math.max(this.view.zoom(), HALL_VIEW_ZOOM), 500);
+    } else if (act.startsWith('bind-')) {
+      const id = Number(act.slice(5));
+      if (!this.game.bindReady) {
+        this.toast('Прив\'язати до складу поки не можна: сервер гри ще не оновлено.', true);
+        return;
+      }
+      this.game
+        .setBind(hall, b.anchor, id, this.storeIdsOf(hall))
+        .then(() => this.showPlace())
+        .catch(failed);
     } else if (act === 'cancel') {
       this.closePlace();
       this.game.saveZones(hall, withoutFarm(grid, b.anchor)).catch(failed);

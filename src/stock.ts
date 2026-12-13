@@ -3,7 +3,7 @@ import { TERRITORY_R2 } from './config';
 import { accepts, FOODS, type Items, itemSpot, KINDS, noItems, STACK } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import { quotaCells, type Quotas } from './stores';
-import { type Building, gapTo, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, gapTo, isWorkplace, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // Things lying on the ground of a country, per cell (see items.ts), and the
 // things on their way to or from a cell: each is held for whoever carries
@@ -74,6 +74,16 @@ export class Stock {
   /** Per cell: the warehouse it belongs to (0: none), and the cells each warehouse keeps for kinds of things. */
   readonly storeId = new Uint8Array(ZONE_CELLS);
   quotas: Quotas = new Map();
+  /**
+   * Working buildings tied to a warehouse (by north-west cell), as stored;
+   * per cell, the warehouse what lies there goes to because it is in the
+   * yard of a working building tied to it (0: any); and the warehouses some
+   * working building is tied to, which take only what comes from their
+   * buildings' yards.
+   */
+  binds: Map<number, number> = new Map();
+  readonly bindAt = new Uint8Array(ZONE_CELLS);
+  readonly bound = new Set<number>();
   /**
    * Whether a warehouse's cell takes things of different kinds together
    * (the server keeps such cells: see items.ts); until then each cell
@@ -337,10 +347,57 @@ export class Stock {
   }
 
   /** Which warehouse each cell belongs to, and the cells each keeps for kinds of things. */
-  layStores(ids: Uint8Array, quotas: Quotas): void {
+  layStores(ids: Uint8Array, quotas: Quotas, binds: Map<number, number> = new Map(), buildings: readonly Building[] = []): void {
     this.storeId.set(ids);
     this.quotas = quotas;
     this.use = null;
+    this.binds = binds;
+    this.bindAt.fill(0);
+    this.bound.clear();
+    if (!binds.size) return;
+    const there = new Set(ids);
+    for (const b of buildings) {
+      const id = this.bindOf(b);
+      if (!id || b.planned || !there.has(id)) continue;
+      this.bound.add(id);
+      // Its yard (see yardOf); where two yards meet, the building that comes first keeps the cell.
+      for (let dr = b.dr - YARD; dr < b.dr + b.h + YARD; dr++) {
+        for (let dc = b.dc - YARD; dc < b.dc + b.w + YARD; dc++) {
+          const i = cellIndex(dc, dr);
+          if (i < 0 || this.bindAt[i]) continue;
+          const gap = gapTo(b, i);
+          if (gap >= 1 && gap <= YARD) this.bindAt[i] = id;
+        }
+      }
+    }
+  }
+
+  /** The warehouse a working building is tied to (0: none). */
+  bindOf(b: Building): number {
+    return isWorkplace(b.kind) ? (this.binds.get(b.anchor) ?? 0) : 0;
+  }
+
+  /**
+   * Whether cell `i` may take a thing that comes from where things go to
+   * warehouse `need` (0: any): open ground always; a warehouse tied to a
+   * working building only what comes from its yard, and a thing from such a
+   * yard only that warehouse.
+   */
+  admits(i: number, need: number): boolean {
+    if (this.ground[i] !== STORE_GROUND) return true;
+    const id = this.storeId[i];
+    return need ? id === need : !this.bound.has(id);
+  }
+
+  /** The warehouse a thing lying on cell `from` goes to (0: any; -1 or a cell outside every tied yard: any). */
+  needOf(from: number): number {
+    return from >= 0 ? this.bindAt[from] : 0;
+  }
+
+  /** The warehouse what a working building makes goes to: the one it is tied to, while that stands (0: any). */
+  needFrom(b: Building): number {
+    const id = this.bindOf(b);
+    return id && !b.planned && this.bound.has(id) ? id : 0;
   }
 
   /** What a warehouse holds now (counting what is on its way there). */
@@ -688,12 +745,12 @@ export class Stock {
   }
 
   /** Where something put down near (x, y) goes: the nearest open place, a warehouse's ground a little before the rest. */
-  dropNear(x: number, y: number, kind: number, trees: (i: number) => number, accept: (i: number) => boolean = () => true): number {
+  dropNear(x: number, y: number, kind: number, trees: (i: number) => number, accept: (i: number) => boolean = () => true, need = 0): number {
     let best = -1;
     let bestScore = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
       const g = this.ground[i];
-      if (!g || g === SITE_GROUND || !accept(i) || this.room(i, kind, trees(i)) <= 0) continue;
+      if (!g || g === SITE_GROUND || !accept(i) || !this.admits(i, need) || this.room(i, kind, trees(i)) <= 0) continue;
       const [mx, my] = middle(i);
       const score = Math.hypot(mx - x, my - y) - this.pullOf(i, kind, 0.8) - (g === STORE_GROUND ? 1.5 : 0);
       if (score < bestScore) {
@@ -705,8 +762,8 @@ export class Stock {
   }
 
   /** A warehouse's cell that takes one more thing of `kind`, nearest (x, y); -1 when every warehouse is full (or there is none). */
-  storeNear(x: number, y: number, kind: number, trees: (i: number) => number): number {
-    return this.nearest(x, y, kind, trees, (i) => this.ground[i] === STORE_GROUND, 1.2);
+  storeNear(x: number, y: number, kind: number, trees: (i: number) => number, need = 0): number {
+    return this.nearest(x, y, kind, trees, (i) => this.ground[i] === STORE_GROUND && this.admits(i, need), 1.2);
   }
 
   /**
@@ -716,12 +773,13 @@ export class Stock {
    */
   yardOf(b: Building, kind: number, trees: (i: number) => number): number {
     const [fx, fy] = frontOf(b);
+    const need = this.needFrom(b);
     let best = -1;
     let bestScore = Infinity;
     for (let dr = b.dr - YARD; dr < b.dr + b.h + YARD; dr++) {
       for (let dc = b.dc - YARD; dc < b.dc + b.w + YARD; dc++) {
         const i = cellIndex(dc, dr);
-        if (i < 0 || !this.ground[i] || this.ground[i] === SITE_GROUND || this.room(i, kind, trees(i)) <= 0) continue;
+        if (i < 0 || !this.ground[i] || this.ground[i] === SITE_GROUND || !this.admits(i, need) || this.room(i, kind, trees(i)) <= 0) continue;
         const gap = gapTo(b, i);
         if (gap < 1 || gap > YARD) continue;
         const [mx, my] = middle(i);
