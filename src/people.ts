@@ -543,6 +543,8 @@ export interface TownData {
   live?: readonly LiveFrame[] | null;
   /** The middle cells of other countries' town halls near enough for their land to matter: nobody walks or lays road there. Kept the same object while they stay the same. */
   others?: readonly { col: number; row: number }[] | null;
+  /** Which cells of the territory are the country's, where an older neighbour has part of it (see territory.ts landMask); null or left out for all. */
+  land?: Uint8Array | null;
 }
 
 /** What the owner's browser does with the work of its people besides finished sites and felled trees. */
@@ -884,7 +886,7 @@ export class Town {
       this.othersSeen = data.others;
       this.markForeign();
     }
-    const land = landVersion !== this.landVersion;
+    const land = landVersion !== this.landVersion || (data.land ?? null) !== (before.land ?? null);
     const zonesChanged = data.zones !== before.zones || land;
     if (zonesChanged || data.stores !== this.storesSeen) {
       this.storesSeen = data.stores;
@@ -1127,7 +1129,13 @@ export class Town {
 
   /** The ground as it is now: the zones, the trees standing and the things kept in the warehouses (things lying loose people walk through, pushing them aside). */
   private groundNow(): Ground {
-    return groundOf(this.hall, this.data.zones, this.code, this.treesFn, (i) => (this.stock.ground[i] === STORE_GROUND ? this.stock.count(i) : 0));
+    return groundOf(this.hall, this.data.zones, this.code, this.treesFn, (i) => (this.stock.ground[i] === STORE_GROUND ? this.stock.count(i) : 0), this.data.land ?? null);
+  }
+
+  /** Whether a cell of the hall's square is the country's land (not an older neighbour's). */
+  private mine(i: number): boolean {
+    const land = this.data.land;
+    return !land || land[i] === 1;
   }
 
   /**
@@ -1235,10 +1243,11 @@ export class Town {
       if (land) {
         const col = this.hall.col + dc;
         const row = this.hall.row + dr;
-        this.rawGrown[i] = dc * dc + dr * dr <= TERRITORY_R2 ? this.woods.grown(col, row) : 0;
+        // An older neighbour's land within the territory is not this country's: nothing there is its.
+        const inside = dc * dc + dr * dr <= TERRITORY_R2 && this.mine(i);
+        this.rawGrown[i] = inside ? this.woods.grown(col, row) : 0;
         const code = this.code(col, row);
-        this.flat[i] = code >= 1 && code <= 3 ? 1 : 0;
-        const inside = dc * dc + dr * dr <= TERRITORY_R2;
+        this.flat[i] = this.mine(i) && code >= 1 && code <= 3 ? 1 : 0;
         this.wild[i] = inside && wildWheat(col, row, code, this.rawGrown[i]) ? wildSeeds(col, row, this.rawGrown[i]) : 0;
         this.rawRocks[i] = inside ? rocksLeft(this.woods.rocks?.(col, row) ?? 0, dc, dr, false, 0) : 0;
         this.fert[i] = inside && this.flat[i] ? fertility(col, row, this.code) : 0;
@@ -2303,7 +2312,7 @@ export class Town {
     const founded = this.data.founded;
     if (founded === null || nowMs - founded > 30_000) return;
     // Through the woods if there is no other way.
-    this.jeep = planJeep(this.ground, hashString(this.hall.key)) ?? planJeep(groundOf(this.hall, this.data.zones, this.code), hashString(this.hall.key));
+    this.jeep = planJeep(this.ground, hashString(this.hall.key)) ?? planJeep(groundOf(this.hall, this.data.zones, this.code, undefined, undefined, this.data.land ?? null), hashString(this.hall.key));
   }
 
   /** Brings in the founders as they arrive, has people take on the jobs they are given, and sends workers to the farms that want them. */
@@ -4492,14 +4501,14 @@ export class Town {
     for (const i of this.sown) {
       if (this.crops.units[i] > 0) continue;
       if (!this.crops.plants[i]) this.crops.plants[i] = 1;
-      // Stored as it shows on the map (shoots, young, tall), not at every step, to keep writes few.
-      const before = Math.floor(this.crops.growth[i] * 3);
+      // Stored a ninth of the way at a time (every 20 minutes), as the database keeps it, not at every step, to keep writes few.
+      const before = Math.floor(this.crops.growth[i] * 9);
       const g = Math.min(1, this.crops.growth[i] + h / GROW_SECONDS);
       this.crops.growth[i] = g;
       if (g >= 1) {
         this.crops.units[i] = unitsOf(this.crops.plants[i], this.fert[i] || 1);
         this.cropsDirty = true;
-      } else if (Math.floor(g * 3) !== before) this.cropsDirty = true;
+      } else if (Math.floor(g * 9) !== before) this.cropsDirty = true;
     }
   }
 

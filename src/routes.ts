@@ -59,11 +59,14 @@ export const sidePoint = (door: Door, a: number, b: number): Point => [0.5 + a *
 /**
  * Which side of a town hall its door faces: the south, unless the land in
  * front of another side is more open (a mountain or the sea right below the
- * hall turns it). Only the land counts, so the door stays where it is.
+ * hall turns it, and so does an older neighbour's land, see territory.ts
+ * landMask). Only the land counts, so the door stays where it is.
  */
-export function doorSide(hall: { col: number; row: number }, code: (col: number, row: number) => number): Side {
+export function doorSide(hall: { col: number; row: number; land?: Uint8Array | null }, code: (col: number, row: number) => number): Side {
   const flat = (i: number) => {
     if (i < 0) return false;
+    // An older neighbour's land counts as no way out at all.
+    if (hall.land && !hall.land[i]) return false;
     const [dc, dr] = cellAt(i);
     const land = code(hall.col + dc, hall.row + dr);
     return land >= 1 && land <= 3;
@@ -114,7 +117,9 @@ export interface Ground {
  * The ground of the square around a hall: `zones` says what stands where,
  * `code` what the land is (0 water, 1–3 flat land, 4–6 mountains), `wood`
  * how many trees stand on a cell and `items` how many things lie on it (by
- * index; a car gets through neither).
+ * index; a car gets through neither); `mine`, where an older neighbour
+ * has part of the territory, which cells of it are the country's (see
+ * territory.ts landMask).
  */
 export function groundOf(
   hall: { col: number; row: number },
@@ -122,13 +127,15 @@ export function groundOf(
   code: (col: number, row: number) => number,
   wood: (i: number) => number = () => 0,
   items: (i: number) => number = () => 0,
+  mine: Uint8Array | null = null,
 ): Ground {
   const cost = new Uint8Array(ZONE_CELLS);
   const drive = new Uint8Array(ZONE_CELLS);
   const layout = layoutOf(zones);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const [dc, dr] = cellAt(i);
-    if (dc * dc + dr * dr > TERRITORY_R2 || underHall(dc, dr)) continue;
+    // An older neighbour's land within the territory is off limits, as past the border.
+    if (dc * dc + dr * dr > TERRITORY_R2 || underHall(dc, dr) || (mine && !mine[i])) continue;
     const zone = zones ? zones[i] : 0;
     const land = code(hall.col + dc, hall.row + dr);
     const flat = land >= 1 && land <= 3;
@@ -155,7 +162,7 @@ export function groundOf(
       drive[i] = (zone === 0 || zone === RESIDENTIAL) && !trees && !things ? 1 : 0;
     }
   }
-  return { cost, drive, door: DOORS[doorSide(hall, code)] };
+  return { cost, drive, door: DOORS[doorSide({ col: hall.col, row: hall.row, land: mine }, code)] };
 }
 
 /**

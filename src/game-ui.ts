@@ -3,7 +3,7 @@ import { drawTrees } from './forest';
 import { ColorWheel } from './color-wheel';
 import { CHUNK_COLS, CLAIM_CHUNK, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
-import { fertility, fertilityText, GATHER_SEED, GROW_SECONDS, PLANTS, wheatOf } from './crops';
+import { fertility, fertilityText, GATHER_SEED, growText, PLANTS, wheatOf } from './crops';
 import type { Country, Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
@@ -40,7 +40,7 @@ import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, is
 import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
-import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
+import { type Hall, type MapLookup, hallAt, landMask, ownerOf, placementProblem, wrapDx } from './territory';
 import {
   applyFarm,
   applyFields,
@@ -508,6 +508,23 @@ export interface CellInfo {
   owner: Owner | null;
 }
 
+/** A button beside a picked cell: its words, whether it is the main one, and what it does. */
+export interface CellAction {
+  label: string;
+  primary?: boolean;
+  run: () => void;
+}
+
+/** The button that opens a building's window, by what the building is. */
+const BUILDING_LABELS: Record<string, string> = {
+  home: 'Будинок',
+  farm: 'Ферма',
+  sawmill: 'Лісопилка',
+  mill: 'Млин',
+  bakery: 'Пекарня',
+  port: 'Порт',
+};
+
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const NO_TILES: number[] = [];
 
@@ -865,25 +882,7 @@ export class GameUi {
       }
       return true;
     }
-    if (!this.choosing && cell && this.game.status === 'ready' && !this.zoneMode) {
-      // A tap on a town hall opens its window, and so does a tap on a home or a farm (or a farm's field).
-      const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
-      if (hall && this.game.countryOf(hall)) {
-        this.openHall(hall);
-        return true;
-      }
-      const place = this.placeAt(cell);
-      if (place) {
-        this.openPlace(place.hall, place.anchor);
-        return true;
-      }
-      // Trees or wild wheat in the player's own country: what they can do with them.
-      const res = this.resourceAt(cell);
-      if (res) {
-        this.openPlace(res.hall, res.index, true);
-        return true;
-      }
-    }
+    // Otherwise a tap only picks the cell: what can be done there shows beside it (see cellActions).
     if (!this.choosing || this.founding) return false;
     // On a phone, people tap the map to put the keyboard away while naming the
     // country: that tap only closes the keyboard and leaves the place alone.
@@ -911,6 +910,40 @@ export class GameUi {
     }
     this.openSheet(cell);
     return true;
+  }
+
+  /**
+   * What can be done with a picked cell, shown as buttons right beside it: a
+   * town hall or a building opens its window, trees, boulders or wild wheat
+   * of the player's own reach are gathered (or no more) at once, or the whole
+   * area marked, or their window opened for more.
+   */
+  cellActions(cell: Cell): CellAction[] {
+    if (this.choosing || this.cutscene || this.game.status !== 'ready' || this.zoneMode) return [];
+    const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
+    if (hall && this.game.countryOf(hall)) return [{ label: 'Ратуша', primary: true, run: () => this.openHall(hall) }];
+    const actions: CellAction[] = [];
+    const place = this.placeAt(cell);
+    if (place) actions.push({ label: this.placeLabel(place.hall, place.anchor), primary: true, run: () => this.openPlace(place.hall, place.anchor) });
+    const res = this.resourceAt(cell);
+    if (res) {
+      const mine = res.hall.uid === this.game.user?.uid;
+      const marked = (this.game.gatherOf(res.hall)?.[res.index] ?? 0) !== 0;
+      const can = this.gatherKind(this.sim.peek(res.hall.key)?.resourceAt(res.index)) !== 0;
+      if (mine && marked) actions.push({ label: 'Не добувати', run: () => this.resourceAction(res.hall, res.index, 'stop') });
+      else if (mine && can) actions.push({ label: 'Добути', primary: !place, run: () => this.resourceAction(res.hall, res.index, 'mark') });
+      if (mine) actions.push({ label: 'Площа', run: () => this.resourceAction(res.hall, res.index, 'area') });
+      actions.push({ label: 'Докладно', run: () => this.openPlace(res.hall, res.index, true) });
+    }
+    return actions;
+  }
+
+  /** The button that opens a building's window: what the building is. */
+  private placeLabel(hall: Hall, anchor: number): string {
+    const grid = this.game.zonesOf(hall);
+    if (grid?.[anchor] === WAREHOUSE) return 'Склад';
+    const b = this.buildingOf(hall, anchor);
+    return b ? (BUILDING_LABELS[b.kind] ?? 'Відкрити') : 'Відкрити';
   }
 
   /** Escape closes the topmost dialog; true if there was one. */
@@ -973,6 +1006,8 @@ export class GameUi {
         color: hexToRgb(this.colors.outer),
         inner: hexToRgb(this.colors.inner),
         valid: this.problemAt(place) === null,
+        // The newest country: only the land no older neighbour has is its.
+        land: landMask({ key: '', col: place.col, row: place.row, at: Infinity }, this.game.halls.values()),
       },
       selection,
       ghost: placing(mode) ? this.farmGhost(hover) : null,
@@ -1057,6 +1092,7 @@ export class GameUi {
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
       others: this.othersOf(hall),
+      land: hall.land ?? null,
       live: this.game.runs(hall) ? null : this.game.liveOf(hall),
       // People wait until everything stored about the country, and its land, is in (the player's own to catch up on time away, others' to get going, see Town.warmUp).
       ready: this.game.settled && this.landAround(hall),
@@ -2107,7 +2143,7 @@ export class GameUi {
     const state = growing || ripe ? ` Росте: ${growing} ${bedsWord(growing)} (${plants} ${plantsWord(plants)}), достигло: ${ripe}.` : '';
     return (
       `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[WHEAT].color}" aria-hidden="true">${WHEAT_ICON}</span>` +
-      `<div class="place-text"><strong>${head}</strong><span>${potential}${state} Пшениця достигає за ${Math.round(GROW_SECONDS / 60)} хв. Найкраще родить рівнина з травою біля води, гірше на півночі, у тундрі й пустелі.</span></div></div>`
+      `<div class="place-text"><strong>${head}</strong><span>${potential}${state} Пшениця достигає за ${growText()}. Найкраще родить рівнина з травою біля води, гірше на півночі, у тундрі й пустелі.</span></div></div>`
     );
   }
 
@@ -2673,6 +2709,7 @@ export class GameUi {
         color: hexToRgb(outer),
         inner: hexToRgb(inner),
         zones: game.zonesOf(hall),
+        land: hall.land ?? null,
         felled: game.felledOf(hall),
         mined: game.minedOf(hall),
         grove: game.groveOf(hall) ?? null,
