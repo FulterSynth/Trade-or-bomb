@@ -13,7 +13,7 @@ import { emailToNick } from './nick';
 import { abandonedFall } from './ruins';
 import type { CaughtUp } from './offline';
 import { decodeStores, encodeStoreCells, kindKey, oldKindKey, type StoreData, storeKey } from './stores';
-import { type Hall, claimChunk } from './territory';
+import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
 import { decodeZones, encodeZones, kindChar, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
 
@@ -917,7 +917,11 @@ export class Game {
           this.hallsVersion++;
           const value = (snapshot.val() ?? {}) as Record<string, Omit<Hall, 'key'>>;
           // Those of countries that died out stand as ruins: no border, the land free.
-          for (const [key, hall] of Object.entries(value)) (typeof hall.fell === 'number' ? this.ruins : this.halls).set(key, { ...hall, key });
+          // Oldest first: where territories meet, the older country keeps the land (see territory.ts landMask).
+          const entries = Object.entries(value).map(([key, hall]) => ({ ...hall, key }) as Hall);
+          entries.sort((a, b) => (older(a, b) ? -1 : older(b, a) ? 1 : 0));
+          for (const hall of entries) (typeof hall.fell === 'number' ? this.ruins : this.halls).set(hall.key, hall);
+          for (const hall of this.halls.values()) hall.land = landMask(hall, this.halls.values());
           loaded('halls');
         },
         failed,

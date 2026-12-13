@@ -119,6 +119,8 @@ export interface HallDraw {
   /** Inner colour: the border's inner side, the faint fill, the dome, the flag's lower half. */
   inner: Rgb;
   zones: ZoneGrid | null;
+  /** Its land where an older neighbour has part of its territory (see territory.ts landMask); null or left out for the whole disc. */
+  land?: Uint8Array | null;
   /** How many trees were felled on each cell of the hall's square (ZONE_CELLS), if any were. */
   felled: Uint8Array | null;
   /** How many boulders were mined on each cell of the hall's reach (see gather.ts), if any were. */
@@ -151,7 +153,7 @@ export interface Scene {
   /** The last people of a country that died out, lying where they fell for a while (cells from the hall, as TownView.dead); null for none. */
   ruinBodies?(ruin: RuinDraw, now: number): Point[] | null;
   /** Where the player is about to found a country, and whether the place is free. */
-  preview: { col: number; row: number; color: Rgb; inner: Rgb; valid: boolean } | null;
+  preview: { col: number; row: number; color: Rgb; inner: Rgb; valid: boolean; land?: Uint8Array | null } | null;
   /** A rectangle of cells being marked as a zone or a field (or cleared of it), in the colour of what it marks. */
   selection: (CellRect & { color: string; erase: boolean }) | null;
   /** A building being placed: its north-west cell, size in cells, and whether it fits there. */
@@ -218,6 +220,11 @@ const HALF = (HALL_SIZE - 1) / 2;
 const RADIUS = Math.floor(Math.sqrt(TERRITORY_R2));
 /** Cells either side of a territory's middle column, for each row from the hall's row - RADIUS down. */
 const SPANS = Array.from({ length: 2 * RADIUS + 1 }, (_, i) => Math.floor(Math.sqrt(TERRITORY_R2 - (i - RADIUS) ** 2)));
+/** Whether the cell (dc, dr) from a hall is its land, by its mask (see territory.ts landMask). */
+function ownCell(land: Uint8Array, dc: number, dr: number): boolean {
+  if (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS) return false;
+  return land[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS] === 1;
+}
 
 interface Piece {
   canvas: HTMLCanvasElement;
@@ -359,7 +366,7 @@ export class MapRenderer {
   private colorsKey = '';
   private frame = 0;
   /** Which side each town hall's door is on, worked out from the land around it. */
-  private readonly doors = new Map<string, { col: number; row: number; version: number; side: Side }>();
+  private readonly doors = new Map<string, { col: number; row: number; version: number; side: Side; land: Uint8Array | null }>();
   /** Trees on a cell, worked out again for each tree being felled, and boulders for each being mined. */
   private readonly fellTrees: Tree[] = [];
   private readonly mineRocks: Rock[] = [];
@@ -550,11 +557,11 @@ export class MapRenderer {
     const border = Math.min(3.5 * scale, Math.max(2, 0.14 * zoom));
     // Zoomed far out the overlay marks countries with dots instead.
     if (TERRITORY_RADIUS * camera.zoom >= 4) {
-      for (const hall of halls) this.fillTerritory(near(hall.col), Y(hall.row), zoom, hall.inner, TERRITORY_FILL);
+      for (const hall of halls) this.fillTerritory(near(hall.col), Y(hall.row), zoom, hall.inner, TERRITORY_FILL, hall.land);
       // Towns in ruins have no border; living countries' land and buildings go over them.
       ruins.forEach((ruin, k) => this.drawRuin(ruin, stages[k], scene.halls, zoom, scale, near, Y, !scene.roofs, camera.zoom >= HALLS_MIN_ZOOM));
       for (const hall of halls) this.drawZones(hall, views.get(hall.key) ?? null, zoom, scale, near, Y, !scene.roofs);
-      for (const hall of halls) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, hall.color, hall.inner);
+      for (const hall of halls) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, hall.color, hall.inner, hall.land);
     }
     const preview = scene.preview;
     if (preview) {
@@ -563,8 +570,8 @@ export class MapRenderer {
       const inner: Rgb = taken ? [1, 0.62, 0.62] : preview.inner;
       const x = near(preview.col);
       const y = Y(preview.row);
-      this.fillTerritory(x, y, zoom, inner, 2 * TERRITORY_FILL);
-      this.drawBorder(x, y, zoom, border, outer, inner);
+      this.fillTerritory(x, y, zoom, inner, 2 * TERRITORY_FILL, preview.land);
+      this.drawBorder(x, y, zoom, border, outer, inner, preview.land);
       if (taken || camera.zoom < HALLS_MIN_ZOOM) {
         ctx.fillStyle = css(outer, 0.5);
         ctx.fillRect(x - HALF * zoom, y - HALF * zoom, HALL_SIZE * zoom, HALL_SIZE * zoom);
@@ -592,10 +599,10 @@ export class MapRenderer {
   private doorOf(hall: HallDraw): Side {
     const version = this.land.version;
     const known = this.doors.get(hall.key);
-    if (known && known.version === version && known.col === hall.col && known.row === hall.row) return known.side;
+    if (known && known.version === version && known.col === hall.col && known.row === hall.row && known.land === (hall.land ?? null)) return known.side;
     const side = doorSide(hall, (col, row) => this.land.byte(col, row) % CODES);
     if (this.doors.size > 500) this.doors.clear();
-    this.doors.set(hall.key, { col: hall.col, row: hall.row, version, side });
+    this.doors.set(hall.key, { col: hall.col, row: hall.row, version, side, land: hall.land ?? null });
     return side;
   }
 
@@ -954,8 +961,24 @@ export class MapRenderer {
   }
 
   /** The cells of a territory around the hall whose centre cell's corner is at (x, y), as one path. */
-  private territoryPath(x: number, y: number, zoom: number): Path2D {
+  private territoryPath(x: number, y: number, zoom: number, land?: Uint8Array | null): Path2D {
     const area = new Path2D();
+    if (land) {
+      // Part of it an older neighbour's: the country's own cells, row by row in runs.
+      for (let dr = -RADIUS; dr <= RADIUS; dr++) {
+        const top = Math.round(y + dr * zoom);
+        const bottom = Math.round(y + (dr + 1) * zoom);
+        for (let dc = -RADIUS; dc <= RADIUS; dc++) {
+          if (!ownCell(land, dc, dr)) continue;
+          let end = dc;
+          while (end < RADIUS && ownCell(land, end + 1, dr)) end++;
+          const left = Math.round(x + dc * zoom);
+          area.rect(left, top, Math.round(x + (end + 1) * zoom) - left, bottom - top);
+          dc = end;
+        }
+      }
+      return area;
+    }
     for (let i = 0; i < SPANS.length; i++) {
       const span = SPANS[i];
       const top = Math.round(y + (i - RADIUS) * zoom);
@@ -967,13 +990,13 @@ export class MapRenderer {
   }
 
   /** A faint wash of the inner colour over a territory. */
-  private fillTerritory(x: number, y: number, zoom: number, inner: Rgb, fill: number): void {
+  private fillTerritory(x: number, y: number, zoom: number, inner: Rgb, fill: number, land?: Uint8Array | null): void {
     this.ctx.fillStyle = css(inner, fill);
-    this.ctx.fill(this.territoryPath(x, y, zoom));
+    this.ctx.fill(this.territoryPath(x, y, zoom, land));
   }
 
   /** A territory's border in two stripes inside its edge: the outer colour along the edge, the inner one within it. */
-  private drawBorder(x: number, y: number, zoom: number, width: number, outer: Rgb, inner: Rgb): void {
+  private drawBorder(x: number, y: number, zoom: number, width: number, outer: Rgb, inner: Rgb, land?: Uint8Array | null): void {
     const { ctx } = this;
     // Inner stripe first, then the outer one over it: a point near any edge takes the outer colour.
     const stripes = (from: number, to: number) => {
@@ -981,6 +1004,21 @@ export class MapRenderer {
       const b = Math.min(to, zoom);
       if (b <= a) return null;
       const path = new Path2D();
+      if (land) {
+        // Part of it an older neighbour's: along every side of a cell of its own that the next cell is not.
+        for (let dr = -RADIUS; dr <= RADIUS; dr++) {
+          const top = y + dr * zoom;
+          for (let dc = -RADIUS; dc <= RADIUS; dc++) {
+            if (!ownCell(land, dc, dr)) continue;
+            const left = x + dc * zoom;
+            if (!ownCell(land, dc, dr - 1)) path.rect(left, top + a, zoom, b - a);
+            if (!ownCell(land, dc, dr + 1)) path.rect(left, top + zoom - b, zoom, b - a);
+            if (!ownCell(land, dc - 1, dr)) path.rect(left + a, top, b - a, zoom);
+            if (!ownCell(land, dc + 1, dr)) path.rect(left + zoom - b, top, b - a, zoom);
+          }
+        }
+        return path;
+      }
       for (let i = 0; i < SPANS.length; i++) {
         const span = SPANS[i];
         const above = i > 0 ? SPANS[i - 1] : -1;
