@@ -865,6 +865,40 @@ export class Town {
     this.buildWalk();
   }
 
+  /**
+   * A thief from another country takes one thing off a cell (see raids.ts):
+   * one nobody here is on the way to take. Its kind, or 0 when there is none
+   * (or this browser does not run the country, whose things are as its
+   * runner's browser stores them).
+   */
+  stealFrom(i: number): number {
+    if (!this.caught || i < 0 || i >= ZONE_CELLS) return 0;
+    const kind = this.stock.freeKind(i);
+    if (!kind || this.stock.take(i, kind) !== kind) return 0;
+    this.moved(i);
+    return kind;
+  }
+
+  /** A thing stolen from another country arrives: put down near the town hall's door. False when there is no room for it. */
+  receive(kind: number): boolean {
+    if (!this.caught || kind <= 0) return false;
+    const [x, y] = this.ground.door.out;
+    const cell = this.stock.dropNear(x, y, kind, this.blockFn);
+    if (cell < 0 || !this.stock.put(cell, kind)) return false;
+    this.moved(cell);
+    return true;
+  }
+
+  /** What lies round the hall now, to store. */
+  itemsNow(): Items {
+    return this.stock.items.slice();
+  }
+
+  /** Things on a cell that nobody here is on the way to take (what a thief can take). */
+  freeAt(i: number): number {
+    return i >= 0 && i < ZONE_CELLS ? this.stock.free(i) : 0;
+  }
+
   /** The town hall's door. */
   get door(): Door {
     return this.ground.door;

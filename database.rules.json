@@ -203,6 +203,50 @@
         }
       }
     },
+    "raids": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$hall": {
+        "$uid": {
+          ".write": "auth != null && (auth.uid === $uid || (root.child('halls/' + $hall + '/uid').val() === auth.uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)))",
+          ".validate": "newData.hasChildren(['c', 'h', 'at']) && root.child('halls/' + $hall).exists() && !root.child('halls/' + $hall + '/fell').exists() && root.child('halls/' + $hall + '/uid').val() !== $uid && newData.child('h').val() === root.child('countries/' + $uid + '/capital').val()",
+          "c": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() < 1089 && (!data.exists() || newData.val() === data.val() || auth.uid === $uid)"
+          },
+          "h": {
+            ".validate": "newData.isString()"
+          },
+          "at": {
+            ".validate": "newData.isNumber() && (newData.val() === now || newData.val() === data.val())"
+          },
+          "t": {
+            ".validate": "newData.isNumber() && newData.val() <= now"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+    "loot": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$uid": {
+        "$id": {
+          ".write": "auth != null && ((!newData.exists() && (auth.uid === $uid || (root.child('halls/' + root.child('countries/' + $uid + '/capital').val() + '/uid').val() === auth.uid || (root.child('host/' + root.child('countries/' + $uid + '/capital').val() + '/uid').val() === auth.uid && root.child('host/' + root.child('countries/' + $uid + '/capital').val() + '/until').val() > now)))) || (newData.exists() && !data.exists() && root.child('raids/' + newData.child('f').val() + '/' + $uid).exists() && (root.child('halls/' + newData.child('f').val() + '/uid').val() === auth.uid || (root.child('host/' + newData.child('f').val() + '/uid').val() === auth.uid && root.child('host/' + newData.child('f').val() + '/until').val() > now))))",
+          ".validate": "newData.hasChildren(['k', 'f']) && newData.child('k').isNumber() && newData.child('k').val() % 1 === 0 && newData.child('k').val() >= 1 && newData.child('k').val() <= 15 && newData.child('f').isString()",
+          "k": {
+            ".validate": true
+          },
+          "f": {
+            ".validate": true
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
     "live": {
       ".read": "auth != null",
       ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
