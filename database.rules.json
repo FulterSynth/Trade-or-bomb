@@ -169,6 +169,9 @@
       "port": {
         ".read": "auth != null"
       },
+      "bind": {
+        ".read": "auth != null"
+      },
       "ruins": {
         ".read": "auth != null"
       }
@@ -268,6 +271,11 @@
               "$kind": {
                 ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k([1-9]|1[0-5])$/) && newData.val() <= 1089) || ($kind.matches(/^p([1-9]|1[0-5])$/) && newData.val() <= 9801))"
               }
+            }
+          },
+          "b": {
+            "$slot": {
+              ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 35"
             }
           },
           "$other": {

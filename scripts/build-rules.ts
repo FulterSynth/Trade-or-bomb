@@ -320,13 +320,15 @@ const rules = {
     // these rules let it store: woods, logs of every wood (things of the
     // kinds past the first four) and homes built of them (zones past 'n');
     // mixed, a warehouse's cells with things of several kinds together; food,
-    // mills and bakeries (zones 'A'-'D'); port, fishing ports (zones 'E'-'L'); ruins, countries that died out
+    // mills and bakeries (zones 'A'-'D'); port, fishing ports (zones 'E'-'L');
+    // bind, working buildings tied to a warehouse (stores/.../b); ruins, countries that died out
     // (halls/<key>/fell), and new countries founded after.
     features: {
       woods: { '.read': 'auth != null' },
       mixed: { '.read': 'auth != null' },
       food: { '.read': 'auth != null' },
       port: { '.read': 'auth != null' },
+      bind: { '.read': 'auth != null' },
       ruins: { '.read': 'auth != null' },
     },
     // items/<uid>/<hall key>: per cell of the square around the hall, the things
@@ -435,7 +437,9 @@ const rules = {
     // stores/<uid>/<hall key>: which warehouse each cell of warehouse ground
     // belongs to (cells: '0' none, '1'-'9', 'a'-'z' the warehouse), and the
     // room each warehouse keeps for a kind of thing (q/<warehouse>/p<kind>:
-    // places; k<kind>: whole cells, as kept before).
+    // places; k<kind>: whole cells, as kept before), and the working buildings
+    // tied to a warehouse (b/a<cell>: the warehouse's number, <cell> the
+    // building's north-west cell).
     stores: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
@@ -450,6 +454,11 @@ const rules = {
                 // k<kind>: whole cells, as kept before; p<kind>: places, one thing each.
                 '.validate': `newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k${kindNumber}$/) && newData.val() <= ${ZONE_CELLS}) || ($kind.matches(/^p${kindNumber}$/) && newData.val() <= ${ZONE_CELLS * STACK}))`,
               },
+            },
+          },
+          b: {
+            $slot: {
+              '.validate': `$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= ${MAX_STORES}`,
             },
           },
           $other: { '.validate': false },

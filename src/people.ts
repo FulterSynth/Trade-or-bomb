@@ -468,6 +468,8 @@ interface Person {
   to: number;
   fetch: number;
   toKind: number;
+  /** The cell a carrier picked up what they carry from (-1: none known): a thing from the yard of a working building tied to a warehouse goes only there. */
+  src: number;
   /** The marked cell they last gathered from: they see it done before they start on another. */
   patch: number;
   /** Trips since they last rested (carriers), and whether they come from work (workers). */
@@ -889,7 +891,7 @@ export class Town {
     if (zonesChanged || data.stores !== this.storesSeen) {
       this.storesSeen = data.stores;
       const stores = data.stores ?? NO_STORES;
-      this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas);
+      this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas, stores.binds, layoutOf(data.zones).buildings);
     }
     if ((data.mined ?? null) !== (before.mined ?? null)) this.takeMined();
     if (!zonesChanged && (data.felled ?? null) === (before.felled ?? null)) return;
@@ -2159,7 +2161,7 @@ export class Town {
         crops: this.crops,
         fert: this.fert,
         wild: this.awayWild(),
-        stores: { ids: this.stock.storeId, quotas: this.stock.quotas },
+        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds },
         gather: this.marks,
         ways: this.awayWays(),
         rocks: this.canMine ? this.awayRocks() : undefined,
@@ -2950,6 +2952,7 @@ export class Town {
       to: -1,
       fetch: 0,
       toKind: 0,
+      src: -1,
       patch: -1,
       loops: 0,
       worked: false,
@@ -3749,6 +3752,7 @@ export class Town {
         const kind = !p.load && want ? this.stock.take(cell, want, p.x, p.y) : 0;
         if (kind) {
           p.load = kind;
+          p.src = cell;
           this.moved(cell);
         } else this.unholdFor(p);
         this.idle(p, kind ? 0.5 : 0.3);
@@ -3762,6 +3766,7 @@ export class Town {
         if (p.to === cell) this.unholdFor(p);
         if (put) {
           p.load = 0;
+          p.src = -1;
           p.loops++;
           this.moved(cell);
         }
@@ -3968,7 +3973,8 @@ export class Town {
       if (to >= 0) return to;
     }
     if (p.job === TRANSPORT) {
-      const to = this.stock.nearest(p.x, p.y, p.load, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && open(i), 1.2);
+      const need = this.stock.needOf(p.src);
+      const to = this.stock.nearest(p.x, p.y, p.load, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && this.stock.admits(i, need) && open(i), 1.2);
       if (to >= 0) return to;
     }
     const work = p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
@@ -3977,28 +3983,34 @@ export class Town {
       const to = this.stock.yardOf(work, p.load, this.blockFn);
       if (to >= 0) return to;
     }
-    return this.stock.dropNear(p.x, p.y, p.load, this.blockFn, open);
+    return this.stock.dropNear(p.x, p.y, p.load, this.blockFn, open, work ? this.stock.needFrom(work) : 0);
   }
 
   /** A carrier sets off for the nearest thing lying about that a warehouse has room for; false when there is none. */
   private haul(p: Person): boolean {
     const skip = (i: number) => this.skipping(i);
-    for (let tries = 0; tries < 3; tries++) {
+    for (let tries = 0; tries < 6; tries++) {
       const from = this.stock.looseNear(p.x, p.y, skip);
       if (from < 0) return false;
       const [x, y] = middle(from);
-      // What lies there (one kind, mostly), the first a warehouse has room for.
+      // What lies there (one kind, mostly), the first a warehouse has room for: from a yard tied to a warehouse, only that one.
+      const need = this.stock.needOf(from);
       let kind = 0;
       let to = -1;
       for (const k of this.stock.kindsAt(from)) {
         if (this.stock.free(from, k) <= 0) continue;
-        to = this.stock.nearest(x, y, k, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && !skip(i), 1.2);
+        to = this.stock.nearest(x, y, k, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && this.stock.admits(i, need) && !skip(i), 1.2);
         if (to >= 0) {
           kind = k;
           break;
         }
       }
-      if (to < 0 || !this.claimFor(p, from, kind)) return false;
+      if (to < 0) {
+        // No warehouse it may go to has room: on to the next thing lying about.
+        this.skipCells.set(from, this.clock + SKIP_SECONDS);
+        continue;
+      }
+      if (!this.claimFor(p, from, kind)) return false;
       this.holdFor(p, to, kind);
       if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
       this.release(p);

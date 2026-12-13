@@ -83,7 +83,8 @@ export interface Away {
   fert?: Float32Array;
   /** Tufts of wild wheat that grow on each cell of the hall's reach (see wildSeeds), as `grown`; those gathered are counted in `felled` after its trees. */
   wild?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: Quotas };
+  /** …and which working buildings (by north-west cell) are tied to which warehouse. */
+  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number> };
   /** What the player marked to gather on each cell (see gather.ts). */
   gather?: Uint8Array | null;
   /**
@@ -307,7 +308,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
     }
     stock.lay(zones, away.flat, doorCells(layout, away.door));
-    if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas);
+    if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas, away.stores.binds, layout.buildings);
     stores = [];
     for (let i = 0; i < ZONE_CELLS; i++) if (stock.ground[i] === STORE_GROUND) stores.push(i);
     if (folk) housing = housingOf(zones, layout, away.flat);
@@ -364,7 +365,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** Where a farm's worker lays down what they cut: by the farm, or anywhere with room. */
   const farmDrop = (b: Building, kind: number, from: number): number => {
     const yard = stock.yardOf(b, kind, blocks);
-    return yard >= 0 ? yard : stock.dropNear(middle(from)[0], middle(from)[1], kind, blocks);
+    return yard >= 0 ? yard : stock.dropNear(middle(from)[0], middle(from)[1], kind, blocks, undefined, stock.needFrom(b));
   };
 
   /** The nearest wild wheat that gives seed, or -1. */
@@ -792,7 +793,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const wild = trees(tree) > 0;
         const wood = wild ? woodAt(tree) : logOf(grove!.wood[tree]);
         let to = room ? stock.yardOf(mill.b, wood, blocks) : -1;
-        if (to < 0) to = stock.dropNear(middle(tree)[0], middle(tree)[1], wood, blocks, (i) => i !== tree);
+        if (to < 0) to = stock.dropNear(middle(tree)[0], middle(tree)[1], wood, blocks, (i) => i !== tree, stock.needFrom(mill.b));
         if (to < 0) break;
         did = true;
         const cost = CHOP_TREE + (2 * dist(tree, to)) / PACE + 2 * HANDLE;
@@ -925,10 +926,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         let kind = 0;
         for (let i = 0; i < ZONE_CELLS; i++) {
           if (!stock.count(i) || stock.ground[i] === STORE_GROUND) continue;
-          // What lies there (one kind, mostly): each kind in turn.
+          // What lies there (one kind, mostly): each kind in turn; from a yard tied to a warehouse, only to that one.
+          const need = stock.needOf(i);
           for (const k of stock.kindsAt(i)) {
             for (const j of stores) {
-              if (stock.room(j, k, trees(j)) <= 0) continue;
+              if (!stock.admits(j, need) || stock.room(j, k, trees(j)) <= 0) continue;
               const d = dist(i, j) - stock.pullOf(j, k, 1.2);
               if (d < bestD) {
                 bestD = d;
