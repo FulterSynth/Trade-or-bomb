@@ -10,6 +10,7 @@ import type { LandMask } from './land';
 import type { Marker } from './overlay';
 import type { HallDraw, RuinDraw, Scene } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
+import { type Loot, lootFor, PICK_UP } from './salvage';
 import {
   BUILD_CELL,
   BUILD_ROAD,
@@ -31,7 +32,7 @@ import {
   WORKERS,
 } from './people';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
-import { amountOf, BREAD, FISH, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { amountOf, BREAD, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, STARVE } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
@@ -560,6 +561,8 @@ export class GameUi {
   private roofs = readRoofs();
   /** Everyone's people, walking about. */
   private readonly sim: Sim;
+  /** What lies in each hall's player's ruins where its people reach it, and what it was worked out from (see lootOf). */
+  private readonly loots = new Map<string, { hall: { col: number; row: number }; from: { key: string; items: Items | null | undefined }[]; loot: Loot | null }>();
   /** The founding cutscene playing: for which hall and country, and when it ends at the latest (server milliseconds). */
   private cutscene: { key: string; name: string; until: number } | null = null;
   /** The hall whose window is open. */
@@ -699,6 +702,8 @@ export class GameUi {
         const hall = hallOf(key);
         if (hall) this.game.saveGatherDone(hall, marks);
       },
+      // Something picked up in the player's ruins: what lies there now.
+      loot: (_key, ruinKey, items) => this.game.saveRuinItems(ruinKey, items),
       // While time away is lived through, the town takes up what its people just stored, as it would between frames.
       data: (key) => {
         const hall = hallOf(key);
@@ -995,6 +1000,10 @@ export class GameUi {
         const dead = this.sim.peek(ruin.key)?.view(now).dead;
         return dead?.length ? dead : null;
       },
+      ruinItems: (draw) => {
+        const ruin = this.game.ruins.get(draw.key);
+        return ruin ? this.ruinItemsOf(ruin) : null;
+      },
     };
   }
 
@@ -1029,6 +1038,38 @@ export class GameUi {
     return town;
   }
 
+  /**
+   * What lies in the ruins of the countries of a hall's player that died out,
+   * where its people reach it (see salvage.ts): the same object while that
+   * stays the same.
+   */
+  private lootOf(hall: Hall): Loot | null {
+    const ruins: { key: string; col: number; row: number; items: Items | null | undefined }[] = [];
+    for (const ruin of this.game.ruins.values()) {
+      if (ruin.uid !== hall.uid || ruin.key === hall.key) continue;
+      // Only those near enough for the hall's reach to touch their square.
+      const dc = Math.abs(wrapDx(ruin.col - hall.col));
+      const dr = Math.abs(ruin.row - hall.row);
+      if (dc > WAY_R + TERRITORY_RADIUS || dr > WAY_R + TERRITORY_RADIUS) continue;
+      ruins.push({ key: ruin.key, col: ruin.col, row: ruin.row, items: this.game.itemsOf(ruin) });
+    }
+    const kept = this.loots.get(hall.key);
+    if (kept && kept.hall.col === hall.col && kept.hall.row === hall.row && kept.from.length === ruins.length && kept.from.every((r, k) => r.key === ruins[k].key && r.items === ruins[k].items)) return kept.loot;
+    const loot = lootFor(hall, ruins);
+    this.loots.set(hall.key, { hall: { col: hall.col, row: hall.row }, from: ruins, loot });
+    return loot;
+  }
+
+  /** What lies in a town in ruins: as the people of its player's country have it while they fetch it (one picked up goes at once), otherwise as stored. */
+  ruinItemsOf(ruin: Hall): Items | null {
+    const me = this.game.myHall;
+    if (me && me.uid === ruin.uid) {
+      const local = this.sim.peek(me.key)?.lootIn(ruin.key);
+      if (local) return local;
+    }
+    return this.game.itemsOf(ruin) ?? null;
+  }
+
   /** What a country's people go by: its zones, jobs, felled trees and the rest as stored; null for a hall without a country. */
   private townData(hall: Hall): TownData | null {
     const country = this.game.countryOf(hall);
@@ -1054,6 +1095,7 @@ export class GameUi {
       crops: this.game.cropsOf(hall),
       stores: this.game.storesOf(hall),
       gather: this.game.gatherOf(hall),
+      loot: this.lootOf(hall),
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
       others: this.othersOf(hall),
@@ -1262,7 +1304,7 @@ export class GameUi {
   /** What a cell is marked to gather for, from what is there (boulders only once the server keeps mined stone); 0 where people cannot get to it. */
   private gatherKind(res: ReturnType<Town['resourceAt']> | undefined): number {
     if (!res || !res.reachable) return 0;
-    return gatherKindOf(res.trees, this.game.stoneReady ? res.rocks : 0, res.wild);
+    return gatherKindOf(res.trees, this.game.stoneReady ? res.rocks : 0, res.wild, res.loot);
   }
 
   /** A drag of the gathering tool ended: the marks are stored, and the player told if nobody will gather. */
@@ -1271,7 +1313,7 @@ export class GameUi {
     const after = this.gatherAfterDrag(hall, drag);
     this.view.refresh();
     if (after === before || (!before && !after.some((v) => v !== 0))) {
-      if (!drag.erase) this.toast(`Тут немає дерев, каміння чи дикої пшениці, до яких дійдуть ваші люди: у своїй країні або до ${WALK_BEYOND} клітинок за кордоном, не в чужій країні й не на дорозі. У гори не заходять: каміння добувають з краю.`, true, 6400);
+      if (!drag.erase) this.toast(`Тут немає дерев, каміння, дикої пшениці чи речей у ваших руїнах, до яких дійдуть ваші люди: у своїй країні або до ${WALK_BEYOND} клітинок за кордоном, не в чужій країні й не на дорозі. У гори не заходять: каміння добувають з краю.`, true, 6400);
       return;
     }
     if (!this.game.gatherReady) {
@@ -2282,7 +2324,7 @@ export class GameUi {
     const town = this.sim.peek(hall.key);
     if (index < 0 || !gatherable(index) || !town) return null;
     const res = town.resourceAt(index);
-    return res.trees > 0 || res.rocks > 0 || res.wild || this.game.gatherOf(hall)?.[index] ? { hall, index } : null;
+    return res.trees > 0 || res.rocks > 0 || res.wild || res.loot > 0 || this.game.gatherOf(hall)?.[index] ? { hall, index } : null;
   }
 
   /**
@@ -2295,14 +2337,22 @@ export class GameUi {
   private showResource(hall: Hall, country: Country, i: number): void {
     const mine = hall.uid === this.game.user?.uid;
     const town = this.townOf(hall);
-    const res = town?.resourceAt(i) ?? { trees: 0, rocks: 0, wild: false, ready: false, tufts: 0, reachable: false };
+    const res = town?.resourceAt(i) ?? { trees: 0, rocks: 0, wild: false, ready: false, tufts: 0, loot: 0, reachable: false };
     const marks = this.game.gatherOf(hall);
     const marked = (marks?.[i] ?? 0) !== 0;
     const out = isOut(i);
-    this.placeTitle.textContent = res.trees > 0 ? 'Дерева' : res.rocks > 0 ? 'Каміння' : res.wild ? 'Дика пшениця' : 'Видобуток';
+    this.placeTitle.textContent = res.loot > 0 ? 'Речі в руїнах' : res.trees > 0 ? 'Дерева' : res.rocks > 0 ? 'Каміння' : res.wild ? 'Дика пшениця' : 'Видобуток';
     this.placeSub.textContent = `${out ? 'За кордоном · нічия земля' : `${country.name} (${country.nick})`}${marked ? ' · позначено для видобутку' : ''}`;
     const put = out ? 'несе додому й кладе на вільну землю країни' : 'кладе поруч';
     const rows: string[] = [];
+    if (res.loot > 0) {
+      const lying = town?.lootAt(i) ?? [];
+      rows.push(
+        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[lying[0]?.kind]?.color ?? '#9a6b45'}" aria-hidden="true">${SLOT_PERSON}</span>` +
+          `<div class="place-text"><strong>Лежить: ${lying.map(({ kind, n }) => itemsText(kind, n)).join(', ')}</strong>` +
+          `<span>Це лишилося від вашої країни, що вимерла. Позначте клітинку, і робітник забере речі по одній (${PICK_UP} с на річ${res.trees > 0 || res.rocks > 0 ? ', раніше ніж дерева й каміння' : ''}): кожну він ${put}, а звідти транспортувальники віднесуть на склад.</span></div></div>`,
+      );
+    }
     if (res.trees > 0) {
       const [dc, dr] = reachAt(i);
       rows.push(
@@ -2332,7 +2382,7 @@ export class GameUi {
           `<span>Кожен кущик дає одну насінину за ${GATHER_SEED} с і зникає, не відростає. ${res.ready ? '' : 'Спершу зрубають дерево. '}Насінину робітник ${put}.</span></div></div>`,
       );
     }
-    if (!res.reachable && (res.trees > 0 || res.rocks > 0 || res.wild)) {
+    if (!res.reachable && (res.trees > 0 || res.rocks > 0 || res.wild || res.loot > 0)) {
       rows.push(
         `<div class="place-row alert"><span class="job-icon" style="--job:#9a6b45" aria-hidden="true">${SLOT_PERSON}</span>` +
           '<div class="place-text"><strong>Люди сюди не дійдуть</strong><span>Немає шляху: це глибоко в горах, за водою чи за чужою землею. Добувають лише те, до чого можна підійти.</span></div></div>',
@@ -2343,7 +2393,7 @@ export class GameUi {
     rows.push(
       `<div class="place-row${!free && count ? ' alert' : ''}"><span class="job-icon" style="--job:${JOB_COLORS[WORKERS]}" aria-hidden="true">${SLOT_PERSON}</span>` +
         `<div class="place-text"><strong>Добувають: ${free} ${free === 1 ? 'робітник' : free >= 2 && free <= 4 ? 'робітники' : 'робітників'}</strong>` +
-        `<span>Позначену клітинку добувають повністю робітники, яких не поставили в робочу будівлю: зрубають усі дерева, видобудуть каміння, зберуть дику пшеницю, і позначка зникне. За кордоном (до ${WALK_BEYOND} клітинок) теж: туди ходять і несуть добуте додому.${free ? '' : ' Зараз таких робітників немає: додайте людям роботу «Робітники» в ратуші.'} Позначено ${count} ${cellsWord(count)}.</span></div></div>`,
+        `<span>Позначену клітинку добувають повністю робітники, яких не поставили в робочу будівлю: заберуть речі з ваших руїн, зрубають усі дерева, видобудуть каміння, зберуть дику пшеницю, і позначка зникне. За кордоном (до ${WALK_BEYOND} клітинок) теж: туди ходять і несуть добуте додому.${free ? '' : ' Зараз таких робітників немає: додайте людям роботу «Робітники» в ратуші.'} Позначено ${count} ${cellsWord(count)}.</span></div></div>`,
     );
     if (mine) {
       const can = this.gatherKind(res) !== 0;
@@ -2522,6 +2572,15 @@ export class GameUi {
         if (country) notes.push(`${v === WAY_ROAD ? 'проклала' : 'креслення'} ${country.name}`);
       }
       wild = !what && tufts > 0;
+    }
+    // What a country that died out left lying there (see salvage.ts).
+    for (const ruin of this.game.ruins.values()) {
+      const i = zoneIndex(ruin, col, row);
+      const items = i >= 0 ? this.ruinItemsOf(ruin) : null;
+      if (!items || !items[i * STACK]) continue;
+      const left = kindsOn(items, i);
+      notes.push(`${ruin.uid === this.game.user?.uid ? 'з ваших руїн' : `з руїн${ruin.name ? ` «${ruin.name}»` : ''}`} лежить ${left.map(({ kind, n }) => itemsText(kind, n)).join(', ')}`);
+      if (!what) what = 'Покинуті речі';
     }
     if (rocks > 0) {
       // On a mountain the panel says so (its land); elsewhere the boulders are what is there.
@@ -2744,7 +2803,7 @@ export class GameUi {
     } else if (this.zoneMode === AREA_MODE) {
       text = this.areaText();
     } else if (this.zoneMode === GATHER_MODE) {
-      text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами, камінням і дикою пшеницею. Кожну робітники без робочої будівлі добудуть повністю: усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
+      text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами, камінням, дикою пшеницею і речами, що лишилися у ваших руїнах. Кожну робітники без робочої будівлі добудуть повністю: спершу заберуть речі з руїн, тоді усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
     } else if (this.zoneMode === RESIDENTIAL) {
       text = 'Житлова зона: проведіть по своїй землі. Будівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину, і зведуть їх з колод, по колоді на клітинку: з якої деревини колоди, такий і дім. Почніть на зоні, щоб стерти.';
     } else if (this.zoneMode === FARM_MODE) {
@@ -3206,7 +3265,10 @@ export class GameUi {
     this.foundError.hidden = true;
     let founded = false;
     try {
-      await this.game.found(place.col, place.row, name, this.colors.outer, this.colors.inner);
+      await this.game.found(place.col, place.row, name, this.colors.outer, this.colors.inner, (col, row) => {
+        const c = this.lookup.code(wrapCol(col), row);
+        return c >= 1 && c <= 3;
+      });
       founded = true;
     } catch (error) {
       console.error(error);

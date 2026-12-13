@@ -87,7 +87,8 @@ import {
   underHall,
 } from './routes';
 import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan, woodOfLogs } from './sites';
-import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, WAY_TO_REACH } from './gather';
+import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, WAY_TO_REACH } from './gather';
+import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
@@ -217,7 +218,7 @@ export const HALL = -1;
 /** Not inside any building. */
 const NOWHERE = -2;
 /** What people do standing at their work (they move about a little while at it). */
-const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'plant', 'setTree', 'dig', 'fellWay', 'buildWay']);
+const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'salvage', 'plant', 'setTree', 'dig', 'fellWay', 'buildWay']);
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
 export const PERSON_RADIUS = 0.115;
 /** How close two people come before they step out of each other's way. */
@@ -388,6 +389,7 @@ type Then =
   | { kind: 'mine'; cell: number }
   | { kind: 'harvest'; cell: number }
   | { kind: 'gather'; cell: number }
+  | { kind: 'salvage'; cell: number }
   | { kind: 'plant'; cell: number }
   | { kind: 'setTree'; cell: number }
   | { kind: 'dig'; cell: number }
@@ -418,6 +420,7 @@ type Doing =
   | { kind: 'mine'; cell: number }
   | { kind: 'harvest'; cell: number; until: number }
   | { kind: 'gather'; cell: number; until: number }
+  | { kind: 'salvage'; cell: number; until: number }
   | { kind: 'plant'; cell: number; until: number }
   | { kind: 'setTree'; cell: number; until: number }
   | { kind: 'dig'; cell: number; until: number }
@@ -533,6 +536,8 @@ export interface TownData {
   stores?: StoreData | null;
   /** What the player marked to gather on each cell (see gather.ts), if anything. */
   gather?: GatherGrid | null;
+  /** Things lying in the ruins of the player's countries that died out, where the hall's people reach them (see salvage.ts), if any. */
+  loot?: Loot | null;
   /** Road past the border (see ways.ts), if any. */
   ways?: WayChunks | null;
   /** Whether the server keeps ruins (see ruins.ts): a country left with nobody falls then, instead of getting four settlers. */
@@ -571,6 +576,8 @@ export interface TownHooks {
   onWays?: (chunk: number, text: string | null) => void;
   /** Marks to gather changed: a cell marked was done (its trees felled, its wild wheat gathered), so its mark went or moved on to its wild wheat. */
   onGather?: (marks: GatherGrid) => void;
+  /** Something was picked up in the ruins of one of the player's countries that died out (see salvage.ts): what lies there now, by the ruin's hall key. */
+  onLoot?: (ruinKey: string, items: Items) => void;
 }
 
 /**
@@ -723,6 +730,10 @@ export class Town {
   private sown: number[] = [];
   private harvests = new Map<number, number>();
   private gathers = new Map<number, number>();
+  /** Things lying in the player's ruins as they are here (one picked up goes at once, before the database has it), the ones the database gave, and cells of them someone is on the way to, by who. */
+  private loot: Loot | null = null;
+  private lootSeen: Loot | null | undefined = undefined;
+  private salvages = new Map<number, number>();
   /** Sown beds someone is on the way to sow another seed in, by who. */
   private plantings = new Map<number, number>();
   private cropsTaken: Crops | null | undefined = undefined;
@@ -870,6 +881,10 @@ export class Town {
     this.takeItems();
     this.takeCrops();
     this.takeGrove();
+    if (data.loot !== this.lootSeen) {
+      this.lootSeen = data.loot;
+      this.loot = data.loot ? copyLoot(data.loot) : null;
+    }
     if (data.gather !== this.marksSeen) {
       this.marksSeen = data.gather;
       this.takeMarks(data.gather ?? null);
@@ -1419,6 +1434,22 @@ export class Town {
   /** Things lying on a cell. */
   itemsAt(i: number): number {
     return this.stock.count(i);
+  }
+
+  /** What lies in the player's ruins on a cell of the hall's reach (see salvage.ts), by kind, in the order it lies. */
+  lootAt(i: number): { kind: number; n: number }[] {
+    const out: { kind: number; n: number }[] = [];
+    for (const kind of lootKinds(this.loot, i)) {
+      const row = out.find((r) => r.kind === kind);
+      if (row) row.n++;
+      else out.push({ kind, n: 1 });
+    }
+    return out;
+  }
+
+  /** What lies in one of the player's ruins as the people here have it (one picked up goes at once), if they reach it. */
+  lootIn(ruinKey: string): Items | null {
+    return this.loot?.ruins.find((r) => r.key === ruinKey)?.items ?? null;
   }
 
   /** What kinds of things lie on a cell, and how many of each, in the order they lie (none: nothing there). */
@@ -2152,6 +2183,7 @@ export class Town {
         wild: this.awayWild(),
         stores: { ids: this.stock.storeId, quotas: this.stock.quotas },
         gather: this.marks,
+        loot: this.loot,
         ways: this.awayWays(),
         rocks: this.canMine ? this.awayRocks() : undefined,
         mined,
@@ -2197,6 +2229,11 @@ export class Town {
       this.groveDirty = false;
       this.listGrove();
     }
+    if (after.changed.loot) {
+      // Stored with the rest of the catching up.
+      this.loot = after.loot;
+      this.salvages.clear();
+    }
     if (after.changed.gather) {
       // Stored with the rest of the catching up.
       this.takeMarks(after.gather);
@@ -2225,6 +2262,7 @@ export class Town {
     this.cropsDirty = false;
     this.harvests.clear();
     this.gathers.clear();
+    this.salvages.clear();
     this.plantings.clear();
     this.plants.clear();
     this.digs.clear();
@@ -2987,6 +3025,7 @@ export class Town {
     for (const [cell, id] of this.wayChops) if (id === p.id) this.wayChops.delete(cell);
     for (const [cell, id] of this.harvests) if (id === p.id) this.harvests.delete(cell);
     for (const [cell, id] of this.gathers) if (id === p.id) this.gathers.delete(cell);
+    for (const [cell, id] of this.salvages) if (id === p.id) this.salvages.delete(cell);
     for (const [cell, id] of this.plantings) if (id === p.id) this.plantings.delete(cell);
     this.unclaimFor(p);
     this.unholdFor(p);
@@ -3126,6 +3165,12 @@ export class Town {
           this.think(p);
         }
         break;
+      case 'salvage':
+        if (this.salvages.get(d.cell) !== p.id || lootOn(this.loot, d.cell) <= 0) {
+          if (this.salvages.get(d.cell) === p.id) this.salvages.delete(d.cell);
+          this.think(p);
+        } else if (this.clock >= d.until) this.pickUpLoot(p, d.cell);
+        break;
       case 'plant':
         if (this.plantings.get(d.cell) !== p.id || p.load !== SEED || !this.plantable(d.cell)) {
           if (this.plantings.get(d.cell) === p.id) this.plantings.delete(d.cell);
@@ -3247,6 +3292,18 @@ export class Town {
     if (this.owner) this.woods.mined?.(cell, this.rawRocks[cell]);
     p.load = stone;
     if (this.marks?.[cell] === STONE && this.rocksAt(cell) <= 0) this.markDone(cell);
+    this.think(p);
+  }
+
+  /** Someone picked up a thing lying in the player's ruins: gone from there at once (stored by the owner's browser), and they carry it off to put it down in their country. */
+  private pickUpLoot(p: Person, cell: number): void {
+    this.salvages.delete(cell);
+    const { kind, ruin } = takeLoot(this.loot, cell);
+    if (kind) {
+      if (this.owner) this.hooks.onLoot?.(this.loot!.ruins[ruin].key, this.loot!.ruins[ruin].items.slice());
+      p.load = kind;
+    }
+    if (this.marks?.[cell] === SALVAGE && lootOn(this.loot, cell) <= 0) this.markDone(cell);
     this.think(p);
   }
 
@@ -3712,6 +3769,14 @@ export class Town {
         if (this.wildAt(then.cell) && this.gathers.get(then.cell) === p.id) p.doing = { kind: 'gather', cell: then.cell, until: this.clock + GATHER_SEED };
         else {
           if (this.gathers.get(then.cell) === p.id) this.gathers.delete(then.cell);
+          this.think(p);
+        }
+        break;
+      case 'salvage':
+        p.speed = 0;
+        if (lootOn(this.loot, then.cell) > 0 && this.salvages.get(then.cell) === p.id) p.doing = { kind: 'salvage', cell: then.cell, until: this.clock + PICK_UP };
+        else {
+          if (this.salvages.get(then.cell) === p.id) this.salvages.delete(then.cell);
           this.think(p);
         }
         break;
@@ -4247,7 +4312,14 @@ export class Town {
     const marks = this.marks;
     if (!marks || !marks[i]) return;
     const wild = this.wildHere(i);
-    marks[i] = marks[i] === LOG ? gatherKindOf(0, this.canMine ? this.rocksAt(i) : 0, wild) : marks[i] === STONE ? gatherKindOf(0, 0, wild) : 0;
+    marks[i] =
+      marks[i] === SALVAGE
+        ? gatherKindOf(this.treesAt(i), this.canMine ? this.rocksAt(i) : 0, wild)
+        : marks[i] === LOG
+          ? gatherKindOf(0, this.canMine ? this.rocksAt(i) : 0, wild)
+          : marks[i] === STONE
+            ? gatherKindOf(0, 0, wild)
+            : 0;
     if (!marks[i]) this.marked = this.marked.filter((j) => j !== i);
     this.marksDirty = true;
   }
@@ -4259,7 +4331,13 @@ export class Town {
     for (const i of this.marked) {
       const kind = marks[i];
       const done =
-        kind === LOG ? this.treesAt(i) <= 0 && !this.chops.has(i) : kind === STONE ? this.canMine && this.rocksAt(i) <= 0 && !this.mines.has(i) : !this.wildHere(i);
+        kind === SALVAGE
+          ? lootOn(this.loot, i) <= 0 && !this.salvages.has(i)
+          : kind === LOG
+            ? this.treesAt(i) <= 0 && !this.chops.has(i)
+            : kind === STONE
+              ? this.canMine && this.rocksAt(i) <= 0 && !this.mines.has(i)
+              : !this.wildHere(i);
       if (done) this.markDone(i);
     }
   }
@@ -4296,11 +4374,16 @@ export class Town {
         const by = this.mines.get(i);
         if (!this.canMine || this.rocksAt(i) <= 0 || (by !== undefined && by !== p.id)) continue;
         begun = this.mineDone.has(i) || this.minedNow(i) > 0;
+      } else if (kind === SALVAGE) {
+        const by = this.salvages.get(i);
+        if (lootOn(this.loot, i) <= 0 || (by !== undefined && by !== p.id)) continue;
       } else if (kind !== SEED || this.gathers.has(i) || !this.wildAt(i)) continue;
       const [mx, my] = reachMiddle(i);
       let d = Math.hypot(mx - p.x, my - p.y);
       if (i === p.patch) d *= 0.25;
       else if (begun) d *= 0.6;
+      // Things lying in the ruins are fetched before anything is felled or mined: they wait there for nothing else.
+      if (kind === SALVAGE) d *= 0.05;
       if (d < bestD) {
         bestD = d;
         best = i;
@@ -4309,10 +4392,11 @@ export class Town {
     if (best < 0) return false;
     p.patch = best;
     const kind = marks[best];
-    const claims = kind === LOG ? this.chops : kind === STONE ? this.mines : this.gathers;
+    const claims = kind === LOG ? this.chops : kind === STONE ? this.mines : kind === SALVAGE ? this.salvages : this.gathers;
     claims.set(best, p.id);
     // Past the border too: they walk out, and carry what they get home.
-    const then: Then = kind === LOG ? { kind: 'chop', cell: best } : kind === STONE ? { kind: 'mine', cell: best } : { kind: 'gather', cell: best };
+    const then: Then =
+      kind === LOG ? { kind: 'chop', cell: best } : kind === STONE ? { kind: 'mine', cell: best } : kind === SALVAGE ? { kind: 'salvage', cell: best } : { kind: 'gather', cell: best };
     if (this.goTo(p, best, then)) return true;
     claims.delete(best);
     this.skipCells.set(best, this.clock + SKIP_SECONDS);
@@ -4326,10 +4410,11 @@ export class Town {
    * there, whether it gives seed now and how many tufts of it are left, and
    * whether people can get to it (see workable).
    */
-  resourceAt(i: number): { trees: number; rocks: number; wild: boolean; ready: boolean; tufts: number; reachable: boolean } {
+  resourceAt(i: number): { trees: number; rocks: number; wild: boolean; ready: boolean; tufts: number; loot: number; reachable: boolean } {
     const wild = this.wildHere(i);
     const tufts = wild ? wildLeft(this.wild[i], this.rawGrown[i], this.taken(i)) : 0;
-    return { trees: this.treesAt(i), rocks: this.rocksAt(i), wild, ready: wild && this.wildAt(i), tufts, reachable: this.workable()[i] === 1 };
+    const loot = lootOn(this.loot, i);
+    return { trees: this.treesAt(i), rocks: this.rocksAt(i), wild, ready: wild && this.wildAt(i), tufts, loot, reachable: this.workable()[i] === 1 };
   }
 
   /**
@@ -4978,6 +5063,8 @@ export interface SimHooks {
   ways?: (hallKey: string, chunk: number, text: string | null) => void;
   /** Marks to gather round a hall changed: cells marked were done. */
   gather?: (hallKey: string, marks: GatherGrid) => void;
+  /** Something was picked up in the ruins of a country that died out, by the people of a hall (see salvage.ts): what lies there now. */
+  loot?: (hallKey: string, ruinKey: string, items: Items) => void;
 }
 
 /** Every country's town, made the first time it is needed. */
@@ -5025,6 +5112,7 @@ export class Sim {
           onAway: (seconds) => hooks.away?.(hall.key, seconds),
           onWays: (chunk, text) => hooks.ways?.(hall.key, chunk, text),
           onGather: (marks) => hooks.gather?.(hall.key, marks),
+          onLoot: (ruinKey, items) => hooks.loot?.(hall.key, ruinKey, items),
         },
       );
       town = made;

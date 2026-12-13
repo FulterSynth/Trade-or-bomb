@@ -10,7 +10,8 @@ import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunk
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
 import { emailToNick } from './nick';
-import { abandonedFall } from './ruins';
+import { abandonedFall, isDoomed } from './ruins';
+import { refoundItems } from './salvage';
 import type { CaughtUp } from './offline';
 import { decodeStores, encodeStoreCells, kindKey, oldKindKey, type StoreData, storeKey } from './stores';
 import { type Hall, claimChunk } from './territory';
@@ -256,14 +257,18 @@ export class Game {
     if (!user || !this.ruinsReady || !this.clockReady || !this.heard.clock || this.status !== 'ready') return;
     const now = this.now();
     for (const hall of this.halls.values()) {
-      if (hall.uid === user.uid || this.marked.has(hall.key) || typeof hall.at !== 'number') continue;
-      const fell = abandonedFall(this.clocks.get(`${hall.uid}/${hall.key}`), hall.at);
+      if (this.marked.has(hall.key) || typeof hall.at !== 'number') continue;
+      const country = this.countries.get(hall.uid);
+      // A country of the player whose countries always die out at once: it fell when it was founded.
+      const doomed = isDoomed(country) && country?.capital === hall.key;
+      if (hall.uid === user.uid && !doomed) continue;
+      const fell = doomed ? hall.at : abandonedFall(this.clocks.get(`${hall.uid}/${hall.key}`), hall.at);
       // A little after, so the server's clock is surely past it too.
-      if (fell > now - 60_000) continue;
+      if (fell > now - (doomed ? 3000 : 60_000)) continue;
       this.marked.add(hall.key);
       const changes: Record<string, unknown> = { [`halls/${hall.key}/fell`]: fell };
-      const country = this.countries.get(hall.uid);
       if (country && country.capital === hall.key) changes[`halls/${hall.key}/name`] = country.name;
+      if (hall.uid === user.uid) this.flushItems();
       update(ref(db), changes).catch((error) => console.warn('Could not mark an abandoned country as fallen:', error));
     }
   }
@@ -532,6 +537,20 @@ export class Game {
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
+  /**
+   * The player's people picked something up in the ruins of one of their
+   * countries that died out (see salvage.ts): what lies there now, stored
+   * with the things moved about.
+   */
+  saveRuinItems(ruinKey: string, items: Items): void {
+    const user = this.user;
+    const ruin = this.ruins.get(ruinKey);
+    if (!user || !ruin || ruin.uid !== user.uid || !this.itemsReady) return;
+    this.itemsOut.set(ruinKey, items);
+    this.ownerOf.set(ruinKey, ruin.uid);
+    if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
+  }
+
   /** The wheat on the fields round one of the player's halls changed: stored with the things moved about. */
   saveCrops(hall: Hall, text: string): void {
     const user = this.user;
@@ -551,7 +570,8 @@ export class Game {
     const uidOf = (key: string) => this.ownerOf.get(key) ?? user.uid;
     for (const [key, items] of this.itemsOut) {
       changes[`items/${uidOf(key)}/${key}`] = items.some((v) => v !== 0) ? encodeItems(items) : null;
-      if (this.clockReady) changes[`clock/${uidOf(key)}/${key}`] = serverTimestamp();
+      // What lies in ruins has no time worked up to.
+      if (this.clockReady && !this.ruins.has(key)) changes[`clock/${uidOf(key)}/${key}`] = serverTimestamp();
     }
     for (const [key, text] of this.cropsOut) {
       changes[`crops/${uidOf(key)}/${key}`] = GROWING.test(text) ? text : null;
@@ -592,6 +612,14 @@ export class Game {
     if (this.itemsReady) {
       this.itemsOut.delete(hall.key);
       changes[`items/${hall.uid}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
+      // What was fetched from the player's ruins meanwhile.
+      if (after.changed.loot && after.loot) {
+        for (const { key, items } of after.loot.ruins) {
+          if (this.ruins.get(key)?.uid !== user.uid) continue;
+          this.itemsOut.delete(key);
+          changes[`items/${user.uid}/${key}`] = items.some((v) => v !== 0) ? encodeItems(items) : null;
+        }
+      }
     }
     if (this.cropsReady && after.changed.crops) {
       this.cropsOut.delete(hall.key);
@@ -776,16 +804,23 @@ export class Game {
    * one in place of a country that died out too). Rejects if the database
    * says no.
    */
-  async found(col: number, row: number, name: string, color: string, inner: string): Promise<void> {
+  async found(col: number, row: number, name: string, color: string, inner: string, flat?: (col: number, row: number) => boolean): Promise<void> {
     const user = this.user;
     if (!user) throw new Error('Not signed in');
     const { cx, cy, key } = claimChunk(col, row);
     const changes: Record<string, unknown> = {};
-    // Founding again where their own country died out: what its people left there goes, so the new country starts afresh.
-    if (this.ruins.get(key)?.uid === user.uid) {
-      const parts = ['zones', 'forest', 'stone', 'grove', 'folk', 'staff', 'items', 'clock', 'crops', 'stores', 'gather', 'ways'];
+    // Founding again where their own country died out: what its people built there goes, so the new country starts afresh; what they left lying about stays where it lay, the new country's now (see salvage.ts).
+    const ruin = this.ruins.get(key);
+    let left: string | null | undefined;
+    if (ruin?.uid === user.uid) {
+      const parts = ['zones', 'forest', 'stone', 'grove', 'folk', 'staff', 'clock', 'crops', 'stores', 'gather', 'ways'];
       if (this.mealsReady) parts.push('meals');
       for (const part of parts) changes[`${part}/${user.uid}/${key}`] = null;
+      // The things go where they lay on the new country's ground, stored once it stands (a hall in ruins keeps its things as they are).
+      if (this.heard.items) {
+        const items = refoundItems(ruin, this.items.get(`${user.uid}/${key}`), { col, row }, flat);
+        left = items ? encodeItems(items) : null;
+      }
       this.itemsOut.delete(key);
       this.cropsOut.delete(key);
       this.groveOut.delete(key);
@@ -802,6 +837,7 @@ export class Game {
         created: serverTimestamp(),
       },
     });
+    if (left !== undefined && this.itemsReady) await set(ref(db, `items/${user.uid}/${key}`), left).catch((error) => console.error(error));
   }
 
   /** Removes every country and town hall, and their zones, felled trees, mined stone, slots, things and times. Only the admin is allowed to by the database rules. */

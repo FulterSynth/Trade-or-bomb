@@ -1,5 +1,6 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
-import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle } from './gather';
+import { GATHERED, gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, SALVAGE } from './gather';
+import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { accepts, type Items, LOG, SAPLING, SEED, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, DIG_SAPLING, GROW_TREE, type Grove, logOf, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
 import { bear, birthDue, censusUntil, copyFolk, couplesOf, extinctAt, type Folk, FULL, GROW_UP, housingOf, hungryAt, newSettlers, parentsOf, prune, roomForChild } from './folk';
@@ -86,6 +87,8 @@ export interface Away {
   stores?: { ids: Uint8Array; quotas: Quotas };
   /** What the player marked to gather on each cell (see gather.ts). */
   gather?: Uint8Array | null;
+  /** Things lying in the ruins of the player's countries that died out, where the people reach them (see salvage.ts). */
+  loot?: Loot | null;
   /**
    * Planned road past the border (see ways.ts) that people can get to:
    * where each cell is (dc, dr from the hall), nearest by way first, what is
@@ -138,6 +141,8 @@ export interface CaughtUp {
   /** Boulders mined on each cell of the hall's reach. */
   mined: Uint8Array;
   items: Items;
+  /** What lies in the player's ruins after it (null where nothing did). */
+  loot: Loot | null;
   crops: Crops;
   /** The planned road past the border after it, cell for cell as it was given (null when there was none to work on). */
   ways: AwayWays | null;
@@ -159,6 +164,8 @@ export interface CaughtUp {
     crops: boolean;
     ways: boolean;
     gather: boolean;
+    /** Things were fetched from the player's ruins. */
+    loot: boolean;
     mined: boolean;
     grove: boolean;
     dug: boolean;
@@ -250,7 +257,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const [dc, dr] = reachAt(i);
     return away.woodAt(dc, dr, trees(i) - 1);
   };
-  const changed = { zones: false, felled: false, items: false, crops: false, ways: false, gather: false, mined: false, grove: false, dug: false, folk: false, meals: false };
+  const changed = { zones: false, felled: false, items: false, crops: false, ways: false, gather: false, loot: false, mined: false, grove: false, dug: false, folk: false, meals: false };
+  const loot = away.loot ? copyLoot(away.loot) : null;
   const ways = away.ways ? { ...away.ways, values: away.ways.values.slice() } : null;
   /** Cells of planned road past the border people can get to, nearest first (by their place in `ways`). */
   const wayPlan = ways ? ways.cells.map((_, k) => k) : [];
@@ -268,7 +276,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** The marks to gather, each gone once its cell is done (its trees felled, then its boulders mined or its wild wheat gathered). */
   const gather = away.gather ? away.gather.slice() : null;
   const marked: number[] = [];
-  if (gather) for (let i = 0; i < gather.length; i++) if (gather[i] === LOG || gather[i] === SEED || gather[i] === STONE) marked.push(i);
+  if (gather) for (let i = 0; i < gather.length; i++) if (GATHERED.includes(gather[i])) marked.push(i);
   /** Tufts of wild wheat left on a cell (see wildLeft): its trees are counted in `felled` first, then its tufts gathered. */
   const tufts = (i: number) => (away.wild?.[i] ? wildLeft(away.wild[i], away.grown[i] ?? 0, felled[i]) : 0);
   const wildHere = (i: number) => tufts(i) > 0 && (isOut(i) || zones[i] === 0);
@@ -277,11 +285,27 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** A marked cell done: what comes next there (boulders after its trees, wild wheat after either), otherwise no mark. */
   const markDone = (i: number) => {
     if (!gather?.[i]) return;
-    gather[i] = gather[i] === LOG ? gatherKindOf(0, rocks(i), wildHere(i)) : gather[i] === STONE ? gatherKindOf(0, 0, wildHere(i)) : 0;
+    gather[i] =
+      gather[i] === SALVAGE
+        ? gatherKindOf(trees(i), away.rocks ? rocks(i) : 0, wildHere(i))
+        : gather[i] === LOG
+          ? gatherKindOf(0, rocks(i), wildHere(i))
+          : gather[i] === STONE
+            ? gatherKindOf(0, 0, wildHere(i))
+            : 0;
     changed.gather = true;
   };
   /** Whether a marked cell is done: nothing of what it is marked for left there. */
-  const doneHere = (i: number) => (gather![i] === LOG ? trees(i) <= 0 : gather![i] === STONE ? !!away.rocks && rocks(i) <= 0 : gather![i] === SEED ? !wildHere(i) : false);
+  const doneHere = (i: number) =>
+    gather![i] === SALVAGE
+      ? lootOn(loot, i) <= 0
+      : gather![i] === LOG
+        ? trees(i) <= 0
+        : gather![i] === STONE
+          ? !!away.rocks && rocks(i) <= 0
+          : gather![i] === SEED
+            ? !wildHere(i)
+            : false;
   let stores: number[] = [];
   /** Seconds of work put in and not yet used up, by site (or `mill:<anchor>`, `carry`). */
   const banks = new Map<string, number>();
@@ -881,7 +905,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           const kind = gather![i];
           if (!kind || (away.reach && !away.reach[i]) || (kind === STONE && !away.rocks)) continue;
           if (kind === SEED && !wildReady(i)) continue;
-          const d = dist(i, away.door);
+          // Things lying in the ruins first (see Town.gatherWork).
+          const d = dist(i, away.door) * (kind === SALVAGE ? 0.05 : 1);
           if (d < bestD) {
             bestD = d;
             best = i;
@@ -890,15 +915,19 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (best < 0) break;
         // From past the border too: they carry it home, onto open ground of the country.
         const kind = gather![best];
-        const thing = kind === LOG ? woodAt(best) : kind === STONE ? stoneAt(best) : kind;
+        const lying = kind === SALVAGE ? lootKinds(loot, best) : [];
+        const thing = kind === LOG ? woodAt(best) : kind === STONE ? stoneAt(best) : kind === SALVAGE ? lying[lying.length - 1] : kind;
         const [x, y] = reachMiddle(best);
         const to = stock.dropNear(x, y, thing, blocks, (i) => i !== best);
         if (to < 0) break;
         did = true;
-        const cost = (kind === LOG ? CHOP_TREE : kind === STONE ? MINE_STONE : GATHER_SEED) + (2 * dist(best, to)) / PACE + 2 * HANDLE;
+        const cost = (kind === LOG ? CHOP_TREE : kind === STONE ? MINE_STONE : kind === SALVAGE ? PICK_UP : GATHER_SEED) + (2 * dist(best, to)) / PACE + 2 * HANDLE;
         if (bank < cost) break;
         bank -= cost;
-        if (kind === STONE) {
+        if (kind === SALVAGE) {
+          takeLoot(loot, best);
+          changed.loot = true;
+        } else if (kind === STONE) {
           mined[best]++;
           changed.mined = true;
         } else {
@@ -965,5 +994,5 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   if (folk && changed.folk) prune(folk, key, start + Math.min(total, t + tick));
   // Marks of cells done meanwhile by others (trees felled by builders or a sawmill) go too, on to what is next there.
   if (gather) for (const i of marked) while (gather[i] && doneHere(i)) markDone(i);
-  return { zones, felled, mined, items: stock.items, crops, ways, gather, grove, dug: grove ? dug : null, folk, fell, changed, seconds: Math.min(total, t), away: total };
+  return { zones, felled, mined, items: stock.items, loot, crops, ways, gather, grove, dug: grove ? dug : null, folk, fell, changed, seconds: Math.min(total, t), away: total };
 }
