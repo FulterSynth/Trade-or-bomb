@@ -1,8 +1,8 @@
 import type { Point } from './buildings';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './config';
 import { cellAt, cellIndex } from './routes';
-import { wrapDx } from './territory';
-import { ZONE_CELLS } from './zones';
+import { inLand, wrapDx } from './territory';
+import { ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Road past the border. A country's people may walk out of it a little way,
 // up to WALK_BEYOND cells past its border, and lay road from it anywhere on
@@ -195,7 +195,8 @@ export interface WayEdit {
  * people walk off the road or by touching (side by side) road of its own or
  * such a cell, through other cells of the drag too; each with the trees
  * growing there (`trees`, below 0 while the land there is unknown, which
- * takes no road yet) still to fell. With `erase`, road there is cleared
+ * takes no road yet) still to fell. Road of another country's that its
+ * people walk along (`shared`) joins it on too. With `erase`, road there is cleared
  * instead. `refused` counts the cells past the border that could not take it.
  */
 export function applyWays(
@@ -206,6 +207,7 @@ export function applyWays(
   code: (col: number, row: number) => number,
   trees: (col: number, row: number) => number,
   foreign: (col: number, row: number) => boolean,
+  shared: (col: number, row: number) => boolean = () => false,
 ): WayEdit {
   const out = new Map(chunks ?? []);
   const copied = new Set<number>();
@@ -238,7 +240,8 @@ export function applyWays(
     const open = new Map<number, { col: number; row: number; trees: number }>();
     const seen = new Set<number>();
     for (const { col, row } of cells) {
-      if (!past(col, row) || wayAtCell(chunks, col, row)) continue;
+      // Road there already, its own or another country's (walked as one).
+      if (!past(col, row) || wayAtCell(chunks, col, row) || shared(col, row)) continue;
       const k = key(col, row);
       if (seen.has(k)) continue;
       seen.add(k);
@@ -251,7 +254,7 @@ export function applyWays(
     }
     const joined = (col: number, row: number) => {
       const [dc, dr] = rel(col, row);
-      return dc * dc + dr * dr <= WAY_R2 || wayAtCell(chunks, col, row) > 0;
+      return dc * dc + dr * dr <= WAY_R2 || wayAtCell(chunks, col, row) > 0 || shared(col, row);
     };
     const queue: { col: number; row: number; trees: number }[] = [];
     for (const cell of open.values()) {
@@ -282,3 +285,57 @@ export function applyWays(
   for (const id of changed) if (!anyWay(out.get(id))) out.delete(id);
   return { chunks: out.size ? out : null, changed, added, refused };
 }
+
+// Roads of different countries join up: where one country's road meets
+// another's, at a border or past it, it is drawn as one road, and people walk
+// along other countries' (built) road as along their own (see Town). Nobody
+// lays or clears road for another country, only walks it.
+
+/** A country as far as its road goes: its hall, zones, land and road past the border. */
+export interface RoadOwner {
+  col: number;
+  row: number;
+  zones: ZoneGrid | null;
+  land?: Uint8Array | null;
+  ways?: WayChunks | null;
+}
+
+/** No road on a cell; road planned; road built. */
+export const NO_ROAD = 0;
+export const ROAD_PLANNED = 1;
+export const ROAD_BUILT = 2;
+
+/** What road a country has on a cell of the map: on its land its zones say, past its border its road there. */
+export function roadOn(owner: RoadOwner, col: number, row: number): number {
+  const dc = wrapDx(col - owner.col);
+  const dr = row - owner.row;
+  if (dc * dc + dr * dr <= TERRITORY_R2) {
+    if (!owner.zones || !inLand(owner, col, row)) return NO_ROAD;
+    const z = owner.zones[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS];
+    return z === ROAD ? ROAD_BUILT : z === ROAD_PLAN ? ROAD_PLANNED : NO_ROAD;
+  }
+  const v = wayAtCell(owner.ways, col, row);
+  return v === WAY_ROAD ? ROAD_BUILT : v ? ROAD_PLANNED : NO_ROAD;
+}
+
+/** Every cell of the map a country has road built on (its zones on its land, its road past the border), as [col, row]. */
+export function* builtRoads(owner: RoadOwner): Generator<Point> {
+  if (owner.zones) {
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (owner.zones[i] !== ROAD) continue;
+      const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
+      const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+      const col = wrap(owner.col + dc);
+      if (dc * dc + dr * dr <= TERRITORY_R2 && inLand(owner, col, owner.row + dr)) yield [col, owner.row + dr];
+    }
+  }
+  for (const [col, row, v] of wayCells(owner.ways)) {
+    if (v !== WAY_ROAD) continue;
+    const dc = wrapDx(col - owner.col);
+    const dr = row - owner.row;
+    if (dc * dc + dr * dr > TERRITORY_R2) yield [col, row];
+  }
+}
+
+/** How far a country's road may reach from its hall along either axis: where its people walk, or further along its road. */
+export const roadExtent = (owner: RoadOwner & { reach?: number }) => Math.max(WAY_R, owner.reach ?? 0);

@@ -545,6 +545,8 @@ export interface TownData {
   others?: readonly { col: number; row: number }[] | null;
   /** Which cells of the territory are the country's, where an older neighbour has part of it (see territory.ts landMask); null or left out for all. */
   land?: Uint8Array | null;
+  /** Other countries' built road its people may walk along as their own (roads of different countries join up, see ways.ts): cells of the map, [col, row]. Kept the same array while it stays the same. */
+  roads?: readonly (readonly [number, number])[] | null;
 }
 
 /** What the owner's browser does with the work of its people besides finished sites and felled trees. */
@@ -769,6 +771,9 @@ export class Town {
   private outGrown = new Uint8Array(WAY_CELLS);
   private outForeign = new Uint8Array(WAY_CELLS);
   private othersSeen: TownData['others'] = undefined;
+  /** By cell of the bigger square and of road further out: 1 where another country has road built (people walk it as road). */
+  private shared = new Uint8Array(WAY_CELLS);
+  private roadsSeen: TownData['roads'] = undefined;
   /**
    * Road past the border as this browser has it now (its people's work in it
    * at once), by cell of the bigger square and then of road further out; the
@@ -886,6 +891,10 @@ export class Town {
       this.othersSeen = data.others;
       this.markForeign();
     }
+    if (data.roads !== this.roadsSeen) {
+      this.roadsSeen = data.roads;
+      this.takeShared(data.roads ?? null);
+    }
     const land = landVersion !== this.landVersion || (data.land ?? null) !== (before.land ?? null);
     const zonesChanged = data.zones !== before.zones || land;
     if (zonesChanged || data.stores !== this.storesSeen) {
@@ -978,7 +987,9 @@ export class Town {
   private buildWalk(): void {
     const cost = this.walkCost;
     const inner = this.ground.cost;
-    for (const w of INSIDE_CELLS) cost[w] = inner[WAY_TO_ZONE[w]];
+    const shared = this.shared;
+    // Another country's road on an older neighbour's land within the territory: walked as road.
+    for (const w of INSIDE_CELLS) cost[w] = shared[w] && !inner[WAY_TO_ZONE[w]] ? COST_ROAD : inner[WAY_TO_ZONE[w]];
     if (!this.walkStale) return;
     this.walkStale = false;
     for (const w of BEYOND_CELLS) {
@@ -998,6 +1009,29 @@ export class Town {
     for (const w of CORNER_CELLS) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
     const end = WAY_CELLS + this.farAt.length;
     for (let w = WAY_CELLS; w < end; w++) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
+    // Other countries' built road, in their land or past it: walked as road.
+    for (const w of BEYOND_CELLS) if (shared[w]) cost[w] = COST_ROAD;
+    for (const w of CORNER_CELLS) if (shared[w]) cost[w] = COST_ROAD;
+    for (let w = WAY_CELLS; w < end; w++) if (shared[w]) cost[w] = COST_ROAD;
+  }
+
+  /** Other countries' built road as it is now (see TownData.roads): by cell past the border, made where needed; walks are planned again on it. */
+  private takeShared(roads: TownData['roads']): void {
+    this.shared.fill(0);
+    for (const [col, row] of roads ?? []) {
+      const dc = wrapDx(col - this.hall.col);
+      const dr = row - this.hall.row;
+      // Within the territory only on land that is not the country's.
+      if (dc * dc + dr * dr <= TERRITORY_R2) {
+        const i = cellIndex(dc, dr);
+        if (i < 0 || this.mine(i)) continue;
+      }
+      // The node first (it may grow the arrays), then the mark into the array as it is now.
+      const w = this.wayNode(dc, dr);
+      this.shared[w] = 1;
+    }
+    this.walkStale = true;
+    this.version++;
   }
 
   /** Road past the border as the database has it now: taken up, unless it is what this browser has already. */
@@ -1039,6 +1073,7 @@ export class Town {
       this.ways = grow(this.ways);
       this.walkCost = grow(this.walkCost);
       this.outForeign = grow(this.outForeign);
+      this.shared = grow(this.shared);
     }
     this.outForeign[made] = this.foreignAt(dc, dr);
     return made;

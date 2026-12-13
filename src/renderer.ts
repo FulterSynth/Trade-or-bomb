@@ -77,7 +77,7 @@ import { MAX_TREES, type Tree, treeCount, treesOn, woodCover } from './trees';
 import { type Rock, rockCount, rocksOn } from './rocks';
 import { tilesInView } from './view-tiles';
 import { reachAt, reachIndex } from './gather';
-import { CHUNK_CELLS, chunkCorner, WAY_CHUNK, WAY_R, WAY_ROAD, wayAtCell, type WayChunks } from './ways';
+import { CHUNK_CELLS, chunkCorner, NO_ROAD, ROAD_BUILT, roadExtent, roadOn, WAY_CHUNK, WAY_R, WAY_ROAD, wayAtCell, type WayChunks } from './ways';
 import {
   type CellRect,
   COMMERCIAL,
@@ -345,6 +345,9 @@ export class MapRenderer {
   private readonly over: CanvasRenderingContext2D;
   /** What the ground was last drawn from, the state of the towns on it then (see groundSums), and when. */
   private groundKey: unknown[] = [];
+  /** The countries, and towns in ruins, on screen: one country's road joins up with theirs. */
+  private roadHalls: readonly HallDraw[] = [];
+  private roadRuins: readonly HallDraw[] = [];
   private groundNow = 0;
   private groundSoon = 0;
   private groundAt = 0;
@@ -431,6 +434,9 @@ export class MapRenderer {
     // Towns in ruins, and how far each has fallen apart.
     const ruins = scene.ruins.length ? hallsInView(camera, scene.ruins, WAY_R + 1) : [];
     const stages = ruins.map((ruin) => decayOf((scene.now - ruin.fell) / 1000));
+    // Whose road another country's road may join up with.
+    this.roadHalls = halls;
+    this.roadRuins = ruins;
     // People and building work in the countries on screen, close enough to see them, stepped forward to now.
     const views = new Map<string, TownView>();
     if (camera.zoom >= PEOPLE_MIN_ZOOM) {
@@ -1238,13 +1244,24 @@ export class MapRenderer {
         if (onQuay(b.shore ?? 2, k % b.w, Math.floor(k / b.w), b.w, b.h)) quays.add(i);
       });
     }
+    // Other countries and towns in ruins whose road may meet this one's.
+    const extent = roadExtent(hall);
+    const meets = (o: HallDraw) => o.key !== hall.key && Math.abs(wrapDx(o.col - hall.col)) <= extent + roadExtent(o) + 1 && Math.abs(o.row - hall.row) <= extent + roadExtent(o) + 1;
+    const mates = this.roadHalls.filter(meets);
+    const ruinMates = this.roadRuins.filter(meets);
     // Road (built or planned, past the border too), or the town hall's square, which roads lead into.
     const leads = (dc: number, dr: number) => {
       if (Math.abs(dc) <= HALF && Math.abs(dr) <= HALF) return true;
       if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && isRoad(grid[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS])) return true;
       // A port's shore end: road leads onto it.
       if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && quays.has((dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS)) return true;
-      return wayAtCell(ways, hall.col + dc, hall.row + dr) > 0;
+      if (wayAtCell(ways, hall.col + dc, hall.row + dr) > 0) return true;
+      // Another country's road there (a town in ruins' only as built): the two join up.
+      const col = hall.col + dc;
+      const row = hall.row + dr;
+      for (const o of mates) if (roadOn(o, col, row) !== NO_ROAD) return true;
+      for (const o of ruinMates) if (roadOn(o, col, row) === ROAD_BUILT) return true;
+      return false;
     };
     // Road past the border, chunk by chunk, on screen.
     for (const [id, chunk] of ways ?? []) {

@@ -39,8 +39,8 @@ import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
 import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
-import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
-import { type Hall, type MapLookup, hallAt, landMask, ownerOf, placementProblem, wrapDx } from './territory';
+import { applyWays, builtRoads, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
+import { type Hall, type MapLookup, hallAt, inLand, landMask, ownerOf, placementProblem, wrapDx } from './territory';
 import {
   applyFarm,
   applyFields,
@@ -633,6 +633,8 @@ export class GameUi {
    * started on a cell that has it); for road, every cell the drag went over.
    */
   private dragZone: { start: Cell; end: Cell; erase: boolean; cells: Cell[] } | null = null;
+  /** Per hall, other countries' built road its people may walk (see roadsOf), and what it was worked out from. */
+  private roadsCache = new Map<string, { from: unknown[]; list: readonly (readonly [number, number])[] | null; cells: ReadonlySet<number> }>();
   private othersCache = new Map<string, { key: string; list: { col: number; row: number }[]; halls: number; ways: unknown }>();
 
   constructor(
@@ -1093,6 +1095,7 @@ export class GameUi {
       ruins: this.game.ruinsReady,
       others: this.othersOf(hall),
       land: hall.land ?? null,
+      roads: this.roadsOf(hall),
       live: this.game.runs(hall) ? null : this.game.liveOf(hall),
       // People wait until everything stored about the country, and its land, is in (the player's own to catch up on time away, others' to get going, see Town.warmUp).
       ready: this.game.settled && this.landAround(hall),
@@ -1135,6 +1138,52 @@ export class GameUi {
     }
     this.othersCache.set(hall.key, { key, list, halls, ways });
     return list;
+  }
+
+  /**
+   * Other countries' built road a hall's people may walk along (roads of
+   * different countries join up, see ways.ts): the cells of it, [col, row],
+   * of every country whose road may reach as far as the hall's own people
+   * go (round the hall, or along its road past the border), off the hall's
+   * own land; null for none. The same array while nothing it comes from
+   * changes.
+   */
+  private roadsOf(hall: Hall): readonly (readonly [number, number])[] | null {
+    const { game } = this;
+    const ways = game.waysOf(hall);
+    const extent = Math.max(WAY_R, wayReach(hall, ways));
+    const mates: Hall[] = [];
+    for (const other of game.halls.values()) {
+      if (other.key === hall.key || !game.countryOf(other)) continue;
+      const reach = extent + Math.max(WAY_R, wayReach(other, game.waysOf(other))) + 1;
+      if (Math.abs(wrapDx(other.col - hall.col)) <= reach && Math.abs(other.row - hall.row) <= reach) mates.push(other);
+    }
+    const from: unknown[] = [ways, hall.land ?? null];
+    for (const o of mates) from.push(o.key, game.zonesOf(o), game.waysOf(o), o.land ?? null);
+    const old = this.roadsCache.get(hall.key);
+    if (old && old.from.length === from.length && old.from.every((v, k) => v === from[k])) return old.list;
+    const list: (readonly [number, number])[] = [];
+    const seen = new Set<number>();
+    for (const o of mates) {
+      for (const [col, row] of builtRoads({ col: o.col, row: o.row, zones: game.zonesOf(o), land: o.land ?? null, ways: game.waysOf(o) })) {
+        // The hall's own land is its own, whatever another country has there.
+        if (inLand(hall, col, row)) continue;
+        const k = row * GRID_COLS + col;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        list.push([col, row]);
+      }
+    }
+    const out = list.length ? list : null;
+    this.roadsCache.set(hall.key, { from, list: out, cells: seen });
+    return out;
+  }
+
+  /** Whether another country has built road on a cell that the hall's people walk along (see roadsOf): road of the hall's own may start from it. */
+  private sharedRoad(hall: Hall): (col: number, row: number) => boolean {
+    this.roadsOf(hall);
+    const cells = this.roadsCache.get(hall.key)?.cells;
+    return (col, row) => !!cells?.has(row * GRID_COLS + (((col % GRID_COLS) + GRID_COLS) % GRID_COLS));
   }
 
   /** The town halls in the claim chunk of a cell and the eight round it: the only ones whose land may reach the cell. */
@@ -1411,7 +1460,7 @@ export class GameUi {
       const g = reachOf(hall, col, row);
       return Math.max(0, treeCount(wrapCol(col), row, this.land.byte(col, row)) - (g >= 0 && isOut(g) ? (felled?.[g] ?? 0) : 0));
     };
-    const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, trees, (col, row) => this.foreignLand(hall, col, row));
+    const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, trees, (col, row) => this.foreignLand(hall, col, row), this.sharedRoad(hall));
     return { grid: inner.grid, edit: outer, added: inner.added + outer.added };
   }
 
