@@ -17,7 +17,8 @@ import { type CellRect, ZONE_CELLS } from './zones';
 // character per cell of the hall's square, then (when any is marked there)
 // one per cell past the border where its people walk off the road (see
 // REACH_CELLS): '0' nothing, otherwise what is to be gathered there next
-// ('1' logs, '2' seed, '4' stone).
+// ('1' logs, '2' seed, '4' stone, '5' things lying in the player's own
+// ruins, see salvage.ts).
 //
 // Past the border people go out for it and carry it home, onto open ground
 // of the country. Trees felled there are counted per hall like those within
@@ -55,8 +56,10 @@ export function reachOf(hall: { col: number; row: number }, col: number, row: nu
   return reachIndex(wrapDx(col - hall.col), row - hall.row);
 }
 
-/** What can be gathered: the kinds of things. */
-export const GATHERED = [LOG, SEED, STONE];
+/** A mark (not a kind of thing): the things lying in the ruins of the player's country that died out there, to fetch (see salvage.ts). */
+export const SALVAGE = 5;
+/** What can be gathered: the kinds of things, and things lying in ruins. */
+export const GATHERED = [LOG, SEED, STONE, SALVAGE];
 
 /** Per cell of a hall's square: the kind of thing to gather there (0: nothing). */
 export type GatherGrid = Uint8Array;
@@ -130,9 +133,9 @@ export function applyGather(
   return changed ? out : (grid ?? out);
 }
 
-/** What a cell is marked for, from what is on it: logs while trees stand there, then stone while boulders lie there, then seed where wild wheat grows; 0 for nothing. */
-export function gatherKindOf(trees: number, rocks: number, wild: boolean): number {
-  return trees > 0 ? LOG : rocks > 0 ? STONE : wild ? SEED : 0;
+/** What a cell is marked for, from what is on it: first the things lying there in the player's ruins, then logs while trees stand there, then stone while boulders lie there, then seed where wild wheat grows; 0 for nothing. */
+export function gatherKindOf(trees: number, rocks: number, wild: boolean, loot = 0): number {
+  return loot > 0 ? SALVAGE : trees > 0 ? LOG : rocks > 0 ? STONE : wild ? SEED : 0;
 }
 
 /** How many cells are marked to gather `kind` (any kind when left out). */

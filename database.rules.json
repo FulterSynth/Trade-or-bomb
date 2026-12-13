@@ -28,7 +28,7 @@
         },
         "fell": {
           ".write": "auth != null && !data.exists() && data.parent().exists()",
-          ".validate": "newData.isNumber() && ((data.exists() && newData.val() === data.val()) || (!data.exists() && newData.val() % 1 === 0 && newData.val() <= now && (root.child('halls/' + $chunk + '/uid').val() === auth.uid || (root.child('clock/' + root.child('halls/' + $chunk + '/uid').val() + '/' + $chunk).exists() && newData.val() === root.child('clock/' + root.child('halls/' + $chunk + '/uid').val() + '/' + $chunk).val() + 893520000) || (!root.child('clock/' + root.child('halls/' + $chunk + '/uid').val() + '/' + $chunk).exists() && newData.val() === root.child('halls/' + $chunk + '/at').val() + 893520000))))"
+          ".validate": "newData.isNumber() && ((data.exists() && newData.val() === data.val()) || (!data.exists() && newData.val() % 1 === 0 && newData.val() <= now && (root.child('halls/' + $chunk + '/uid').val() === auth.uid || (root.child('clock/' + root.child('halls/' + $chunk + '/uid').val() + '/' + $chunk).exists() && newData.val() === root.child('clock/' + root.child('halls/' + $chunk + '/uid').val() + '/' + $chunk).val() + 893520000) || (!root.child('clock/' + root.child('halls/' + $chunk + '/uid').val() + '/' + $chunk).exists() && newData.val() === root.child('halls/' + $chunk + '/at').val() + 893520000) || (((root.child('countries/' + root.child('halls/' + $chunk + '/uid').val()).child('nick').isString() && root.child('countries/' + root.child('halls/' + $chunk + '/uid').val()).child('nick').val().toLowerCase().replace(' ', '').replace('_', '').replace('-', '') === 'зайкаразвратница') || (root.child('countries/' + root.child('halls/' + $chunk + '/uid').val()).child('name').isString() && root.child('countries/' + root.child('halls/' + $chunk + '/uid').val()).child('name').val().toLowerCase().replace(' ', '').replace('_', '').replace('-', '') === 'зайкаразвратница')) && newData.val() === root.child('halls/' + $chunk + '/at').val()))))"
         },
         "name": {
           ".write": "auth != null && !data.exists() && data.parent().exists()",
@@ -181,7 +181,7 @@
       ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
       "$uid": {
         "$hall": {
-          ".write": "auth != null && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())",
+          ".write": "auth != null && root.child('halls/' + $hall + '/uid').val() === $uid && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())))",
           ".validate": "newData.isString() && newData.val().length >= 1089 && newData.val().length <= 28314 && newData.val().matches(/^(0|([a-xA-L]|[1-9][a-k])(-([a-xA-L]|[1-9][a-k]))*)+$/)"
         }
       }
@@ -283,7 +283,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())",
-          ".validate": "newData.isString() && (newData.val().length === 1089 || newData.val().length === 3541) && newData.val().matches(/^[0124]+$/)"
+          ".validate": "newData.isString() && (newData.val().length === 1089 || newData.val().length === 3541) && newData.val().matches(/^[01245]+$/)"
         }
       }
     },

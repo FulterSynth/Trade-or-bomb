@@ -37,7 +37,7 @@ import { CHUNK_CELLS, WAY_ROAD } from '../src/ways';
 import { MAX_UNITS } from '../src/crops';
 import { MAX_STORES } from '../src/stores';
 import { FOLK_CHARS } from '../src/folk';
-import { ABANDONED_AFTER } from '../src/ruins';
+import { ABANDONED_AFTER, DOOMED_KEY } from '../src/ruins';
 import { SLOTS, ZONE_CELLS, ZONE_KINDS, kindChar } from '../src/zones';
 
 const C = CLAIM_CHUNK;
@@ -79,8 +79,13 @@ const abandonedMs = ABANDONED_AFTER * 1000;
  * When a hall fell (server milliseconds): written once, never later than
  * now; by its owner, or by anyone at exactly ABANDONED_AFTER after its work
  * was last stored (after it was founded, if never), when nobody can be alive
- * there any more.
+ * there any more; or by anyone at exactly when it was founded, when it is
+ * a country of the player whose countries always die out at once (see
+ * DOOMED_NICK).
  */
+const doomKey = (snap: string) => `(${snap}.isString() && ${snap}.val().toLowerCase().replace(' ', '').replace('_', '').replace('-', '') === '${DOOMED_KEY}')`;
+const hallCountry = `root.child('countries/' + ${hallUid})`;
+const doomed = `((${doomKey(`${hallCountry}.child('nick')`)} || ${doomKey(`${hallCountry}.child('name')`)}) && newData.val() === root.child('halls/' + $chunk + '/at').val())`;
 const fellValidate = [
   'newData.isNumber()',
   '((data.exists() && newData.val() === data.val()) || (' +
@@ -88,7 +93,7 @@ const fellValidate = [
       '!data.exists()',
       'newData.val() % 1 === 0',
       'newData.val() <= now',
-      `(${hallUid} === auth.uid || (${hallClock}.exists() && newData.val() === ${hallClock}.val() + ${abandonedMs}) || (!${hallClock}.exists() && newData.val() === root.child('halls/' + $chunk + '/at').val() + ${abandonedMs}))`,
+      `(${hallUid} === auth.uid || (${hallClock}.exists() && newData.val() === ${hallClock}.val() + ${abandonedMs}) || (!${hallClock}.exists() && newData.val() === root.child('halls/' + $chunk + '/at').val() + ${abandonedMs}) || ${doomed})`,
     ].join(' && ') +
     '))',
 ].join(' && ');
@@ -138,6 +143,13 @@ const neverUnmined = `(!data.exists() || (${mined('newData.val()')}) >= (${mined
  */
 const ownHall =
   "auth != null && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())";
+/**
+ * Things lying about a hall: as ownHall, but after the hall fell into ruins
+ * its owner still writes them, as their people fetch them (see salvage.ts)
+ * or take them over founding again in the same place.
+ */
+const ownItems =
+  "auth != null && root.child('halls/' + $hall + '/uid').val() === $uid && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())))";
 /** Whoever runs a hall's country now (its key an expression): its owner, or who holds it while they are away. */
 const runs = (hall: string) =>
   `(root.child('halls/' + ${hall} + '/uid').val() === auth.uid || (root.child('host/' + ${hall} + '/uid').val() === auth.uid && root.child('host/' + ${hall} + '/until').val() > now))`;
@@ -343,7 +355,7 @@ const rules = {
       '.write': `${admin} && !newData.exists()`,
       $uid: {
         $hall: {
-          '.write': ownHall,
+          '.write': ownItems,
           '.validate': itemsValid,
         },
       },

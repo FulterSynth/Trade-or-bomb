@@ -49,7 +49,7 @@ import {
   TILLED,
   TO_SOW,
 } from './art';
-import { STACK } from './items';
+import { type Items, itemSpot, STACK } from './items';
 import type { Camera } from './camera';
 import { boxOf, HALL_BOX, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
@@ -152,6 +152,8 @@ export interface Scene {
   now: number;
   /** The last people of a country that died out, lying where they fell for a while (cells from the hall, as TownView.dead); null for none. */
   ruinBodies?(ruin: RuinDraw, now: number): Point[] | null;
+  /** What lies in a town in ruins, left where it lay (see salvage.ts), as it is now; null for nothing. */
+  ruinItems?(ruin: RuinDraw): Items | null;
   /** Where the player is about to found a country, and whether the place is free. */
   preview: { col: number; row: number; color: Rgb; inner: Rgb; valid: boolean; land?: Uint8Array | null } | null;
   /** A rectangle of cells being marked as a zone or a field (or cleared of it), in the colour of what it marks. */
@@ -470,6 +472,8 @@ export class MapRenderer {
       ...(preview ? [...preview.color, ...preview.inner] : []),
       scene.ruins,
       ...stages,
+      // Things picked up in ruins go at once.
+      ...ruins.map((ruin) => thingCount(scene.ruinItems?.(ruin))),
     ];
     const sums = groundSums(views);
     if (
@@ -568,6 +572,8 @@ export class MapRenderer {
       ruins.forEach((ruin, k) => this.drawRuin(ruin, stages[k], scene.halls, zoom, scale, near, Y, !scene.roofs, camera.zoom >= HALLS_MIN_ZOOM));
       for (const hall of halls) this.drawZones(hall, views.get(hall.key) ?? null, zoom, scale, near, Y, !scene.roofs);
       for (const hall of halls) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, hall.color, hall.inner, hall.land);
+      // What towns in ruins left lying about lies where it lay, on living countries' land too.
+      if (scene.ruinItems) for (const ruin of ruins) this.drawRuinItems(scene.ruinItems(ruin), near(ruin.col), Y(ruin.row), zoom, scale, ruin);
     }
     const preview = scene.preview;
     if (preview) {
@@ -593,6 +599,41 @@ export class MapRenderer {
         drawHall(ctx, near(preview.col) - HALF * zoom, Y(preview.row) - HALF * zoom, zoom, preview.color, preview.inner, 0.6, door);
       }
     }
+  }
+
+  /** The things a town in ruins left lying about, each where it lies close up, a block per cell from far away (as in a living town). */
+  private drawRuinItems(lying: Items | null | undefined, x0: number, y0: number, zoom: number, scale: number, ruin: { col: number; row: number }): void {
+    if (!lying || !lying.some((v) => v !== 0)) return;
+    const { canvas } = this;
+    const items: ItemSpot[] = [];
+    const things: ThingSpot[] = [];
+    const close = zoom >= 8 * scale;
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (!lying[i * STACK]) continue;
+      const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
+      const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+      const x = x0 + dc * zoom;
+      const y = y0 + dr * zoom;
+      if (x + zoom < 0 || y + zoom < 0 || x > canvas.width || y > canvas.height) continue;
+      let n = 0;
+      while (n < STACK && lying[i * STACK + n]) n++;
+      if (!close) {
+        for (let k = 0; k < n; ) {
+          const kind = lying[i * STACK + k];
+          let run = 1;
+          while (k + run < n && lying[i * STACK + k + run] === kind) run++;
+          items.push({ x, y, kind, count: run, below: k, total: n });
+          k += run;
+        }
+        continue;
+      }
+      const seed = cellHash(ruin.col + dc, ruin.row + dr);
+      for (let k = 0; k < n; k++) {
+        const [px, py] = itemSpot(i, k);
+        things.push({ x: x0 + px * zoom, y: y0 + py * zoom, kind: lying[i * STACK + k], angle: (((seed >>> (k * 3)) & 7) - 3.5) * 0.12 });
+      }
+    }
+    drawItems(this.ctx, items, things, zoom, scale);
   }
 
   /** Some of the ground waits for the next frame (pictures still to paint): draw it again then. */
@@ -1600,4 +1641,12 @@ export class MapRenderer {
     ctx.strokeStyle = color;
     ctx.stroke();
   }
+}
+
+/** How many things lie anywhere in `items` (0 for none). */
+function thingCount(items: Items | null | undefined): number {
+  if (!items) return 0;
+  let n = 0;
+  for (let k = 0; k < items.length; k++) if (items[k]) n++;
+  return n;
 }

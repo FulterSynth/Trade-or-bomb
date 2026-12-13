@@ -54,6 +54,23 @@ export const ABANDONED_AFTER = MAX_AWAY + Math.round(LIFE * (1 + LIFE_SPREAD)) +
  */
 export const abandonedFall = (clock: number | null | undefined, at: number) => (typeof clock === 'number' ? clock : at) + ABANDONED_AFTER * 1000;
 
+/**
+ * The player whose every country dies out at once, the moment it is founded
+ * (the game's owner asked for it): marked fallen at its founding time by
+ * their own browser or anyone's who sees it (the database rules let them).
+ * A nick holds no spaces and at most 16 letters, so whatever stands between
+ * the two words (a space, '_', '-' or nothing) and the letters' case do not
+ * matter, and a country of that name is theirs too.
+ */
+export const DOOMED_NAME = 'Зайка развратница';
+/** DOOMED_NAME as it is compared: small letters, nothing between the words. */
+export const DOOMED_KEY = 'зайкаразвратница';
+/** A nick or a country's name as compared with DOOMED_KEY. */
+const doomKey = (text: string) => text.toLowerCase().replace(/[\s_-]/g, '');
+/** Whether a country is of that player (by its player's nick, or its name). */
+export const isDoomed = (country: { nick?: string | null; name?: string | null } | null | undefined) =>
+  !!country && [country.nick, country.name].some((text) => typeof text === 'string' && doomKey(text) === DOOMED_KEY);
+
 /** "5 хвилин", "3 години", "2 дні": how long ago, roughly, in words. */
 export function agoText(seconds: number): string {
   const minutes = Math.floor(seconds / 60);

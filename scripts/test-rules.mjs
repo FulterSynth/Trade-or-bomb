@@ -312,7 +312,8 @@ const gatherOfA = (text) => ({ [`gather/${a.uid}/27_11`]: text });
 check('A marks trees and wild wheat to gather', (await write(a, gatherOfA(square('0').slice(0, -3) + '112'))).status === 200);
 check('Players can read the marks to gather', typeof (await read(b, `gather/${a.uid}/27_11`)).body === 'string');
 check('A marks boulders to gather', (await write(a, gatherOfA(square('0').slice(0, -3) + '412'))).status === 200);
-check('Only logs, seed and stone are gathered', (await write(a, gatherOfA(square('0').slice(0, -1) + '3'))).status !== 200);
+check('A marks things lying in their ruins to fetch', (await write(a, gatherOfA(square('0').slice(0, -3) + '512'))).status === 200);
+check('Only logs, seed, stone and things in ruins are gathered', (await write(a, gatherOfA(square('0').slice(0, -1) + '3'))).status !== 200);
 check('Marks to gather are a string of the square', (await write(a, gatherOfA('12'))).status !== 200);
 check('A marks trees past the border to gather', (await write(a, gatherOfA(square('1') + '0'.repeat(OUT_CELLS - 1) + '1'))).status === 200);
 check('Marks past the border are a string of them all', (await write(a, gatherOfA(square('1') + '1'))).status !== 200);
@@ -427,7 +428,9 @@ check('Nobody changes when it fell', (await write(a, fellOf('27_11', fellA - 5))
 check('Nobody renames the ruins', (await write(a, { 'halls/27_11/name': 'Інша' })).status !== 200);
 check('Nothing more is stored for a fallen hall', (await write(a, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
 check('Nor born there', (await write(a, { [`folk/${a.uid}/27_11`]: '0.1' })).status !== 200);
-check('What a fallen hall left may only be taken away', (await write(a, { [`items/${a.uid}/27_11`]: null })).status === 200);
+check('A’s people fetch what their fallen hall left lying about', (await write(a, { [`items/${a.uid}/27_11`]: '0'.repeat(ZONE_CELLS - 1) + 'c' })).status === 200);
+check('Nobody else touches what lies in A’s ruins', (await write(b, { [`items/${a.uid}/27_11`]: '0'.repeat(ZONE_CELLS) })).status !== 200);
+check('What a fallen hall left may be taken away', (await write(a, { [`items/${a.uid}/27_11`]: null })).status === 200);
 check('Its border is gone: C founds right by the ruins', (await write(c, founding(c, 1000, 432))).status === 200);
 check('A cannot found too close to C’s living country', (await write(a, founding(a, 1010, 445))).status !== 200);
 check('A founds a new country elsewhere', (await write(a, founding(a, 2000, 900, { country: { name: 'Нова' } }))).status === 200);
@@ -456,12 +459,25 @@ check(
   ).status === 200,
 );
 const hallB = (await read(b, 'halls/28_11')).body;
+check('B finds what the old country left lying on the new country’s ground', (await write(b, { [`items/${b.uid}/28_11`]: '0'.repeat(ZONE_CELLS - 1) + 'b' })).status === 200);
 check('B’s new hall stands where the ruins were, without their fall', hallB?.uid === b.uid && hallB?.col === 1030 && hallB?.fell === undefined && (await read(b, `zones/${b.uid}/28_11`)).body === null);
 check('B stores for the new hall again', (await write(b, { [`zones/${b.uid}/28_11`]: zones() })).status === 200);
 check('D cannot put a town hall on B’s living country', (await write(d, founding(d, 1030, 395))).status !== 200);
 check('D founds in place of A’s ruins', (await write(d, founding(d, 975, 400))).status === 200);
 check('A’s ruins are gone under D’s hall', (await read(d, 'halls/27_11')).body?.uid === d.uid);
 check('A cannot store for that chunk', (await write(a, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
+
+// The player whose countries always die out at once: anyone marks theirs fallen at the moment it was founded.
+const e = await signUp(`e${stamp}@test.dev`);
+const f = await signUp(`f${stamp}@test.dev`);
+check('E founds a country', (await write(e, founding(e, 9000, 900, { country: { nick: 'ЗайкаРазвратница' } }))).status === 200);
+check('F founds a country named so', (await write(f, founding(f, 9200, 1100, { country: { name: 'Зайка развратница' } }))).status === 200);
+const atF = (await read(f, 'halls/255_30/at')).body;
+check('C marks F’s country fallen at once too', (await write(c, fellOf('255_30', atF, 'Зайка развратница'))).status === 200);
+const atE = (await read(e, 'halls/250_25/at')).body;
+check('C cannot mark E’s country fallen at another moment', (await write(c, fellOf('250_25', atE + 1))).status !== 200);
+check('C marks E’s country fallen at once, at its founding', (await write(c, fellOf('250_25', atE, 'Країна'))).status === 200);
+check('Nobody marks another player’s country fallen at its founding', (await write(c, fellOf('55_25', atNew))).status !== 200);
 
 console.log(failures ? `\n${failures} rule checks failed` : '\nAll rule checks passed');
 process.exit(failures ? 1 : 0);
