@@ -3,7 +3,7 @@ import { drawTrees } from './forest';
 import { ColorWheel } from './color-wheel';
 import { CHUNK_COLS, CLAIM_CHUNK, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
-import { fertility, fertilityText, GATHER_SEED, GROW_SECONDS, PLANTS, wheatOf } from './crops';
+import { fertility, fertilityText, GATHER_SEED, growText, PLANTS, wheatOf } from './crops';
 import type { Country, Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
@@ -2098,7 +2098,7 @@ export class GameUi {
     const state = growing || ripe ? ` Росте: ${growing} ${bedsWord(growing)} (${plants} ${plantsWord(plants)}), достигло: ${ripe}.` : '';
     return (
       `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[WHEAT].color}" aria-hidden="true">${WHEAT_ICON}</span>` +
-      `<div class="place-text"><strong>${head}</strong><span>${potential}${state} Пшениця достигає за ${Math.round(GROW_SECONDS / 60)} хв. Найкраще родить рівнина з травою біля води, гірше на півночі, у тундрі й пустелі.</span></div></div>`
+      `<div class="place-text"><strong>${head}</strong><span>${potential}${state} Пшениця достигає за ${growText()}. Найкраще родить рівнина з травою біля води, гірше на півночі, у тундрі й пустелі.</span></div></div>`
     );
   }
 
