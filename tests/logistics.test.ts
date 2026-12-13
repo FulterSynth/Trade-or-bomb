@@ -842,12 +842,12 @@ describe('time away', () => {
     setThings(items, at(996, 503), SEED, 3);
     setThings(items, at(996, 505), STONE, 2);
     // The farm is still to be built: builders build it, and then its workers work its fields.
-    const after = away(zones, { build: 2, work: 2 }, 3 * 3600, { staff: new Map([[farm, 2]]), items });
+    const after = away(zones, { build: 2, work: 2 }, 6 * GROW_SECONDS, { staff: new Map([[farm, 2]]), items });
     expect(layoutOf(after.zones).buildings.some((b) => b.kind === 'home' && b.w === 2 && b.h === 2)).toBe(true);
     expect(layoutOf(after.zones).buildings.find((b) => b.kind === 'farm')!.planned).toBe(false);
     expect(zoneCount(after.zones, FIELD)).toBe(0);
     expect(zoneCount(after.zones, FIELD_TILLED)).toBe(3);
-    // The three were sown, cut and sown again, over and over (a plant a bed, half an hour a harvest).
+    // The three were sown, cut and sown again, over and over (a plant a bed, GROW_SECONDS a harvest).
     expect(zoneCount(after.zones, FIELD_SOWN) + zoneCount(after.zones, FIELD_TO_SOW)).toBe(3);
     expect(kindTotal(after.items, WHEAT)).toBeGreaterThanOrEqual(12);
     // Seed is never lost: what lies about, what is left to cut on ripe beds, and the plants of those growing.
@@ -1105,11 +1105,13 @@ describe('the owner’s people while the page is closed', () => {
     let coarse: CaughtUp | null = null;
     let done = 0;
     const town = new Town(hall, true, code, () => done++, undefined, { onAway: (s) => (away = s), onCatchUp: (a) => (coarse ??= a) });
-    town.sync(data(zones, T0 - 2 * 3_600_000), 0);
+    // Away longer than the wheat takes to ripen.
+    const gone = GROW_SECONDS + 3600;
+    town.sync(data(zones, T0 - gone * 1000), 0);
     run(town, T0, 0.2);
-    expect(away).toBeCloseTo(7200.1, 0);
-    // Two hours less the last two minutes in broad strokes: the homes stand and the wheat is ripe...
-    expect(coarse!.away).toBeCloseTo(7080.1, 0);
+    expect(away).toBeCloseTo(gone + 0.1, 0);
+    // All of it less the last two minutes in broad strokes: the homes stand and the wheat is ripe...
+    expect(coarse!.away).toBeCloseTo(gone - 120 + 0.1, 0);
     expect(coarse!.changed.zones).toBe(true);
     expect(fields.every((i) => town.cropState.units[i] > 0)).toBe(true);
     // ...and the builders, with nothing left to build, did not build the same homes again meanwhile.
