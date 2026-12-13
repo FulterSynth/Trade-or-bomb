@@ -508,6 +508,23 @@ export interface CellInfo {
   owner: Owner | null;
 }
 
+/** A button beside a picked cell: its words, whether it is the main one, and what it does. */
+export interface CellAction {
+  label: string;
+  primary?: boolean;
+  run: () => void;
+}
+
+/** The button that opens a building's window, by what the building is. */
+const BUILDING_LABELS: Record<string, string> = {
+  home: 'Будинок',
+  farm: 'Ферма',
+  sawmill: 'Лісопилка',
+  mill: 'Млин',
+  bakery: 'Пекарня',
+  port: 'Порт',
+};
+
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const NO_TILES: number[] = [];
 
@@ -865,25 +882,7 @@ export class GameUi {
       }
       return true;
     }
-    if (!this.choosing && cell && this.game.status === 'ready' && !this.zoneMode) {
-      // A tap on a town hall opens its window, and so does a tap on a home or a farm (or a farm's field).
-      const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
-      if (hall && this.game.countryOf(hall)) {
-        this.openHall(hall);
-        return true;
-      }
-      const place = this.placeAt(cell);
-      if (place) {
-        this.openPlace(place.hall, place.anchor);
-        return true;
-      }
-      // Trees or wild wheat in the player's own country: what they can do with them.
-      const res = this.resourceAt(cell);
-      if (res) {
-        this.openPlace(res.hall, res.index, true);
-        return true;
-      }
-    }
+    // Otherwise a tap only picks the cell: what can be done there shows beside it (see cellActions).
     if (!this.choosing || this.founding) return false;
     // On a phone, people tap the map to put the keyboard away while naming the
     // country: that tap only closes the keyboard and leaves the place alone.
@@ -911,6 +910,40 @@ export class GameUi {
     }
     this.openSheet(cell);
     return true;
+  }
+
+  /**
+   * What can be done with a picked cell, shown as buttons right beside it: a
+   * town hall or a building opens its window, trees, boulders or wild wheat
+   * of the player's own reach are gathered (or no more) at once, or the whole
+   * area marked, or their window opened for more.
+   */
+  cellActions(cell: Cell): CellAction[] {
+    if (this.choosing || this.cutscene || this.game.status !== 'ready' || this.zoneMode) return [];
+    const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
+    if (hall && this.game.countryOf(hall)) return [{ label: 'Ратуша', primary: true, run: () => this.openHall(hall) }];
+    const actions: CellAction[] = [];
+    const place = this.placeAt(cell);
+    if (place) actions.push({ label: this.placeLabel(place.hall, place.anchor), primary: true, run: () => this.openPlace(place.hall, place.anchor) });
+    const res = this.resourceAt(cell);
+    if (res) {
+      const mine = res.hall.uid === this.game.user?.uid;
+      const marked = (this.game.gatherOf(res.hall)?.[res.index] ?? 0) !== 0;
+      const can = this.gatherKind(this.sim.peek(res.hall.key)?.resourceAt(res.index)) !== 0;
+      if (mine && marked) actions.push({ label: 'Не добувати', run: () => this.resourceAction(res.hall, res.index, 'stop') });
+      else if (mine && can) actions.push({ label: 'Добути', primary: !place, run: () => this.resourceAction(res.hall, res.index, 'mark') });
+      if (mine) actions.push({ label: 'Площа', run: () => this.resourceAction(res.hall, res.index, 'area') });
+      actions.push({ label: 'Докладно', run: () => this.openPlace(res.hall, res.index, true) });
+    }
+    return actions;
+  }
+
+  /** The button that opens a building's window: what the building is. */
+  private placeLabel(hall: Hall, anchor: number): string {
+    const grid = this.game.zonesOf(hall);
+    if (grid?.[anchor] === WAREHOUSE) return 'Склад';
+    const b = this.buildingOf(hall, anchor);
+    return b ? (BUILDING_LABELS[b.kind] ?? 'Відкрити') : 'Відкрити';
   }
 
   /** Escape closes the topmost dialog; true if there was one. */

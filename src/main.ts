@@ -26,6 +26,7 @@ const canvas = byId<HTMLCanvasElement>('map');
 const topCanvas = byId<HTMLCanvasElement>('map-top');
 const statusBox = byId('status');
 const hint = byId('hint');
+const cellBar = byId('cell-actions');
 const info = byId('info');
 const infoKind = byId('info-kind');
 const infoCoords = byId('info-coords');
@@ -225,7 +226,48 @@ async function main(): Promise<void> {
     return cellAtWorld(p.x, p.y);
   };
 
+  /** The buttons beside the picked cell: rebuilt when what can be done there changes, and kept beside it as the map moves. */
+  let barKey = '';
+  function updateBar(): void {
+    const actions = selected && !ui.modalOpen ? ui.cellActions(selected) : [];
+    const key = selected ? `${selected.col}:${selected.row}:${actions.map((a) => a.label).join('|')}` : '';
+    if (key !== barKey) {
+      barKey = key;
+      cellBar.replaceChildren(
+        ...actions.map((action) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = `cell-action${action.primary ? ' primary' : ''}`;
+          button.textContent = action.label;
+          button.addEventListener('click', () => {
+            action.run();
+            updateBar();
+            requestFrame();
+          });
+          return button;
+        }),
+      );
+    }
+    cellBar.hidden = actions.length === 0;
+    placeBar();
+  }
+  function placeBar(): void {
+    if (cellBar.hidden || !selected) return;
+    // Right of the cell, or left of it near the right edge of the screen; kept on screen.
+    const left = camera.worldToScreen(selected.col, selected.row + 0.5);
+    const size = camera.zoom;
+    const w = cellBar.offsetWidth;
+    const h = cellBar.offsetHeight;
+    const gap = 8;
+    let x = left.x + size + gap;
+    if (x + w > camera.width - 8) x = left.x - gap - w;
+    x = Math.min(camera.width - w - 8, Math.max(8, x));
+    const y = Math.min(camera.height - h - 8, Math.max(8, left.y - h / 2));
+    cellBar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+
   function updateInfo(): void {
+    updateBar();
     const cell = hover ?? selected;
     if (!cell) {
       info.hidden = true;
@@ -348,6 +390,7 @@ async function main(): Promise<void> {
   function draw(): void {
     painter.render(camera, hover, selected, palette, ui.scene(hover));
     overlay.draw(camera, ui.markers());
+    placeBar();
   }
 
   function zoomBy(factor: number, x = camera.width / 2, y = camera.height / 2): void {
