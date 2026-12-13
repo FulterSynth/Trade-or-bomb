@@ -525,6 +525,9 @@ const BUILDING_LABELS: Record<string, string> = {
   port: 'Порт',
 };
 
+/** How often a raid takes one thing (seconds). */
+export const STEAL_EVERY = 60;
+
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const NO_TILES: number[] = [];
 
@@ -626,6 +629,10 @@ export class GameUi {
   private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean } | null = null;
   /** The place window is left as it is until then (performance.now()): a slider in it is being moved. */
   private slideUntil = 0;
+  /** A raid's write is on its way: the next waits for it. */
+  private raidBusy = false;
+  /** Raids on the player's country they were told of. */
+  private readonly robbedSeen = new Set<string>();
   /** Sections of the town hall window opened: the working buildings (under «Робітники») and the warehouses. */
   private readonly folds = { work: false, stores: false };
   /**
@@ -855,6 +862,7 @@ export class GameUi {
   start(): void {
     this.game.subscribe(() => this.sync());
     this.sync();
+    window.setInterval(() => this.runRaids(), 3000);
   }
 
   /** Signed in, connected, and without a country yet (or theirs died out): the next tap picks a place. */
@@ -937,7 +945,88 @@ export class GameUi {
       if (mine) actions.push({ label: 'Площа', run: () => this.resourceAction(res.hall, res.index, 'area') });
       actions.push({ label: 'Докладно', run: () => this.openPlace(res.hall, res.index, true) });
     }
+    actions.push(...this.raidActions(cell));
     return actions;
+  }
+
+  /**
+   * Raids on the countries this browser runs: every STEAL_EVERY seconds a
+   * raid takes one thing off its cell for the thief, and ends once the cell
+   * is bare. Things stolen for the countries it runs are laid by their town
+   * hall. One write at a time.
+   */
+  private runRaids(): void {
+    const game = this.game;
+    if (this.raidBusy || !game.raidsReady || game.status !== 'ready' || document.hidden) return;
+    const now = game.now();
+    const me = game.user?.uid;
+    const finish = (done: Promise<void>) => {
+      this.raidBusy = true;
+      done.catch((error) => console.error(error)).finally(() => (this.raidBusy = false));
+    };
+    for (const [key, thieves] of game.raids) {
+      const hall = game.halls.get(key);
+      if (!hall || !game.runs(hall)) continue;
+      const town = this.sim.peek(key);
+      if (!town?.caughtUp) continue;
+      for (const [thief, raid] of thieves) {
+        if (now - raid.last < STEAL_EVERY * 1000) continue;
+        const kind = town.stealFrom(raid.cell);
+        if (kind && hall.uid === me && !this.robbedSeen.has(`${key}/${thief}`)) {
+          this.robbedSeen.add(`${key}/${thief}`);
+          const by = [...game.countries.values()].find((c) => c.capital === raid.from);
+          this.toast(`У вас крадуть${by ? `: ${by.name} (${by.nick})` : '!'}`, true, 6000);
+        }
+        finish(kind ? game.giveLoot(hall, thief, kind, town.itemsNow()) : game.endRaid(hall, thief));
+        return;
+      }
+    }
+    for (const [uid, things] of game.loot) {
+      const capital = game.countries.get(uid)?.capital;
+      const hall = capital ? game.halls.get(capital) : undefined;
+      if (!hall || !game.runs(hall)) continue;
+      const town = this.sim.peek(hall.key);
+      if (!town?.caughtUp) continue;
+      const ids: string[] = [];
+      for (const [id, thing] of things) {
+        if (!town.receive(thing.kind)) break;
+        ids.push(id);
+      }
+      if (ids.length) {
+        if (uid === me) this.toast(`Вкрадено: ${ids.length} ${ids.length === 1 ? 'річ' : ids.length <= 4 ? 'речі' : 'речей'}, лежить біля ратуші.`, false, 4000);
+        finish(game.takeLoot(hall, ids, town.itemsNow()));
+        return;
+      }
+    }
+  }
+
+  /** The player's raid on a cell of another country: start or stop it. */
+  private raid(hall: Hall, cell: number): void {
+    if (!this.game.raidsReady) {
+      this.toast('Красти поки не можна: сервер гри ще не оновлено.', true);
+      return;
+    }
+    this.game.setRaid(hall, cell).then(
+      () => this.view.refresh(),
+      (error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг крадіжку. Спробуйте ще раз.', true);
+      },
+    );
+  }
+
+  /** «Вкрасти» or «Не красти» on a cell of another living country with things lying there. */
+  private raidActions(cell: Cell): CellAction[] {
+    const mine = this.game.myHall;
+    const hall = ownerOf(this.game.halls.values(), cell.col, cell.row);
+    if (!mine || !hall || hall.key === mine.key || hall.uid === mine.uid || hall.fell !== undefined || !this.game.countryOf(hall)) return [];
+    const i = zoneIndex(hall, cell.col, cell.row);
+    if (i < 0) return [];
+    const raid = this.game.raidOn(hall);
+    if (raid && raid.cell === i) return [{ label: 'Не красти', run: () => this.raid(hall, -1) }];
+    const town = this.sim.peek(hall.key);
+    const things = town ? town.thingsAt(i).reduce((n, t) => n + t.n, 0) : 0;
+    return things > 0 ? [{ label: 'Вкрасти', primary: true, run: () => this.raid(hall, i) }] : [];
   }
 
   /** The button that opens a building's window: what the building is. */
