@@ -2063,3 +2063,45 @@ body.cutscene .toast {
     animation-duration: 0.01s;
   }
 }
+
+/* Beside a picked cell: what can be done with it (open a building, gather, …). */
+.cell-actions {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.cell-actions[hidden] {
+  display: none;
+}
+
+.cell-action {
+  padding: 9px 14px;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: var(--ui-bg);
+  box-shadow: var(--ui-shadow);
+  color: var(--ui-text);
+  font: 800 14px/1 'Nunito', system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.cell-action.primary {
+  background: var(--ui-accent);
+  border-color: transparent;
+  color: var(--ui-accent-text);
+}
+
+.cell-action:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}

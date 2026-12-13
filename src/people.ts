@@ -4524,14 +4524,14 @@ export class Town {
     for (const i of this.sown) {
       if (this.crops.units[i] > 0) continue;
       if (!this.crops.plants[i]) this.crops.plants[i] = 1;
-      // Stored as it shows on the map (shoots, young, tall), not at every step, to keep writes few.
-      const before = Math.floor(this.crops.growth[i] * 3);
+      // Stored a ninth of the way at a time (every 20 minutes), as the database keeps it, not at every step, to keep writes few.
+      const before = Math.floor(this.crops.growth[i] * 9);
       const g = Math.min(1, this.crops.growth[i] + h / GROW_SECONDS);
       this.crops.growth[i] = g;
       if (g >= 1) {
         this.crops.units[i] = unitsOf(this.crops.plants[i], this.fert[i] || 1);
         this.cropsDirty = true;
-      } else if (Math.floor(g * 3) !== before) this.cropsDirty = true;
+      } else if (Math.floor(g * 9) !== before) this.cropsDirty = true;
     }
   }
 
