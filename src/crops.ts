@@ -18,7 +18,9 @@ import { FIELD_SOWN, ZONE_CELLS, type ZoneGrid } from './zones';
 // character, one plant a cell.)
 
 /** Seconds from sowing until the wheat is ripe. */
-export const GROW_SECONDS = 30 * 60;
+export const GROW_SECONDS = 3 * 60 * 60;
+/** "3 год", "30 хв": how long the wheat takes to ripen, for the player. */
+export const growText = () => (GROW_SECONDS % 3600 === 0 ? `${GROW_SECONDS / 3600} год` : `${Math.round(GROW_SECONDS / 60)} хв`);
 /** Plants one bed takes: a seed each. */
 export const PLANTS = 9;
 /** Seconds to cut one thing (a sheaf, or a seed) off a ripe bed (a seed takes SOW_FIELD to sow, see work.ts). */
