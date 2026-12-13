@@ -2,7 +2,7 @@ import type { Point } from './buildings';
 import { GRID_ROWS, TERRITORY_R2 } from './config';
 import { LOG, SEED, STONE } from './items';
 import { cellAt, cellIndex, underHall } from './routes';
-import { wrapDx } from './territory';
+import { inLand, wrapDx } from './territory';
 import { BEYOND, BEYOND_CELLS, WAY_CELLS, WAY_REGION, wayAt, wayIndex, ZONE_TO_WAY } from './ways';
 import { type CellRect, ZONE_CELLS } from './zones';
 
@@ -103,7 +103,7 @@ export function gatherable(g: number): boolean {
  */
 export function applyGather(
   grid: GatherGrid | null,
-  hall: { col: number; row: number },
+  hall: { col: number; row: number; land?: Uint8Array | null },
   rect: CellRect,
   erase: boolean,
   kindAt: (i: number) => number,
@@ -114,6 +114,8 @@ export function applyGather(
     for (let col = Math.min(rect.col0, rect.col1); col <= Math.max(rect.col0, rect.col1); col++) {
       const i = reachOf(hall, col, row);
       if (i < 0 || !gatherable(i)) continue;
+      // Within the territory, an older neighbour's land is not this country's to mark.
+      if (!erase && !isOut(i) && !inLand(hall, col, row)) continue;
       if (erase) {
         if (out[i]) {
           out[i] = 0;

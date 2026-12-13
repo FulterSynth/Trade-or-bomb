@@ -19,6 +19,8 @@ import {
   hallAt,
   hallDist2,
   inDisc,
+  inLand,
+  landMask,
   ownerOf,
   placementProblem,
   wrapDx,
@@ -61,23 +63,51 @@ describe('territory', () => {
     expect(hallAt(halls, 1002, 500)).toBeNull();
   });
 
-  it('keeps territories of neighbours from ever touching', () => {
-    const r = TERRITORY_RADIUS + 1;
+  it('lets a new town hall stand only on free land, its territory up against a neighbour', () => {
+    const r = TERRITORY_RADIUS + 2;
     for (let dy = 0; dy <= 2 * r; dy++) {
       for (let dx = 0; dx <= 2 * r; dx++) {
         if (dx * dx + dy * dy < MIN_HALL_DIST2) continue;
-        const a = { col: 0, row: 0 };
-        const b = { col: dx, row: dy };
-        for (let y = -r; y <= r; y++) {
-          for (let x = -r; x <= r; x++) {
-            if (inDisc(a, x, y) && inDisc(b, x, y)) throw new Error(`overlap at offset ${dx},${dy}`);
+        // No cell of the new hall lies in the old territory.
+        for (let y = -1; y <= 1; y++) {
+          for (let x = -1; x <= 1; x++) {
+            if (inDisc({ col: 0, row: 0 }, dx + x, dy + y)) throw new Error(`hall on foreign land at offset ${dx},${dy}`);
           }
         }
       }
     }
-    // Any two halls farther apart than one claim chunk are far enough apart,
+    // Any two halls whose territories may meet lie in neighbouring claim chunks,
     // so the database rules only need to look at the 8 chunks around a hall.
     expect(CLAIM_CHUNK * CLAIM_CHUNK).toBeGreaterThanOrEqual(MIN_HALL_DIST2);
+    expect(MIN_HALL_DIST2).toBeLessThan((2 * TERRITORY_RADIUS) ** 2);
+  });
+
+  it('keeps for the older country all the land both territories reach', () => {
+    const old = { ...hall(1000, 500, 'old'), at: 100 };
+    const young = { ...hall(1020, 500, 'young'), at: 200 };
+    expect(landMask(old, [old, young])).toBeNull();
+    const land = landMask(young, [old, young])!;
+    expect(land).not.toBeNull();
+    const own = (h: typeof young, mask: Uint8Array | null, col: number, row: number) => inLand({ ...h, land: mask }, col, row);
+    // The cell halfway goes to the older one, and so does all of its disc.
+    expect(ownerOf([young, old], 1010, 500)?.uid).toBe('old');
+    expect(own(young, land, 1010, 500)).toBe(false);
+    expect(own(young, land, 1016, 500)).toBe(false);
+    expect(own(young, land, 1017, 500)).toBe(true);
+    expect(ownerOf([young, old], 1017, 500)?.uid).toBe('young');
+    // Every cell either reaches is exactly one country's.
+    for (let row = 480; row <= 520; row++) {
+      for (let col = 980; col <= 1040; col++) {
+        const a = inLand(old, col, row);
+        const b = own(young, land, col, row);
+        expect(a && b).toBe(false);
+        expect(a || b).toBe(inDisc(old, col, row) || inDisc(young, col, row));
+      }
+    }
+    // Once the older one is gone (in ruins), the newer one has its whole disc.
+    expect(landMask(young, [young])).toBeNull();
+    // The same mask while nothing changes.
+    expect(landMask(young, [old, young])).toBe(land);
   });
 
   it('accepts flat free land', () => {
@@ -111,9 +141,11 @@ describe('territory', () => {
     expect(placementProblem(corner.col + 36, corner.row + 35, [corner], flat)).toBeNull();
 
     const halls = [hall(1000, 500)];
-    expect(placementProblem(1030, 500, halls, flat)).not.toBeNull();
-    expect(placementProblem(1023, 523, halls, flat)).not.toBeNull();
-    expect(placementProblem(1034, 500, halls, flat)).toBeNull();
+    expect(placementProblem(1017, 500, halls, flat)).not.toBeNull();
+    expect(placementProblem(1012, 512, halls, flat)).not.toBeNull();
+    // Right up against the neighbour: the territories meet.
+    expect(placementProblem(1018, 500, halls, flat)).toBeNull();
+    expect(placementProblem(1013, 513, halls, flat)).toBeNull();
   });
 });
 

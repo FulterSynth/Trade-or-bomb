@@ -85,8 +85,13 @@ export const TERRITORY_R2 = TERRITORY_RADIUS * TERRITORY_RADIUS + TERRITORY_RADI
 export const CLAIM_CHUNK = 36;
 export const CHUNK_COLS = GRID_COLS / CLAIM_CHUNK;
 export const CHUNK_ROWS = GRID_ROWS / CLAIM_CHUNK;
-/** Two halls must be at least this far apart (squared, in cells) so their territories never share a cell. */
-export const MIN_HALL_DIST2 = (2 * TERRITORY_RADIUS + 1) ** 2 + 1;
+/**
+ * Two halls must be at least this far apart (squared, in cells): far enough
+ * that a new town hall stands wholly on land outside its neighbour's
+ * territory. Their territories may touch and overlap; the older country
+ * keeps what both reach (see territory.ts landMask).
+ */
+export const MIN_HALL_DIST2 = 18 * 18;
 /** The player who may wipe the whole map. */
 export const ADMIN_NICK = 'Fulter';
 

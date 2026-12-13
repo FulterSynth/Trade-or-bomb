@@ -1,5 +1,5 @@
 import { HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS } from './config';
-import { inDisc, wrapDx } from './territory';
+import { inLand, wrapDx } from './territory';
 
 // Zones, roads and buildings: a country marks cells of its territory for
 // homes (residential) or for shops and offices (commercial), plans roads and
@@ -411,7 +411,7 @@ export function fieldsOf(grid: ZoneGrid | null | undefined, anchor: number): num
  * (code 1–3; not water, not mountains), and not under the town hall itself.
  */
 export function zoneable(hall: { col: number; row: number }, col: number, row: number, code: (col: number, row: number) => number): boolean {
-  if (!inDisc(hall, col, row)) return false;
+  if (!inLand(hall, col, row)) return false;
   if (Math.abs(wrapDx(col - hall.col)) <= HALF && Math.abs(row - hall.row) <= HALF) return false;
   const c = code(col, row);
   return c >= 1 && c <= 3;
@@ -488,7 +488,7 @@ export function sameZones(a: ZoneGrid | null | undefined, b: ZoneGrid | null | u
  * (mountains too, not water), and not under the town hall.
  */
 export function roadable(hall: { col: number; row: number }, col: number, row: number, code: (col: number, row: number) => number): boolean {
-  if (!inDisc(hall, col, row)) return false;
+  if (!inLand(hall, col, row)) return false;
   if (Math.abs(wrapDx(col - hall.col)) <= HALF && Math.abs(row - hall.row) <= HALF) return false;
   return code(col, row) !== 0;
 }
@@ -616,7 +616,7 @@ export function applyPort(
   const [sx, sy] = SHORE_STEP[shore];
   for (let k = 0; k < cells.length; k++) {
     const { col: c, row: r } = zoneCell(hall, cells[k]);
-    if (out[cells[k]] !== 0 || !inDisc(hall, c, r) || code(c, r) !== 0) return null;
+    if (out[cells[k]] !== 0 || !inLand(hall, c, r) || code(c, r) !== 0) return null;
     if (onQuay(shore, k % w, Math.floor(k / w), w, h) && zoneable(hall, c + sx, r + sy, code)) fast = true;
   }
   if (!fast) return null;

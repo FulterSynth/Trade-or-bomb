@@ -471,6 +471,8 @@ interface Person {
   to: number;
   fetch: number;
   toKind: number;
+  /** The cell a carrier picked up what they carry from (-1: none known): a thing from the yard of a working building tied to a warehouse goes only there. */
+  src: number;
   /** The marked cell they last gathered from: they see it done before they start on another. */
   patch: number;
   /** Trips since they last rested (carriers), and whether they come from work (workers). */
@@ -546,6 +548,10 @@ export interface TownData {
   live?: readonly LiveFrame[] | null;
   /** The middle cells of other countries' town halls near enough for their land to matter: nobody walks or lays road there. Kept the same object while they stay the same. */
   others?: readonly { col: number; row: number }[] | null;
+  /** Which cells of the territory are the country's, where an older neighbour has part of it (see territory.ts landMask); null or left out for all. */
+  land?: Uint8Array | null;
+  /** Other countries' built road its people may walk along as their own (roads of different countries join up, see ways.ts): cells of the map, [col, row]. Kept the same array while it stays the same. */
+  roads?: readonly (readonly [number, number])[] | null;
 }
 
 /** What the owner's browser does with the work of its people besides finished sites and felled trees. */
@@ -776,6 +782,9 @@ export class Town {
   private outGrown = new Uint8Array(WAY_CELLS);
   private outForeign = new Uint8Array(WAY_CELLS);
   private othersSeen: TownData['others'] = undefined;
+  /** By cell of the bigger square and of road further out: 1 where another country has road built (people walk it as road). */
+  private shared = new Uint8Array(WAY_CELLS);
+  private roadsSeen: TownData['roads'] = undefined;
   /**
    * Road past the border as this browser has it now (its people's work in it
    * at once), by cell of the bigger square and then of road further out; the
@@ -897,12 +906,16 @@ export class Town {
       this.othersSeen = data.others;
       this.markForeign();
     }
-    const land = landVersion !== this.landVersion;
+    if (data.roads !== this.roadsSeen) {
+      this.roadsSeen = data.roads;
+      this.takeShared(data.roads ?? null);
+    }
+    const land = landVersion !== this.landVersion || (data.land ?? null) !== (before.land ?? null);
     const zonesChanged = data.zones !== before.zones || land;
     if (zonesChanged || data.stores !== this.storesSeen) {
       this.storesSeen = data.stores;
       const stores = data.stores ?? NO_STORES;
-      this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas);
+      this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas, stores.binds, layoutOf(data.zones).buildings);
     }
     if ((data.mined ?? null) !== (before.mined ?? null)) this.takeMined();
     if (!zonesChanged && (data.felled ?? null) === (before.felled ?? null)) return;
@@ -989,7 +1002,9 @@ export class Town {
   private buildWalk(): void {
     const cost = this.walkCost;
     const inner = this.ground.cost;
-    for (const w of INSIDE_CELLS) cost[w] = inner[WAY_TO_ZONE[w]];
+    const shared = this.shared;
+    // Another country's road on an older neighbour's land within the territory: walked as road.
+    for (const w of INSIDE_CELLS) cost[w] = shared[w] && !inner[WAY_TO_ZONE[w]] ? COST_ROAD : inner[WAY_TO_ZONE[w]];
     if (!this.walkStale) return;
     this.walkStale = false;
     for (const w of BEYOND_CELLS) {
@@ -1009,6 +1024,29 @@ export class Town {
     for (const w of CORNER_CELLS) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
     const end = WAY_CELLS + this.farAt.length;
     for (let w = WAY_CELLS; w < end; w++) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
+    // Other countries' built road, in their land or past it: walked as road.
+    for (const w of BEYOND_CELLS) if (shared[w]) cost[w] = COST_ROAD;
+    for (const w of CORNER_CELLS) if (shared[w]) cost[w] = COST_ROAD;
+    for (let w = WAY_CELLS; w < end; w++) if (shared[w]) cost[w] = COST_ROAD;
+  }
+
+  /** Other countries' built road as it is now (see TownData.roads): by cell past the border, made where needed; walks are planned again on it. */
+  private takeShared(roads: TownData['roads']): void {
+    this.shared.fill(0);
+    for (const [col, row] of roads ?? []) {
+      const dc = wrapDx(col - this.hall.col);
+      const dr = row - this.hall.row;
+      // Within the territory only on land that is not the country's.
+      if (dc * dc + dr * dr <= TERRITORY_R2) {
+        const i = cellIndex(dc, dr);
+        if (i < 0 || this.mine(i)) continue;
+      }
+      // The node first (it may grow the arrays), then the mark into the array as it is now.
+      const w = this.wayNode(dc, dr);
+      this.shared[w] = 1;
+    }
+    this.walkStale = true;
+    this.version++;
   }
 
   /** Road past the border as the database has it now: taken up, unless it is what this browser has already. */
@@ -1050,6 +1088,7 @@ export class Town {
       this.ways = grow(this.ways);
       this.walkCost = grow(this.walkCost);
       this.outForeign = grow(this.outForeign);
+      this.shared = grow(this.shared);
     }
     this.outForeign[made] = this.foreignAt(dc, dr);
     return made;
@@ -1140,7 +1179,13 @@ export class Town {
 
   /** The ground as it is now: the zones, the trees standing and the things kept in the warehouses (things lying loose people walk through, pushing them aside). */
   private groundNow(): Ground {
-    return groundOf(this.hall, this.data.zones, this.code, this.treesFn, (i) => (this.stock.ground[i] === STORE_GROUND ? this.stock.count(i) : 0));
+    return groundOf(this.hall, this.data.zones, this.code, this.treesFn, (i) => (this.stock.ground[i] === STORE_GROUND ? this.stock.count(i) : 0), this.data.land ?? null);
+  }
+
+  /** Whether a cell of the hall's square is the country's land (not an older neighbour's). */
+  private mine(i: number): boolean {
+    const land = this.data.land;
+    return !land || land[i] === 1;
   }
 
   /**
@@ -1248,10 +1293,11 @@ export class Town {
       if (land) {
         const col = this.hall.col + dc;
         const row = this.hall.row + dr;
-        this.rawGrown[i] = dc * dc + dr * dr <= TERRITORY_R2 ? this.woods.grown(col, row) : 0;
+        // An older neighbour's land within the territory is not this country's: nothing there is its.
+        const inside = dc * dc + dr * dr <= TERRITORY_R2 && this.mine(i);
+        this.rawGrown[i] = inside ? this.woods.grown(col, row) : 0;
         const code = this.code(col, row);
-        this.flat[i] = code >= 1 && code <= 3 ? 1 : 0;
-        const inside = dc * dc + dr * dr <= TERRITORY_R2;
+        this.flat[i] = this.mine(i) && code >= 1 && code <= 3 ? 1 : 0;
         this.wild[i] = inside && wildWheat(col, row, code, this.rawGrown[i]) ? wildSeeds(col, row, this.rawGrown[i]) : 0;
         this.rawRocks[i] = inside ? rocksLeft(this.woods.rocks?.(col, row) ?? 0, dc, dr, false, 0) : 0;
         this.fert[i] = inside && this.flat[i] ? fertility(col, row, this.code) : 0;
@@ -2181,7 +2227,7 @@ export class Town {
         crops: this.crops,
         fert: this.fert,
         wild: this.awayWild(),
-        stores: { ids: this.stock.storeId, quotas: this.stock.quotas },
+        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds },
         gather: this.marks,
         loot: this.loot,
         ways: this.awayWays(),
@@ -2339,7 +2385,7 @@ export class Town {
     const founded = this.data.founded;
     if (founded === null || nowMs - founded > 30_000) return;
     // Through the woods if there is no other way.
-    this.jeep = planJeep(this.ground, hashString(this.hall.key)) ?? planJeep(groundOf(this.hall, this.data.zones, this.code), hashString(this.hall.key));
+    this.jeep = planJeep(this.ground, hashString(this.hall.key)) ?? planJeep(groundOf(this.hall, this.data.zones, this.code, undefined, undefined, this.data.land ?? null), hashString(this.hall.key));
   }
 
   /** Brings in the founders as they arrive, has people take on the jobs they are given, and sends workers to the farms that want them. */
@@ -2979,6 +3025,7 @@ export class Town {
       to: -1,
       fetch: 0,
       toKind: 0,
+      src: -1,
       patch: -1,
       loops: 0,
       worked: false,
@@ -3805,6 +3852,7 @@ export class Town {
         const kind = !p.load && want ? this.stock.take(cell, want, p.x, p.y) : 0;
         if (kind) {
           p.load = kind;
+          p.src = cell;
           this.moved(cell);
         } else this.unholdFor(p);
         this.idle(p, kind ? 0.5 : 0.3);
@@ -3818,6 +3866,7 @@ export class Town {
         if (p.to === cell) this.unholdFor(p);
         if (put) {
           p.load = 0;
+          p.src = -1;
           p.loops++;
           this.moved(cell);
         }
@@ -4024,7 +4073,8 @@ export class Town {
       if (to >= 0) return to;
     }
     if (p.job === TRANSPORT) {
-      const to = this.stock.nearest(p.x, p.y, p.load, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && open(i), 1.2);
+      const need = this.stock.needOf(p.src);
+      const to = this.stock.nearest(p.x, p.y, p.load, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && this.stock.admits(i, need) && open(i), 1.2);
       if (to >= 0) return to;
     }
     const work = p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
@@ -4033,28 +4083,34 @@ export class Town {
       const to = this.stock.yardOf(work, p.load, this.blockFn);
       if (to >= 0) return to;
     }
-    return this.stock.dropNear(p.x, p.y, p.load, this.blockFn, open);
+    return this.stock.dropNear(p.x, p.y, p.load, this.blockFn, open, work ? this.stock.needFrom(work) : 0);
   }
 
   /** A carrier sets off for the nearest thing lying about that a warehouse has room for; false when there is none. */
   private haul(p: Person): boolean {
     const skip = (i: number) => this.skipping(i);
-    for (let tries = 0; tries < 3; tries++) {
+    for (let tries = 0; tries < 6; tries++) {
       const from = this.stock.looseNear(p.x, p.y, skip);
       if (from < 0) return false;
       const [x, y] = middle(from);
-      // What lies there (one kind, mostly), the first a warehouse has room for.
+      // What lies there (one kind, mostly), the first a warehouse has room for: from a yard tied to a warehouse, only that one.
+      const need = this.stock.needOf(from);
       let kind = 0;
       let to = -1;
       for (const k of this.stock.kindsAt(from)) {
         if (this.stock.free(from, k) <= 0) continue;
-        to = this.stock.nearest(x, y, k, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && !skip(i), 1.2);
+        to = this.stock.nearest(x, y, k, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && this.stock.admits(i, need) && !skip(i), 1.2);
         if (to >= 0) {
           kind = k;
           break;
         }
       }
-      if (to < 0 || !this.claimFor(p, from, kind)) return false;
+      if (to < 0) {
+        // No warehouse it may go to has room: on to the next thing lying about.
+        this.skipCells.set(from, this.clock + SKIP_SECONDS);
+        continue;
+      }
+      if (!this.claimFor(p, from, kind)) return false;
       this.holdFor(p, to, kind);
       if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
       this.release(p);
@@ -4565,14 +4621,14 @@ export class Town {
     for (const i of this.sown) {
       if (this.crops.units[i] > 0) continue;
       if (!this.crops.plants[i]) this.crops.plants[i] = 1;
-      // Stored as it shows on the map (shoots, young, tall), not at every step, to keep writes few.
-      const before = Math.floor(this.crops.growth[i] * 3);
+      // Stored a ninth of the way at a time (every 20 minutes), as the database keeps it, not at every step, to keep writes few.
+      const before = Math.floor(this.crops.growth[i] * 9);
       const g = Math.min(1, this.crops.growth[i] + h / GROW_SECONDS);
       this.crops.growth[i] = g;
       if (g >= 1) {
         this.crops.units[i] = unitsOf(this.crops.plants[i], this.fert[i] || 1);
         this.cropsDirty = true;
-      } else if (Math.floor(g * 3) !== before) this.cropsDirty = true;
+      } else if (Math.floor(g * 9) !== before) this.cropsDirty = true;
     }
   }
 

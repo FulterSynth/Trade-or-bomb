@@ -3,7 +3,7 @@ import { drawTrees } from './forest';
 import { ColorWheel } from './color-wheel';
 import { CHUNK_COLS, CLAIM_CHUNK, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
-import { fertility, fertilityText, GATHER_SEED, GROW_SECONDS, PLANTS, wheatOf } from './crops';
+import { fertility, fertilityText, GATHER_SEED, growText, PLANTS, wheatOf } from './crops';
 import type { Country, Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
@@ -40,8 +40,8 @@ import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
 import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
-import { applyWays, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
-import { type Hall, type MapLookup, hallAt, ownerOf, placementProblem, wrapDx } from './territory';
+import { applyWays, builtRoads, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
+import { type Hall, type MapLookup, hallAt, inLand, landMask, ownerOf, placementProblem, wrapDx } from './territory';
 import {
   applyFarm,
   applyFields,
@@ -509,6 +509,23 @@ export interface CellInfo {
   owner: Owner | null;
 }
 
+/** A button beside a picked cell: its words, whether it is the main one, and what it does. */
+export interface CellAction {
+  label: string;
+  primary?: boolean;
+  run: () => void;
+}
+
+/** The button that opens a building's window, by what the building is. */
+const BUILDING_LABELS: Record<string, string> = {
+  home: 'Будинок',
+  farm: 'Ферма',
+  sawmill: 'Лісопилка',
+  mill: 'Млин',
+  bakery: 'Пекарня',
+  port: 'Порт',
+};
+
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const NO_TILES: number[] = [];
 
@@ -619,6 +636,8 @@ export class GameUi {
    * started on a cell that has it); for road, every cell the drag went over.
    */
   private dragZone: { start: Cell; end: Cell; erase: boolean; cells: Cell[] } | null = null;
+  /** Per hall, other countries' built road its people may walk (see roadsOf), and what it was worked out from. */
+  private roadsCache = new Map<string, { from: unknown[]; list: readonly (readonly [number, number])[] | null; cells: ReadonlySet<number> }>();
   private othersCache = new Map<string, { key: string; list: { col: number; row: number }[]; halls: number; ways: unknown }>();
 
   constructor(
@@ -870,25 +889,7 @@ export class GameUi {
       }
       return true;
     }
-    if (!this.choosing && cell && this.game.status === 'ready' && !this.zoneMode) {
-      // A tap on a town hall opens its window, and so does a tap on a home or a farm (or a farm's field).
-      const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
-      if (hall && this.game.countryOf(hall)) {
-        this.openHall(hall);
-        return true;
-      }
-      const place = this.placeAt(cell);
-      if (place) {
-        this.openPlace(place.hall, place.anchor);
-        return true;
-      }
-      // Trees or wild wheat in the player's own country: what they can do with them.
-      const res = this.resourceAt(cell);
-      if (res) {
-        this.openPlace(res.hall, res.index, true);
-        return true;
-      }
-    }
+    // Otherwise a tap only picks the cell: what can be done there shows beside it (see cellActions).
     if (!this.choosing || this.founding) return false;
     // On a phone, people tap the map to put the keyboard away while naming the
     // country: that tap only closes the keyboard and leaves the place alone.
@@ -916,6 +917,40 @@ export class GameUi {
     }
     this.openSheet(cell);
     return true;
+  }
+
+  /**
+   * What can be done with a picked cell, shown as buttons right beside it: a
+   * town hall or a building opens its window, trees, boulders or wild wheat
+   * of the player's own reach are gathered (or no more) at once, or the whole
+   * area marked, or their window opened for more.
+   */
+  cellActions(cell: Cell): CellAction[] {
+    if (this.choosing || this.cutscene || this.game.status !== 'ready' || this.zoneMode) return [];
+    const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
+    if (hall && this.game.countryOf(hall)) return [{ label: 'Ратуша', primary: true, run: () => this.openHall(hall) }];
+    const actions: CellAction[] = [];
+    const place = this.placeAt(cell);
+    if (place) actions.push({ label: this.placeLabel(place.hall, place.anchor), primary: true, run: () => this.openPlace(place.hall, place.anchor) });
+    const res = this.resourceAt(cell);
+    if (res) {
+      const mine = res.hall.uid === this.game.user?.uid;
+      const marked = (this.game.gatherOf(res.hall)?.[res.index] ?? 0) !== 0;
+      const can = this.gatherKind(this.sim.peek(res.hall.key)?.resourceAt(res.index)) !== 0;
+      if (mine && marked) actions.push({ label: 'Не добувати', run: () => this.resourceAction(res.hall, res.index, 'stop') });
+      else if (mine && can) actions.push({ label: 'Добути', primary: !place, run: () => this.resourceAction(res.hall, res.index, 'mark') });
+      if (mine) actions.push({ label: 'Площа', run: () => this.resourceAction(res.hall, res.index, 'area') });
+      actions.push({ label: 'Докладно', run: () => this.openPlace(res.hall, res.index, true) });
+    }
+    return actions;
+  }
+
+  /** The button that opens a building's window: what the building is. */
+  private placeLabel(hall: Hall, anchor: number): string {
+    const grid = this.game.zonesOf(hall);
+    if (grid?.[anchor] === WAREHOUSE) return 'Склад';
+    const b = this.buildingOf(hall, anchor);
+    return b ? (BUILDING_LABELS[b.kind] ?? 'Відкрити') : 'Відкрити';
   }
 
   /** Escape closes the topmost dialog; true if there was one. */
@@ -978,6 +1013,8 @@ export class GameUi {
         color: hexToRgb(this.colors.outer),
         inner: hexToRgb(this.colors.inner),
         valid: this.problemAt(place) === null,
+        // The newest country: only the land no older neighbour has is its.
+        land: landMask({ key: '', col: place.col, row: place.row, at: Infinity }, this.game.halls.values()),
       },
       selection,
       ghost: placing(mode) ? this.farmGhost(hover) : null,
@@ -1099,6 +1136,8 @@ export class GameUi {
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
       others: this.othersOf(hall),
+      land: hall.land ?? null,
+      roads: this.roadsOf(hall),
       live: this.game.runs(hall) ? null : this.game.liveOf(hall),
       // People wait until everything stored about the country, and its land, is in (the player's own to catch up on time away, others' to get going, see Town.warmUp).
       ready: this.game.settled && this.landAround(hall),
@@ -1141,6 +1180,52 @@ export class GameUi {
     }
     this.othersCache.set(hall.key, { key, list, halls, ways });
     return list;
+  }
+
+  /**
+   * Other countries' built road a hall's people may walk along (roads of
+   * different countries join up, see ways.ts): the cells of it, [col, row],
+   * of every country whose road may reach as far as the hall's own people
+   * go (round the hall, or along its road past the border), off the hall's
+   * own land; null for none. The same array while nothing it comes from
+   * changes.
+   */
+  private roadsOf(hall: Hall): readonly (readonly [number, number])[] | null {
+    const { game } = this;
+    const ways = game.waysOf(hall);
+    const extent = Math.max(WAY_R, wayReach(hall, ways));
+    const mates: Hall[] = [];
+    for (const other of game.halls.values()) {
+      if (other.key === hall.key || !game.countryOf(other)) continue;
+      const reach = extent + Math.max(WAY_R, wayReach(other, game.waysOf(other))) + 1;
+      if (Math.abs(wrapDx(other.col - hall.col)) <= reach && Math.abs(other.row - hall.row) <= reach) mates.push(other);
+    }
+    const from: unknown[] = [ways, hall.land ?? null];
+    for (const o of mates) from.push(o.key, game.zonesOf(o), game.waysOf(o), o.land ?? null);
+    const old = this.roadsCache.get(hall.key);
+    if (old && old.from.length === from.length && old.from.every((v, k) => v === from[k])) return old.list;
+    const list: (readonly [number, number])[] = [];
+    const seen = new Set<number>();
+    for (const o of mates) {
+      for (const [col, row] of builtRoads({ col: o.col, row: o.row, zones: game.zonesOf(o), land: o.land ?? null, ways: game.waysOf(o) })) {
+        // The hall's own land is its own, whatever another country has there.
+        if (inLand(hall, col, row)) continue;
+        const k = row * GRID_COLS + col;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        list.push([col, row]);
+      }
+    }
+    const out = list.length ? list : null;
+    this.roadsCache.set(hall.key, { from, list: out, cells: seen });
+    return out;
+  }
+
+  /** Whether another country has built road on a cell that the hall's people walk along (see roadsOf): road of the hall's own may start from it. */
+  private sharedRoad(hall: Hall): (col: number, row: number) => boolean {
+    this.roadsOf(hall);
+    const cells = this.roadsCache.get(hall.key)?.cells;
+    return (col, row) => !!cells?.has(row * GRID_COLS + (((col % GRID_COLS) + GRID_COLS) % GRID_COLS));
   }
 
   /** The town halls in the claim chunk of a cell and the eight round it: the only ones whose land may reach the cell. */
@@ -1417,7 +1502,7 @@ export class GameUi {
       const g = reachOf(hall, col, row);
       return Math.max(0, treeCount(wrapCol(col), row, this.land.byte(col, row)) - (g >= 0 && isOut(g) ? (felled?.[g] ?? 0) : 0));
     };
-    const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, trees, (col, row) => this.foreignLand(hall, col, row));
+    const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, trees, (col, row) => this.foreignLand(hall, col, row), this.sharedRoad(hall));
     return { grid: inner.grid, edit: outer, added: inner.added + outer.added };
   }
 
@@ -1838,7 +1923,7 @@ export class GameUi {
       );
       if (mine) rows.push('<button type="button" class="button secondary place-action" data-act="cancel">Скасувати будівництво</button>');
     } else {
-      rows.push(this.slotsRow(hall, b, town, mine));
+      rows.push(this.slotsRow(hall, b, town, mine), ...this.bindRows(hall, b, mine));
       const area = '<button type="button" class="button secondary place-action" data-act="area">Межі роботи</button>';
       if (shop) rows.push(...this.workshopRows(b, shop, town));
       else if (sawmill) {
@@ -2001,6 +2086,15 @@ export class GameUi {
           `<span>${mine ? how : ''}Що вже лежить, лишається, доки його не заберуть.</span></div></div>`,
       );
     }
+    const tied = this.tiedTo(hall, id);
+    if (tied.length) {
+      rows.splice(
+        1,
+        0,
+        `<div class="place-row"><span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
+          `<div class="place-text"><strong>Прив'язано: ${tied.join(', ')}</strong><span>Сюди несуть лише те, що звідти, і все звідти несуть лише сюди. Відв'язати можна у вікні будівлі.</span></div></div>`,
+      );
+    }
     const loose = town?.stores().loose ?? [];
     const lying = KNOWN_ITEMS.filter((kind) => (loose[kind] ?? 0) > 0).map((kind) => itemsText(kind, loose[kind]));
     const carriers = town?.carriers ?? 0;
@@ -2140,7 +2234,7 @@ export class GameUi {
     const state = growing || ripe ? ` Росте: ${growing} ${bedsWord(growing)} (${plants} ${plantsWord(plants)}), достигло: ${ripe}.` : '';
     return (
       `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[WHEAT].color}" aria-hidden="true">${WHEAT_ICON}</span>` +
-      `<div class="place-text"><strong>${head}</strong><span>${potential}${state} Пшениця достигає за ${Math.round(GROW_SECONDS / 60)} хв. Найкраще родить рівнина з травою біля води, гірше на півночі, у тундрі й пустелі.</span></div></div>`
+      `<div class="place-text"><strong>${head}</strong><span>${potential}${state} Пшениця достигає за ${growText()}. Найкраще родить рівнина з травою біля води, гірше на півночі, у тундрі й пустелі.</span></div></div>`
     );
   }
 
@@ -2255,6 +2349,47 @@ export class GameUi {
     );
   }
 
+  /**
+   * Which warehouse what a working building makes is carried to: any, or
+   * the one it is tied to (which then takes only from its tied buildings);
+   * the owner picks it with a button per warehouse.
+   */
+  private bindRows(hall: Hall, b: Building, mine: boolean): string[] {
+    const ids = this.storeIdsOf(hall);
+    const numbers = [...storeCells(ids).keys()].sort((x, y) => x - y);
+    const name = (id: number) => (numbers.length > 1 ? `Склад ${numbers.indexOf(id) + 1}` : 'Склад');
+    const tied = this.game.storesOf(hall)?.binds.get(b.anchor) ?? 0;
+    const bound = numbers.includes(tied) ? tied : 0;
+    const what = b.kind === 'sawmill' ? 'колоди' : b.kind === 'farm' ? 'снопи' : b.kind === 'port' ? 'рибу' : b.kind === 'mill' ? 'борошно' : 'хліб';
+    const note = bound
+      ? `Транспортувальники несуть ${what} звідси лише на ${name(bound).toLowerCase()}, а він бере лише те, що з прив'язаних до нього робочих будівель. Коли там немає місця, вони лишаються тут.`
+      : numbers.length
+        ? `Транспортувальники несуть ${what} звідси на найближчий склад, де є місце.${mine ? ' Прив\'яжіть будівлю до складу, щоб усе звідси йшло лише туди.' : ''}`
+        : 'Складів ще немає.';
+    const rows = [
+      `<div class="place-row"><span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
+        `<div class="place-text"><strong>Склад: ${bound ? name(bound) : 'будь-який'}</strong><span>${note}${mine && numbers.length && !this.game.bindReady ? ' Поки сервер гри не оновлено, прив\'язати не можна.' : ''}</span></div></div>`,
+    ];
+    if (mine && numbers.length && this.game.bindReady) {
+      const pick = (id: number, label: string) =>
+        `<button type="button" class="button ${id === bound ? 'primary' : 'secondary'} place-action" data-act="bind-${id}" aria-pressed="${id === bound}">${label}</button>`;
+      rows.push(`<div class="place-actions" role="group" aria-label="Склад для цієї будівлі">${pick(0, 'Будь-який')}${numbers.map((id) => pick(id, name(id))).join('')}</div>`);
+    }
+    return rows;
+  }
+
+  /** The built working buildings tied to warehouse `id`, by name. */
+  private tiedTo(hall: Hall, id: number): string[] {
+    const binds = this.game.storesOf(hall)?.binds;
+    if (!binds?.size) return [];
+    const out: string[] = [];
+    for (const b of layoutOf(this.game.zonesOf(hall)).buildings) {
+      if (!isWorkplace(b.kind) || b.planned || binds.get(b.anchor) !== id) continue;
+      out.push(isWorkshop(b.kind) ? SHOP_NAMES[b.kind].title.toLowerCase() : b.kind === 'sawmill' ? 'лісопилка' : 'ферма');
+    }
+    return out;
+  }
+
   /** A country's workers not wanted in any slot (fewer than none when slots want more than there are). */
   private spareWorkers(hall: Hall): number {
     let left = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[WORKERS];
@@ -2289,6 +2424,16 @@ export class GameUi {
       this.fieldFarm = b.anchor;
       this.updateBanner();
       this.view.flyTo(hall.col + b.dc + b.w / 2 - 0.5, hall.row + b.dr + b.h / 2 - 0.5, Math.max(this.view.zoom(), HALL_VIEW_ZOOM), 500);
+    } else if (act.startsWith('bind-')) {
+      const id = Number(act.slice(5));
+      if (!this.game.bindReady) {
+        this.toast('Прив\'язати до складу поки не можна: сервер гри ще не оновлено.', true);
+        return;
+      }
+      this.game
+        .setBind(hall, b.anchor, id, this.storeIdsOf(hall))
+        .then(() => this.showPlace())
+        .catch(failed);
     } else if (act === 'cancel') {
       this.closePlace();
       this.game.saveZones(hall, withoutFarm(grid, b.anchor)).catch(failed);
@@ -2672,6 +2817,7 @@ export class GameUi {
         color: hexToRgb(outer),
         inner: hexToRgb(inner),
         zones: game.zonesOf(hall),
+        land: hall.land ?? null,
         felled: game.felledOf(hall),
         mined: game.minedOf(hall),
         grove: game.groveOf(hall) ?? null,

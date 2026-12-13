@@ -13,8 +13,8 @@ import { emailToNick } from './nick';
 import { abandonedFall, isDoomed } from './ruins';
 import { refoundItems } from './salvage';
 import type { CaughtUp } from './offline';
-import { decodeStores, encodeStoreCells, kindKey, oldKindKey, type StoreData, storeKey } from './stores';
-import { type Hall, claimChunk } from './territory';
+import { bindKey, decodeStores, encodeStoreCells, kindKey, oldKindKey, type StoreData, storeKey } from './stores';
+import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
 import { decodeZones, encodeZones, kindChar, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
 
@@ -117,6 +117,8 @@ export class Game {
   foodReady = false;
   /** Whether the server keeps ports (the rules have features/port, and take zones 'E'-'L'): until then none can be planned. */
   portReady = false;
+  /** Whether the server keeps working buildings tied to a warehouse (the rules have features/bind, and take stores/.../b): until then none can be tied. */
+  bindReady = false;
   /** Workers wanted at each working building (by anchor), by `<owner uid>/<hall key>`. */
   readonly staff = new Map<string, Map<number, number>>();
   /** The rules let players keep felled trees and slots (false until published, like zonesReady). */
@@ -746,6 +748,10 @@ export class Game {
       [`${base}/cells`]: storeIds.some((v) => v !== 0) ? encodeStoreCells(storeIds) : null,
     };
     for (const id of gone) changes[`${base}/q/${storeKey(id)}`] = null;
+    // Working buildings tied to a warehouse no longer there are tied to none.
+    if (gone.length && this.bindReady) {
+      for (const [anchor, id] of this.storesOf(hall)?.binds ?? []) if (gone.includes(id)) changes[`${base}/b/${bindKey(anchor)}`] = null;
+    }
     await update(ref(db), changes);
   }
 
@@ -765,6 +771,21 @@ export class Game {
       [`${base}/q/${storeKey(store)}/${oldKindKey(kind)}`]: null,
     };
     if (ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
+    await update(ref(db), changes);
+  }
+
+  /**
+   * Ties one of the player's working buildings (by its north-west cell) to
+   * one of their warehouses, or to none (0): what lies in its yard is then
+   * carried only there. `ids`: which warehouse each cell belongs to, to store
+   * with it when that was never stored (so the numbers stay put).
+   */
+  async setBind(hall: Hall, anchor: number, store: number, ids?: Uint8Array): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    const base = `stores/${user.uid}/${hall.key}`;
+    const changes: Record<string, unknown> = { [`${base}/b/${bindKey(anchor)}`]: store > 0 ? store : null };
+    if (store > 0 && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
     await update(ref(db), changes);
   }
 
@@ -890,6 +911,7 @@ export class Game {
     this.mixedReady = false;
     this.foodReady = false;
     this.portReady = false;
+    this.bindReady = false;
     this.grove.clear();
     this.dug.clear();
     this.groveTexts.clear();
@@ -953,7 +975,11 @@ export class Game {
           this.hallsVersion++;
           const value = (snapshot.val() ?? {}) as Record<string, Omit<Hall, 'key'>>;
           // Those of countries that died out stand as ruins: no border, the land free.
-          for (const [key, hall] of Object.entries(value)) (typeof hall.fell === 'number' ? this.ruins : this.halls).set(key, { ...hall, key });
+          // Oldest first: where territories meet, the older country keeps the land (see territory.ts landMask).
+          const entries = Object.entries(value).map(([key, hall]) => ({ ...hall, key }) as Hall);
+          entries.sort((a, b) => (older(a, b) ? -1 : older(b, a) ? 1 : 0));
+          for (const hall of entries) (typeof hall.fell === 'number' ? this.ruins : this.halls).set(hall.key, hall);
+          for (const hall of this.halls.values()) hall.land = landMask(hall, this.halls.values());
           loaded('halls');
         },
         failed,
@@ -1062,6 +1088,21 @@ export class Game {
           if (this.user === user) {
             this.mixedReady = false;
             this.heard.mixed = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep working buildings tied to warehouses (see stores.ts).
+        ref(db, 'features/bind'),
+        () => {
+          this.bindReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Tying workplaces to warehouses is not available:', error);
+          if (this.user === user) {
+            this.bindReady = false;
             this.emit();
           }
         },
