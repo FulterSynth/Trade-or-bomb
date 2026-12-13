@@ -128,6 +128,23 @@ check('B cannot store them as their own', (await write(b, { [`zones/${b.uid}/27_
 check('A comes back and takes it on again', (await write(a, hostOf(a))).status === 200);
 check('B can no longer store A’s zones', (await write(b, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
 check('Nobody runs a hall that is not there', (await write(b, { 'host/99_99': { uid: b.uid, until: Date.now() + 20_000 } })).status !== 200);
+// Raids: B steals from a cell of A's country (raids/<hall>/<uid>), A's runner hands things over (loot/<uid>/<id>).
+const raidOfB = (over = {}) => ({ [`raids/27_11/${b.uid}`]: { c: 100, h: '28_11', at: { '.sv': 'timestamp' }, ...over } });
+check('B starts a raid on A’s cell', (await write(b, raidOfB())).status === 200);
+check('B cannot raid for C', (await write(b, { [`raids/27_11/${c.uid}`]: { c: 100, h: '83_25', at: { '.sv': 'timestamp' } } })).status !== 200);
+check('B cannot raid from a hall that is not theirs', (await write(b, raidOfB({ h: '83_25' }))).status !== 200);
+check('A cannot raid their own country', (await write(a, { [`raids/27_11/${a.uid}`]: { c: 1, h: '27_11', at: { '.sv': 'timestamp' } } })).status !== 200);
+check('B cannot raid past the square', (await write(b, raidOfB({ c: ZONE_CELLS }))).status !== 200);
+check('A’s browser hands a thing to B', (await write(a, { [`loot/${b.uid}/x1`]: { k: 1, f: '27_11' }, [`raids/27_11/${b.uid}/t`]: { '.sv': 'timestamp' } })).status === 200);
+check('C cannot hand B things from A’s country', (await write(c, { [`loot/${b.uid}/x2`]: { k: 1, f: '27_11' } })).status !== 200);
+check('B cannot give themselves things', (await write(b, { [`loot/${b.uid}/x3`]: { k: 1, f: '27_11' } })).status !== 200);
+check('A cannot change the raided cell', (await write(a, { [`raids/27_11/${b.uid}/c`]: 5 })).status !== 200);
+check('B takes the thing away', (await write(b, { [`loot/${b.uid}/x1`]: null })).status === 200);
+check('A ends the raid', (await write(a, { [`raids/27_11/${b.uid}`]: null })).status === 200);
+check('Nothing is handed over once the raid is over', (await write(a, { [`loot/${b.uid}/x4`]: { k: 1, f: '27_11' } })).status !== 200);
+check('B raids again and stops', (await write(b, raidOfB())).status === 200 && (await write(b, { [`raids/27_11/${b.uid}`]: null })).status === 200);
+check('C cannot stop someone else’s raid', (await write(b, raidOfB())).status === 200 && (await write(c, { [`raids/27_11/${b.uid}`]: null })).status !== 200);
+await write(b, { [`raids/27_11/${b.uid}`]: null });
 const zonesOfA = (text) => ({ [`zones/${a.uid}/27_11`]: text });
 const square = (head, fill = '0') => head + fill.repeat(ZONE_CELLS - head.length);
 check('A plans road, free', (await write(a, zonesOfA(square('44444')))).status === 200);

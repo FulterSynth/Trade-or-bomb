@@ -150,6 +150,9 @@ const ownHall =
  */
 const ownItems =
   "auth != null && root.child('halls/' + $hall + '/uid').val() === $uid && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())))";
+/** Whoever runs a hall's country now (its key an expression): its owner, or who holds it while they are away. */
+const runs = (hall: string) =>
+  `(root.child('halls/' + ${hall} + '/uid').val() === auth.uid || (root.child('host/' + ${hall} + '/uid').val() === auth.uid && root.child('host/' + ${hall} + '/until').val() > now))`;
 /** Every zone kind the game knows: '0'-'9' and then letters. */
 const zoneChars = `0-9a-zA-${kindChar(ZONE_KINDS - 1)}`;
 /**
@@ -371,6 +374,43 @@ const rules = {
         uid: { '.validate': 'newData.isString()' },
         until: { '.validate': 'newData.isNumber()' },
         $other: { '.validate': false },
+      },
+    },
+    // raids/<hall key>/<uid>: a player steals from another country's cell
+    // (c: its number in the square around the hall; h: the thief's capital;
+    // at: when it began; t: when the last thing was taken). The thief starts
+    // and stops it; whoever runs the robbed country stamps each thing taken
+    // and stops it once the cell is bare (see src/raids.ts).
+    raids: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $hall: {
+        $uid: {
+          '.write': `auth != null && (auth.uid === $uid || ${runs("$hall")})`,
+          '.validate': `newData.hasChildren(['c', 'h', 'at']) && root.child('halls/' + $hall).exists() && !root.child('halls/' + $hall + '/fell').exists() && root.child('halls/' + $hall + '/uid').val() !== $uid && newData.child('h').val() === root.child('countries/' + $uid + '/capital').val()`,
+          c: { '.validate': `newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() < ${ZONE_CELLS} && (!data.exists() || newData.val() === data.val() || auth.uid === $uid)` },
+          h: { '.validate': 'newData.isString()' },
+          at: { '.validate': 'newData.isNumber() && (newData.val() === now || newData.val() === data.val())' },
+          t: { '.validate': 'newData.isNumber() && newData.val() <= now' },
+          $other: { '.validate': false },
+        },
+      },
+    },
+    // loot/<uid>/<id>: a thing stolen for the player (k: its kind; f: the hall
+    // it was taken from), put there by whoever runs the robbed country while
+    // the player's raid on it goes on, and taken away by whoever runs the
+    // player's own country once it lies by their town hall.
+    loot: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $id: {
+          '.write': `auth != null && ((!newData.exists() && (auth.uid === $uid || ${runs("root.child('countries/' + $uid + '/capital').val()")})) || (newData.exists() && !data.exists() && root.child('raids/' + newData.child('f').val() + '/' + $uid).exists() && ${runs("newData.child('f').val()")}))`,
+          '.validate': `newData.hasChildren(['k', 'f']) && newData.child('k').isNumber() && newData.child('k').val() % 1 === 0 && newData.child('k').val() >= 1 && newData.child('k').val() <= ${ITEM_KINDS} && newData.child('f').isString()`,
+          k: { '.validate': true },
+          f: { '.validate': true },
+          $other: { '.validate': false },
+        },
       },
     },
     // live/<uid>/<hall key>: what the owner's browser shows of the hall's

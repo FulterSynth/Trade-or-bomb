@@ -1,5 +1,5 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
-import { type Unsubscribe, onValue, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database';
+import { type Unsubscribe, onValue, push, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
@@ -180,6 +180,12 @@ export class Game {
   readonly hosts = new Map<string, { uid: string; until: number }>();
   /** False once the database turned down running halls (rules without it yet). */
   private hostOk = true;
+  /** Raids going on, by robbed hall and thief (see raids.ts). */
+  readonly raids = new Map<string, Map<string, Raid>>();
+  /** Things stolen for each player, waiting to be laid by their town hall: by player, then id. */
+  readonly loot = new Map<string, Map<string, Loot>>();
+  /** False until the server keeps raids (rules without them yet). */
+  raidsReady = false;
   /** When this browser last tried to take on or hold each hall (page milliseconds). */
   private hostTried = new Map<string, number>();
   private loaded = { halls: false, countries: false };
@@ -562,6 +568,52 @@ export class Game {
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
+  /** The player's raid on a hall's country, if any. */
+  raidOn(hall: Hall): Raid | null {
+    const uid = this.user?.uid;
+    return (uid && this.raids.get(hall.key)?.get(uid)) || null;
+  }
+
+  /** The player starts stealing from a cell of another country (its number in the square around its hall), or stops (cell -1). */
+  setRaid(hall: Hall, cell: number): Promise<void> {
+    const user = this.user;
+    const mine = this.myHall;
+    if (!user || !mine) return Promise.reject(new Error('no country'));
+    const path = `raids/${hall.key}/${user.uid}`;
+    if (cell < 0) return set(ref(db, path), null);
+    return set(ref(db, path), { c: cell, h: mine.key, at: serverTimestamp() });
+  }
+
+  /**
+   * The robbed country's runner gives a thing away: the things left round
+   * its hall, the thing put out for the thief and the time it was taken, in
+   * one write (so nothing is both taken and left).
+   */
+  giveLoot(hall: Hall, thief: string, kind: number, items: Items): Promise<void> {
+    if (!this.runs(hall)) return Promise.reject(new Error('not running'));
+    this.itemsOut.delete(hall.key);
+    const id = push(ref(db, `loot/${thief}`)).key;
+    return update(ref(db), {
+      [`items/${hall.uid}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null,
+      [`loot/${thief}/${id}`]: { k: kind, f: hall.key },
+      [`raids/${hall.key}/${thief}/t`]: serverTimestamp(),
+    });
+  }
+
+  /** The robbed country's runner ends a raid: the cell is bare. */
+  endRaid(hall: Hall, thief: string): Promise<void> {
+    return set(ref(db, `raids/${hall.key}/${thief}`), null);
+  }
+
+  /** The thief's country's runner laid a stolen thing by its town hall: the things there and the loot gone, in one write. */
+  takeLoot(hall: Hall, ids: string[], items: Items): Promise<void> {
+    if (!this.runs(hall)) return Promise.reject(new Error('not running'));
+    this.itemsOut.delete(hall.key);
+    const changes: Record<string, unknown> = { [`items/${hall.uid}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null };
+    for (const id of ids) changes[`loot/${hall.uid}/${id}`] = null;
+    return update(ref(db), changes);
+  }
+
   /** Stores the things (and what grows) waiting to be stored now. */
   flushItems(): void {
     clearTimeout(this.itemsTimer);
@@ -890,6 +942,9 @@ export class Game {
     for (const unsubscribe of this.unsubscribers) unsubscribe();
     this.unsubscribers = [];
     this.hosts.clear();
+    this.raids.clear();
+    this.loot.clear();
+    this.raidsReady = false;
     this.hostTried.clear();
     for (const sub of this.liveSubs.values()) sub.off();
     this.liveSubs.clear();
@@ -1312,6 +1367,46 @@ export class Game {
         },
       ),
       onValue(
+        ref(db, 'raids'),
+        (snapshot) => {
+          this.raids.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [hall, thieves] of Object.entries(value)) {
+            const list = new Map<string, Raid>();
+            for (const [uid, raw] of Object.entries(thieves ?? {})) {
+              const raid = readRaid(raw);
+              if (raid) list.set(uid, raid);
+            }
+            if (list.size) this.raids.set(hall, list);
+          }
+          this.raidsReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Raids are not available:', error);
+          if (this.user === user) {
+            this.raidsReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'loot'),
+        (snapshot) => {
+          this.loot.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, { k?: unknown; f?: unknown }>>;
+          for (const [uid, things] of Object.entries(value)) {
+            const list = new Map<string, Loot>();
+            for (const [id, raw] of Object.entries(things ?? {})) {
+              if (raw && typeof raw.k === 'number' && typeof raw.f === 'string') list.set(id, { kind: raw.k, from: raw.f });
+            }
+            if (list.size) this.loot.set(uid, list);
+          }
+          this.emit();
+        },
+        (error) => console.warn('Stolen things are not available:', error),
+      ),
+      onValue(
         ref(db, 'host'),
         (snapshot) => {
           this.hosts.clear();
@@ -1528,6 +1623,26 @@ export class Game {
 const NO_STAFF: Map<number, number> = new Map();
 /** A chunk of road as stored: null when nothing is left on it. */
 const wayText = (chunk: Uint8Array | undefined) => (chunk && anyWay(chunk) ? encodeChunk(chunk) : null);
+/** A raid on a cell of another country: which cell (its number in the square around the robbed hall), the thief's capital, when it began and when a thing was last taken (server milliseconds). */
+export interface Raid {
+  cell: number;
+  from: string;
+  at: number;
+  last: number;
+}
+
+/** A thing stolen for a player: its kind and the hall it was taken from. */
+export interface Loot {
+  kind: number;
+  from: string;
+}
+
+function readRaid(raw: unknown): Raid | null {
+  const r = raw as { c?: unknown; h?: unknown; at?: unknown; t?: unknown } | null;
+  if (!r || typeof r.c !== 'number' || typeof r.h !== 'string' || typeof r.at !== 'number') return null;
+  return { cell: r.c, from: r.h, at: r.at, last: typeof r.t === 'number' ? r.t : r.at };
+}
+
 const NOT_HEARD = {
   zones: false,
   forest: false,
