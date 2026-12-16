@@ -72,12 +72,13 @@ describe('what lies in ruins', () => {
     // Where the new hall stands: moved aside.
     setThings(items, zoneIndex(old, 1003, 500), STONE, 2);
     // Open ground of the new country: stays.
-    setThings(items, zoneIndex(old, 995, 503), LOG, 4);
+    setThings(items, zoneIndex(old, 995, 503), LOG, 3);
     // Out of the new square (16 cells west of the old hall is 19 of the new): moved to the nearest place where things lay.
     setThings(items, zoneIndex(old, 984, 500), SEED, 3);
     const after = refoundItems(old, items, now, () => true)!;
-    expect(totalOf(after)).toBe(9);
-    expect(thingsOn(after, zoneIndex(now, 995, 503))).toBe(4);
+    expect(totalOf(after)).toBe(8);
+    expect(thingsOn(after, zoneIndex(now, 995, 503))).toBe(3);
+    expect(totalOf(after, LOG)).toBe(3);
     expect(totalOf(after, STONE)).toBe(2);
     expect(totalOf(after, SEED)).toBe(3);
     // Each moved one went to the nearest open cell: next to the hall, and on the west edge of the new country.
@@ -89,7 +90,7 @@ describe('what lies in ruins', () => {
     }
     // Without the land to go by, only where things lay.
     const lay = refoundItems(old, items, now)!;
-    expect(totalOf(lay, LOG)).toBe(4);
+    expect(totalOf(lay, LOG)).toBe(3);
     expect(thingsOn(after, zoneIndex(now, 1003, 500))).toBe(0);
     for (let i = 0; i < ZONE_CELLS; i++) {
       const n = thingsOn(after, i);

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { frontOf } from '../src/buildings';
 import { GRID_COLS, TERRITORY_R2 } from '../src/config';
-import { type Items, kindOn, LOG, noItems, SEED, setThings, STACK, STONE, thingsOn, totalOf, WHEAT } from '../src/items';
+import { type Items, kindOn, LOG, noItems, SEED, setThings, STACK, STONE, STORE_STACK, thingsOn, totalOf, WHEAT } from '../src/items';
 import { type Crops, decodeCrops, GROW_SECONDS, noCrops } from '../src/crops';
 import { type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
 import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
@@ -276,7 +276,7 @@ describe('things on the ground', () => {
     for (let i = 0; i < ZONE_CELLS; i++) {
       const gap = gapTo(mill, i);
       if (gap < 1 || gap > 2 || town0.treesAt(i) > 0 || zones[i] !== 0 || i === door || underHall(...cellAt(i))) continue;
-      setThings(items, i, LOG, STACK - Math.min(left, 1));
+      setThings(items, i, LOG, STORE_STACK - Math.min(left, 1));
       left -= Math.min(left, 1);
     }
     const before = totalOf(items);

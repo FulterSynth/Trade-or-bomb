@@ -1447,7 +1447,7 @@ export class MapRenderer {
             const kind = lying[i * STACK + k];
             let run = 1;
             while (k + run < n && lying[i * STACK + k + run] === kind) run++;
-            items.push({ x, y, kind, count: run, below: k, total: n, cap: onStore ? STORE_STACK : STACK });
+            items.push({ x, y, kind, count: run, below: k, total: n, cap: STORE_STACK });
             k += run;
           }
           continue;

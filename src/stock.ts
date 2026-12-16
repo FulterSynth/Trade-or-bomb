@@ -2,7 +2,7 @@ import { frontOf } from './buildings';
 import { TERRITORY_R2 } from './config';
 import { accepts, FOODS, type Items, itemSpot, KINDS, noItems, STACK, STORE_STACK } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
-import { inputBindOf, type InputBind, quotaCells, type Quotas } from './stores';
+import { inputBindsOf, type InputBind, outBindsOf, quotaCells, type Quotas } from './stores';
 import { type Building, gapTo, isWorkplace, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // Things lying on the ground of a country, per cell (see items.ts), and the
@@ -58,6 +58,9 @@ function scatter(i: number, k: number, salt: number): number {
   return (h >>> 0) / 4294967296;
 }
 
+/** Warehouse filter for drop/carry destinations: 0 or null means any unbound warehouse; a number or Set restricts to those warehouse IDs. */
+export type StoreNeed = number | ReadonlySet<number> | null;
+
 export class Stock {
   /** What lies on each cell, a kind per place (see Items). */
   private lying: Items = noItems();
@@ -75,18 +78,19 @@ export class Stock {
   readonly storeId = new Uint8Array(ZONE_CELLS);
   quotas: Quotas = new Map();
   /**
-   * Working buildings tied to a warehouse (by north-west cell), as stored;
-   * per cell, the warehouse what lies there goes to because it is in the
-   * yard of a working building tied to it (0: any); and the warehouses some
-   * working building is tied to, which take only what comes from their
-   * buildings' yards.
+   * Working buildings tied to warehouses (by north-west cell), as stored;
+   * per building, the set of warehouses it outputs to; per cell, the set of
+   * warehouses what lies there goes to because it is in a bound yard; and the
+   * warehouses some working building is tied to, which take only what comes
+   * from bound buildings' yards.
    */
   binds: Map<number, number> = new Map();
-  readonly bindAt = new Uint8Array(ZONE_CELLS);
+  readonly outBinds = new Map<number, Set<number>>();
+  readonly bindAt: (Set<number> | null)[] = Array.from({ length: ZONE_CELLS }, () => null);
   readonly bound = new Set<number>();
-  /** Input source bound to each built mill or bakery (by north-west cell): warehouse or upstream building. */
-  readonly inputBinds = new Map<number, InputBind>();
-  private readonly inputBuildings = new Map<number, Building>();
+  /** Input sources bound to each built mill or bakery (by north-west cell): warehouses and/or upstream buildings. */
+  readonly inputBinds = new Map<number, InputBind[]>();
+  private readonly inputBuildings = new Map<number, Building[]>();
   /**
    * Whether a warehouse's cell takes things of different kinds together
    * (the server keeps such cells: see items.ts); until then each cell
@@ -355,7 +359,8 @@ export class Stock {
     this.quotas = quotas;
     this.use = null;
     this.binds = binds;
-    this.bindAt.fill(0);
+    this.outBinds.clear();
+    this.bindAt.fill(null);
     this.bound.clear();
     this.inputBinds.clear();
     this.inputBuildings.clear();
@@ -364,79 +369,111 @@ export class Stock {
     const byAnchor = new Map<number, Building>();
     for (const b of buildings) if (!b.planned) byAnchor.set(b.anchor, b);
     for (const b of buildings) {
-      const id = this.bindOf(b);
-      if (!id || b.planned || !there.has(id)) continue;
-      this.bound.add(id);
+      if (!isWorkplace(b.kind) || b.planned) continue;
+      const list = outBindsOf(b.anchor, binds).filter((id) => there.has(id));
+      if (!list.length) continue;
+      const set = new Set(list);
+      this.outBinds.set(b.anchor, set);
+      for (const id of list) this.bound.add(id);
       // Its yard (see yardOf); where two yards meet, the building that comes first keeps the cell.
       for (let dr = b.dr - YARD; dr < b.dr + b.h + YARD; dr++) {
         for (let dc = b.dc - YARD; dc < b.dc + b.w + YARD; dc++) {
           const i = cellIndex(dc, dr);
           if (i < 0 || this.bindAt[i]) continue;
           const gap = gapTo(b, i);
-          if (gap >= 1 && gap <= YARD) this.bindAt[i] = id;
+          if (gap >= 1 && gap <= YARD) this.bindAt[i] = set;
         }
       }
     }
     for (const b of buildings) {
       if (b.planned || (b.kind !== 'mill' && b.kind !== 'bakery')) continue;
-      const inp = inputBindOf(b.anchor, binds);
-      if (!inp) continue;
-      if (inp.kind === 'store') {
-        if (there.has(inp.id)) this.inputBinds.set(b.anchor, inp);
-      } else {
-        const src = byAnchor.get(inp.anchor);
-        const wantKind = b.kind === 'mill' ? 'farm' : 'mill';
-        if (src && src.kind === wantKind) {
-          this.inputBinds.set(b.anchor, inp);
-          this.inputBuildings.set(b.anchor, src);
+      const raw = inputBindsOf(b.anchor, binds);
+      if (!raw.length) continue;
+      const valid: InputBind[] = [];
+      const srcs: Building[] = [];
+      const wantKind = b.kind === 'mill' ? 'farm' : 'mill';
+      for (const inp of raw) {
+        if (inp.kind === 'store') {
+          if (there.has(inp.id)) valid.push(inp);
+        } else {
+          const src = byAnchor.get(inp.anchor);
+          if (src && src.kind === wantKind) {
+            valid.push(inp);
+            srcs.push(src);
+          }
         }
       }
+      if (valid.length) this.inputBinds.set(b.anchor, valid);
+      if (srcs.length) this.inputBuildings.set(b.anchor, srcs);
     }
   }
 
-  /** The warehouse a working building is tied to (0: none). */
+  /** The first warehouse a working building is tied to (0: none). */
   bindOf(b: Building): number {
-    return isWorkplace(b.kind) ? (this.binds.get(b.anchor) ?? 0) : 0;
+    if (!isWorkplace(b.kind)) return 0;
+    const set = this.outBinds.get(b.anchor);
+    if (set?.size) return set.values().next().value ?? 0;
+    return this.binds.get(b.anchor) ?? 0;
   }
 
-  /** The validated input source bound to a mill or bakery, or null when it fetches from anywhere. */
+  /** All warehouses a working building is tied to (empty when unbound). */
+  bindsOf(b: Building): readonly number[] {
+    return isWorkplace(b.kind) && !b.planned ? [...(this.outBinds.get(b.anchor) ?? [])] : [];
+  }
+
+  /** All validated input sources bound to a mill or bakery (empty when it fetches from anywhere). */
+  inputsFrom(b: Building): readonly InputBind[] {
+    return !b.planned ? (this.inputBinds.get(b.anchor) ?? []) : [];
+  }
+
+  /** First validated input source bound to a mill or bakery, or null when it fetches from anywhere. */
   inputFrom(b: Building): InputBind | null {
-    return !b.planned ? (this.inputBinds.get(b.anchor) ?? null) : null;
+    return this.inputsFrom(b)[0] ?? null;
   }
 
-  /** Whether cell `i` is an allowed input source for workshop `b` (respecting its input bind, if any). */
+  /** Whether cell `i` is an allowed input source for workshop `b` (respecting all its input binds, if any). */
   fromInput(b: Building, i: number): boolean {
-    const inp = this.inputBinds.get(b.anchor);
-    if (!inp) return true;
-    if (inp.kind === 'store') return this.ground[i] === STORE_GROUND && this.storeId[i] === inp.id;
-    const src = this.inputBuildings.get(b.anchor);
-    if (!src) return true;
-    if (this.inYard(src, i)) return true;
-    const outStore = this.needFrom(src);
-    return outStore > 0 && this.ground[i] === STORE_GROUND && this.storeId[i] === outStore;
+    const list = this.inputBinds.get(b.anchor);
+    if (!list?.length) return true;
+    const srcs = this.inputBuildings.get(b.anchor);
+    for (const inp of list) {
+      if (inp.kind === 'store') {
+        if (this.ground[i] === STORE_GROUND && this.storeId[i] === inp.id) return true;
+      } else {
+        const src = srcs?.find((s) => s.anchor === inp.anchor);
+        if (!src) continue;
+        if (this.inYard(src, i)) return true;
+        const outSet = this.outBinds.get(src.anchor);
+        if (outSet?.size && this.ground[i] === STORE_GROUND && outSet.has(this.storeId[i])) return true;
+      }
+    }
+    return false;
   }
 
   /**
    * Whether cell `i` may take a thing that comes from where things go to
-   * warehouse `need` (0: any): open ground always; a warehouse tied to a
-   * working building only what comes from its yard, and a thing from such a
-   * yard only that warehouse.
+   * warehouse(s) `need` (0/null: any): open ground always; a warehouse tied to
+   * working buildings only what comes from their yards, and a thing from such
+   * a yard only its bound warehouses.
    */
-  admits(i: number, need: number): boolean {
+  admits(i: number, need: StoreNeed): boolean {
     if (this.ground[i] !== STORE_GROUND) return true;
     const id = this.storeId[i];
-    return need ? id === need : !this.bound.has(id);
+    if (need instanceof Set) return need.size ? need.has(id) : !this.bound.has(id);
+    if (typeof need === 'number' && need > 0) return id === need;
+    return !this.bound.has(id);
   }
 
-  /** The warehouse a thing lying on cell `from` goes to (0: any; -1 or a cell outside every tied yard: any). */
-  needOf(from: number): number {
-    return from >= 0 ? this.bindAt[from] : 0;
+  /** The warehouse(s) a thing lying on cell `from` goes to (null: any). */
+  needOf(from: number): ReadonlySet<number> | null {
+    return from >= 0 ? this.bindAt[from] : null;
   }
 
-  /** The warehouse what a working building makes goes to: the one it is tied to, while that stands (0: any). */
-  needFrom(b: Building): number {
-    const id = this.bindOf(b);
-    return id && !b.planned && this.bound.has(id) ? id : 0;
+  /** The warehouse(s) what a working building makes goes to: those it is tied to, while they stand (null: any). */
+  needFrom(b: Building): ReadonlySet<number> | null {
+    if (!isWorkplace(b.kind) || b.planned) return null;
+    const set = this.outBinds.get(b.anchor);
+    return set?.size ? set : null;
   }
 
   /** What a warehouse holds now (counting what is on its way there). */
@@ -506,9 +543,40 @@ export class Stock {
     return own + Math.max(0, use.cells * STORE_STACK - taken);
   }
 
-  /** Maximum items cell `i` holds: STORE_STACK (3) on a warehouse cell, STACK (9) on open ground. */
-  private cap(i: number): number {
-    return this.ground[i] === STORE_GROUND ? STORE_STACK : STACK;
+  /** Maximum items cell `i` holds: STORE_STACK (3) on both warehouses and open ground. */
+  private cap(_i: number): number {
+    return STORE_STACK;
+  }
+
+  /**
+   * Splits any legacy cell holding more than STORE_STACK items into nearby cells
+   * of the same warehouse (if on warehouse ground) or nearby open ground, without
+   * losing items. Returns true when any item moved.
+   */
+  rebalance(trees: (i: number) => number): boolean {
+    let moved = false;
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (this.counts[i] <= STORE_STACK || this.ground[i] === SITE_GROUND) continue;
+      const [mx, my] = middle(i);
+      const isStore = this.ground[i] === STORE_GROUND;
+      const sid = this.storeId[i];
+      while (this.counts[i] > STORE_STACK) {
+        const k = this.counts[i] - 1;
+        const kind = this.lying[i * STACK + k];
+        let to = -1;
+        if (isStore && sid) {
+          to = this.nearest(mx, my, kind, trees, (j) => j !== i && this.ground[j] === STORE_GROUND && this.storeId[j] === sid, 1.2);
+        }
+        if (to < 0) {
+          to = this.nearest(mx, my, kind, trees, (j) => j !== i && this.ground[j] === OPEN_GROUND, 0.8);
+        }
+        if (to < 0) break;
+        this.removeAt(i, k);
+        this.put(to, kind);
+        moved = true;
+      }
+    }
+    return moved;
   }
 
   count(i: number): number {
@@ -708,7 +776,7 @@ export class Stock {
   private takesShoved(i: number, kind: number, trees: (i: number) => number): boolean {
     if (this.ground[i] !== OPEN_GROUND || this.incoming[i] || trees(i) > 0) return false;
     const has = this.counts[i];
-    return !has || (has < STACK && this.amount(i, kind) === has);
+    return !has || (has < STORE_STACK && this.amount(i, kind) === has);
   }
 
   /** Lets go of every place held and every thing someone was coming for. */
@@ -789,7 +857,7 @@ export class Stock {
   }
 
   /** Where something put down near (x, y) goes: the nearest open place, a warehouse's ground a little before the rest. */
-  dropNear(x: number, y: number, kind: number, trees: (i: number) => number, accept: (i: number) => boolean = () => true, need = 0): number {
+  dropNear(x: number, y: number, kind: number, trees: (i: number) => number, accept: (i: number) => boolean = () => true, need: StoreNeed = null): number {
     let best = -1;
     let bestScore = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
@@ -806,7 +874,7 @@ export class Stock {
   }
 
   /** A warehouse's cell that takes one more thing of `kind`, nearest (x, y); -1 when every warehouse is full (or there is none). */
-  storeNear(x: number, y: number, kind: number, trees: (i: number) => number, need = 0): number {
+  storeNear(x: number, y: number, kind: number, trees: (i: number) => number, need: StoreNeed = null): number {
     return this.nearest(x, y, kind, trees, (i) => this.ground[i] === STORE_GROUND && this.admits(i, need), 1.2);
   }
 

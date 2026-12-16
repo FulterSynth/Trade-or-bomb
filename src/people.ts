@@ -29,7 +29,7 @@ import {
   PLANTS,
   unitsOf,
 } from './crops';
-import { accepts, amountOn, decodeItems, FISH, FOODS, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { accepts, amountOn, decodeItems, FISH, FOODS, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { copyGrove, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, noGrove, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -992,6 +992,7 @@ export class Town {
     this.homes = layout.buildings.filter((b) => b.kind === 'home');
     this.shops = layout.buildings.filter((b) => b.kind === 'shop');
     this.stock.lay(zones, (i) => this.flat[i] === 1, doorCells(layout, this.ground.door.cell));
+    if (this.owner && this.stock.rebalance(this.blockFn)) this.itemsDirty = true;
     this.sown = [];
     this.fields = new Map();
     for (const b of layout.buildings) if (b.kind === 'farm' && !b.planned) this.fields.set(b.anchor, []);
@@ -1274,6 +1275,7 @@ export class Town {
     // (Someone else's country while its owner is in the game: the things come with what their browser shows, see showLive.)
     this.lastItems = items;
     this.stock.items = items ? items.slice() : noItems();
+    if (this.owner && this.stock.rebalance(this.blockFn)) this.itemsDirty = true;
     this.groundStale = true;
   }
 
@@ -1577,7 +1579,7 @@ export class Town {
   stores(): { kept: number[]; loose: number[]; sites: number[]; room: number } {
     const { kept, loose, sites } = this.stock.totals();
     let room = 0;
-    for (let i = 0; i < ZONE_CELLS; i++) if (this.stock.ground[i] === STORE_GROUND && !this.treesAt(i)) room += STACK - this.stock.count(i);
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.stock.ground[i] === STORE_GROUND && !this.treesAt(i)) room += Math.max(0, STORE_STACK - this.stock.count(i));
     return { kept, loose, sites, room };
   }
 

@@ -253,15 +253,19 @@ describe('things of several kinds on a cell', () => {
 
   it('builders fetch the logs and the stone for a farm from one cell holding both', () => {
     let zones = applyFarm(null, hall, 990, 502, true, code)!;
-    zones = store(995, 506, 995, 506, zones);
+    zones = store(995, 506, 997, 506, zones);
     const cell = at(995, 506);
     const items = noItems();
-    items.set([LOG, LOG, LOG, LOG, STONE, STONE, STONE], cell * STACK);
+    // Mixed cell holds 1 log + 2 stone (3 items max); remaining logs on adjacent warehouse cells.
+    items.set([LOG, STONE, STONE], cell * STACK);
+    items.set([LOG, LOG, LOG], at(996, 506) * STACK);
+    items.set([STONE], at(997, 506) * STACK);
     const { town, state } = liveTown(zones, { build: 2 }, items, true);
     run(town, T0, 400);
     expect(layoutOf(state.zones).buildings.find((b) => b.kind === 'farm')?.planned).toBe(false);
-    // One stone is left, where it was.
-    expect(kindsOn(state.items, cell)).toEqual([{ kind: STONE, n: 1 }]);
+    // All 4 logs and 2 stones used; 1 stone left.
+    expect(totalOf(state.items, LOG)).toBe(0);
+    expect(totalOf(state.items, STONE)).toBe(1);
     for (const i of footprint(at(990, 502), 3, 2)!) expect(thingsOn(state.items, i)).toBe(0);
   });
 

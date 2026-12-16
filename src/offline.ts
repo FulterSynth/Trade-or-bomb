@@ -44,7 +44,7 @@ import {
 } from './folk';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
-import { doorCells, Stock, STORE_GROUND } from './stock';
+import { doorCells, Stock, STORE_GROUND, type StoreNeed } from './stock';
 import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
 import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
@@ -701,7 +701,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return Math.max(0, r - heldRoom[i]);
   };
   /** Drop cell near `(x, y)` that still has unreserved space. */
-  const dropSpot = (x: number, y: number, kind: number, ok?: (i: number) => boolean, need = 0): number =>
+  const dropSpot = (x: number, y: number, kind: number, ok?: (i: number) => boolean, need: StoreNeed = null): number =>
     stock.dropNear(x, y, kind, blocks, (i) => availRoom(i, kind) > 0 && (!ok || ok(i)), need);
   /** Yard cell of building `b` with unreserved space for `kind`. */
   const yardSpot = (b: Building, kind: number): number => {
@@ -2116,11 +2116,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const blocked = new Set<number>();
   for (const b of layout.buildings) {
     if (!isWorkplace(b.kind) || b.planned) continue;
-    const id = stock.needFrom(b);
-    if (!id || blocked.has(id)) continue;
+    const need = stock.needFrom(b);
+    if (!need?.size) continue;
     const outKind = b.kind === 'sawmill' ? LOG : b.kind === 'farm' ? WHEAT : WORKSHOP_OUTPUT[b.kind];
-    const hasStoreSpace = stores.some((s) => stock.storeId[s] === id && stock.room(s, outKind, 0) > 0);
-    if (!hasStoreSpace && yardSpot(b, outKind) < 0) blocked.add(id);
+    const hasStoreSpace = stores.some((s) => need.has(stock.storeId[s]) && stock.room(s, outKind, 0) > 0);
+    if (!hasStoreSpace && yardSpot(b, outKind) < 0) for (const id of need) blocked.add(id);
   }
   report.blockedStores = [...blocked].sort((x, y) => x - y);
   away.onProgress?.(1);

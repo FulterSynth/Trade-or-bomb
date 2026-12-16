@@ -1,10 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { FLOUR, LOG, type Items, noItems, setThings, STACK, STONE, thingsOn, totalOf, WHEAT } from '../src/items';
+import { FLOUR, LOG, type Items, noItems, setThings, STACK, STONE, STORE_STACK, thingsOn, totalOf, WHEAT } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { Stock } from '../src/stock';
-import { applyInputBind, decodeStores, inputBindChanges, inputBindOf, MAX_STORES, NO_STORES, storeIds } from '../src/stores';
+import {
+  applyInputBind,
+  decodeStores,
+  diffBindChanges,
+  inputBindChanges,
+  inputBindOf,
+  inputBindsOf,
+  MAX_STORES,
+  NO_STORES,
+  outBindsOf,
+  setInputBindsInMap,
+  setOutBindsInMap,
+  storeIds,
+} from '../src/stores';
 import { applySawmill, applyWorkshop, applyZones, layoutOf, MILL, SAWMILL, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 
 // A working building tied to a warehouse: what lies in its yard is carried
@@ -72,9 +85,9 @@ describe('a working building tied to a warehouse', () => {
     const b = layoutOf(zones).buildings.find((x) => x.anchor === mill)!;
     stock.layStores(ids, new Map(), new Map([[mill, ids[far[0]]]]), layoutOf(zones).buildings);
     const yard = at(990, 498);
-    expect(stock.needOf(yard)).toBe(ids[far[0]]);
-    expect(stock.needOf(at(1000, 510))).toBe(0);
-    expect(stock.needFrom(b)).toBe(ids[far[0]]);
+    expect(stock.needOf(yard)).toEqual(new Set([ids[far[0]]]));
+    expect(stock.needOf(at(1000, 510))).toBeNull();
+    expect(stock.needFrom(b)).toEqual(new Set([ids[far[0]]]));
     // The far warehouse takes from the yard only; the near one anything but.
     expect(stock.admits(far[0], stock.needOf(yard))).toBe(true);
     expect(stock.admits(at(1003, 500), stock.needOf(yard))).toBe(false);
@@ -82,7 +95,7 @@ describe('a working building tied to a warehouse', () => {
     expect(stock.admits(at(1003, 500), 0)).toBe(true);
     // A tie to a warehouse that is not there counts for nothing.
     stock.layStores(ids, new Map(), new Map([[mill, 9]]), layoutOf(zones).buildings);
-    expect(stock.needOf(yard)).toBe(0);
+    expect(stock.needOf(yard)).toBeNull();
     expect(stock.admits(far[0], 0)).toBe(true);
   });
 
@@ -267,5 +280,94 @@ describe('a working building tied to a warehouse', () => {
       600,
     );
     expect(after.report.blockedStores).toContain(storeId);
+  });
+
+  it('encodes and decodes multiple output warehouses and multiple input sources within RTDB 1..35 rules', () => {
+    const millAnchor = at(995, 495);
+    const farm1 = at(990, 495);
+    const farm2 = at(990, 502);
+    const binds = new Map<number, number>();
+    expect(setOutBindsInMap(binds, millAnchor, [1, 2, 5])).toBe(true);
+    expect(
+      setInputBindsInMap(binds, millAnchor, [
+        { kind: 'building', anchor: farm1 },
+        { kind: 'building', anchor: farm2 },
+        { kind: 'store', id: 3 },
+      ]),
+    ).toBe(true);
+
+    // Every encoded slot must satisfy Firebase RTDB rules: key a0..a1088, int value 1..35.
+    const diff = diffBindChanges('stores/u/h/b', null, binds);
+    const rawObj: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(diff)) {
+      const slot = k.split('/').pop()!;
+      expect(slot).toMatch(/^a(0|[1-9][0-9]*)$/);
+      expect(typeof v).toBe('number');
+      expect(Number.isInteger(v)).toBe(true);
+      expect(v as number).toBeGreaterThanOrEqual(1);
+      expect(v as number).toBeLessThanOrEqual(MAX_STORES);
+      rawObj[slot] = v;
+    }
+
+    const decoded = decodeStores({ b: rawObj }).binds;
+    expect(outBindsOf(millAnchor, decoded)).toEqual([1, 2, 5]);
+    expect(inputBindsOf(millAnchor, decoded)).toEqual([
+      { kind: 'building', anchor: farm1 },
+      { kind: 'building', anchor: farm2 },
+      { kind: 'store', id: 3 },
+    ]);
+  });
+
+  it('spills over to a second bound warehouse when the first bound warehouse is full', () => {
+    const { zones, mill, near, far } = town0();
+    const ids = storeIds(zones, null);
+    const s1 = ids[near[0]];
+    const s2 = ids[far[0]];
+    const binds = new Map<number, number>();
+    setOutBindsInMap(binds, mill, [s1, s2]);
+
+    const items = noItems();
+    // Fill every cell of warehouse s1 to STORE_STACK (3) with stone, and put 2 logs in the sawmill yard.
+    for (const c of near) setThings(items, c, STONE, STORE_STACK);
+    setThings(items, at(990, 498), LOG, 2);
+
+    const after = catchUp(
+      {
+        zones,
+        felled: null,
+        items,
+        staff: new Map(),
+        jobs: { transport: 2, work: 0 },
+        people: 2,
+        seed: 1,
+        grown: new Uint8Array(ZONE_CELLS),
+        flat: (i) => i >= 0,
+        door: cellIndex(0, 2),
+        stores: { ids, quotas: new Map(), binds },
+      },
+      1800,
+    );
+    // Warehouse s1 was full, so carriers carried the sawmill's logs into warehouse s2.
+    expect(far.reduce((n, i) => n + thingsOn(after.items, i), 0)).toBe(2);
+    expect(after.report.blockedStores).toEqual([]);
+  });
+
+  it('splits legacy 9-item piles into 3-item piles on rebalance without losing items', () => {
+    const { zones, near } = town0();
+    const ids = storeIds(zones, null);
+    const stock = new Stock();
+    stock.lay(zones, () => true, []);
+    stock.layStores(ids, new Map(), new Map(), layoutOf(zones).buildings);
+    const items = noItems();
+    // Legacy save: 9 logs on a single warehouse cell.
+    setThings(items, near[0], LOG, STACK);
+    stock.items = items;
+    expect(stock.rebalance(() => 0)).toBe(true);
+    expect(totalOf(stock.items, LOG)).toBe(9);
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      expect(stock.count(i)).toBeLessThanOrEqual(STORE_STACK);
+    }
+    // Warehouse fills to capacity (near.length × 3), overflow spills onto nearby open ground with zero items lost.
+    expect(near.reduce((n, i) => n + stock.count(i), 0)).toBe(near.length * STORE_STACK);
   });
 });

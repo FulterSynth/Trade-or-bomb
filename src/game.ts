@@ -13,7 +13,19 @@ import { emailToNick } from './nick';
 import { abandonedFall, isDoomed } from './ruins';
 import { refoundItems } from './salvage';
 import type { CaughtUp } from './offline';
-import { bindKey, decodeStores, encodeStoreCells, inputBindChanges, inputBindOf, type InputBind, kindKey, oldKindKey, type StoreData, storeKey } from './stores';
+import {
+  decodeStores,
+  diffBindChanges,
+  encodeStoreCells,
+  type InputBind,
+  kindKey,
+  oldKindKey,
+  pruneBindsInMap,
+  setInputBindsInMap,
+  setOutBindsInMap,
+  type StoreData,
+  storeKey,
+} from './stores';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
 import { decodeZones, encodeZones, kindChar, layoutOf, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -804,25 +816,22 @@ export class Game {
       [`${base}/cells`]: storeIds.some((v) => v !== 0) ? encodeStoreCells(storeIds) : null,
     };
     for (const id of gone) changes[`${base}/q/${storeKey(id)}`] = null;
-    // Working buildings tied to a warehouse no longer there are tied to none (preserving encoded 2×2 workshop input binds).
+    // Working buildings tied to a warehouse or building no longer there are pruned cleanly (preserving multi-links).
     if (this.bindReady) {
       const binds = this.storesOf(hall)?.binds;
       if (binds?.size) {
         const buildings = layoutOf(grid).buildings;
-        const inputSlots = new Set<number>();
+        const validStores = new Set<number>();
+        for (let i = 0; i < storeIds.length; i++) if (storeIds[i]) validStores.add(storeIds[i]);
+        const validBuildings = new Set<number>();
+        const workshops: number[] = [];
         for (const b of buildings) {
-          if (b.kind !== 'mill' && b.kind !== 'bakery') continue;
-          for (const c of b.cells) if (c !== b.anchor) inputSlots.add(c);
-          const inp = inputBindOf(b.anchor, binds);
-          if ((inp?.kind === 'store' && gone.includes(inp.id)) || (inp?.kind === 'building' && !buildings.some((x) => x.anchor === inp.anchor))) {
-            Object.assign(changes, inputBindChanges(`${base}/b`, b.anchor, null));
-          }
+          validBuildings.add(b.anchor);
+          if (b.kind === 'mill' || b.kind === 'bakery') workshops.push(b.anchor);
         }
-        if (gone.length) {
-          for (const [slot, id] of binds) {
-            if (!inputSlots.has(slot) && gone.includes(id)) changes[`${base}/b/${bindKey(slot)}`] = null;
-          }
-        }
+        const next = new Map(binds);
+        pruneBindsInMap(next, validStores, validBuildings, workshops);
+        Object.assign(changes, diffBindChanges(`${base}/b`, binds, next));
       }
     }
     await update(ref(db), changes);
@@ -849,29 +858,48 @@ export class Game {
 
   /**
    * Ties one of the player's working buildings (by its north-west cell) to
-   * one of their warehouses, or to none (0): what lies in its yard is then
-   * carried only there. `ids`: which warehouse each cell belongs to, to store
-   * with it when that was never stored (so the numbers stay put).
+   * one of their warehouses, or to none (0).
    */
   async setBind(hall: Hall, anchor: number, store: number, ids?: Uint8Array): Promise<void> {
+    return this.setOutBinds(hall, anchor, store > 0 ? [store] : [], ids);
+  }
+
+  /**
+   * Sets the full list of warehouses that a working building carries its output to.
+   */
+  async setOutBinds(hall: Hall, anchor: number, stores: readonly number[], ids?: Uint8Array): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
     const base = `stores/${user.uid}/${hall.key}`;
-    const changes: Record<string, unknown> = { [`${base}/b/${bindKey(anchor)}`]: store > 0 ? store : null };
-    if (store > 0 && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
+    const prev = this.storesOf(hall)?.binds;
+    const next = new Map(prev ?? []);
+    if (!setOutBindsInMap(next, anchor, stores)) throw new Error('Too many logistics links');
+    const changes: Record<string, unknown> = diffBindChanges(`${base}/b`, prev, next);
+    if (stores.length && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
+    if (!Object.keys(changes).length) return;
     await update(ref(db), changes);
   }
 
   /**
-   * Ties where a mill or a bakery fetches its raw material from (a warehouse,
-   * an upstream farm/mill, or null to fetch from anywhere).
+   * Ties where a mill or a bakery fetches its raw material from (single bind wrapper).
    */
   async setInputBind(hall: Hall, anchor: number, bind: InputBind | null, ids?: Uint8Array): Promise<void> {
+    return this.setInputBinds(hall, anchor, bind ? [bind] : [], ids);
+  }
+
+  /**
+   * Sets the full list of input sources (warehouses and/or upstream buildings) for a mill or bakery.
+   */
+  async setInputBinds(hall: Hall, anchor: number, inputs: readonly InputBind[], ids?: Uint8Array): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
     const base = `stores/${user.uid}/${hall.key}`;
-    const changes: Record<string, unknown> = inputBindChanges(`${base}/b`, anchor, bind);
-    if (bind?.kind === 'store' && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
+    const prev = this.storesOf(hall)?.binds;
+    const next = new Map(prev ?? []);
+    if (!setInputBindsInMap(next, anchor, inputs)) throw new Error('Too many logistics links');
+    const changes: Record<string, unknown> = diffBindChanges(`${base}/b`, prev, next);
+    if (inputs.some((x) => x.kind === 'store') && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
+    if (!Object.keys(changes).length) return;
     await update(ref(db), changes);
   }
 

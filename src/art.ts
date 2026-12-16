@@ -1,6 +1,6 @@
 import { bedOf, farmBox, HALL_TABLE, homeBox, type Point, portBox, SAWMILL_BOX, TABLE_RADIUS } from './buildings';
 import { hexToRgb } from './colors';
-import { BREAD, FISH, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STACK, STONE, WHEAT } from './items';
+import { BREAD, FISH, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -2273,7 +2273,7 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
       for (const it of cells) {
         if (lookOf(it.kind) !== look) continue;
         const total = it.total ?? it.count;
-        const cap = it.cap ?? STACK;
+        const cap = it.cap ?? STORE_STACK;
         const h = (0.2 + 0.5 * Math.min(1, total / cap)) * u;
         const bottom = it.y + 0.8 * u - (h * (it.below ?? 0)) / total;
         blocks.rect(it.x + 0.2 * u, bottom - (h * it.count) / total, 0.6 * u, (h * it.count) / total);
