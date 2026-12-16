@@ -9,6 +9,7 @@ import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSi
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
+import { decodeLooks, encodeLooks, type Looks } from './looks';
 import { emailToNick } from './nick';
 import { abandonedFall, isDoomed } from './ruins';
 import { refoundItems } from './salvage';
@@ -98,6 +99,10 @@ export class Game {
    * with zones are published; the rest of the game works without them.
    */
   zonesReady = false;
+  /** What each hall's buildings and homes are (to be) built of (see looks.ts), by `<owner uid>/<hall key>`, and whether the rules let players keep it (until then everything is built of any logs and stone, as before). */
+  readonly looks = new Map<string, Looks>();
+  private looksTexts = new Map<string, string>();
+  looksReady = false;
   /** Trees felled on each cell of a hall's square, by `<owner uid>/<hall key>`. */
   readonly forest = new Map<string, Uint8Array>();
   private forestTexts = new Map<string, string>();
@@ -306,6 +311,37 @@ export class Game {
   /** A hall's zones, if its owner has marked any. */
   zonesOf(hall: Hall): ZoneGrid | null {
     return this.zones.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /** What a hall's buildings and homes are (to be) built of: undefined where the server keeps none, null where nothing was picked. */
+  looksOf(hall: Hall): Looks | null | undefined {
+    if (!this.looksReady) return undefined;
+    return this.looks.get(`${hall.uid}/${hall.key}`) ?? null;
+  }
+
+  /**
+   * Stores what cells of one of the player's own halls are to be built of
+   * (see looks.ts): `cells` at material `material`. Does nothing where the
+   * server keeps no materials.
+   */
+  async saveLooks(hall: Hall, cells: number[], material: number): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.looksReady || !cells.length) return;
+    const looks = (this.looksOf(hall) ?? new Uint8Array(ZONE_CELLS)).slice();
+    let changed = false;
+    for (const i of cells) {
+      if (i < 0 || i >= ZONE_CELLS || looks[i] === material) continue;
+      looks[i] = material;
+      changed = true;
+    }
+    if (!changed) return;
+    const id = `${hall.uid}/${hall.key}`;
+    const text = encodeLooks(looks);
+    // Shown at once, before the server answers.
+    this.looks.set(id, looks);
+    if (text) this.looksTexts.set(id, text);
+    this.emit();
+    await set(ref(db, `looks/${user.uid}/${hall.key}`), text);
   }
 
   /** How many trees were felled on each cell of a hall's square, if any were. */
@@ -952,6 +988,7 @@ export class Game {
     if (ruin?.uid === user.uid) {
       const parts = ['zones', 'forest', 'stone', 'grove', 'folk', 'staff', 'clock', 'crops', 'stores', 'gather', 'ways'];
       if (this.mealsReady) parts.push('meals');
+      if (this.looksReady) parts.push('looks');
       for (const part of parts) changes[`${part}/${user.uid}/${key}`] = null;
       // The things go where they lay on the new country's ground, stored once it stands (a hall in ruins keeps its things as they are).
       if (this.heard.items) {
@@ -981,6 +1018,7 @@ export class Game {
   async wipe(): Promise<void> {
     const all: Record<string, null> = { halls: null, countries: null };
     if (this.zonesReady) all.zones = null;
+    if (this.looksReady) all.looks = null;
     if (this.forestReady) all.forest = null;
     if (this.stoneReady) all.stone = null;
     if (this.groveReady) all.grove = null;
@@ -1028,6 +1066,9 @@ export class Game {
     this.zones.clear();
     this.zoneTexts.clear();
     this.zonesReady = false;
+    this.looks.clear();
+    this.looksTexts.clear();
+    this.looksReady = false;
     this.forest.clear();
     this.forestTexts.clear();
     this.stone.clear();
@@ -1149,6 +1190,36 @@ export class Game {
           if (this.user === user) {
             this.zonesReady = false;
             this.heard.zones = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Rules that let this be read keep what buildings are built of.
+        ref(db, 'looks'),
+        (snapshot) => {
+          const before = new Map(this.looks);
+          const texts = new Map<string, string>();
+          this.looks.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, text] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const old = before.get(id);
+              const looks = old && this.looksTexts.get(id) === text ? old : decodeLooks(text);
+              if (!looks) continue;
+              this.looks.set(id, looks);
+              texts.set(id, text as string);
+            }
+          }
+          this.looksTexts = texts;
+          this.looksReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Building materials are not available:', error);
+          if (this.user === user) {
+            this.looksReady = false;
             this.emit();
           }
         },

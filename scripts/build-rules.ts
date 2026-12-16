@@ -255,6 +255,20 @@ const rules = {
         },
       },
     },
+    // looks/<uid>/<hall key>: per cell of the square around the hall, what is
+    // (to be) built there of ('0' any logs and stone, '1'-'3' oak, fir or palm
+    // logs, '4' stone, '5' sandstone): at the north-west cell of a farm,
+    // sawmill, mill, bakery or port, and on residential plots (see looks.ts).
+    looks: {
+      '.read': 'auth != null',
+      '.write': `${admin} && !newData.exists()`,
+      $uid: {
+        $hall: {
+          '.write': ownHall,
+          '.validate': square('0-5'),
+        },
+      },
+    },
     // forest/<uid>/<hall key>: per cell of the square around the hall, how many
     // of its trees were felled ('0'-'4'), by builders, farm hands, sawmill
     // workers and gatherers; then, once any were felled there, the same for each

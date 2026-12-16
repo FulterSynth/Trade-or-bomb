@@ -1,5 +1,6 @@
 import { planHomes } from './homes';
 import { ANY_STONE, WOOD, WOODS } from './items';
+import { MATERIAL_ITEMS, materialAt, type Looks } from './looks';
 import { cellAt } from './routes';
 import { BUILD_CELL, BUILD_ROAD, MAX_CREW, SOW_FIELD, TILL_FIELD } from './work';
 import {
@@ -69,17 +70,23 @@ export const COSTS: Record<WorkKind, [number, number][]> = {
   ],
 };
 
-/** What a building of a kind and size takes to build: kinds of things and how many (nothing for road, fields and ground to clear). */
-export function costOf(kind: SiteKind, w: number, h: number): [number, number][] {
-  if (kind === 'home') return [[WOOD, w * h]];
-  return isWorkplace(kind) ? COSTS[kind] : [];
+/**
+ * What a building of a kind and size takes to build: kinds of things and
+ * how many (nothing for road, fields and ground to clear). Built of one
+ * material (see looks.ts) it takes as many things, all of that material.
+ */
+export function costOf(kind: SiteKind, w: number, h: number, material = 0): [number, number][] {
+  const cost: [number, number][] = kind === 'home' ? [[WOOD, w * h]] : isWorkplace(kind) ? COSTS[kind] : [];
+  const item = MATERIAL_ITEMS[material] ?? 0;
+  if (!item || !cost.length) return cost;
+  return [[item, cost.reduce((n, [, k]) => n + k, 0)]];
 }
 
 /** Per cell of a building (its cells row by row from its north-west one), the thing its builders bring there, one a cell (0: none). */
-export function materialsOf(kind: SiteKind, w: number, h: number): number[] {
+export function materialsOf(kind: SiteKind, w: number, h: number, material = 0): number[] {
   const out: number[] = new Array(w * h).fill(0);
   let k = 0;
-  for (const [item, n] of costOf(kind, w, h)) for (let j = 0; j < n && k < out.length; j++) out[k++] = item;
+  for (const [item, n] of costOf(kind, w, h, material)) for (let j = 0; j < n && k < out.length; j++) out[k++] = item;
   return out;
 }
 
@@ -102,6 +109,8 @@ export interface SitePlan {
   cells: number[];
   /** Per cell of `cells`, what its builders bring there before they build (0: nothing; empty for work that takes nothing). */
   need: number[];
+  /** A home or a working building: the material it is built of (see looks.ts; 0 any). */
+  material?: number;
   /** Things lying on its cells stay there: a warehouse's ground is cleared of its trees only, since things lie there to be kept. */
   keepThings?: boolean;
 }
@@ -132,13 +141,16 @@ export function planSites(
   trees: (i: number) => number,
   seed: number,
   going: { anchor: number; w: number; h: number; progress: number }[] = [],
+  looks: Looks | null = null,
 ): SitePlan[] {
   const out: SitePlan[] = [];
   const add = (kind: SiteKind, anchor: number, w: number, h: number, seconds: number, room: number, farm = -1) => {
     const [dc, dr] = cellAt(anchor);
     const cells = footprint(anchor, w, h) ?? [anchor];
-    const things = kind === 'home' || isWorkplace(kind) ? materialsOf(kind, w, h) : [];
-    out.push({ kind, anchor, dc, dr, w, h, seconds, room, farm, cells, need: things.length === cells.length ? things : [] });
+    const built = kind === 'home' || isWorkplace(kind);
+    const material = built ? materialAt(looks, anchor) : 0;
+    const things = built ? materialsOf(kind, w, h, material) : [];
+    out.push({ kind, anchor, dc, dr, w, h, seconds, room, farm, cells, need: things.length === cells.length ? things : [], ...(material ? { material } : {}) });
   };
   for (const b of layout.buildings) {
     if (isWorkplace(b.kind) && b.planned) add(b.kind, b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));

@@ -179,6 +179,8 @@ export interface Away {
   woodAt?: (dc: number, dr: number, k: number) => number;
   stoneAt?: (dc: number, dr: number, k: number) => number;
   mixed?: boolean;
+  /** What its buildings and homes are (to be) built of (see looks.ts). */
+  looks?: Uint8Array | null;
   grove?: Grove | null;
   dug?: Uint8Array | null;
   folk?: Folk | null;
@@ -787,7 +789,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const going = sites
       .filter((s) => s.kind === 'home' && (built.has(siteKey(s.kind, s.anchor, s.w, s.h)) || s.need.some((kind, k) => kind > 0 && stock.amount(s.cells[k], kind) > 0)))
       .map((s) => ({ ...s, progress: (built.get(siteKey(s.kind, s.anchor, s.w, s.h)) ?? 0) / s.seconds }));
-    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going);
+    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null);
     stock.laySites(sites);
     sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door));
     siteByKey.clear();

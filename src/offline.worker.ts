@@ -41,6 +41,7 @@ export interface WorkerAway {
   mined?: Uint8Array | null;
   reach?: Uint8Array | null;
   mixed?: boolean;
+  looks?: Uint8Array | null;
   grove?: Grove | null;
   dug?: Uint8Array | null;
   folk?: Folk | null;
@@ -115,6 +116,7 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
       return stoneOf(col, row, codeOf(dc, dr), Math.max(0, k));
     },
     mixed: w.mixed,
+    looks: w.looks ?? null,
     grove: w.grove,
     dug: w.dug,
     folk: w.folk,

@@ -122,6 +122,8 @@ export interface HallDraw {
   /** Inner colour: the border's inner side, the faint fill, the dome, the flag's lower half. */
   inner: Rgb;
   zones: ZoneGrid | null;
+  /** What its buildings and homes are built of (see looks.ts), if anything was picked. */
+  looks?: Uint8Array | null;
   /** Its land where an older neighbour has part of its territory (see territory.ts landMask); null or left out for the whole disc. */
   land?: Uint8Array | null;
   /** How many trees were felled on each cell of the hall's square (ZONE_CELLS), if any were. */
@@ -1482,10 +1484,11 @@ export class MapRenderer {
       const col = hall.col + b.dc;
       const row = hall.row + b.dr;
       const progress = b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1;
-      if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, seed: cellHash(col, row) });
-      else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress });
-      else if (b.kind === 'sawmill') mills.push({ x, y, progress });
-      else workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress });
+      const material = hall.looks && b.anchor < hall.looks.length ? hall.looks[b.anchor] : 0;
+      if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, seed: cellHash(col, row) });
+      else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress, material });
+      else if (b.kind === 'sawmill') mills.push({ x, y, progress, material });
+      else workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material });
     }
     const sites: HomeSiteSpot[] = [];
     for (const site of view?.homeSites ?? []) {
