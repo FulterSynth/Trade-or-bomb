@@ -24,6 +24,7 @@ import {
   type Post,
   Sim,
   SOW_FIELD,
+  stewardCount,
   TILL_FIELD,
   type Town,
   type TownData,
@@ -31,6 +32,9 @@ import {
   TRANSPORT,
   WORKERS,
 } from './people';
+import type { OfflineReport } from './offline';
+import { runOfflineAsync } from './offline-runner';
+import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
 import { amountOf, BREAD, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
@@ -158,7 +162,7 @@ const SOW_COLOR = '#4f9e40';
 const STORE_COLOR = '#d9a514';
 
 /** Jobs in the town hall window, in the order of JOB_COLORS; the first is whoever is left over. */
-const JOBS: { name: string; key: keyof Jobs | null; icon: string }[] = [
+const JOBS: { name: string; key: 'transport' | 'build' | 'work' | null; icon: string }[] = [
   { name: 'Безробітні', key: null, icon: '<circle cx="12" cy="7.5" r="3.4"/><path d="M5.5 20.5c0-4 2.9-6.8 6.5-6.8s6.5 2.8 6.5 6.8"/>' },
   {
     name: 'Транспортування',
@@ -577,6 +581,13 @@ export class GameUi {
   private readonly placeTitle = byId('place-title');
   private readonly placeSub = byId('place-sub');
   private readonly placeBody = byId('place-body');
+  private readonly awayModal = byId('away-report');
+  private readonly awaySub = byId('away-report-sub');
+  private readonly awayBody = byId('away-report-body');
+  private readonly hallSteward = byId('hall-steward');
+  private readonly hallStewardBadge = byId('hall-steward-badge');
+  private readonly hallStewardNote = byId('hall-steward-note');
+  private readonly hallStewardToggle = byId<HTMLButtonElement>('hall-steward-toggle');
   /** Roofs on (the usual), or off to see who is inside the buildings. */
   private roofs = readRoofs();
   /** Everyone's people, walking about. */
@@ -741,9 +752,15 @@ export class GameUi {
         const data = hall ? this.townData(hall) : null;
         return data ? { data, land: this.land.version } : null;
       },
-      away: (key, seconds) => {
-        if (seconds >= 60 && key === this.game.myHall?.key) this.toast(`Поки вас не було (${awayText(seconds)}), люди працювали далі.`, false, 5200);
+      away: (key, seconds, report) => {
+        if (key !== this.game.myHall?.key) return;
+        if (report && this.shouldShowAwayReport(seconds, report)) {
+          this.showAwayReport(seconds, report);
+        } else if (seconds >= 60) {
+          this.toast(`Поки вас не було (${awayText(seconds)}), люди працювали далі.`, false, 5200);
+        }
       },
+      catchUpAsync: (away, seconds, onProgress) => runOfflineAsync(away, seconds, onProgress),
       // Where everyone was when this page last closed, so they carry on from there.
       saved: (key) => {
         const uid = this.game.user?.uid;
@@ -858,7 +875,10 @@ export class GameUi {
         else this.showPosts(this.hallShown);
       }
     }, 250);
-    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.placeModal]) {
+    byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
+    byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
+    this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.placeModal, this.awayModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal === this.hallModal) this.closeHall();
@@ -882,7 +902,7 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.placeModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
@@ -1082,6 +1102,7 @@ export class GameUi {
   escape(): boolean {
     if (this.cutscene) this.skipCutscene();
     else if (!this.wipeModal.hidden) this.closeModal(this.wipeModal);
+    else if (!this.awayModal.hidden) this.closeModal(this.awayModal);
     else if (!this.placeModal.hidden) this.closePlace();
     else if (!this.hallModal.hidden) this.closeHall();
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
@@ -1182,6 +1203,15 @@ export class GameUi {
     const hall = game.myHall;
     if (!hall || !game.countryOf(hall)) return null;
     return this.sim.peek(hall.key)?.caughtUp ? null : 'town';
+  }
+
+  /** Live progress of the offline catch-up worker while the opening screen waits for the player's town. */
+  openingProgress(): { share: number; text: string } | null {
+    const hall = this.game.myHall;
+    const town = hall ? this.sim.peek(hall.key) : null;
+    if (!town || town.caughtUp || town.catchUpSeconds < 60) return null;
+    const pct = Math.round(town.catchUpShare * 100);
+    return { share: town.catchUpShare, text: `Ваше місто проживає ${awayText(town.catchUpSeconds)}… ${pct}%` };
   }
 
   /** A country's people, brought in line with its data and stepped forward to now; null for a hall without a country. */
@@ -3231,17 +3261,31 @@ export class GameUi {
         : '') +
       (mine ? 'Нову роботу люди беруть тут, у ратуші: прийдуть і вийдуть уже з нею.' : 'Розподіляти людей може лише господар.');
     this.showPosts(hall);
-    const counts = jobCounts(adults, this.jobsOf(hall));
+    const jobs = this.jobsOf(hall);
+    const steward = stewardCount(adults, jobs);
+    const freeAdults = Math.max(0, adults - steward);
+    const counts = jobCounts(adults, jobs);
     this.hallJobs.forEach(({ input, meter, value }, job) => {
       value.textContent = String(counts[job]);
       meter.style.width = `${adults ? (100 * counts[job]) / adults : 0}%`;
       if (!input) return;
-      input.max = String(adults);
+      input.max = String(freeAdults);
       input.disabled = !mine;
       // Leave a slider alone while the player is dragging it.
       if (document.activeElement !== input || !mine) input.value = String(counts[job]);
-      input.setAttribute('aria-valuetext', `${counts[job]} з ${adults}`);
+      input.setAttribute('aria-valuetext', `${counts[job]} з ${freeAdults}`);
     });
+    const appointed = steward > 0;
+    this.hallSteward.classList.toggle('active', appointed);
+    this.hallStewardBadge.hidden = !appointed;
+    this.hallStewardToggle.classList.toggle('active', appointed);
+    this.hallStewardToggle.setAttribute('aria-pressed', String(appointed));
+    this.hallStewardToggle.textContent = appointed ? 'Зняти' : 'Призначити';
+    this.hallStewardToggle.hidden = !mine;
+    this.hallStewardToggle.disabled = !mine || (!appointed && adults < 1);
+    this.hallStewardNote.textContent = appointed
+      ? '1 дорослий сидить у ратуші й в офлайні сам розподіляє решту людей за потребами (їжа → склади → будова → видобуток). Коли ви повертаєтеся, ваші ручні повзунки лишаються як були.'
+      : 'Займає 1 дорослого в ратуші. В офлайні він сам перерозподіляє професії й робочі місця, щоб місто не голодувало й не простоювало, не змінюючи ваших ручних налаштувань.';
   }
 
   /**
@@ -3421,17 +3465,19 @@ export class GameUi {
     return `Межі роботи ферми: поле можна позначити до ${FIELD_REACH} клітинок навколо. Поля зараз: ${fields} ${cellsWord(fields)}.`;
   }
 
-  /** A job slider moved: at most as many people as are not busy with the other two jobs. */
-  private jobInput(key: keyof Jobs, input: HTMLInputElement): void {
+  /** A job slider moved: at most as many people as are not busy with the other jobs (and the steward). */
+  private jobInput(key: 'transport' | 'build' | 'work', input: HTMLInputElement): void {
     const hall = this.hallShown;
     if (!hall || hall.uid !== this.game.user?.uid) return;
-    // Only the grown-ups take jobs.
+    // Only the grown-ups take jobs; a steward takes one adult in the town hall.
     const total = this.peopleOf(hall).adults;
-    // Shown counts, so jobs asked for beyond the people there are do not block the others.
-    const counts = jobCounts(total, this.jobsOf(hall));
-    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3] };
+    const current = this.jobsOf(hall);
+    const steward = stewardCount(total, current);
+    const pool = Math.max(0, total - steward);
+    const counts = jobCounts(total, current);
+    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3], ...(steward ? { steward: 1 } : {}) };
     const others = jobs.transport + jobs.build + jobs.work - jobs[key];
-    const next = Math.max(0, Math.min(Number(input.value), total - others));
+    const next = Math.max(0, Math.min(Number(input.value), pool - others));
     input.value = String(next);
     if (next === jobs[key]) return;
     jobs[key] = next;
@@ -3440,6 +3486,140 @@ export class GameUi {
     this.sync();
     clearTimeout(this.jobsTimer);
     this.jobsTimer = window.setTimeout(() => this.flushJobs(), 400);
+  }
+
+  /** Appoints or dismisses the town hall steward (1 adult reserved to manage offline work). */
+  private toggleSteward(): void {
+    const hall = this.hallShown;
+    if (!hall || hall.uid !== this.game.user?.uid) return;
+    const total = this.peopleOf(hall).adults;
+    const current = this.jobsOf(hall);
+    const was = stewardCount(total, current) > 0;
+    if (!was) {
+      if (!this.game.stewardReady) {
+        this.toast('Керівника поки не можна призначити: правила бази на сервері ще не оновлено.', true);
+        return;
+      }
+      if (total < 1) {
+        this.toast('Для керівника потрібен щонайменше 1 дорослий.', true);
+        return;
+      }
+    }
+    const counts = jobCounts(total, current);
+    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3] };
+    if (!was) {
+      // Free 1 adult if every grown-up is already assigned to another job.
+      const pool = Math.max(0, total - 1);
+      let over = jobs.transport + jobs.build + jobs.work - pool;
+      while (over > 0) {
+        if (jobs.work >= jobs.build && jobs.work >= jobs.transport && jobs.work > 0) jobs.work--;
+        else if (jobs.build >= jobs.transport && jobs.build > 0) jobs.build--;
+        else if (jobs.transport > 0) jobs.transport--;
+        else break;
+        over--;
+      }
+      jobs.steward = 1;
+    }
+    this.pendingJobs = jobs;
+    this.showHall(hall);
+    this.sync();
+    this.flushJobs();
+  }
+
+  /** Whether an offline catch-up report has enough happened to open the Return Chronicle window. */
+  private shouldShowAwayReport(seconds: number, report: OfflineReport): boolean {
+    if (seconds < 120) return false;
+    const events =
+      report.born +
+      report.grownUp +
+      report.diedOld +
+      report.diedHunger +
+      report.ate +
+      report.homesBuilt +
+      report.workplacesBuilt +
+      report.roadsBuilt +
+      report.logs +
+      report.stone +
+      report.wheat +
+      report.flour +
+      report.bread +
+      report.fish +
+      report.saplingsPlanted +
+      report.salvaged;
+    return report.fell || events > 0 || seconds >= 600;
+  }
+
+  /** Shows the «Поки вас не було» Return Chronicle modal summarizing offline life and Steward work. */
+  private showAwayReport(seconds: number, report: OfflineReport): void {
+    const duration = awayText(seconds);
+    this.awaySub.textContent = report.stewardActive ? `${duration} · Керівник працював у ратуші` : duration;
+    const rows: string[] = [];
+
+    if (report.fell) {
+      rows.push(
+        '<div class="place-row alert"><div class="place-text"><strong>Країна вимерла</strong><span>Поки вас не було, не залишилося жодної живої людини. Можна заснувати нову країну.</span></div></div>',
+      );
+    }
+
+    if (report.stewardActive) {
+      const focusNames: Record<StewardFocus, string> = {
+        food: 'їжа та виживання',
+        storage: 'розвантаження складів',
+        build: 'будівництво',
+        gather: 'видобуток ресурсів',
+        balanced: 'рівномірна робота',
+      };
+      const focusText = report.stewardFocuses.length
+        ? `Головні напрямки: ${report.stewardFocuses.map((f) => focusNames[f]).join(', ')}. `
+        : '';
+      const switchText =
+        report.stewardSwitches > 0
+          ? `Перерозподіляв людей ${report.stewardSwitches} ${wordFor(report.stewardSwitches, 'раз', 'рази', 'разів')}. `
+          : '';
+      rows.push(
+        '<div class="place-row">' +
+          '<span class="job-icon" style="--job:#7b4fc9" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l1.5-9 4.5 4 2-6 2 6 4.5-4L20 17z"/><path d="M5 20h14"/></svg></span>' +
+          `<div class="place-text"><strong>Керівник у ратуші</strong><span>${focusText}${switchText}Ваші ручні повзунки лишилися без змін.</span></div></div>`,
+      );
+    }
+
+    const demo: string[] = [];
+    if (report.born) demo.push(`<span class="away-pill good">+${report.born} ${wordFor(report.born, 'дитина', 'дітей', 'дітей')}</span>`);
+    if (report.grownUp) demo.push(`<span class="away-pill">+${report.grownUp} ${wordFor(report.grownUp, 'виросла', 'виросли', 'виросли')}</span>`);
+    if (report.ate) demo.push(`<span class="away-pill">З’їдено їжі: ${report.ate}</span>`);
+    if (report.diedOld) demo.push(`<span class="away-pill">Померли від старості: ${report.diedOld}</span>`);
+    if (report.diedHunger) demo.push(`<span class="away-pill warn">Померли з голоду: ${report.diedHunger}</span>`);
+    if (demo.length) {
+      rows.push(`<div class="place-row"><div class="place-text"><strong>Люди</strong><div class="away-grid">${demo.join('')}</div></div></div>`);
+    }
+
+    const build: string[] = [];
+    if (report.homesBuilt) build.push(`<span class="away-pill good">Домівок: ${report.homesBuilt}</span>`);
+    if (report.workplacesBuilt) build.push(`<span class="away-pill good">Робочих будівель: ${report.workplacesBuilt}</span>`);
+    if (report.roadsBuilt) build.push(`<span class="away-pill">Клітинок дороги: ${report.roadsBuilt}</span>`);
+    if (report.saplingsPlanted) build.push(`<span class="away-pill good">Посаджено дерев: ${report.saplingsPlanted}</span>`);
+    if (build.length) {
+      rows.push(`<div class="place-row"><div class="place-text"><strong>Будівництво та лісництво</strong><div class="away-grid">${build.join('')}</div></div></div>`);
+    }
+
+    const prod: string[] = [];
+    if (report.bread) prod.push(`<span class="away-pill good">${itemsText(BREAD, report.bread)}</span>`);
+    if (report.fish) prod.push(`<span class="away-pill good">${itemsText(FISH, report.fish)}</span>`);
+    if (report.flour) prod.push(`<span class="away-pill">${itemsText(FLOUR, report.flour)}</span>`);
+    if (report.wheat) prod.push(`<span class="away-pill">${itemsText(WHEAT, report.wheat)}</span>`);
+    if (report.logs) prod.push(`<span class="away-pill">${itemsText(WOOD, report.logs)}</span>`);
+    if (report.stone) prod.push(`<span class="away-pill">${itemsText(ANY_STONE, report.stone)}</span>`);
+    if (report.salvaged) prod.push(`<span class="away-pill">Забрано з руїн: ${report.salvaged}</span>`);
+    if (prod.length) {
+      rows.push(`<div class="place-row"><div class="place-text"><strong>Зроблено й добуто</strong><div class="away-grid">${prod.join('')}</div></div></div>`);
+    }
+
+    if (!rows.length) {
+      rows.push('<div class="place-row"><div class="place-text"><strong>Усе спокійно</strong><span>У місті не було незавершених завдань, тож люди просто жили своїм життям.</span></div></div>');
+    }
+
+    this.awayBody.innerHTML = rows.join('');
+    this.openModal(this.awayModal);
   }
 
   /** Stores the jobs the player set, if any are waiting. */

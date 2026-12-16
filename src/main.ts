@@ -624,8 +624,11 @@ async function main(): Promise<void> {
     const wait = ui.opening();
     if (wait === 'auth') showLoading(0.3, 'Вхід…');
     else if (wait === 'countries') showLoading(0.5, 'Завантаження країн…');
-    else if (wait === 'town') showLoading(0.75, 'Ваше місто оживає…');
-    else {
+    else if (wait === 'town') {
+      const prog = ui.openingProgress();
+      if (prog) showLoading(0.58 + prog.share * 0.28, prog.text);
+      else showLoading(0.75, 'Ваше місто оживає…');
+    } else {
       paintingSince ||= now;
       if ((flight || painter.painting) && now - paintingSince < PAINTING_MS) showLoading(0.92, 'Малюємо мапу…');
       else {

@@ -2349,8 +2349,8 @@ export function drawArea(
   ctx.stroke();
 }
 
-/** Colours of people by job (unemployed, transport, building, workers); the town hall window uses the same. */
-export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c'] as const;
+/** Colours of people by job (unemployed, transport, building, workers, steward); the town hall window uses the same. */
+export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9'] as const;
 
 /** A person on screen (device pixels), with what they are doing. */
 export interface PersonSpot {

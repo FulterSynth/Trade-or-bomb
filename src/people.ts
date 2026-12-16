@@ -62,7 +62,8 @@ import {
   sizeAt,
 } from './folk';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
-import { type Away, type CaughtUp, catchUp, MAX_AWAY } from './offline';
+import { type Away, type CaughtUp, catchUp, MAX_AWAY, type OfflineAgent, type OfflineReport } from './offline';
+import type { WorkerAway } from './offline.worker';
 import {
   cellAt,
   cellIndex,
@@ -123,6 +124,7 @@ import {
   zoneOf,
 } from './ways';
 import {
+  allJobCounts,
   BAKE_BREAD,
   BASE_PEOPLE,
   CATCH_FISH,
@@ -133,11 +135,11 @@ import {
   GRIND_WHEAT,
   hashString,
   type Job,
-  jobCounts,
   MINE_STONE,
   PACE,
   population,
   SOW_FIELD,
+  STEWARD,
   TRANSPORT,
   UNEMPLOYED,
   WORKERS,
@@ -162,6 +164,7 @@ import {
 } from './zones';
 
 export {
+  allJobCounts,
   BASE_PEOPLE,
   BUILD_CELL,
   BUILD_ROAD,
@@ -177,6 +180,8 @@ export {
   population,
   setCrowd,
   SOW_FIELD,
+  STEWARD,
+  stewardCount,
   TILL_FIELD,
   TRANSPORT,
   UNEMPLOYED,
@@ -584,8 +589,10 @@ export interface TownHooks {
   onFell?: (at: number) => void;
   /** Takes up what the database has now (what was just stored included), as between two frames: while time away is lived through. */
   refresh?: () => void;
-  /** Time away was lived through (seconds), to tell the player. */
-  onAway?: (seconds: number) => void;
+  /** Time away was lived through (seconds), with an optional chronicle report, to tell the player. */
+  onAway?: (seconds: number, report?: OfflineReport) => void;
+  /** Runs a long offline catch-up asynchronously (e.g. in a Web Worker) without blocking the UI. */
+  catchUpAsync?: (away: WorkerAway, seconds: number, onProgress: (share: number) => void) => Promise<CaughtUp>;
   /** Road past the border changed (a tree on it felled, a cell of it trodden): one chunk of it (see ways.ts) now, in the database's form (null: none left there). */
   onWays?: (chunk: number, text: string | null) => void;
   /** Marks to gather changed: a cell marked was done (its trees felled, its wild wheat gathered), so its mark went or moved on to its wild wheat. */
@@ -1664,6 +1671,7 @@ export class Town {
 
   /** Steps the town forward to `nowMs` (server milliseconds). */
   advance(nowMs: number): void {
+    if (this.catchingUp) return;
     if (!this.started) {
       this.started = true;
       this.lastMs = nowMs;
@@ -1953,9 +1961,15 @@ export class Town {
     });
   }
 
+  /** True while an async Web Worker offline catch-up is currently running. */
+  private catchingUp = false;
+  /** Progress (0–1) and total duration (seconds) of an in-flight async offline catch-up. */
+  catchUpShare = 0;
+  catchUpSeconds = 0;
+
   /** In the owner's browser: the time away has been lived through, and the people are where they would be now. */
   get caughtUp(): boolean {
-    return this.caught;
+    return this.caught && !this.catchingUp;
   }
 
   /** How many people live here now. */
@@ -2151,8 +2165,10 @@ export class Town {
       const seconds = Math.max(Math.min(GAP_SECONDS, gap), since !== null ? (nowMs - since) / 1000 : 0);
       if (this.folkOn) this.startFolk(nowMs / 1000 - seconds);
       this.goOn(seconds, nowMs);
-      this.clockAt = this.clock;
-      this.hooks.onClock?.();
+      if (!this.catchingUp) {
+        this.clockAt = this.clock;
+        this.hooks.onClock?.();
+      }
       return true;
     }
     if (gap <= GAP_SECONDS) return false;
@@ -2183,15 +2199,60 @@ export class Town {
    * The owner's people live through `seconds` gone by unseen, up to `nowMs`:
    * the most recent of it step by step, just as if the page had stayed open
    * (so everyone is where they would be, at what they would be doing), and
-   * anything before that in broad strokes (see offline.ts); in broad strokes
-   * too whatever there was no time left for.
+   * anything before that via discrete-event agent simulation (in a Web Worker
+   * when available so the UI stays smooth).
    */
   private goOn(seconds: number, nowMs: number): void {
     const live = seconds <= LIVE_AWAY ? seconds : LIVE_TAIL;
-    if (seconds - live > 1) {
-      this.catchUp(seconds - live, nowMs / 1000 - seconds);
+    const coarse = seconds - live;
+    const from = nowMs / 1000 - seconds;
+    if (coarse > 1 && this.hooks.catchUpAsync) {
+      const payload = this.buildWorkerAway(from);
+      this.catchingUp = true;
+      this.catchUpShare = 0;
+      this.catchUpSeconds = seconds;
+      void this.hooks
+        .catchUpAsync(payload, coarse, (share) => {
+          this.catchUpShare = share;
+        })
+        .then(
+          (after) => {
+            this.catchingUp = false;
+            this.catchUpShare = 1;
+            this.applyCatchUp(after, from, coarse);
+            this.placeAgents(after.agents);
+            this.hooks.refresh?.();
+            this.runLiveTail(live, nowMs, seconds, after.report);
+            this.lastMs = nowMs;
+            this.clockAt = this.clock;
+            this.hooks.onClock?.();
+          },
+          (err) => {
+            console.error('Async offline catch-up failed:', err);
+            this.catchingUp = false;
+            const after = this.catchUp(coarse, from);
+            this.placeAgents(after.agents);
+            this.hooks.refresh?.();
+            this.runLiveTail(live, nowMs, seconds, after.report);
+            this.lastMs = nowMs;
+            this.clockAt = this.clock;
+            this.hooks.onClock?.();
+          },
+        );
+      return;
+    }
+    let report: OfflineReport | undefined;
+    if (coarse > 1) {
+      const after = this.catchUp(coarse, from);
+      report = after.report;
+      this.placeAgents(after.agents);
       this.hooks.refresh?.();
     }
+    this.runLiveTail(live, nowMs, seconds, report);
+  }
+
+  /** Runs the final `live` seconds step-by-step so people smoothly walk into the live frame. */
+  private runLiveTail(live: number, nowMs: number, totalSeconds: number, report?: OfflineReport): void {
     const started = performance.now();
     let left = live;
     while (left > 1e-4) {
@@ -2201,15 +2262,17 @@ export class Town {
       this.hooks.refresh?.();
       if (performance.now() - started > LIVE_AWAY_MS) break;
     }
-    if (left > 1) this.catchUp(left, nowMs / 1000 - left);
-    if (seconds >= 1) this.hooks.onAway?.(seconds);
+    if (left > 1) {
+      const tail = this.catchUp(left, nowMs / 1000 - left);
+      if (!report) report = tail.report;
+    }
+    if (totalSeconds >= 1) this.hooks.onAway?.(totalSeconds, report);
   }
 
   /**
    * The planned road past the border for the time away reckoning: the cells
-   * people can get to from the town hall, nearest by way first, with what
-   * is on them, and which of them are near enough to carry the logs home
-   * from (further out the felled trees are left by the road).
+   * people can get to from the town hall, nearest by way first, with what is
+   * on them, and which of them are near enough to carry the logs home from.
    */
   private awayWays(): NonNullable<Away['ways']> | null {
     if (!this.wayPlanned.length) return null;
@@ -2265,8 +2328,90 @@ export class Town {
     return out;
   }
 
-  /** Works out what got done in `seconds` from `from` (server seconds) while nobody watched, and starts everyone afresh on the country as it is now. */
-  private catchUp(seconds: number, from: number): void {
+  /** Builds a plain-data snapshot of the town suitable for sending to the offline Web Worker. */
+  private buildWorkerAway(from: number): WorkerAway {
+    const felled = new Uint8Array(REACH_CELLS);
+    if (this.data.felled) felled.set(this.data.felled.subarray(0, REACH_CELLS));
+    for (const [i, cut] of this.cuts) felled[i] = Math.max(felled[i], Math.min(4, cut.base + cut.n));
+    const mined = new Uint8Array(REACH_CELLS);
+    if (this.data.mined) mined.set(this.data.mined.subarray(0, REACH_CELLS));
+    for (const [i, cut] of this.rockCuts) mined[i] = Math.max(mined[i], Math.min(9, cut.base + cut.n));
+    const reachCode = new Uint8Array(REACH_CELLS);
+    for (let g = 0; g < REACH_CELLS; g++) {
+      const [dc, dr] = reachAt(g);
+      reachCode[g] = this.code(wrapCol(this.hall.col + dc), this.hall.row + dr);
+    }
+    const ways = this.awayWays();
+    let waysCodes: Uint8Array | undefined;
+    if (ways) {
+      waysCodes = new Uint8Array(ways.cells.length);
+      for (let k = 0; k < ways.cells.length; k++) {
+        const [dc, dr] = ways.cells[k];
+        waysCodes[k] = this.code(wrapCol(this.hall.col + dc), this.hall.row + dr);
+      }
+    }
+    const quotas: [number, [number, number][]][] = [];
+    for (const [sid, m] of this.stock.quotas) quotas.push([sid, [...m.entries()]]);
+    return {
+      zones: this.data.zones ? this.data.zones.slice() : null,
+      felled,
+      items: this.stock.items.slice(),
+      staff: this.data.staff ? [...this.data.staff.entries()] : null,
+      jobs: this.data.jobs ? { ...this.data.jobs } : null,
+      people: this.headcount(),
+      seed: hashString(this.hall.key),
+      grown: this.awayGrown(),
+      flatMask: this.flat.slice(),
+      reachCode,
+      hallCol: this.hall.col,
+      hallRow: this.hall.row,
+      woods: this.data.woods === true,
+      door: this.ground.door.cell,
+      crops: copyCrops(this.crops),
+      fert: this.fert.slice(),
+      wild: this.awayWild(),
+      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()] },
+      gather: this.marks ? this.marks.slice() : null,
+      loot: this.loot ? copyLoot(this.loot) : null,
+      ways,
+      waysCodes,
+      rocks: this.canMine ? this.awayRocks() : undefined,
+      mined,
+      reach: this.workable().slice(),
+      mixed: this.data.mixed === true,
+      grove: this.groveOn ? copyGrove(this.grove) : undefined,
+      dug: this.groveOn ? this.awayDug() : undefined,
+      folk: this.folkOn && this.folk ? copyFolk(this.folk) : undefined,
+      key: this.hall.key,
+      start: from,
+      ruins: this.data.ruins === true,
+    };
+  }
+
+  /** Moves live people onto the cells their offline agents ended up on, for seamless continuation. */
+  private placeAgents(agents: OfflineAgent[] | undefined): void {
+    if (!agents?.length) return;
+    const byId = new Map<number, OfflineAgent>();
+    for (const a of agents) byId.set(a.id, a);
+    for (const p of this.people) {
+      const a = byId.get(p.id);
+      if (!a) continue;
+      if (p.job === STEWARD) {
+        [p.x, p.y] = this.takeSpot(p, HALL);
+        p.doing = { kind: 'inside', building: HALL, until: this.clock + 8 + this.rand() * 12 };
+        continue;
+      }
+      if (a.cell >= 0 && a.cell < ZONE_CELLS && this.flat[a.cell] === 1) {
+        p.place = NOWHERE;
+        p.spot = -1;
+        [p.x, p.y] = jitter(middle(a.cell), this.rand, 0.35);
+        this.idle(p, this.rand() * 1.5);
+      }
+    }
+  }
+
+  /** Works out what got done in `seconds` from `from` (server seconds) synchronously, and applies it. */
+  private catchUp(seconds: number, from: number): CaughtUp {
     const felled = new Uint8Array(REACH_CELLS);
     if (this.data.felled) felled.set(this.data.felled.subarray(0, REACH_CELLS));
     for (const [i, cut] of this.cuts) felled[i] = Math.max(felled[i], Math.min(4, cut.base + cut.n));
@@ -2311,6 +2456,12 @@ export class Town {
       },
       seconds,
     );
+    this.applyCatchUp(after, from, seconds);
+    return after;
+  }
+
+  /** Applies the result of offline catch-up (sync or from Web Worker) to this town and persists it. */
+  private applyCatchUp(after: CaughtUp, from: number, seconds: number): void {
     // Nobody left meanwhile: the country fell then (told once the rest of the catching up is stored).
     const fell = after.fell !== null && this.fellAt === null ? after.fell : null;
     if (fell !== null) this.fellAt = fell;
@@ -2410,7 +2561,7 @@ export class Town {
 
   /** In the owner's browser: things moved about are reported now and then, and so is the time worked up to. */
   private report(): void {
-    if (!this.caught) return;
+    if (!this.caught || this.catchingUp) return;
     if (this.marked.length && this.clock - this.marksSwept >= 1) {
       this.marksSwept = this.clock;
       this.sweepMarks();
@@ -2484,7 +2635,7 @@ export class Town {
     this.unsettled = false;
     this.settleAt = this.clock + 1;
     // Only the grown-ups take jobs.
-    this.assign(jobCounts(this.census().adults, this.data.jobs));
+    this.assign(allJobCounts(this.census().adults, this.data.jobs));
     this.staffing();
     for (const p of this.people) {
       if (p.want === p.seen) continue;
@@ -2950,7 +3101,7 @@ export class Town {
    * is still wanted, and the rest are given what is short, so as few people
    * as can be have to go and change.
    */
-  private assign(counts: [number, number, number, number]): void {
+  private assign(counts: [number, number, number, number, number]): void {
     const need = counts.slice();
     const free: Person[] = [];
     for (const p of this.people) {
@@ -2960,7 +3111,7 @@ export class Town {
       else free.push(p);
     }
     for (const p of free) {
-      const job = ([TRANSPORT, BUILDING, WORKERS, UNEMPLOYED] as Job[]).find((j) => need[j] > 0) ?? UNEMPLOYED;
+      const job = ([STEWARD, TRANSPORT, BUILDING, WORKERS, UNEMPLOYED] as Job[]).find((j) => need[j] > 0) ?? UNEMPLOYED;
       need[job]--;
       p.want = job;
     }
@@ -4128,6 +4279,17 @@ export class Town {
         if (!ok) this.stroll(p, 3);
         return;
       }
+      case STEWARD: {
+        // The steward sits in the town hall around the round table, occasionally stepping onto the square.
+        if (r < 0.8) {
+          if (this.enterHall(p, 20 + this.rand() * 20)) return;
+        } else {
+          const spot = this.near(p, 0, 2);
+          if (spot >= 0 && this.go(p, spot, jitter(middle(spot), this.rand), { kind: 'idle', stay: 3 + this.rand() * 3 })) return;
+        }
+        this.rest(p, 8 + this.rand() * 8);
+        return;
+      }
       default: {
         if (r < 0.6) this.stroll(p, 6);
         else if (r < 0.76) this.rest(p, 6 + this.rand() * 6);
@@ -5216,8 +5378,10 @@ export interface SimHooks {
   crops?: (hallKey: string, crops: string) => void;
   /** What is known of a hall's country now, as a town is given it every frame (and the land's version): taken up again while time away is lived through. */
   data?: (hallKey: string) => { data: TownData; land: number } | null;
-  /** Time away (seconds) was lived through in the player's own country. */
-  away?: (hallKey: string, seconds: number) => void;
+  /** Time away (seconds) was lived through in the player's own country, with an optional summary report. */
+  away?: (hallKey: string, seconds: number, report?: OfflineReport) => void;
+  /** Runs long offline catch-ups asynchronously (e.g. in a Web Worker). */
+  catchUpAsync?: (away: WorkerAway, seconds: number, onProgress: (share: number) => void) => Promise<CaughtUp>;
   /** Road past the border of a hall changed: one chunk of it (see ways.ts) in the database's form (null: none left there). */
   ways?: (hallKey: string, chunk: number, text: string | null) => void;
   /** Marks to gather round a hall changed: cells marked were done. */
@@ -5269,7 +5433,8 @@ export class Sim {
             const now = hooks.data?.(hall.key);
             if (now) made.sync(now.data, now.land);
           },
-          onAway: (seconds) => hooks.away?.(hall.key, seconds),
+          onAway: (seconds, report) => hooks.away?.(hall.key, seconds, report),
+          catchUpAsync: hooks.catchUpAsync,
           onWays: (chunk, text) => hooks.ways?.(hall.key, chunk, text),
           onGather: (marks) => hooks.gather?.(hall.key, marks),
           onLoot: (ruinKey, items) => hooks.loot?.(hall.key, ruinKey, items),
@@ -5307,7 +5472,7 @@ function validState(s: TownState): boolean {
     if (q.length === 10 && !(Number.isInteger(q[9]) && q[9] >= 0)) return false;
     const [x, y, dx, dy, job, want, load, place, farm] = q;
     if (!ok(x, -GRID_COLS, GRID_COLS) || !ok(y, -GRID_ROWS, GRID_ROWS) || !ok(dx, -1.01, 1.01) || !ok(dy, -1.01, 1.01)) return false;
-    if (!ok(job, 0, 3) || !ok(want, 0, 3) || !(load === 0 || KNOWN_ITEMS.includes(load)) || !ok(place, NOWHERE, ZONE_CELLS - 1) || !ok(farm, -1, ZONE_CELLS - 1)) return false;
+    if (!ok(job, 0, STEWARD) || !ok(want, 0, STEWARD) || !(load === 0 || KNOWN_ITEMS.includes(load)) || !ok(place, NOWHERE, ZONE_CELLS - 1) || !ok(farm, -1, ZONE_CELLS - 1)) return false;
     if (![job, want, load, place, farm].every(Number.isInteger)) return false;
   }
   for (const q of s.sites) if (!Array.isArray(q) || typeof q[0] !== 'string' || !ok(q[1], 0, 1)) return false;

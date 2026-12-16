@@ -119,6 +119,8 @@ export class Game {
   portReady = false;
   /** Whether the server keeps working buildings tied to a warehouse (the rules have features/bind, and take stores/.../b): until then none can be tied. */
   bindReady = false;
+  /** Whether the server keeps the town hall steward in countries/.../jobs (the rules have features/steward). */
+  stewardReady = false;
   /** Workers wanted at each working building (by anchor), by `<owner uid>/<hall key>`. */
   readonly staff = new Map<string, Map<number, number>>();
   /** The rules let players keep felled trees and slots (false until published, like zonesReady). */
@@ -871,7 +873,9 @@ export class Game {
   async saveJobs(jobs: Jobs): Promise<void> {
     const user = this.user;
     if (!user || !this.me) throw new Error('No country');
-    await set(ref(db, `countries/${user.uid}/jobs`), jobs);
+    const payload: Jobs = { transport: jobs.transport, build: jobs.build, work: jobs.work };
+    if (this.stewardReady && jobs.steward) payload.steward = 1;
+    await set(ref(db, `countries/${user.uid}/jobs`), payload);
   }
 
   /**
@@ -931,8 +935,15 @@ export class Game {
     if (this.storesReady) all.stores = null;
     if (this.gatherReady) all.gather = null;
     if (this.waysReady) all.ways = null;
+    if (this.hostOk) all.host = null;
+    if (this.liveWrites) all.live = null;
+    if (this.raidsReady) {
+      all.raids = null;
+      all.loot = null;
+    }
     this.itemsOut.clear();
     this.cropsOut.clear();
+    this.groveOut.clear();
     await update(ref(db), all);
   }
 
@@ -969,6 +980,7 @@ export class Game {
     this.foodReady = false;
     this.portReady = false;
     this.bindReady = false;
+    this.stewardReady = false;
     this.grove.clear();
     this.dug.clear();
     this.groveTexts.clear();
@@ -1207,6 +1219,21 @@ export class Game {
           if (this.user === user) {
             this.ruinsReady = false;
             this.heard.ruins = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep the town hall steward in countries/.../jobs.
+        ref(db, 'features/steward'),
+        () => {
+          this.stewardReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Steward is not available:', error);
+          if (this.user === user) {
+            this.stewardReady = false;
             this.emit();
           }
         },

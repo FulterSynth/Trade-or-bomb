@@ -72,6 +72,9 @@
           "work": {
             ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= 999"
           },
+          "steward": {
+            ".validate": "newData.isNumber() && (newData.val() === 0 || newData.val() === 1)"
+          },
           "$other": {
             ".validate": false
           }
@@ -173,6 +176,9 @@
         ".read": "auth != null"
       },
       "ruins": {
+        ".read": "auth != null"
+      },
+      "steward": {
         ".read": "auth != null"
       }
     },

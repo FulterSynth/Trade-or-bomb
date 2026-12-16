@@ -228,6 +228,7 @@ const rules = {
           transport: jobCount,
           build: jobCount,
           work: jobCount,
+          steward: { '.validate': 'newData.isNumber() && (newData.val() === 0 || newData.val() === 1)' },
           $other: { '.validate': false },
         },
         capital: { '.validate': 'newData.isString()' },
@@ -345,6 +346,7 @@ const rules = {
       port: { '.read': 'auth != null' },
       bind: { '.read': 'auth != null' },
       ruins: { '.read': 'auth != null' },
+      steward: { '.read': 'auth != null' },
     },
     // items/<uid>/<hall key>: per cell of the square around the hall, the things
     // lying there: '0' none, a letter for the first kinds and how many, or how

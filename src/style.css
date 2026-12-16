@@ -1546,6 +1546,99 @@ div.post.post-note:hover {
   gap: 12px;
 }
 
+.steward-card {
+  display: grid;
+  grid-template-columns: 34px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--ui-chip);
+}
+
+.steward-card.active {
+  box-shadow: inset 0 0 0 1.5px rgba(123, 79, 201, 0.45);
+}
+
+.steward-text {
+  display: grid;
+  gap: 2px;
+}
+
+.steward-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.steward-head strong {
+  font-weight: 800;
+  font-size: 15px;
+}
+
+.steward-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #7b4fc9;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.steward-note {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.steward-toggle {
+  padding: 9px 14px;
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+
+.steward-toggle.active {
+  background: #7b4fc9;
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.away-card .sheet-actions {
+  margin-top: 14px;
+}
+
+.away-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.away-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: var(--ui-solid);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.06), 0 0 0 1px var(--ui-border);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.away-pill.warn {
+  color: #b43034;
+}
+
+.away-pill.good {
+  color: #2c7a3b;
+}
+
+.away-pill.steward {
+  color: #6338b0;
+}
+
 /* Home and farm windows. */
 .place-body {
   display: grid;

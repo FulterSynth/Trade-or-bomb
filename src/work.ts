@@ -1,18 +1,21 @@
 // What people's work takes, shared by the people walking about (people.ts)
 // and the reckoning of what they did while nobody was watching (offline.ts).
 
-/** Jobs, in the order of the town hall window: 0 unemployed, 1 transport, 2 building, 3 workers. */
-export type Job = 0 | 1 | 2 | 3;
+/** Jobs, in the order of the town hall window: 0 unemployed, 1 transport, 2 building, 3 workers, 4 steward. */
+export type Job = 0 | 1 | 2 | 3 | 4;
 export const UNEMPLOYED = 0;
 export const TRANSPORT = 1;
 export const BUILDING = 2;
 export const WORKERS = 3;
+export const STEWARD = 4;
 
 /** How many people the player has put to each job (the rest are unemployed). */
 export interface Jobs {
   transport: number;
   build: number;
   work: number;
+  /** Whether one adult is appointed as the town hall steward (0 or 1), who manages work offline. */
+  steward?: number;
 }
 
 /** A new country's four founders. */
@@ -59,13 +62,19 @@ export function setCrowd(n: number | null): void {
   crowd = n !== null && Number.isFinite(n) ? Math.max(1, Math.min(MAX_PEOPLE, Math.floor(n))) : null;
 }
 
+/** Whether a steward is appointed (1) among `total` grown-ups, or 0. */
+export function stewardCount(total: number, jobs: Partial<Jobs> | null | undefined): number {
+  return total >= 1 && typeof jobs?.steward === 'number' && jobs.steward >= 1 ? 1 : 0;
+}
+
 /**
  * How many of `total` people do each job: [unemployed, transport, building,
- * workers]. Jobs asked for beyond the people there are go unfilled, the last
- * ones first. Until the player shares jobs out, everyone is unemployed.
+ * workers, steward]. When a steward is appointed, one adult takes that post
+ * first, and the rest fill transport, building and workers in order.
  */
-export function jobCounts(total: number, jobs: Partial<Jobs> | null | undefined): [number, number, number, number] {
-  let left = total;
+export function allJobCounts(total: number, jobs: Partial<Jobs> | null | undefined): [number, number, number, number, number] {
+  const steward = stewardCount(total, jobs);
+  let left = Math.max(0, total - steward);
   const take = (n: unknown) => {
     const want = typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
     const got = Math.min(left, want);
@@ -75,7 +84,17 @@ export function jobCounts(total: number, jobs: Partial<Jobs> | null | undefined)
   const transport = take(jobs?.transport);
   const build = take(jobs?.build);
   const work = take(jobs?.work);
-  return [left, transport, build, work];
+  return [left, transport, build, work, steward];
+}
+
+/**
+ * How many of `total` people do each job: [unemployed, transport, building,
+ * workers]. Jobs asked for beyond the people there are go unfilled, the last
+ * ones first. Until the player shares jobs out, everyone is unemployed.
+ */
+export function jobCounts(total: number, jobs: Partial<Jobs> | null | undefined): [number, number, number, number] {
+  const [unemployed, transport, build, work] = allJobCounts(total, jobs);
+  return [unemployed, transport, build, work];
 }
 
 export function hashString(text: string): number {
