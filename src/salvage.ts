@@ -1,6 +1,6 @@
 import { TERRITORY_R2 } from './config';
 import { REACH_CELLS, reachAt } from './gather';
-import { type Items, noItems, STACK, STORE_STACK, thingsOn } from './items';
+import { GROUND_STACK, type Items, noItems, STACK, thingsOn } from './items';
 import { cellAt, underHall } from './routes';
 import { wrapDx } from './territory';
 import { ZONE_CELLS, zoneIndex } from './zones';
@@ -122,7 +122,7 @@ export function refoundItems(
   }
   const fits = (j: number, kind: number) => {
     const n = thingsOn(out, j);
-    return n < STORE_STACK && (n === 0 || out[j * STACK] === kind);
+    return n < GROUND_STACK && (n === 0 || out[j * STACK] === kind);
   };
   const put = (j: number, kind: number) => {
     out[j * STACK + thingsOn(out, j)] = kind;

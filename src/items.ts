@@ -75,10 +75,18 @@ export const WORKSHOP_OUTPUT = { mill: FLOUR, bakery: BREAD, port: FISH } as con
 export const OLD_KINDS = 4;
 /** Kinds there can be (a cell's value keeps the kind in four bits); those after OLD_KINDS are stored as a count and a letter. */
 export const ITEM_KINDS = 15;
-/** Things one open-ground cell holds (and the array stride per cell). */
-export const STACK = 9;
-/** Things one warehouse cell holds: two side by side below, one on top. */
-export const STORE_STACK = 3;
+/** Things in one pile: two side by side below, one on top. */
+export const PILE = 3;
+/** Piles one warehouse cell holds: a 3×3 grid of them. */
+export const PILES = 9;
+/** Things one warehouse cell holds: nine piles of three. */
+export const STORE_STACK = PILE * PILES;
+/** Things one open-ground cell holds: one pile. */
+export const GROUND_STACK = PILE;
+/** The most things on any cell (and the array stride per cell). */
+export const STACK = STORE_STACK;
+/** The most things one stored run says (a cell with more takes several runs of the kind). */
+export const RUN = 9;
 /** How many of a kind the first letters of the stored form say ('a'-'x'); more take the capital letters. */
 export const LOW = 6;
 
@@ -135,7 +143,14 @@ export function setThings(items: Items, i: number, kind: number, n: number): voi
 }
 
 /** Things of `kind` everywhere (of every kind, for 0). */
-export const totalOf = (items: Items, kind = 0) => items.reduce((n, v) => n + (v && (!kind || v === kind) ? 1 : 0), 0);
+export function totalOf(items: Items, kind = 0): number {
+  let n = 0;
+  for (let i = 0; i < items.length; i++) {
+    const v = items[i];
+    if (v && (!kind || v === kind)) n++;
+  }
+  return n;
+}
 
 /** Names for the place windows. */
 export const ITEM_NAMES: Record<number, { one: string; few: string; many: string }> = {
@@ -188,6 +203,12 @@ export function itemsText(kind: number, n: number): string {
 const JOIN = 45;
 /** The most characters a cell takes stored: a run for each thing, of two characters, joined. */
 export const CELL_CHARS = 3 * STACK - 1;
+/**
+ * The most characters a hall's things take stored, as the server checks it:
+ * 26 a cell on average (what nine things a cell took at most). A cell of 27
+ * things of one kind takes 5 ('F-F-F'), so the whole square stays well within it.
+ */
+export const ITEMS_CHARS = (3 * RUN - 1) * ZONE_CELLS;
 
 /** Things per cell from their database string; null when it is not one. A kind this version does not know yet reads as nothing. */
 export function decodeItems(text: unknown): Items | null {
@@ -209,9 +230,9 @@ export function decodeItems(text: unknown): Items | null {
       if (c >= 97 && c < 97 + OLD_KINDS * LOW) {
         kind = Math.floor((c - 97) / LOW) + 1;
         count = ((c - 97) % LOW) + 1;
-      } else if (c >= 65 && c < 65 + OLD_KINDS * (STACK - LOW)) {
-        kind = Math.floor((c - 65) / (STACK - LOW)) + 1;
-        count = ((c - 65) % (STACK - LOW)) + LOW + 1;
+      } else if (c >= 65 && c < 65 + OLD_KINDS * (RUN - LOW)) {
+        kind = Math.floor((c - 65) / (RUN - LOW)) + 1;
+        count = ((c - 65) % (RUN - LOW)) + LOW + 1;
       } else if (c >= 49 && c <= 57 && at < text.length) {
         // How many, then which kind.
         count = c - 48;
@@ -231,9 +252,9 @@ export function decodeItems(text: unknown): Items | null {
 /** The stored form of `count` things of `kind`: a letter, or for the later kinds how many and a letter. */
 export function itemChar(kind: number, count: number): string {
   if (count <= 0 || kind <= 0) return '0';
-  const n = Math.min(STACK, count);
+  const n = Math.min(RUN, count);
   if (kind > OLD_KINDS) return String(n) + String.fromCharCode(97 + kind - OLD_KINDS - 1);
-  return n <= LOW ? String.fromCharCode(97 + (kind - 1) * LOW + n - 1) : String.fromCharCode(65 + (kind - 1) * (STACK - LOW) + n - LOW - 1);
+  return n <= LOW ? String.fromCharCode(97 + (kind - 1) * LOW + n - 1) : String.fromCharCode(65 + (kind - 1) * (RUN - LOW) + n - LOW - 1);
 }
 
 /** The stored form of the things on every cell: a run for each kind in the order they lie (a cell of one kind as it always was). */
@@ -245,7 +266,7 @@ export function encodeItems(items: Items): string {
     while (k < STACK && items[i * STACK + k]) {
       const kind = items[i * STACK + k];
       let n = 1;
-      while (k + n < STACK && items[i * STACK + k + n] === kind) n++;
+      while (k + n < STACK && n < RUN && items[i * STACK + k + n] === kind) n++;
       cell += (cell ? '-' : '') + itemChar(kind, n);
       k += n;
     }
@@ -257,17 +278,18 @@ export function encodeItems(items: Items): string {
 /** Whether there is anything anywhere. */
 export const anyItems = (items: Items | null | undefined) => !!items && items.some((v) => v !== 0);
 
-/** Where the k-th thing kept on a warehouse's cell `i` lies (cells relative to the hall's centre cell's corner): two side by side below, one on top. */
-const STORE_PYRAMID: readonly Point[] = [
-  [0.35, 0.6],
-  [0.65, 0.6],
-  [0.5, 0.43],
+/** Where the k-th thing kept on a warehouse's cell `i` lies (cells relative to the hall's centre cell's corner): in pile k / 3 of a 3×3 grid of them, row by row from the back, each pile two side by side below and one on top. */
+const PILE_SPOTS: readonly Point[] = [
+  [-0.055, 0.025],
+  [0.055, 0.025],
+  [0, -0.035],
 ];
+const PILE_AT = [0.18, 0.5, 0.82];
 
 export function itemSpot(i: number, k: number): Point {
   const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
   const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
-  const [ox, oy] = STORE_PYRAMID[k % STORE_PYRAMID.length];
-  const lift = Math.floor(k / STORE_PYRAMID.length) * 0.08;
-  return [dc + ox, dr + oy - lift];
+  const pile = Math.floor(k / PILE) % PILES;
+  const [ox, oy] = PILE_SPOTS[k % PILE];
+  return [dc + PILE_AT[pile % 3] + ox, dr + PILE_AT[Math.floor(pile / 3)] + 0.02 + oy];
 }

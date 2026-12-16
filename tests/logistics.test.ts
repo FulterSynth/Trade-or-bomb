@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { frontOf } from '../src/buildings';
 import { GRID_COLS, TERRITORY_R2 } from '../src/config';
-import { type Items, kindOn, LOG, noItems, SEED, setThings, STACK, STONE, STORE_STACK, thingsOn, totalOf, WHEAT } from '../src/items';
+import { GROUND_STACK, type Items, kindOn, LOG, noItems, SEED, setThings, STACK, STONE, thingsOn, totalOf, WHEAT } from '../src/items';
 import { type Crops, decodeCrops, GROW_SECONDS, noCrops } from '../src/crops';
 import { type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
 import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
@@ -250,9 +250,9 @@ describe('things on the ground', () => {
     const { lying, carried, cells } = count(town);
     expect(carried).toBe(0);
     expect(lying).toBe(5);
-    // All on the warehouse's four cells: a full pyramid of three and one of two.
+    // All five logs fit on one warehouse cell (9 piles × 3 = 27 per cell).
     expect(cells.every((i) => state.zones[i] === WAREHOUSE)).toBe(true);
-    expect(cells).toHaveLength(2);
+    expect(cells).toHaveLength(1);
     // The owner's browser reported the things moved, and what it reported is what lies there.
     expect(state.reported).toBeGreaterThan(0);
     expect([...state.items]).toEqual([...town.view(T0).items]);
@@ -276,7 +276,7 @@ describe('things on the ground', () => {
     for (let i = 0; i < ZONE_CELLS; i++) {
       const gap = gapTo(mill, i);
       if (gap < 1 || gap > 2 || town0.treesAt(i) > 0 || zones[i] !== 0 || i === door || underHall(...cellAt(i))) continue;
-      setThings(items, i, LOG, STORE_STACK - Math.min(left, 1));
+      setThings(items, i, LOG, GROUND_STACK - Math.min(left, 1));
       left -= Math.min(left, 1);
     }
     const before = totalOf(items);

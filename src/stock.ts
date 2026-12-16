@@ -1,6 +1,6 @@
 import { frontOf } from './buildings';
 import { TERRITORY_R2 } from './config';
-import { accepts, FOODS, type Items, itemSpot, KINDS, noItems, STACK, STORE_STACK } from './items';
+import { accepts, FOODS, GROUND_STACK, type Items, itemSpot, KINDS, noItems, STACK, STORE_STACK } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import { inputBindsOf, type InputBind, outBindsOf, quotaCells, type Quotas } from './stores';
 import { type Building, gapTo, isWorkplace, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -543,24 +543,24 @@ export class Stock {
     return own + Math.max(0, use.cells * STORE_STACK - taken);
   }
 
-  /** Maximum items cell `i` holds: STORE_STACK (3) on both warehouses and open ground. */
-  private cap(_i: number): number {
-    return STORE_STACK;
+  /** Maximum items cell `i` holds: STORE_STACK (nine piles of three) on a warehouse, GROUND_STACK (one pile) elsewhere. */
+  cap(i: number): number {
+    return this.ground[i] === STORE_GROUND ? STORE_STACK : GROUND_STACK;
   }
 
   /**
-   * Splits any legacy cell holding more than STORE_STACK items into nearby cells
+   * Splits any legacy cell holding more than it holds now (cap) into nearby cells
    * of the same warehouse (if on warehouse ground) or nearby open ground, without
    * losing items. Returns true when any item moved.
    */
   rebalance(trees: (i: number) => number): boolean {
     let moved = false;
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (this.counts[i] <= STORE_STACK || this.ground[i] === SITE_GROUND) continue;
+      if (this.counts[i] <= this.cap(i) || this.ground[i] === SITE_GROUND) continue;
       const [mx, my] = middle(i);
       const isStore = this.ground[i] === STORE_GROUND;
       const sid = this.storeId[i];
-      while (this.counts[i] > STORE_STACK) {
+      while (this.counts[i] > this.cap(i)) {
         const k = this.counts[i] - 1;
         const kind = this.lying[i * STACK + k];
         let to = -1;
@@ -776,7 +776,7 @@ export class Stock {
   private takesShoved(i: number, kind: number, trees: (i: number) => number): boolean {
     if (this.ground[i] !== OPEN_GROUND || this.incoming[i] || trees(i) > 0) return false;
     const has = this.counts[i];
-    return !has || (has < STORE_STACK && this.amount(i, kind) === has);
+    return !has || (has < GROUND_STACK && this.amount(i, kind) === has);
   }
 
   /** Lets go of every place held and every thing someone was coming for. */

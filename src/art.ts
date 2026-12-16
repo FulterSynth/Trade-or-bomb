@@ -2084,7 +2084,7 @@ export interface ItemSpot {
   count: number;
   below?: number;
   total?: number;
-  /** Maximum capacity of this cell (STORE_STACK on a warehouse, STACK on open ground). */
+  /** Maximum capacity of this cell (STORE_STACK on a warehouse, GROUND_STACK on open ground). */
   cap?: number;
 }
 

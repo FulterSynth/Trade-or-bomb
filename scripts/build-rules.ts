@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { ADMIN_NICK, CHUNK_COLS, CHUNK_ROWS, CLAIM_CHUNK, MIN_HALL_DIST2 } from '../src/config';
 import { nickToEmail } from '../src/nick';
 import { MAX_PEOPLE } from '../src/people';
-import { CELL_CHARS, ITEM_KINDS, LOW, OLD_KINDS, STACK } from '../src/items';
+import { CELL_CHARS, ITEM_KINDS, LOW, OLD_KINDS, RUN, STACK } from '../src/items';
 import { LIVE_CHARS } from '../src/live';
 import { GATHERED, REACH_CELLS } from '../src/gather';
 import { CHUNK_CELLS, WAY_ROAD } from '../src/ways';
@@ -160,7 +160,7 @@ const zoneChars = `0-9a-zA-${kindChar(ZONE_KINDS - 1)}`;
  * kind and how many (small letters for one to LOW, capitals for more); for
  * the kinds after them how many ('1'-'9') and a letter for the kind.
  */
-const itemRun = `([a-${String.fromCharCode(96 + OLD_KINDS * LOW)}A-${String.fromCharCode(64 + OLD_KINDS * (STACK - LOW))}]|[1-9][a-${String.fromCharCode(96 + ITEM_KINDS - OLD_KINDS)}])`;
+const itemRun = `([a-${String.fromCharCode(96 + OLD_KINDS * LOW)}A-${String.fromCharCode(64 + OLD_KINDS * (RUN - LOW))}]|[1-9][a-${String.fromCharCode(96 + ITEM_KINDS - OLD_KINDS)}])`;
 /** Things on a cell: '0' none, or a run of a kind, or several (things of several kinds) joined by '-'. */
 const itemCell = `(0|${itemRun}(-${itemRun})*)`;
 /** Things on every cell of a hall's square (see itemCell), one to CELL_CHARS characters each. */

@@ -36,7 +36,7 @@ import type { OfflineReport } from './offline';
 import { runOfflineAsync } from './offline-runner';
 import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
-import { amountOf, BREAD, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { amountOf, BREAD, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GROUND_STACK, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, PILE, PILES, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, STARVE } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
@@ -2130,7 +2130,7 @@ export class GameUi {
             `<div class="place-text"><strong>Дерев поруч: ${trees}</strong><span>До ${SAW_REACH} клітинок від лісопилки. Робітник рубає дерево ${CHOP_MINUTES} і несе колоду сюди.</span></div>${area}</div>`,
           `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:#8a5a34" aria-hidden="true">${LOG_ICON}</span>` +
             `<div class="place-text"><strong>${full ? 'Робота стоїть: поруч немає місця' : `Колод біля лісопилки: ${yard}`}</strong>` +
-            `<span>Робітники кладуть колоди на землю поруч, по ${STORE_STACK} на клітинку. Транспортувальники відносять їх на склад${full ? ', тоді робота піде далі' : ''}.</span></div></div>`,
+            `<span>Робітники кладуть колоди на землю поруч, по ${GROUND_STACK} на клітинку. Транспортувальники відносять їх на склад${full ? ', тоді робота піде далі' : ''}.</span></div></div>`,
           this.groveRow(b, town),
         );
       } else {
@@ -2520,7 +2520,7 @@ export class GameUi {
         `<span>${lying ? `Ще ${itemsText(input, lying)} поза складами. ` : ''}${how}${none ? (shop === 'mill' ? ' Пшениці немає: її жнуть на фермах.' : ' Борошна немає: його мелють у млині.') : ''}</span></div></div>`,
       `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:${outLook.color}" aria-hidden="true">${outLook.icon}</span>` +
         `<div class="place-text"><strong>${full ? 'Робота стоїть: поруч немає місця' : `${ITEM_TITLES[output]} біля ${shop === 'mill' ? 'млина' : 'пекарні'}: ${yard}`}</strong>` +
-        `<span>Робітники кладуть ${shop === 'mill' ? 'мішки' : 'хліб'} на землю поруч, по ${STORE_STACK} на клітинку. Транспортувальники відносять ${shop === 'mill' ? 'їх' : 'його'} на склад${full ? ', тоді робота піде далі' : ''}.</span></div></div>`,
+        `<span>Робітники кладуть ${shop === 'mill' ? 'мішки' : 'хліб'} на землю поруч, по ${GROUND_STACK} на клітинку. Транспортувальники відносять ${shop === 'mill' ? 'їх' : 'його'} на склад${full ? ', тоді робота піде далі' : ''}.</span></div></div>`,
     ];
   }
 
@@ -2532,7 +2532,7 @@ export class GameUi {
     return [
       `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:${look.color}" aria-hidden="true">${look.icon}</span>` +
         `<div class="place-text"><strong>${full ? 'Робота стоїть: на березі немає місця' : `Риби біля порту: ${yard}`}</strong>` +
-        `<span>Робітник іде з берега помостом до хатини рибалок і ловить ${CATCH_FISH / 60} хв: одна рибина за раз. Улов кладе на березі поруч, по ${STORE_STACK} на клітинку, а транспортувальники відносять його на склад${full ? ', тоді робота піде далі' : ''}. Рибу їдять, як хліб: рибина ситить людину ${FULL / 3600} год.</span></div></div>`,
+        `<span>Робітник іде з берега помостом до хатини рибалок і ловить ${CATCH_FISH / 60} хв: одна рибина за раз. Улов кладе на березі поруч, по ${GROUND_STACK} на клітинку, а транспортувальники відносять його на склад${full ? ', тоді робота піде далі' : ''}. Рибу їдять, як хліб: рибина ситить людину ${FULL / 3600} год.</span></div></div>`,
     ];
   }
 
@@ -3296,7 +3296,7 @@ export class GameUi {
       text =
         this.storeTarget && hall
           ? `Розширення складу (${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}): проведіть від його краю по вільній рівній землі. Почніть на складі, щоб стерти.`
-          : `Новий склад: проведіть по вільній рівній землі своєї країни. Він буде окремим, навіть поруч з іншим. По ${STORE_STACK} речі на клітинку. Почніть на складі, щоб стерти.`;
+          : `Новий склад: проведіть по вільній рівній землі своєї країни. Він буде окремим, навіть поруч з іншим. По ${STORE_STACK} речей на клітинку (${PILES} купок по ${PILE}). Почніть на складі, щоб стерти.`;
     } else if (this.zoneMode === SOW_MODE) {
       text = `Засіяти пшеницею: проведіть по обробленому полю ферми. Робітники засіють кожну грядку, по насінині, до ${PLANTS} рослин. Число на грядці: скільки снопів вона дасть. Почніть на засіяному, щоб скасувати.`;
     } else if (this.zoneMode === AREA_MODE) {
@@ -4599,7 +4599,7 @@ export class GameUi {
     store.innerHTML =
       `<span class="build-art">${warehouseArt()}</span><span class="build-name">Склад</span>` +
       '<span class="build-price free">Безкоштовно</span>' +
-      `<span class="build-note">Позначте територію нового складу: він буде окремим, навіть поруч з іншим. Транспортувальники зносять на нього все, що лежить, по ${STORE_STACK} речі на клітинку. Розширити склад і розподілити місце під ресурси можна в його вікні.</span>`;
+      `<span class="build-note">Позначте територію нового складу: він буде окремим, навіть поруч з іншим. Транспортувальники зносять на нього все, що лежить, по ${STORE_STACK} речей на клітинку (${PILES} купок по ${PILE}). Розширити склад і розподілити місце під ресурси можна в його вікні.</span>`;
     store.addEventListener('click', () => {
       this.closeModal(this.buildModal);
       this.storeTarget = 0;

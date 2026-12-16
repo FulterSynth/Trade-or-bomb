@@ -188,7 +188,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && root.child('halls/' + $hall + '/uid').val() === $uid && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())))",
-          ".validate": "newData.isString() && newData.val().length >= 1089 && newData.val().length <= 28314 && newData.val().matches(/^(0|([a-xA-L]|[1-9][a-k])(-([a-xA-L]|[1-9][a-k]))*)+$/)"
+          ".validate": "newData.isString() && newData.val().length >= 1089 && newData.val().length <= 87120 && newData.val().matches(/^(0|([a-xA-L]|[1-9][a-k])(-([a-xA-L]|[1-9][a-k]))*)+$/)"
         }
       }
     },
@@ -319,7 +319,7 @@
             "$store": {
               ".validate": "$store.matches(/^[1-9a-z]$/)",
               "$kind": {
-                ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k([1-9]|1[0-5])$/) && newData.val() <= 1089) || ($kind.matches(/^p([1-9]|1[0-5])$/) && newData.val() <= 9801))"
+                ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k([1-9]|1[0-5])$/) && newData.val() <= 1089) || ($kind.matches(/^p([1-9]|1[0-5])$/) && newData.val() <= 29403))"
               }
             }
           },

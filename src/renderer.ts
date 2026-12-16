@@ -51,7 +51,7 @@ import {
   TILLED,
   TO_SOW,
 } from './art';
-import { type Items, itemSpot, STACK, STORE_STACK } from './items';
+import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
 import type { Camera } from './camera';
 import { boxOf, HALL_BOX, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
@@ -670,7 +670,7 @@ export class MapRenderer {
           const kind = lying[i * STACK + k];
           let run = 1;
           while (k + run < n && lying[i * STACK + k + run] === kind) run++;
-          items.push({ x, y, kind, count: run, below: k, total: n });
+          items.push({ x, y, kind, count: run, below: k, total: n, cap: GROUND_STACK });
           k += run;
         }
         continue;
@@ -1447,7 +1447,7 @@ export class MapRenderer {
             const kind = lying[i * STACK + k];
             let run = 1;
             while (k + run < n && lying[i * STACK + k + run] === kind) run++;
-            items.push({ x, y, kind, count: run, below: k, total: n, cap: STORE_STACK });
+            items.push({ x, y, kind, count: run, below: k, total: n, cap: onStore ? STORE_STACK : GROUND_STACK });
             k += run;
           }
           continue;
@@ -1459,7 +1459,7 @@ export class MapRenderer {
             y: y0 + spots.py[at] * zoom,
             kind: lying[at],
             angle: spots.pa[at],
-            layer: onStore && k % STORE_STACK === 2 ? 1 : 0,
+            layer: onStore && k % PILE === PILE - 1 ? 1 : 0,
           });
         }
       }

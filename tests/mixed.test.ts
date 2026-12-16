@@ -91,8 +91,8 @@ describe('things of several kinds on a cell', () => {
     setThings(items, 1, STONE, STACK);
     items.set([SEED, WHEAT, PALM_SAPLING], 2 * STACK);
     const text = encodeItems(items);
-    expect(text.slice(0, 11)).toBe('c-2aLg-m-1e');
-    expect(text).toHaveLength(ZONE_CELLS - 3 + 11);
+    expect(text.slice(0, 15)).toBe('c-2aL-L-Lg-m-1e');
+    expect(text).toHaveLength(ZONE_CELLS - 3 + 15);
     expect(decodeItems(text)).toEqual(items);
     expect(kindsOn(items, 0)).toEqual([
       { kind: LOG, n: 3 },
@@ -109,11 +109,12 @@ describe('things of several kinds on a cell', () => {
     expect(decodeItems(`-c${rest}`)).toBeNull();
     expect(decodeItems(`c--2a${rest}`)).toBeNull();
     expect(decodeItems(`${rest}c-`)).toBeNull();
-    // Nine things a cell at most: more read as nine.
-    expect(thingsOn(decodeItems(`L-L${rest}`)!, 0)).toBe(STACK);
+    // STACK (27) things a cell at most: more read as STACK.
+    expect(thingsOn(decodeItems(`L-L${rest}`)!, 0)).toBe(18);
+    expect(thingsOn(decodeItems(`L-L-L-L${rest}`)!, 0)).toBe(STACK);
   });
 
-  it('lie together on a warehouse’s cell only once the server keeps such cells, three in a 2+1 pyramid', () => {
+  it('lie together on a warehouse’s cell only once the server keeps such cells, nine 2+1 piles of three', () => {
     const zones = store(1004, 504, 1005, 504);
     const [a, b] = [at(1004, 504), at(1005, 504)];
     const stock = new Stock();
@@ -127,21 +128,29 @@ describe('things of several kinds on a cell', () => {
     stock.mixing = true;
     expect(stock.room(a, STONE, 0)).toBe(STORE_STACK - 1);
     for (const kind of [STONE, FIR_LOG]) expect(stock.put(a, kind)).toBe(true);
-    // Full at STORE_STACK (3), sorted by kind.
-    expect(stock.put(a, SEED)).toBe(false);
-    expect([...stock.items.subarray(a * STACK, a * STACK + STORE_STACK)]).toEqual([LOG, STONE, FIR_LOG]);
-    expect(stock.room(a, WHEAT, 0)).toBe(0);
-    // Pyramid layout: two side by side below (same y, distinct x), third centred above (smaller y).
+    expect([...stock.items.subarray(a * STACK, a * STACK + 3)]).toEqual([LOG, STONE, FIR_LOG]);
+    // Pile 0 pyramid layout: two side by side below (same y, distinct x), third centred above (smaller y).
     const spots = [0, 1, 2].map((k) => [stock.px[a * STACK + k], stock.py[a * STACK + k]]);
     expect(spots[1][0]).toBeGreaterThan(spots[0][0]);
     expect(spots[1][1]).toBeCloseTo(spots[0][1], 5);
     expect(spots[2][0]).toBeCloseTo((spots[0][0] + spots[1][0]) / 2, 5);
     expect(spots[2][1]).toBeLessThan(spots[0][1]);
+    // Pile 1 sits to the right of pile 0 in the 3×3 grid.
+    expect(stock.put(a, SEED)).toBe(true);
+    expect(stock.px[a * STACK + 3]).toBeGreaterThan(spots[1][0]);
+    expect(stock.py[a * STACK + 3]).toBeCloseTo(spots[0][1], 5);
+    // Take back the seed, then check selective take on [LOG, STONE, FIR_LOG].
+    expect(stock.take(a, SEED)).toBe(SEED);
     // What is asked for is what is taken: a stone, then any log (the last of them), then whatever is last.
     expect(stock.take(a, STONE)).toBe(STONE);
     expect(stock.take(a, WOOD)).toBe(FIR_LOG);
     expect(stock.take(a, WHEAT)).toBe(0);
     expect([...stock.items.subarray(a * STACK, a * STACK + 2)]).toEqual([LOG, 0]);
+    // Fill a cell completely to STORE_STACK (27) and verify it rejects the 28th.
+    while (stock.count(b) < STORE_STACK) expect(stock.put(b, LOG)).toBe(true);
+    expect(stock.put(b, SEED)).toBe(false);
+    expect(stock.room(b, WHEAT, 0)).toBe(0);
+    while (stock.count(b) > 0) stock.take(b);
     // Held for someone: a thing of a kind, and a place for one.
     stock.put(a, SEED);
     expect(stock.claim(a, SEED)).toBe(SEED);
@@ -192,7 +201,8 @@ describe('things of several kinds on a cell', () => {
     const stock = new Stock();
     stock.mixing = true;
     stock.lay(zones, () => true, []);
-    // 2 cells * 3 places = 6 places total: 2 for logs, 1 for stone, 3 for anything.
+    // 2 cells * STORE_STACK places total: 2 for logs, 1 for stone, rest for anything.
+    const freePlaces = 2 * STORE_STACK - 3;
     stock.layStores(ids, new Map([[ids[a], new Map([[LOG, 2], [STONE, 1]])]]));
     const fill = (kind: number) => {
       let n = 0;
@@ -204,7 +214,7 @@ describe('things of several kinds on a cell', () => {
       }
       return n;
     };
-    expect(fill(SEED)).toBe(3);
+    expect(fill(SEED)).toBe(freePlaces);
     expect(fill(LOG)).toBe(2);
     expect(fill(STONE)).toBe(1);
     expect(fill(WHEAT)).toBe(0);
@@ -213,7 +223,7 @@ describe('things of several kinds on a cell', () => {
     expect(fill(SEED)).toBe(0);
     expect(fill(STONE)).toBe(1);
     const use = stock.storeUse(ids[a]);
-    expect(use.count[SEED]).toBe(3);
+    expect(use.count[SEED]).toBe(freePlaces);
     expect(use.count[LOG]).toBe(2);
     expect(use.count[STONE]).toBe(1);
   });

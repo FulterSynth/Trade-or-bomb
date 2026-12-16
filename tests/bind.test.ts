@@ -113,7 +113,7 @@ describe('a working building tied to a warehouse', () => {
     run(tied.town, T0, 400);
     // Tied to the near warehouse (far from the sawmill): every log there, the stone in the other one.
     expect(totalOf(tied.state.items, LOG)).toBe(4);
-    for (const i of near) expect(thingsOn(tied.state.items, i) === 0 || tied.state.items[i * 9] === LOG).toBe(true);
+    for (const i of near) expect(thingsOn(tied.state.items, i) === 0 || tied.state.items[i * STACK] === LOG).toBe(true);
     expect(onCells(tied.state.items, near)).toBe(4);
     expect(onCells(tied.state.items, far)).toBe(3);
   });
@@ -352,22 +352,24 @@ describe('a working building tied to a warehouse', () => {
     expect(after.report.blockedStores).toEqual([]);
   });
 
-  it('splits legacy 9-item piles into 3-item piles on rebalance without losing items', () => {
+  it('splits legacy 9-item open-ground piles into 3-item piles on rebalance without losing items', () => {
     const { zones, near } = town0();
     const ids = storeIds(zones, null);
     const stock = new Stock();
     stock.lay(zones, () => true, []);
     stock.layStores(ids, new Map(), new Map(), layoutOf(zones).buildings);
     const items = noItems();
-    // Legacy save: 9 logs on a single warehouse cell.
-    setThings(items, near[0], LOG, STACK);
+    // Legacy save: 9 logs on a single open-ground cell, and 27 logs on a warehouse cell.
+    const openCell = at(995, 505);
+    setThings(items, openCell, LOG, 9);
+    setThings(items, near[0], STONE, STORE_STACK);
     stock.items = items;
     expect(stock.rebalance(() => 0)).toBe(true);
     expect(totalOf(stock.items, LOG)).toBe(9);
+    expect(totalOf(stock.items, STONE)).toBe(STORE_STACK);
+    expect(stock.count(near[0])).toBe(STORE_STACK);
     for (let i = 0; i < ZONE_CELLS; i++) {
-      expect(stock.count(i)).toBeLessThanOrEqual(STORE_STACK);
+      expect(stock.count(i)).toBeLessThanOrEqual(stock.cap(i));
     }
-    // Warehouse fills to capacity (near.length × 3), overflow spills onto nearby open ground with zero items lost.
-    expect(near.reduce((n, i) => n + stock.count(i), 0)).toBe(near.length * STORE_STACK);
   });
 });
