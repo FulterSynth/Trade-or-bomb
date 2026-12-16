@@ -1459,7 +1459,6 @@ export class MapRenderer {
             y: y0 + spots.py[at] * zoom,
             kind: lying[at],
             angle: spots.pa[at],
-            size: onStore ? 1.48 : 1,
             layer: onStore && k % STORE_STACK === 2 ? 1 : 0,
           });
         }

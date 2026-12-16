@@ -259,9 +259,9 @@ export const anyItems = (items: Items | null | undefined) => !!items && items.so
 
 /** Where the k-th thing kept on a warehouse's cell `i` lies (cells relative to the hall's centre cell's corner): two side by side below, one on top. */
 const STORE_PYRAMID: readonly Point[] = [
-  [0.3, 0.65],
-  [0.7, 0.65],
-  [0.5, 0.39],
+  [0.35, 0.6],
+  [0.65, 0.6],
+  [0.5, 0.43],
 ];
 
 export function itemSpot(i: number, k: number): Point {
