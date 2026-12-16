@@ -284,7 +284,7 @@ const ECONOMY = CATEGORIES.findIndex((c) => c.name === 'Економіка');
 /**
  * The warehouse card's picture, drawn by the map's own art so that it looks
  * just as a warehouse does there: its ground marked out on the grass, see-
- * through, with trees still standing on part of it and logs lying in rows.
+ * through, with trees still standing on part of it and logs lying in piles.
  */
 function warehouseArt(): string {
   // Drawn in device pixels, as the map is, so the trees get their detail as they do there.
@@ -324,12 +324,16 @@ function warehouseArt(): string {
     }
   }
   drawStores(ctx, cells, u, k);
+  // Logs in piles of three, bigger than on the map so they show on the card: four piles on a cell, the second cell half filled.
   const things: ThingSpot[] = [];
   for (const [c, n] of [
-    [0, 9],
+    [0, 12],
     [1, 5],
   ]) {
-    for (let m = 0; m < n; m++) things.push({ x: x0 + (c + 0.2 + (m % 3) * 0.3) * u, y: y0 + (1 + 0.2 + Math.floor(m / 3) * 0.3) * u, kind: LOG, angle: 0 });
+    for (let m = 0; m < n; m++) {
+      const pile = Math.floor(m / 3);
+      things.push({ x: x0 + (c + 0.27 + (pile % 2) * 0.46) * u, y: y0 + (1 + 0.27 + Math.floor(pile / 2) * 0.47) * u, kind: LOG, angle: 0, size: 1.2, pile: m % 3 });
+    }
   }
   drawItems(ctx, [], things, u, k);
   return `<img src="${canvas.toDataURL()}" alt="" aria-hidden="true">`;

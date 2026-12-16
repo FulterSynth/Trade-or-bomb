@@ -2088,17 +2088,25 @@ export interface ItemSpot {
   cap?: number;
 }
 
-/** One thing lying on the ground, on screen: its middle, its kind and the way it lies (radians). */
+/**
+ * One thing lying on the ground, on screen: its middle, its kind and the way
+ * it lies (radians). A thing in a pile (`pile` given) has the pile's middle
+ * for (x, y) and the pile's turn for its angle: it lies upright in it, in
+ * its place there.
+ */
 export interface ThingSpot {
   x: number;
   y: number;
   kind: number;
   angle: number;
-  /** Scale multiplier (larger on warehouse cells where 3 items form a 2+1 pyramid). */
+  /** How big, a cell's worth of it being 1 (PILE_SIZE in a pile). */
   size?: number;
-  /** Stacking layer: 0 for ground / bottom row, 1+ for items resting on top. */
-  layer?: number;
+  /** Its place in its pile: 0 and 1 side by side below (left, right), 2 on top of them. */
+  pile?: number;
 }
+
+/** How big things in a pile are: nine piles fit on a warehouse's cell, a third of it apart, with a gap between. */
+export const PILE_SIZE = 0.74;
 
 /** Colours of things: oak logs, seed, sheaves of wheat, stone, fir logs, palm logs (fill, edge, and the detail on them). */
 const LOG_LOOK = { fill: '#8a5a34', edge: '#5c3b22', detail: '#e7c48d' };
@@ -2259,10 +2267,11 @@ const GRAIN_SPOTS: [number, number, number][] = [
 /**
  * Things on the ground, each where it lies: logs with a cut end showing,
  * seed as a few loose grains, sheaves of wheat bound in the middle with
- * their ears at one end, stones as blocks lit on top. On a warehouse's
- * ground they lie in rows, on open
- * ground any way round. Far away, a block per cell that grows with the
- * stack, in the colour of what lies there (`cells`).
+ * their ears at one end, stones as blocks lit on top. They lie in piles of
+ * three, upright, two side by side below and one on top of them, each pile
+ * with a soft shadow under it: nine piles on a warehouse's cell, one on open
+ * ground. Far away, a block per cell that grows with the stack, in the colour
+ * of what lies there (`cells`).
  */
 export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], things: ThingSpot[], cell: number, scale: number): void {
   if (cell < 2 * scale) return;
@@ -2283,18 +2292,57 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     }
   }
   if (!things.length) return;
+  // Each thing where it lies in its pile: those below first, the one on top of them last, each layer over the one before.
+  const layers: ThingSpot[][] = [[], [], []];
+  for (const it of things) {
+    if (it.pile === undefined) {
+      layers[0].push(it);
+      continue;
+    }
+    const fit = PILE_FITS[lookIndex(it.kind)];
+    const sz = (it.size ?? PILE_SIZE) * (fit.size ?? 1) * u;
+    const half = (fit.across / 2) * sz;
+    const lift = PILE_LIFT * fit.across * sz;
+    const c = Math.cos(it.angle);
+    const sn = Math.sin(it.angle);
+    const place = it.pile % 3;
+    const side = place === 0 ? -half : place === 1 ? half : 0;
+    // The pile's middle is the middle of all of it: those below lie half the lift lower, the one on top half of it higher.
+    const up = place === 2 ? -lift / 2 : lift / 2;
+    layers[place].push({ x: it.x + side * c, y: it.y + side * sn + up, kind: it.kind, angle: it.angle + fit.upright, size: sz / u, pile: place });
+  }
+  // Soft shadows on the ground under what lies there, all as one (where they overlap no darker).
+  const shade = new Path2D();
+  for (const it of layers[0].concat(layers[1])) {
+    const sz = (it.size ?? 1) * u;
+    const fit = PILE_FITS[lookIndex(it.kind)];
+    const rx = (fit.across / 2 + 0.03) * sz;
+    const ry = (fit.length / 2 + 0.02) * sz;
+    const x = it.x + 0.025 * sz;
+    const y = it.y + 0.035 * sz;
+    shade.moveTo(x + rx * Math.cos(it.angle - fit.upright), y + rx * Math.sin(it.angle - fit.upright));
+    shade.ellipse(x, y, rx, ry, it.angle - fit.upright, 0, Math.PI * 2);
+  }
+  ctx.fillStyle = 'rgba(40, 52, 22, 0.2)';
+  ctx.fill(shade);
   const drawLayer = (list: ThingSpot[], shadow: boolean) => {
     if (!list.length) return;
     if (shadow) {
-      // Soft contact shadow under items resting on top of the bottom pair in a warehouse pyramid.
-      ctx.fillStyle = 'rgba(28, 20, 12, 0.24)';
-      ctx.beginPath();
+      // The one on top casts a shadow down onto the two it rests on.
+      ctx.fillStyle = 'rgba(28, 20, 12, 0.26)';
+      const fall = new Path2D();
       for (const it of list) {
         const sz = (it.size ?? 1) * u;
-        ctx.moveTo(it.x + 0.16 * sz, it.y + 0.07 * sz);
-        ctx.ellipse(it.x, it.y + 0.07 * sz, 0.16 * sz, 0.075 * sz, 0, 0, Math.PI * 2);
+        const fit = PILE_FITS[lookIndex(it.kind)];
+        const turn = it.angle - fit.upright;
+        const rx = (fit.across / 2 + 0.015) * sz;
+        const ry = (fit.length / 2) * sz;
+        const x = it.x + 0.02 * sz;
+        const y = it.y + 0.045 * sz;
+        fall.moveTo(x + rx * Math.cos(turn), y + rx * Math.sin(turn));
+        fall.ellipse(x, y, rx, ry, turn, 0, Math.PI * 2);
       }
-      ctx.fill();
+      ctx.fill(fall);
     }
     const bodies = LOOKS.map(() => new Path2D());
     const details = LOOKS.map(() => new Path2D());
@@ -2355,23 +2403,36 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
       if (k === 9 || k === 12) ctx.stroke(details[k]);
     });
   };
-  let hasTop = false;
-  for (const it of things) {
-    if (it.layer) {
-      hasTop = true;
-      break;
-    }
-  }
-  if (!hasTop) {
-    drawLayer(things, false);
-    return;
-  }
-  const base: ThingSpot[] = [];
-  const top: ThingSpot[] = [];
-  for (const it of things) (it.layer ? top : base).push(it);
-  drawLayer(base, false);
-  drawLayer(top, true);
+  drawLayer(layers[0], false);
+  drawLayer(layers[1], false);
+  drawLayer(layers[2], true);
 }
+
+/** How the one on top of a pile sits above the two below, by how wide they are across. */
+const PILE_LIFT = 0.85;
+
+/**
+ * How each look of thing lies in a pile (by LOOKS): turned upright (radians,
+ * added to the pile's turn: logs with their cut ends towards you, sheaves
+ * with their ears, sacks with their necks and saplings with their leaves
+ * up), how wide across and how long it is then, of a cell at size 1, and
+ * how much smaller it is drawn in a pile (fish, long as they are), if it is.
+ */
+const PILE_FITS: readonly { upright: number; across: number; length: number; size?: number }[] = [
+  { upright: Math.PI / 2, across: 0.12, length: 0.25 }, // oak log
+  { upright: Math.PI / 2, across: 0.12, length: 0.12 }, // seed
+  { upright: Math.PI / 2, across: 0.12, length: 0.25 }, // wheat
+  { upright: Math.PI / 2, across: 0.15, length: 0.22 }, // stone
+  { upright: Math.PI / 2, across: 0.12, length: 0.25 }, // fir log
+  { upright: Math.PI / 2, across: 0.12, length: 0.25 }, // palm log
+  { upright: -Math.PI / 2, across: 0.12, length: 0.24 }, // oak sapling
+  { upright: -Math.PI / 2, across: 0.12, length: 0.24 }, // fir sapling
+  { upright: -Math.PI / 2, across: 0.12, length: 0.24 }, // palm sapling
+  { upright: Math.PI / 2, across: 0.14, length: 0.22 }, // flour
+  { upright: Math.PI / 2, across: 0.12, length: 0.2 }, // bread
+  { upright: Math.PI / 2, across: 0.15, length: 0.22 }, // sandstone
+  { upright: -Math.PI / 2, across: 0.1, length: 0.3, size: 0.8 }, // fish
+];
 
 /** A working building's workers on screen: the middle of its top edge, the workers there now and those wanted, and whether its work waits. */
 export interface BadgeSpot {

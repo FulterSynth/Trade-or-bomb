@@ -13,9 +13,11 @@ import { type Building, gapTo, isWorkplace, type Layout, WAREHOUSE, ZONE_CELLS, 
 // warehouse's ground they are kept in rows, three by three, a kind after
 // another, and (once the server keeps such cells, see mixing) a cell there
 // takes things of any kinds together; elsewhere a cell takes one kind. On
-// open ground they lie where they were put down, any way round, and get
-// pushed about by whoever walks into them (see shove), over into the next
-// cell too. A building site's cells take only what its builders bring there
+// open ground they lie in one pile where they were put down, turned a little
+// any way, and the pile gets pushed about by whoever walks into it (see
+// shove), over into the next cell too. Every thing of a pile has the pile's
+// middle for where it lies: the picture lays them out in it, two side by
+// side below and one on top (see drawItems in art.ts). A building site's cells take only what its builders bring there
 // to build with, a thing a cell, laid in the middle (see laySites): nobody
 // else puts anything there or takes it away.
 
@@ -29,9 +31,12 @@ export const SITE_GROUND = 3;
 export const SITE_THINGS = 1;
 /** How deep a working building's yard is: the cells right around it where its workers lay down what they make. */
 export const YARD = 2;
-/** How big a thing lying on open ground is to bump into (cells), and how far from its cell's edges it stays. */
-export const THING_RADIUS = 0.075;
-const EDGE = 0.06;
+/** How big a pile lying on open ground is to bump into (cells). */
+export const THING_RADIUS = 0.1;
+/** How far from its cell's edges the middle of a pile on open ground stays, so the whole pile lies on its cell. */
+const EDGE = 0.17;
+/** How far a pile put down on open ground is turned from lying straight, at most (radians). */
+const TURN = 0.35;
 
 /**
  * What a warehouse holds: its cells, and per kind of thing the cells it
@@ -146,10 +151,12 @@ export class Stock {
       const ok = (zone === 0 || zone === WAREHOUSE) && dc * dc + dr * dr <= TERRITORY_R2 && !underHall(dc, dr) && flat(i);
       const was = this.ground[i];
       this.ground[i] = !ok ? NO_GROUND : zone === WAREHOUSE ? STORE_GROUND : OPEN_GROUND;
-      // Ground that became a warehouse's: what lies there is put in rows; ground that stopped being one: it stays where it was.
+      // Ground that became a warehouse's: what lies there is put in its piles; ground that stopped being one: one pile where the first was.
       if (this.ground[i] === STORE_GROUND && was !== STORE_GROUND) {
         this.sortCell(i);
         for (let k = 0; k < this.counts[i]; k++) this.placeNew(i, k, NaN, NaN);
+      } else if (this.ground[i] === OPEN_GROUND && was === STORE_GROUND) {
+        for (let k = 1; k < this.counts[i]; k++) this.joinPile(i, k);
       }
     }
     for (const i of doors) if (i >= 0) this.ground[i] = NO_GROUND;
@@ -273,9 +280,9 @@ export class Stock {
   }
 
   /**
-   * Lays the k-th thing on cell `i` down: in its row on a warehouse's ground,
-   * elsewhere near (x, y) when given (where whoever put it down stood), or
-   * anywhere on the cell, a little apart from what lies there already.
+   * Lays the k-th thing on cell `i` down: in its pile on a warehouse's ground;
+   * on open ground on the pile there, or the first of a new pile near (x, y)
+   * when given (where whoever put it down stood), else anywhere on the cell.
    */
   private placeNew(i: number, k: number, x: number, y: number): void {
     const at = i * STACK + k;
@@ -295,37 +302,41 @@ export class Stock {
       this.pa[at] = 0;
       return;
     }
+    if (k > 0) {
+      this.joinPile(i, k);
+      return;
+    }
     const [dc, dr] = cellAt(i);
     const near = Number.isFinite(x) && Number.isFinite(y);
-    let bestX = dc + 0.5;
-    let bestY = dr + 0.5;
-    let bestScore = -Infinity;
-    for (let t = 0; t < 6; t++) {
-      const cx = dc + EDGE + (1 - 2 * EDGE) * scatter(i, k, 2 * t + 1);
-      const cy = dr + EDGE + (1 - 2 * EDGE) * scatter(i, k, 2 * t + 2);
-      // Room from the others there, and close to where it was put down.
-      let gap = 1;
-      for (let j = 0; j < k; j++) gap = Math.min(gap, Math.hypot(this.px[i * STACK + j] - cx, this.py[i * STACK + j] - cy));
-      const score = Math.min(gap, 3 * THING_RADIUS) - (near ? 0.25 * Math.hypot(cx - x, cy - y) : 0);
-      if (score > bestScore) {
-        bestScore = score;
-        bestX = cx;
-        bestY = cy;
-      }
-    }
-    this.px[at] = bestX;
-    this.py[at] = bestY;
-    this.pa[at] = (scatter(i, k, 99) - 0.5) * Math.PI;
+    // Where it was put down, else somewhere about the middle of the cell.
+    const cx = near ? x : dc + 0.5 + (scatter(i, k, 1) - 0.5) * 0.2;
+    const cy = near ? y : dr + 0.5 + (scatter(i, k, 2) - 0.5) * 0.2;
+    this.px[at] = Math.max(dc + EDGE, Math.min(dc + 1 - EDGE, cx));
+    this.py[at] = Math.max(dr + EDGE, Math.min(dr + 1 - EDGE, cy));
+    this.pa[at] = (scatter(i, k, 99) - 0.5) * 2 * TURN;
   }
 
-  /** Lays the k-th thing on open ground of cell `i` at (x, y), turned `a`, as it lay before (kept within its cell). */
+  /** Puts the k-th thing on open ground of cell `i` on the pile there: where the first lies, turned as it is. */
+  private joinPile(i: number, k: number): void {
+    const at = i * STACK;
+    this.px[at + k] = this.px[at];
+    this.py[at + k] = this.py[at];
+    this.pa[at + k] = this.pa[at];
+  }
+
+  /** Lays the pile on open ground of cell `i` at (x, y), turned `a`, as it lay before (kept within its cell), when its first thing (k 0) is given; the rest go on it. */
   setSpot(i: number, k: number, x: number, y: number, a: number): void {
     if (this.ground[i] === STORE_GROUND || this.ground[i] === SITE_GROUND || k >= this.counts[i]) return;
+    if (k > 0) {
+      this.joinPile(i, k);
+      return;
+    }
     const [dc, dr] = cellAt(i);
-    const at = i * STACK + k;
+    const at = i * STACK;
     this.px[at] = Math.max(dc + EDGE, Math.min(dc + 1 - EDGE, x));
     this.py[at] = Math.max(dr + EDGE, Math.min(dr + 1 - EDGE, y));
     this.pa[at] = a;
+    for (let j = 1; j < this.counts[i]; j++) this.joinPile(i, j);
   }
 
   /** Moves the thing in place `from` of a cell into place `to` of the same or another cell (where it lies, and what it is). */
@@ -744,8 +755,9 @@ export class Stock {
           if (d2 >= reach * reach) continue;
           let d = Math.sqrt(d2);
           if (d < 1e-4) {
-            dx = Math.cos(at);
-            dy = Math.sin(at);
+            // Right on it: the pile goes one way (all of it, as the cell says).
+            dx = Math.cos(i);
+            dy = Math.sin(i);
             d = 1;
           }
           const nx = x + (dx / d) * reach;
@@ -756,10 +768,13 @@ export class Stock {
           const kind = this.lying[at];
           if (cross && to !== i && to >= 0 && this.takesShoved(to, kind, trees) && this.free(i, kind) > 0) {
             const n = this.counts[to];
-            this.px[at] = nx;
-            this.py[at] = ny;
+            // Onto the pile there, or the first of a pile, all of it on its new cell.
+            const [tc, tr] = cellAt(to);
+            this.px[at] = Math.max(tc + EDGE, Math.min(tc + 1 - EDGE, nx));
+            this.py[at] = Math.max(tr + EDGE, Math.min(tr + 1 - EDGE, ny));
             this.moveSpot(at, to * STACK + n);
             this.counts[to] = n + 1;
+            if (n) this.joinPile(to, n);
             this.removeAt(i, k);
             crossed = true;
             continue;
