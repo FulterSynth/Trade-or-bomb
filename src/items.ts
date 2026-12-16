@@ -75,8 +75,10 @@ export const WORKSHOP_OUTPUT = { mill: FLOUR, bakery: BREAD, port: FISH } as con
 export const OLD_KINDS = 4;
 /** Kinds there can be (a cell's value keeps the kind in four bits); those after OLD_KINDS are stored as a count and a letter. */
 export const ITEM_KINDS = 15;
-/** Things one cell holds. */
+/** Things one open-ground cell holds (and the array stride per cell). */
 export const STACK = 9;
+/** Things one warehouse cell holds: two side by side below, one on top. */
+export const STORE_STACK = 3;
 /** How many of a kind the first letters of the stored form say ('a'-'x'); more take the capital letters. */
 export const LOW = 6;
 
@@ -255,9 +257,17 @@ export function encodeItems(items: Items): string {
 /** Whether there is anything anywhere. */
 export const anyItems = (items: Items | null | undefined) => !!items && items.some((v) => v !== 0);
 
-/** Where the k-th thing kept on a warehouse's cell `i` lies (cells relative to the hall's centre cell's corner): three across, three deep. */
+/** Where the k-th thing kept on a warehouse's cell `i` lies (cells relative to the hall's centre cell's corner): two side by side below, one on top. */
+const STORE_PYRAMID: readonly Point[] = [
+  [0.3, 0.65],
+  [0.7, 0.65],
+  [0.5, 0.39],
+];
+
 export function itemSpot(i: number, k: number): Point {
   const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
   const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
-  return [dc + 0.2 + (k % 3) * 0.3, dr + 0.2 + Math.floor(k / 3) * 0.3];
+  const [ox, oy] = STORE_PYRAMID[k % STORE_PYRAMID.length];
+  const lift = Math.floor(k / STORE_PYRAMID.length) * 0.08;
+  return [dc + ox, dr + oy - lift];
 }

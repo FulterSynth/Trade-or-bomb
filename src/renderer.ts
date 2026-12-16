@@ -51,7 +51,7 @@ import {
   TILLED,
   TO_SOW,
 } from './art';
-import { type Items, itemSpot, STACK } from './items';
+import { type Items, itemSpot, STACK, STORE_STACK } from './items';
 import type { Camera } from './camera';
 import { boxOf, HALL_BOX, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
@@ -1440,20 +1440,28 @@ export class MapRenderer {
         if (!onScreen(x, y, 1, 1)) continue;
         let n = 0;
         while (n < STACK && lying[i * STACK + n]) n++;
+        const onStore = grid?.[i] === WAREHOUSE;
         if (!near) {
           // A block per cell, a band of it per kind (things of a kind lie together).
           for (let k = 0; k < n; ) {
             const kind = lying[i * STACK + k];
             let run = 1;
             while (k + run < n && lying[i * STACK + k + run] === kind) run++;
-            items.push({ x, y, kind, count: run, below: k, total: n });
+            items.push({ x, y, kind, count: run, below: k, total: n, cap: onStore ? STORE_STACK : STACK });
             k += run;
           }
           continue;
         }
         for (let k = 0; k < n; k++) {
           const at = i * STACK + k;
-          things.push({ x: x0 + spots.px[at] * zoom, y: y0 + spots.py[at] * zoom, kind: lying[at], angle: spots.pa[at] });
+          things.push({
+            x: x0 + spots.px[at] * zoom,
+            y: y0 + spots.py[at] * zoom,
+            kind: lying[at],
+            angle: spots.pa[at],
+            size: onStore ? 1.48 : 1,
+            layer: onStore && k % STORE_STACK === 2 ? 1 : 0,
+          });
         }
       }
     }

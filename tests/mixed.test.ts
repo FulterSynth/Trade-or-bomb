@@ -12,6 +12,7 @@ import {
   setThings,
   STACK,
   STONE,
+  STORE_STACK,
   thingsOn,
   totalOf,
   WHEAT,
@@ -24,9 +25,10 @@ import { SHARE_COST, Stock, STORE_GROUND } from '../src/stock';
 import { storeIds } from '../src/stores';
 import { applyFarm, applyZones, footprint, layoutOf, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 
-// A warehouse's cell holds up to nine things of any kinds together, once the
-// server keeps such cells: each kind in its own row, the same kind stacked
-// first, an empty cell next, and only then a cell shared with other kinds.
+// A warehouse's cell holds up to STORE_STACK (3) things of any kinds together
+// (two side by side below, one on top), once the server keeps such cells:
+// the same kind stacked first, an empty cell next, and only then a cell shared
+// with other kinds.
 
 const hall = { key: '27_13', col: 1000, row: 500 };
 // Flat land with a sea east of column 1008.
@@ -111,7 +113,7 @@ describe('things of several kinds on a cell', () => {
     expect(thingsOn(decodeItems(`L-L${rest}`)!, 0)).toBe(STACK);
   });
 
-  it('lie together on a warehouse’s cell only once the server keeps such cells, nine in all, each kind in its row', () => {
+  it('lie together on a warehouse’s cell only once the server keeps such cells, three in a 2+1 pyramid', () => {
     const zones = store(1004, 504, 1005, 504);
     const [a, b] = [at(1004, 504), at(1005, 504)];
     const stock = new Stock();
@@ -123,31 +125,34 @@ describe('things of several kinds on a cell', () => {
     expect(stock.room(a, STONE, 0)).toBe(0);
     expect(stock.put(a, STONE)).toBe(false);
     stock.mixing = true;
-    expect(stock.room(a, STONE, 0)).toBe(STACK - 1);
-    for (const kind of [STONE, LOG, SEED, STONE, FIR_LOG]) expect(stock.put(a, kind)).toBe(true);
-    // In rows by kind.
-    expect([...stock.items.subarray(a * STACK, a * STACK + 6)]).toEqual([LOG, LOG, SEED, STONE, STONE, FIR_LOG]);
-    expect(stock.room(a, WHEAT, 0)).toBe(STACK - 6);
+    expect(stock.room(a, STONE, 0)).toBe(STORE_STACK - 1);
+    for (const kind of [STONE, FIR_LOG]) expect(stock.put(a, kind)).toBe(true);
+    // Full at STORE_STACK (3), sorted by kind.
+    expect(stock.put(a, SEED)).toBe(false);
+    expect([...stock.items.subarray(a * STACK, a * STACK + STORE_STACK)]).toEqual([LOG, STONE, FIR_LOG]);
+    expect(stock.room(a, WHEAT, 0)).toBe(0);
+    // Pyramid layout: two side by side below (same y, distinct x), third centred above (smaller y).
+    const spots = [0, 1, 2].map((k) => [stock.px[a * STACK + k], stock.py[a * STACK + k]]);
+    expect(spots[1][0]).toBeGreaterThan(spots[0][0]);
+    expect(spots[1][1]).toBeCloseTo(spots[0][1], 5);
+    expect(spots[2][0]).toBeCloseTo((spots[0][0] + spots[1][0]) / 2, 5);
+    expect(spots[2][1]).toBeLessThan(spots[0][1]);
     // What is asked for is what is taken: a stone, then any log (the last of them), then whatever is last.
     expect(stock.take(a, STONE)).toBe(STONE);
     expect(stock.take(a, WOOD)).toBe(FIR_LOG);
-    expect(stock.take(a)).toBe(STONE);
     expect(stock.take(a, WHEAT)).toBe(0);
-    expect([...stock.items.subarray(a * STACK, a * STACK + 4)]).toEqual([LOG, LOG, SEED, 0]);
-    // Each thing in its place in the rows, three across.
-    const spots = [0, 1, 2].map((k) => [stock.px[a * STACK + k], stock.py[a * STACK + k]]);
-    expect(spots[1][0] - spots[0][0]).toBeCloseTo(0.3, 5);
-    expect(spots[2][1]).toBeCloseTo(spots[0][1], 5);
+    expect([...stock.items.subarray(a * STACK, a * STACK + 2)]).toEqual([LOG, 0]);
     // Held for someone: a thing of a kind, and a place for one.
+    stock.put(a, SEED);
     expect(stock.claim(a, SEED)).toBe(SEED);
     expect(stock.free(a, SEED)).toBe(0);
-    expect(stock.free(a, LOG)).toBe(2);
+    expect(stock.free(a, LOG)).toBe(1);
     expect(stock.claim(a, SEED)).toBe(0);
     stock.unclaim(a, SEED);
     expect(stock.free(a, SEED)).toBe(1);
     stock.hold(b, STONE);
     stock.hold(b, SEED);
-    expect(stock.room(b, LOG, 0)).toBe(STACK - 2);
+    expect(stock.room(b, LOG, 0)).toBe(STORE_STACK - 2);
     // Open ground never takes two kinds.
     const open = at(1000, 506);
     expect(stock.put(open, LOG)).toBe(true);
@@ -171,12 +176,12 @@ describe('things of several kinds on a cell', () => {
     expect(nearest(STONE)).toBe(c);
     // Seed: the empty cell next door, not a share of the logs' cell.
     expect(nearest(SEED)).toBe(b);
-    for (let k = 0; k < STACK; k++) stock.put(b, WHEAT);
+    for (let k = 0; k < STORE_STACK; k++) stock.put(b, WHEAT);
     // With no empty cell near, it shares the nearest: the empty one is more than SHARE_COST further.
     expect(510 - 504).toBeGreaterThan(SHARE_COST);
     expect(nearest(SEED)).toBe(a);
     // With every near cell full, it goes to the far one.
-    for (const i of [a, c]) while (stock.count(i) < STACK) stock.put(i, LOG);
+    for (const i of [a, c]) while (stock.count(i) < STORE_STACK) stock.put(i, LOG);
     expect(nearest(SEED)).toBe(far);
   });
 
@@ -187,8 +192,8 @@ describe('things of several kinds on a cell', () => {
     const stock = new Stock();
     stock.mixing = true;
     stock.lay(zones, () => true, []);
-    // Five places for logs and three for stone; ten for anything.
-    stock.layStores(ids, new Map([[ids[a], new Map([[LOG, 5], [STONE, 3]])]]));
+    // 2 cells * 3 places = 6 places total: 2 for logs, 1 for stone, 3 for anything.
+    stock.layStores(ids, new Map([[ids[a], new Map([[LOG, 2], [STONE, 1]])]]));
     const fill = (kind: number) => {
       let n = 0;
       for (const i of [a, b]) {
@@ -199,26 +204,27 @@ describe('things of several kinds on a cell', () => {
       }
       return n;
     };
-    expect(fill(SEED)).toBe(10);
-    expect(fill(LOG)).toBe(5);
-    expect(fill(STONE)).toBe(3);
+    expect(fill(SEED)).toBe(3);
+    expect(fill(LOG)).toBe(2);
+    expect(fill(STONE)).toBe(1);
     expect(fill(WHEAT)).toBe(0);
     // A stone taken away: its place waits for stone.
     stock.take(a, STONE) || stock.take(b, STONE);
     expect(fill(SEED)).toBe(0);
     expect(fill(STONE)).toBe(1);
     const use = stock.storeUse(ids[a]);
-    expect(use.count[SEED]).toBe(10);
-    expect(use.count[LOG]).toBe(5);
-    expect(use.count[STONE]).toBe(3);
+    expect(use.count[SEED]).toBe(3);
+    expect(use.count[LOG]).toBe(2);
+    expect(use.count[STONE]).toBe(1);
   });
 
   it('carriers fill a warehouse with things of every kind, two kinds to a cell when there is no other room', () => {
     const zones = store(994, 504, 995, 504);
     const warehouse = [at(994, 504), at(995, 504)];
+    // 2 warehouse cells = 6 places total: 2 logs, 2 stone, 2 seed.
     const piles: [number, number, number, number][] = [
-      [LOG, 5, 1004, 504],
-      [STONE, 6, 1005, 505],
+      [LOG, 2, 1004, 504],
+      [STONE, 2, 1005, 505],
       [SEED, 2, 996, 495],
     ];
     const kept = (mixed: boolean) => {
@@ -226,7 +232,7 @@ describe('things of several kinds on a cell', () => {
       let lost = 0;
       run(town, T0, 500, (now) => {
         const view = town.view(now);
-        if (totalOf(view.items) + view.walkers.filter((w) => w.load).length !== 13) lost++;
+        if (totalOf(view.items) + view.walkers.filter((w) => w.load).length !== 6) lost++;
       });
       expect(lost).toBe(0);
       expect([...state.items]).toEqual([...town.view(T0).items]);
@@ -235,11 +241,11 @@ describe('things of several kinds on a cell', () => {
     // One kind a cell: two kinds take the two cells, and the third finds no room.
     const one = kept(false);
     expect(warehouse.every((i) => kindsOn(one.items, i).length === 1)).toBe(true);
-    expect(warehouse.reduce((n, i) => n + thingsOn(one.items, i), 0)).toBeLessThan(13);
+    expect(warehouse.reduce((n, i) => n + thingsOn(one.items, i), 0)).toBeLessThan(6);
     expect(one.stored.every((text) => !text.includes('-'))).toBe(true);
     // Kinds together: all of it is in.
     const all = kept(true);
-    expect(warehouse.reduce((n, i) => n + thingsOn(all.items, i), 0)).toBe(13);
+    expect(warehouse.reduce((n, i) => n + thingsOn(all.items, i), 0)).toBe(6);
     expect(totalOf(all.items, SEED)).toBe(2);
     expect(warehouse.some((i) => kindsOn(all.items, i).length === 2)).toBe(true);
     expect(all.stored.at(-1)!.includes('-')).toBe(true);
@@ -267,7 +273,7 @@ describe('things of several kinds on a cell', () => {
         {
           zones,
           felled: null,
-          items: lying([LOG, 5, 1004, 504], [STONE, 6, 1005, 505], [SEED, 2, 996, 495]),
+          items: lying([LOG, 2, 1004, 504], [STONE, 2, 1005, 505], [SEED, 2, 996, 495]),
           staff: null,
           jobs: { transport: 2 },
           people: 4,
@@ -282,11 +288,11 @@ describe('things of several kinds on a cell', () => {
       );
     const one = away(false);
     expect(warehouse.every((i) => kindsOn(one.items, i).length === 1)).toBe(true);
-    expect(warehouse.reduce((n, i) => n + thingsOn(one.items, i), 0)).toBeLessThan(13);
-    expect(totalOf(one.items)).toBe(13);
+    expect(warehouse.reduce((n, i) => n + thingsOn(one.items, i), 0)).toBeLessThan(6);
+    expect(totalOf(one.items)).toBe(6);
     const all = away(true);
-    expect(warehouse.reduce((n, i) => n + thingsOn(all.items, i), 0)).toBe(13);
+    expect(warehouse.reduce((n, i) => n + thingsOn(all.items, i), 0)).toBe(6);
     expect(warehouse.some((i) => kindsOn(all.items, i).length === 2)).toBe(true);
-    expect(totalOf(all.items)).toBe(13);
+    expect(totalOf(all.items)).toBe(6);
   });
 });

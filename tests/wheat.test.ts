@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CELL_DEG, TERRITORY_R2 } from '../src/config';
 import { cutKind, decodeCrops, encodeCrops, fertility, MAX_FERTILITY, MIN_FERTILITY, noCrops, PLANTS, unitsOf, wheatOf } from '../src/crops';
-import { kindOn, LOG, SEED, STACK, thingsOn, WHEAT } from '../src/items';
+import { kindOn, LOG, SEED, STORE_STACK, thingsOn, WHEAT } from '../src/items';
 import { Town, type TownData } from '../src/people';
 import { cellAt } from '../src/routes';
 import { Stock } from '../src/stock';
@@ -182,8 +182,8 @@ describe('warehouses', () => {
     // Room kept in places (p), or in whole cells as before (k): places win.
     const back = decodeStores({ cells: encodeStoreCells(ids), q: { '1': { k1: 1, k15: 3 }, '0': { k1: 2 }, z: { k3: 2.7 }, '2': { p1: 5, k3: 1, p3: 4, k1: 0 } } });
     expect(back.cells![a[0]]).toBe(1);
-    expect(back.quotas.get(1)).toEqual(new Map([[LOG, STACK]]));
-    expect(back.quotas.get(35)).toEqual(new Map([[WHEAT, 2 * STACK]]));
+    expect(back.quotas.get(1)).toEqual(new Map([[LOG, STORE_STACK]]));
+    expect(back.quotas.get(35)).toEqual(new Map([[WHEAT, 2 * STORE_STACK]]));
     expect(back.quotas.get(2)).toEqual(new Map([[LOG, 5], [WHEAT, 4]]));
     expect(back.quotas.has(0)).toBe(false);
     expect(decodeStores({ cells: 'nonsense' }).cells).toBeNull();
@@ -196,8 +196,8 @@ describe('warehouses', () => {
     stock.lay(zones, () => true, []);
     const ids = new Uint8Array(ZONE_CELLS);
     for (const i of cells) ids[i] = 1;
-    // Room for 3 logs (a cell), and for 10 wheat (two cells): one cell for anything.
-    stock.layStores(ids, new Map([[1, new Map([[LOG, 3], [WHEAT, STACK + 1]])]]));
+    // Room for 3 logs (a cell), and for 4 wheat (two cells): one cell for anything.
+    stock.layStores(ids, new Map([[1, new Map([[LOG, STORE_STACK], [WHEAT, STORE_STACK + 1]])]]));
     const fill = (kind: number) => {
       let n = 0;
       for (const i of cells) {
@@ -209,21 +209,21 @@ describe('warehouses', () => {
       return n;
     };
     // Logs take their own cell and the free one, and no more.
-    expect(fill(LOG)).toBe(2 * STACK);
+    expect(fill(LOG)).toBe(2 * STORE_STACK);
     expect(fill(SEED)).toBe(0);
     // Wheat still has its two cells.
-    expect(fill(WHEAT)).toBe(2 * STACK);
+    expect(fill(WHEAT)).toBe(2 * STORE_STACK);
     const use = stock.storeUse(1);
     expect(use.cells).toBe(4);
-    expect(use.count[LOG]).toBe(2 * STACK);
-    expect(use.count[WHEAT]).toBe(2 * STACK);
+    expect(use.count[LOG]).toBe(2 * STORE_STACK);
+    expect(use.count[WHEAT]).toBe(2 * STORE_STACK);
     // Without kept room, the first kind fills the lot.
     const open = new Stock();
     open.lay(zones, () => true, []);
     open.layStores(ids, new Map());
     let logs = 0;
     for (const i of cells) while (open.room(i, LOG, 0) > 0 && open.put(i, LOG)) logs++;
-    expect(logs).toBe(4 * STACK);
-    for (const i of cells) expect(kindOn(open.items, i) === LOG && thingsOn(open.items, i) === STACK).toBe(true);
+    expect(logs).toBe(4 * STORE_STACK);
+    for (const i of cells) expect(kindOn(open.items, i) === LOG && thingsOn(open.items, i) === STORE_STACK).toBe(true);
   });
 });

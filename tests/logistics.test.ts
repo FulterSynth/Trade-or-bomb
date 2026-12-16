@@ -230,27 +230,27 @@ describe('things on the ground', () => {
     expect(store.some((i) => thingsOn(before, i) > 0)).toBe(true);
   });
 
-  it('carriers take the logs lying about to the warehouse, one at a time, nine to a cell', () => {
+  it('carriers take the logs lying about to the warehouse, one at a time, three to a cell', () => {
     let zones = applyZones(null, hall, { col0: 994, row0: 504, col1: 995, row1: 505 }, WAREHOUSE, false, code);
     zones = applyZones(zones, hall, { col0: 994, row0: 504, col1: 994, row1: 504 }, WAREHOUSE, false, code);
     const items = noItems();
-    setThings(items, at(1004, 504), LOG, 5);
-    setThings(items, at(1005, 505), LOG, 6);
-    setThings(items, at(996, 495), LOG, 2);
+    setThings(items, at(1004, 504), LOG, 2);
+    setThings(items, at(1005, 505), LOG, 2);
+    setThings(items, at(996, 495), LOG, 1);
     const { town, state } = liveTown(zones, { transport: 2 }, { items });
     let most = 0;
     let lost = 0;
     run(town, T0, 400, () => {
       const things = count(town);
       most = Math.max(most, things.carried);
-      if (things.lying + things.carried !== 13) lost++;
+      if (things.lying + things.carried !== 5) lost++;
     });
     expect(lost).toBe(0);
     expect(most).toBeGreaterThan(0);
     const { lying, carried, cells } = count(town);
     expect(carried).toBe(0);
-    expect(lying).toBe(13);
-    // All on the warehouse's four cells: a full stack and one of four.
+    expect(lying).toBe(5);
+    // All on the warehouse's four cells: a full pyramid of three and one of two.
     expect(cells.every((i) => state.zones[i] === WAREHOUSE)).toBe(true);
     expect(cells).toHaveLength(2);
     // The owner's browser reported the things moved, and what it reported is what lies there.

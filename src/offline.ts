@@ -14,6 +14,7 @@ import {
   SAPLING,
   SEED,
   STACK,
+  STORE_STACK,
   STONE,
   WHEAT,
   woodIndex,
@@ -1005,7 +1006,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       return;
     }
     report.stewardActive = true;
-    const hasStoreRoom = stores.some((s) => stock.count(s) + heldRoom[s] < STACK);
+    const hasStoreRoom = stores.some((s) => stock.count(s) + heldRoom[s] < STORE_STACK);
     let looseCount = 0;
     for (const c of loose) looseCount += stock.count(c);
     const totalFood = counts[BREAD] + counts[FISH];

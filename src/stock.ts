@@ -1,6 +1,6 @@
 import { frontOf } from './buildings';
 import { TERRITORY_R2 } from './config';
-import { accepts, FOODS, type Items, itemSpot, KINDS, noItems, STACK } from './items';
+import { accepts, FOODS, type Items, itemSpot, KINDS, noItems, STACK, STORE_STACK } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import { inputBindOf, type InputBind, quotaCells, type Quotas } from './stores';
 import { type Building, gapTo, isWorkplace, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -503,7 +503,12 @@ export class Stock {
     let taken = 0;
     for (let k = 1; k < KINDS; k++) taken += Math.max(quota.get(k) ?? 0, use.places[k] ?? 0);
     const own = Math.max(0, (quota.get(kind) ?? 0) - (use.places[kind] ?? 0));
-    return own + Math.max(0, use.cells * STACK - taken);
+    return own + Math.max(0, use.cells * STORE_STACK - taken);
+  }
+
+  /** Maximum items cell `i` holds: STORE_STACK (3) on a warehouse cell, STACK (9) on open ground. */
+  private cap(i: number): number {
+    return this.ground[i] === STORE_GROUND ? STORE_STACK : STACK;
   }
 
   count(i: number): number {
@@ -545,7 +550,7 @@ export class Stock {
   room(i: number, kind: number, trees: number): number {
     if (!this.ground[i] || trees > 0) return 0;
     const has = this.counts[i];
-    const left = STACK - has - this.incoming[i];
+    const left = this.cap(i) - has - this.incoming[i];
     if (this.shares(i)) return left > 0 ? Math.min(left, this.moreOf(this.storeId[i], kind)) : 0;
     if (!this.onlyOf(i, kind)) return 0;
     if (this.ground[i] === SITE_GROUND) return accepts(this.want[i], kind) ? Math.max(0, SITE_THINGS - has - this.incoming[i]) : 0;
@@ -559,7 +564,7 @@ export class Stock {
     const has = this.counts[i];
     if (has && !this.shares(i) && this.amount(i, kind) !== has) return false;
     // A building site's cell takes only the one thing it waits for.
-    const room = this.ground[i] !== SITE_GROUND ? STACK : accepts(this.want[i], kind) ? SITE_THINGS : 0;
+    const room = this.ground[i] !== SITE_GROUND ? this.cap(i) : accepts(this.want[i], kind) ? SITE_THINGS : 0;
     return has + this.incoming[i] - (held ? 1 : 0) < room;
   }
 
@@ -594,7 +599,7 @@ export class Stock {
   /** Puts one thing of `kind` down on a cell, near (x, y) if given; false when it does not fit there. */
   put(i: number, kind: number, x = NaN, y = NaN): boolean {
     const has = this.counts[i];
-    if (has >= STACK || kind <= 0 || (has && !this.shares(i) && this.amount(i, kind) !== has)) return false;
+    if (has >= this.cap(i) || kind <= 0 || (has && !this.shares(i) && this.amount(i, kind) !== has)) return false;
     const at = i * STACK;
     if (this.ground[i] === STORE_GROUND) {
       // In its row, with the others of its kind.

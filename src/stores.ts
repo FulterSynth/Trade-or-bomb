@@ -1,4 +1,4 @@
-import { KNOWN_ITEMS, STACK } from './items';
+import { KNOWN_ITEMS, STORE_STACK } from './items';
 import { cellAt, cellIndex } from './routes';
 import { WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
@@ -118,7 +118,7 @@ export function decodeStores(value: unknown): StoreData {
         if (k[0] === 'p') {
           places.add(kind);
           map.set(kind, Math.floor(n));
-        } else if (!places.has(kind)) map.set(kind, Math.floor(n) * STACK);
+        } else if (!places.has(kind)) map.set(kind, Math.floor(n) * STORE_STACK);
       }
       if (map.size) quotas.set(id, map);
     }
@@ -146,7 +146,7 @@ export const kindKey = (kind: number) => `p${kind}`;
 /** The key room kept for a kind of thing had when it was kept in whole cells. */
 export const oldKindKey = (kind: number) => `k${kind}`;
 /** The cells room for `places` things takes. */
-export const quotaCells = (places: number) => Math.ceil(places / STACK);
+export const quotaCells = (places: number) => Math.ceil(places / STORE_STACK);
 
 /**
  * Which warehouse each cell of warehouse ground belongs to: as stored, and

@@ -2084,6 +2084,8 @@ export interface ItemSpot {
   count: number;
   below?: number;
   total?: number;
+  /** Maximum capacity of this cell (STORE_STACK on a warehouse, STACK on open ground). */
+  cap?: number;
 }
 
 /** One thing lying on the ground, on screen: its middle, its kind and the way it lies (radians). */
@@ -2092,6 +2094,10 @@ export interface ThingSpot {
   y: number;
   kind: number;
   angle: number;
+  /** Scale multiplier (larger on warehouse cells where 3 items form a 2+1 pyramid). */
+  size?: number;
+  /** Stacking layer: 0 for ground / bottom row, 1+ for items resting on top. */
+  layer?: number;
 }
 
 /** Colours of things: oak logs, seed, sheaves of wheat, stone, fir logs, palm logs (fill, edge, and the detail on them). */
@@ -2267,7 +2273,8 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
       for (const it of cells) {
         if (lookOf(it.kind) !== look) continue;
         const total = it.total ?? it.count;
-        const h = (0.2 + (0.5 * total) / STACK) * u;
+        const cap = it.cap ?? STACK;
+        const h = (0.2 + 0.5 * Math.min(1, total / cap)) * u;
         const bottom = it.y + 0.8 * u - (h * (it.below ?? 0)) / total;
         blocks.rect(it.x + 0.2 * u, bottom - (h * it.count) / total, 0.6 * u, (h * it.count) / total);
       }
@@ -2276,63 +2283,94 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     }
   }
   if (!things.length) return;
-  const bodies = LOOKS.map(() => new Path2D());
-  const details = LOOKS.map(() => new Path2D());
-  const len = 0.25 * u;
-  const wide = 0.12 * u;
-  for (const it of things) {
-    const ux = Math.cos(it.angle);
-    const uy = Math.sin(it.angle);
-    if (it.kind === SEED) grains(bodies[1], it.x, it.y, it.angle, u);
-    else if (it.kind === FLOUR) sack(bodies[9], details[9], it.x, it.y, it.angle, u);
-    else if (it.kind === BREAD) loaf(bodies[10], details[10], it.x, it.y, ux, uy, u);
-    else if (it.kind === FISH) fish(bodies[12], details[12], it.x, it.y, ux, uy, u);
-    else if (isStone(it.kind)) {
-      // A block of stone (or sandstone), its top lit whichever way it lies.
-      const k = lookIndex(it.kind);
-      block(bodies[k], it.x, it.y, it.angle, 0.22 * u, 0.15 * u);
-      block(details[k], it.x - 0.012 * u, it.y - 0.016 * u, it.angle, 0.13 * u, 0.07 * u);
-    } else if (isSapling(it.kind)) {
-      // A sapling lying down: a tuft of leaves and the ball of earth round its roots.
-      const k = lookIndex(it.kind);
-      sapling(bodies[k], details[k], it.x, it.y, ux, uy, it.angle, u);
-    } else if (it.kind === WHEAT) {
-      // A sheaf lying down: stalks bound in the middle, ears fanned out at one end.
-      capsule(bodies[2], it.x, it.y, ux, uy, len, wide);
-      capsule(details[2], it.x, it.y, -uy, ux, wide, 0.03 * u);
-      for (const side of [-0.32, 0, 0.32]) {
-        const ex = it.x - ux * (len / 2 - 0.04 * u) - uy * side * wide;
-        const ey = it.y - uy * (len / 2 - 0.04 * u) + ux * side * wide;
-        details[2].moveTo(ex + 0.018 * u, ey);
-        details[2].arc(ex, ey, 0.018 * u, 0, Math.PI * 2);
+  const drawLayer = (list: ThingSpot[], shadow: boolean) => {
+    if (!list.length) return;
+    if (shadow) {
+      // Soft contact shadow under items resting on top of the bottom pair in a warehouse pyramid.
+      ctx.fillStyle = 'rgba(28, 20, 12, 0.24)';
+      ctx.beginPath();
+      for (const it of list) {
+        const sz = (it.size ?? 1) * u;
+        ctx.moveTo(it.x + 0.16 * sz, it.y + 0.07 * sz);
+        ctx.ellipse(it.x, it.y + 0.07 * sz, 0.16 * sz, 0.075 * sz, 0, 0, Math.PI * 2);
       }
-    } else {
-      // A log, in the colours of its wood: its cut end showing.
-      const k = lookIndex(it.kind);
-      capsule(bodies[k], it.x, it.y, ux, uy, len, wide);
-      const ex = it.x + ux * (len / 2 - wide / 2);
-      const ey = it.y + uy * (len / 2 - wide / 2);
-      details[k].moveTo(ex + wide * 0.36, ey);
-      details[k].arc(ex, ey, wide * 0.36, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const bodies = LOOKS.map(() => new Path2D());
+    const details = LOOKS.map(() => new Path2D());
+    for (const it of list) {
+      const sz = (it.size ?? 1) * u;
+      const len = 0.25 * sz;
+      const wide = 0.12 * sz;
+      const ux = Math.cos(it.angle);
+      const uy = Math.sin(it.angle);
+      if (it.kind === SEED) grains(bodies[1], it.x, it.y, it.angle, sz);
+      else if (it.kind === FLOUR) sack(bodies[9], details[9], it.x, it.y, it.angle, sz);
+      else if (it.kind === BREAD) loaf(bodies[10], details[10], it.x, it.y, ux, uy, sz);
+      else if (it.kind === FISH) fish(bodies[12], details[12], it.x, it.y, ux, uy, sz);
+      else if (isStone(it.kind)) {
+        // A block of stone (or sandstone), its top lit whichever way it lies.
+        const k = lookIndex(it.kind);
+        block(bodies[k], it.x, it.y, it.angle, 0.22 * sz, 0.15 * sz);
+        block(details[k], it.x - 0.012 * sz, it.y - 0.016 * sz, it.angle, 0.13 * sz, 0.07 * sz);
+      } else if (isSapling(it.kind)) {
+        // A sapling lying down: a tuft of leaves and the ball of earth round its roots.
+        const k = lookIndex(it.kind);
+        sapling(bodies[k], details[k], it.x, it.y, ux, uy, it.angle, sz);
+      } else if (it.kind === WHEAT) {
+        // A sheaf lying down: stalks bound in the middle, ears fanned out at one end.
+        capsule(bodies[2], it.x, it.y, ux, uy, len, wide);
+        capsule(details[2], it.x, it.y, -uy, ux, wide, 0.03 * sz);
+        for (const side of [-0.32, 0, 0.32]) {
+          const ex = it.x - ux * (len / 2 - 0.04 * sz) - uy * side * wide;
+          const ey = it.y - uy * (len / 2 - 0.04 * sz) + ux * side * wide;
+          details[2].moveTo(ex + 0.018 * sz, ey);
+          details[2].arc(ex, ey, 0.018 * sz, 0, Math.PI * 2);
+        }
+      } else {
+        // A log, in the colours of its wood: its cut end showing.
+        const k = lookIndex(it.kind);
+        capsule(bodies[k], it.x, it.y, ux, uy, len, wide);
+        const ex = it.x + ux * (len / 2 - wide / 2);
+        const ey = it.y + uy * (len / 2 - wide / 2);
+        details[k].moveTo(ex + wide * 0.36, ey);
+        details[k].arc(ex, ey, wide * 0.36, 0, Math.PI * 2);
+      }
+    }
+    ctx.lineWidth = Math.max(1, 0.022 * u);
+    LOOKS.forEach((look, k) => {
+      ctx.strokeStyle = look.edge;
+      ctx.fillStyle = look.fill;
+      ctx.fill(bodies[k]);
+      ctx.stroke(bodies[k]);
+      if (k === 1) return;
+      if (k === 10) {
+        // The cuts in a loaf's crust are lines.
+        ctx.strokeStyle = look.detail;
+        ctx.stroke(details[k]);
+        return;
+      }
+      ctx.fillStyle = look.detail;
+      ctx.fill(details[k]);
+      if (k === 9 || k === 12) ctx.stroke(details[k]);
+    });
+  };
+  let hasTop = false;
+  for (const it of things) {
+    if (it.layer) {
+      hasTop = true;
+      break;
     }
   }
-  ctx.lineWidth = Math.max(1, 0.022 * u);
-  LOOKS.forEach((look, k) => {
-    ctx.strokeStyle = look.edge;
-    ctx.fillStyle = look.fill;
-    ctx.fill(bodies[k]);
-    ctx.stroke(bodies[k]);
-    if (k === 1) return;
-    if (k === 10) {
-      // The cuts in a loaf's crust are lines.
-      ctx.strokeStyle = look.detail;
-      ctx.stroke(details[k]);
-      return;
-    }
-    ctx.fillStyle = look.detail;
-    ctx.fill(details[k]);
-    if (k === 9 || k === 12) ctx.stroke(details[k]);
-  });
+  if (!hasTop) {
+    drawLayer(things, false);
+    return;
+  }
+  const base: ThingSpot[] = [];
+  const top: ThingSpot[] = [];
+  for (const it of things) (it.layer ? top : base).push(it);
+  drawLayer(base, false);
+  drawLayer(top, true);
 }
 
 /** A working building's workers on screen: the middle of its top edge, the workers there now and those wanted, and whether its work waits. */

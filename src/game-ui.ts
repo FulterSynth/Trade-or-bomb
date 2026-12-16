@@ -36,7 +36,7 @@ import type { OfflineReport } from './offline';
 import { runOfflineAsync } from './offline-runner';
 import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
-import { amountOf, BREAD, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { amountOf, BREAD, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, STARVE } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
@@ -1629,7 +1629,7 @@ export class GameUi {
   /** Tells the player when nobody will carry things to the warehouse they have just marked. */
   private needCarriers(hall: Hall): void {
     if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[TRANSPORT] > 0) {
-      this.toast(`Новий склад позначено. Транспортувальники зноситимуть сюди все, що лежить, по ${STACK} на клітинку. Розподілити місце під ресурси можна у вікні складу.`, false, 5600);
+      this.toast(`Новий склад позначено. Транспортувальники зноситимуть сюди все, що лежить, по ${STORE_STACK} на клітинку. Розподілити місце під ресурси можна у вікні складу.`, false, 5600);
       return;
     }
     this.toast('Транспортувальників немає: дайте людям роботу «Транспортування» в ратуші, і вони зноситимуть речі на склад.', true, 5600);
@@ -2227,7 +2227,7 @@ export class GameUi {
     const numbers = [...storeCells(ids).keys()].sort((a, b) => a - b);
     const cells = this.storeSize(hall, id);
     const use = town?.storeUse(id) ?? { cells, used: [], count: [] };
-    const room = use.cells * STACK;
+    const room = use.cells * STORE_STACK;
     const quotas = this.game.storesOf(hall)?.quotas.get(id);
     const split = !!this.placeShown?.split;
     // Once the server keeps cells of several kinds, room is kept a place at a time; before that, in whole cells.
@@ -2236,7 +2236,7 @@ export class GameUi {
     let kept = 0;
     for (const kind of KNOWN_ITEMS) {
       held += use.count[kind] ?? 0;
-      kept += mixed ? (quotas?.get(kind) ?? 0) : quotaCells(quotas?.get(kind) ?? 0) * STACK;
+      kept += mixed ? (quotas?.get(kind) ?? 0) : quotaCells(quotas?.get(kind) ?? 0) * STORE_STACK;
     }
     this.placeTitle.textContent = numbers.length > 1 ? `Склад ${numbers.indexOf(id) + 1}` : 'Склад';
     this.placeSub.textContent = `${cells} ${cellsWord(cells)} · ${country.name} (${country.nick})`;
@@ -2248,7 +2248,7 @@ export class GameUi {
       `<button type="button" class="place-row fold-row" data-act="split" aria-expanded="${split}">` +
         `<span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
         `<span class="place-text"><strong>Місткість: ${room} ${placesWord(room)}</strong>` +
-        `<span>Зайнято ${held} з ${room}: ${use.cells} ${cellsWord(use.cells)}, на кожній до ${STACK} речей${mixed ? ', різних теж' : ' одного виду'}. ${split ? 'Розподіл місця нижче.' : 'Натисніть, щоб розподілити місце між ресурсами.'}</span>` +
+        `<span>Зайнято ${held} з ${room}: ${use.cells} ${cellsWord(use.cells)}, на кожній до ${STORE_STACK} речей${mixed ? ', різних теж' : ' одного виду'}. ${split ? 'Розподіл місця нижче.' : 'Натисніть, щоб розподілити місце між ресурсами.'}</span>` +
         `<span class="store-bar" aria-hidden="true">${bar}</span></span>${FOLD_ICON}</button>`,
     ];
     for (const kind of KNOWN_ITEMS) {
@@ -2271,7 +2271,7 @@ export class GameUi {
       const free = Math.max(0, room - kept);
       const how = mixed
         ? 'Повзунком відведіть місце кожному ресурсу, по одному місцю: тоді кожен має своє місце, і склад не забивається одним. '
-        : `Повзунком відведіть місце кожному ресурсу, по одному місцю (на клітинці їх ${STACK}, і клітинка тоді вся під цей ресурс): тоді кожен має своє місце, і склад не забивається одним. `;
+        : `Повзунком відведіть місце кожному ресурсу, по одному місцю (на клітинці їх ${STORE_STACK}, і клітинка тоді вся під цей ресурс): тоді кожен має своє місце, і склад не забивається одним. `;
       rows.push(
         `<div class="place-row"><div class="place-text"><strong data-free>Під будь-що: ${free} ${placesWord(free)}</strong>` +
           `<span>${mine ? how : ''}Що вже лежить, лишається, доки його не заберуть.</span></div></div>`,
@@ -2336,9 +2336,9 @@ export class GameUi {
     for (const k of KNOWN_ITEMS) {
       if (k === kind) continue;
       const n = Number(body.querySelector<HTMLInputElement>(`input[data-kind="${k}"]`)?.value ?? quotas?.get(k) ?? 0);
-      others += mixed ? n : quotaCells(n) * STACK;
+      others += mixed ? n : quotaCells(n) * STORE_STACK;
     }
-    const room = cells * STACK;
+    const room = cells * STORE_STACK;
     const q = Math.max(0, Math.min(Math.round(Number(input.value)), room - others));
     input.value = String(q);
     const value = body.querySelector<HTMLElement>(`[data-value="${kind}"]`);
@@ -2348,7 +2348,7 @@ export class GameUi {
     const note = body.querySelector<HTMLElement>(`[data-note="${kind}"]`);
     if (note) note.textContent = quotaNote(q, mixed);
     const free = body.querySelector<HTMLElement>('[data-free]');
-    const left = Math.max(0, room - others - (mixed ? q : quotaCells(q) * STACK));
+    const left = Math.max(0, room - others - (mixed ? q : quotaCells(q) * STORE_STACK));
     if (free) free.textContent = `Під будь-що: ${left} ${placesWord(left)}`;
   }
 
@@ -3221,7 +3221,7 @@ export class GameUi {
       text =
         this.storeTarget && hall
           ? `Розширення складу (${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}): проведіть від його краю по вільній рівній землі. Почніть на складі, щоб стерти.`
-          : `Новий склад: проведіть по вільній рівній землі своєї країни. Він буде окремим, навіть поруч з іншим. По ${STACK} речей на клітинку. Почніть на складі, щоб стерти.`;
+          : `Новий склад: проведіть по вільній рівній землі своєї країни. Він буде окремим, навіть поруч з іншим. По ${STORE_STACK} речі на клітинку. Почніть на складі, щоб стерти.`;
     } else if (this.zoneMode === SOW_MODE) {
       text = `Засіяти пшеницею: проведіть по обробленому полю ферми. Робітники засіють кожну грядку, по насінині, до ${PLANTS} рослин. Число на грядці: скільки снопів вона дасть. Почніть на засіяному, щоб скасувати.`;
     } else if (this.zoneMode === AREA_MODE) {
@@ -3458,12 +3458,12 @@ export class GameUi {
         let n = 0;
         for (const kind of KNOWN_ITEMS) n += use.count[kind] ?? 0;
         held += n;
-        room += use.cells * STACK;
+        room += use.cells * STORE_STACK;
         stores.push(
           `<button type="button" class="post" data-anchor="${cells[0]}" style="--job:${STORE_COLOR}">` +
             `<span class="job-icon" aria-hidden="true">${STORE_ICON}</span>` +
             `<span class="post-name">Склад${list.length > 1 ? ` ${k + 1}` : ''}<small>${kinds.length ? kinds.join(', ') : 'порожній'}</small></span><span></span>` +
-            `<span class="post-count" aria-label="Зайнято ${n} з ${use.cells * STACK}">${n}/${use.cells * STACK}</span></button>`,
+            `<span class="post-count" aria-label="Зайнято ${n} з ${use.cells * STORE_STACK}">${n}/${use.cells * STORE_STACK}</span></button>`,
         );
       });
     }
@@ -4053,7 +4053,7 @@ export class GameUi {
       }
       const town = this.townOf(hall);
       const use = town?.storeUse(id);
-      const room = (use?.cells ?? cells.length) * STACK;
+      const room = (use?.cells ?? cells.length) * STORE_STACK;
       let held = 0;
       if (use) for (const k of KNOWN_ITEMS) held += use.count[k] ?? 0;
       const fill = room > 0 ? held / room : 0;
@@ -4459,7 +4459,7 @@ export class GameUi {
     store.innerHTML =
       `<span class="build-art">${warehouseArt()}</span><span class="build-name">Склад</span>` +
       '<span class="build-price free">Безкоштовно</span>' +
-      `<span class="build-note">Позначте територію нового складу: він буде окремим, навіть поруч з іншим. Транспортувальники зносять на нього все, що лежить, по ${STACK} речей на клітинку. Розширити склад і розподілити місце під ресурси можна в його вікні.</span>`;
+      `<span class="build-note">Позначте територію нового складу: він буде окремим, навіть поруч з іншим. Транспортувальники зносять на нього все, що лежить, по ${STORE_STACK} речі на клітинку. Розширити склад і розподілити місце під ресурси можна в його вікні.</span>`;
     store.addEventListener('click', () => {
       this.closeModal(this.buildModal);
       this.storeTarget = 0;
