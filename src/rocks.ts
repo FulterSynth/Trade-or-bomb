@@ -55,8 +55,8 @@ export function rocksLeft(rocks: number, dc: number, dr: number, zoned: boolean,
   return Math.max(0, rocks - mined);
 }
 
-/** Share of the desert's boulders that are sandstone (the rest are ordinary stone). */
-export const SAND_SHARE = 0.8;
+/** Share of the desert's boulders that are sandstone: nearly all; ordinary stone is rare there (about 1 in 33). */
+export const SAND_SHARE = 0.97;
 
 /** Whether the k-th boulder (from 0) of a cell with land `code` (see CODES) is sandstone: most in the desert, none elsewhere. */
 export function rockIsSand(col: number, row: number, code: number, k: number): boolean {
