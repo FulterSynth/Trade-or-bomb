@@ -100,6 +100,16 @@
         }
       }
     },
+    "looks": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$uid": {
+        "$hall": {
+          ".write": "auth != null && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())",
+          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0-5]+$/)"
+        }
+      }
+    },
     "forest": {
       ".read": "auth != null",
       ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",

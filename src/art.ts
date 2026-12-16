@@ -385,6 +385,8 @@ export const TUNDRA = 3;
 export const OAK = 4;
 export const FIR = 5;
 export const PALM = 6;
+/** A home built of stone (see looks.ts): a cottage of grey stone under a slate roof. */
+export const STONE_HOME = 7;
 
 /** A home on screen: its north-west corner in device pixels, its size in cells, the land under it, its wood (0 none, 1 oak, 2 fir, 3 palm), and a number to vary its look. */
 export interface HomeSpot {
@@ -394,6 +396,8 @@ export interface HomeSpot {
   h: number;
   biome: number;
   wood?: number;
+  /** What it was built of (see looks.ts): stone and sandstone have looks of their own, logs go by `wood`. */
+  material?: number;
   seed: number;
 }
 
@@ -405,11 +409,21 @@ const HOME_STYLES = {
   [OAK]: { far: '#d9a957', edge: '#5a3720', wall: '#6f4528', floor: '#efdcb9', blankets: ['#c8553d', '#d6a15e', '#7f9a4a'], door: '#3a2414' },
   [FIR]: { far: '#a2603a', edge: '#6e4428', wall: '#b77d4b', floor: '#f4e5c8', blankets: ['#5d8fb5', '#c45c4a', '#8aa65a'], door: '#4a2c18' },
   [PALM]: { far: '#a9b862', edge: '#8a7552', wall: '#c4aa7a', floor: '#f6ebd2', blankets: ['#e07a3a', '#2f9aa0', '#e0b23a'], door: '#5c4630' },
+  [STONE_HOME]: { far: '#76838f', edge: '#58554f', wall: '#8b8780', floor: '#ece6da', blankets: ['#5d7fb0', '#b5574a', '#6f9a5a'], door: '#3e3a36' },
 } as const;
 
 /** Which way a home is built (see GRASS … PALM). */
-const homeLook = (h: HomeSpot) => (h.wood && h.wood >= 1 && h.wood <= 3 ? OAK + h.wood - 1 : h.biome === DESERT || h.biome === TUNDRA ? h.biome : GRASS);
-const LOOK_ORDER = [GRASS, DESERT, TUNDRA, OAK, FIR, PALM] as const;
+const homeLook = (h: HomeSpot) =>
+  h.wood && h.wood >= 1 && h.wood <= 3
+    ? OAK + h.wood - 1
+    : h.material === 4
+      ? STONE_HOME
+      : h.material === 5 || h.biome === DESERT
+        ? DESERT
+        : h.biome === TUNDRA
+          ? TUNDRA
+          : GRASS;
+const LOOK_ORDER = [GRASS, DESERT, TUNDRA, OAK, FIR, PALM, STONE_HOME] as const;
 const styleOf = (look: number) => HOME_STYLES[(LOOK_ORDER as readonly number[]).includes(look) ? (look as (typeof LOOK_ORDER)[number]) : GRASS];
 
 /**
@@ -467,6 +481,7 @@ export function drawHomes(ctx: CanvasRenderingContext2D, homes: HomeSpot[], cell
     else if (look === GRASS) drawHuts(ctx, mine, u, GRASS);
     else if (look === DESERT) drawSandstone(ctx, mine, u);
     else if (look === TUNDRA) drawIce(ctx, mine, u);
+    else if (look === STONE_HOME) drawStoneHouses(ctx, mine, u);
     else if (look === OAK) drawHuts(ctx, mine, u, OAK);
     else if (look === FIR) {
       drawCabins(ctx, mine.filter((h) => h.biome !== TUNDRA), u, false);
@@ -476,9 +491,9 @@ export function drawHomes(ctx: CanvasRenderingContext2D, homes: HomeSpot[], cell
 }
 
 /** One-cell huts, igloos and palm huts are round. */
-const round = (h: HomeSpot, look: number) => h.w === 1 && h.h === 1 && look !== DESERT && look !== FIR;
+const round = (h: HomeSpot, look: number) => h.w === 1 && h.h === 1 && look !== DESERT && look !== FIR && look !== STONE_HOME;
 /** How round the corners of a home's walls are (cells): sharp for sandstone and log cabins. */
-const corner = (look: number) => (look === DESERT ? 0.04 : look === FIR ? 0.03 : 0.14);
+const corner = (look: number) => (look === DESERT || look === STONE_HOME ? 0.04 : look === FIR ? 0.03 : 0.14);
 
 /** Thatched huts: a round one with a cone of straw, or a longhouse with a hipped roof, its sunny north side lighter (an oak hut's straw over dark log walls). */
 function drawHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, look: number): void {
@@ -770,6 +785,54 @@ function hipRoof(facets: Path2D[], lines: Path2D, x: number, y: number, w: numbe
   }
 }
 
+/** Stone cottages: a hipped roof of slates, lit to the north and in shade to the south, courses of slates round it, and a stone chimney. */
+function drawStoneHouses(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): void {
+  const walls = new Path2D();
+  const facets = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+  const hips = new Path2D();
+  const courses = new Path2D();
+  const chimneys = new Path2D();
+  const doors = new Path2D();
+  for (const h of homes) {
+    const b = homeBox(h.w, h.h);
+    const x = h.x + b.x * u;
+    const y = h.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    roundRect(walls, x, y, w, d, 0.04 * u);
+    const i = 0.04 * u;
+    hipRoof(facets, hips, x + i, y + i, w - 2 * i, d - 2 * i);
+    // Courses of slates: rings in from the eaves.
+    for (let k = 1; k <= 3; k++) {
+      const t = k * 0.075 * u;
+      if (2 * t >= Math.min(w, d) - 2 * i) break;
+      courses.rect(x + i + t, y + i + t, w - 2 * i - 2 * t, d - 2 * i - 2 * t);
+    }
+    const cx = h.seed & 1 ? x + 0.2 * u : x + w - 0.36 * u;
+    chimneys.rect(cx, y + 0.12 * u, 0.16 * u, 0.16 * u);
+    doors.rect(x + w / 2 - 0.08 * u, y + d - 0.01 * u, 0.16 * u, 0.09 * u);
+  }
+  ctx.fillStyle = '#9b968c';
+  ctx.fill(walls);
+  ['#8796a3', '#6c7884', '#5b6570', '#7a8895'].forEach((color, k) => {
+    ctx.fillStyle = color;
+    ctx.fill(facets[k]);
+  });
+  ctx.lineWidth = Math.max(1, 0.018 * u);
+  ctx.strokeStyle = 'rgba(30, 40, 50, 0.3)';
+  ctx.stroke(courses);
+  ctx.lineWidth = Math.max(1, 0.03 * u);
+  ctx.strokeStyle = '#d7dde2';
+  ctx.stroke(hips);
+  ctx.fillStyle = '#7d776e';
+  ctx.fill(chimneys);
+  ctx.lineWidth = Math.max(1, 0.02 * u);
+  ctx.strokeStyle = '#4f4a44';
+  ctx.stroke(chimneys);
+  ctx.fillStyle = HOME_STYLES[STONE_HOME].door;
+  ctx.fill(doors);
+}
+
 /** Sandstone houses: a flat roof inside a low parapet, a hatch onto it, and on the biggest a small dome. */
 function drawSandstone(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): void {
   const walls = new Path2D();
@@ -1012,6 +1075,147 @@ export interface FarmSpot {
   w: number;
   h: number;
   progress: number;
+  /** What it is built of (see looks.ts; 0 any: the old look). */
+  material?: number;
+}
+
+/**
+ * How a building of a material looks from above: the two slopes of its
+ * roof (lit, in shade) and how they are laid (straw thatch for oak,
+ * shingles for fir, fronds for palm, slates for stone, a flat roof in a
+ * parapet for sandstone), the lines on them, the trim, the dark south
+ * wall, its colour from afar, and with the roof off its walls and floor.
+ */
+interface BuildStyle {
+  lit: string;
+  shade: string;
+  line: string;
+  trim: string;
+  edge: string;
+  far: string;
+  wall: string;
+  floor: string;
+  roof: 'thatch' | 'shingle' | 'frond' | 'slate' | 'flat';
+  /** The wall's courses as the south side shows them: logs, or blocks of stone. */
+  courses: 'logs' | 'blocks' | 'plain';
+}
+const BUILD_STYLES: Record<number, BuildStyle> = {
+  1: { lit: '#e9c172', shade: '#cc9c4c', line: 'rgba(140, 95, 30, 0.55)', trim: '#7a5230', edge: '#5a3720', far: '#d9a957', wall: '#6f4528', floor: '#efdcb9', roof: 'thatch', courses: 'logs' },
+  2: { lit: '#b9714a', shade: '#93522f', line: 'rgba(60, 28, 10, 0.45)', trim: '#f2e6d2', edge: '#6e4428', far: '#a2603a', wall: '#b77d4b', floor: '#f4e5c8', roof: 'shingle', courses: 'logs' },
+  3: { lit: '#b6c66c', shade: '#8f9e4a', line: 'rgba(60, 80, 20, 0.6)', trim: '#8a7552', edge: '#8a7552', far: '#a9b862', wall: '#c4aa7a', floor: '#f6ebd2', roof: 'frond', courses: 'logs' },
+  4: { lit: '#8493a0', shade: '#66737f', line: 'rgba(25, 35, 45, 0.35)', trim: '#dfe5ea', edge: '#5f5c57', far: '#7d8a96', wall: '#8b8780', floor: '#ece6da', roof: 'slate', courses: 'blocks' },
+  5: { lit: '#efcf9f', shade: '#e4ba80', line: 'rgba(150, 100, 50, 0.45)', trim: '#d29c62', edge: '#b07a44', far: '#e2b77d', wall: '#cf9a5f', floor: '#f6e6c8', roof: 'flat', courses: 'blocks' },
+};
+const styleOfMaterial = (material?: number): BuildStyle | null => (material ? (BUILD_STYLES[material] ?? null) : null);
+
+/** The dark south side of a building of a material, under its roof (x, y, w, d), its courses showing. */
+function southWall(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, d: number, st: BuildStyle, u: number): void {
+  ctx.fillStyle = st.edge;
+  ctx.fillRect(x, y + 0.1 * u, w, d);
+  if (u < 14) return;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.22)';
+  ctx.lineWidth = Math.max(1, 0.015 * u);
+  ctx.beginPath();
+  const top = y + d;
+  if (st.courses === 'logs') {
+    ctx.moveTo(x, top + 0.05 * u);
+    ctx.lineTo(x + w, top + 0.05 * u);
+  } else if (st.courses === 'blocks') {
+    ctx.moveTo(x, top + 0.05 * u);
+    ctx.lineTo(x + w, top + 0.05 * u);
+    for (let k = 0, bx = x + 0.14 * u; bx < x + w - 0.04 * u; bx += 0.14 * u, k++) {
+      const off = k % 2 ? 0.05 * u : 0;
+      ctx.moveTo(bx, top + off);
+      ctx.lineTo(bx, top + off + 0.05 * u);
+    }
+  }
+  ctx.stroke();
+}
+
+/**
+ * A roof of a material over (x, y, w, d): gabled with its ridge along `ridge`
+ * ('x': east–west, the north slope lit; 'y': north–south, the west slope
+ * lit), laid as the material is; for sandstone flat inside a parapet.
+ */
+function materialRoof(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, d: number, ridge: 'x' | 'y', st: BuildStyle, u: number): void {
+  const line = Math.max(1, 0.022 * u);
+  if (st.roof === 'flat') {
+    const p = 0.07 * u;
+    ctx.fillStyle = st.trim;
+    ctx.fillRect(x, y, w, d);
+    ctx.fillStyle = st.lit;
+    ctx.fillRect(x + p, y + p, w - 2 * p, d - 2 * p);
+    // The parapet's inner shadow, and a hatch onto the roof.
+    ctx.fillStyle = 'rgba(150, 100, 50, 0.25)';
+    ctx.fillRect(x + p, y + p, w - 2 * p, 0.04 * u);
+    ctx.fillRect(x + p, y + p, 0.04 * u, d - 2 * p);
+    ctx.fillStyle = st.edge;
+    ctx.fillRect(x + w - p - 0.26 * u, y + d - p - 0.24 * u, 0.18 * u, 0.15 * u);
+    return;
+  }
+  const along = ridge === 'x';
+  ctx.fillStyle = st.lit;
+  if (along) ctx.fillRect(x, y, w, d / 2);
+  else ctx.fillRect(x, y, w / 2, d);
+  ctx.fillStyle = st.shade;
+  if (along) ctx.fillRect(x, y + d / 2, w, d / 2);
+  else ctx.fillRect(x + w / 2, y, w / 2, d);
+  ctx.strokeStyle = st.line;
+  ctx.lineWidth = line;
+  ctx.beginPath();
+  // Distances along the ridge (a) and down the slope from it (b), in pixels.
+  const len = along ? w : d;
+  const half = (along ? d : w) / 2;
+  const P = (a: number, b: number, side: number): [number, number] => (along ? [x + a, y + half + side * b] : [x + half + side * b, y + a]);
+  const seg = (a0: number, b0: number, a1: number, b1: number, side: number) => {
+    ctx.moveTo(...P(a0, b0, side));
+    ctx.lineTo(...P(a1, b1, side));
+  };
+  if (st.roof === 'thatch') {
+    // Straw running down the slopes, in two layers.
+    const step = 0.07 * u;
+    for (const side of [-1, 1]) {
+      for (let a = step / 2, k = 0; a < len; a += step, k++) {
+        const b0 = k % 2 ? 0.04 * u : 0.1 * u;
+        seg(a, b0, a + 0.01 * u, half - 0.03 * u, side);
+      }
+      seg(0, half * 0.55, len, half * 0.55, side);
+    }
+  } else if (st.roof === 'shingle' || st.roof === 'slate') {
+    // Courses along the ridge, the joints of each course staggered.
+    const course = (st.roof === 'slate' ? 0.11 : 0.14) * u;
+    const joint = (st.roof === 'slate' ? 0.16 : 0.2) * u;
+    for (const side of [-1, 1]) {
+      for (let b = course, row = 0; b < half - 0.02 * u; b += course, row++) {
+        seg(0, b, len, b, side);
+        for (let a = row % 2 ? joint / 2 : joint; a < len - 0.02 * u; a += joint) seg(a, b - course, a, b, side);
+      }
+    }
+  } else {
+    // Palm fronds: their ribs out from the ridge, leaflets slanting off them.
+    const step = 0.2 * u;
+    for (const side of [-1, 1]) {
+      for (let a = step / 2; a < len; a += step) {
+        seg(a, 0.02 * u, a + 0.04 * u, half - 0.02 * u, side);
+        for (let t = 0.12 * u; t < half - 0.04 * u; t += 0.09 * u) {
+          seg(a + 0.01 * u, t, a - 0.08 * u, t + 0.07 * u, side);
+          seg(a + 0.01 * u, t, a + 0.1 * u, t + 0.07 * u, side);
+        }
+      }
+    }
+  }
+  ctx.stroke();
+  // The ridge, and the eaves.
+  ctx.strokeStyle = st.trim;
+  ctx.lineWidth = Math.max(1, (st.roof === 'thatch' ? 0.07 : 0.045) * u);
+  ctx.beginPath();
+  if (along) ctx.moveTo(x, y + d / 2), ctx.lineTo(x + w, y + d / 2);
+  else ctx.moveTo(x + w / 2, y), ctx.lineTo(x + w / 2, y + d);
+  ctx.stroke();
+  if (st.roof !== 'thatch' && st.roof !== 'frond') {
+    ctx.lineWidth = Math.max(1, 0.04 * u);
+    ctx.strokeRect(x, y, w, d);
+  }
 }
 
 /**
@@ -1033,7 +1237,7 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
     if (f.progress >= 0) {
       // Being built: the frame, filling in.
       if (f.progress > 0) {
-        ctx.fillStyle = 'rgba(196, 92, 72, 0.55)';
+        ctx.fillStyle = styleOfMaterial(f.material)?.far ?? 'rgba(196, 92, 72, 0.55)';
         ctx.fillRect(x, y + d * (1 - f.progress), w, d * f.progress);
       }
       ctx.lineWidth = Math.max(scale, 0.05 * u);
@@ -1049,10 +1253,14 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
       }
       continue;
     }
-    ctx.fillStyle = '#7a2f22';
-    ctx.fillRect(x, y + 0.1 * u, w, d);
+    const st = styleOfMaterial(f.material);
+    if (st) southWall(ctx, x, y, w, d, st, u);
+    else {
+      ctx.fillStyle = '#7a2f22';
+      ctx.fillRect(x, y + 0.1 * u, w, d);
+    }
     if (far) {
-      ctx.fillStyle = '#b8463a';
+      ctx.fillStyle = st?.far ?? '#b8463a';
       ctx.fillRect(x, y, w, d);
       continue;
     }
@@ -1074,9 +1282,9 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
     const wide = w >= d;
     if (open) {
       const wall = 0.06 * u;
-      ctx.fillStyle = '#9c4a3a';
+      ctx.fillStyle = st?.wall ?? '#9c4a3a';
       ctx.fillRect(x, y, w, d);
-      ctx.fillStyle = '#eadbb8';
+      ctx.fillStyle = st?.floor ?? '#eadbb8';
       ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
       ctx.fillRect(x + w / 2 - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
       // Hay stacked along the back wall, and stalls down the sides.
@@ -1099,6 +1307,27 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
           ctx.lineTo(x + w - wall - 0.3 * u, sy);
         }
       }
+      ctx.stroke();
+      continue;
+    }
+    if (st) {
+      // Of a material: its roof, a hay loft hatch on the ridge, and the barn door.
+      materialRoof(ctx, x, y, w, d, wide ? 'x' : 'y', st, u);
+      ctx.fillStyle = st.edge;
+      ctx.fillRect(x + w / 2 - 0.1 * u, y + d / 2 - 0.1 * u, 0.2 * u, 0.2 * u);
+      ctx.strokeStyle = st.trim;
+      ctx.lineWidth = Math.max(1, 0.025 * u);
+      ctx.strokeRect(x + w / 2 - 0.1 * u, y + d / 2 - 0.1 * u, 0.2 * u, 0.2 * u);
+      const sx = x + w / 2 - 0.18 * u;
+      ctx.fillStyle = st.wall;
+      ctx.fillRect(sx, y + d, 0.36 * u, 0.1 * u);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.strokeRect(sx, y + d, 0.36 * u, 0.1 * u);
+      ctx.beginPath();
+      ctx.moveTo(sx, y + d);
+      ctx.lineTo(sx + 0.36 * u, y + d + 0.1 * u);
+      ctx.moveTo(sx + 0.36 * u, y + d);
+      ctx.lineTo(sx, y + d + 0.1 * u);
       ctx.stroke();
       continue;
     }
@@ -1150,6 +1379,8 @@ export interface SawmillSpot {
   x: number;
   y: number;
   progress: number;
+  /** What it is built of (see looks.ts; 0 any: the old look). */
+  material?: number;
 }
 
 /**
@@ -1171,7 +1402,7 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
     const d = b.h * u;
     if (m.progress >= 0) {
       if (m.progress > 0) {
-        ctx.fillStyle = 'rgba(176, 122, 72, 0.6)';
+        ctx.fillStyle = styleOfMaterial(m.material)?.far ?? 'rgba(176, 122, 72, 0.6)';
         ctx.fillRect(x, y + d * (1 - m.progress), w, d * m.progress);
       }
       ctx.lineWidth = Math.max(scale, 0.05 * u);
@@ -1188,10 +1419,14 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
       continue;
     }
     // The dark south side.
-    ctx.fillStyle = '#5c3b22';
-    ctx.fillRect(x, y + 0.1 * u, w, d);
+    const st = styleOfMaterial(m.material);
+    if (st) southWall(ctx, x, y, w, d, st, u);
+    else {
+      ctx.fillStyle = '#5c3b22';
+      ctx.fillRect(x, y + 0.1 * u, w, d);
+    }
     if (far) {
-      ctx.fillStyle = '#a5713f';
+      ctx.fillStyle = st?.far ?? '#a5713f';
       ctx.fillRect(x, y, w, d);
       continue;
     }
@@ -1216,9 +1451,9 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
     ctx.stroke();
     if (open) {
       const wall = 0.06 * u;
-      ctx.fillStyle = '#7a5232';
+      ctx.fillStyle = st?.wall ?? '#7a5232';
       ctx.fillRect(x, y, w, d);
-      ctx.fillStyle = '#e9d6b0';
+      ctx.fillStyle = st?.floor ?? '#e9d6b0';
       ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
       ctx.fillRect(x + w / 2 - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
       // Sawdust, the bench along the back wall, its round blade and a log on it.
@@ -1239,6 +1474,8 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
       ctx.stroke();
       continue;
     }
+    if (st) materialRoof(ctx, x, y, w, d, 'x', st, u);
+    else {
     // The plank roof, gabled along its length, the sunny side lighter.
     ctx.fillStyle = '#b8824e';
     ctx.fillRect(x, y, w, d / 2);
@@ -1256,6 +1493,7 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
     ctx.moveTo(x, y + d / 2);
     ctx.lineTo(x + w, y + d / 2);
     ctx.stroke();
+    }
     // A round saw blade on the gable, the sawmill's sign.
     ctx.fillStyle = '#d5dde4';
     ctx.strokeStyle = '#6b7782';
@@ -1270,9 +1508,9 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
     ctx.fill();
     // The door onto the yard.
     const dx = x + w / 2 - 0.18 * u;
-    ctx.fillStyle = '#5c3b22';
+    ctx.fillStyle = st ? st.wall : '#5c3b22';
     ctx.fillRect(dx, y + d, 0.36 * u, 0.1 * u);
-    ctx.strokeStyle = '#f4efe6';
+    ctx.strokeStyle = st ? 'rgba(0, 0, 0, 0.45)' : '#f4efe6';
     ctx.lineWidth = Math.max(1, 0.025 * u);
     ctx.strokeRect(dx, y + d, 0.36 * u, 0.1 * u);
   }
@@ -1288,6 +1526,8 @@ export interface WorkshopSpot {
   /** A port: the side of the shore it is fastened to. */
   shore?: number;
   progress: number;
+  /** What it is built of (see looks.ts; 0 any: the old look). */
+  material?: number;
 }
 
 /** A built mill or bakery whose animated parts (turning sails, chimney smoke) are drawn on the live top layer. */
@@ -1409,6 +1649,58 @@ export function drawWorkshopEffects(
   }
 }
 
+/** A mill tower's roof of a material: a cone of straw, shingles, fronds or slates, or flat inside battlements for sandstone. */
+function coneRoof(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, st: BuildStyle, u: number): void {
+  if (st.roof === 'flat') {
+    ctx.fillStyle = st.trim;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = st.lit;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 0.09 * u, 0, Math.PI * 2);
+    ctx.fill();
+    // Battlements round the rim.
+    ctx.fillStyle = st.edge;
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      ctx.fillRect(cx + Math.cos(a) * (r - 0.045 * u) - 0.035 * u, cy + Math.sin(a) * (r - 0.045 * u) - 0.035 * u, 0.07 * u, 0.07 * u);
+    }
+    return;
+  }
+  const roof = ctx.createRadialGradient(cx - 0.18 * u, cy - 0.18 * u, 0.02 * u, cx, cy, r);
+  roof.addColorStop(0, st.lit);
+  roof.addColorStop(1, st.shade);
+  ctx.fillStyle = roof;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = st.line;
+  ctx.lineWidth = Math.max(1, 0.022 * u);
+  ctx.beginPath();
+  if (st.roof === 'slate' || st.roof === 'shingle') {
+    // Rings of slates or shingles round the cone.
+    for (let k = r - 0.1 * u; k > 0.1 * u; k -= 0.1 * u) {
+      ctx.moveTo(cx + k, cy);
+      ctx.arc(cx, cy, k, 0, Math.PI * 2);
+    }
+  } else {
+    // Straw or fronds running down from the top.
+    const n = st.roof === 'thatch' ? 28 : 12;
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2;
+      ctx.moveTo(cx + Math.cos(a) * 0.08 * u, cy + Math.sin(a) * 0.08 * u);
+      ctx.lineTo(cx + Math.cos(a) * (r - 0.02 * u), cy + Math.sin(a) * (r - 0.02 * u));
+    }
+  }
+  ctx.stroke();
+  ctx.strokeStyle = st.roof === 'thatch' || st.roof === 'frond' ? st.trim : '#f4efe6';
+  ctx.lineWidth = Math.max(1, 0.05 * u);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
 /**
  * Mills and bakeries, 2 × 2 cells with their door to the south. A mill: a
  * round tower of grey stone under a dark cone roof, with four sails of
@@ -1445,7 +1737,7 @@ export function drawWorkshops(
     const d = b.h * u;
     if (m.progress >= 0) {
       if (m.progress > 0) {
-        ctx.fillStyle = mill ? 'rgba(150, 150, 140, 0.6)' : 'rgba(184, 92, 64, 0.55)';
+        ctx.fillStyle = styleOfMaterial(m.material)?.far ?? (mill ? 'rgba(150, 150, 140, 0.6)' : 'rgba(184, 92, 64, 0.55)');
         ctx.fillRect(x, y + d * (1 - m.progress), w, d * m.progress);
       }
       ctx.lineWidth = Math.max(scale, 0.05 * u);
@@ -1463,26 +1755,27 @@ export function drawWorkshops(
     }
     const cx = x + w / 2;
     const cy = y + d / 2;
+    const st = styleOfMaterial(m.material);
     if (mill) {
       // The tower: a round wall of stone, its south side in shadow.
       const r = Math.min(w, d) * 0.5;
-      ctx.fillStyle = '#6d6c66';
+      ctx.fillStyle = st?.edge ?? '#6d6c66';
       ctx.beginPath();
       ctx.arc(cx, cy + 0.08 * u, r, 0, Math.PI * 2);
       ctx.fill();
       if (far) {
-        ctx.fillStyle = '#a9a69c';
+        ctx.fillStyle = st?.far ?? '#a9a69c';
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fill();
         continue;
       }
       if (open) {
-        ctx.fillStyle = '#8f8c83';
+        ctx.fillStyle = st?.wall ?? '#8f8c83';
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#e9e1cf';
+        ctx.fillStyle = st?.floor ?? '#e9e1cf';
         ctx.beginPath();
         ctx.arc(cx, cy, r - 0.07 * u, 0, Math.PI * 2);
         ctx.fill();
@@ -1502,6 +1795,8 @@ export function drawWorkshops(
         ctx.beginPath();
         ctx.arc(cx, cy, 0.045 * u, 0, Math.PI * 2);
         ctx.fill();
+      } else if (st) {
+        coneRoof(ctx, cx, cy, r, st, u);
       } else {
         // The cone roof: darker to the south-east, a light ridge to the north-west.
         const roof = ctx.createRadialGradient(cx - 0.18 * u, cy - 0.18 * u, 0.02 * u, cx, cy, r);
@@ -1526,18 +1821,21 @@ export function drawWorkshops(
       continue;
     }
     // A bakery. The dark south side.
-    ctx.fillStyle = '#7a3a26';
-    ctx.fillRect(x, y + 0.1 * u, w, d);
+    if (st) southWall(ctx, x, y, w, d, st, u);
+    else {
+      ctx.fillStyle = '#7a3a26';
+      ctx.fillRect(x, y + 0.1 * u, w, d);
+    }
     if (far) {
-      ctx.fillStyle = '#c0583a';
+      ctx.fillStyle = st?.far ?? '#c0583a';
       ctx.fillRect(x, y, w, d);
       continue;
     }
     if (open) {
       const wall = 0.07 * u;
-      ctx.fillStyle = '#a84a30';
+      ctx.fillStyle = st?.wall ?? '#a84a30';
       ctx.fillRect(x, y, w, d);
-      ctx.fillStyle = '#efe2c8';
+      ctx.fillStyle = st?.floor ?? '#efe2c8';
       ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
       ctx.fillRect(cx - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
       // The oven along the back wall, its fire glowing, and a table with loaves.
@@ -1557,6 +1855,8 @@ export function drawWorkshops(
       ctx.stroke(crust);
       continue;
     }
+    if (st) materialRoof(ctx, x, y, w, d, 'x', st, u);
+    else {
     // A tiled roof, gabled along its length, the sunny side lighter, rows of tiles across it.
     ctx.fillStyle = '#d0654a';
     ctx.fillRect(x, y, w, d / 2);
@@ -1574,10 +1874,11 @@ export function drawWorkshops(
     ctx.moveTo(x, y + d / 2);
     ctx.lineTo(x + w, y + d / 2);
     ctx.stroke();
+    }
     // The chimney, and a puff of smoke drifting off it.
     const chx = x + w * 0.76;
     const chy = y + d * 0.2;
-    ctx.fillStyle = '#8f3d28';
+    ctx.fillStyle = st ? (st.courses === 'blocks' ? '#7d776e' : '#8f3d28') : '#8f3d28';
     ctx.fillRect(chx - 0.1 * u, chy - 0.1 * u, 0.2 * u, 0.2 * u);
     ctx.strokeStyle = '#f4efe6';
     ctx.lineWidth = line;
@@ -1601,6 +1902,16 @@ export function drawWorkshops(
     ctx.stroke(cuts);
   }
 }
+
+/** A port's deck by its material: planks of the old look, of oak, fir or palm, or a quay of stone or sandstone blocks. */
+const PORT_DECKS: { fill: string; gang: string; seam: string; blocks: boolean }[] = [
+  { fill: '#a77b4c', gang: '#8f6a41', seam: 'rgba(92, 59, 34, 0.55)', blocks: false },
+  { fill: '#7d5634', gang: '#664528', seam: 'rgba(50, 30, 15, 0.6)', blocks: false },
+  { fill: '#c58f58', gang: '#a8774a', seam: 'rgba(110, 68, 40, 0.55)', blocks: false },
+  { fill: '#cdb68a', gang: '#b39b70', seam: 'rgba(120, 100, 60, 0.55)', blocks: false },
+  { fill: '#a09c94', gang: '#8b8780', seam: 'rgba(60, 58, 54, 0.55)', blocks: true },
+  { fill: '#dcb684', gang: '#c99f6a', seam: 'rgba(150, 100, 55, 0.55)', blocks: true },
+];
 
 /**
  * Ports, 2 × 4 cells on the water reaching out from the shore: a pier of
@@ -1640,6 +1951,9 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
             : [p.x - reach, p.y + 0.4 * u, reach, 1.2 * u];
     const [px, py, pw, ph] = pier;
     const along = shore % 2 === 0; // the pier runs north–south
+    const st = styleOfMaterial(p.material);
+    // The deck: planks of the wood it is of, or blocks of stone or sandstone (a quay).
+    const deck = PORT_DECKS[p.material ?? 0] ?? PORT_DECKS[0];
     // The piles under the pier, along both its sides.
     const piles = new Path2D();
     const pr = 0.07 * u;
@@ -1657,7 +1971,7 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
       ctx.fillStyle = 'rgba(30, 50, 70, 0.25)';
       ctx.fillRect(px, py + 0.05 * u, pw, ph);
       if (p.progress > 0) {
-        ctx.fillStyle = 'rgba(167, 123, 76, 0.85)';
+        ctx.fillStyle = deck.fill;
         const f = p.progress;
         if (shore === 0) ctx.fillRect(px, py, pw, ph * f);
         else if (shore === 2) ctx.fillRect(px, py + ph * (1 - f), pw, ph * f);
@@ -1688,12 +2002,12 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
     // The pier's shadow on the water, then the gangway and the pier.
     ctx.fillStyle = 'rgba(20, 40, 60, 0.3)';
     ctx.fillRect(px + 0.04 * u, py + 0.08 * u, pw, ph);
-    ctx.fillStyle = '#8f6a41';
+    ctx.fillStyle = deck.gang;
     ctx.fillRect(gang[0], gang[1], gang[2], gang[3]);
-    ctx.fillStyle = '#a77b4c';
+    ctx.fillStyle = deck.fill;
     ctx.fillRect(px, py, pw, ph);
     if (far) {
-      ctx.fillStyle = '#3f6e8c';
+      ctx.fillStyle = st?.far ?? '#3f6e8c';
       ctx.fillRect(hx, hy, hw, hh);
       continue;
     }
@@ -1706,16 +2020,26 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
       ctx.arc(bx, by, 0.07 * u, 0, Math.PI * 2);
       ctx.fill();
     }
-    // Planks across the pier, their seams darker.
-    ctx.strokeStyle = 'rgba(92, 59, 34, 0.55)';
+    // Planks across the pier, their seams darker; or courses of stone blocks, their joints staggered.
+    ctx.strokeStyle = deck.seam;
     ctx.lineWidth = line;
     ctx.beginPath();
-    const plank = 0.16 * u;
+    const plank = (deck.blocks ? 0.25 : 0.16) * u;
     if (along) for (let yy = py + plank; yy < py + ph - 0.02 * u; yy += plank) ctx.moveTo(px, yy), ctx.lineTo(px + pw, yy);
     else for (let xx = px + plank; xx < px + pw - 0.02 * u; xx += plank) ctx.moveTo(xx, py), ctx.lineTo(xx, py + ph);
+    if (deck.blocks) {
+      const block = 0.4 * u;
+      let row = 0;
+      for (let t = 0; t < (along ? ph : pw) - 0.02 * u; t += plank, row++) {
+        for (let k = row % 2 ? block / 2 : block; k < (along ? pw : ph) - 0.02 * u; k += block) {
+          if (along) ctx.moveTo(px + k, py + t), ctx.lineTo(px + k, Math.min(py + ph, py + t + plank));
+          else ctx.moveTo(px + t, py + k), ctx.lineTo(Math.min(px + pw, px + t + plank), py + k);
+        }
+      }
+    }
     ctx.stroke();
-    ctx.fillStyle = '#5c3b22';
-    ctx.fill(piles);
+    ctx.fillStyle = deck.blocks ? deck.seam : '#5c3b22';
+    if (!deck.blocks) ctx.fill(piles);
     ctx.strokeStyle = '#f4efe6';
     ctx.lineWidth = Math.max(1, 0.04 * u);
     ctx.strokeRect(px, py, pw, ph);
@@ -1752,7 +2076,7 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
     ctx.lineTo(ex, ey + 0.2 * u);
     ctx.stroke();
     // The hut: its dark south side, then its roof (or, open, its inside).
-    ctx.fillStyle = '#284a5e';
+    ctx.fillStyle = st?.edge ?? '#284a5e';
     ctx.fillRect(hx, hy + 0.08 * u, hw, hh);
     // Its door, on the side towards the shore.
     const door: [number, number, number, number] =
@@ -1765,9 +2089,9 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
             : [hx - 0.1 * u, hy + hh / 2 - 0.15 * u, 0.1 * u, 0.3 * u];
     if (open) {
       const wall = 0.06 * u;
-      ctx.fillStyle = '#6b4a2b';
+      ctx.fillStyle = st?.wall ?? '#6b4a2b';
       ctx.fillRect(hx, hy, hw, hh);
-      ctx.fillStyle = '#d9c3a0';
+      ctx.fillStyle = st?.floor ?? '#d9c3a0';
       ctx.fillRect(hx + wall, hy + wall, hw - 2 * wall, hh - 2 * wall);
       // Two baskets of fish.
       for (const k of [0, 1]) {
@@ -1784,6 +2108,8 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
         ctx.fill(body);
         ctx.fill(tail);
       }
+    } else if (st) {
+      materialRoof(ctx, hx, hy, hw, hh, along ? 'y' : 'x', st, u);
     } else {
       // A roof gabled along the pier, the sunny side lighter, boards across it.
       ctx.fillStyle = '#4b7d9b';

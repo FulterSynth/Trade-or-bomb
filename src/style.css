@@ -2244,3 +2244,79 @@ body.cutscene .toast {
   outline: 3px solid var(--map-sea);
   outline-offset: 2px;
 }
+
+/* Building materials: chips to pick what to build of, over the dock while placing and in the build window. */
+.material-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 70px);
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  padding: 6px;
+  overflow-x: auto;
+  border-radius: 999px;
+  background: var(--ui-bg);
+  border: 1px solid var(--ui-border);
+  box-shadow: var(--ui-shadow);
+  scrollbar-width: none;
+}
+
+.build-materials {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 2px;
+}
+
+.material-bar[hidden],
+.build-materials[hidden] {
+  display: none;
+}
+
+.material-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px 5px 5px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ui-chip);
+  color: var(--ui-muted);
+  font: 800 13px/1 'Nunito', system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.material-chip .material-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--item) 18%, var(--ui-solid));
+  color: var(--item);
+}
+
+.material-chip .material-have {
+  min-width: 18px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ui-text) 8%, transparent);
+  font-size: 11px;
+  text-align: center;
+}
+
+.material-chip[aria-checked='true'] {
+  background: color-mix(in srgb, var(--item) 16%, var(--ui-solid));
+  color: var(--ui-text);
+  box-shadow: inset 0 0 0 2px var(--item);
+}
+
+.material-chip:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}

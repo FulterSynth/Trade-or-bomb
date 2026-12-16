@@ -87,6 +87,7 @@ import {
   type Space,
   underHall,
 } from './routes';
+import type { Looks } from './looks';
 import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan, woodOfLogs } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, WAY_TO_REACH } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
@@ -523,6 +524,8 @@ export interface TownData {
   woods?: boolean;
   /** Whether the server keeps a warehouse's cells with things of several kinds together: without it each cell holds one kind. */
   mixed?: boolean;
+  /** What its buildings and homes are (to be) built of (see looks.ts), if the server keeps it. */
+  looks?: Looks | null;
   /** What the foresters planted round the hall (see grove.ts): undefined where the server keeps none (nothing is planted then), null when nothing is. */
   grove?: Grove | null;
   /** Saplings dug from the wild trees on each cell of the hall's reach: undefined where the server keeps none (none are dug then), null when none were. */
@@ -976,12 +979,18 @@ export class Town {
       this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas, stores.binds, layoutOf(data.zones).buildings);
     }
     if ((data.mined ?? null) !== (before.mined ?? null)) this.takeMined();
-    if (!zonesChanged && (data.felled ?? null) === (before.felled ?? null)) return;
+    // A material picked for a building or for homes: what its builders bring changes.
+    const looksChanged = (data.looks ?? null) !== (before.looks ?? null);
+    if (!zonesChanged && (data.felled ?? null) === (before.felled ?? null)) {
+      if (looksChanged) this.planWork();
+      return;
+    }
     this.landVersion = landVersion;
     this.countTrees(land);
     if (!zonesChanged) {
       // Only trees were felled: the ground under them changes, and the ways people walk stay as planned.
       this.groundStale = true;
+      if (looksChanged) this.planWork();
       return;
     }
     this.reground();
@@ -1036,11 +1045,14 @@ export class Town {
       this.treesFn,
       hashString(this.hall.key),
       going,
+      this.data.looks ?? null,
     );
     const sites = new Map<string, Site>();
     for (const plan of plans) {
       const key = siteKey(plan.kind, plan.anchor, plan.w, plan.h);
-      const old = this.sites.get(key);
+      let old = this.sites.get(key);
+      // Its material picked anew before any work on it: its builders bring what it is now to be built of.
+      if (old && (old.material ?? 0) !== (plan.material ?? 0) && old.progress <= 0) old = undefined;
       // A cell to clear may have turned from planned road into warehouse ground, or back.
       if (old) old.keepThings = plan.keepThings;
       sites.set(key, old ?? { ...plan, progress: 0, by: [], doneAt: 0, skipUntil: 0 });
@@ -2404,6 +2416,7 @@ export class Town {
       mined,
       reach: this.workable().slice(),
       mixed: this.data.mixed === true,
+      looks: this.data.looks ? this.data.looks.slice() : null,
       grove: this.groveOn ? copyGrove(this.grove) : undefined,
       dug: this.groveOn ? this.awayDug() : undefined,
       folk: this.folkOn && this.folk ? copyFolk(this.folk) : undefined,
@@ -2472,6 +2485,7 @@ export class Town {
           return stoneOf(col, row, this.code(col, row), Math.max(0, k));
         },
         mixed: this.data.mixed === true,
+        looks: this.data.looks ?? null,
         grove: this.groveOn ? this.grove : undefined,
         dug: this.groveOn ? this.awayDug() : undefined,
         folk: this.folkOn && this.folk ? this.folk : undefined,
