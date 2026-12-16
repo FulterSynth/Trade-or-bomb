@@ -1192,17 +1192,44 @@ function materialRoof(ctx: CanvasRenderingContext2D, x: number, y: number, w: nu
       }
     }
   } else {
-    // Palm fronds: their ribs out from the ridge, leaflets slanting off them.
-    const step = 0.2 * u;
+    // Palm fronds laid in overlapping rows down each slope, like scales: each
+    // leaf pointing to the eaves with its midrib, the rows nearer the ridge
+    // laid over those below, all kept within the roof.
+    const leafLen = 0.15 * u;
+    const leafWide = 0.07 * u;
+    const gap = 0.16 * u;
+    const rowStep = 0.18 * u;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, d);
+    ctx.clip();
     for (const side of [-1, 1]) {
-      for (let a = step / 2; a < len; a += step) {
-        seg(a, 0.02 * u, a + 0.04 * u, half - 0.02 * u, side);
-        for (let t = 0.12 * u; t < half - 0.04 * u; t += 0.09 * u) {
-          seg(a + 0.01 * u, t, a - 0.08 * u, t + 0.07 * u, side);
-          seg(a + 0.01 * u, t, a + 0.1 * u, t + 0.07 * u, side);
+      const rows: number[] = [];
+      for (let b = 0.04 * u; b < half; b += rowStep) rows.push(b);
+      // From the eaves up, so each row nearer the ridge lies over the one below.
+      for (let r = rows.length - 1; r >= 0; r--) {
+        const leaves = new Path2D();
+        const ribs = new Path2D();
+        const b0 = rows[r];
+        for (let a = r % 2 ? gap / 2 : 0; a <= len + gap / 2; a += gap) {
+          const [cx, cy] = P(a, b0 + leafLen * 0.9, side);
+          leaves.moveTo(cx + (along ? leafWide : leafLen), cy);
+          leaves.ellipse(cx, cy, along ? leafWide : leafLen, along ? leafLen : leafWide, 0, 0, Math.PI * 2);
+          const [r0x, r0y] = P(a, b0 + 0.02 * u, side);
+          const [r1x, r1y] = P(a, b0 + leafLen * 1.7, side);
+          ribs.moveTo(r0x, r0y);
+          ribs.lineTo(r1x, r1y);
         }
+        ctx.fillStyle = side < 0 ? st.lit : st.shade;
+        ctx.fill(leaves);
+        ctx.lineWidth = Math.max(1, 0.016 * u);
+        ctx.strokeStyle = st.line;
+        ctx.stroke(leaves);
+        ctx.stroke(ribs);
       }
     }
+    ctx.restore();
+    ctx.beginPath();
   }
   ctx.stroke();
   // The ridge, and the eaves.
@@ -1212,7 +1239,7 @@ function materialRoof(ctx: CanvasRenderingContext2D, x: number, y: number, w: nu
   if (along) ctx.moveTo(x, y + d / 2), ctx.lineTo(x + w, y + d / 2);
   else ctx.moveTo(x + w / 2, y), ctx.lineTo(x + w / 2, y + d);
   ctx.stroke();
-  if (st.roof !== 'thatch' && st.roof !== 'frond') {
+  if (st.roof !== 'thatch') {
     ctx.lineWidth = Math.max(1, 0.04 * u);
     ctx.strokeRect(x, y, w, d);
   }
