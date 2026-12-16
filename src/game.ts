@@ -932,7 +932,7 @@ export class Game {
     const user = this.user;
     if (!user || !this.me) throw new Error('No country');
     const payload: Jobs = { transport: jobs.transport, build: jobs.build, work: jobs.work };
-    if (this.stewardReady && jobs.steward) payload.steward = 1;
+    if (jobs.steward) payload.steward = 1;
     await set(ref(db, `countries/${user.uid}/jobs`), payload);
   }
 

@@ -3693,10 +3693,6 @@ export class GameUi {
     const current = this.jobsOf(hall);
     const was = stewardCount(total, current) > 0;
     if (!was) {
-      if (!this.game.stewardReady) {
-        this.toast('Керівника поки не можна призначити: правила бази на сервері ще не оновлено.', true);
-        return;
-      }
       if (total < 1) {
         this.toast('Для керівника потрібен щонайменше 1 дорослий.', true);
         return;
@@ -3842,12 +3838,13 @@ export class GameUi {
       .saveJobs(jobs)
       .catch((error) => {
         console.error(error);
-        this.toast('Сервер не зберіг розподіл людей: правила бази ще не оновлено.', true);
+        this.toast('Сервер не зберіг розподіл людей: перевірте правило countries/$uid/jobs/steward у Firebase.', true);
       })
       .finally(() => {
         if (this.pendingJobs === jobs) {
           this.pendingJobs = null;
           this.sync();
+          if (this.hallShown) this.showHall(this.hallShown);
         }
       });
   }
