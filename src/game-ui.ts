@@ -2377,7 +2377,7 @@ export class GameUi {
       const slider =
         split && mine
           ? `<output class="job-value" data-value="${kind}">${q}</output>` +
-            `<div class="job-track"><div class="job-meter" data-meter="${kind}" style="width:${room ? ((100 * q) / room).toFixed(1) : 0}%"></div>` +
+            `<div class="job-track"><div class="job-meter" data-meter="${kind}" style="--fill:${room ? (q / room).toFixed(4) : 0}"></div>` +
             `<input type="range" min="0" max="${room}" step="1" value="${q}" data-kind="${kind}" aria-label="Місце під ${ITEM_TITLES[kind].toLowerCase()}"></div>`
           : '';
       rows.push(
@@ -2462,7 +2462,7 @@ export class GameUi {
     const value = body.querySelector<HTMLElement>(`[data-value="${kind}"]`);
     if (value) value.textContent = String(q);
     const meter = body.querySelector<HTMLElement>(`[data-meter="${kind}"]`);
-    if (meter) meter.style.width = `${room ? (100 * q) / room : 0}%`;
+    if (meter) meter.style.setProperty('--fill', String(room ? q / room : 0));
     const note = body.querySelector<HTMLElement>(`[data-note="${kind}"]`);
     if (note) note.textContent = quotaNote(q, mixed);
     const free = body.querySelector<HTMLElement>('[data-free]');
@@ -3581,7 +3581,8 @@ export class GameUi {
     const counts = jobCounts(adults, jobs);
     this.hallJobs.forEach(({ input, meter, value }, job) => {
       value.textContent = String(counts[job]);
-      meter.style.width = `${adults ? (100 * counts[job]) / adults : 0}%`;
+      // Share of the adults the sliders hand out (the steward is not one of them), same as the slider's max.
+      meter.style.setProperty('--fill', String(freeAdults ? Math.min(1, counts[job] / freeAdults) : 0));
       if (!input) return;
       input.max = String(freeAdults);
       input.disabled = !mine;

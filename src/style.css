@@ -1981,6 +1981,7 @@ button.place-row.fold-row:focus-visible {
 .job-meter {
   position: absolute;
   inset: 0 auto 0 0;
+  width: calc(var(--fill, 0) * 100%);
   border-radius: 999px;
   background: var(--job);
   transition: width 0.12s ease;
@@ -1997,6 +1998,11 @@ button.place-row.fold-row:focus-visible {
   -webkit-appearance: none;
   cursor: pointer;
   touch-action: pan-y;
+}
+
+/* Under a slider the fill ends at the thumb's centre: the thumb (30px) travels from 15px to 100% - 15px. */
+.job-track:has(input[type='range']:not(:disabled)) .job-meter {
+  width: calc(15px + var(--fill, 0) * (100% - 30px));
 }
 
 .job-track input[type='range']:disabled {
