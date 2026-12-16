@@ -646,7 +646,6 @@ export class GameUi {
   /** The material the player picked to build of (see looks.ts), kept between visits. */
   private materialPick = pickedMaterial();
   private readonly materialBar = byId('material-bar');
-  private readonly buildMaterials = byId('build-materials');
   /** The farm being placed: lying wide (3 × 2) or standing tall (2 × 3), and the cell picked for its middle. */
   private farmWide = false;
   /** The side of the shore a port being placed is fastened to (0 north, 1 east, 2 south, 3 west). */
@@ -1870,11 +1869,9 @@ export class GameUi {
    * building is being placed or homes' plots marked. Each says how much of
    * it the country has.
    */
-  private materialChips(into: HTMLElement, after?: () => void): void {
-    const hall = this.game.myHall;
-    const town = hall ? this.sim.peek(hall.key) : null;
-    const stores = town?.stores();
-    const have = (kind: number) => (stores ? amountOf(stores.kept, kind) + amountOf(stores.loose, kind) : 0);
+  private materialChips(into: HTMLElement): void {
+    const have = this.haveOf();
+    const what = this.placingKind();
     const chips = [ANY_MATERIAL, ...MATERIALS].map((m) => {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -1882,25 +1879,41 @@ export class GameUi {
       chip.setAttribute('role', 'radio');
       chip.setAttribute('aria-checked', String(m === this.materialPick));
       const item = MATERIAL_ITEMS[m];
-      const count = item ? have(item) : have(WOOD) + have(ANY_STONE);
+      // What the building being placed takes of it, and how much of it there is: "9/6".
+      const cost = what ? costOf(what[0], what[1], what[2], m) : [];
+      const need = cost.reduce((n, [, k]) => n + k, 0);
+      const count = cost.length ? cost.reduce((n, [kind]) => n + have(kind), 0) : item ? have(item) : have(WOOD) + have(ANY_STONE);
+      const short = cost.some(([kind, n]) => have(kind) < n);
+      chip.classList.toggle('short', short);
       const icon = item ? ITEM_LOOKS[item].icon : MIXED_ICON;
       chip.style.setProperty('--item', item ? ITEM_LOOKS[item].color : '#8a5a34');
       chip.title = m ? `Будувати ${MATERIAL_OF[m]}` : 'Будувати з будь-яких колод і каміння, як раніше';
-      chip.innerHTML = `<span class="material-icon" aria-hidden="true">${icon}</span><span class="material-name">${MATERIAL_NAMES[m]}</span><span class="material-have" aria-label="Є: ${count}">${count}</span>`;
+      chip.innerHTML = `<span class="material-icon" aria-hidden="true">${icon}</span><span class="material-name">${MATERIAL_NAMES[m]}</span><span class="material-have" aria-label="Є ${count}${need ? ` з потрібних ${need}` : ''}">${count}${need ? `/${need}` : ''}</span>`;
       chip.addEventListener('click', () => {
-        this.materialPick = m;
-        try {
-          localStorage.setItem(MATERIAL_KEY, String(m));
-        } catch {
-          // Private mode: the pick lasts until the page closes.
-        }
+        this.setMaterial(m);
         this.updateMaterials();
         this.updateBanner();
-        after?.();
       });
       return chip;
     });
     into.replaceChildren(...chips);
+  }
+
+  /** Picks the material to build of, and keeps it for next time. */
+  private setMaterial(m: number): void {
+    this.materialPick = m;
+    try {
+      localStorage.setItem(MATERIAL_KEY, String(m));
+    } catch {
+      // Private mode: the pick lasts until the page closes.
+    }
+  }
+
+  /** How many things of a kind (or of WOOD, ANY_STONE) the player's country has, kept and lying about. */
+  private haveOf(): (kind: number) => number {
+    const hall = this.game.myHall;
+    const stores = hall ? this.sim.peek(hall.key)?.stores() : null;
+    return (kind: number) => (stores ? amountOf(stores.kept, kind) + amountOf(stores.loose, kind) : 0);
   }
 
   /** Shows the material chips over the dock while something is placed that is built of a material. */
@@ -1909,7 +1922,6 @@ export class GameUi {
     this.materialBar.hidden = !show;
     document.body.classList.toggle('picking-material', show);
     if (show) this.materialChips(this.materialBar);
-    if (!this.buildModal.hidden) this.refreshBuildList?.();
   }
 
   /** What the building being placed costs in the material picked, for the banner. */
@@ -4714,22 +4726,91 @@ export class GameUi {
       this.setZoneMode(STORE_MODE);
       this.updateBanner();
     });
+    /**
+     * A building tapped in the list: where the server keeps materials, the
+     * list gives way to a choice of what to build it of, each material with
+     * what it takes and how much of it the country has; the pick (or the
+     * building straight away, with no materials kept) goes on to placing it.
+     */
+    const choose = (kind: 'farm' | 'sawmill' | Workshop, w: number, h: number, title: string, go: () => void) => {
+      const start = (material: number) => {
+        if (material >= 0) this.setMaterial(material);
+        this.closeModal(this.buildModal);
+        go();
+      };
+      if (!this.game.looksReady) {
+        start(-1);
+        return;
+      }
+      const head = document.createElement('div');
+      head.className = 'material-head';
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'icon-button material-back';
+      back.setAttribute('aria-label', 'Назад до будівель');
+      back.innerHTML =
+        '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M14.5 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      back.addEventListener('click', () => select(current));
+      const name = document.createElement('h3');
+      name.className = 'material-title';
+      name.textContent = `${title}: з чого будувати?`;
+      const hint = document.createElement('p');
+      hint.className = 'material-hint';
+      hint.textContent = 'Цифри: скільки є в країні / скільки треба на будівлю.';
+      head.append(back, name);
+      const options = document.createElement('div');
+      options.className = 'material-options';
+      options.setAttribute('role', 'radiogroup');
+      options.setAttribute('aria-label', `З чого будувати: ${title}`);
+      const have = this.haveOf();
+      for (const m of [ANY_MATERIAL, ...MATERIALS]) {
+        const cost = costOf(kind, w, h, m);
+        const short = cost.some(([item, n]) => have(item) < n);
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.className = 'material-option';
+        option.classList.toggle('short', short);
+        option.setAttribute('role', 'radio');
+        option.setAttribute('aria-checked', String(m === this.materialPick));
+        const item = MATERIAL_ITEMS[m];
+        option.style.setProperty('--item', item ? ITEM_LOOKS[item].color : '#8a5a34');
+        const counts = cost
+          .map(([kind2, n]) => {
+            const got = have(kind2);
+            return `<span class="material-count${got < n ? ' short' : ''}" aria-label="${itemsText(kind2, n)}, є ${got}">${ITEM_LOOKS[kind2].icon}<span><b>${got}</b> / ${n}</span></span>`;
+          })
+          .join('');
+        option.innerHTML =
+          `<span class="material-icon" aria-hidden="true">${item ? ITEM_LOOKS[item].icon : MIXED_ICON}</span>` +
+          `<span class="material-text"><span class="material-name">${MATERIAL_NAMES[m]}</span><span class="material-note">${m ? MATERIAL_OF[m] : 'колоди й каміння, як раніше'}</span></span>` +
+          `<span class="material-counts">${counts}</span>`;
+        option.title = short ? 'Поки бракує: будівельники чекатимуть, доки назбирається' : 'Вистачає на будівництво';
+        option.addEventListener('click', () => start(m));
+        options.append(option);
+      }
+      const pane = document.createElement('div');
+      pane.className = 'material-pick';
+      pane.append(head, hint, options);
+      list.replaceChildren(pane);
+      (options.querySelector('[aria-checked="true"]') as HTMLElement | null)?.focus();
+    };
     // The farm, under Ріст (made afresh each time, so its price is in the material picked).
     const farmItem = () => {
       const farm = document.createElement('button');
       farm.type = 'button';
       farm.className = 'build-item';
       farm.style.setProperty('--cat', CATEGORIES[GROWTH].color);
-      const cost = costOf('farm', 2, 3, this.material);
+      const cost = costOf('farm', 2, 3);
       farm.innerHTML =
         `<span class="build-art">${FARM_ART}</span><span class="build-name">Ферма 2×3</span>` +
         priceHtml(cost) +
         `<span class="build-note">Будівельники приносять ${costText(cost)} і зводять її (${BUILD_CELL} с на клітинку). Потім поставте робітників у її ячейки й позначте поле поруч.</span>`;
-      farm.addEventListener('click', () => {
-        this.closeModal(this.buildModal);
-        this.farmWide = false;
-        this.setZoneMode(FARM_MODE);
-      });
+      farm.addEventListener('click', () =>
+        choose('farm', 2, 3, 'Ферма 2×3', () => {
+          this.farmWide = false;
+          this.setZoneMode(FARM_MODE);
+        }),
+      );
       return farm;
     };
     // The port, under Ріст too: it feeds people as the farms do (made afresh each time, so its note says whether the server keeps ports yet).
@@ -4738,18 +4819,18 @@ export class GameUi {
       port.type = 'button';
       port.className = 'build-item';
       port.style.setProperty('--cat', CATEGORIES[GROWTH].color);
-      const cost = costOf('port', 2, 4, this.material);
+      const cost = costOf('port', 2, 4);
       port.innerHTML =
         `<span class="build-art">${PORT_ART}</span><span class="build-name">Порт 2×4</span>` +
         priceHtml(cost) +
         `<span class="build-note">Ставиться на воді й одним кінцем кріпиться до берега, туди можна підвести дорогу. Будівельники приносять ${costText(cost)} і зводять його з хатиною рибалок на краю помосту (${BUILD_CELL} с на клітинку). Робітники в його ячейках ловлять рибу: ${CATCH_FISH / 60} хв на рибину. Рибу їдять, як хліб.${this.game.portReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
       port.addEventListener('click', () => {
-        this.closeModal(this.buildModal);
         if (!this.game.portReady) {
+          this.closeModal(this.buildModal);
           this.toast('Порт поки не будується: сервер гри ще не оновлено.', true);
           return;
         }
-        this.setZoneMode(PORT_MODE);
+        choose('port', 2, 4, 'Порт 2×4', () => this.setZoneMode(PORT_MODE));
       });
       return port;
     };
@@ -4759,15 +4840,12 @@ export class GameUi {
     sawmill.type = 'button';
     sawmill.className = 'build-item';
     sawmill.style.setProperty('--cat', CATEGORIES[INDUSTRY].color);
-    const cost = costOf('sawmill', 2, 2, this.material);
+    const cost = costOf('sawmill', 2, 2);
     sawmill.innerHTML =
       `<span class="build-art">${SAWMILL_ART}</span><span class="build-name">Лісопилка 2×2</span>` +
       priceHtml(cost) +
       `<span class="build-note">Ставте біля лісу. Будівельники приносять ${costText(cost)} і зводять її. Робітники в її ячейках рубають дерева до ${SAW_REACH} клітинок навколо й носять колоди, а на вільній землі там садять нові дерева з саджанців, викопаних у дикому лісі.</span>`;
-    sawmill.addEventListener('click', () => {
-      this.closeModal(this.buildModal);
-      this.setZoneMode(SAWMILL_MODE);
-    });
+    sawmill.addEventListener('click', () => choose('sawmill', 2, 2, 'Лісопилка 2×2', () => this.setZoneMode(SAWMILL_MODE)));
     return sawmill;
     };
     // The mill and the bakery, under Промисловість too.
@@ -4776,18 +4854,18 @@ export class GameUi {
       item.type = 'button';
       item.className = 'build-item';
       item.style.setProperty('--cat', CATEGORIES[INDUSTRY].color);
-      const cost = costOf(shop, SHOP_SIZE, SHOP_SIZE, this.material);
+      const cost = costOf(shop, SHOP_SIZE, SHOP_SIZE);
       item.innerHTML =
         `<span class="build-art">${art}</span><span class="build-name">${SHOP_NAMES[shop].title} ${SHOP_SIZE}×${SHOP_SIZE}</span>` +
         priceHtml(cost) +
         `<span class="build-note">Будівельники приносять ${costText(cost)} і зводять ${SHOP_NAMES[shop].it}. ${note}${this.game.foodReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
       item.addEventListener('click', () => {
-        this.closeModal(this.buildModal);
         if (!this.game.foodReady) {
+          this.closeModal(this.buildModal);
           this.toast(`${SHOP_NAMES[shop].title} поки не будується: сервер гри ще не оновлено.`, true);
           return;
         }
-        this.setZoneMode(shop === 'mill' ? MILL_MODE : BAKERY_MODE);
+        choose(shop, SHOP_SIZE, SHOP_SIZE, `${SHOP_NAMES[shop].title} ${SHOP_SIZE}×${SHOP_SIZE}`, () => this.setZoneMode(shop === 'mill' ? MILL_MODE : BAKERY_MODE));
       });
       return item;
     };
@@ -4799,8 +4877,6 @@ export class GameUi {
     let current = GROWTH;
     const select = (index: number) => {
       current = index;
-      this.buildMaterials.hidden = !this.game.looksReady || (index !== GROWTH && index !== INDUSTRY);
-      if (!this.buildMaterials.hidden) this.materialChips(this.buildMaterials, () => select(current));
       buttons.forEach((b, i) => {
         b.setAttribute('aria-selected', String(i === index));
         b.tabIndex = i === index ? 0 : -1;
