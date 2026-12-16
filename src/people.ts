@@ -360,7 +360,7 @@ export interface TownView {
   /** What grows on the fields: per cell how far (0–1), and how many things are left to cut once ripe. */
   crops: Crops;
   /** Where each thing lies and which way, by cell * STACK + its place on the cell (see Stock). */
-  things: { px: Float32Array; py: Float32Array; pa: Float32Array };
+  things: { px: Float32Array; py: Float32Array; pa: Float32Array; ground: Uint8Array };
   /** How far each cell of road past the border is laid, by cell of the map (row * GRID_COLS + col). */
   wayProgress: Map<number, number>;
   /** Trees being felled, by cell of the map (row * GRID_COLS + col). */

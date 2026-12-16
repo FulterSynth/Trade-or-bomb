@@ -20,13 +20,13 @@ import {
 } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
-import { cellIndex } from '../src/routes';
+import { cellAt, cellIndex } from '../src/routes';
 import { SHARE_COST, Stock, STORE_GROUND } from '../src/stock';
 import { storeIds } from '../src/stores';
 import { applyFarm, applyZones, footprint, layoutOf, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 
-// A warehouse's cell holds up to STORE_STACK (3) things of any kinds together
-// (two side by side below, one on top), once the server keeps such cells:
+// A warehouse's cell holds up to STORE_STACK (27) things of any kinds together
+// (nine piles of three, two side by side below, one on top), once the server keeps such cells:
 // the same kind stacked first, an empty cell next, and only then a cell shared
 // with other kinds.
 
@@ -129,15 +129,18 @@ describe('things of several kinds on a cell', () => {
     expect(stock.room(a, STONE, 0)).toBe(STORE_STACK - 1);
     for (const kind of [STONE, FIR_LOG]) expect(stock.put(a, kind)).toBe(true);
     expect([...stock.items.subarray(a * STACK, a * STACK + 3)]).toEqual([LOG, STONE, FIR_LOG]);
-    // Pile 0 pyramid layout: two side by side below (same y, distinct x), third centred above (smaller y).
+    // The three of pile 0 lie at its middle (the picture lays them out two below, one on top), in the cell's back-left third.
     const spots = [0, 1, 2].map((k) => [stock.px[a * STACK + k], stock.py[a * STACK + k]]);
-    expect(spots[1][0]).toBeGreaterThan(spots[0][0]);
-    expect(spots[1][1]).toBeCloseTo(spots[0][1], 5);
-    expect(spots[2][0]).toBeCloseTo((spots[0][0] + spots[1][0]) / 2, 5);
-    expect(spots[2][1]).toBeLessThan(spots[0][1]);
-    // Pile 1 sits to the right of pile 0 in the 3×3 grid.
+    const [ac, ar] = cellAt(a);
+    for (const [x, y] of spots) {
+      expect(x).toBeCloseTo(spots[0][0], 5);
+      expect(y).toBeCloseTo(spots[0][1], 5);
+    }
+    expect(spots[0][0] - ac).toBeLessThan(1 / 3);
+    expect(spots[0][1] - ar).toBeLessThan(1 / 3);
+    // Pile 1 sits to the right of pile 0 in the 3×3 grid, a third of the cell over.
     expect(stock.put(a, SEED)).toBe(true);
-    expect(stock.px[a * STACK + 3]).toBeGreaterThan(spots[1][0]);
+    expect(stock.px[a * STACK + 3] - spots[0][0]).toBeCloseTo(0.3, 5);
     expect(stock.py[a * STACK + 3]).toBeCloseTo(spots[0][1], 5);
     // Take back the seed, then check selective take on [LOG, STONE, FIR_LOG].
     expect(stock.take(a, SEED)).toBe(SEED);
@@ -167,6 +170,36 @@ describe('things of several kinds on a cell', () => {
     expect(stock.put(open, LOG)).toBe(true);
     expect(stock.room(open, STONE, 0)).toBe(0);
     expect(stock.put(open, STONE)).toBe(false);
+  });
+
+  it('lie on open ground in one pile, which is pushed about and over into the next cell all together', () => {
+    const stock = new Stock();
+    stock.lay(null, () => true, []);
+    const open = at(1000, 506);
+    const [dc, dr] = cellAt(open);
+    // Put down near where whoever carried them stood: one pile there, all three at its middle, turned as one, its whole on the cell.
+    for (let k = 0; k < 3; k++) expect(stock.put(open, LOG, dc + 0.95, dr + 0.4 + 0.1 * k)).toBe(true);
+    expect(stock.put(open, LOG)).toBe(false);
+    const spot = (i: number, k: number) => [stock.px[i * STACK + k], stock.py[i * STACK + k], stock.pa[i * STACK + k]];
+    const [x, y, a] = spot(open, 0);
+    expect(x).toBeLessThan(dc + 0.85);
+    expect(y).toBeCloseTo(dr + 0.4, 5);
+    expect(Math.abs(a)).toBeLessThanOrEqual(0.35);
+    for (const k of [1, 2]) expect(spot(open, k)).toEqual([x, y, a]);
+    // Someone walking into it from the west pushes the whole pile east, over into the next cell.
+    const next = cellIndex(dc + 1, dr);
+    let moved = false;
+    for (let step = 0; step < 40 && !moved; step++) moved = stock.shove(dc + 0.5 + step * 0.02, y, 0.15, 1, 0, () => 0);
+    expect(moved).toBe(true);
+    expect(stock.count(open)).toBe(0);
+    expect(stock.count(next)).toBe(3);
+    const [nx, ny, na] = spot(next, 0);
+    expect(nx).toBeGreaterThanOrEqual(dc + 1 + 0.17 - 1e-6);
+    for (const k of [1, 2]) expect(spot(next, k)).toEqual([nx, ny, na]);
+    // Kept as it lay when the page closed: the pile where its first thing was, the rest on it.
+    stock.setSpot(next, 0, dc + 1.5, dr + 0.5, 0.2);
+    stock.setSpot(next, 1, dc + 1.1, dr + 0.9, -1);
+    for (const k of [0, 1, 2]) expect(spot(next, k)).toEqual([Math.fround(dc + 1.5), Math.fround(dr + 0.5), Math.fround(0.2)]);
   });
 
   it('go where their kind lies, then to an empty cell, and share a cell only when that is much nearer', () => {

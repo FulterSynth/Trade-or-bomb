@@ -278,18 +278,19 @@ export function encodeItems(items: Items): string {
 /** Whether there is anything anywhere. */
 export const anyItems = (items: Items | null | undefined) => !!items && items.some((v) => v !== 0);
 
-/** Where the k-th thing kept on a warehouse's cell `i` lies (cells relative to the hall's centre cell's corner): in pile k / 3 of a 3×3 grid of them, row by row from the back, each pile two side by side below and one on top. */
-const PILE_SPOTS: readonly Point[] = [
-  [-0.055, 0.025],
-  [0.055, 0.025],
-  [0, -0.035],
-];
-const PILE_AT = [0.18, 0.5, 0.82];
+/** Where the middles of a warehouse cell's nine piles lie across it and down it (from its north-west corner), clear of the warehouse's edge. */
+const PILE_X = [0.2, 0.5, 0.8];
+const PILE_Y = [0.215, 0.505, 0.795];
 
+/**
+ * The middle of the pile the k-th thing kept on a warehouse's cell `i` lies
+ * in (cells relative to the hall's centre cell's corner): pile k / 3 of a
+ * 3×3 grid of them, row by row from the back. Where in its pile it lies (two
+ * side by side below, one on top) is the picture's to say (see drawItems).
+ */
 export function itemSpot(i: number, k: number): Point {
   const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
   const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
   const pile = Math.floor(k / PILE) % PILES;
-  const [ox, oy] = PILE_SPOTS[k % PILE];
-  return [dc + PILE_AT[pile % 3] + ox, dr + PILE_AT[Math.floor(pile / 3)] + 0.02 + oy];
+  return [dc + PILE_X[pile % 3], dr + PILE_Y[Math.floor(pile / 3)]];
 }

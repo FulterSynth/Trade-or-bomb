@@ -52,6 +52,7 @@ import {
   TO_SOW,
 } from './art';
 import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
+import { SITE_GROUND } from './stock';
 import type { Camera } from './camera';
 import { boxOf, HALL_BOX, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
@@ -675,10 +676,12 @@ export class MapRenderer {
         }
         continue;
       }
+      // In piles: one in the middle of the cell, or as on a warehouse's when there were more.
       const seed = cellHash(ruin.col + dc, ruin.row + dr);
+      const turn = ((seed & 7) - 3.5) * 0.08;
       for (let k = 0; k < n; k++) {
-        const [px, py] = itemSpot(i, k);
-        things.push({ x: x0 + px * zoom, y: y0 + py * zoom, kind: lying[i * STACK + k], angle: (((seed >>> (k * 3)) & 7) - 3.5) * 0.12 });
+        const [px, py] = n > PILE ? itemSpot(i, k) : [dc + 0.5, dr + 0.5];
+        things.push({ x: x0 + px * zoom, y: y0 + py * zoom, kind: lying[i * STACK + k], angle: n > PILE ? 0 : turn, pile: k % PILE });
       }
     }
     drawItems(this.ctx, items, things, zoom, scale);
@@ -1452,6 +1455,8 @@ export class MapRenderer {
           }
           continue;
         }
+        // In piles of three on a warehouse's ground and on open ground; on a building site's cell, as it lies.
+        const piled = spots.ground[i] !== SITE_GROUND;
         for (let k = 0; k < n; k++) {
           const at = i * STACK + k;
           things.push({
@@ -1459,7 +1464,7 @@ export class MapRenderer {
             y: y0 + spots.py[at] * zoom,
             kind: lying[at],
             angle: spots.pa[at],
-            layer: onStore && k % PILE === PILE - 1 ? 1 : 0,
+            pile: piled ? k % PILE : undefined,
           });
         }
       }
