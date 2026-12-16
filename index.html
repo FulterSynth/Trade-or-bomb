@@ -13,8 +13,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-DaqVFsYT.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-D0TPeeXl.css">
+    <script type="module" crossorigin src="./assets/index-BNrqJH8u.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-vl7but-d.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -257,6 +257,22 @@
           <p class="hall-pop-note" id="hall-pop-note">У домівці клітинка на людину.</p>
         </div>
         <div class="jobs" id="hall-jobs"></div>
+        <div class="steward-card" id="hall-steward">
+          <span class="job-icon" style="--job: #7b4fc9" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 17l1.5-9 4.5 4 2-6 2 6 4.5-4L20 17z" />
+              <path d="M5 20h14" />
+            </svg>
+          </span>
+          <div class="steward-text">
+            <div class="steward-head">
+              <strong>Керівник</strong>
+              <span class="steward-badge" id="hall-steward-badge" hidden>У ратуші</span>
+            </div>
+            <p class="steward-note" id="hall-steward-note">1 дорослий у ратуші · в офлайні сам розподіляє професії й робочі місця (їжа → склади → будова → видобуток), а після повернення лишає ваші повзунки.</p>
+          </div>
+          <button type="button" class="button secondary steward-toggle" id="hall-steward-toggle" aria-pressed="false">Призначити</button>
+        </div>
         <div class="jobs" id="hall-stores" hidden>
           <div class="job" style="--job: #d9a514">
             <span class="job-icon" aria-hidden="true">
@@ -287,6 +303,26 @@
           </button>
         </header>
         <div class="place-body" id="place-body"></div>
+      </section>
+    </div>
+
+    <div class="modal" id="away-report" hidden>
+      <section class="hall-card away-card" role="dialog" aria-modal="true" aria-labelledby="away-report-title">
+        <header class="build-head">
+          <div>
+            <h2 class="sheet-title" id="away-report-title">Поки вас не було</h2>
+            <p class="hall-country" id="away-report-sub"></p>
+          </div>
+          <button type="button" class="icon-button" id="away-report-close" aria-label="Закрити">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="place-body" id="away-report-body"></div>
+        <div class="sheet-actions">
+          <button type="button" class="button primary" id="away-report-ok">Добре</button>
+        </div>
       </section>
     </div>
 
