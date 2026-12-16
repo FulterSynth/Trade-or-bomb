@@ -135,6 +135,8 @@ export interface OfflineReport {
   stewardActive: boolean;
   stewardSwitches: number;
   stewardFocuses: StewardFocus[];
+  /** Warehouse IDs that filled up while bound to a workplace and stalled its yard. */
+  blockedStores: number[];
   fell: boolean;
 }
 
@@ -527,6 +529,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     stewardActive: false,
     stewardSwitches: 0,
     stewardFocuses: [],
+    blockedStores: [],
     fell: false,
   };
 
@@ -1018,12 +1021,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         workplaces.push({ anchor: b.anchor, kind: 'port', active: room, yardFull: !room, urgency: 2 });
       } else if (b.kind === 'bakery') {
         const room = yardSpot(b, BREAD) >= 0;
-        const active = room && counts[FLOUR] > 0;
-        workplaces.push({ anchor: b.anchor, kind: 'bakery', active, yardFull: !room, urgency: counts[FLOUR] > 0 ? 3 : 0 });
+        const hasFlour = counts[FLOUR] > 0 && stock.freeCount(FLOUR, (i) => !stock.fromInput(b, i)) > 0;
+        const active = room && hasFlour;
+        workplaces.push({ anchor: b.anchor, kind: 'bakery', active, yardFull: !room, urgency: hasFlour ? 3 : 0 });
       } else if (b.kind === 'mill') {
         const room = yardSpot(b, FLOUR) >= 0;
-        const active = room && counts[WHEAT] > 0;
-        workplaces.push({ anchor: b.anchor, kind: 'mill', active, yardFull: !room, urgency: counts[WHEAT] > 0 ? 2 : 0 });
+        const hasWheat = counts[WHEAT] > 0 && stock.freeCount(WHEAT, (i) => !stock.fromInput(b, i)) > 0;
+        const active = room && hasWheat;
+        workplaces.push({ anchor: b.anchor, kind: 'mill', active, yardFull: !room, urgency: hasWheat ? 2 : 0 });
       } else if (b.kind === 'farm') {
         const fields = farmFields.get(b.anchor) ?? [];
         const hasRipe = fields.some((i) => crops.units[i] > (busyCrops.get(i) ?? 0) && zones[i] === FIELD_SOWN);
@@ -1402,7 +1407,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         let taken = 0;
         if (input) {
           const [tx, ty] = middle(to);
-          from = stock.freeNear(tx, ty, input);
+          from = stock.freeNear(tx, ty, input, (i) => !stock.fromInput(b, i));
           if (from < 0) return false;
           taken = takeItem(from, input);
           if (!taken) return false;
@@ -2107,6 +2112,16 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
   const finalSeconds = fell !== null ? Math.max(0, Math.min(total, fell - start)) : Math.min(total, t);
   report.seconds = finalSeconds;
+  const blocked = new Set<number>();
+  for (const b of layout.buildings) {
+    if (!isWorkplace(b.kind) || b.planned) continue;
+    const id = stock.needFrom(b);
+    if (!id || blocked.has(id)) continue;
+    const outKind = b.kind === 'sawmill' ? LOG : b.kind === 'farm' ? WHEAT : WORKSHOP_OUTPUT[b.kind];
+    const hasStoreSpace = stores.some((s) => stock.storeId[s] === id && stock.room(s, outKind, 0) > 0);
+    if (!hasStoreSpace && yardSpot(b, outKind) < 0) blocked.add(id);
+  }
+  report.blockedStores = [...blocked].sort((x, y) => x - y);
   away.onProgress?.(1);
 
   return {

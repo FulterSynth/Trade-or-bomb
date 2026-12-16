@@ -8,7 +8,7 @@ import type { Country, Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
-import type { HallDraw, RuinDraw, Scene } from './renderer';
+import type { HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, RuinDraw, Scene } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor, PICK_UP } from './salvage';
 import {
@@ -42,7 +42,7 @@ import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happiness
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf } from './sites';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
-import { newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
+import { inputBindOf, type InputBind, newStoreId, quotaCells, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, builtRoads, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
 import { type Hall, type MapLookup, hallAt, inLand, landMask, ownerOf, placementProblem, wrapDx } from './territory';
@@ -141,6 +141,9 @@ const GATHER_MODE = 10;
 const MILL_MODE = 11;
 const BAKERY_MODE = 12;
 const PORT_MODE = 13;
+const BIND_OUT_MODE = 14;
+const BIND_IN_MODE = 15;
+const BIND_STORE_MODE = 16;
 /** The workshop a tool places, if it places one (a port is placed as a farm is, see PORT_MODE). */
 const workshopOf = (mode: Mode): Exclude<Workshop, 'port'> | null => (mode === MILL_MODE ? 'mill' : mode === BAKERY_MODE ? 'bakery' : null);
 /** A mill's and a bakery's names: on their own, as what is built ("звести млин"), and what it is ("він", "вона"). */
@@ -153,9 +156,11 @@ const SHOP_NAMES: Record<Workshop, { title: string; acc: string; it: string; rea
 const CHOP_MINUTES = `${CHOP_TREE / 60} хв`;
 const MINE_MINUTES = `${MINE_STONE / 60} хв`;
 const ROAD_MINUTES = `${BUILD_ROAD / 60} хв`;
-type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
+type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16;
 /** Tools where a tap puts a building down (and drags move the map). */
 const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE || mode === MILL_MODE || mode === BAKERY_MODE || mode === PORT_MODE;
+/** Tools where a tap picks a warehouse or building on the map to bind logistics. */
+const pickingBind = (mode: Mode) => mode === BIND_OUT_MODE || mode === BIND_IN_MODE || mode === BIND_STORE_MODE;
 /** Colours of what is being marked: fields like their soil, fields to sow like shoots, warehouses like the Економіка category. */
 const FIELD_COLOR = '#9a6b45';
 const SOW_COLOR = '#4f9e40';
@@ -574,6 +579,7 @@ export class GameUi {
   private readonly cutName = byId('cut-name');
   private readonly cutCaption = byId('cut-caption');
   private readonly cutSkip = byId<HTMLButtonElement>('cut-skip');
+  private readonly logisticsButton = byId<HTMLButtonElement>('logistics');
   private readonly roofsButton = byId<HTMLButtonElement>('roofs');
   private readonly rotateButton = byId<HTMLButtonElement>('farm-rotate');
   private readonly placeButton = byId<HTMLButtonElement>('farm-place');
@@ -590,6 +596,10 @@ export class GameUi {
   private readonly hallStewardToggle = byId<HTMLButtonElement>('hall-steward-toggle');
   /** Roofs on (the usual), or off to see who is inside the buildings. */
   private roofs = readRoofs();
+  /** Logistics overlay on: shows all dashed links, warehouse capacities, and full-yard warnings. */
+  private logisticsOn = false;
+  /** Active map-pick binding target (workplace anchor or warehouse id). */
+  private bindPick: { key: string; anchor: number; storeId: number; returnAnchor: number } | null = null;
   /** Everyone's people, walking about. */
   private readonly sim: Sim;
   /** What lies in each hall's player's ruins where its people reach it, and what it was worked out from (see lootOf). */
@@ -805,11 +815,19 @@ export class GameUi {
       });
     }
     this.doneButton.addEventListener('click', () => {
-      // Done marking fields, or looking at where a building works: back to its window.
+      // Done marking fields, looking at where a building works, or picking a logistics bind: back to its window.
       const mode = this.zoneMode;
       const area = this.areaOf;
-      const back = mode === FIELD_MODE || mode === SOW_MODE ? this.fieldFarm : mode === AREA_MODE && area ? area.anchor : -1;
-      const key = mode === AREA_MODE ? area?.key : this.game.myHall?.key;
+      const pick = this.bindPick;
+      const back =
+        mode === FIELD_MODE || mode === SOW_MODE
+          ? this.fieldFarm
+          : mode === AREA_MODE && area
+            ? area.anchor
+            : pickingBind(mode) && pick
+              ? pick.returnAnchor
+              : -1;
+      const key = mode === AREA_MODE ? area?.key : pickingBind(mode) ? pick?.key : this.game.myHall?.key;
       this.setZoneMode(0);
       const hall = key ? this.game.halls.get(key) : undefined;
       if (back >= 0 && hall) this.openPlace(hall, back);
@@ -823,6 +841,8 @@ export class GameUi {
     });
     this.placeButton.addEventListener('click', () => this.placeBuilding());
     byId('place-close').addEventListener('click', () => this.closePlace());
+    this.logisticsButton.addEventListener('click', () => this.toggleLogistics());
+    this.showLogistics();
     this.roofsButton.addEventListener('click', () => this.toggleRoofs());
     this.showRoofs();
     this.cutSkip.addEventListener('click', () => this.skipCutscene());
@@ -908,6 +928,10 @@ export class GameUi {
   /** Handles a tap on the map; true if the game used it. */
   tap(cell: Cell | null, x: number, y: number): boolean {
     if (this.cutscene) return true;
+    if (pickingBind(this.zoneMode)) {
+      if (cell) this.handleBindTap(cell);
+      return true;
+    }
     if (placing(this.zoneMode)) {
       // Placing a farm or sawmill: a tap puts it there (to look at, before it is placed).
       if (cell) {
@@ -964,7 +988,15 @@ export class GameUi {
     if (hall && this.game.countryOf(hall)) return [{ label: 'Ратуша', primary: true, run: () => this.openHall(hall) }];
     const actions: CellAction[] = [];
     const place = this.placeAt(cell);
-    if (place) actions.push({ label: this.placeLabel(place.hall, place.anchor), primary: true, run: () => this.openPlace(place.hall, place.anchor) });
+    if (place) {
+      actions.push({ label: this.placeLabel(place.hall, place.anchor), primary: true, run: () => this.openPlace(place.hall, place.anchor) });
+      if (place.hall.uid === this.game.user?.uid && this.game.bindReady) {
+        const b = this.buildingOf(place.hall, place.anchor);
+        if (b && isWorkplace(b.kind) && !b.planned && storeCells(this.storeIdsOf(place.hall)).size > 0) {
+          actions.push({ label: 'Прив\'язати', run: () => this.startBindOut(place.hall, b.anchor, -1) });
+        }
+      }
+    }
     const res = this.resourceAt(cell);
     if (res) {
       const mine = res.hall.uid === this.game.user?.uid;
@@ -1116,7 +1148,7 @@ export class GameUi {
   }
 
   /** Town halls to draw, and the place being picked (under the mouse, or chosen). */
-  scene(hover: Cell | null): Scene {
+  scene(hover: Cell | null, selected: Cell | null = null): Scene {
     let place: Cell | null = null;
     if (this.choosing) {
       if (this.candidate) place = this.candidate;
@@ -1167,6 +1199,7 @@ export class GameUi {
       reach: mode === FIELD_MODE || mode === SOW_MODE ? this.fieldReach() : mode === SAWMILL_MODE ? this.sawGhostReach(hover) : null,
       fertility: mode === FIELD_MODE || mode === SOW_MODE ? this.fertilityCells(mode === SOW_MODE) : null,
       area: mode === AREA_MODE ? this.areaCells() : null,
+      logistics: this.logisticsOverlay(hover, selected),
       roofs: this.roofs,
       keep: this.keepTiles(),
       town: (draw) => {
@@ -1448,8 +1481,8 @@ export class GameUi {
 
   /** True while a drag on the map marks a zone instead of moving the map. */
   get zoning(): boolean {
-    // Placing a farm or sawmill takes taps (to put it down), and looking at a building's bounds takes none: drags move the map.
-    return this.zoneMode !== 0 && !placing(this.zoneMode) && this.zoneMode !== AREA_MODE;
+    // Placing a farm or sawmill takes taps (to put it down), and looking at a building's bounds or picking a bind target takes taps: drags move the map.
+    return this.zoneMode !== 0 && !placing(this.zoneMode) && this.zoneMode !== AREA_MODE && !pickingBind(this.zoneMode);
   }
 
   /** A drag (or a tap) on the map starts marking a zone from a cell. */
@@ -1776,11 +1809,13 @@ export class GameUi {
     if (!placing(kind)) this.farmAt = null;
     if (kind !== FIELD_MODE && kind !== SOW_MODE) this.fieldFarm = -1;
     if (kind !== AREA_MODE) this.areaOf = null;
+    if (!pickingBind(kind)) this.bindPick = null;
     for (const button of this.zoneButtons) button.setAttribute('aria-pressed', String(Number(button.dataset.zone) === kind));
     // Road, farms and fields have no button of their own in the dock (they come from windows), so every tool gets a way out.
     this.doneButton.hidden = kind === 0;
-    this.doneButton.lastChild!.textContent = placing(kind) ? ' Скасувати' : ' Готово';
-    this.doneButton.classList.toggle('cancel', placing(kind));
+    const cancel = placing(kind) || kind === BIND_OUT_MODE || kind === BIND_IN_MODE;
+    this.doneButton.lastChild!.textContent = cancel ? ' Скасувати' : ' Готово';
+    this.doneButton.classList.toggle('cancel', cancel);
     document.body.classList.toggle('laying-road', kind === ROAD);
     document.body.classList.toggle('placing-farm', placing(kind));
     document.body.classList.toggle('zoning', kind !== 0);
@@ -2242,13 +2277,20 @@ export class GameUi {
           `<span>${mine ? how : ''}Що вже лежить, лишається, доки його не заберуть.</span></div></div>`,
       );
     }
-    const tied = this.tiedTo(hall, id);
+    const tied = this.tiedBuildingsOf(hall, id);
     if (tied.length) {
+      const chips = tied
+        .map((t) =>
+          mine && this.game.bindReady
+            ? `<span class="bound-chip">${t.name}<button type="button" class="bound-chip-x" data-act="unbind-${t.anchor}" title="Відв'язати ${t.name}" aria-label="Відв'язати ${t.name}">×</button></span>`
+            : `<span class="bound-chip">${t.name}</span>`,
+        )
+        .join('');
       rows.splice(
         1,
         0,
         `<div class="place-row"><span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
-          `<div class="place-text"><strong>Прив'язано: ${tied.join(', ')}</strong><span>Сюди несуть лише те, що звідти, і все звідти несуть лише сюди. Відв'язати можна у вікні будівлі.</span></div></div>`,
+          `<div class="place-text"><strong>Прив'язані будівлі (${tied.length})</strong><span>Сюди несуть лише те, що з цих будівель, і все з них несуть лише сюди.</span><div class="bound-chips">${chips}</div></div></div>`,
       );
     }
     const loose = town?.stores().loose ?? [];
@@ -2260,8 +2302,11 @@ export class GameUi {
         `<span>${carriers ? `Транспортувальники (${carriers}) зносять речі на склади, по одній.` : 'Транспортувальників немає: дайте людям роботу «Транспортування» в ратуші.'}</span></div></div>`,
     );
     if (mine) {
+      const bindBtn = this.game.bindReady
+        ? '<button type="button" class="button secondary place-action" data-act="bind-building">Прив\'язати будівлю</button>'
+        : '';
       rows.push(
-        '<div class="place-actions"><button type="button" class="button secondary place-action" data-act="extend">Розширити склад</button>' +
+        `<div class="place-actions">${bindBtn}<button type="button" class="button secondary place-action" data-act="extend">Розширити склад</button>` +
           '<button type="button" class="button secondary place-action" data-act="new">Новий склад</button></div>',
       );
     }
@@ -2333,6 +2378,23 @@ export class GameUi {
       return;
     }
     if (hall.uid !== this.game.user?.uid) return;
+    if (act === 'bind-building') {
+      const returnAnchor = this.placeShown?.anchor ?? -1;
+      this.startBindFromStore(hall, id, returnAnchor);
+      return;
+    }
+    if (act.startsWith('unbind-')) {
+      const anchor = Number(act.slice(7));
+      if (!Number.isInteger(anchor) || anchor < 0) return;
+      this.game
+        .setBind(hall, anchor, 0, this.storeIdsOf(hall))
+        .then(() => this.showPlace())
+        .catch((error) => {
+          console.error(error);
+          this.toast('Сервер не зберіг зміну: правила бази ще не оновлено.', true);
+        });
+      return;
+    }
     if (act === 'extend' || act === 'new') {
       const cells = storeCells(this.storeIdsOf(hall)).get(id) ?? [];
       this.closePlace();
@@ -2506,42 +2568,81 @@ export class GameUi {
   }
 
   /**
-   * Which warehouse what a working building makes is carried to: any, or
-   * the one it is tied to (which then takes only from its tied buildings);
-   * the owner picks it with a button per warehouse.
+   * Which warehouse what a working building makes is carried to (output bind),
+   * and for mills/bakeries where they fetch their raw material from (input bind).
+   * The owner clicks «Прив'язати» and picks the target directly on the map.
    */
   private bindRows(hall: Hall, b: Building, mine: boolean): string[] {
     const ids = this.storeIdsOf(hall);
     const numbers = [...storeCells(ids).keys()].sort((x, y) => x - y);
     const name = (id: number) => (numbers.length > 1 ? `Склад ${numbers.indexOf(id) + 1}` : 'Склад');
-    const tied = this.game.storesOf(hall)?.binds.get(b.anchor) ?? 0;
+    const binds = this.game.storesOf(hall)?.binds;
+    const tied = binds?.get(b.anchor) ?? 0;
     const bound = numbers.includes(tied) ? tied : 0;
     const what = b.kind === 'sawmill' ? 'колоди' : b.kind === 'farm' ? 'снопи' : b.kind === 'port' ? 'рибу' : b.kind === 'mill' ? 'борошно' : 'хліб';
     const note = bound
-      ? `Транспортувальники несуть ${what} звідси лише на ${name(bound).toLowerCase()}, а він бере лише те, що з прив'язаних до нього робочих будівель. Коли там немає місця, вони лишаються тут.`
+      ? `Транспортувальники несуть ${what} звідси лише на ${name(bound).toLowerCase()}, а він бере лише те, що з прив'язаних будівель.`
       : numbers.length
-        ? `Транспортувальники несуть ${what} звідси на найближчий склад, де є місце.${mine ? ' Прив\'яжіть будівлю до складу, щоб усе звідси йшло лише туди.' : ''}`
+        ? `Транспортувальники несуть ${what} на найближчий вільний склад.${mine ? ' Натисніть «Прив\'язати» й оберіть склад на мапі.' : ''}`
         : 'Складів ще немає.';
     const rows = [
       `<div class="place-row"><span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
-        `<div class="place-text"><strong>Склад: ${bound ? name(bound) : 'будь-який'}</strong><span>${note}${mine && numbers.length && !this.game.bindReady ? ' Поки сервер гри не оновлено, прив\'язати не можна.' : ''}</span></div></div>`,
+        `<div class="place-text"><strong>Куди нести (${what}): ${bound ? name(bound) : 'будь-який склад'}</strong><span>${note}${mine && numbers.length && !this.game.bindReady ? ' Поки сервер гри не оновлено, прив\'язати не можна.' : ''}</span></div></div>`,
     ];
     if (mine && numbers.length && this.game.bindReady) {
-      const pick = (id: number, label: string) =>
-        `<button type="button" class="button ${id === bound ? 'primary' : 'secondary'} place-action" data-act="bind-${id}" aria-pressed="${id === bound}">${label}</button>`;
-      rows.push(`<div class="place-actions" role="group" aria-label="Склад для цієї будівлі">${pick(0, 'Будь-який')}${numbers.map((id) => pick(id, name(id))).join('')}</div>`);
+      const btns = [
+        `<button type="button" class="button ${bound ? 'secondary' : 'primary'} place-action" data-act="bind-out">${bound ? 'Змінити склад на мапі' : 'Прив\'язати на мапі'}</button>`,
+      ];
+      if (bound) btns.push('<button type="button" class="button secondary place-action" data-act="unbind-out">Відв\'язати</button>');
+      rows.push(`<div class="place-actions" role="group" aria-label="Склад для цієї будівлі">${btns.join('')}</div>`);
+    }
+    if (b.kind === 'mill' || b.kind === 'bakery') {
+      const raw = b.kind === 'mill' ? 'снопи' : 'борошно';
+      const upstreamKind = b.kind === 'mill' ? 'farm' : 'mill';
+      const upstreamWord = b.kind === 'mill' ? 'ферму' : 'млин';
+      const inp = inputBindOf(b.anchor, binds);
+      let inpLabel = 'звідусіль';
+      let inpValid = false;
+      if (inp?.kind === 'store' && numbers.includes(inp.id)) {
+        inpLabel = name(inp.id);
+        inpValid = true;
+      } else if (inp?.kind === 'building') {
+        const src = this.buildingOf(hall, inp.anchor);
+        if (src && !src.planned && src.kind === upstreamKind) {
+          inpLabel = src.kind === 'farm' ? 'Ферма' : 'Млин';
+          inpValid = true;
+        }
+      }
+      const hasAnySource = numbers.length > 0 || layoutOf(this.game.zonesOf(hall)).buildings.some((x) => !x.planned && x.kind === upstreamKind);
+      const inpNote = inpValid
+        ? `Робітники беруть ${raw} лише звідси (${inpLabel.toLowerCase()}).`
+        : hasAnySource
+          ? `Робітники беруть ${raw} з найближчого місця.${mine ? ` Можна прив'язати ${upstreamWord} або склад прямо на мапі.` : ''}`
+          : `Немає складів чи будівель, звідки брати ${raw}.`;
+      rows.push(
+        `<div class="place-row"><span class="job-icon" style="--job:#1e88a8" aria-hidden="true">${STORE_ICON}</span>` +
+          `<div class="place-text"><strong>Звідки брати (${raw}): ${inpLabel}</strong><span>${inpNote}</span></div></div>`,
+      );
+      if (mine && hasAnySource && this.game.bindReady) {
+        const btns = [
+          `<button type="button" class="button ${inpValid ? 'secondary' : 'primary'} place-action" data-act="bind-in">${inpValid ? 'Змінити джерело на мапі' : 'Прив\'язати сировину'}</button>`,
+        ];
+        if (inpValid) btns.push('<button type="button" class="button secondary place-action" data-act="unbind-in">Відв\'язати</button>');
+        rows.push(`<div class="place-actions" role="group" aria-label="Джерело сировини">${btns.join('')}</div>`);
+      }
     }
     return rows;
   }
 
-  /** The built working buildings tied to warehouse `id`, by name. */
-  private tiedTo(hall: Hall, id: number): string[] {
+  /** The built working buildings tied to warehouse `id`, with anchor and display name. */
+  private tiedBuildingsOf(hall: Hall, id: number): { anchor: number; name: string }[] {
     const binds = this.game.storesOf(hall)?.binds;
     if (!binds?.size) return [];
-    const out: string[] = [];
+    const out: { anchor: number; name: string }[] = [];
     for (const b of layoutOf(this.game.zonesOf(hall)).buildings) {
       if (!isWorkplace(b.kind) || b.planned || binds.get(b.anchor) !== id) continue;
-      out.push(isWorkshop(b.kind) ? SHOP_NAMES[b.kind].title.toLowerCase() : b.kind === 'sawmill' ? 'лісопилка' : 'ферма');
+      const name = isWorkshop(b.kind) ? SHOP_NAMES[b.kind].title : b.kind === 'sawmill' ? 'Лісопилка' : 'Ферма';
+      out.push({ anchor: b.anchor, name });
     }
     return out;
   }
@@ -2580,14 +2681,26 @@ export class GameUi {
       this.fieldFarm = b.anchor;
       this.updateBanner();
       this.view.flyTo(hall.col + b.dc + b.w / 2 - 0.5, hall.row + b.dr + b.h / 2 - 0.5, Math.max(this.view.zoom(), HALL_VIEW_ZOOM), 500);
-    } else if (act.startsWith('bind-')) {
-      const id = Number(act.slice(5));
+    } else if (act === 'bind-out') {
+      this.startBindOut(hall, b.anchor, b.anchor);
+    } else if (act === 'unbind-out') {
       if (!this.game.bindReady) {
         this.toast('Прив\'язати до складу поки не можна: сервер гри ще не оновлено.', true);
         return;
       }
       this.game
-        .setBind(hall, b.anchor, id, this.storeIdsOf(hall))
+        .setBind(hall, b.anchor, 0, this.storeIdsOf(hall))
+        .then(() => this.showPlace())
+        .catch(failed);
+    } else if (act === 'bind-in') {
+      this.startBindIn(hall, b.anchor, b.anchor);
+    } else if (act === 'unbind-in') {
+      if (!this.game.bindReady) {
+        this.toast('Прив\'язати сировину поки не можна: сервер гри ще не оновлено.', true);
+        return;
+      }
+      this.game
+        .setInputBind(hall, b.anchor, null, this.storeIdsOf(hall))
         .then(() => this.showPlace())
         .catch(failed);
     } else if (act === 'cancel') {
@@ -3094,6 +3207,15 @@ export class GameUi {
         text = `Креслення дороги: ${added} ${cellsWord(added)}.${off} Будівельники прокладуть її, ${ROAD_MINUTES} на клітинку.`;
       } else if (drag) text = 'Прибираєте дорогу.';
       else text = `Дорога: проведіть по своїй землі, щоб накреслити шлях, а від неї чи від своєї дороги хоч через усю мапу. Будівельники прокладуть дорогу за кресленням, ${ROAD_MINUTES} на клітинку. Почніть на дорозі, щоб стерти.`;
+    } else if (this.zoneMode === BIND_OUT_MODE) {
+      text = 'Прив\'язка до складу: натисніть на підсвічений склад на мапі, куди транспортувальники носитимуть продукцію.';
+    } else if (this.zoneMode === BIND_IN_MODE) {
+      const hall = this.bindPick ? this.game.halls.get(this.bindPick.key) : null;
+      const b = hall && this.bindPick ? this.buildingOf(hall, this.bindPick.anchor) : null;
+      const src = b?.kind === 'bakery' ? 'млин або склад із борошном' : 'ферму або склад зі снопами';
+      text = `Прив\'язка сировини: натисніть на підсвічений ${src} на мапі.`;
+    } else if (this.zoneMode === BIND_STORE_MODE) {
+      text = 'Прив\'язка будівель до складу: натискайте на робочі будівлі на мапі, щоб прив\'язати їх сюди. Натисніть «Готово», коли закінчите.';
     } else if (this.zoneMode === STORE_MODE) {
       const hall = this.game.myHall;
       text =
@@ -3561,6 +3683,20 @@ export class GameUi {
       );
     }
 
+    if (report.blockedStores?.length) {
+      const hall = this.game.myHall;
+      const numbers = hall ? [...storeCells(this.storeIdsOf(hall)).keys()].sort((a, b) => a - b) : [];
+      const names = report.blockedStores.map((id) => {
+        const idx = numbers.indexOf(id);
+        return numbers.length > 1 && idx >= 0 ? `Склад ${idx + 1}` : 'Склад';
+      });
+      rows.push(
+        `<div class="place-row alert"><span class="job-icon" style="--job:#d93b3b" aria-hidden="true">${STORE_ICON}</span>` +
+          `<div class="place-text"><strong>Затор на прив'язаному складі (${names.join(', ')})</strong>` +
+          '<span>Склад переповнився, тому прив\'язані до нього робочі будівлі зупинилися. Розширте склад або відв\'яжіть частину будівель (шар «Логістика» покаже затор червоним).</span></div></div>',
+      );
+    }
+
     if (report.stewardActive) {
       const focusNames: Record<StewardFocus, string> = {
         food: 'їжа та виживання',
@@ -3740,6 +3876,442 @@ export class GameUi {
       }
     }
     this.sync();
+  }
+
+  // Logistics overlay & map-pick bindings
+
+  /** Toggles the Logistics overlay showing all dashed links, warehouse capacities, and full yards. */
+  toggleLogistics(): void {
+    this.logisticsOn = !this.logisticsOn;
+    this.showLogistics();
+    this.view.refresh();
+  }
+
+  private showLogistics(): void {
+    this.logisticsButton.setAttribute('aria-pressed', String(this.logisticsOn));
+    const title = this.logisticsOn ? 'Логістика: сховати зв\'язки (L)' : 'Логістика: показати всі зв\'язки та склади (L)';
+    this.logisticsButton.title = title;
+    this.logisticsButton.setAttribute('aria-label', title);
+  }
+
+  /** Enters map-pick mode to choose which warehouse a workplace sends its output to. */
+  private startBindOut(hall: Hall, anchor: number, returnAnchor: number): void {
+    if (!this.game.bindReady) {
+      this.toast('Прив\'язати до складу поки не можна: сервер гри ще не оновлено.', true);
+      return;
+    }
+    this.closePlace();
+    this.setZoneMode(BIND_OUT_MODE);
+    this.bindPick = { key: hall.key, anchor, storeId: 0, returnAnchor };
+    this.updateBanner();
+    this.view.refresh();
+  }
+
+  /** Enters map-pick mode to choose which warehouse or upstream building a mill/bakery takes raw materials from. */
+  private startBindIn(hall: Hall, anchor: number, returnAnchor: number): void {
+    if (!this.game.bindReady) {
+      this.toast('Прив\'язати сировину поки не можна: сервер гри ще не оновлено.', true);
+      return;
+    }
+    this.closePlace();
+    this.setZoneMode(BIND_IN_MODE);
+    this.bindPick = { key: hall.key, anchor, storeId: 0, returnAnchor };
+    this.updateBanner();
+    this.view.refresh();
+  }
+
+  /** Enters map-pick mode from a warehouse window to bind one or more workplaces to it. */
+  private startBindFromStore(hall: Hall, storeId: number, returnAnchor: number): void {
+    if (!this.game.bindReady) {
+      this.toast('Прив\'язати до складу поки не можна: сервер гри ще не оновлено.', true);
+      return;
+    }
+    this.closePlace();
+    this.setZoneMode(BIND_STORE_MODE);
+    this.bindPick = { key: hall.key, anchor: -1, storeId, returnAnchor };
+    this.updateBanner();
+    this.view.refresh();
+  }
+
+  /** Handles a map tap while picking a logistics bind target. */
+  private handleBindTap(cell: Cell): void {
+    const pick = this.bindPick;
+    const hall = pick && this.game.halls.get(pick.key);
+    const grid = hall && this.game.zonesOf(hall);
+    if (!pick || !hall || !grid || hall.uid !== this.game.user?.uid) {
+      this.setZoneMode(0);
+      return;
+    }
+    const i = zoneIndex(hall, cell.col, cell.row);
+    const ids = this.storeIdsOf(hall);
+    const numbers = [...storeCells(ids).keys()].sort((a, b) => a - b);
+    const storeName = (id: number) => (numbers.length > 1 ? `Склад ${numbers.indexOf(id) + 1}` : 'Склад');
+    const failed = (error: unknown) => {
+      console.error(error);
+      this.toast('Сервер не зберіг прив\'язку: правила бази ще не оновлено.', true);
+    };
+
+    if (this.zoneMode === BIND_OUT_MODE) {
+      const storeId = i >= 0 ? ids[i] : 0;
+      if (!storeId) {
+        this.toast('Натисніть на підсвічений склад на мапі (або «Скасувати»).');
+        return;
+      }
+      this.setZoneMode(0);
+      this.game
+        .setBind(hall, pick.anchor, storeId, ids)
+        .then(() => {
+          this.toast(`Прив'язано до: ${storeName(storeId)}.`);
+          this.view.refresh();
+        })
+        .catch(failed);
+      return;
+    }
+
+    if (this.zoneMode === BIND_IN_MODE) {
+      const b = this.buildingOf(hall, pick.anchor);
+      if (!b || (b.kind !== 'mill' && b.kind !== 'bakery')) {
+        this.setZoneMode(0);
+        return;
+      }
+      const upstreamKind = b.kind === 'mill' ? 'farm' : 'mill';
+      const storeId = i >= 0 ? ids[i] : 0;
+      let next: InputBind | null = null;
+      let label = '';
+      if (storeId > 0) {
+        next = { kind: 'store', id: storeId };
+        label = storeName(storeId);
+      } else if (i >= 0) {
+        const layout = layoutOf(grid);
+        let k = layout.at[i];
+        if (k < 0 && isField(grid[i])) k = farmOf(layout, i);
+        const src = k >= 0 ? layout.buildings[k] : null;
+        if (src && !src.planned && src.kind === upstreamKind) {
+          next = { kind: 'building', anchor: src.anchor };
+          label = src.kind === 'farm' ? 'Ферма' : 'Млин';
+        }
+      }
+      if (!next) {
+        this.toast(`Натисніть на підсвічений склад або ${upstreamKind === 'farm' ? 'ферму' : 'млин'} на мапі.`);
+        return;
+      }
+      this.setZoneMode(0);
+      this.game
+        .setInputBind(hall, b.anchor, next, ids)
+        .then(() => {
+          this.toast(`Джерело сировини: ${label}.`);
+          this.view.refresh();
+        })
+        .catch(failed);
+      return;
+    }
+
+    if (this.zoneMode === BIND_STORE_MODE) {
+      const layout = layoutOf(grid);
+      let k = i >= 0 ? layout.at[i] : -1;
+      if (k < 0 && i >= 0 && isField(grid[i])) k = farmOf(layout, i);
+      const b = k >= 0 ? layout.buildings[k] : null;
+      if (!b || !isWorkplace(b.kind) || b.planned) {
+        this.toast('Натисніть на робочу будівлю на мапі (ферму, лісопилку, млин, пекарню чи порт).');
+        return;
+      }
+      const name = isWorkshop(b.kind) ? SHOP_NAMES[b.kind].title : b.kind === 'sawmill' ? 'Лісопилка' : 'Ферма';
+      this.game
+        .setBind(hall, b.anchor, pick.storeId, ids)
+        .then(() => {
+          this.toast(`${name} → ${storeName(pick.storeId)}.`);
+          this.view.refresh();
+        })
+        .catch(failed);
+    }
+  }
+
+  /** Builds the dashed logistics lines, warehouse fill pills, and building highlights for the current map state. */
+  private logisticsOverlay(hover: Cell | null, selected: Cell | null): LogisticsOverlay | null {
+    if (this.choosing || this.cutscene) return null;
+    const links: LogisticsLink[] = [];
+    const stores: LogisticsStoreBadge[] = [];
+    const buildings: LogisticsBuildingMark[] = [];
+    const shownStores = new Set<number>();
+
+    const buildingCenter = (hall: Hall, b: Building) => ({
+      col: hall.col + b.dc + b.w / 2,
+      row: hall.row + b.dr + b.h / 2,
+    });
+
+    const storeInfo = (hall: Hall, byStore: Map<number, number[]>, id: number) => {
+      const cells = byStore.get(id) ?? [];
+      if (!cells.length) return null;
+      let sc = 0;
+      let sr = 0;
+      const worldCells: { col: number; row: number }[] = [];
+      for (const ci of cells) {
+        const c = zoneCell(hall, ci);
+        worldCells.push(c);
+        sc += c.col + 0.5;
+        sr += c.row + 0.5;
+      }
+      const town = this.townOf(hall);
+      const use = town?.storeUse(id);
+      const room = (use?.cells ?? cells.length) * STACK;
+      let held = 0;
+      if (use) for (const k of KNOWN_ITEMS) held += use.count[k] ?? 0;
+      const fill = room > 0 ? held / room : 0;
+      const binds = this.game.storesOf(hall)?.binds;
+      const tied = !!binds && layoutOf(this.game.zonesOf(hall)).buildings.some((b) => isWorkplace(b.kind) && !b.planned && binds.get(b.anchor) === id);
+      return {
+        col: sc / cells.length,
+        row: sr / cells.length,
+        cells: worldCells,
+        held,
+        room,
+        fill,
+        tied,
+        label: `${held}/${room}${tied ? ' · прив.' : ''}`,
+      };
+    };
+
+    const addStoreBadge = (
+      hall: Hall,
+      _ids: Uint8Array,
+      byStore: Map<number, number[]>,
+      id: number,
+      opts: { target?: boolean; hovered?: boolean; withCells?: boolean } = {},
+    ) => {
+      if (shownStores.has(id)) return storeInfo(hall, byStore, id);
+      const info = storeInfo(hall, byStore, id);
+      if (!info) return null;
+      shownStores.add(id);
+      stores.push({
+        col: info.col,
+        row: info.row,
+        cells: opts.withCells ? info.cells : undefined,
+        label: info.label,
+        fill: info.fill,
+        tied: info.tied,
+        target: opts.target,
+        hovered: opts.hovered,
+      });
+      return info;
+    };
+
+    // 1. Active map-pick binding mode: highlight all valid targets and draw a live rubber-band link to hover.
+    if (pickingBind(this.zoneMode) && this.bindPick) {
+      const hall = this.game.halls.get(this.bindPick.key);
+      const grid = hall && this.game.zonesOf(hall);
+      if (!hall || !grid) return null;
+      const ids = this.storeIdsOf(hall);
+      const byStore = storeCells(ids);
+      const layout = layoutOf(grid);
+      const hoverIdx = hover ? zoneIndex(hall, hover.col, hover.row) : -1;
+      const hoverStore = hoverIdx >= 0 ? ids[hoverIdx] : 0;
+
+      if (this.zoneMode === BIND_OUT_MODE) {
+        const b = this.buildingOf(hall, this.bindPick.anchor);
+        if (!b) return null;
+        const from = buildingCenter(hall, b);
+        buildings.push({ col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h, color: '#2f8be6' });
+        let snap: { col: number; row: number } | null = null;
+        for (const id of byStore.keys()) {
+          const info = addStoreBadge(hall, ids, byStore, id, { target: true, hovered: id === hoverStore, withCells: true });
+          if (info && id === hoverStore) snap = { col: info.col, row: info.row };
+        }
+        if (snap) links.push({ fromCol: from.col, fromRow: from.row, toCol: snap.col, toRow: snap.row, kind: 'preview' });
+        else if (hover) links.push({ fromCol: from.col, fromRow: from.row, toCol: hover.col + 0.5, toRow: hover.row + 0.5, kind: 'preview' });
+        return { links, stores, buildings };
+      }
+
+      if (this.zoneMode === BIND_IN_MODE) {
+        const b = this.buildingOf(hall, this.bindPick.anchor);
+        if (!b || (b.kind !== 'mill' && b.kind !== 'bakery')) return null;
+        const to = buildingCenter(hall, b);
+        const upstreamKind = b.kind === 'mill' ? 'farm' : 'mill';
+        buildings.push({ col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h, color: '#1e88a8' });
+        let snap: { col: number; row: number } | null = null;
+        for (const id of byStore.keys()) {
+          const info = addStoreBadge(hall, ids, byStore, id, { target: true, hovered: id === hoverStore, withCells: true });
+          if (info && id === hoverStore) snap = { col: info.col, row: info.row };
+        }
+        let hoverBuilding: Building | null = null;
+        if (hoverIdx >= 0) {
+          let k = layout.at[hoverIdx];
+          if (k < 0 && isField(grid[hoverIdx])) k = farmOf(layout, hoverIdx);
+          const cand = k >= 0 ? layout.buildings[k] : null;
+          if (cand && !cand.planned && cand.kind === upstreamKind) hoverBuilding = cand;
+        }
+        for (const src of layout.buildings) {
+          if (src.planned || src.kind !== upstreamKind) continue;
+          const isHov = hoverBuilding?.anchor === src.anchor;
+          buildings.push({
+            col: hall.col + src.dc,
+            row: hall.row + src.dr,
+            w: src.w,
+            h: src.h,
+            color: isHov ? '#2f8be6' : '#1e88a8',
+            label: src.kind === 'farm' ? 'Ферма' : 'Млин',
+          });
+          if (isHov) snap = buildingCenter(hall, src);
+        }
+        if (snap) links.push({ fromCol: snap.col, fromRow: snap.row, toCol: to.col, toRow: to.row, kind: 'in' });
+        else if (hover) links.push({ fromCol: hover.col + 0.5, fromRow: hover.row + 0.5, toCol: to.col, toRow: to.row, kind: 'in' });
+        return { links, stores, buildings };
+      }
+
+      if (this.zoneMode === BIND_STORE_MODE) {
+        const sInfo = addStoreBadge(hall, ids, byStore, this.bindPick.storeId, { target: true, hovered: true, withCells: true });
+        if (!sInfo) return null;
+        const binds = this.game.storesOf(hall)?.binds;
+        let hoverWork: Building | null = null;
+        if (hoverIdx >= 0) {
+          let k = layout.at[hoverIdx];
+          if (k < 0 && isField(grid[hoverIdx])) k = farmOf(layout, hoverIdx);
+          const cand = k >= 0 ? layout.buildings[k] : null;
+          if (cand && !cand.planned && isWorkplace(cand.kind)) hoverWork = cand;
+        }
+        for (const b of layout.buildings) {
+          if (b.planned || !isWorkplace(b.kind)) continue;
+          const isBoundHere = binds?.get(b.anchor) === this.bindPick.storeId;
+          const isHov = hoverWork?.anchor === b.anchor;
+          buildings.push({
+            col: hall.col + b.dc,
+            row: hall.row + b.dr,
+            w: b.w,
+            h: b.h,
+            color: isHov ? '#2f8be6' : isBoundHere ? '#45a85a' : '#d98a14',
+          });
+          if (isBoundHere) {
+            const from = buildingCenter(hall, b);
+            links.push({ fromCol: from.col, fromRow: from.row, toCol: sInfo.col, toRow: sInfo.row, kind: 'out', blocked: sInfo.fill >= 1 });
+          }
+        }
+        if (hoverWork && binds?.get(hoverWork.anchor) !== this.bindPick.storeId) {
+          const from = buildingCenter(hall, hoverWork);
+          links.push({ fromCol: from.col, fromRow: from.row, toCol: sInfo.col, toRow: sInfo.row, kind: 'preview' });
+        }
+        return { links, stores, buildings };
+      }
+    }
+
+    // 2. Full Logistics HUD layer: show all links, all warehouse capacities, and all full-yard bottlenecks in the player's town.
+    if (this.logisticsOn) {
+      const hall = this.game.myHall;
+      const grid = hall && this.game.zonesOf(hall);
+      if (hall && grid) {
+        const ids = this.storeIdsOf(hall);
+        const byStore = storeCells(ids);
+        const layout = layoutOf(grid);
+        const binds = this.game.storesOf(hall)?.binds;
+        const town = this.townOf(hall);
+        const infoById = new Map<number, ReturnType<typeof storeInfo>>();
+        for (const id of byStore.keys()) {
+          infoById.set(id, addStoreBadge(hall, ids, byStore, id, { withCells: true }));
+        }
+        for (const b of layout.buildings) {
+          if (b.planned || !isWorkplace(b.kind)) continue;
+          const center = buildingCenter(hall, b);
+          const outId = binds?.get(b.anchor) ?? 0;
+          const sInfo = outId ? infoById.get(outId) : null;
+          if (sInfo) {
+            links.push({ fromCol: center.col, fromRow: center.row, toCol: sInfo.col, toRow: sInfo.row, kind: 'out', blocked: sInfo.fill >= 1 });
+          }
+          if (b.kind === 'mill' || b.kind === 'bakery') {
+            const inp = inputBindOf(b.anchor, binds);
+            if (inp?.kind === 'store') {
+              const inInfo = infoById.get(inp.id);
+              if (inInfo) links.push({ fromCol: inInfo.col, fromRow: inInfo.row, toCol: center.col, toRow: center.row, kind: 'in' });
+            } else if (inp?.kind === 'building') {
+              const src = this.buildingOf(hall, inp.anchor);
+              if (src && !src.planned) {
+                const sc = buildingCenter(hall, src);
+                links.push({ fromCol: sc.col, fromRow: sc.row, toCol: center.col, toRow: center.row, kind: 'in' });
+              }
+            }
+          }
+          if (town?.yardFull(b.anchor)) {
+            buildings.push({ col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h, color: '#d93b3b', label: 'Двір повний' });
+          }
+        }
+        if (links.length || stores.length || buildings.length) return { links, stores, buildings };
+      }
+    }
+
+    // 3. Selected cell (or open place modal): show dashed links for the tapped workplace or warehouse.
+    if (this.zoneMode) return null;
+    const target = selected
+      ? this.placeAt(selected)
+      : this.placeShown && !this.placeShown.res
+        ? (() => {
+            const h = this.game.halls.get(this.placeShown.key);
+            return h ? { hall: h, anchor: this.placeShown.anchor } : null;
+          })()
+        : null;
+    if (!target) return null;
+    const { hall, anchor } = target;
+    const grid = this.game.zonesOf(hall);
+    if (!grid) return null;
+    const ids = this.storeIdsOf(hall);
+    const byStore = storeCells(ids);
+    const binds = this.game.storesOf(hall)?.binds;
+    const layout = layoutOf(grid);
+
+    if (grid[anchor] === WAREHOUSE) {
+      const id = ids[anchor];
+      if (!id) return null;
+      const sInfo = addStoreBadge(hall, ids, byStore, id, { withCells: true });
+      if (!sInfo) return null;
+      for (const b of layout.buildings) {
+        if (b.planned || !isWorkplace(b.kind)) continue;
+        const bc = buildingCenter(hall, b);
+        if (binds?.get(b.anchor) === id) {
+          links.push({ fromCol: bc.col, fromRow: bc.row, toCol: sInfo.col, toRow: sInfo.row, kind: 'out', blocked: sInfo.fill >= 1 });
+          buildings.push({ col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h, color: sInfo.fill >= 1 ? '#d93b3b' : '#d98a14' });
+        }
+        if (b.kind === 'mill' || b.kind === 'bakery') {
+          const inp = inputBindOf(b.anchor, binds);
+          if (inp?.kind === 'store' && inp.id === id) {
+            links.push({ fromCol: sInfo.col, fromRow: sInfo.row, toCol: bc.col, toRow: bc.row, kind: 'in' });
+            buildings.push({ col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h, color: '#1e88a8' });
+          }
+        }
+      }
+      return links.length ? { links, stores, buildings } : null;
+    }
+
+    const b = this.buildingOf(hall, anchor);
+    if (!b || !isWorkplace(b.kind) || b.planned) return null;
+    const bc = buildingCenter(hall, b);
+    const outId = binds?.get(b.anchor) ?? 0;
+    if (outId && byStore.has(outId)) {
+      const sInfo = addStoreBadge(hall, ids, byStore, outId, { withCells: true });
+      if (sInfo) links.push({ fromCol: bc.col, fromRow: bc.row, toCol: sInfo.col, toRow: sInfo.row, kind: 'out', blocked: sInfo.fill >= 1 });
+    }
+    if (b.kind === 'mill' || b.kind === 'bakery') {
+      const inp = inputBindOf(b.anchor, binds);
+      if (inp?.kind === 'store' && byStore.has(inp.id)) {
+        const sInfo = addStoreBadge(hall, ids, byStore, inp.id, { withCells: true });
+        if (sInfo) links.push({ fromCol: sInfo.col, fromRow: sInfo.row, toCol: bc.col, toRow: bc.row, kind: 'in' });
+      } else if (inp?.kind === 'building') {
+        const src = this.buildingOf(hall, inp.anchor);
+        if (src && !src.planned) {
+          const sc = buildingCenter(hall, src);
+          links.push({ fromCol: sc.col, fromRow: sc.row, toCol: bc.col, toRow: bc.row, kind: 'in' });
+          buildings.push({ col: hall.col + src.dc, row: hall.row + src.dr, w: src.w, h: src.h, color: '#1e88a8' });
+        }
+      }
+    }
+    // Also show downstream workshops that fetch input directly from this farm or mill.
+    if (b.kind === 'farm' || b.kind === 'mill') {
+      for (const down of layout.buildings) {
+        if (down.planned || (down.kind !== 'mill' && down.kind !== 'bakery')) continue;
+        const inp = inputBindOf(down.anchor, binds);
+        if (inp?.kind === 'building' && inp.anchor === b.anchor) {
+          const dc = buildingCenter(hall, down);
+          links.push({ fromCol: bc.col, fromRow: bc.row, toCol: dc.col, toRow: dc.row, kind: 'in' });
+          buildings.push({ col: hall.col + down.dc, row: hall.row + down.dr, w: down.w, h: down.h, color: '#1e88a8' });
+        }
+      }
+    }
+    return links.length ? { links, stores, buildings } : null;
   }
 
   // Roofs

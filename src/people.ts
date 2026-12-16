@@ -337,6 +337,8 @@ export interface Post {
   workers: number;
   want: number;
   stalled: boolean;
+  /** Whether a mill is actively grinding or a bakery is actively baking right now. */
+  working?: boolean;
 }
 
 /** A country as it should be drawn at a moment. */
@@ -1649,7 +1651,7 @@ export class Town {
   private stalled(b: Building): boolean {
     if (isWorkshop(b.kind)) {
       const input = WORKSHOP_INPUT[b.kind];
-      return this.stock.yardOf(b, WORKSHOP_OUTPUT[b.kind], this.blockFn) < 0 && (!input || this.stock.freeCount(input) > 0);
+      return this.stock.yardOf(b, WORKSHOP_OUTPUT[b.kind], this.blockFn) < 0 && (!input || this.stock.freeCount(input, (i) => !this.stock.fromInput(b, i)) > 0);
     }
     if (WOODS.some((wood) => this.stock.yardOf(b, wood, this.blockFn) >= 0)) return false;
     let yardTrees = false;
@@ -1858,7 +1860,7 @@ export class Town {
       jeep: this.jeepView(nowMs),
       door: this.ground.door.side,
       items: this.stock.items,
-      posts: this.posts(),
+      posts: this.posts(live ? this.liveWalkers : null),
       crops: this.crops,
       things: this.stock,
       wayProgress,
@@ -2064,9 +2066,30 @@ export class Town {
   }
 
   /** Every working building with the workers in its slots now and those wanted, in building order. */
-  posts(): Post[] {
+  posts(liveWalkers?: readonly Walker[] | null): Post[] {
     const workers = new Map<number, number>();
-    for (const p of this.people) if (p.farm >= 0 && p.job === WORKERS) workers.set(p.farm, (workers.get(p.farm) ?? 0) + 1);
+    const working = new Set<number>();
+    if (liveWalkers) {
+      for (const b of this.layout.buildings) {
+        if (b.planned || (b.kind !== 'mill' && b.kind !== 'bakery')) continue;
+        const outKind = WORKSHOP_OUTPUT[b.kind];
+        for (const w of liveWalkers) {
+          if (w.inside > 0.3 && w.load === outKind && w.x >= b.dc && w.x <= b.dc + b.w && w.y >= b.dr && w.y <= b.dr + b.h) {
+            working.add(b.anchor);
+            break;
+          }
+        }
+      }
+    }
+    for (const p of this.people) {
+      if (p.farm >= 0 && p.job === WORKERS) workers.set(p.farm, (workers.get(p.farm) ?? 0) + 1);
+      if (!liveWalkers && p.doing.kind === 'inside' && p.doing.building >= 0 && p.load > 0) {
+        const b = this.building(p.doing.building);
+        if (b && (b.kind === 'mill' || b.kind === 'bakery') && p.load === WORKSHOP_OUTPUT[b.kind]) {
+          working.add(b.anchor);
+        }
+      }
+    }
     const staff = this.data.staff;
     const out: Post[] = [];
     for (const b of this.layout.buildings) {
@@ -2074,7 +2097,7 @@ export class Town {
       const want = Math.min(SLOTS, staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = (b.kind === 'sawmill' || isWorkshop(b.kind)) && want > 0 && this.stalled(b);
-      out.push({ anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled });
+      out.push({ anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor) });
     }
     return out;
   }
@@ -4994,14 +5017,14 @@ export class Town {
         return;
       }
     } else if (yard >= 0) {
-      const from = this.stock.freeNear(p.x, p.y, input, (i) => this.skipping(i));
+      const from = this.stock.freeNear(p.x, p.y, input, (i) => this.skipping(i) || !this.stock.fromInput(shop, i));
       if (from >= 0 && this.claimFor(p, from, input)) {
         this.holdFor(p, yard, output);
         if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return;
         this.release(p);
         this.skipCells.set(from, this.clock + SKIP_SECONDS);
       }
-    } else if (input && this.stock.freeCount(input) > 0) {
+    } else if (input && this.stock.freeCount(input, (i) => !this.stock.fromInput(shop, i)) > 0) {
       // No room by it for what it makes: the work waits by the door until the carriers take some away.
       const [x] = frontOf(shop);
       const at: Point = [x + (this.rand() - 0.5) * 0.8, shop.dr + shop.h + 0.3];

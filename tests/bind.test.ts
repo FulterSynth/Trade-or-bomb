@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { LOG, type Items, noItems, setThings, STONE, thingsOn, totalOf } from '../src/items';
+import { FLOUR, LOG, type Items, noItems, setThings, STACK, STONE, thingsOn, totalOf, WHEAT } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { Stock } from '../src/stock';
-import { decodeStores, NO_STORES, storeIds } from '../src/stores';
-import { applySawmill, applyZones, layoutOf, SAWMILL, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
+import { applyInputBind, decodeStores, inputBindChanges, inputBindOf, MAX_STORES, NO_STORES, storeIds } from '../src/stores';
+import { applySawmill, applyWorkshop, applyZones, layoutOf, MILL, SAWMILL, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 
 // A working building tied to a warehouse: what lies in its yard is carried
 // only there, and that warehouse takes nothing else.
@@ -42,9 +42,9 @@ function run(town: Town, from: number, seconds: number): number {
   return now;
 }
 
-function liveTown(zones: ZoneGrid, items: Items, stores: TownData['stores']) {
+function liveTown(zones: ZoneGrid, items: Items, stores: TownData['stores'], jobs: TownData['jobs'] = { transport: 3 }, staff: TownData['staff'] = null) {
   const state = { items };
-  const data = (): TownData => ({ zones, jobs: { transport: 3 }, founded: OLD, items: state.items, stores });
+  const data = (): TownData => ({ zones, jobs, staff, founded: OLD, items: state.items, stores });
   const town: Town = new Town(hall, true, code, () => {}, { grown: () => 0, felled: () => {} }, {
     onItems: (next) => {
       state.items = next;
@@ -130,5 +130,142 @@ describe('a working building tied to a warehouse', () => {
     expect(onCells(after.items, near)).toBe(4);
     expect(totalOf(after.items, LOG)).toBe(4);
     expect(onCells(after.items, far)).toBe(3);
+  });
+
+  it('encodes and decodes workshop input binds within existing RTDB rules (1..35)', () => {
+    const anchor = at(994, 495);
+    const farmAnchor = at(990, 500);
+    const binds = new Map<number, number>();
+    applyInputBind(binds, anchor, { kind: 'store', id: 2 });
+    expect(inputBindOf(anchor, binds)).toEqual({ kind: 'store', id: 2 });
+
+    applyInputBind(binds, anchor, { kind: 'building', anchor: farmAnchor });
+    expect(inputBindOf(anchor, binds)).toEqual({ kind: 'building', anchor: farmAnchor });
+    for (const val of binds.values()) {
+      expect(Number.isInteger(val) && val >= 1 && val <= MAX_STORES).toBe(true);
+    }
+
+    const dbPatch = inputBindChanges('stores/u/h/b', anchor, { kind: 'building', anchor: farmAnchor });
+    expect(Object.keys(dbPatch).length).toBe(3);
+    for (const v of Object.values(dbPatch)) {
+      if (v !== null) expect(typeof v === 'number' && v >= 1 && v <= MAX_STORES).toBe(true);
+    }
+
+    applyInputBind(binds, anchor, null);
+    expect(inputBindOf(anchor, binds)).toBeNull();
+  });
+
+  it('respects mill input binds both offline and live, and marks working mills active', () => {
+    let zones = applyWorkshop(null, hall, 995, 495, code, 'mill')!;
+    const millAnchor = at(995, 495);
+    zones[millAnchor] = MILL;
+    zones = store(992, 495, 992, 495, zones); // Store A (empty)
+    zones = store(1003, 500, 1003, 500, zones); // Store B (has wheat)
+    const ids = storeIds(zones, null);
+    const storeA = at(992, 495);
+    const storeB = at(1003, 500);
+    const idA = ids[storeA];
+    const idB = ids[storeB];
+    expect(idA).not.toBe(idB);
+
+    const items = noItems();
+    setThings(items, storeB, WHEAT, 3);
+
+    // Mill bound to empty Store A: offline simulation must NOT take wheat from Store B.
+    const bindsA = new Map<number, number>();
+    applyInputBind(bindsA, millAnchor, { kind: 'store', id: idA });
+    const blocked = catchUp(
+      {
+        zones,
+        felled: null,
+        items: items.slice(),
+        staff: new Map([[millAnchor, 1]]),
+        jobs: { work: 1 },
+        people: 2,
+        seed: 1,
+        grown: new Uint8Array(ZONE_CELLS),
+        flat: (i) => i >= 0,
+        door: cellIndex(0, 2),
+        stores: { ids, quotas: new Map(), binds: bindsA },
+      },
+      1800,
+    );
+    expect(blocked.report.flour).toBe(0);
+    expect(totalOf(blocked.items, WHEAT)).toBe(3);
+
+    // Mill bound to Store B: grinds wheat into flour offline.
+    const bindsB = new Map<number, number>();
+    applyInputBind(bindsB, millAnchor, { kind: 'store', id: idB });
+    const ok = catchUp(
+      {
+        zones,
+        felled: null,
+        items: items.slice(),
+        staff: new Map([[millAnchor, 1]]),
+        jobs: { work: 1 },
+        people: 2,
+        seed: 1,
+        grown: new Uint8Array(ZONE_CELLS),
+        flat: (i) => i >= 0,
+        door: cellIndex(0, 2),
+        stores: { ids, quotas: new Map(), binds: bindsB },
+      },
+      1800,
+    );
+    expect(ok.report.flour).toBeGreaterThanOrEqual(1);
+    expect(totalOf(ok.items, FLOUR)).toBeGreaterThanOrEqual(1);
+
+    // Live simulation: while miller is inside grinding, post.working becomes true.
+    const live = liveTown(zones, items.slice(), { cells: null, quotas: new Map(), binds: bindsB }, { work: 1 }, new Map([[millAnchor, 1]]));
+    let sawWorking = false;
+    let t = T0;
+    for (let step = 0; step < 600; step++) {
+      t += 200;
+      live.town.advance(t);
+      const post = live.town.view(t).posts.find((p) => p.anchor === millAnchor);
+      if (post?.working) {
+        sawWorking = true;
+        break;
+      }
+    }
+    expect(sawWorking).toBe(true);
+  });
+
+  it('reports full bound warehouse bottlenecks in offline catchUp', () => {
+    let zones = applyWorkshop(null, hall, 995, 495, code, 'mill')!;
+    const millAnchor = at(995, 495);
+    zones[millAnchor] = MILL;
+    zones = store(992, 495, 992, 495, zones);
+    const ids = storeIds(zones, null);
+    const storeCell = at(992, 495);
+    const storeId = ids[storeCell];
+
+    const items = noItems();
+    // Fill the 1-cell bound warehouse completely with stone, and fill the mill's yard with flour.
+    setThings(items, storeCell, STONE, STACK);
+    const b = layoutOf(zones).buildings.find((x) => x.anchor === millAnchor)!;
+    for (let dr = b.dr - 2; dr < b.dr + b.h + 2; dr++) {
+      for (let dc = b.dc - 2; dc < b.dc + b.w + 2; dc++) {
+        const i = cellIndex(dc, dr);
+        if (i >= 0 && zones[i] === 0 && i !== cellIndex(0, 2)) setThings(items, i, FLOUR, STACK);
+      }
+    }
+    const after = catchUp(
+      {
+        zones,
+        felled: null,
+        items,
+        staff: new Map([[millAnchor, 1]]),
+        jobs: { transport: 1, work: 1 },
+        people: 2,
+        seed: 1,
+        grown: new Uint8Array(ZONE_CELLS),
+        flat: (i) => i >= 0,
+        door: cellIndex(0, 2),
+        stores: { ids, quotas: new Map(), binds: new Map([[millAnchor, storeId]]) },
+      },
+      600,
+    );
+    expect(after.report.blockedStores).toContain(storeId);
   });
 });

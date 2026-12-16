@@ -13,10 +13,10 @@ import { emailToNick } from './nick';
 import { abandonedFall, isDoomed } from './ruins';
 import { refoundItems } from './salvage';
 import type { CaughtUp } from './offline';
-import { bindKey, decodeStores, encodeStoreCells, kindKey, oldKindKey, type StoreData, storeKey } from './stores';
+import { bindKey, decodeStores, encodeStoreCells, inputBindChanges, inputBindOf, type InputBind, kindKey, oldKindKey, type StoreData, storeKey } from './stores';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { decodeZones, encodeZones, kindChar, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
+import { decodeZones, encodeZones, kindChar, layoutOf, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 30_000;
@@ -804,9 +804,26 @@ export class Game {
       [`${base}/cells`]: storeIds.some((v) => v !== 0) ? encodeStoreCells(storeIds) : null,
     };
     for (const id of gone) changes[`${base}/q/${storeKey(id)}`] = null;
-    // Working buildings tied to a warehouse no longer there are tied to none.
-    if (gone.length && this.bindReady) {
-      for (const [anchor, id] of this.storesOf(hall)?.binds ?? []) if (gone.includes(id)) changes[`${base}/b/${bindKey(anchor)}`] = null;
+    // Working buildings tied to a warehouse no longer there are tied to none (preserving encoded 2×2 workshop input binds).
+    if (this.bindReady) {
+      const binds = this.storesOf(hall)?.binds;
+      if (binds?.size) {
+        const buildings = layoutOf(grid).buildings;
+        const inputSlots = new Set<number>();
+        for (const b of buildings) {
+          if (b.kind !== 'mill' && b.kind !== 'bakery') continue;
+          for (const c of b.cells) if (c !== b.anchor) inputSlots.add(c);
+          const inp = inputBindOf(b.anchor, binds);
+          if ((inp?.kind === 'store' && gone.includes(inp.id)) || (inp?.kind === 'building' && !buildings.some((x) => x.anchor === inp.anchor))) {
+            Object.assign(changes, inputBindChanges(`${base}/b`, b.anchor, null));
+          }
+        }
+        if (gone.length) {
+          for (const [slot, id] of binds) {
+            if (!inputSlots.has(slot) && gone.includes(id)) changes[`${base}/b/${bindKey(slot)}`] = null;
+          }
+        }
+      }
     }
     await update(ref(db), changes);
   }
@@ -842,6 +859,19 @@ export class Game {
     const base = `stores/${user.uid}/${hall.key}`;
     const changes: Record<string, unknown> = { [`${base}/b/${bindKey(anchor)}`]: store > 0 ? store : null };
     if (store > 0 && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
+    await update(ref(db), changes);
+  }
+
+  /**
+   * Ties where a mill or a bakery fetches its raw material from (a warehouse,
+   * an upstream farm/mill, or null to fetch from anywhere).
+   */
+  async setInputBind(hall: Hall, anchor: number, bind: InputBind | null, ids?: Uint8Array): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    const base = `stores/${user.uid}/${hall.key}`;
+    const changes: Record<string, unknown> = inputBindChanges(`${base}/b`, anchor, bind);
+    if (bind?.kind === 'store' && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
     await update(ref(db), changes);
   }
 

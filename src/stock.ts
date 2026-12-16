@@ -2,7 +2,7 @@ import { frontOf } from './buildings';
 import { TERRITORY_R2 } from './config';
 import { accepts, FOODS, type Items, itemSpot, KINDS, noItems, STACK } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
-import { quotaCells, type Quotas } from './stores';
+import { inputBindOf, type InputBind, quotaCells, type Quotas } from './stores';
 import { type Building, gapTo, isWorkplace, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // Things lying on the ground of a country, per cell (see items.ts), and the
@@ -84,6 +84,9 @@ export class Stock {
   binds: Map<number, number> = new Map();
   readonly bindAt = new Uint8Array(ZONE_CELLS);
   readonly bound = new Set<number>();
+  /** Input source bound to each built mill or bakery (by north-west cell): warehouse or upstream building. */
+  readonly inputBinds = new Map<number, InputBind>();
+  private readonly inputBuildings = new Map<number, Building>();
   /**
    * Whether a warehouse's cell takes things of different kinds together
    * (the server keeps such cells: see items.ts); until then each cell
@@ -354,8 +357,12 @@ export class Stock {
     this.binds = binds;
     this.bindAt.fill(0);
     this.bound.clear();
+    this.inputBinds.clear();
+    this.inputBuildings.clear();
     if (!binds.size) return;
     const there = new Set(ids);
+    const byAnchor = new Map<number, Building>();
+    for (const b of buildings) if (!b.planned) byAnchor.set(b.anchor, b);
     for (const b of buildings) {
       const id = this.bindOf(b);
       if (!id || b.planned || !there.has(id)) continue;
@@ -370,11 +377,43 @@ export class Stock {
         }
       }
     }
+    for (const b of buildings) {
+      if (b.planned || (b.kind !== 'mill' && b.kind !== 'bakery')) continue;
+      const inp = inputBindOf(b.anchor, binds);
+      if (!inp) continue;
+      if (inp.kind === 'store') {
+        if (there.has(inp.id)) this.inputBinds.set(b.anchor, inp);
+      } else {
+        const src = byAnchor.get(inp.anchor);
+        const wantKind = b.kind === 'mill' ? 'farm' : 'mill';
+        if (src && src.kind === wantKind) {
+          this.inputBinds.set(b.anchor, inp);
+          this.inputBuildings.set(b.anchor, src);
+        }
+      }
+    }
   }
 
   /** The warehouse a working building is tied to (0: none). */
   bindOf(b: Building): number {
     return isWorkplace(b.kind) ? (this.binds.get(b.anchor) ?? 0) : 0;
+  }
+
+  /** The validated input source bound to a mill or bakery, or null when it fetches from anywhere. */
+  inputFrom(b: Building): InputBind | null {
+    return !b.planned ? (this.inputBinds.get(b.anchor) ?? null) : null;
+  }
+
+  /** Whether cell `i` is an allowed input source for workshop `b` (respecting its input bind, if any). */
+  fromInput(b: Building, i: number): boolean {
+    const inp = this.inputBinds.get(b.anchor);
+    if (!inp) return true;
+    if (inp.kind === 'store') return this.ground[i] === STORE_GROUND && this.storeId[i] === inp.id;
+    const src = this.inputBuildings.get(b.anchor);
+    if (!src) return true;
+    if (this.inYard(src, i)) return true;
+    const outStore = this.needFrom(src);
+    return outStore > 0 && this.ground[i] === STORE_GROUND && this.storeId[i] === outStore;
   }
 
   /**
@@ -710,9 +749,9 @@ export class Stock {
   }
 
   /** Things of `kind` (or logs of any wood, for WOOD) lying anywhere but on building sites that nobody has come for. */
-  freeCount(kind: number): number {
+  freeCount(kind: number, skip: (i: number) => boolean = () => false): number {
     let n = 0;
-    for (let i = 0; i < ZONE_CELLS; i++) if (this.counts[i] && this.ground[i] !== SITE_GROUND) n += this.free(i, kind);
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.counts[i] && this.ground[i] !== SITE_GROUND && !skip(i)) n += this.free(i, kind);
     return n;
   }
 

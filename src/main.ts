@@ -388,7 +388,7 @@ async function main(): Promise<void> {
   }
 
   function draw(): void {
-    painter.render(camera, hover, selected, palette, ui.scene(hover));
+    painter.render(camera, hover, selected, palette, ui.scene(hover, selected));
     overlay.draw(camera, ui.markers());
     placeBar();
   }
@@ -525,6 +525,12 @@ async function main(): Promise<void> {
     if (e.code === 'KeyR') {
       e.preventDefault();
       ui.toggleRoofs();
+      return;
+    }
+    // L: logistics overlay (all dashed links, warehouse fill, stalled yards) on and off.
+    if (e.code === 'KeyL') {
+      e.preventDefault();
+      ui.toggleLogistics();
       return;
     }
     const step = 140;

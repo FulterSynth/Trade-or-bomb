@@ -1290,6 +1290,125 @@ export interface WorkshopSpot {
   progress: number;
 }
 
+/** A built mill or bakery whose animated parts (turning sails, chimney smoke) are drawn on the live top layer. */
+export interface WorkshopEffectSpot {
+  x: number;
+  y: number;
+  kind: 'mill' | 'bakery';
+  /** Whether a miller is grinding or a baker is baking inside right now. */
+  working: boolean;
+  /** Deterministic phase offset (radians / cycle) so neighbouring mills and bakeries do not move in lockstep. */
+  phase: number;
+}
+
+function drawMillSails(ctx: CanvasRenderingContext2D, cx: number, cy: number, u: number, line: number, turn: number): void {
+  const arm = 0.95 * u;
+  ctx.lineCap = 'round';
+  for (let k = 0; k < 4; k++) {
+    const a = turn + (k * Math.PI) / 2;
+    const ux = Math.cos(a);
+    const uy = Math.sin(a);
+    // The sail: a frame of slats along the arm, to one side of it.
+    const s0 = 0.18 * u;
+    const corners: [number, number][] = [
+      [cx + ux * s0, cy + uy * s0],
+      [cx + ux * arm, cy + uy * arm],
+      [cx + ux * arm - uy * 0.16 * u, cy + uy * arm + ux * 0.16 * u],
+      [cx + ux * s0 - uy * 0.16 * u, cy + uy * s0 + ux * 0.16 * u],
+    ];
+    ctx.fillStyle = 'rgba(244, 236, 214, 0.92)';
+    ctx.beginPath();
+    corners.forEach(([px, py], j) => (j ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#7a5a3a';
+    ctx.lineWidth = line;
+    ctx.stroke();
+    ctx.beginPath();
+    for (let t = 0.3; t < 0.95; t += 0.13) {
+      const px = cx + ux * arm * t;
+      const py = cy + uy * arm * t;
+      ctx.moveTo(px, py);
+      ctx.lineTo(px - uy * 0.16 * u, py + ux * 0.16 * u);
+    }
+    ctx.stroke();
+    // The arm itself.
+    ctx.strokeStyle = '#5c3b22';
+    ctx.lineWidth = Math.max(1, 0.045 * u);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + ux * arm, cy + uy * arm);
+    ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+  ctx.fillStyle = '#3d2b1e';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 0.07 * u, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawBakerySmoke(ctx: CanvasRenderingContext2D, chx: number, chy: number, u: number, time: number, phase: number): void {
+  for (let k = 0; k < 4; k++) {
+    const t = (time * 0.42 + phase + k / 4) % 1;
+    const sway = Math.sin((t * 2.2 + phase) * Math.PI) * 0.06 * u;
+    ctx.fillStyle = `rgba(240, 242, 245, ${(0.62 * Math.sin(t * Math.PI)).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(chx + 0.28 * u * t + sway, chy - 0.12 * u - 0.56 * u * t, (0.06 + 0.13 * t) * u, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/**
+ * Animated parts of built mills and bakeries drawn on the top overlay canvas:
+ * mill sails turn smoothly while grinding (and stand still when idle), and
+ * bakeries puff chimney smoke (or glow in the oven with roofs off) while baking.
+ */
+export function drawWorkshopEffects(
+  ctx: CanvasRenderingContext2D,
+  spots: WorkshopEffectSpot[],
+  cell: number,
+  scale: number,
+  open: boolean,
+  time: number,
+): void {
+  if (!spots.length || cell < 10 * scale) return;
+  const u = cell;
+  const b = SAWMILL_BOX;
+  const line = Math.max(1, 0.025 * u);
+  for (const m of spots) {
+    const x = m.x + b.x * u;
+    const y = m.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    if (m.kind === 'mill') {
+      const cx = x + w / 2;
+      const cy = y + d / 2;
+      const turn = m.working ? time * 1.15 + m.phase : 0.4;
+      if (open) {
+        ctx.save();
+        ctx.globalAlpha = 0.42;
+        drawMillSails(ctx, cx, cy, u, line, turn);
+        ctx.restore();
+      } else {
+        drawMillSails(ctx, cx, cy, u, line, turn);
+      }
+      continue;
+    }
+    if (!m.working) continue;
+    if (open) {
+      // Glowing oven flame pulsing gently inside the open bakery.
+      const wall = 0.07 * u;
+      const pulse = 0.55 + 0.35 * Math.sin(time * 7 + m.phase * 6);
+      ctx.fillStyle = `rgba(255, 198, 66, ${pulse.toFixed(3)})`;
+      roundRectFill(ctx, x + 0.34 * u, y + wall + 0.29 * u, 0.22 * u, 0.1 * u, 0.05 * u);
+    } else {
+      const chx = x + w * 0.76;
+      const chy = y + d * 0.2;
+      drawBakerySmoke(ctx, chx, chy, u, time, m.phase);
+    }
+  }
+}
+
 /**
  * Mills and bakeries, 2 × 2 cells with their door to the south. A mill: a
  * round tower of grey stone under a dark cone roof, with four sails of
@@ -1298,9 +1417,19 @@ export interface WorkshopSpot {
  * the door. Being built, their frame fills in as a sawmill's does. With
  * `open` the roof is off: a mill's millstones, a bakery's oven and table.
  * `time` (seconds) turns the sails and puffs the smoke; `cold` (nobody
- * left to bake) puts the fire out.
+ * left to bake) puts the fire out; `skipEffects` omits sails/smoke when
+ * `drawWorkshopEffects` draws them live on the top layer.
  */
-export function drawWorkshops(ctx: CanvasRenderingContext2D, all: WorkshopSpot[], cell: number, scale: number, open: boolean, time: number, cold = false): void {
+export function drawWorkshops(
+  ctx: CanvasRenderingContext2D,
+  all: WorkshopSpot[],
+  cell: number,
+  scale: number,
+  open: boolean,
+  time: number,
+  cold = false,
+  skipEffects = false,
+): void {
   if (!all.length) return;
   drawPorts(ctx, all.filter((m) => m.kind === 'port'), cell, scale, open);
   const shops = all.filter((m) => m.kind !== 'port');
@@ -1393,51 +1522,7 @@ export function drawWorkshops(ctx: CanvasRenderingContext2D, all: WorkshopSpot[]
       ctx.strokeStyle = '#f4efe6';
       ctx.lineWidth = line;
       ctx.strokeRect(dx, cy + r - 0.02 * u, 0.3 * u, 0.12 * u);
-      // The sails, turning: four arms of slats on a cross.
-      const turn = time * 0.6 + 0.4;
-      const arm = 0.95 * u;
-      ctx.lineCap = 'round';
-      for (let k = 0; k < 4; k++) {
-        const a = turn + (k * Math.PI) / 2;
-        const ux = Math.cos(a);
-        const uy = Math.sin(a);
-        // The sail: a frame of slats along the arm, to one side of it.
-        const s0 = 0.18 * u;
-        const corners: [number, number][] = [
-          [cx + ux * s0, cy + uy * s0],
-          [cx + ux * arm, cy + uy * arm],
-          [cx + ux * arm - uy * 0.16 * u, cy + uy * arm + ux * 0.16 * u],
-          [cx + ux * s0 - uy * 0.16 * u, cy + uy * s0 + ux * 0.16 * u],
-        ];
-        ctx.fillStyle = 'rgba(244, 236, 214, 0.92)';
-        ctx.beginPath();
-        corners.forEach(([px, py], j) => (j ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = '#7a5a3a';
-        ctx.lineWidth = line;
-        ctx.stroke();
-        ctx.beginPath();
-        for (let t = 0.3; t < 0.95; t += 0.13) {
-          const px = cx + ux * arm * t;
-          const py = cy + uy * arm * t;
-          ctx.moveTo(px, py);
-          ctx.lineTo(px - uy * 0.16 * u, py + ux * 0.16 * u);
-        }
-        ctx.stroke();
-        // The arm itself.
-        ctx.strokeStyle = '#5c3b22';
-        ctx.lineWidth = Math.max(1, 0.045 * u);
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + ux * arm, cy + uy * arm);
-        ctx.stroke();
-      }
-      ctx.lineCap = 'butt';
-      ctx.fillStyle = '#3d2b1e';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 0.07 * u, 0, Math.PI * 2);
-      ctx.fill();
+      if (!skipEffects) drawMillSails(ctx, cx, cy, u, line, time * 0.6 + 0.4);
       continue;
     }
     // A bakery. The dark south side.
@@ -1497,13 +1582,7 @@ export function drawWorkshops(ctx: CanvasRenderingContext2D, all: WorkshopSpot[]
     ctx.strokeStyle = '#f4efe6';
     ctx.lineWidth = line;
     ctx.strokeRect(chx - 0.1 * u, chy - 0.1 * u, 0.2 * u, 0.2 * u);
-    for (let k = 0; k < (cold ? 0 : 3); k++) {
-      const t = (time * 0.35 + k / 3) % 1;
-      ctx.fillStyle = `rgba(235, 238, 240, ${0.55 * (1 - t)})`;
-      ctx.beginPath();
-      ctx.arc(chx + 0.25 * u * t, chy - 0.15 * u - 0.45 * u * t, (0.07 + 0.1 * t) * u, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    if (!skipEffects && !cold) drawBakerySmoke(ctx, chx, chy, u, time, 0);
     // The door onto the yard, a loaf hung over it.
     const dx = cx - 0.18 * u;
     ctx.fillStyle = '#5c3b22';

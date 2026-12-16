@@ -22,6 +22,7 @@ import {
   drawRoads,
   drawSawmills,
   drawWorkshops,
+  drawWorkshopEffects,
   drawGather,
   drawStores,
   drawZone,
@@ -44,6 +45,7 @@ import {
   type RoadSpot,
   roundRect,
   type SawmillSpot,
+  type WorkshopEffectSpot,
   type WorkshopSpot,
   SOWN,
   TILLED,
@@ -143,6 +145,45 @@ export interface RuinDraw extends HallDraw {
   fell: number;
 }
 
+/** A dashed logistics link drawn on the map (building ⇢ warehouse, source ⇢ workshop, or live pick preview). */
+export interface LogisticsLink {
+  fromCol: number;
+  fromRow: number;
+  toCol: number;
+  toRow: number;
+  kind: 'out' | 'in' | 'preview';
+  blocked?: boolean;
+}
+
+/** A warehouse highlight and fill pill shown while picking a bind or in the logistics layer. */
+export interface LogisticsStoreBadge {
+  col: number;
+  row: number;
+  cells?: { col: number; row: number }[];
+  label: string;
+  fill: number;
+  tied?: boolean;
+  target?: boolean;
+  hovered?: boolean;
+}
+
+/** A highlighted building frame and optional status pill (e.g. pick target or full yard). */
+export interface LogisticsBuildingMark {
+  col: number;
+  row: number;
+  w: number;
+  h: number;
+  color: string;
+  label?: string;
+}
+
+/** Dashed logistics lines, warehouse fill badges, and building highlights drawn on the top overlay. */
+export interface LogisticsOverlay {
+  links: LogisticsLink[];
+  stores: LogisticsStoreBadge[];
+  buildings: LogisticsBuildingMark[];
+}
+
 /** What the game puts on the map besides the land itself. */
 export interface Scene {
   halls: HallDraw[];
@@ -166,6 +207,8 @@ export interface Scene {
   fertility?: { col: number; row: number; sheaves: number; value: number }[] | null;
   /** Where a working building works (shown on request): its cells, its colour, and the building itself. */
   area: { cells: { col: number; row: number }[]; color: string; building: { col: number; row: number; w: number; h: number } } | null;
+  /** Logistics links, warehouse badges, and building marks shown on selection, while binding, or in logistics mode. */
+  logistics?: LogisticsOverlay | null;
   /** Roofs on the buildings; off, the insides show and who is in them. */
   roofs: boolean;
   /** Full-detail land tiles to load even out of view (under the player's own country, whose people work on). */
@@ -507,9 +550,14 @@ export class MapRenderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
+    if (halls.length && zoom >= 10 * scale) this.drawWorkshopEffects(halls, views, zoom, scale, near, Y, now, !scene.roofs);
     if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
     if (views.size && camera.zoom >= TREES_MIN_ZOOM) this.drawFelling(views, zoom, scale, near, Y);
     if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
+    if (scene.logistics) {
+      this.drawLogistics(scene.logistics, zoom, scale, near, Y, now);
+      if (scene.logistics.links.length) this.animating = true;
+    }
     if (scene.reach) this.drawReach(scene.reach, zoom, scale, near, Y);
     if (scene.fertility?.length) this.drawFertility(scene.fertility, zoom, scale, near, Y);
     if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
@@ -1447,8 +1495,8 @@ export class MapRenderer {
     drawHomes(this.ctx, homes, zoom, scale, open);
     drawFarms(this.ctx, farms, zoom, scale, open);
     drawSawmills(this.ctx, mills, zoom, scale, open);
-    // Drawn with the ground, now and then: the sails stand still (and in a town nobody lives in, no bread is baked).
-    drawWorkshops(this.ctx, workshops, zoom, scale, open, 0, ruin);
+    // Living towns draw mill sails and bakery chimney smoke on the animated top layer (ruins keep static weathered sails).
+    drawWorkshops(this.ctx, workshops, zoom, scale, open, 0, ruin, !ruin);
   }
 
   /**
@@ -1554,6 +1602,193 @@ export class MapRenderer {
     const cells = area.cells.map((c) => ({ x: near(c.col), y: Y(c.row), col: c.col, row: c.row }));
     const b = area.building;
     drawArea(this.ctx, cells, { x: near(b.col), y: Y(b.row), w: b.w, h: b.h }, zoom, scale, area.color);
+  }
+
+  /** Animated sails of mills and chimney smoke of bakeries (turning/smoking only while actively grinding or baking). */
+  private drawWorkshopEffects(
+    halls: HallDraw[],
+    views: Map<string, TownView>,
+    zoom: number,
+    scale: number,
+    near: (c: number) => number,
+    Y: (r: number) => number,
+    now: number,
+    open: boolean,
+  ): void {
+    const { width, height } = this.canvas;
+    const spots: WorkshopEffectSpot[] = [];
+    for (const hall of halls) {
+      if (!hall.zones) continue;
+      const view = views.get(hall.key);
+      const active = new Set<number>();
+      if (view) {
+        for (const post of view.posts) if (post.working) active.add(post.anchor);
+      }
+      const x0 = near(hall.col);
+      const y0 = Y(hall.row);
+      for (const b of layoutOf(hall.zones).buildings) {
+        if (b.planned || (b.kind !== 'mill' && b.kind !== 'bakery')) continue;
+        const x = x0 + b.dc * zoom;
+        const y = y0 + b.dr * zoom;
+        if (x + b.w * zoom < 0 || y + b.h * zoom < 0 || x > width || y > height) continue;
+        const working = active.has(b.anchor);
+        if (working) this.animating = true;
+        spots.push({
+          x,
+          y,
+          kind: b.kind,
+          working,
+          phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * Math.PI * 2,
+        });
+      }
+    }
+    if (spots.length) drawWorkshopEffects(this.ctx, spots, zoom, scale, open, now / 1000);
+  }
+
+  /** Dashed logistics links, warehouse capacity badges, and building frames. */
+  private drawLogistics(
+    log: LogisticsOverlay,
+    zoom: number,
+    scale: number,
+    near: (c: number) => number,
+    Y: (r: number) => number,
+    now: number,
+  ): void {
+    const { ctx } = this;
+    // 1. Highlight warehouse footprints.
+    for (const s of log.stores) {
+      if (!s.cells?.length) continue;
+      const color = s.fill >= 1 ? '#d93b3b' : s.hovered ? '#2f8be6' : s.target ? '#d98a14' : '#d9a514';
+      ctx.fillStyle = s.hovered ? 'rgba(47, 139, 230, 0.28)' : s.fill >= 1 ? 'rgba(217, 59, 59, 0.22)' : 'rgba(217, 165, 20, 0.18)';
+      for (const c of s.cells) {
+        ctx.fillRect(near(c.col), Y(c.row), zoom, zoom);
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = (s.hovered ? 2.6 : 1.8) * scale;
+      ctx.setLineDash([5 * scale, 4 * scale]);
+      for (const c of s.cells) {
+        ctx.strokeRect(near(c.col) + scale, Y(c.row) + scale, Math.max(1, zoom - 2 * scale), Math.max(1, zoom - 2 * scale));
+      }
+      ctx.setLineDash([]);
+    }
+
+    // 2. Highlight building frames.
+    for (const b of log.buildings) {
+      const x = near(b.col);
+      const y = Y(b.row);
+      const w = b.w * zoom;
+      const h = b.h * zoom;
+      ctx.beginPath();
+      roundRect(ctx, x - 2 * scale, y - 2 * scale, w + 4 * scale, h + 4 * scale, Math.min(0.2 * zoom, 8 * scale));
+      ctx.lineWidth = 4 * scale;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.stroke();
+      ctx.setLineDash([6 * scale, 4 * scale]);
+      ctx.lineWidth = 2.2 * scale;
+      ctx.strokeStyle = b.color;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 3. Animated dashed links with direction arrows.
+    const dashOffset = -(now / 1000) * 28 * scale;
+    for (const link of log.links) {
+      const x1 = near(link.fromCol);
+      const y1 = Y(link.fromRow);
+      const x2 = x1 + wrapDx(link.toCol - link.fromCol) * zoom;
+      const y2 = Y(link.toRow);
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 2 * scale) continue;
+      const color = link.blocked ? '#d93b3b' : link.kind === 'in' ? '#1e88a8' : link.kind === 'preview' ? '#2f8be6' : '#d98a14';
+      // Slight curve so bidirectional links (e.g. store -> mill & mill -> store) stay visually distinct.
+      const bend = Math.min(18 * scale, dist * 0.08) * (link.kind === 'in' ? -1 : 1);
+      const mx = (x1 + x2) / 2 - (dy / dist) * bend;
+      const my = (y1 + y2) / 2 + (dx / dist) * bend;
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      // White halo for contrast over any terrain.
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.quadraticCurveTo(mx, my, x2, y2);
+      ctx.lineWidth = 5 * scale;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
+      ctx.stroke();
+      // Animated marching dashes.
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.quadraticCurveTo(mx, my, x2, y2);
+      ctx.setLineDash([8 * scale, 6 * scale]);
+      ctx.lineDashOffset = dashOffset;
+      ctx.lineWidth = 2.6 * scale;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Endpoint circles.
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2 * scale;
+      ctx.beginPath();
+      ctx.arc(x1, y1, 4.2 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Directional arrowhead near destination along tangent of quadratic curve.
+      const tx = x2 - mx;
+      const ty = y2 - my;
+      const tLen = Math.hypot(tx, ty) || 1;
+      const ux = tx / tLen;
+      const uy = ty / tLen;
+      const tipX = x2 - ux * Math.min(8 * scale, dist * 0.2);
+      const tipY = y2 - uy * Math.min(8 * scale, dist * 0.2);
+      const head = 7.5 * scale;
+      ctx.fillStyle = color;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6 * scale;
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(tipX - ux * head - uy * head * 0.58, tipY - uy * head + ux * head * 0.58);
+      ctx.lineTo(tipX - ux * head + uy * head * 0.58, tipY - uy * head - ux * head * 0.58);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 4. Pill badges for warehouses and marked buildings.
+    const drawPill = (px: number, py: number, text: string, bg: string, border: string) => {
+      ctx.save();
+      ctx.font = `800 ${Math.round(11 * scale)}px 'Nunito', system-ui, sans-serif`;
+      const tw = ctx.measureText(text).width;
+      const padX = 7 * scale;
+      const h = 20 * scale;
+      const w = tw + padX * 2;
+      ctx.beginPath();
+      roundRect(ctx, px - w / 2, py - h / 2, w, h, h / 2);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.lineWidth = 1.6 * scale;
+      ctx.strokeStyle = border;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, px, py + 0.5 * scale);
+      ctx.restore();
+    };
+
+    for (const s of log.stores) {
+      if (!s.label) continue;
+      const bg = s.fill >= 1 ? 'rgba(205, 45, 45, 0.94)' : s.hovered ? 'rgba(35, 118, 210, 0.95)' : s.tied ? 'rgba(156, 98, 12, 0.92)' : 'rgba(34, 48, 62, 0.88)';
+      drawPill(near(s.col), Y(s.row), s.label, bg, 'rgba(255, 255, 255, 0.92)');
+    }
+    for (const b of log.buildings) {
+      if (!b.label) continue;
+      drawPill(near(b.col + b.w / 2), Y(b.row) - 10 * scale, b.label, b.color, 'rgba(255, 255, 255, 0.92)');
+    }
   }
 
   /** The rectangle being marked as a zone: a dashed frame in the zone's colour. */

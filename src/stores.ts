@@ -1,6 +1,6 @@
 import { KNOWN_ITEMS, STACK } from './items';
 import { cellAt, cellIndex } from './routes';
-import { WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
+import { WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Warehouses. The zones say which cells are warehouse ground; which
 // warehouse each of them belongs to is stored apart (stores/<uid>/<hall
@@ -14,7 +14,9 @@ import { WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 // together is one warehouse. A working building can be tied to one warehouse
 // (stores/.../b/a<cell>: the warehouse's number, <cell> the building's
 // north-west cell): what lies in its yard is carried only there, and that
-// warehouse takes nothing else.
+// warehouse takes nothing else. A 2×2 mill or bakery can also bind its input
+// source on its non-anchor cells (a<anchor+1> for a warehouse, or
+// a<anchor+ZONE_SIDE> & a<anchor+ZONE_SIDE+1> for an upstream building).
 
 /** Warehouses a hall can have: '1'-'9' and 'a'-'z'. */
 export const MAX_STORES = 35;
@@ -22,11 +24,14 @@ export const MAX_STORES = 35;
 /** Room kept for kinds of things, per warehouse: warehouse → kind → places (one thing each). */
 export type Quotas = Map<number, Map<number, number>>;
 
+/** Where a mill or a bakery fetches its raw material from: a warehouse, or an upstream building (farm → mill, mill → bakery). */
+export type InputBind = { kind: 'store'; id: number } | { kind: 'building'; anchor: number };
+
 /** A hall's warehouses as stored: which cell is whose (null: never stored), and the cells kept for kinds of things. */
 export interface StoreData {
   cells: Uint8Array | null;
   quotas: Quotas;
-  /** Working buildings tied to a warehouse: north-west cell → warehouse. */
+  /** Working buildings tied to a warehouse: north-west cell → warehouse (plus encoded input ties on 2×2 workshop non-anchor cells). */
   binds: Map<number, number>;
 }
 
@@ -34,6 +39,49 @@ export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new
 
 /** The database key of the tie of a working building (by its north-west cell) to a warehouse. */
 export const bindKey = (anchor: number) => `a${anchor}`;
+
+/** Reads the input source bound to a 2×2 workshop (mill or bakery) at `anchor`, or null when it fetches from anywhere. */
+export function inputBindOf(anchor: number, binds: ReadonlyMap<number, number> | null | undefined): InputBind | null {
+  if (!binds?.size || anchor < 0 || anchor % ZONE_SIDE >= ZONE_SIDE - 1 || Math.floor(anchor / ZONE_SIDE) >= ZONE_SIDE - 1) return null;
+  const store = binds.get(anchor + 1) ?? 0;
+  if (store >= 1 && store <= MAX_STORES) return { kind: 'store', id: store };
+  const hi = binds.get(anchor + ZONE_SIDE) ?? 0;
+  const lo = binds.get(anchor + ZONE_SIDE + 1) ?? 0;
+  if (hi >= 1 && hi <= MAX_STORES && lo >= 1 && lo <= MAX_STORES) {
+    const src = (hi - 1) * MAX_STORES + (lo - 1);
+    if (src >= 0 && src < ZONE_CELLS && src !== anchor) return { kind: 'building', anchor: src };
+  }
+  return null;
+}
+
+/** Database update entries under `base` (`stores/<uid>/<hall>/b`) to set or clear a 2×2 workshop's input bind. */
+export function inputBindChanges(base: string, anchor: number, bind: InputBind | null): Record<string, unknown> {
+  const sKey = `${base}/${bindKey(anchor + 1)}`;
+  const hiKey = `${base}/${bindKey(anchor + ZONE_SIDE)}`;
+  const loKey = `${base}/${bindKey(anchor + ZONE_SIDE + 1)}`;
+  if (!bind) return { [sKey]: null, [hiKey]: null, [loKey]: null };
+  if (bind.kind === 'store') {
+    const id = bind.id >= 1 && bind.id <= MAX_STORES ? bind.id : null;
+    return { [sKey]: id, [hiKey]: null, [loKey]: null };
+  }
+  const hi = Math.floor(bind.anchor / MAX_STORES) + 1;
+  const lo = (bind.anchor % MAX_STORES) + 1;
+  return { [sKey]: null, [hiKey]: hi, [loKey]: lo };
+}
+
+/** Applies an input bind mutation directly to an in-memory `binds` map (for tests and immediate local sync). */
+export function applyInputBind(binds: Map<number, number>, anchor: number, bind: InputBind | null): void {
+  binds.delete(anchor + 1);
+  binds.delete(anchor + ZONE_SIDE);
+  binds.delete(anchor + ZONE_SIDE + 1);
+  if (!bind) return;
+  if (bind.kind === 'store') {
+    if (bind.id >= 1 && bind.id <= MAX_STORES) binds.set(anchor + 1, bind.id);
+    return;
+  }
+  binds.set(anchor + ZONE_SIDE, Math.floor(bind.anchor / MAX_STORES) + 1);
+  binds.set(anchor + ZONE_SIDE + 1, (bind.anchor % MAX_STORES) + 1);
+}
 
 const idChar = (id: number) => (id < 10 ? String(id) : String.fromCharCode(87 + id));
 const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122 ? c - 87 : -1);
