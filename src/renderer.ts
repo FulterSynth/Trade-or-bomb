@@ -1560,7 +1560,7 @@ export class MapRenderer {
             stores.push({ x: x + c * zoom, y: y + r * zoom, col: col + c, row: row + r, edges });
           });
         }
-        const ovens = b.kind === 'bakery' && b.door !== undefined && !b.planned ? (hall.ovens?.get(b.anchor) ?? 0) : 0;
+        const ovens = (b.kind === 'bakery' || b.kind === 'mill') && b.door !== undefined && !b.planned ? (hall.ovens?.get(b.anchor) ?? 0) : 0;
         workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: b.door, yard, ovens });
       }
     }
@@ -1731,7 +1731,7 @@ export class MapRenderer {
           kind: b.kind,
           working,
           phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * Math.PI * 2,
-          ...(b.door !== undefined ? { w: b.w, h: b.h, door: b.door, yard, ovens: b.kind === 'bakery' ? (hall.ovens?.get(b.anchor) ?? 0) : 0 } : {}),
+          ...(b.door !== undefined ? { w: b.w, h: b.h, door: b.door, yard, ovens: hall.ovens?.get(b.anchor) ?? 0 } : {}),
         });
       }
     }

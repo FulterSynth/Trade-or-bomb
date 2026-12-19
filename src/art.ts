@@ -1564,8 +1564,18 @@ export interface WorkshopSpot {
   /** A mill or a bakery of any size: the side its door is on (0 north, 1 east, 2 south, 3 west), and its cells that hold what it makes (bit r × w + c). */
   door?: number;
   yard?: number;
-  /** A bakery of any size: its cells with an oven (bit r × w + c), a chimney on the roof over each. */
+  /** A bakery of any size: its cells with an oven (bit r × w + c), a chimney on the roof over each; a mill: its cells with millstones, a tower with sails over each. */
   ovens?: number;
+}
+
+/** A tower over a millstone of a mill of any size: its radius in cells, and its sails' size (1: those of the old mill). */
+const MILLSTONE_TOWER = 0.3;
+const MILLSTONE_SAILS = 0.5;
+/** Where the millstones of a mill of any size stand, in pixels: in the middle of each of their cells. */
+export function millstoneSpots(x: number, y: number, w: number, stones: number, u: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (let k = 0; k < 9; k++) if (stones & (1 << k)) out.push([x + ((k % w) + 0.5) * u, y + (Math.floor(k / w) + 0.5) * u]);
+  return out;
 }
 
 /** Where the ovens of a bakery of any size stand, in pixels: the back of each oven cell, its baker in front of it. */
@@ -1722,7 +1732,9 @@ export function drawWorkshopEffects(
         const turn = m.working ? time * 1.15 + m.phase : 0.4;
         ctx.save();
         if (open) ctx.globalAlpha = 0.42;
-        drawMillSails(ctx, p.cx, p.cy, u, line, turn, p.radius / (0.6 * u));
+        // A tower with sails over each millstone, or one over its block.
+        if (m.ovens) millstoneSpots(m.x, m.y, m.w ?? 1, m.ovens, u).forEach(([sx, sy], k) => drawMillSails(ctx, sx, sy, u, line, turn + k * 0.5, MILLSTONE_SAILS));
+        else drawMillSails(ctx, p.cx, p.cy, u, line, turn, p.radius / (0.6 * u));
         ctx.restore();
       } else if (m.working) {
         // Each oven glows (roof off), or smoke goes up each chimney.
@@ -2090,43 +2102,46 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
     ctx.lineWidth = Math.max(1.5 * scale, 0.06 * u);
     ctx.strokeRect(x, y, w, d);
   }
-  const { cx, cy, radius: r } = p;
   if (mill) {
-    // The tower, its south side in shadow, under its cone roof (or open, its millstones showing).
-    ctx.fillStyle = st?.edge ?? '#6d6c66';
-    ctx.beginPath();
-    ctx.arc(cx, cy + 0.08 * u, r, 0, Math.PI * 2);
-    ctx.fill();
-    if (open) {
-      ctx.fillStyle = st?.wall ?? '#8f8c83';
+    // A tower over each millstone marked, or one over its block.
+    const towers: [number, number, number][] = m.ovens ? millstoneSpots(m.x, m.y, m.w, m.ovens, u).map(([sx, sy]) => [sx, sy, MILLSTONE_TOWER * u]) : [[p.cx, p.cy, p.radius]];
+    for (const [cx, cy, r] of towers) {
+      // The tower, its south side in shadow, under its cone roof (or open, its millstones showing).
+      ctx.fillStyle = st?.edge ?? '#6d6c66';
       ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.arc(cx, cy + 0.08 * u, r, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = st?.floor ?? '#e9e1cf';
-      ctx.beginPath();
-      ctx.arc(cx, cy, r - 0.06 * u, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#b3aea6';
-      ctx.strokeStyle = '#625d57';
-      ctx.lineWidth = line;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    } else if (st) coneRoof(ctx, cx, cy, r, st, u);
-    else {
-      const roof = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, 0.02 * u, cx, cy, r);
-      roof.addColorStop(0, '#8a6a52');
-      roof.addColorStop(1, '#4f3a2b');
-      ctx.fillStyle = roof;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#f4efe6';
-      ctx.lineWidth = Math.max(1, 0.04 * u);
-      ctx.stroke();
+      if (open) {
+        ctx.fillStyle = st?.wall ?? '#8f8c83';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = st?.floor ?? '#e9e1cf';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r - 0.06 * u, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#b3aea6';
+        ctx.strokeStyle = '#625d57';
+        ctx.lineWidth = line;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (st) coneRoof(ctx, cx, cy, r, st, u);
+      else {
+        const roof = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, 0.02 * u, cx, cy, r);
+        roof.addColorStop(0, '#8a6a52');
+        roof.addColorStop(1, '#4f3a2b');
+        ctx.fillStyle = roof;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#f4efe6';
+        ctx.lineWidth = Math.max(1, 0.04 * u);
+        ctx.stroke();
+      }
+      if (!skipEffects) drawMillSails(ctx, cx, cy, u, line, time * 0.6 + 0.4, m.ovens ? MILLSTONE_SAILS : r / (0.6 * u));
     }
-    if (!skipEffects) drawMillSails(ctx, cx, cy, u, line, time * 0.6 + 0.4, r / (0.6 * u));
   } else {
     // Its ovens: those marked, one in each of their cells, or one in its block. Open, each oven with its fire; closed, a chimney over each.
     const spots: [number, number][] = m.ovens ? ovenSpots(m.x, m.y, m.w, m.ovens, u) : [[p.chx, p.chy]];

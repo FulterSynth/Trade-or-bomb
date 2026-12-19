@@ -219,9 +219,12 @@ describe('ovens in a bakery of any size', () => {
     expect(slotsOf(b, ovens)).toBe(3);
     expect(slotsOf(b, new Map([[b.anchor, 0b111111]]))).toBe(6);
     expect(cellCount(0b111111111)).toBe(9);
-    // None marked: three bakers, as before. A mill keeps three whatever is marked.
+    // None marked: three bakers, as before.
     expect(slotsOf(b, new Map())).toBe(3);
-    expect(slotsOf({ ...b, kind: 'mill' }, new Map([[b.anchor, 0b111111]]))).toBe(3);
+    // A mill's millstones count as a bakery's ovens: a miller at each.
+    expect(slotsOf({ ...b, kind: 'mill' }, new Map([[b.anchor, 0b111111]]))).toBe(6);
+    // The old 2 × 2 keep three whatever is marked.
+    expect(slotsOf({ ...b, kind: 'mill', door: undefined }, new Map([[b.anchor, 0b111111]]))).toBe(3);
   });
 
   it('let the steward put a baker at each oven, no more', async () => {

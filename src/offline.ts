@@ -1050,7 +1050,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const room = yardSpot(b, FLOUR) >= 0;
         const hasWheat = counts[WHEAT] > 0 && stock.freeCount(WHEAT, (i) => !stock.fromInput(b, i)) > 0;
         const active = room && hasWheat;
-        workplaces.push({ anchor: b.anchor, kind: 'mill', active, yardFull: !room, urgency: hasWheat ? 2 : 0 });
+        workplaces.push({ anchor: b.anchor, kind: 'mill', active, yardFull: !room, urgency: hasWheat ? 2 : 0, slots: slotsOf(b, away.stores?.ovens) });
       } else if (b.kind === 'farm') {
         const fields = farmFields.get(b.anchor) ?? [];
         const hasRipe = fields.some((i) => crops.units[i] > (busyCrops.get(i) ?? 0) && zones[i] === FIELD_SOWN);

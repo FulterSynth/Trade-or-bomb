@@ -41,10 +41,11 @@ export interface StoreData {
    */
   yards?: Map<number, number>;
   /**
-   * The ovens of each bakery of any size (by its north-west cell): a mask of
-   * its cells as for yards (stores/.../o/a<cell>). A worker bakes at each, so
-   * it takes as many workers as it has ovens; one with none marked takes
-   * SLOTS, as before.
+   * The ovens of each bakery of any size, and the millstones of each mill of
+   * any size (by its north-west cell): a mask of its cells as for yards
+   * (stores/.../o/a<cell>). A worker bakes or grinds at each, so it takes as
+   * many workers as it has of them; one with none marked takes SLOTS, as
+   * before.
    */
   ovens?: Map<number, number>;
 }
@@ -65,11 +66,11 @@ export function maskCells(mask: number): number[] {
   return out;
 }
 
-/** The ovens of a building: a bakery of any size with ovens marked has its mask, anything else 0. */
+/** The ovens of a building (a mill's millstones): a bakery or a mill of any size with them marked has its mask, anything else 0. */
 export const ovensOf = (b: { kind: string; anchor: number; door?: number; planned?: boolean }, ovens: Map<number, number> | null | undefined) =>
-  b.kind === 'bakery' && b.door !== undefined ? (ovens?.get(b.anchor) ?? 0) : 0;
+  (b.kind === 'bakery' || b.kind === 'mill') && b.door !== undefined ? (ovens?.get(b.anchor) ?? 0) : 0;
 
-/** Workers a working building takes at most: a bakery with ovens one at each, the rest SLOTS. */
+/** Workers a working building takes at most: a bakery with ovens or a mill with millstones one at each, the rest SLOTS. */
 export function slotsOf(b: { kind: string; anchor: number; door?: number }, ovens: Map<number, number> | null | undefined): number {
   const mask = ovensOf(b, ovens);
   return mask ? Math.min(MAX_SLOTS, cellCount(mask)) : SLOTS;
