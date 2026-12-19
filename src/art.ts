@@ -1077,6 +1077,8 @@ export interface FarmSpot {
   progress: number;
   /** What it is built of (see looks.ts; 0 any: the old look). */
   material?: number;
+  /** A farm of any size: the side its barn door is on (0 north, 1 east, 2 south, 3 west); the old ones have it to the south, with a yard in front. */
+  door?: number;
 }
 
 /**
@@ -1256,7 +1258,8 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
   const u = cell;
   const far = cell < 10 * scale;
   for (const f of farms) {
-    const b = farmBox(f.w, f.h);
+    const b = f.door !== undefined ? workBox(f.w, f.h) : farmBox(f.w, f.h);
+    const side = f.door ?? 2;
     const x = f.x + b.x * u;
     const y = f.y + b.y * u;
     const w = b.w * u;
@@ -1291,9 +1294,9 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
       ctx.fillRect(x, y, w, d);
       continue;
     }
-    // Square hay bales in the yard by the door (oblong, with a band, so they never pass for people).
+    // Square hay bales in the yard by the door (oblong, with a band, so they never pass for people); one of any size has no yard.
     ctx.lineWidth = Math.max(1, 0.03 * u);
-    for (const bx of [f.x + 0.16 * u, f.x + f.w * u - 0.44 * u]) {
+    for (const bx of f.door !== undefined ? [] : [f.x + 0.16 * u, f.x + f.w * u - 0.44 * u]) {
       const by = f.y + f.h * u - 0.24 * u;
       ctx.fillStyle = '#e8c35a';
       ctx.strokeStyle = '#b98f34';
@@ -1313,7 +1316,8 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
       ctx.fillRect(x, y, w, d);
       ctx.fillStyle = st?.floor ?? '#eadbb8';
       ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
-      ctx.fillRect(x + w / 2 - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
+      const [ox, oy, ow, oh] = doorRect(x, y, w, d, side, u, wall + 2, -wall - 1);
+      ctx.fillRect(ox, oy, ow, oh);
       // Hay stacked along the back wall, and stalls down the sides.
       ctx.fillStyle = '#e8c35a';
       roundRectFill(ctx, x + wall + 0.06 * u, y + wall + 0.06 * u, w - 2 * wall - 0.12 * u, 0.22 * u, 0.06 * u);
@@ -1345,17 +1349,7 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
       ctx.strokeStyle = st.trim;
       ctx.lineWidth = Math.max(1, 0.025 * u);
       ctx.strokeRect(x + w / 2 - 0.1 * u, y + d / 2 - 0.1 * u, 0.2 * u, 0.2 * u);
-      const sx = x + w / 2 - 0.18 * u;
-      ctx.fillStyle = st.wall;
-      ctx.fillRect(sx, y + d, 0.36 * u, 0.1 * u);
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
-      ctx.strokeRect(sx, y + d, 0.36 * u, 0.1 * u);
-      ctx.beginPath();
-      ctx.moveTo(sx, y + d);
-      ctx.lineTo(sx + 0.36 * u, y + d + 0.1 * u);
-      ctx.moveTo(sx + 0.36 * u, y + d);
-      ctx.lineTo(sx, y + d + 0.1 * u);
-      ctx.stroke();
+      barnDoor(ctx, doorRect(x, y, w, d, side, u), side, st.wall, 'rgba(0, 0, 0, 0.45)', u);
       continue;
     }
     // The roof: two slopes either side of the ridge, the sunny one lighter.
@@ -1384,21 +1378,33 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
     ctx.fillRect(x + w / 2 - 0.12 * u, y + d / 2 - 0.12 * u, 0.24 * u, 0.24 * u);
     ctx.fillStyle = '#7a2f22';
     ctx.fillRect(x + w / 2 - 0.07 * u, y + d / 2 - 0.07 * u, 0.14 * u, 0.14 * u);
-    // The barn door on the dark south side: white frame and cross.
-    const dx = x + w / 2 - 0.18 * u;
-    const dy = y + d;
-    ctx.fillStyle = '#8f3a2e';
-    ctx.fillRect(dx, dy, 0.36 * u, 0.1 * u);
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = Math.max(1, 0.025 * u);
-    ctx.strokeRect(dx, dy, 0.36 * u, 0.1 * u);
-    ctx.beginPath();
-    ctx.moveTo(dx, dy);
-    ctx.lineTo(dx + 0.36 * u, dy + 0.1 * u);
-    ctx.moveTo(dx + 0.36 * u, dy);
-    ctx.lineTo(dx, dy + 0.1 * u);
-    ctx.stroke();
+    // The barn door (on the dark south side, or the side it was put on): white frame and cross.
+    barnDoor(ctx, doorRect(x, y, w, d, side, u), side, '#8f3a2e', '#f4efe6', u);
   }
+}
+
+/** A barn door 0.36 cells wide on side `side` of the barn at (x, y), w × d: `depth` deep (0.1 cells by default), `shift` out from the wall. */
+function doorRect(x: number, y: number, w: number, d: number, side: number, u: number, depth = 0.1 * u, shift = 0): [number, number, number, number] {
+  const half = 0.18 * u;
+  if (side === 0) return [x + w / 2 - half, y - depth - shift, 2 * half, depth];
+  if (side === 1) return [x + w + shift, y + d / 2 - half, depth, 2 * half];
+  if (side === 3) return [x - depth - shift, y + d / 2 - half, depth, 2 * half];
+  return [x + w / 2 - half, y + d + shift, 2 * half, depth];
+}
+
+/** A barn door: filled, framed, and crossed. */
+function barnDoor(ctx: CanvasRenderingContext2D, [dx, dy, dw, dh]: [number, number, number, number], _side: number, fill: string, line: string, u: number): void {
+  ctx.fillStyle = fill;
+  ctx.fillRect(dx, dy, dw, dh);
+  ctx.strokeStyle = line;
+  ctx.lineWidth = Math.max(1, 0.025 * u);
+  ctx.strokeRect(dx, dy, dw, dh);
+  ctx.beginPath();
+  ctx.moveTo(dx, dy);
+  ctx.lineTo(dx + dw, dy + dh);
+  ctx.moveTo(dx + dw, dy);
+  ctx.lineTo(dx, dy + dh);
+  ctx.stroke();
 }
 
 /** A sawmill on screen: its north-west corner in device pixels; `progress` while it is being built (0–1), or -1 once it stands. */
@@ -2181,25 +2187,31 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
   const inset = 0.06 * u;
   for (const p of ports) {
     const shore = p.shore ?? 2;
+    // Its cells across and down, in device pixels (the old port: 2 × 4 out from the shore).
+    const W = (p.w || (shore % 2 ? 4 : 2)) * u;
+    const H = (p.h || (shore % 2 ? 2 : 4)) * u;
+    const across = shore % 2 ? H : W;
+    const gw = Math.min(1.2 * u, across - 0.4 * u);
+    const go = (across - gw) / 2;
     // The pier over all its cells, in device pixels: flush with the shore at one end, short of the far end.
     const pier: [number, number, number, number] =
       shore === 0
-        ? [p.x + inset, p.y, 2 * u - 2 * inset, 4 * u - inset]
+        ? [p.x + inset, p.y, W - 2 * inset, H - inset]
         : shore === 2
-          ? [p.x + inset, p.y + inset, 2 * u - 2 * inset, 4 * u - inset]
+          ? [p.x + inset, p.y + inset, W - 2 * inset, H - inset]
           : shore === 1
-            ? [p.x + inset, p.y + inset, 4 * u - inset, 2 * u - 2 * inset]
-            : [p.x, p.y + inset, 4 * u - inset, 2 * u - 2 * inset];
+            ? [p.x + inset, p.y + inset, W - inset, H - 2 * inset]
+            : [p.x, p.y + inset, W - inset, H - 2 * inset];
     // The gangway that fastens it to the land: a short ramp of planks out over the bank.
     const reach = 0.28 * u;
     const gang: [number, number, number, number] =
       shore === 0
-        ? [p.x + 0.4 * u, p.y - reach, 1.2 * u, reach]
+        ? [p.x + go, p.y - reach, gw, reach]
         : shore === 2
-          ? [p.x + 0.4 * u, p.y + 4 * u, 1.2 * u, reach]
+          ? [p.x + go, p.y + H, gw, reach]
           : shore === 1
-            ? [p.x + 4 * u, p.y + 0.4 * u, reach, 1.2 * u]
-            : [p.x - reach, p.y + 0.4 * u, reach, 1.2 * u];
+            ? [p.x + W, p.y + go, reach, gw]
+            : [p.x - reach, p.y + go, reach, gw];
     const [px, py, pw, ph] = pier;
     const along = shore % 2 === 0; // the pier runs north–south
     const st = styleOfMaterial(p.material);
@@ -2245,7 +2257,7 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
       }
       continue;
     }
-    const hut = portBox(shore);
+    const hut = portBox(shore, W / u, H / u);
     const hx = p.x + hut.x * u;
     const hy = p.y + hut.y * u;
     const hw = hut.w * u;
@@ -2265,8 +2277,8 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
     // Two bollards at the shore end, where the pier is tied to the bank.
     ctx.fillStyle = '#4a4640';
     for (const k of [0.12, 0.88]) {
-      const bx = along ? p.x + 2 * u * k : shore === 1 ? p.x + 4 * u - 0.16 * u : p.x + 0.16 * u;
-      const by = along ? (shore === 0 ? p.y + 0.16 * u : p.y + 4 * u - 0.16 * u) : p.y + 2 * u * k;
+      const bx = along ? p.x + W * k : shore === 1 ? p.x + W - 0.16 * u : p.x + 0.16 * u;
+      const by = along ? (shore === 0 ? p.y + 0.16 * u : p.y + H - 0.16 * u) : p.y + H * k;
       ctx.beginPath();
       ctx.arc(bx, by, 0.07 * u, 0, Math.PI * 2);
       ctx.fill();
@@ -2294,10 +2306,12 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
     ctx.strokeStyle = '#f4efe6';
     ctx.lineWidth = Math.max(1, 0.04 * u);
     ctx.strokeRect(px, py, pw, ph);
-    // A net hung out to dry on the pier between the shore and the hut.
+    // A net hung out to dry on the pier between the shore and the hut (a short pier has no room for it).
     const ns = 0.5 * u;
+    const roomy = (along ? ph : pw) >= 2.6 * u;
     const nx = along ? px + 0.12 * u : shore === 3 ? px + 1.2 * u : px + pw - 1.2 * u - ns;
     const ny = along ? (shore === 0 ? py + 1.2 * u : py + ph - 1.2 * u - ns * 0.8) : py + 0.12 * u;
+    if (roomy) {
     ctx.fillStyle = 'rgba(214, 196, 150, 0.5)';
     ctx.fillRect(nx, ny, ns, ns * 0.8);
     ctx.strokeStyle = 'rgba(110, 90, 60, 0.8)';
@@ -2310,6 +2324,7 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
       ctx.lineTo(nx + ns, ny + (ns * 0.8 * t) / 4);
     }
     ctx.stroke();
+    }
     // A rod over the east (or south) side of the pier, its line in the water.
     const rx = along ? px + pw - 0.05 * u : px + pw / 2;
     const ry = along ? py + ph / 2 : py + ph - 0.05 * u;

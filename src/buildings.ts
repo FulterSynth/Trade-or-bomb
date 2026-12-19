@@ -48,16 +48,28 @@ export const SHOP_BOX: Box = { x: 0.14, y: 0.15, w: 0.72, h: 0.6 };
 export const farmBox = (w: number, h: number): Box => ({ x: 0.12, y: 0.12, w: w - 0.24, h: h - 0.42 });
 /** The shed of a sawmill (2 × 2 cells), with its log yard in front, on the south side. */
 export const SAWMILL_BOX: Box = { x: 0.14, y: 0.12, w: 1.72, h: 1.2 };
-/** The fishers' hut at the far end of a port's pier from its shore end on side `shore` (0 north, 1 east, 2 south, 3 west), its door towards the shore. */
-export function portBox(shore: number): Box {
-  if (shore === 0) return { x: 0.35, y: 2.85, w: 1.3, h: 0.9 };
-  if (shore === 2) return { x: 0.35, y: 0.25, w: 1.3, h: 0.9 };
-  if (shore === 1) return { x: 0.25, y: 0.35, w: 0.9, h: 1.3 };
-  return { x: 2.85, y: 0.35, w: 0.9, h: 1.3 };
+/**
+ * The fishers' hut at the far end of a port's pier of w × h cells from its
+ * shore end on side `shore` (0 north, 1 east, 2 south, 3 west), its door
+ * towards the shore. Of the old 2 × 4 (4 × 2) port by default.
+ */
+export function portBox(shore: number, w = shore % 2 ? 4 : 2, h = shore % 2 ? 2 : 4): Box {
+  const along = shore % 2 === 0;
+  const across = along ? w : h;
+  const len = along ? h : w;
+  // Across the pier: 1.3 cells wide, less on a narrow one; out along it 0.9 deep, short of its far end.
+  const a = Math.min(1.3, across - 0.2);
+  const d = len > 1 ? 0.9 : 0.6;
+  const end = len > 1 ? 0.25 : 0.12;
+  const side = (across - a) / 2;
+  if (shore === 0) return { x: side, y: h - end - d, w: a, h: d };
+  if (shore === 2) return { x: side, y: end, w: a, h: d };
+  if (shore === 1) return { x: end, y: side, w: d, h: a };
+  return { x: w - end - d, y: side, w: d, h: a };
 }
 /** A port's hut door: just inside it, and on the pier in front of it, from the north-west corner of the port. */
-function portDoor(shore: number): [Point, Point] {
-  const b = portBox(shore);
+function portDoor(shore: number, w?: number, h?: number): [Point, Point] {
+  const b = portBox(shore, w, h);
   const mx = b.x + b.w / 2;
   const my = b.y + b.h / 2;
   if (shore === 0) return [[mx, b.y + 0.07], [mx, b.y - 0.3]];
@@ -78,7 +90,7 @@ const TABLE_CLEAR = TABLE_RADIUS + 0.14;
 export function boxOf(b: Footprint): Box {
   if (b.door !== undefined) return workBox(b.w, b.h);
   if (b.kind === 'sawmill' || b.kind === 'mill' || b.kind === 'bakery') return SAWMILL_BOX;
-  if (b.kind === 'port') return portBox(b.shore ?? 2);
+  if (b.kind === 'port') return portBox(b.shore ?? 2, b.w, b.h);
   return b.kind === 'shop' ? SHOP_BOX : b.kind === 'farm' ? farmBox(b.w, b.h) : homeBox(b.w, b.h);
 }
 
@@ -148,7 +160,7 @@ export function spotIn(b: Footprint, k: number): Point {
 /** Where people stand in front of a building: below its door, in the middle of its south wall. */
 export function frontOf(b: Footprint): Point {
   if (b.kind === 'port') {
-    const [x, y] = portDoor(b.shore ?? 2)[1];
+    const [x, y] = portDoor(b.shore ?? 2, b.w, b.h)[1];
     return [b.dc + x, b.dr + y];
   }
   const box = boxOf(b);
@@ -159,7 +171,7 @@ export function frontOf(b: Footprint): Point {
 /** Just inside the door of a building. */
 export function doorwayOf(b: Footprint): Point {
   if (b.kind === 'port') {
-    const [x, y] = portDoor(b.shore ?? 2)[0];
+    const [x, y] = portDoor(b.shore ?? 2, b.w, b.h)[0];
     return [b.dc + x, b.dr + y];
   }
   const box = boxOf(b);

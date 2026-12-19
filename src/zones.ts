@@ -80,34 +80,35 @@ export const PORT = 44;
 /** The side of a port that is made fast to the shore: north, east, south, west. */
 export const SHORES = 4;
 /**
- * Mills and bakeries of any size from 1 × 1 to 3 × 3 cells (WORK_MAX), with
- * their door on any side. The anchor (north-west cell) says what it is,
+ * Mills, bakeries, farms and ports (fishing piers) of any size from 1 × 1
+ * to 3 × 3 cells (WORK_MAX), with their door on any side (a pier: the side
+ * made fast to the shore). The anchor (north-west cell) says what it is,
  * whether it is built, and which side its door is on: WORK_ANCHOR + 8 ×
- * (0 mill, 1 bakery) + 4 × (0 planned, 1 built) + door (0 north, 1 east,
- * 2 south, 3 west). Its other cells say which way its anchor lies: the
+ * (0 mill, 1 bakery, 2 farm, 3 port) + 4 × (0 planned, 1 built) + door
+ * (0 north, 1 east, 2 south, 3 west). Its other cells say which way its anchor lies: the
  * rest of its top row WORK_PART_W (the anchor is to the west), the rows
  * below WORK_PART_N (it is to the north), so its size reads off the grid
- * alone. Stored as capitals 'M'-'Z' and then '_', '~', '+', '='.
+ * alone. Stored as capitals 'M'-'Z' and then the characters of EXTRA_CHARS.
  */
 export const WORK_PART_W = 48;
 export const WORK_PART_N = 49;
 export const WORK_ANCHOR = 50;
 /** Kinds of working buildings of any size, in the order of their anchors. */
-export const FREE_WORKS = ['mill', 'bakery'] as const;
+export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port'] as const;
 export type FreeWork = (typeof FREE_WORKS)[number];
-/** Cells across and down a mill or a bakery takes at most (and 1 at least). */
+/** Cells across and down a working building of any size takes at most (and 1 at least). */
 export const WORK_MAX = 3;
 /** Doors: north, east, south, west. */
 export const DOORS = 4;
-/** The anchor's kind of a mill or a bakery of any size. */
+/** The anchor's kind of a working building of any size. */
 export const workAnchor = (kind: FreeWork, built: boolean, door: number) => WORK_ANCHOR + FREE_WORKS.indexOf(kind) * 8 + (built ? 4 : 0) + (((door % DOORS) + DOORS) % DOORS);
-/** Whether a kind is the anchor of a mill or a bakery of any size. */
+/** Whether a kind is the anchor of a working building of any size. */
 export const isWorkAnchor = (kind: number) => kind >= WORK_ANCHOR && kind < WORK_ANCHOR + 8 * FREE_WORKS.length;
 /** Kinds stored as 'a'-'z'; those after them are capitals, 'A' on, and after 'Z' the characters of EXTRA_CHARS. */
 const LOWER_KINDS = 36;
 const CAPITAL_KINDS = 26;
-const EXTRA_CHARS = '_~+=';
-/** How many kinds there are: the database takes '0'-'9', 'a'-'z', 'A'-'Z' and '_', '~', '+', '='. */
+const EXTRA_CHARS = '_~+=!#$%&()*,.:;<>?@';
+/** How many kinds there are: the database takes '0'-'9', 'a'-'z', 'A'-'Z' and the characters of EXTRA_CHARS. */
 export const ZONE_KINDS = WORK_ANCHOR + 8 * FREE_WORKS.length;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
 export const FIELD_REACH = 3;
@@ -311,7 +312,7 @@ export interface Building {
   wood?: number;
   /** A port: the side made fast to the shore (see SHORES). */
   shore?: number;
-  /** A mill or a bakery of any size (see WORK_ANCHOR): the side its door is on (0 north, 1 east, 2 south, 3 west). Others have theirs to the south. */
+  /** A mill, a bakery or a farm of any size (see WORK_ANCHOR): the side its door is on (0 north, 1 east, 2 south, 3 west). Others have theirs to the south. */
   door?: number;
   cells: number[];
 }
@@ -361,7 +362,7 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
     buildings.push({ ...b, cells });
     return true;
   };
-  // A mill or a bakery of any size: its top row WORK_PART_W, the rows below WORK_PART_N.
+  // A working building of any size: its top row WORK_PART_W, the rows below WORK_PART_N.
   const takeWork = (b: Omit<Building, 'cells'>): boolean => {
     const cells: number[] = [];
     for (let r = 0; r < b.h; r++) {
@@ -399,7 +400,9 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
       let h = 1;
       while (h < WORK_MAX && i + h * ZONE_SIDE < ZONE_CELLS && grid[i + h * ZONE_SIDE] === WORK_PART_N && at[i + h * ZONE_SIDE] < 0) h++;
       const k = kind - WORK_ANCHOR;
-      const b = { ...base, kind: FREE_WORKS[Math.floor(k / 8)], planned: k % 8 < 4, door: k % 4 };
+      const what = FREE_WORKS[Math.floor(k / 8)];
+      // A pier's "door" is the side made fast to the shore: it keeps that as a port does.
+      const b = { ...base, kind: what, planned: k % 8 < 4, ...(what === 'port' ? { shore: k % 4 } : { door: k % 4 }) };
       // A row below the first that is not all the building's own makes it shorter.
       while (h > 1 && !takeWork({ ...b, w, h })) h--;
       if (h === 1) takeWork({ ...b, w, h });
@@ -654,10 +657,12 @@ export const applyWorkshop = (
 ) => applySawmill(grid, hall, col, row, code, kind === 'mill' ? MILL_PLAN : BAKERY_PLAN);
 
 /**
- * A mill or a bakery of `w` × `h` cells (1 to WORK_MAX each way), its door
+ * A working building of `w` × `h` cells (1 to WORK_MAX each way), its door
  * on side `door` (0 north, 1 east, 2 south, 3 west), planned with its
  * north-west cell at (col, row): the grid with it, or null where it does not
- * fit (like a sawmill, on open flat land of the territory).
+ * fit. A mill, a bakery or a farm stands on open flat land of the territory
+ * (like a sawmill); a pier on open water of it, its `door` side made fast
+ * to flat land of it, as a port is (see applyPort).
  */
 export function applyWork(
   grid: ZoneGrid | null | undefined,
@@ -675,9 +680,22 @@ export function applyWork(
   const anchor = zoneIndex(hall, col, row);
   const cells = footprint(anchor, w, h);
   if (!cells) return null;
-  for (const i of cells) {
-    const { col: c, row: r } = zoneCell(hall, i);
-    if (!isFree(out[i]) || !zoneable(hall, c, r, code)) return null;
+  if (kind === 'port') {
+    // A pier: all on open water of the territory, its shore side (`door`) made fast to flat land there.
+    const shore = ((door % SHORES) + SHORES) % SHORES;
+    const [sx, sy] = SHORE_STEP[shore];
+    let fast = false;
+    for (let k = 0; k < cells.length; k++) {
+      const { col: c, row: r } = zoneCell(hall, cells[k]);
+      if (out[cells[k]] !== 0 || !inLand(hall, c, r) || code(c, r) !== 0) return null;
+      if (onQuay(shore, k % w, Math.floor(k / w), w, h) && zoneable(hall, c + sx, r + sy, code)) fast = true;
+    }
+    if (!fast) return null;
+  } else {
+    for (const i of cells) {
+      const { col: c, row: r } = zoneCell(hall, i);
+      if (!isFree(out[i]) || !zoneable(hall, c, r, code)) return null;
+    }
   }
   cells.forEach((i, k) => (out[i] = i === anchor ? workAnchor(kind, false, door) : k < w ? WORK_PART_W : WORK_PART_N));
   return out;
