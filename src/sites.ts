@@ -27,6 +27,7 @@ import {
   isWorkplace,
   MILL,
   MILL_PLAN,
+  isWorkAnchor,
   PORT,
   PORT_PLAN,
   type WorkKind,
@@ -76,10 +77,21 @@ export const COSTS: Record<WorkKind, [number, number][]> = {
  * material (see looks.ts) it takes as many things, all of that material.
  */
 export function costOf(kind: SiteKind, w: number, h: number, material = 0): [number, number][] {
-  const cost: [number, number][] = kind === 'home' ? [[WOOD, w * h]] : isWorkplace(kind) ? COSTS[kind] : [];
+  const cost: [number, number][] = kind === 'home' ? [[WOOD, w * h]] : kind === 'mill' || kind === 'bakery' ? workCost(kind, w * h) : isWorkplace(kind) ? COSTS[kind] : [];
   const item = MATERIAL_ITEMS[material] ?? 0;
   if (!item || !cost.length) return cost;
   return [[item, cost.reduce((n, [, k]) => n + k, 0)]];
+}
+
+/**
+ * What a mill or a bakery of `cells` cells takes: a thing a cell, as many
+ * logs and stones as a 2 × 2 one takes for its four (a mill a log in four,
+ * a bakery a log in two), and at least a log.
+ */
+function workCost(kind: 'mill' | 'bakery', cells: number): [number, number][] {
+  const logs = Math.max(1, Math.ceil(kind === 'mill' ? cells / 4 : cells / 2));
+  const stones = cells - logs;
+  return stones > 0 ? [[WOOD, logs], [ANY_STONE, stones]] : [[WOOD, logs]];
 }
 
 /** Per cell of a building (its cells row by row from its north-west one), the thing its builders bring there, one a cell (0: none). */
@@ -218,9 +230,10 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
     case 'sawmill':
       return [{ index: site.anchor, from: SAWMILL_PLAN, to: SAWMILL }];
     case 'mill':
-      return [{ index: site.anchor, from: MILL_PLAN, to: MILL }];
     case 'bakery':
-      return [{ index: site.anchor, from: BAKERY_PLAN, to: BAKERY }];
+      // One of any size turns from planned to built by its anchor (see workAnchor), one of the old 2 × 2 by its own kinds.
+      if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
+      return site.kind === 'mill' ? [{ index: site.anchor, from: MILL_PLAN, to: MILL }] : [{ index: site.anchor, from: BAKERY_PLAN, to: BAKERY }];
     case 'port':
       return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + PORT - PORT_PLAN }];
     case 'road':

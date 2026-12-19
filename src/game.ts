@@ -21,6 +21,7 @@ import {
   type InputBind,
   kindKey,
   oldKindKey,
+  ownsInputSlots,
   pruneBindsInMap,
   setInputBindsInMap,
   setOutBindsInMap,
@@ -134,6 +135,8 @@ export class Game {
   foodReady = false;
   /** Whether the server keeps ports (the rules have features/port, and take zones 'E'-'L'): until then none can be planned. */
   portReady = false;
+  /** Whether the server keeps mills and bakeries of any size with their door on any side, and their store cells (the rules have features/works, take zones up to 'Z' and '_~+=', and stores/.../w): until then they are planned 2 × 2 as before. */
+  worksReady = false;
   /** Whether the server keeps working buildings tied to a warehouse (the rules have features/bind, and take stores/.../b): until then none can be tied. */
   bindReady = false;
   /** Whether the server keeps the town hall steward in countries/.../jobs (the rules have features/steward). */
@@ -890,16 +893,35 @@ export class Game {
         for (let i = 0; i < storeIds.length; i++) if (storeIds[i]) validStores.add(storeIds[i]);
         const validBuildings = new Set<number>();
         const workshops: number[] = [];
+        const anyWorkshops = new Set<number>();
         for (const b of buildings) {
           validBuildings.add(b.anchor);
           if (b.kind === 'mill' || b.kind === 'bakery') workshops.push(b.anchor);
+          if ((b.kind === 'mill' || b.kind === 'bakery') && !ownsInputSlots(b)) anyWorkshops.add(b.anchor);
         }
         const next = new Map(binds);
-        pruneBindsInMap(next, validStores, validBuildings, workshops);
+        pruneBindsInMap(next, validStores, validBuildings, workshops, anyWorkshops);
         Object.assign(changes, diffBindChanges(`${base}/b`, binds, next));
       }
     }
+    // Store cells of mills and bakeries no longer there (or no longer built) go with them.
+    const yards = this.storesOf(hall)?.yards;
+    if (yards?.size) {
+      const built = new Set(layoutOf(grid).buildings.filter((b) => b.door !== undefined && !b.planned).map((b) => b.anchor));
+      for (const anchor of yards.keys()) if (!built.has(anchor)) changes[`${base}/w/a${anchor}`] = null;
+    }
     await update(ref(db), changes);
+  }
+
+  /**
+   * Marks which cells of one of the player's mills or bakeries of any size
+   * (by its north-west cell) take what it makes: a mask of its cells (see
+   * StoreData.yards), 0 for none (then it lays it round about, as before).
+   */
+  async setYard(hall: Hall, anchor: number, mask: number): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    await set(ref(db, `stores/${user.uid}/${hall.key}/w/a${anchor}`), mask > 0 ? mask : null);
   }
 
   /**
@@ -961,7 +983,8 @@ export class Game {
     const base = `stores/${user.uid}/${hall.key}`;
     const prev = this.storesOf(hall)?.binds;
     const next = new Map(prev ?? []);
-    if (!setInputBindsInMap(next, anchor, inputs)) throw new Error('Too many logistics links');
+    const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor);
+    if (!setInputBindsInMap(next, anchor, inputs, !b || ownsInputSlots(b))) throw new Error('Too many logistics links');
     const changes: Record<string, unknown> = diffBindChanges(`${base}/b`, prev, next);
     if (inputs.some((x) => x.kind === 'store') && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
     if (!Object.keys(changes).length) return;
@@ -1107,6 +1130,7 @@ export class Game {
     this.mixedReady = false;
     this.foodReady = false;
     this.portReady = false;
+    this.worksReady = false;
     this.bindReady = false;
     this.stewardReady = false;
     this.saplingsReady = false;
@@ -1346,6 +1370,21 @@ export class Game {
           console.warn('Ports are not available:', error);
           if (this.user === user) {
             this.portReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep mills and bakeries of any size (see WORK_ANCHOR in zones.ts) and their store cells.
+        ref(db, 'features/works'),
+        () => {
+          this.worksReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Mills and bakeries of any size are not available:', error);
+          if (this.user === user) {
+            this.worksReady = false;
             this.emit();
           }
         },

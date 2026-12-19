@@ -52,7 +52,7 @@ import {
   TO_SOW,
 } from './art';
 import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
-import { SITE_GROUND } from './stock';
+import { SITE_GROUND, WORK_GROUND } from './stock';
 import type { Camera } from './camera';
 import { boxOf, HALL_BOX, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
@@ -206,7 +206,7 @@ export interface Scene {
   /** A rectangle of cells being marked as a zone or a field (or cleared of it), in the colour of what it marks. */
   selection: (CellRect & { color: string; erase: boolean }) | null;
   /** A building being placed: its north-west cell, size in cells, and whether it fits there. */
-  ghost: { col: number; row: number; w: number; h: number; valid: boolean } | null;
+  ghost: { col: number; row: number; w: number; h: number; valid: boolean; door?: number } | null;
   /** Where fields may go while they are being marked: a rectangle of cells shown dashed. */
   reach: CellRect | null;
   /** How much wheat the land there would give, per cell, while fields are marked or sown: sheaves a cell, and fertility (1: ordinary). */
@@ -1499,7 +1499,7 @@ export class MapRenderer {
         if (!onScreen(x, y, 1, 1)) continue;
         let n = 0;
         while (n < STACK && lying[i * STACK + n]) n++;
-        const onStore = grid?.[i] === WAREHOUSE;
+        const onStore = grid?.[i] === WAREHOUSE || spots.ground[i] === WORK_GROUND;
         if (!near) {
           // A block per cell, a band of it per kind (things of a kind lie together).
           for (let k = 0; k < n; ) {
@@ -1542,7 +1542,24 @@ export class MapRenderer {
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, seed: cellHash(col, row) });
       else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress, material });
       else if (b.kind === 'sawmill') mills.push({ x, y, progress, material });
-      else workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material });
+      else {
+        // A mill's or a bakery's cells that hold what it makes: their ground shows as a warehouse's, within its walls.
+        let yard = 0;
+        if (b.door !== undefined && !b.planned && spots) {
+          b.cells.forEach((i, k) => {
+            if (spots.ground[i] === WORK_GROUND) yard |= 1 << k;
+          });
+          const mine = (k: number, c: number, r: number) => c >= 0 && r >= 0 && c < b.w && r < b.h && (yard & (1 << (r * b.w + c))) !== 0 && k >= 0;
+          b.cells.forEach((_, k) => {
+            if (!(yard & (1 << k))) return;
+            const c = k % b.w;
+            const r = Math.floor(k / b.w);
+            const edges = (!mine(k, c, r - 1) ? EDGE_N : 0) | (!mine(k, c + 1, r) ? EDGE_E : 0) | (!mine(k, c, r + 1) ? EDGE_S : 0) | (!mine(k, c - 1, r) ? EDGE_W : 0);
+            stores.push({ x: x + c * zoom, y: y + r * zoom, col: col + c, row: row + r, edges });
+          });
+        }
+        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: b.door, yard });
+      }
     }
     const sites: HomeSiteSpot[] = [];
     for (const site of view?.homeSites ?? []) {
@@ -1702,12 +1719,16 @@ export class MapRenderer {
         if (x + b.w * zoom < 0 || y + b.h * zoom < 0 || x > width || y > height) continue;
         const working = active.has(b.anchor);
         if (working) this.animating = true;
+        let yard = 0;
+        const ground = view?.things.ground;
+        if (b.door !== undefined && ground) b.cells.forEach((i, k) => (yard |= ground[i] === WORK_GROUND ? 1 << k : 0));
         spots.push({
           x,
           y,
           kind: b.kind,
           working,
           phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * Math.PI * 2,
+          ...(b.door !== undefined ? { w: b.w, h: b.h, door: b.door, yard } : {}),
         });
       }
     }
@@ -1933,6 +1954,36 @@ export class MapRenderer {
     ctx.strokeStyle = color;
     ctx.stroke();
     ctx.setLineDash([]);
+    if (g.door !== undefined) {
+      // The door: a gap marked on its side, an arrow going in through it.
+      const w = g.w * zoom;
+      const h = g.h * zoom;
+      const d = g.door;
+      const side = d % 2 ? h : w;
+      const len = Math.min(side * 0.5, Math.max(0.36 * zoom, 10 * scale));
+      const cx = d === 1 ? x + w : d === 3 ? x : x + w / 2;
+      const cy = d === 0 ? y : d === 2 ? y + h : y + h / 2;
+      const [ux, uy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][d];
+      ctx.lineCap = 'round';
+      ctx.lineWidth = Math.max(4 * scale, 0.09 * zoom);
+      ctx.strokeStyle = '#fff6d8';
+      ctx.beginPath();
+      ctx.moveTo(cx - uy * len * 0.5, cy + ux * len * 0.5);
+      ctx.lineTo(cx + uy * len * 0.5, cy - ux * len * 0.5);
+      ctx.stroke();
+      const a = Math.max(0.5 * zoom, 12 * scale);
+      const tip = [cx + ux * a * 0.9, cy + uy * a * 0.9];
+      ctx.lineWidth = Math.max(2.5 * scale, 0.05 * zoom);
+      ctx.strokeStyle = g.valid ? '#1f6b33' : '#9b2226';
+      ctx.beginPath();
+      ctx.moveTo(cx - ux * a * 0.5, cy - uy * a * 0.5);
+      ctx.lineTo(tip[0], tip[1]);
+      ctx.moveTo(tip[0] - ux * a * 0.35 - uy * a * 0.3, tip[1] - uy * a * 0.35 + ux * a * 0.3);
+      ctx.lineTo(tip[0], tip[1]);
+      ctx.lineTo(tip[0] - ux * a * 0.35 + uy * a * 0.3, tip[1] - uy * a * 0.35 - ux * a * 0.3);
+      ctx.stroke();
+      ctx.lineCap = 'butt';
+    }
   }
 
   /** A rounded square around a cell, big enough to see when zoomed out. */

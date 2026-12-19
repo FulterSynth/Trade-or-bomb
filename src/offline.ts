@@ -170,7 +170,7 @@ export interface Away {
   crops?: Crops | null;
   fert?: Float32Array;
   wild?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number> };
+  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number> };
   gather?: Uint8Array | null;
   loot?: Loot | null;
   ways?: AwayWays | null;
@@ -834,7 +834,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
     }
     stock.lay(zones, away.flat, doorCells(layout, away.door));
-    if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas, away.stores.binds, layout.buildings);
+    if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas, away.stores.binds, layout.buildings, away.stores.yards ?? null);
     stores = [];
     loose.clear();
     for (let i = 0; i < ZONE_CELLS; i++) {
