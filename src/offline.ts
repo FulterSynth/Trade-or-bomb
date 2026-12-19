@@ -41,6 +41,7 @@ import {
   parentsOf,
   prune,
   roomForChild,
+  STARVE,
 } from './folk';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
@@ -1877,7 +1878,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (g > bornAt && g <= now) report.grownUp++;
         const oldDeath = b + lifeCached(id);
         const fed = folk.fed?.[k];
-        const hungerDeath = fed !== undefined ? fed + 12 * 3600 : Infinity;
+        const hungerDeath = fed !== undefined ? fed + STARVE : Infinity;
         const d = Math.min(oldDeath, hungerDeath);
         if (d > bornAt && d <= now) {
           if (hungerDeath < oldDeath) report.diedHunger++;
