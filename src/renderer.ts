@@ -69,6 +69,7 @@ import {
   TERRITORY_R2,
   TERRITORY_RADIUS,
 } from './config';
+import { Atlas } from './atlas';
 import { TreeLayer, WOOD_SHADE, WOOD_TINTS } from './forest';
 import type { Cell } from './grid';
 import { LandMask } from './land';
@@ -250,6 +251,8 @@ const SLOW_MS = 250;
 const PIECE = 64;
 /** Pictures kept at once (about 16 KB each). */
 const MAX_PIECES = 600;
+/** Pictures along each side of one page of the atlas they are kept in (1024 pixels square, 4 MB). */
+const ATLAS_ACROSS = 16;
 /** Time per frame for painting pictures; the rest wait for the next frame and show a coarser one meanwhile. */
 const BUDGET_MS = 6;
 /** The coarsest sampling: one sample per this many cells along each side. */
@@ -277,7 +280,8 @@ function ownCell(land: Uint8Array, dc: number, dr: number): boolean {
 }
 
 interface Piece {
-  canvas: HTMLCanvasElement;
+  /** Its slot in the atlas of pictures. */
+  slot: number;
   step: number;
   /** Position in the grid of pictures at this step (columns wrap around the world). */
   tx: number;
@@ -288,8 +292,8 @@ interface Piece {
   /** Land changed under it since it was painted: repaint it soon, show it meanwhile. */
   stale: boolean;
   used: number;
-  /** One cell per sample: the shade of the woods over it, drawn while zoomed out (null where no tree grows). */
-  wood: HTMLCanvasElement | null;
+  /** One cell per sample: the slot of the shade of the woods over it, drawn while zoomed out (-1 where no tree grows). */
+  wood: number;
 }
 
 /** What shows of a town in ruins (see MapRenderer.ruinPartsOf). */
@@ -404,7 +408,7 @@ export class MapRenderer {
   /** Land or trees were left half painted, or the canvas was cleared: draw the ground again next frame. */
   private dirty = true;
   private readonly pieces = new Map<string, Piece>();
-  private readonly spare: HTMLCanvasElement[] = [];
+  private readonly atlas = new Atlas(PIECE, ATLAS_ACROSS);
   private readonly image = new ImageData(PIECE, PIECE);
   private readonly pixels = new Uint32Array(this.image.data.buffer);
   private readonly woodImage = new ImageData(PIECE, PIECE);
@@ -460,6 +464,8 @@ export class MapRenderer {
   /** Draw the ground again next frame, whatever changed (its canvas may have been lost). */
   invalidate(): void {
     this.dirty = true;
+    // The pages of the land's pictures may have lost theirs too.
+    for (const piece of this.pieces.values()) piece.stale = true;
   }
 
   render(camera: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene, now = Date.now()): void {
@@ -790,27 +796,55 @@ export class MapRenderer {
     todo.sort((a, b) => a.d - b.d);
 
     // Time for painting pictures, the time drawing those already painted takes aside (see TreeLayer.draw).
+    // All painting comes before any drawing: a picture painted into a page
+    // already drawn from this frame would make Safari copy the whole page.
     let budget = BUDGET_MS;
     let waiting = false;
+    /** What goes where: the picture itself, or (null) whatever stands in for it. */
+    const show: { piece: Piece | null; tx: number; ty: number; start: number }[] = [];
+    const size = (s: number, tx: number, ty: number) => {
+      const around = GRID_COLS / s;
+      const deep = Math.ceil(GRID_ROWS / s);
+      return [Math.min(PIECE, around - tx * PIECE), Math.min(PIECE, deep - ty * PIECE)] as const;
+    };
     for (const { tx, ty, start } of todo) {
       let piece = this.pieces.get(`${step}/${tx}/${ty}`);
       if (!piece || piece.stale) {
         if (budget > 0) {
           const painted = performance.now();
-          piece = this.paint(step, tx, ty, Math.min(PIECE, across - tx * PIECE), Math.min(PIECE, down - ty * PIECE), piece);
+          piece = this.paint(step, tx, ty, ...size(step, tx, ty), piece);
           budget -= performance.now() - painted;
         } else {
-          // Out of time this frame: an out-of-date picture, or a coarser one, stands in until the next.
+          // Out of time this frame: an out-of-date picture, or a coarser or finer one, stands in until the next.
           waiting = true;
-          if (!piece && this.fallback(step, tx, ty, start, X, Y)) continue;
-          piece ??= this.paint(step, tx, ty, Math.min(PIECE, across - tx * PIECE), Math.min(PIECE, down - ty * PIECE));
+          if (!piece) {
+            if (!this.standIn(step, tx, ty, start, X, Y, false)) {
+              // Nothing to stand in (zooming out over land not seen yet): a coarser
+              // picture, which covers four of these for the price of one.
+              const s = step * 2;
+              const ptx = tx >> 1;
+              const pty = ty >> 1;
+              if (s > MAX_STEP) piece = this.paint(step, tx, ty, ...size(step, tx, ty));
+              else if (!this.pieces.has(`${s}/${ptx}/${pty}`)) this.paint(s, ptx, pty, ...size(s, ptx, pty));
+            }
+          }
         }
       }
-      piece.used = this.frame;
-      this.blit(piece.canvas, piece.w, piece.h, 0, 0, start * step, ty * PIECE * step, step, X, Y);
-      if (piece.wood && woods > 0) {
+      if (piece) piece.used = this.frame;
+      show.push({ piece: piece ?? null, tx, ty, start });
+    }
+    const { atlas } = this;
+    for (const { piece, tx, ty, start } of show) {
+      if (!piece) {
+        this.standIn(step, tx, ty, start, X, Y, true);
+        continue;
+      }
+      const col = start * step;
+      const row = ty * PIECE * step;
+      this.blit(atlas.page(piece.slot), atlas.x(piece.slot), atlas.y(piece.slot), piece.w, piece.h, col, row, step, X, Y);
+      if (piece.wood >= 0 && woods > 0) {
         this.ctx.globalAlpha = woods;
-        this.blit(piece.wood, piece.w, piece.h, 0, 0, start * step, ty * PIECE * step, step, X, Y);
+        this.blit(atlas.page(piece.wood), atlas.x(piece.wood), atlas.y(piece.wood), piece.w, piece.h, col, row, step, X, Y);
         this.ctx.globalAlpha = 1;
       }
     }
@@ -818,8 +852,13 @@ export class MapRenderer {
     if (waiting) this.later();
   }
 
-  /** Draws a coarser picture's part in place of a missing one; false if there is none yet. */
-  private fallback(step: number, tx: number, ty: number, start: number, X: (c: number) => number, Y: (r: number) => number): boolean {
+  /**
+   * Draws (when `draw`) what stands in for a missing picture: part of a
+   * coarser one, or else the four finer ones it would cover (there while
+   * zooming out); false if there is none yet.
+   */
+  private standIn(step: number, tx: number, ty: number, start: number, X: (c: number) => number, Y: (r: number) => number, draw: boolean): boolean {
+    const { atlas } = this;
     for (let k = 1, s = step * 2; k <= 3 && s <= MAX_STEP; k++, s *= 2) {
       const f = 1 << k; // samples of this level per sample of the coarser one, along each side
       const piece = this.pieces.get(`${s}/${Math.floor(tx / f)}/${Math.floor(ty / f)}`);
@@ -831,21 +870,40 @@ export class MapRenderer {
       const h = Math.min(sub, piece.h - oy);
       if (w <= 0 || h <= 0) return false;
       piece.used = this.frame;
-      this.blit(piece.canvas, w, h, ox, oy, start * step, ty * PIECE * step, s, X, Y);
+      if (draw) this.blit(atlas.page(piece.slot), atlas.x(piece.slot) + ox, atlas.y(piece.slot) + oy, w, h, start * step, ty * PIECE * step, s, X, Y);
       return true;
     }
-    return false;
+    if (step < 2) return false;
+    const half = step / 2;
+    const across = GRID_COLS / half;
+    const down = Math.ceil(GRID_ROWS / half);
+    const finer: [Piece, number, number][] = [];
+    for (let j = 0; j < 2; j++) {
+      for (let i = 0; i < 2; i++) {
+        const fx = 2 * tx + i;
+        const fy = 2 * ty + j;
+        if (fx * PIECE >= across || fy * PIECE >= down) continue;
+        const piece = this.pieces.get(`${half}/${fx}/${fy}`);
+        if (!piece) return false;
+        finer.push([piece, i, j]);
+      }
+    }
+    for (const [piece, i, j] of finer) {
+      piece.used = this.frame;
+      if (draw) this.blit(atlas.page(piece.slot), atlas.x(piece.slot), atlas.y(piece.slot), piece.w, piece.h, (start * 2 + i * PIECE) * half, (2 * ty + j) * PIECE * half, half, X, Y);
+    }
+    return true;
   }
 
-  /** Draws w × h samples of a picture from (ox, oy), the first landing on the cell (col, row); a sample is `step` cells. */
-  private blit(canvas: HTMLCanvasElement, w: number, h: number, ox: number, oy: number, col: number, row: number, step: number, X: (c: number) => number, Y: (r: number) => number): void {
+  /** Draws w × h samples of a picture from (sx, sy) of its canvas, the first landing on the cell (col, row); a sample is `step` cells. */
+  private blit(canvas: HTMLCanvasElement, sx: number, sy: number, w: number, h: number, col: number, row: number, step: number, X: (c: number) => number, Y: (r: number) => number): void {
     // Whole device pixels at both edges, so neighbouring pictures meet without seams.
     const x0 = Math.round(X(col));
     const y0 = Math.round(Y(row));
     const x1 = Math.round(X(col + w * step));
     const y1 = Math.round(Y(row + h * step));
     if (x1 <= 0 || y1 <= 0 || x0 >= this.canvas.width || y0 >= this.canvas.height) return;
-    this.ctx.drawImage(canvas, ox, oy, w, h, x0, y0, x1 - x0, y1 - y0);
+    this.ctx.drawImage(canvas, sx, sy, w, h, x0, y0, x1 - x0, y1 - y0);
   }
 
   /** Paints one picture of the land: w × h samples, each the cell `step` apart (or the cell itself at step 1). */
@@ -908,24 +966,18 @@ export class MapRenderer {
       }
       ring.push(ring.shift()!);
     }
+    const { atlas } = this;
     if (!piece) {
-      const canvas = this.spare.pop() ?? document.createElement('canvas');
-      canvas.width = PIECE;
-      canvas.height = PIECE;
-      piece = { canvas, step, tx, ty, w, h, stale: false, used: this.frame, wood: null };
+      piece = { slot: atlas.take(), step, tx, ty, w, h, stale: false, used: this.frame, wood: -1 };
       this.pieces.set(`${step}/${tx}/${ty}`, piece);
     }
-    piece.canvas.getContext('2d')!.putImageData(this.image, 0, 0);
+    atlas.put(piece.slot, this.image);
     if (wooded) {
-      if (!piece.wood) {
-        piece.wood = this.spare.pop() ?? document.createElement('canvas');
-        piece.wood.width = PIECE;
-        piece.wood.height = PIECE;
-      }
-      piece.wood.getContext('2d')!.putImageData(this.woodImage, 0, 0);
-    } else if (piece.wood) {
-      if (this.spare.length < 64) this.spare.push(piece.wood);
-      piece.wood = null;
+      if (piece.wood < 0) piece.wood = atlas.take();
+      atlas.put(piece.wood, this.woodImage);
+    } else if (piece.wood >= 0) {
+      atlas.give(piece.wood);
+      piece.wood = -1;
     }
     piece.stale = false;
     return piece;
@@ -957,8 +1009,8 @@ export class MapRenderer {
     const old = [...this.pieces].filter(([, p]) => p.used < this.frame).sort((a, b) => a[1].used - b[1].used);
     for (const [key, piece] of old.slice(0, this.pieces.size - MAX_PIECES)) {
       this.pieces.delete(key);
-      if (this.spare.length < 64) this.spare.push(piece.canvas);
-      if (piece.wood && this.spare.length < 64) this.spare.push(piece.wood);
+      this.atlas.give(piece.slot);
+      if (piece.wood >= 0) this.atlas.give(piece.wood);
     }
   }
 

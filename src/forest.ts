@@ -474,7 +474,7 @@ export class TreeLayer {
 
   /** Forgets every picture, for when the trees themselves change. */
   clear(): void {
-    for (const tile of this.tiles.values()) if (tile.canvas && this.spare.length < 16) this.spare.push(tile.canvas);
+    for (const tile of this.tiles.values()) if (tile.canvas) this.drop(tile.canvas);
     this.tiles.clear();
   }
 
@@ -622,7 +622,7 @@ export class TreeLayer {
     }
     let canvas = old?.canvas ?? null;
     if (painter.empty) {
-      if (canvas && this.spare.length < 16) this.spare.push(canvas);
+      if (canvas) this.drop(canvas);
       canvas = null;
     } else {
       if (!canvas) {
@@ -662,12 +662,26 @@ export class TreeLayer {
     }
   }
 
+  /**
+   * Keeps a picture no longer needed for the next one, or else lets its
+   * memory go at once: Safari on iPhone frees a dropped canvas's memory only
+   * much later and, past its limit, freezes or stops drawing.
+   */
+  private drop(canvas: HTMLCanvasElement): void {
+    if (this.spare.length < 16) {
+      this.spare.push(canvas);
+      return;
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+
   private evict(frame: number): void {
     if (this.tiles.size <= MAX_TILES) return;
     const old = [...this.tiles].filter(([, t]) => t.used < frame).sort((a, b) => a[1].used - b[1].used);
     for (const [key, tile] of old.slice(0, this.tiles.size - MAX_TILES)) {
       this.tiles.delete(key);
-      if (tile.canvas && this.spare.length < 16) this.spare.push(tile.canvas);
+      if (tile.canvas) this.drop(tile.canvas);
     }
   }
 }
