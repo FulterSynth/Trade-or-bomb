@@ -2247,6 +2247,8 @@ export class Town {
     const from = nowMs / 1000 - seconds;
     if (coarse > 1 && this.hooks.catchUpAsync) {
       const payload = this.buildWorkerAway(from);
+      // What was there as the reckoning started: the player may mark more (road, homes) while it runs.
+      const base = { zones: payload.zones, ways: payload.ways ? payload.ways.values.slice() : null };
       this.catchingUp = true;
       this.catchUpShare = 0;
       this.catchUpSeconds = seconds;
@@ -2258,7 +2260,7 @@ export class Town {
           (after) => {
             this.catchingUp = false;
             this.catchUpShare = 1;
-            this.applyCatchUp(after, from, coarse);
+            this.applyCatchUp(after, from, coarse, base);
             this.placeAgents(after.agents);
             this.hooks.refresh?.();
             this.runLiveTail(live, nowMs, seconds, after.report);
@@ -2453,15 +2455,18 @@ export class Town {
 
   /** Works out what got done in `seconds` from `from` (server seconds) synchronously, and applies it. */
   private catchUp(seconds: number, from: number): CaughtUp {
+    const zones = this.data.zones;
     const felled = new Uint8Array(REACH_CELLS);
     if (this.data.felled) felled.set(this.data.felled.subarray(0, REACH_CELLS));
     for (const [i, cut] of this.cuts) felled[i] = Math.max(felled[i], Math.min(4, cut.base + cut.n));
     const mined = new Uint8Array(REACH_CELLS);
     if (this.data.mined) mined.set(this.data.mined.subarray(0, REACH_CELLS));
     for (const [i, cut] of this.rockCuts) mined[i] = Math.max(mined[i], Math.min(9, cut.base + cut.n));
+    const ways = this.awayWays();
+    const base = { zones: zones ? zones.slice() : null, ways: ways ? ways.values.slice() : null };
     const after = catchUp(
       {
-        zones: this.data.zones,
+        zones,
         felled,
         items: this.stock.items,
         staff: this.data.staff ?? null,
@@ -2477,7 +2482,7 @@ export class Town {
         stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds },
         gather: this.marks,
         loot: this.loot,
-        ways: this.awayWays(),
+        ways,
         rocks: this.canMine ? this.awayRocks() : undefined,
         mined,
         reach: this.workable().slice(),
@@ -2499,12 +2504,28 @@ export class Town {
       },
       seconds,
     );
-    this.applyCatchUp(after, from, seconds);
+    this.applyCatchUp(after, from, seconds, base);
     return after;
   }
 
   /** Applies the result of offline catch-up (sync or from Web Worker) to this town and persists it. */
-  private applyCatchUp(after: CaughtUp, from: number, seconds: number): void {
+  private applyCatchUp(after: CaughtUp, from: number, seconds: number, base: { zones: ZoneGrid | null; ways: Uint8Array | null }): void {
+    if (after.changed.zones) {
+      // Only the cells the time away changed, and only where the player has not changed them since it was set going: what they marked meanwhile stays.
+      const now = this.data.zones;
+      const zones = now ? now.slice() : new Uint8Array(ZONE_CELLS);
+      const edits: NonNullable<CaughtUp['zoneEdits']> = [];
+      for (let i = 0; i < zones.length; i++) {
+        const was = base.zones?.[i] ?? 0;
+        const to = after.zones[i];
+        if (to === was || (now?.[i] ?? 0) !== was) continue;
+        zones[i] = to;
+        edits.push({ index: i, from: was, to });
+      }
+      after.zones = zones;
+      after.zoneEdits = edits;
+      if (!edits.length) after.changed.zones = false;
+    }
     // Nobody left meanwhile: the country fell then (told once the rest of the catching up is stored).
     const fell = after.fell !== null && this.fellAt === null ? after.fell : null;
     if (fell !== null) this.fellAt = fell;
@@ -2546,6 +2567,8 @@ export class Town {
       after.ways.cells.forEach(([dc, dr], k) => {
         const w = this.wayNode(dc, dr);
         const v = after.ways!.values[k];
+        // The player redrew or cleared this cell while the time away was being worked out: theirs stands.
+        if (base.ways && k < base.ways.length && this.ways[w] !== base.ways[k]) return;
         if (this.ways[w] === v) return;
         this.ways[w] = v;
         const id = this.putWay(w, v);
