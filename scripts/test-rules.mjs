@@ -112,7 +112,13 @@ check('A cannot mark zones around B’s town hall', (await write(a, { [`zones/${
 check('A cannot mark zones for B', (await write(a, { [`zones/${b.uid}/28_11`]: zones() })).status !== 200);
 check('A cannot store zones of the wrong size', (await write(a, { [`zones/${a.uid}/27_11`]: '0101' })).status !== 200);
 check('A cannot store an unknown zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', '-') })).status !== 200);
-check('A cannot store a capital letter past the known zones', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'Z') })).status !== 200);
+check('A cannot store a character past the known zones', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', '!') })).status !== 200);
+// Mills and bakeries of any size: their anchors up to 'Z' and then '_', '~', '+', '=' (see WORK_ANCHOR in src/zones.ts).
+check('A stores a mill or bakery of any size', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'M') + '' })).status === 200 && (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', '=') })).status === 200);
+check('A marks the cells of a mill that hold its flour', (await write(a, { [`stores/${a.uid}/27_11/w/a40`]: 6 })).status === 200);
+check('A cannot mark more cells than a 3 × 3 has', (await write(a, { [`stores/${a.uid}/27_11/w/a40`]: 512 })).status !== 200);
+check('Store cells are kept by a building’s cell', (await write(a, { [`stores/${a.uid}/27_11/w/b40`]: 6 })).status !== 200);
+check('Players see that mills and bakeries of any size are kept', (await read(a, 'features/works')).status === 200);
 // Running someone else's country while its owner is away (host/<hall key>).
 const hostOf = (user, until = Date.now() + 20_000) => ({ 'host/27_11': { uid: user.uid, until } });
 check('B cannot store A’s zones without running A’s country', (await write(b, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);

@@ -79,10 +79,36 @@ export const PORT_PLAN = 40;
 export const PORT = 44;
 /** The side of a port that is made fast to the shore: north, east, south, west. */
 export const SHORES = 4;
-/** Kinds stored as 'a'-'z'; those after them are capitals, 'A' on. */
+/**
+ * Mills and bakeries of any size from 1 × 1 to 3 × 3 cells (WORK_MAX), with
+ * their door on any side. The anchor (north-west cell) says what it is,
+ * whether it is built, and which side its door is on: WORK_ANCHOR + 8 ×
+ * (0 mill, 1 bakery) + 4 × (0 planned, 1 built) + door (0 north, 1 east,
+ * 2 south, 3 west). Its other cells say which way its anchor lies: the
+ * rest of its top row WORK_PART_W (the anchor is to the west), the rows
+ * below WORK_PART_N (it is to the north), so its size reads off the grid
+ * alone. Stored as capitals 'M'-'Z' and then '_', '~', '+', '='.
+ */
+export const WORK_PART_W = 48;
+export const WORK_PART_N = 49;
+export const WORK_ANCHOR = 50;
+/** Kinds of working buildings of any size, in the order of their anchors. */
+export const FREE_WORKS = ['mill', 'bakery'] as const;
+export type FreeWork = (typeof FREE_WORKS)[number];
+/** Cells across and down a mill or a bakery takes at most (and 1 at least). */
+export const WORK_MAX = 3;
+/** Doors: north, east, south, west. */
+export const DOORS = 4;
+/** The anchor's kind of a mill or a bakery of any size. */
+export const workAnchor = (kind: FreeWork, built: boolean, door: number) => WORK_ANCHOR + FREE_WORKS.indexOf(kind) * 8 + (built ? 4 : 0) + (((door % DOORS) + DOORS) % DOORS);
+/** Whether a kind is the anchor of a mill or a bakery of any size. */
+export const isWorkAnchor = (kind: number) => kind >= WORK_ANCHOR && kind < WORK_ANCHOR + 8 * FREE_WORKS.length;
+/** Kinds stored as 'a'-'z'; those after them are capitals, 'A' on, and after 'Z' the characters of EXTRA_CHARS. */
 const LOWER_KINDS = 36;
-/** How many kinds there are: the database takes '0'-'9', 'a'-'z' and 'A'-'L'. */
-export const ZONE_KINDS = 48;
+const CAPITAL_KINDS = 26;
+const EXTRA_CHARS = '_~+=';
+/** How many kinds there are: the database takes '0'-'9', 'a'-'z', 'A'-'Z' and '_', '~', '+', '='. */
+export const ZONE_KINDS = WORK_ANCHOR + 8 * FREE_WORKS.length;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
 export const FIELD_REACH = 3;
 /** How far from its sawmill (in cells beyond its own cells) its workers fell trees. */
@@ -141,7 +167,7 @@ export function treeMask(grid: ZoneGrid | null | undefined): Uint8Array {
     const kind = grid[i];
     if (kind === 0 || kind === RESIDENTIAL || kind === ROAD_PLAN || kind === FIELD || kind === WAREHOUSE) mask[i] = 1;
     else if (kind === FARM_PLAN_WIDE || kind === FARM_PLAN_TALL || kind === SAWMILL_PLAN || kind === MILL_PLAN || kind === BAKERY_PLAN) mask[i] = 1;
-    else if (kind === FARM_PART) {
+    else if (kind === FARM_PART || kind === WORK_PART_W || kind === WORK_PART_N || isWorkAnchor(kind)) {
       const b = layout.at[i] >= 0 ? layout.buildings[layout.at[i]] : null;
       mask[i] = b && b.planned ? 1 : 0;
     }
@@ -204,7 +230,14 @@ export function zoneAt(grid: ZoneGrid | null | undefined, hall: { col: number; r
 }
 
 /** The character a kind is stored as. */
-export const kindChar = (kind: number) => (kind < 10 ? String(kind) : kind < LOWER_KINDS ? String.fromCharCode(87 + kind) : String.fromCharCode(65 + kind - LOWER_KINDS));
+export const kindChar = (kind: number) =>
+  kind < 10
+    ? String(kind)
+    : kind < LOWER_KINDS
+      ? String.fromCharCode(87 + kind)
+      : kind < LOWER_KINDS + CAPITAL_KINDS
+        ? String.fromCharCode(65 + kind - LOWER_KINDS)
+        : EXTRA_CHARS[kind - LOWER_KINDS - CAPITAL_KINDS];
 
 export function encodeZones(grid: ZoneGrid): string {
   let out = '';
@@ -222,15 +255,16 @@ export function decodeZones(text: unknown): ZoneGrid | null {
   const grid = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const c = text.charCodeAt(i);
+    const extra = EXTRA_CHARS.indexOf(text[i]);
     const v =
       c >= 48 && c <= 57
         ? c - 48
         : c >= 97 && c <= 122
           ? c - 87
-          : c >= 65 && c < 65 + ZONE_KINDS - LOWER_KINDS
+          : c >= 65 && c <= 90
             ? c - 65 + LOWER_KINDS
-            : c >= 65 && c <= 90
-              ? 0
+            : extra >= 0
+              ? extra + LOWER_KINDS + CAPITAL_KINDS
               : -1;
     if (v < 0) return null;
     grid[i] = v;
@@ -277,6 +311,8 @@ export interface Building {
   wood?: number;
   /** A port: the side made fast to the shore (see SHORES). */
   shore?: number;
+  /** A mill or a bakery of any size (see WORK_ANCHOR): the side its door is on (0 north, 1 east, 2 south, 3 west). Others have theirs to the south. */
+  door?: number;
   cells: number[];
 }
 
@@ -325,6 +361,20 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
     buildings.push({ ...b, cells });
     return true;
   };
+  // A mill or a bakery of any size: its top row WORK_PART_W, the rows below WORK_PART_N.
+  const takeWork = (b: Omit<Building, 'cells'>): boolean => {
+    const cells: number[] = [];
+    for (let r = 0; r < b.h; r++) {
+      for (let c = 0; c < b.w; c++) {
+        const i = b.anchor + r * ZONE_SIDE + c;
+        if (i !== b.anchor && (grid[i] !== (r === 0 ? WORK_PART_W : WORK_PART_N) || at[i] >= 0)) return false;
+        cells.push(i);
+      }
+    }
+    for (const i of cells) at[i] = buildings.length;
+    buildings.push({ ...b, cells });
+    return true;
+  };
   for (let i = 0; i < ZONE_CELLS; i++) {
     const kind = grid[i];
     const x = i % ZONE_SIDE;
@@ -342,6 +392,17 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
       take({ ...base, kind: 'sawmill', w: SAWMILL_SIZE, h: SAWMILL_SIZE, planned: kind === SAWMILL_PLAN }, FARM_PART);
     } else if (kind >= MILL_PLAN && kind <= BAKERY) {
       take({ ...base, kind: kind <= MILL ? 'mill' : 'bakery', w: SHOP_SIZE, h: SHOP_SIZE, planned: kind === MILL_PLAN || kind === BAKERY_PLAN }, FARM_PART);
+    } else if (isWorkAnchor(kind)) {
+      // Its size: its top row runs east while the cells say its anchor is to the west, its first column south while they say it is to the north.
+      let w = 1;
+      while (w < WORK_MAX && x + w < ZONE_SIDE && grid[i + w] === WORK_PART_W && at[i + w] < 0) w++;
+      let h = 1;
+      while (h < WORK_MAX && i + h * ZONE_SIDE < ZONE_CELLS && grid[i + h * ZONE_SIDE] === WORK_PART_N && at[i + h * ZONE_SIDE] < 0) h++;
+      const k = kind - WORK_ANCHOR;
+      const b = { ...base, kind: FREE_WORKS[Math.floor(k / 8)], planned: k % 8 < 4, door: k % 4 };
+      // A row below the first that is not all the building's own makes it shorter.
+      while (h > 1 && !takeWork({ ...b, w, h })) h--;
+      if (h === 1) takeWork({ ...b, w, h });
     } else if (kind >= PORT_PLAN && kind < PORT + SHORES) {
       const shore = (kind - PORT_PLAN) % SHORES;
       const [w, h] = portSize(shore);
@@ -591,6 +652,36 @@ export const applyWorkshop = (
   code: (col: number, row: number) => number,
   kind: Exclude<Workshop, 'port'>,
 ) => applySawmill(grid, hall, col, row, code, kind === 'mill' ? MILL_PLAN : BAKERY_PLAN);
+
+/**
+ * A mill or a bakery of `w` × `h` cells (1 to WORK_MAX each way), its door
+ * on side `door` (0 north, 1 east, 2 south, 3 west), planned with its
+ * north-west cell at (col, row): the grid with it, or null where it does not
+ * fit (like a sawmill, on open flat land of the territory).
+ */
+export function applyWork(
+  grid: ZoneGrid | null | undefined,
+  hall: { col: number; row: number },
+  col: number,
+  row: number,
+  w: number,
+  h: number,
+  door: number,
+  code: (col: number, row: number) => number,
+  kind: FreeWork,
+): ZoneGrid | null {
+  if (w < 1 || h < 1 || w > WORK_MAX || h > WORK_MAX) return null;
+  const out = grid ? grid.slice() : new Uint8Array(ZONE_CELLS);
+  const anchor = zoneIndex(hall, col, row);
+  const cells = footprint(anchor, w, h);
+  if (!cells) return null;
+  for (const i of cells) {
+    const { col: c, row: r } = zoneCell(hall, i);
+    if (!isFree(out[i]) || !zoneable(hall, c, r, code)) return null;
+  }
+  cells.forEach((i, k) => (out[i] = i === anchor ? workAnchor(kind, false, door) : k < w ? WORK_PART_W : WORK_PART_N));
+  return out;
+}
 
 /**
  * A port planned with its north-west cell at (col, row), made fast to the

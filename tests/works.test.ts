@@ -1,0 +1,167 @@
+import { describe, expect, it } from 'vitest';
+import { doorwayOf, frontOf } from '../src/buildings';
+import { REACH_CELLS } from '../src/gather';
+import { FLOUR, type Items, noItems, setThings, totalOf, WHEAT } from '../src/items';
+import { catchUp } from '../src/offline';
+import { Town, type TownData } from '../src/people';
+import { cellIndex } from '../src/routes';
+import { costOf, planSites, siteChanges } from '../src/sites';
+import { WORK_GROUND, yardCells } from '../src/stock';
+import { decodeStores, inputBindsOf, NO_STORES, setInputBindsInMap } from '../src/stores';
+import { GRIND_WHEAT } from '../src/work';
+import { applyWork, applyWorkshop, decodeZones, encodeZones, layoutOf, workAnchor, WORK_PART_N, WORK_PART_W, type ZoneGrid, zoneIndex } from '../src/zones';
+
+// Mills and bakeries of any size from 1 × 1 to 3 × 3, their door on any
+// side, and cells inside them marked for what they make.
+
+const hall = { key: '27_13', col: 1000, row: 500 };
+const T0 = 1_800_000_000_000;
+const OLD = T0 - 3_600_000;
+const at = (col: number, row: number) => zoneIndex(hall, col, row);
+const FLAT = () => 1;
+
+describe('mills and bakeries of any size on the map', () => {
+  it('take 1 × 1 to 3 × 3 cells, their door on any side, and read back from the grid alone', () => {
+    let zones: ZoneGrid | null = null;
+    zones = applyWork(zones, hall, 1003, 501, 3, 1, 1, FLAT, 'mill');
+    zones = applyWork(zones, hall, 1003, 502, 1, 3, 0, FLAT, 'bakery');
+    zones = applyWork(zones, hall, 1004, 502, 2, 2, 3, FLAT, 'mill');
+    zones = applyWork(zones, hall, 996, 501, 1, 1, 2, FLAT, 'bakery');
+    expect(zones).not.toBeNull();
+    // Not bigger than 3 × 3, not over another building.
+    expect(applyWork(zones, hall, 990, 490, 4, 1, 2, FLAT, 'mill')).toBeNull();
+    expect(applyWork(zones, hall, 1005, 503, 1, 1, 2, FLAT, 'mill')).toBeNull();
+    expect(zones![at(1003, 501)]).toBe(workAnchor('mill', false, 1));
+    expect(zones![at(1004, 501)]).toBe(WORK_PART_W);
+    expect(zones![at(1003, 503)]).toBe(WORK_PART_N);
+    const text = encodeZones(zones!);
+    expect(decodeZones(text)).toEqual(zones);
+    const shapes = layoutOf(zones).buildings.map((b) => [b.kind, b.dc, b.dr, b.w, b.h, b.door, b.planned]);
+    expect(shapes).toEqual([
+      ['bakery', -4, 1, 1, 1, 2, true],
+      ['mill', 3, 1, 3, 1, 1, true],
+      ['bakery', 3, 2, 1, 3, 0, true],
+      ['mill', 4, 2, 2, 2, 3, true],
+    ]);
+  });
+
+  it('cost a thing a cell, and turn from planned to built', () => {
+    expect(costOf('mill', 2, 2)).toEqual(costOf('mill', 2, 2));
+    expect(costOf('mill', 1, 1).reduce((n, [, k]) => n + k, 0)).toBe(1);
+    expect(costOf('bakery', 3, 3).reduce((n, [, k]) => n + k, 0)).toBe(9);
+    // The old 2 × 2 take what they took.
+    expect(costOf('mill', 2, 2).reduce((n, [, k]) => n + k, 0)).toBe(4);
+    const zones = applyWork(null, hall, 1003, 501, 3, 2, 1, FLAT, 'bakery')!;
+    const site = planSites(zones, layoutOf(zones), 0, () => false, () => 0, 1).find((s) => s.kind === 'bakery')!;
+    expect(site.need.filter((k) => k)).toHaveLength(6);
+    const [change] = siteChanges(zones, site);
+    expect(change).toEqual({ index: at(1003, 501), from: workAnchor('bakery', false, 1), to: workAnchor('bakery', true, 1) });
+    zones[change.index] = change.to;
+    expect(layoutOf(zones).buildings[0]).toMatchObject({ kind: 'bakery', planned: false, w: 3, h: 2, door: 1 });
+  });
+
+  it('have their door where it was put: people come and go on that side', () => {
+    const zones = applyWork(null, hall, 1003, 501, 2, 2, 1, FLAT, 'mill')!;
+    const b = layoutOf(zones).buildings[0];
+    const [fx, fy] = frontOf(b);
+    const [ix] = doorwayOf(b);
+    // East wall: in front of it to the east, inside to the west of that, half way down.
+    expect(fx).toBeGreaterThan(ix);
+    expect(fy).toBeCloseTo(b.dr + 1, 5);
+    expect(fx).toBeLessThan(b.dc + b.w);
+  });
+
+  it('keep the input tie of a small one in the corner slots, clear of the cells next to it', () => {
+    const binds = new Map<number, number>();
+    const anchor = at(1003, 501);
+    expect(setInputBindsInMap(binds, anchor, [{ kind: 'store', id: 3 }], false)).toBe(true);
+    expect(binds.has(anchor + 1)).toBe(false);
+    expect(inputBindsOf(anchor, binds, false)).toEqual([{ kind: 'store', id: 3 }]);
+    // Another building's own tie next to it is not taken for its input.
+    const other = new Map([[anchor + 1, 5]]);
+    expect(inputBindsOf(anchor, other, false)).toEqual([]);
+  });
+
+  it('read their store cells from the server, a mask of their cells', () => {
+    const stores = decodeStores({ w: { a40: 6, a41: 0, a42: 999, b: 3 } });
+    expect([...(stores.yards ?? [])]).toEqual([[40, 6]]);
+    const zones = applyWork(null, hall, 1003, 501, 3, 1, 2, FLAT, 'mill')!;
+    zones[at(1003, 501)] = workAnchor('mill', true, 2);
+    const layout = layoutOf(zones);
+    const cells = yardCells(layout.buildings, new Map([[at(1003, 501), 6]]));
+    expect(cells.get(at(1003, 501))).toEqual([at(1004, 501), at(1005, 501)]);
+    // All of it is no store (nowhere left to work), and the old 2 × 2 have none.
+    expect(yardCells(layout.buildings, new Map([[at(1003, 501), 7]])).size).toBe(0);
+    const old = applyWorkshop(null, hall, 1003, 501, FLAT, 'mill')!;
+    expect(yardCells(layoutOf(old).buildings, new Map([[at(1003, 501), 2]])).size).toBe(0);
+  });
+});
+
+describe('a mill that keeps its flour inside', () => {
+  /** A built 3 × 1 mill at (1003, 501), its door to the south, its two east cells its store. */
+  const millZones = (): ZoneGrid => {
+    const zones = applyWork(null, hall, 1003, 501, 3, 1, 2, FLAT, 'mill')!;
+    zones[at(1003, 501)] = workAnchor('mill', true, 2);
+    return zones;
+  };
+  const MILL_AT = at(1003, 501);
+  const YARD = new Map([[MILL_AT, 6]]);
+  const lying = (kind: number, n: number, dc: number, dr: number): Items => {
+    const items = noItems();
+    setThings(items, cellIndex(dc, dr), kind, n);
+    return items;
+  };
+
+  it('a miller lays the flour on the store cells inside the mill', () => {
+    let kept = lying(WHEAT, 4, -6, 4);
+    const data = (): TownData => ({
+      zones: millZones(),
+      jobs: { work: 1 },
+      founded: OLD,
+      staff: new Map([[MILL_AT, 1]]),
+      items: kept,
+      mixed: true,
+      stores: { ...NO_STORES, yards: YARD },
+    });
+    const town = new Town(hall, true, FLAT, () => {}, undefined, {
+      onItems: (next) => {
+        kept = next.slice();
+      },
+    });
+    town.sync(data(), 0);
+    let now = T0;
+    for (let k = 0; k < 3 * (GRIND_WHEAT + 40) * 10; k++) {
+      now += 100;
+      town.advance(now);
+    }
+    const flour = totalOf(kept, FLOUR);
+    expect(flour).toBeGreaterThanOrEqual(2);
+    const store = [at(1004, 501), at(1005, 501)];
+    let inside = 0;
+    for (const i of store) for (let k = 0; k < 27; k++) if (kept[i * 27 + k] === FLOUR) inside++;
+    expect(inside).toBe(flour);
+    expect(town.view(now).things.ground[store[0]]).toBe(WORK_GROUND);
+  });
+
+  it('and so while nobody watches', () => {
+    const after = catchUp(
+      {
+        zones: millZones(),
+        felled: null,
+        items: lying(WHEAT, 6, -6, 4),
+        staff: new Map([[MILL_AT, 1]]),
+        jobs: { work: 1 },
+        people: 2,
+        seed: 7,
+        grown: new Uint8Array(REACH_CELLS),
+        flat: () => true,
+        door: cellIndex(0, 2),
+        mixed: true,
+        stores: { ids: new Uint8Array(1089), quotas: new Map(), yards: YARD },
+      },
+      2 * 3600,
+    );
+    expect(totalOf(after.items, WHEAT)).toBe(0);
+    expect(totalOf(after.items, FLOUR)).toBe(6);
+  });
+});

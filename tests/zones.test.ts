@@ -58,14 +58,10 @@ describe('zones', () => {
     const grid = new Uint8Array(ZONE_CELLS).map((_, i) => i % ZONE_KINDS);
     const text = encodeZones(grid);
     expect(text).toHaveLength(ZONE_CELLS);
-    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL');
+    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_~+=');
     expect(decodeZones(text)).toEqual(grid);
     expect(decodeZones(text.slice(1))).toBeNull();
-    for (const bad of ['-', ' ', '_']) expect(decodeZones(`${bad}${text.slice(1)}`)).toBeNull();
-    // A kind from a newer version of the game (a capital past the known ones) reads as empty, and the rest of the grid stays.
-    const newer = decodeZones(`Z${text.slice(1)}`);
-    expect(newer?.[0]).toBe(0);
-    expect(newer?.slice(1)).toEqual(grid.slice(1));
+    for (const bad of ['-', ' ', '!']) expect(decodeZones(`${bad}${text.slice(1)}`)).toBeNull();
     expect(decodeZones(`k${text.slice(1)}`)?.[0]).toBe(SAWMILL);
     expect(decodeZones(`B${text.slice(1)}`)?.[0]).toBe(MILL);
     expect(decodeZones(`C${text.slice(1)}`)?.[0]).toBe(BAKERY_PLAN);

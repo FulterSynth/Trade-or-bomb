@@ -34,9 +34,18 @@ export interface StoreData {
   quotas: Quotas;
   /** Working buildings tied to warehouses: north-west cell → warehouse (plus encoded input ties and multi-link corner stream). */
   binds: Map<number, number>;
+  /**
+   * The cells of each mill or bakery of any size (by its north-west cell)
+   * marked for what it makes: a mask, bit r × w + c for its cell c across
+   * and r down (stores/.../w/a<cell>; see yardCells in stock.ts).
+   */
+  yards?: Map<number, number>;
 }
 
-export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map() };
+export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map() };
+
+/** The largest mask of a mill's or a bakery's cells (3 × 3, see WORK_MAX). */
+export const MAX_YARD = 511;
 
 /** The database key of the tie of a working building (by its north-west cell) to a warehouse. */
 export const bindKey = (anchor: number) => `a${anchor}`;
@@ -64,8 +73,8 @@ export const sameInputBind = (a: InputBind, b: InputBind) =>
   a.kind === b.kind && (a.kind === 'store' ? a.id === (b as { kind: 'store'; id: number }).id : a.anchor === (b as { kind: 'building'; anchor: number }).anchor);
 
 /** Reads the legacy primary input source bound to a 2×2 workshop (mill or bakery) at `anchor`, or null. */
-export function inputBindOf(anchor: number, binds: ReadonlyMap<number, number> | null | undefined): InputBind | null {
-  if (!binds?.size || anchor < 0 || anchor % ZONE_SIDE >= ZONE_SIDE - 1 || Math.floor(anchor / ZONE_SIDE) >= ZONE_SIDE - 1) return null;
+export function inputBindOf(anchor: number, binds: ReadonlyMap<number, number> | null | undefined, own = true): InputBind | null {
+  if (!own || !binds?.size || anchor < 0 || anchor % ZONE_SIDE >= ZONE_SIDE - 1 || Math.floor(anchor / ZONE_SIDE) >= ZONE_SIDE - 1) return null;
   const store = binds.get(anchor + 1) ?? 0;
   if (store >= 1 && store <= MAX_STORES) return { kind: 'store', id: store };
   const hi = binds.get(anchor + ZONE_SIDE) ?? 0;
@@ -196,10 +205,10 @@ export function outBindsOf(anchor: number, binds: ReadonlyMap<number, number> | 
 }
 
 /** All input sources bound to a mill or bakery at `anchor` (primary + extra). */
-export function inputBindsOf(anchor: number, binds: ReadonlyMap<number, number> | null | undefined): InputBind[] {
+export function inputBindsOf(anchor: number, binds: ReadonlyMap<number, number> | null | undefined, own = true): InputBind[] {
   if (!binds?.size || anchor < 0 || anchor >= ZONE_CELLS || LINK_SLOT_SET.has(anchor)) return [];
   const res: InputBind[] = [];
-  const primary = inputBindOf(anchor, binds);
+  const primary = inputBindOf(anchor, binds, own);
   if (primary) res.push(primary);
   const extra = decodeExtraLinks(binds).inp.get(anchor);
   if (extra) for (const entry of extra) if (!res.some((x) => sameInputBind(x, entry))) res.push(entry);
@@ -219,19 +228,24 @@ export function setOutBindsInMap(binds: Map<number, number>, anchor: number, sto
 }
 
 /** Sets the full list of input sources for 2×2 workshop `anchor` in `binds`. Returns false if LINK_SLOTS overflowed. */
-export function setInputBindsInMap(binds: Map<number, number>, anchor: number, inputs: readonly InputBind[]): boolean {
+export function setInputBindsInMap(binds: Map<number, number>, anchor: number, inputs: readonly InputBind[], own = true): boolean {
   const list: InputBind[] = [];
   for (const entry of inputs) {
     if (entry.kind === 'store' && (entry.id < 1 || entry.id > MAX_STORES)) continue;
     if (entry.kind === 'building' && (entry.anchor < 0 || entry.anchor >= ZONE_CELLS || entry.anchor === anchor)) continue;
     if (!list.some((x) => sameInputBind(x, entry))) list.push(entry);
   }
-  applyInputBind(binds, anchor, list[0] ?? null);
+  // A mill or a bakery of any size keeps every tie in the corner slots: the cells next to its anchor may be another building's.
+  if (own) applyInputBind(binds, anchor, list[0] ?? null);
   const extra = decodeExtraLinks(binds);
-  if (list.length > 1) extra.inp.set(anchor, list.slice(1));
+  if (!own) extra.inp.set(anchor, list);
+  else if (list.length > 1) extra.inp.set(anchor, list.slice(1));
   else extra.inp.delete(anchor);
   return writeExtraLinks(binds, extra);
 }
+
+/** Whether a mill's or a bakery's first input tie is kept on the cells next to its anchor (its own, in one of the old 2 × 2), or only in the corner slots (one of any size). */
+export const ownsInputSlots = (b: { door?: number }) => b.door === undefined;
 
 /** Removes references to deleted warehouses or deleted buildings from both primary slots and LINK_SLOTS. */
 export function pruneBindsInMap(
@@ -239,6 +253,7 @@ export function pruneBindsInMap(
   validStores: ReadonlySet<number>,
   validBuildings: ReadonlySet<number>,
   workshops: readonly number[],
+  anyWorkshops: ReadonlySet<number> = new Set(),
 ): void {
   const extra = decodeExtraLinks(binds);
   for (const anchor of [...validBuildings]) {
@@ -252,11 +267,13 @@ export function pruneBindsInMap(
     if (!validBuildings.has(anchor)) extra.out.delete(anchor);
   }
   for (const anchor of workshops) {
-    const cur = inputBindsOf(anchor, binds).filter((inp) =>
+    const own = !anyWorkshops.has(anchor);
+    const cur = inputBindsOf(anchor, binds, own).filter((inp) =>
       inp.kind === 'store' ? validStores.has(inp.id) : validBuildings.has(inp.anchor),
     );
-    applyInputBind(binds, anchor, cur[0] ?? null);
-    if (cur.length > 1) extra.inp.set(anchor, cur.slice(1));
+    if (own) applyInputBind(binds, anchor, cur[0] ?? null);
+    const rest = own ? cur.slice(1) : cur;
+    if (rest.length) extra.inp.set(anchor, rest);
     else extra.inp.delete(anchor);
   }
   for (const [anchor] of [...extra.inp]) {
@@ -265,6 +282,7 @@ export function pruneBindsInMap(
   // Drop stale primary slots for deleted warehouses/buildings (preserving 2×2 workshop input slots).
   const keepSlots = new Set<number>();
   for (const anchor of workshops) {
+    if (anyWorkshops.has(anchor)) continue;
     keepSlots.add(anchor + 1);
     keepSlots.add(anchor + ZONE_SIDE);
     keepSlots.add(anchor + ZONE_SIDE + 1);
@@ -329,7 +347,7 @@ const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122
 /** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
 export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
-  const v = value as { cells?: unknown; q?: unknown; b?: unknown };
+  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown };
   let cells: Uint8Array | null = null;
   if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
     cells = new Uint8Array(ZONE_CELLS);
@@ -371,7 +389,15 @@ export function decodeStores(value: unknown): StoreData {
       binds.set(anchor, id);
     }
   }
-  return { cells, quotas, binds };
+  const yards = new Map<number, number>();
+  if (v.w && typeof v.w === 'object') {
+    for (const [key, mask] of Object.entries(v.w as Record<string, unknown>)) {
+      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
+      if (anchor < 0 || anchor >= ZONE_CELLS || typeof mask !== 'number' || !Number.isInteger(mask) || mask < 1 || mask > MAX_YARD) continue;
+      yards.set(anchor, mask);
+    }
+  }
+  return { cells, quotas, binds, yards };
 }
 
 export function encodeStoreCells(ids: Uint8Array): string {

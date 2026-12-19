@@ -21,6 +21,21 @@ export interface Footprint {
   h: number;
   /** A port: the side made fast to the shore (0 north, 1 east, 2 south, 3 west). */
   shore?: number;
+  /** A mill or a bakery of any size: the side its door is on (0 north, 1 east, 2 south, 3 west); others have it to the south. */
+  door?: number;
+}
+
+/** The walls of a mill or a bakery of any size (one with its door on a side of its own): a little in from the edges of its cells. */
+export const workBox = (w: number, h: number): Box => ({ x: 0.1, y: 0.1, w: w - 0.2, h: h - 0.2 });
+
+/** Where the door of a building with its door on side `door` (0 north, 1 east, 2 south, 3 west) is: in the middle of that wall, `out` cells out from it (inward when less than 0). */
+function doorAt(b: Footprint, box: Box, door: number, out: number): Point {
+  const cx = b.dc + box.x + box.w / 2;
+  const cy = b.dr + box.y + box.h / 2;
+  if (door === 0) return [cx, b.dr + box.y - out];
+  if (door === 1) return [b.dc + box.x + box.w + out, cy];
+  if (door === 3) return [b.dc + box.x - out, cy];
+  return [cx, b.dr + box.y + box.h + out];
 }
 
 /** The walls of a home of w × h cells: a little in from the edges of its cells, with room in front of its door on the south side. */
@@ -61,6 +76,7 @@ const TABLE_CLEAR = TABLE_RADIUS + 0.14;
 
 /** The walls of a building. */
 export function boxOf(b: Footprint): Box {
+  if (b.door !== undefined) return workBox(b.w, b.h);
   if (b.kind === 'sawmill' || b.kind === 'mill' || b.kind === 'bakery') return SAWMILL_BOX;
   if (b.kind === 'port') return portBox(b.shore ?? 2);
   return b.kind === 'shop' ? SHOP_BOX : b.kind === 'farm' ? farmBox(b.w, b.h) : homeBox(b.w, b.h);
@@ -136,6 +152,7 @@ export function frontOf(b: Footprint): Point {
     return [b.dc + x, b.dr + y];
   }
   const box = boxOf(b);
+  if (b.door !== undefined) return doorAt(b, box, b.door, 0.03);
   return [b.dc + box.x + box.w / 2, b.dr + b.h - 0.07];
 }
 
@@ -146,6 +163,7 @@ export function doorwayOf(b: Footprint): Point {
     return [b.dc + x, b.dr + y];
   }
   const box = boxOf(b);
+  if (b.door !== undefined) return doorAt(b, box, b.door, -0.07);
   return [b.dc + box.x + box.w / 2, b.dr + box.y + box.h - 0.07];
 }
 

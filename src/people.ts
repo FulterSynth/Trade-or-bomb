@@ -978,7 +978,7 @@ export class Town {
     if (zonesChanged || data.stores !== this.storesSeen) {
       this.storesSeen = data.stores;
       const stores = data.stores ?? NO_STORES;
-      this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas, stores.binds, layoutOf(data.zones).buildings);
+      this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas, stores.binds, layoutOf(data.zones).buildings, stores.yards ?? null);
     }
     if ((data.mined ?? null) !== (before.mined ?? null)) this.takeMined();
     // A material picked for a building or for homes: what its builders bring changes.
@@ -1648,6 +1648,12 @@ export class Town {
     const b = this.building(anchor);
     if (!b) return 0;
     let n = 0;
+    // A mill or a bakery with store cells of its own: what lies there.
+    const own = this.stock.yards.get(anchor);
+    if (own) {
+      for (const i of own) n += this.stock.count(i);
+      return n;
+    }
     for (let dr = b.dr - 2; dr < b.dr + b.h + 2; dr++) {
       for (let dc = b.dc - 2; dc < b.dc + b.w + 2; dc++) {
         const i = cellIndex(dc, dr);
@@ -1655,6 +1661,11 @@ export class Town {
       }
     }
     return n;
+  }
+
+  /** Whether the mill or bakery at `anchor` keeps what it makes on store cells inside it (see yardCells). */
+  keepsInside(anchor: number): boolean {
+    return this.stock.yards.has(anchor);
   }
 
   /** No room left round the sawmill at `anchor` for one more log, and no trees there to clear for some (with trees left to fell): its work waits for the carriers. */
@@ -2411,7 +2422,7 @@ export class Town {
       crops: copyCrops(this.crops),
       fert: this.fert.slice(),
       wild: this.awayWild(),
-      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()] },
+      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...this.stock.yardMasks.entries()] },
       gather: this.marks ? this.marks.slice() : null,
       loot: this.loot ? copyLoot(this.loot) : null,
       ways,
@@ -2479,7 +2490,7 @@ export class Town {
         crops: this.crops,
         fert: this.fert,
         wild: this.awayWild(),
-        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds },
+        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.stock.yardMasks },
         gather: this.marks,
         loot: this.loot,
         ways,
