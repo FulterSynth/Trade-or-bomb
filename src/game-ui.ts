@@ -36,7 +36,7 @@ import type { OfflineReport } from './offline';
 import { runOfflineAsync } from './offline-runner';
 import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
-import { amountOf, BREAD, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GROUND_STACK, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, PILE, PILES, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { amountOf, BREAD, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GROUND_STACK, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, STARVE } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
@@ -1658,7 +1658,7 @@ export class GameUi {
   /** Tells the player when nobody will carry things to the warehouse they have just marked. */
   private needCarriers(hall: Hall): void {
     if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[TRANSPORT] > 0) {
-      this.toast(`Новий склад позначено. Транспортувальники зноситимуть сюди все, що лежить, по ${STORE_STACK} на клітинку. Розподілити місце під ресурси можна у вікні складу.`, false, 5600);
+      this.toast('Склад позначено.', false, 2600);
       return;
     }
     this.toast('Транспортувальників немає: дайте людям роботу «Транспортування» в ратуші, і вони зноситимуть речі на склад.', true, 5600);
@@ -2337,11 +2337,10 @@ export class GameUi {
   }
 
   /**
-   * A warehouse's window: how much room it has and how full it is, what it
-   * holds of each kind, what still lies about for the carriers to bring in,
-   * and the tools to make it bigger or mark another one. A tap on its room
-   * opens the split of it: a slider per kind of thing sets the room kept for
-   * it (a place at a time), the rest takes anything.
+   * A warehouse's window, kept plain (as in Achikaps): how full it is, a
+   * picture and a number for each kind it holds, a warning only when nobody
+   * carries, and its buttons. «Розподіл» opens the split of its room: a
+   * slider per kind of thing sets the room kept for it, the rest takes anything.
    */
   private showStore(hall: Hall, country: Country, anchor: number): void {
     const mine = hall.uid === this.game.user?.uid;
@@ -2363,44 +2362,24 @@ export class GameUi {
       kept += mixed ? (quotas?.get(kind) ?? 0) : quotaCells(quotas?.get(kind) ?? 0) * STORE_STACK;
     }
     this.placeTitle.textContent = numbers.length > 1 ? `Склад ${numbers.indexOf(id) + 1}` : 'Склад';
-    this.placeSub.textContent = `${cells} ${cellsWord(cells)} · ${country.name} (${country.nick})`;
+    this.placeSub.textContent = mine ? `${held} / ${room}` : `${held} / ${room} · ${country.name} (${country.nick})`;
     const bar = KNOWN_ITEMS.map((kind) => {
       const n = use.count[kind] ?? 0;
       return n && room ? `<span style="width:${((100 * n) / room).toFixed(1)}%;background:${ITEM_LOOKS[kind].color}"></span>` : '';
     }).join('');
+    // What it holds, as in Achikaps: a picture, its name and a number for each kind there is, nothing for what is not.
+    const goods = KNOWN_ITEMS.filter((kind) => (use.count[kind] ?? 0) > 0)
+      .map(
+        (kind) =>
+          `<span class="store-good" style="--job:${ITEM_LOOKS[kind].color}" title="${ITEM_TITLES[kind]}">` +
+          `<span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>` +
+          `<span class="store-good-name">${ITEM_TITLES[kind]}</span><b>${use.count[kind]}</b></span>`,
+      )
+      .join('');
     const rows = [
-      `<button type="button" class="place-row fold-row" data-act="split" aria-expanded="${split}">` +
-        `<span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
-        `<span class="place-text"><strong>Місткість: ${room} ${placesWord(room)}</strong>` +
-        `<span>Зайнято ${held} з ${room}: ${use.cells} ${cellsWord(use.cells)}, на кожній до ${STORE_STACK} речей${mixed ? ', різних теж' : ' одного виду'}. ${split ? 'Розподіл місця нижче.' : 'Натисніть, щоб розподілити місце між ресурсами.'}</span>` +
-        `<span class="store-bar" aria-hidden="true">${bar}</span></span>${FOLD_ICON}</button>`,
+      `<div class="store-head"><span class="store-bar" aria-hidden="true">${bar}</span>` +
+        `<div class="store-goods">${goods || '<span class="store-empty">Порожньо</span>'}</div></div>`,
     ];
-    for (const kind of KNOWN_ITEMS) {
-      const q = quotas?.get(kind) ?? 0;
-      const n = use.count[kind] ?? 0;
-      const look = ITEM_LOOKS[kind];
-      const note = quotaNote(q, mixed);
-      const slider =
-        split && mine
-          ? `<output class="job-value" data-value="${kind}">${q}</output>` +
-            `<div class="job-track"><div class="job-meter" data-meter="${kind}" style="--fill:${room ? (q / room).toFixed(4) : 0}"></div>` +
-            `<input type="range" min="0" max="${room}" step="1" value="${q}" data-kind="${kind}" aria-label="Місце під ${ITEM_TITLES[kind].toLowerCase()}"></div>`
-          : '';
-      rows.push(
-        `<div class="place-row${slider ? ' quota-row' : ''}" style="--job:${look.color}"><span class="job-icon" aria-hidden="true">${look.icon}</span>` +
-          `<div class="place-text"><strong>${ITEM_TITLES[kind]}: ${n}</strong><span data-note="${kind}">${note}</span></div>${slider}</div>`,
-      );
-    }
-    if (split) {
-      const free = Math.max(0, room - kept);
-      const how = mixed
-        ? 'Повзунком відведіть місце кожному ресурсу, по одному місцю: тоді кожен має своє місце, і склад не забивається одним. '
-        : `Повзунком відведіть місце кожному ресурсу, по одному місцю (на клітинці їх ${STORE_STACK}, і клітинка тоді вся під цей ресурс): тоді кожен має своє місце, і склад не забивається одним. `;
-      rows.push(
-        `<div class="place-row"><div class="place-text"><strong data-free>Під будь-що: ${free} ${placesWord(free)}</strong>` +
-          `<span>${mine ? how : ''}Що вже лежить, лишається, доки його не заберуть.</span></div></div>`,
-      );
-    }
     const tied = this.tiedBuildingsOf(hall, id);
     if (tied.length) {
       const chips = tied
@@ -2410,29 +2389,41 @@ export class GameUi {
             : `<span class="bound-chip">${t.name}</span>`,
         )
         .join('');
-      rows.splice(
-        1,
-        0,
-        `<div class="place-row"><span class="job-icon" style="--job:${STORE_COLOR}" aria-hidden="true">${STORE_ICON}</span>` +
-          `<div class="place-text"><strong>Прив'язані будівлі (${tied.length})</strong><span>Сюди несуть лише те, що з цих будівель, і все з них несуть лише сюди.</span><div class="bound-chips">${chips}</div></div></div>`,
-      );
+      rows.push(`<div class="store-tied"><span>Лише з:</span>${chips}</div>`);
     }
     const loose = town?.stores().loose ?? [];
-    const lying = KNOWN_ITEMS.filter((kind) => (loose[kind] ?? 0) > 0).map((kind) => itemsText(kind, loose[kind]));
-    const carriers = town?.carriers ?? 0;
-    rows.push(
-      `<div class="place-row${lying.length && !carriers ? ' alert' : ''}"><span class="job-icon" style="--job:${JOB_COLORS[TRANSPORT]}" aria-hidden="true">${TRUCK_ICON}</span>` +
-        `<div class="place-text"><strong>Поза складами: ${lying.length ? lying.join(', ') : 'нічого'}</strong>` +
-        `<span>${carriers ? `Транспортувальники (${carriers}) зносять речі на склади, по одній.` : 'Транспортувальників немає: дайте людям роботу «Транспортування» в ратуші.'}</span></div></div>`,
-    );
-    if (mine) {
-      const bindBtn = this.game.bindReady
-        ? '<button type="button" class="button secondary place-action" data-act="bind-building">Прив\'язати будівлю</button>'
-        : '';
+    const lying = KNOWN_ITEMS.some((kind) => (loose[kind] ?? 0) > 0);
+    // Only what needs the player: things lie about and nobody carries them.
+    if (mine && lying && !(town?.carriers ?? 0)) {
       rows.push(
-        `<div class="place-actions">${bindBtn}<button type="button" class="button secondary place-action" data-act="extend">Розширити склад</button>` +
-          '<button type="button" class="button secondary place-action" data-act="new">Новий склад</button></div>',
+        `<div class="place-row alert"><span class="job-icon" style="--job:${JOB_COLORS[TRANSPORT]}" aria-hidden="true">${TRUCK_ICON}</span>` +
+          '<div class="place-text"><strong>Нікому носити</strong><span>Дайте людям роботу «Транспортування» в ратуші.</span></div></div>',
       );
+    }
+    if (split) {
+      for (const kind of KNOWN_ITEMS) {
+        const q = quotas?.get(kind) ?? 0;
+        const look = ITEM_LOOKS[kind];
+        rows.push(
+          `<div class="quota-line" style="--job:${look.color}" title="${ITEM_TITLES[kind]}"><span class="job-icon" aria-hidden="true">${look.icon}</span>` +
+            `<div class="job-track"><div class="job-meter" data-meter="${kind}" style="--fill:${room ? (q / room).toFixed(4) : 0}"></div>` +
+            `<input type="range" min="0" max="${room}" step="1" value="${q}" data-kind="${kind}" aria-label="Місце під ${ITEM_TITLES[kind].toLowerCase()}"${mine ? '' : ' disabled'}></div>` +
+            `<output class="job-value" data-value="${kind}">${q}</output></div>`,
+        );
+      }
+      const free = Math.max(0, room - kept);
+      rows.push(`<div class="quota-free" data-free>Під будь-що: ${free} ${placesWord(free)}</div>`);
+    }
+    {
+      const splitBtn = `<button type="button" class="button secondary place-action${split ? ' on' : ''}" data-act="split" aria-expanded="${split}">Розподіл</button>`;
+      const bindBtn = mine && this.game.bindReady
+        ? '<button type="button" class="button secondary place-action" data-act="bind-building">Прив\'язати</button>'
+        : '';
+      const own = mine
+        ? '<button type="button" class="button secondary place-action" data-act="extend">Розширити</button>' +
+          '<button type="button" class="button secondary place-action" data-act="new">Новий склад</button>'
+        : '';
+      rows.push(`<div class="place-actions store-actions">${own}${bindBtn}${splitBtn}</div>`);
     }
     this.setPlaceBody('place-body farm', rows.join(''), (body) => {
       for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
@@ -3423,7 +3414,7 @@ export class GameUi {
       text =
         this.storeTarget && hall
           ? `Розширення складу (${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}): проведіть від його краю по вільній рівній землі. Почніть на складі, щоб стерти.`
-          : `Новий склад: проведіть по вільній рівній землі своєї країни. Він буде окремим, навіть поруч з іншим. По ${STORE_STACK} речей на клітинку (${PILES} купок по ${PILE}). Почніть на складі, щоб стерти.`;
+          : 'Новий склад: проведіть по вільній рівній землі. Почніть на складі, щоб стерти.';
     } else if (this.zoneMode === SOW_MODE) {
       text = `Засіяти пшеницею: проведіть по обробленому полю ферми. Робітники засіють кожну грядку, по насінині, до ${PLANTS} рослин. Число на грядці: скільки снопів вона дасть. Почніть на засіяному, щоб скасувати.`;
     } else if (this.zoneMode === AREA_MODE) {
@@ -4731,7 +4722,7 @@ export class GameUi {
     store.innerHTML =
       `<span class="build-art">${warehouseArt()}</span><span class="build-name">Склад</span>` +
       '<span class="build-price free">Безкоштовно</span>' +
-      `<span class="build-note">Позначте територію нового складу: він буде окремим, навіть поруч з іншим. Транспортувальники зносять на нього все, що лежить, по ${STORE_STACK} речей на клітинку (${PILES} купок по ${PILE}). Розширити склад і розподілити місце під ресурси можна в його вікні.</span>`;
+      '<span class="build-note">Позначте місце, і транспортувальники зноситимуть туди все, що лежить.</span>';
     store.addEventListener('click', () => {
       this.closeModal(this.buildModal);
       this.storeTarget = 0;

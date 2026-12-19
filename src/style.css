@@ -2437,3 +2437,92 @@ body.cutscene .toast {
   color: var(--ui-muted);
   font: 700 12px/1.3 'Nunito', system-ui, sans-serif;
 }
+
+/* A warehouse window, kept plain: its fill bar, then a picture and a number for each kind it holds. */
+.store-head {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--ui-chip);
+}
+
+.store-head .store-bar {
+  height: 14px;
+  margin-top: 0;
+}
+
+.store-goods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.store-good {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 12px 3px 3px;
+  border-radius: 999px;
+  background: var(--ui-solid);
+  box-shadow: inset 0 0 0 1px var(--ui-border);
+}
+
+.store-good b {
+  font-weight: 800;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.store-empty {
+  color: var(--ui-muted);
+  font-weight: 700;
+}
+
+.store-tied {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* Room kept for a kind, opened with «Розподіл»: its picture, a slider, the number. */
+.quota-line {
+  display: grid;
+  grid-template-columns: 34px 1fr auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.quota-line .job-track {
+  grid-column: auto;
+}
+
+.quota-free {
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.place-action.on {
+  background: var(--ui-text);
+  color: var(--ui-solid);
+}
+
+.store-actions {
+  gap: 6px;
+}
+
+.store-actions .place-action {
+  padding: 8px 11px;
+  font-size: 13px;
+}
+
+.store-good-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ui-muted);
+}
