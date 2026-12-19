@@ -109,19 +109,18 @@ describe('meals', () => {
 describe('hunger', () => {
   it('the hungry are counted, and starve twelve hours after they got hungry', () => {
     const f = fedFounders(NOW + HOUR);
-    // The two eldest are full for an hour, the younger ones FULL after they were born (three and nine hours).
-    expect(f.fed).toEqual([NOW + HOUR, NOW + HOUR, NOW + 3 * HOUR, NOW + 9 * HOUR]);
+    // Everyone is full for an hour: even the youngest was born longer than FULL ago (three hours).
+    expect(f.fed).toEqual([NOW + HOUR, NOW + HOUR, NOW + HOUR, NOW + HOUR]);
     expect(censusOf(f, hall.key, NOW).hungry).toBe(0);
     // The next change: someone gets hungry.
     expect(nextChange(f, hall.key, NOW)).toBe(NOW + HOUR);
-    expect(censusOf(f, hall.key, NOW + 2 * HOUR).hungry).toBe(2);
-    // The hungry have no children: only the youngest, still full, could.
-    expect(censusOf(f, hall.key, NOW + 4 * HOUR)).toMatchObject({ hungry: 3, hungryYoung: 3 });
+    // The hungry have no children.
+    expect(censusOf(f, hall.key, NOW + 2 * HOUR)).toMatchObject({ hungry: 4, hungryYoung: 4 });
     expect(hungerAt(NOW + HOUR, NOW + HOUR + STARVE / 2)).toBeCloseTo(0.5);
     // Dead at the end of the twelve hours, long before old age.
     const dies = NOW + HOUR + STARVE;
     expect(censusOf(f, hall.key, dies - 1).living).toBe(4);
-    expect(censusOf(f, hall.key, dies).living).toBe(2);
+    expect(censusOf(f, hall.key, dies).living).toBe(0);
     expect(dies).toBeLessThan(f.born[0] + lifeOf(hall.key, 0));
     // Nobody left once the youngest starves too.
     const last = f.fed![3] + STARVE;

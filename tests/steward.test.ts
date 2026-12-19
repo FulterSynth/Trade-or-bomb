@@ -110,6 +110,10 @@ describe('discrete-event offline simulation with steward', () => {
     const items = noItems();
     setThings(items, cellIndex(-2, 6), WHEAT, 9);
     setThings(items, cellIndex(-1, 6), WHEAT, 9);
+    // A meal every three hours: enough wheat to feed everyone for the 36 hours.
+    setThings(items, cellIndex(0, 6), WHEAT, 9);
+    setThings(items, cellIndex(1, 6), WHEAT, 9);
+    setThings(items, cellIndex(2, 6), WHEAT, 9);
 
     const folk: Folk = feedFrom(founders(NOW), null, NOW + 2 * HOUR);
     const ids = storeIds(zones, null);

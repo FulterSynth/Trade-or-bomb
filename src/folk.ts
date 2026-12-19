@@ -45,8 +45,8 @@ export const oldAge = (life: number) => GROW_UP + OLD_AT * (life - GROW_UP);
 export const LIE = 30 * 60;
 /** The ages of the founders (and of settlers to a country left empty), the eldest first: grown up, six hours apart, so they grow old one after another. */
 export const FOUNDER_AGES = [GROW_UP + 18 * 3600, GROW_UP + 12 * 3600, GROW_UP + 6 * 3600, GROW_UP];
-/** Seconds a loaf of bread keeps someone full: when it runs out they eat again, or go hungry. */
-export const FULL = 12 * 3600;
+/** Seconds a loaf of bread (or a fish) keeps someone full: when it runs out they eat again, or go hungry. Three real hours (the player's choice, 2026-12-19; was 12). */
+export const FULL = 3 * 3600;
 /** Seconds someone lives on hungry, with nothing to eat, before they starve (the player's choice, 2026-12-09). */
 export const STARVE = 12 * 3600;
 /** When people began to need food (server seconds). */
