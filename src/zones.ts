@@ -119,6 +119,8 @@ export const SAWMILL_SIZE = 2;
 export const SHOP_SIZE = 2;
 /** Workers a working building (a farm, a sawmill) takes at most: its slots. */
 export const SLOTS = 3;
+/** Workers a bakery of any size takes at most: one at each of its ovens (one a cell, see ovens in stores.ts). */
+export const MAX_SLOTS = 9;
 
 /** Side of the square around a hall that holds its whole territory. */
 export const ZONE_SIDE = 2 * TERRITORY_RADIUS + 1;

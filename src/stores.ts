@@ -1,7 +1,7 @@
 import { TERRITORY_R2 } from './config';
 import { KNOWN_ITEMS, STORE_STACK } from './items';
 import { cellAt, cellIndex } from './routes';
-import { WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { MAX_SLOTS, SLOTS, WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Warehouses. The zones say which cells are warehouse ground; which
 // warehouse each of them belongs to is stored apart (stores/<uid>/<hall
@@ -40,9 +40,40 @@ export interface StoreData {
    * and r down (stores/.../w/a<cell>; see yardCells in stock.ts).
    */
   yards?: Map<number, number>;
+  /**
+   * The ovens of each bakery of any size (by its north-west cell): a mask of
+   * its cells as for yards (stores/.../o/a<cell>). A worker bakes at each, so
+   * it takes as many workers as it has ovens; one with none marked takes
+   * SLOTS, as before.
+   */
+  ovens?: Map<number, number>;
 }
 
-export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map() };
+export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map() };
+
+/** How many cells a mask of a building's cells marks. */
+export function cellCount(mask: number): number {
+  let n = 0;
+  for (let m = mask; m; m &= m - 1) n++;
+  return n;
+}
+
+/** The cells (indices into its cells, row by row) a mask of a building's cells marks. */
+export function maskCells(mask: number): number[] {
+  const out: number[] = [];
+  for (let k = 0; k < 9; k++) if (mask & (1 << k)) out.push(k);
+  return out;
+}
+
+/** The ovens of a building: a bakery of any size with ovens marked has its mask, anything else 0. */
+export const ovensOf = (b: { kind: string; anchor: number; door?: number; planned?: boolean }, ovens: Map<number, number> | null | undefined) =>
+  b.kind === 'bakery' && b.door !== undefined ? (ovens?.get(b.anchor) ?? 0) : 0;
+
+/** Workers a working building takes at most: a bakery with ovens one at each, the rest SLOTS. */
+export function slotsOf(b: { kind: string; anchor: number; door?: number }, ovens: Map<number, number> | null | undefined): number {
+  const mask = ovensOf(b, ovens);
+  return mask ? Math.min(MAX_SLOTS, cellCount(mask)) : SLOTS;
+}
 
 /** The largest mask of a mill's or a bakery's cells (3 × 3, see WORK_MAX). */
 export const MAX_YARD = 511;
@@ -347,7 +378,7 @@ const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122
 /** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
 export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
-  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown };
+  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown };
   let cells: Uint8Array | null = null;
   if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
     cells = new Uint8Array(ZONE_CELLS);
@@ -397,7 +428,15 @@ export function decodeStores(value: unknown): StoreData {
       yards.set(anchor, mask);
     }
   }
-  return { cells, quotas, binds, yards };
+  const ovens = new Map<number, number>();
+  if (v.o && typeof v.o === 'object') {
+    for (const [key, mask] of Object.entries(v.o as Record<string, unknown>)) {
+      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
+      if (anchor < 0 || anchor >= ZONE_CELLS || typeof mask !== 'number' || !Number.isInteger(mask) || mask < 1 || mask > MAX_YARD) continue;
+      ovens.set(anchor, mask);
+    }
+  }
+  return { cells, quotas, binds, yards, ovens };
 }
 
 export function encodeStoreCells(ids: Uint8Array): string {

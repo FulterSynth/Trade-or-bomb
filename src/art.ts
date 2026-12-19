@@ -1564,6 +1564,15 @@ export interface WorkshopSpot {
   /** A mill or a bakery of any size: the side its door is on (0 north, 1 east, 2 south, 3 west), and its cells that hold what it makes (bit r × w + c). */
   door?: number;
   yard?: number;
+  /** A bakery of any size: its cells with an oven (bit r × w + c), a chimney on the roof over each. */
+  ovens?: number;
+}
+
+/** Where the ovens of a bakery of any size stand, in pixels: the back of each oven cell, its baker in front of it. */
+export function ovenSpots(x: number, y: number, w: number, ovens: number, u: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (let k = 0; k < 9; k++) if (ovens & (1 << k)) out.push([x + ((k % w) + 0.5) * u, y + (Math.floor(k / w) + 0.36) * u]);
+  return out;
 }
 
 /**
@@ -1629,6 +1638,7 @@ export interface WorkshopEffectSpot {
   h?: number;
   door?: number;
   yard?: number;
+  ovens?: number;
 }
 
 function drawMillSails(ctx: CanvasRenderingContext2D, cx: number, cy: number, u: number, line: number, turn: number, size = 1): void {
@@ -1715,11 +1725,15 @@ export function drawWorkshopEffects(
         drawMillSails(ctx, p.cx, p.cy, u, line, turn, p.radius / (0.6 * u));
         ctx.restore();
       } else if (m.working) {
-        if (open) {
-          const pulse = 0.55 + 0.35 * Math.sin(time * 7 + m.phase * 6);
-          ctx.fillStyle = `rgba(255, 198, 66, ${pulse.toFixed(3)})`;
-          roundRectFill(ctx, p.chx - 0.11 * u, p.chy - 0.05 * u, 0.22 * u, 0.1 * u, 0.05 * u);
-        } else drawBakerySmoke(ctx, p.chx, p.chy, u, time, m.phase);
+        // Each oven glows (roof off), or smoke goes up each chimney.
+        const spots: [number, number][] = m.ovens ? ovenSpots(m.x, m.y, m.w ?? 1, m.ovens, u) : [[p.chx, p.chy]];
+        spots.forEach(([ox, oy], k) => {
+          if (open) {
+            const pulse = 0.55 + 0.35 * Math.sin(time * 7 + m.phase * 6 + k);
+            ctx.fillStyle = `rgba(255, 198, 66, ${pulse.toFixed(3)})`;
+            roundRectFill(ctx, ox - 0.11 * u, oy - 0.05 * u, 0.22 * u, 0.1 * u, 0.05 * u);
+          } else drawBakerySmoke(ctx, ox, oy, u, time, m.phase + k * 1.7);
+        });
       }
       continue;
     }
@@ -2113,20 +2127,25 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
       ctx.stroke();
     }
     if (!skipEffects) drawMillSails(ctx, cx, cy, u, line, time * 0.6 + 0.4, r / (0.6 * u));
-  } else if (open) {
-    // The oven in its block, its fire glowing, a table with loaves.
-    ctx.fillStyle = '#8b8780';
-    roundRectFill(ctx, p.chx - 0.3 * u, p.chy - 0.2 * u, 0.6 * u, 0.4 * u, 0.12 * u);
-    ctx.fillStyle = cold ? '#6a5f55' : '#f08a2a';
-    roundRectFill(ctx, p.chx - 0.15 * u, p.chy - 0.06 * u, 0.3 * u, 0.14 * u, 0.06 * u);
   } else {
-    // The chimney over the oven, and a puff of smoke off it.
-    ctx.fillStyle = st ? (st.courses === 'blocks' ? '#7d776e' : '#8f3d28') : '#8f3d28';
-    ctx.fillRect(p.chx - 0.1 * u, p.chy - 0.1 * u, 0.2 * u, 0.2 * u);
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = line;
-    ctx.strokeRect(p.chx - 0.1 * u, p.chy - 0.1 * u, 0.2 * u, 0.2 * u);
-    if (!skipEffects && !cold) drawBakerySmoke(ctx, p.chx, p.chy, u, time, 0);
+    // Its ovens: those marked, one in each of their cells, or one in its block. Open, each oven with its fire; closed, a chimney over each.
+    const spots: [number, number][] = m.ovens ? ovenSpots(m.x, m.y, m.w, m.ovens, u) : [[p.chx, p.chy]];
+    const small = m.ovens ? 0.8 : 1;
+    spots.forEach(([ox, oy], k) => {
+      if (open) {
+        ctx.fillStyle = '#8b8780';
+        roundRectFill(ctx, ox - 0.3 * small * u, oy - 0.2 * small * u, 0.6 * small * u, 0.4 * small * u, 0.12 * small * u);
+        ctx.fillStyle = cold ? '#6a5f55' : '#f08a2a';
+        roundRectFill(ctx, ox - 0.15 * small * u, oy - 0.06 * small * u, 0.3 * small * u, 0.14 * small * u, 0.06 * small * u);
+      } else {
+        ctx.fillStyle = st ? (st.courses === 'blocks' ? '#7d776e' : '#8f3d28') : '#8f3d28';
+        ctx.fillRect(ox - 0.1 * u, oy - 0.1 * u, 0.2 * u, 0.2 * u);
+        ctx.strokeStyle = '#f4efe6';
+        ctx.lineWidth = line;
+        ctx.strokeRect(ox - 0.1 * u, oy - 0.1 * u, 0.2 * u, 0.2 * u);
+        if (!skipEffects && !cold) drawBakerySmoke(ctx, ox, oy, u, time, k * 1.7);
+      }
+    });
   }
   // The door, in the middle of its wall.
   const dw = 0.34 * u;

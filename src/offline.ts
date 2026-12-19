@@ -48,7 +48,7 @@ import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './si
 import { doorCells, Stock, STORE_GROUND, type StoreNeed } from './stock';
 import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
 import { CLEARING, standing, wildLeft } from './trees';
-import type { Quotas } from './stores';
+import { type Quotas, slotsOf } from './stores';
 import {
   allJobCounts,
   BAKE_BREAD,
@@ -80,7 +80,6 @@ import {
   ROAD,
   ROAD_PLAN,
   sawReach,
-  SLOTS,
   treeMask,
   type Workshop,
   ZONE_CELLS,
@@ -168,7 +167,7 @@ export interface Away {
   crops?: Crops | null;
   fert?: Float32Array;
   wild?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number> };
+  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number> };
   gather?: Uint8Array | null;
   loot?: Loot | null;
   ways?: AwayWays | null;
@@ -816,7 +815,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     wantStaff = new Map();
     for (const b of layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned) continue;
-      const w = Math.min(SLOTS, away.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+      const w = Math.min(slotsOf(b, away.stores?.ovens), away.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       if (w > 0) wantStaff.set(b.anchor, w);
     }
   };
@@ -1046,7 +1045,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const room = yardSpot(b, BREAD) >= 0;
         const hasFlour = counts[FLOUR] > 0 && stock.freeCount(FLOUR, (i) => !stock.fromInput(b, i)) > 0;
         const active = room && hasFlour;
-        workplaces.push({ anchor: b.anchor, kind: 'bakery', active, yardFull: !room, urgency: hasFlour ? 3 : 0 });
+        workplaces.push({ anchor: b.anchor, kind: 'bakery', active, yardFull: !room, urgency: hasFlour ? 3 : 0, slots: slotsOf(b, away.stores?.ovens) });
       } else if (b.kind === 'mill') {
         const room = yardSpot(b, FLOUR) >= 0;
         const hasWheat = counts[WHEAT] > 0 && stock.freeCount(WHEAT, (i) => !stock.fromInput(b, i)) > 0;

@@ -1,4 +1,4 @@
-import { SLOTS, type WorkKind } from './zones';
+import { MAX_SLOTS, SLOTS, type WorkKind } from './zones';
 
 // The town hall steward (керівник): one adult sitting in the town hall who
 // dynamically reassigns the rest of the town's grown-ups while the player is
@@ -22,6 +22,8 @@ export interface StewardWorkplace {
   yardFull: boolean;
   /** Higher means more urgent within its category (e.g. ripe crops on a farm). */
   urgency: number;
+  /** Workers it takes at most (SLOTS if not given; a bakery with ovens one at each). */
+  slots?: number;
 }
 
 export interface StewardInput {
@@ -62,7 +64,7 @@ export interface StewardPlan {
   carriers: number;
   builders: number;
   workers: number;
-  /** Desired worker slots per workplace anchor (1..SLOTS). */
+  /** Desired worker slots per workplace anchor (1 to its slots). */
   staff: Map<number, number>;
   focus: StewardFocus;
 }
@@ -120,10 +122,11 @@ export function planSteward(input: StewardInput): StewardPlan {
     left -= k;
     return k;
   };
+  const most = new Map(input.workplaces.map((w) => [w.anchor, w.slots ?? SLOTS]));
   const addSlot = (anchor: number, cap = SLOTS) => {
     if (left <= 0) return false;
     const cur = staff.get(anchor) ?? 0;
-    if (cur >= cap) return false;
+    if (cur >= Math.min(cap, most.get(anchor) ?? SLOTS)) return false;
     staff.set(anchor, cur + 1);
     slotted++;
     left--;
@@ -208,7 +211,7 @@ export function planSteward(input: StewardInput): StewardPlan {
     // Extra food hands until reserves are generous (6 meals per person).
     if (input.food < Math.max(8, input.living * 6)) {
       for (const post of activeFood) {
-        if (addSlot(post.anchor, SLOTS)) progress = true;
+        if (addSlot(post.anchor, MAX_SLOTS)) progress = true;
       }
     }
     // Extra builders when there is active building work.
@@ -218,7 +221,7 @@ export function planSteward(input: StewardInput): StewardPlan {
     }
     // Extra sawmill hands (felling & forestry).
     for (const mill of activeSawmills) {
-      if (addSlot(mill.anchor, SLOTS)) progress = true;
+      if (addSlot(mill.anchor, MAX_SLOTS)) progress = true;
     }
     // Extra gatherers for marked areas.
     if (left > 0 && input.gatherCells > 0 && freeWorkers < input.gatherCells * 2) {
@@ -232,7 +235,7 @@ export function planSteward(input: StewardInput): StewardPlan {
     }
     // If reserves are already full, still staff idle food buildings (e.g. farms/ports) rather than waste hands.
     for (const post of activeFood) {
-      if (addSlot(post.anchor, SLOTS)) progress = true;
+      if (addSlot(post.anchor, MAX_SLOTS)) progress = true;
     }
   }
 
