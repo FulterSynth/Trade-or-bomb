@@ -44,6 +44,7 @@ export interface WorkerAway {
   looks?: Uint8Array | null;
   grove?: Grove | null;
   dug?: Uint8Array | null;
+  saplings?: boolean;
   folk?: Folk | null;
   key?: string;
   start?: number;
@@ -119,6 +120,7 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
     looks: w.looks ?? null,
     grove: w.grove,
     dug: w.dug,
+    saplings: w.saplings,
     folk: w.folk,
     key: w.key,
     start: w.start,

@@ -1,5 +1,5 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
-import { GATHERED, gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, SALVAGE } from './gather';
+import { GATHERED, gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, SALVAGE, SAPLINGS_MARK } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import {
   accepts,
@@ -22,7 +22,7 @@ import {
   WORKSHOP_INPUT,
   WORKSHOP_OUTPUT,
 } from './items';
-import { copyGrove, DIG_SAPLING, GROW_TREE, type Grove, logOf, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
+import { copyGrove, cutTree, DIG_SAPLING, GROW_TREE, type Grove, logOf, MAX_CUT, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
 import {
   bear,
   birthDue,
@@ -184,6 +184,8 @@ export interface Away {
   looks?: Uint8Array | null;
   grove?: Grove | null;
   dug?: Uint8Array | null;
+  /** Whether the server keeps three saplings a tree (see grove.ts): without it no more than 4 a cell. */
+  saplings?: boolean;
   folk?: Folk | null;
   key?: string;
   start?: number;
@@ -623,7 +625,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     gather[i] =
       gather[i] === SALVAGE
         ? gatherKindOf(trees(i), away.rocks ? rocks(i) : 0, wildHere(i))
-        : gather[i] === LOG
+        : gather[i] === SAPLINGS_MARK
+          ? 0
+          : gather[i] === LOG
           ? gatherKindOf(0, rocks(i), wildHere(i))
           : gather[i] === STONE
             ? gatherKindOf(0, 0, wildHere(i))
@@ -633,7 +637,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const doneHere = (i: number) =>
     gather![i] === SALVAGE
       ? lootOn(loot, i) <= 0
-      : gather![i] === LOG
+      : gather![i] === SAPLINGS_MARK
+        ? saplingsHere(i) <= 0
+        : gather![i] === LOG
         ? trees(i) <= 0
         : gather![i] === STONE
           ? !!away.rocks && rocks(i) <= 0
@@ -892,16 +898,19 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     heldRoom[i] <= 0 &&
     (Math.abs(dcs[i]) > CLEARING || Math.abs(drs[i]) > CLEARING);
 
+  const cutCap = away.saplings ? MAX_CUT : OLD_MAX_CUT;
+  /** Saplings left to take from the wild trees of a cell: three a tree, a third of its crown each. */
+  const saplingsHere = (i: number) => (grove ? saplingsLeft(trees(i), dug[i], cutCap) : 0);
   let wildSaplings: number[] | null = null;
   const saplingNear = (to: number): number => {
     if (!wildSaplings) {
       wildSaplings = [];
-      for (let i = 0; i < REACH_CELLS; i++) if ((!away.reach || away.reach[i]) && saplingsLeft(trees(i), dug[i]) > 0) wildSaplings.push(i);
+      for (let i = 0; i < REACH_CELLS; i++) if ((!away.reach || away.reach[i]) && saplingsHere(i) > 0) wildSaplings.push(i);
     }
     let best = -1;
     let bestD = Infinity;
     for (const i of wildSaplings) {
-      if (saplingsLeft(trees(i), dug[i]) <= (busyDig.get(i) ?? 0)) continue;
+      if (saplingsHere(i) <= (busyDig.get(i) ?? 0)) continue;
       const d = dist(i, to);
       if (d < bestD) {
         bestD = d;
@@ -915,7 +924,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const nextSapling = (i: number) => {
     if (!away.woodAt) return saplingOf(1);
     const [dc, dr] = reachAt(i);
-    return saplingOf(woodIndex(away.woodAt(dc, dr, dug[i])));
+    return saplingOf(woodIndex(away.woodAt(dc, dr, cutTree(dug[i]))));
   };
 
   const farmDrop = (b: Building, kind: number, from: number): number => {
@@ -958,6 +967,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           break;
         case 'gather':
           if (task.gatherKind === SALVAGE) dec(busySalvage, task.cell);
+          else if (task.gatherKind === SAPLINGS_MARK) dec(busyDig, task.cell);
           else if (task.gatherKind === STONE) dec(busyRocks, task.cell);
           else if (task.gatherKind === LOG) dec(busyTrees, task.cell);
           else if (task.gatherKind === SEED) dec(busyWild, task.cell);
@@ -1607,7 +1617,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           const avail =
             gk === SALVAGE
               ? lootOn(loot, i) - (busySalvage.get(i) ?? 0)
-              : gk === STONE
+              : gk === SAPLINGS_MARK
+                ? saplingsHere(i) - (busyDig.get(i) ?? 0)
+                : gk === STONE
                 ? rocks(i) - (busyRocks.get(i) ?? 0)
                 : gk === LOG
                   ? trees(i) - (busyTrees.get(i) ?? 0)
@@ -1630,18 +1642,21 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
                 ? stoneAt(best, busyRocks.get(best) ?? 0)
                 : gk === SALVAGE
                   ? lying[Math.max(0, lying.length - 1 - salvBusy)]
-                  : gk;
+                  : gk === SAPLINGS_MARK
+                    ? nextSapling(best)
+                    : gk;
           if (!thing) return false;
           const [x, y] = reachMiddle(best);
           const to = dropSpot(x, y, thing, (i) => i !== best);
           if (to < 0) return false;
           if (gk === SALVAGE) inc(busySalvage, best);
+          else if (gk === SAPLINGS_MARK) inc(busyDig, best);
           else if (gk === STONE) inc(busyRocks, best);
           else if (gk === LOG) inc(busyTrees, best);
           else inc(busyWild, best);
           reserveRoom(a, to, thing);
           a.task = { kind: 'gather', cell: best, gatherKind: gk, to, thing };
-          const work = gk === LOG ? CHOP_TREE : gk === STONE ? MINE_STONE : gk === SALVAGE ? PICK_UP : GATHER_SEED;
+          const work = gk === LOG ? CHOP_TREE : gk === STONE ? MINE_STONE : gk === SALVAGE ? PICK_UP : gk === SAPLINGS_MARK ? DIG_SAPLING : GATHER_SEED;
           a.nextAt = now + walk(a.cell, best) + work + walk(best, to) + 2 * HANDLE;
           heap.update(a);
           return true;
@@ -1825,6 +1840,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           takeLoot(loot, task.cell);
           changed.loot = true;
           report.salvaged++;
+        } else if (task.gatherKind === SAPLINGS_MARK) {
+          dec(busyDig, task.cell);
+          dug[task.cell]++;
+          changed.dug = true;
         } else if (task.gatherKind === STONE) {
           dec(busyRocks, task.cell);
           mined[task.cell]++;

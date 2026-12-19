@@ -4,7 +4,7 @@ import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
 import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, encodeMined, type GatherGrid, REACH_CELLS } from './gather';
-import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, planted } from './grove';
+import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, MAX_CUT, OLD_MAX_CUT, planted, THIRDS } from './grove';
 import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
@@ -138,6 +138,8 @@ export class Game {
   bindReady = false;
   /** Whether the server keeps the town hall steward in countries/.../jobs (the rules have features/steward). */
   stewardReady = false;
+  /** Whether the server keeps three saplings a tree, up to 12 a cell (the rules have features/saplings, and take '0'-'c' in grove/.../s and '3' in gather): until then no more than 4 a cell are taken and none can be marked to take. */
+  saplingsReady = false;
   /** Workers wanted at each working building (by anchor), by `<owner uid>/<hall key>`. */
   readonly staff = new Map<string, Map<number, number>>();
   /** The rules let players keep felled trees and slots (false until published, like zonesReady). */
@@ -808,9 +810,9 @@ export class Game {
   }
 
   /**
-   * A forester dug a sapling under the wild trees on a cell of one of the
-   * player's halls (where `trees` stand): counts it, unless every tree there
-   * has given one already.
+   * A sapling was taken from the wild trees on a cell of one of the player's
+   * halls (where `trees` stand), a third of a crown: counts it, unless every
+   * tree there has given its three already.
    */
   async digSapling(hall: Hall, index: number, trees: number): Promise<boolean> {
     const user = this.user;
@@ -820,9 +822,9 @@ export class Game {
         const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
         // Past the border the string grows to take those cells too.
         if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
-        const dug = Number(chars[index]) || 0;
-        if (dug >= trees || dug >= 4) return undefined;
-        chars[index] = String(dug + 1);
+        const dug = parseInt(chars[index], 36) || 0;
+        if (dug >= THIRDS * trees || dug >= (this.saplingsReady ? MAX_CUT : OLD_MAX_CUT)) return undefined;
+        chars[index] = (dug + 1).toString(36);
         return chars.join('');
       });
       return result.committed;
@@ -1080,6 +1082,7 @@ export class Game {
     this.portReady = false;
     this.bindReady = false;
     this.stewardReady = false;
+    this.saplingsReady = false;
     this.grove.clear();
     this.dug.clear();
     this.groveTexts.clear();
@@ -1363,6 +1366,21 @@ export class Game {
           console.warn('Steward is not available:', error);
           if (this.user === user) {
             this.stewardReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read take three saplings a tree.
+        ref(db, 'features/saplings'),
+        () => {
+          this.saplingsReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Three saplings a tree are not available:', error);
+          if (this.user === user) {
+            this.saplingsReady = false;
             this.emit();
           }
         },

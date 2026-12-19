@@ -1,21 +1,25 @@
 import { REACH_CELLS } from './gather';
 import { SAPLINGS, WOODS } from './items';
-import { BROADLEAF, FIR, PALM, SNOWY_FIR, type TreeKind } from './trees';
+import { BROADLEAF, FIR, hash, PALM, SNOWY_FIR, type TreeKind } from './trees';
 import { ZONE_CELLS } from './zones';
 
 // Trees planted by the foresters of a sawmill (see Town.sawWork): a sapling of
 // oak, fir or palm is planted on open ground in the sawmill's reach, grows
 // for GROW_TREE and is then felled for a log of its wood, and gives its
 // sapling back: one of the same wood is planted in its place. Saplings are
-// dug in the wild woods round the town, without felling them: every wild
-// tree gives one, of its own kind, while it stands.
+// taken from the wild trees round the town: a tree gives three, of its own
+// kind, and each takes a third of its crown with it (a random third, drawn
+// so); with its crown gone the bare trunk stands on, to be felled for its log
+// like any other tree. The trees of a cell give theirs one after another,
+// from the first (they are felled from the last).
 //
 // Stored per hall (grove/<uid>/<hall key>): `t` one character per cell of the
 // hall's square, '0' nothing planted, otherwise ((wood - 1) * 10 + stage + 1)
 // in base 36 ('1'-'9', 'a'-'u'), with wood 1 oak, 2 fir, 3 palm and stage
-// 0-8 growing (ninths of the way), 9 grown; `s` one digit per cell of the
-// hall's reach (see gather.ts): how many saplings were dug from the wild
-// trees there, never fewer.
+// 0-8 growing (ninths of the way), 9 grown; `s` one base-36 digit ('0'-'c')
+// per cell of the hall's reach (see gather.ts): how many saplings were taken
+// from the wild trees there, never fewer: thirds of their crowns cut off,
+// three a tree from the first on.
 
 /** Seconds a planted tree takes to grow. */
 export const GROW_TREE = 60 * 60;
@@ -66,25 +70,49 @@ export function decodeGrove(text: unknown): Grove | null {
 /** Whether anything is planted. */
 export const planted = (g: Grove) => g.wood.some((w) => w > 0);
 
-/** Saplings dug by the stumps per cell of a hall's reach, from the stored form (as long as the hall's square, or its whole reach); null when it is not one. */
+/** Saplings a wild tree gives, a third of its crown each. */
+export const THIRDS = 3;
+/** Most saplings taken on a cell: three from each of its (up to four) trees. */
+export const MAX_CUT = 12;
+/** Most saplings taken on a cell while the server keeps a digit 0-4 a cell (rules without features/saplings). */
+export const OLD_MAX_CUT = 4;
+
+/** Saplings taken on each cell of a hall's reach, from the stored form (as long as the hall's square, or its whole reach); null when it is not one. */
 export function decodeDug(text: unknown): Uint8Array | null {
-  if (typeof text !== 'string' || (text.length !== ZONE_CELLS && text.length !== REACH_CELLS) || !/^[0-4]+$/.test(text)) return null;
+  if (typeof text !== 'string' || (text.length !== ZONE_CELLS && text.length !== REACH_CELLS) || !/^[0-9a-c]+$/.test(text)) return null;
   const out = new Uint8Array(REACH_CELLS);
-  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) - 48;
+  for (let i = 0; i < text.length; i++) out[i] = parseInt(text[i], 36);
   return out;
 }
 
-/** The stored form of saplings dug: the hall's square, and its cells past the border only when any was dug there. */
+/** The stored form of saplings taken: the hall's square, and its cells past the border only when any was taken there. */
 export function encodeDug(dug: Uint8Array): string {
   let n = ZONE_CELLS;
   for (let i = ZONE_CELLS; i < REACH_CELLS; i++) if (dug[i]) n = REACH_CELLS;
   let out = '';
-  for (let i = 0; i < n; i++) out += String(Math.min(4, dug[i] ?? 0));
+  for (let i = 0; i < n; i++) out += Math.min(MAX_CUT, dug[i] ?? 0).toString(36);
   return out;
 }
 
-/** Saplings still to dig on a cell where `standing` wild trees stand and `dug` saplings were dug: one a tree, while it stands. */
-export const saplingsLeft = (standing: number, dug: number) => Math.max(0, standing - dug);
+/** Saplings still to take on a cell where `standing` wild trees stand and `cut` saplings were taken: three a tree (no more than `cap` on the cell in all). */
+export const saplingsLeft = (standing: number, cut: number, cap = MAX_CUT) => Math.max(0, Math.min(THIRDS * standing, cap) - cut);
+
+/** Which tree of a cell (0 the first) the next sapling is taken from, `cut` taken there so far. */
+export const cutTree = (cut: number) => Math.floor(cut / THIRDS);
+
+/** How many thirds of its crown tree `k` of a cell (of `standing`) lost, `cut` saplings taken there. */
+export const thirdsCut = (cut: number, k: number, standing: number) => (k < standing ? Math.max(0, Math.min(THIRDS, cut - THIRDS * k)) : 0);
+
+/** Which thirds of tree `k`'s crown on a cell are cut off once `thirds` are (bit j: the third from its turn + j·120°): a random third first, the same for everyone. */
+export function cutMask(col: number, row: number, k: number, thirds: number): number {
+  if (thirds <= 0) return 0;
+  if (thirds >= THIRDS) return 7;
+  const h = hash(col, row, 503 + k);
+  const first = h % 3;
+  if (thirds === 1) return 1 << first;
+  const second = (first + 1 + ((h >>> 8) & 1)) % 3;
+  return (1 << first) | (1 << second);
+}
 
 /** The sapling and the log of a wood (1 oak, 2 fir, 3 palm). */
 export const saplingOf = (wood: number) => SAPLINGS[wood - 1] ?? 0;

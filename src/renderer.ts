@@ -132,6 +132,8 @@ export interface HallDraw {
   mined?: Uint8Array | null;
   /** The trees its foresters planted (see grove.ts), if the server keeps them. */
   grove?: import('./grove').Grove | null;
+  /** Saplings taken from the wild trees of each cell of its reach (see grove.ts), if the server keeps them: thirds of their crowns cut off. */
+  cut?: Uint8Array | null;
   /** Which warehouse each cell of its warehouse ground belongs to (0: none), so warehouses side by side show apart. */
   stores?: Uint8Array | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */

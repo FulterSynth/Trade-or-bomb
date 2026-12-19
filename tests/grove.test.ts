@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { REACH_CELLS } from '../src/gather';
 import { GRID_COLS } from '../src/config';
-import { decodeDug, decodeGrove, encodeDug, encodeGrove, GROWN, type Grove, noGrove, saplingsLeft, stageOf } from '../src/grove';
+import { cutMask, cutTree, decodeDug, decodeGrove, encodeDug, encodeGrove, GROWN, type Grove, noGrove, OLD_MAX_CUT, saplingsLeft, stageOf, thirdsCut } from '../src/grove';
 import { accepts, amountOf, FIR_LOG, FIR_SAPLING, isSapling, type Items, noItems, OAK_SAPLING, PALM_SAPLING, SAPLING, setThings, totalOf, woodIndex } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
@@ -83,10 +83,42 @@ describe('saplings and the grove', () => {
     const text = encodeDug(dug);
     expect(text.length).toBe(REACH_CELLS);
     expect([...decodeDug(text)!]).toEqual([...dug]);
-    expect(decodeDug('5'.repeat(ZONE_CELLS))).toBeNull();
-    // A tree gives one sapling while it stands.
-    expect(saplingsLeft(3, 1)).toBe(2);
-    expect(saplingsLeft(1, 2)).toBe(0);
+    expect(decodeDug('d'.repeat(ZONE_CELLS))).toBeNull();
+    // Up to twelve a cell: base 36.
+    dug[7] = 12;
+    expect(encodeDug(dug)[7]).toBe('c');
+    expect(decodeDug(encodeDug(dug))![7]).toBe(12);
+    // A tree gives three saplings, a third of its crown each.
+    expect(saplingsLeft(3, 1)).toBe(8);
+    expect(saplingsLeft(1, 2)).toBe(1);
+    expect(saplingsLeft(1, 3)).toBe(0);
+    // Felled trees give none: the cut ones are the first, felled last.
+    expect(saplingsLeft(1, 4)).toBe(0);
+    // Until the server keeps more, no more than four a cell.
+    expect(saplingsLeft(4, 3, OLD_MAX_CUT)).toBe(1);
+  });
+
+  it('a sapling takes a random third of a crown, the same for everyone; three take it all', () => {
+    expect(cutTree(0)).toBe(0);
+    expect(cutTree(2)).toBe(0);
+    expect(cutTree(3)).toBe(1);
+    // Two trees standing, four saplings taken: the first is bare, the second lost a third.
+    expect(thirdsCut(4, 0, 2)).toBe(3);
+    expect(thirdsCut(4, 1, 2)).toBe(1);
+    expect(thirdsCut(4, 2, 2)).toBe(0);
+    const seen = new Set<number>();
+    for (let col = 0; col < 60; col++) {
+      const one = cutMask(col, 7, 0, 1);
+      const two = cutMask(col, 7, 0, 2);
+      expect([1, 2, 4]).toContain(one);
+      // The second third is cut beside the first: the first stays cut.
+      expect(two & one).toBe(one);
+      expect([3, 5, 6]).toContain(two);
+      expect(cutMask(col, 7, 0, 3)).toBe(7);
+      expect(cutMask(col, 7, 0, 1)).toBe(one);
+      seen.add(one);
+    }
+    expect(seen.size).toBe(3);
   });
 });
 
@@ -110,6 +142,7 @@ describe('foresters', () => {
       woods: true,
       grove,
       dug: grove ? state.dug : undefined,
+      saplings: true,
     });
     const town: Town = new Town(hall, true, TUNDRA, () => {}, {
       grown: trees,
@@ -131,19 +164,20 @@ describe('foresters', () => {
     return { town, state, data };
   }
 
-  it('dig a sapling under a wild tree further off, leave the tree standing and plant the sapling by the sawmill', () => {
+  it('take three saplings from a wild tree further off, a third of its crown each, leave its trunk standing and plant them by the sawmill', () => {
     // A fir seven cells east: past the sawmill's reach, so nobody fells it.
     const { town, state } = millTown((col, row) => (col === 1010 && row === 505 ? 1 : 0), noGrove());
-    run(town, T0, 300, (now) => {
+    run(town, T0, 900, (now) => {
       for (const p of town.view(now).walkers) if (p.load) state.carried.add(p.load);
     });
-    expect(state.digs).toEqual([at(1010, 505)]);
+    expect(state.digs).toEqual([at(1010, 505), at(1010, 505), at(1010, 505)]);
     expect(state.felled[at(1010, 505)]).toBe(0);
     expect(state.carried.has(FIR_SAPLING)).toBe(true);
     const trees = planted(town.groveState, millReach(state.zones));
-    expect(trees.length).toBe(1);
-    expect(town.groveState.wood[trees[0]]).toBe(2);
-    // No more saplings there: the one tree gave its one.
+    expect(trees.length).toBe(3);
+    expect(trees.every((i) => town.groveState.wood[i] === 2)).toBe(true);
+    // No more saplings there: the one tree gave its three, and its bare trunk stands on.
+    expect(town.resourceAt(at(1010, 505)).trees).toBe(1);
     expect(town.saplingsAt(at(1010, 505))).toBe(0);
   });
 
@@ -208,6 +242,7 @@ describe('foresters while nobody watches', () => {
         woodAt: firAt,
         grove,
         dug,
+        saplings: true,
       },
       seconds,
     );
@@ -220,14 +255,14 @@ describe('foresters while nobody watches', () => {
 
   it('dig saplings, plant them, and fell the trees once grown, planting again', () => {
     const after = away(firs(), noGrove(), new Uint8Array(REACH_CELLS), 2 * 3600);
-    // Both firs gave a sapling, and stand on.
-    expect(after.dug![at(1010, 505)]).toBe(2);
+    // Saplings from both firs, a third of a crown each: their trunks stand on.
+    expect(after.dug![at(1010, 505)]).toBe(6);
     expect(after.felled[at(1010, 505)]).toBe(0);
     const trees = planted(after.grove!, millReach(after.zones));
-    expect(trees.length).toBe(2);
+    expect(trees.length).toBe(6);
     expect(trees.every((i) => after.grove!.wood[i] === 2)).toBe(true);
     // Grown within the first hour, felled, and planted again: growing anew.
-    expect(total(after.items, FIR_LOG)).toBe(2);
+    expect(total(after.items, FIR_LOG)).toBe(6);
     expect(trees.every((i) => after.grove!.growth[i] < 1)).toBe(true);
     expect(after.changed.grove && after.changed.dug).toBe(true);
   });

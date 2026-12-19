@@ -17,7 +17,8 @@ import { type CellRect, ZONE_CELLS } from './zones';
 // character per cell of the hall's square, then (when any is marked there)
 // one per cell past the border where its people walk off the road (see
 // REACH_CELLS): '0' nothing, otherwise what is to be gathered there next
-// ('1' logs, '2' seed, '4' stone, '5' things lying in the player's own
+// ('1' logs, '2' seed, '3' saplings taken from the trees there, a third of
+// a crown each, see grove.ts, '4' stone, '5' things lying in the player's own
 // ruins, see salvage.ts).
 //
 // Past the border people go out for it and carry it home, onto open ground
@@ -58,8 +59,10 @@ export function reachOf(hall: { col: number; row: number }, col: number, row: nu
 
 /** A mark (not a kind of thing): the things lying in the ruins of the player's country that died out there, to fetch (see salvage.ts). */
 export const SALVAGE = 5;
-/** What can be gathered: the kinds of things, and things lying in ruins. */
-export const GATHERED = [LOG, SEED, STONE, SALVAGE];
+/** A mark (not a kind of thing): saplings to take from the trees, a third of a crown each, till only bare trunks stand (see grove.ts). Only marked by hand, a cell at a time. */
+export const SAPLINGS_MARK = 3;
+/** What can be gathered: the kinds of things, saplings, and things lying in ruins. */
+export const GATHERED = [LOG, SEED, SAPLINGS_MARK, STONE, SALVAGE];
 
 /** Per cell of a hall's square: the kind of thing to gather there (0: nothing). */
 export type GatherGrid = Uint8Array;
