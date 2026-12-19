@@ -47,8 +47,8 @@ export const LIE = 30 * 60;
 export const FOUNDER_AGES = [GROW_UP + 18 * 3600, GROW_UP + 12 * 3600, GROW_UP + 6 * 3600, GROW_UP];
 /** Seconds a loaf of bread (or a fish) keeps someone full: when it runs out they eat again, or go hungry. Three real hours (the player's choice, 2026-12-19; was 12). */
 export const FULL = 3 * 3600;
-/** Seconds someone lives on hungry, with nothing to eat, before they starve (the player's choice, 2026-12-09). */
-export const STARVE = 12 * 3600;
+/** Seconds someone lives on hungry, with nothing to eat, before they starve: three real hours (the player's choice, 2026-12-19; was 12). */
+export const STARVE = 3 * 3600;
 /** When people began to need food (server seconds). */
 export const HUNGER_FROM = Date.UTC(2026, 11, 10, 6) / 1000;
 /** Seconds the founders of a country, and everyone alive when people began to need food, are full at first: time to bake bread. */

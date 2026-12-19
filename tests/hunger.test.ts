@@ -26,9 +26,9 @@ import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { HOME, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 
-// People need food: a loaf of bread keeps someone full for twelve hours,
+// People need food: a loaf of bread keeps someone full for FULL (three hours),
 // then they eat another from the country's stock; with none they go hungry
-// (their ring drawn broken), and after twelve hours of hunger they die.
+// (their ring drawn broken), and after STARVE (three hours) of hunger they die.
 
 const hall = { key: '27_13', col: 1000, row: 500 };
 const code = (col: number) => (col < 1008 ? 1 : 0);
@@ -107,7 +107,7 @@ describe('meals', () => {
 });
 
 describe('hunger', () => {
-  it('the hungry are counted, and starve twelve hours after they got hungry', () => {
+  it('the hungry are counted, and starve STARVE after they got hungry', () => {
     const f = fedFounders(NOW + HOUR);
     // Everyone is full for an hour: even the youngest was born longer than FULL ago (three hours).
     expect(f.fed).toEqual([NOW + HOUR, NOW + HOUR, NOW + HOUR, NOW + HOUR]);
@@ -117,7 +117,7 @@ describe('hunger', () => {
     // The hungry have no children.
     expect(censusOf(f, hall.key, NOW + 2 * HOUR)).toMatchObject({ hungry: 4, hungryYoung: 4 });
     expect(hungerAt(NOW + HOUR, NOW + HOUR + STARVE / 2)).toBeCloseTo(0.5);
-    // Dead at the end of the twelve hours, long before old age.
+    // Dead at the end of STARVE, long before old age.
     const dies = NOW + HOUR + STARVE;
     expect(censusOf(f, hall.key, dies - 1).living).toBe(4);
     expect(censusOf(f, hall.key, dies).living).toBe(0);
@@ -146,7 +146,7 @@ describe('hunger', () => {
     return { town, state };
   }
 
-  it('someone hungry eats a loaf of the country’s bread at once, and is full for twelve hours', () => {
+  it('someone hungry eats a loaf of the country’s bread at once, and is full for FULL', () => {
     const record = founders(NOW);
     // Person 0 went hungry an hour ago; the rest are full for a while yet.
     const meals: Meals = { first: 0, fed: [NOW - HOUR, NOW + 5 * HOUR, NOW + 5 * HOUR, NOW + 5 * HOUR] };
@@ -160,17 +160,17 @@ describe('hunger', () => {
     expect(town.view(now).walkers.every((w) => w.hunger === 0)).toBe(true);
   });
 
-  it('with no bread they go hungry, their ring broken more and more, and die twelve hours on', () => {
+  it('with no bread they go hungry, their ring broken more and more, and die STARVE on', () => {
     const record = founders(NOW);
-    const meals: Meals = { first: 0, fed: [NOW - 11 * HOUR, NOW + 20 * HOUR, NOW + 20 * HOUR, NOW + 20 * HOUR] };
+    const meals: Meals = { first: 0, fed: [NOW - STARVE + HOUR / 4, NOW + 20 * HOUR, NOW + 20 * HOUR, NOW + 20 * HOUR] };
     const { town } = fedTown(record, meals, null);
     let now = run(town, T0, 1);
     expect(town.count).toBe(4);
     const hungry = town.view(now).walkers.filter((w) => w.hunger > 0);
     expect(hungry.length).toBe(1);
     expect(hungry[0].hunger).toBeGreaterThan(0.9);
-    // An hour on they starved: three left, one lying where they fell.
-    now = run(town, now + HOUR * 1000, 0.2);
+    // Twenty minutes on they starved: three left, one lying where they fell.
+    now = run(town, now + (HOUR / 3) * 1000, 0.2);
     expect(town.count).toBe(3);
     expect(town.view(now).dead.length).toBe(1);
   });
