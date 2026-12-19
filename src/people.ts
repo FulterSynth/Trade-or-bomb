@@ -2311,7 +2311,7 @@ export class Town {
   /**
    * The planned road past the border for the time away reckoning: the cells
    * people can get to from the town hall, nearest by way first, with what is
-   * on them, and which of them are near enough to carry the logs home from.
+   * on them, and which of them the logs are carried home from (all of them).
    */
   private awayWays(): NonNullable<Away['ways']> | null {
     if (!this.wayPlanned.length) return null;
@@ -2323,7 +2323,7 @@ export class Town {
     return {
       cells: cells.map((w) => this.wayCell(w)),
       values: Uint8Array.from(cells, (w) => this.ways[w]),
-      home: Uint8Array.from(cells, (w) => (w < WAY_CELLS && WAY_REGION[w] === BEYOND ? 1 : 0)),
+      home: new Uint8Array(cells.length).fill(1),
     };
   }
 
@@ -3416,16 +3416,14 @@ export class Town {
           this.wayChopDone.set(d.cell, done);
           break;
         }
-        // Near home the log is carried back, onto open ground of the country; further out it is left by the road.
+        // The log is carried back, onto open ground of the country, however far out the road goes.
         const [wdc, wdr] = this.wayCell(d.cell);
         const wood = this.woodOf(wdc, wdr, this.treesAtWay(d.cell) - 1);
         this.wayChopDone.delete(d.cell);
         this.wayChops.delete(d.cell);
         this.setWay(d.cell, wayFell(this.ways[d.cell]));
-        if (d.cell < WAY_CELLS && WAY_REGION[d.cell] === BEYOND) {
-          p.load = wood;
-          this.groundStale = true;
-        }
+        p.load = wood;
+        this.groundStale = true;
         this.think(p);
         break;
       }
