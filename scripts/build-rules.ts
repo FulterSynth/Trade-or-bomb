@@ -132,6 +132,11 @@ const count = (s: string, c: string) => `(${s}.length - ${s}.replace('${c}', '')
 const felled = (s: string) => `(${count(s, '1')} + 2 * ${count(s, '2')} + 3 * ${count(s, '3')} + 4 * ${count(s, '4')})`;
 /** Felled trees never come back. */
 const neverFewer = `(!data.exists() || ${felled('newData.val()')} >= ${felled('data.val()')})`;
+/** Saplings taken in a grove's `s`: each cell's base-36 digit is how many ('0'-'c', three a tree). */
+const cutOff = (s: string) =>
+  [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((d) => (d === 1 ? count(s, '1') : `${d} * ${count(s, d.toString(36))}`)).join(' + ');
+/** Saplings taken never grow back. */
+const neverUncut = `(!data.exists() || (${cutOff('newData.val()')}) >= (${cutOff('data.val()')}))`;
 /** Boulders mined in a stone string: each cell's digit is how many ('0'-'9'). */
 const mined = (s: string) => [1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => (d === 1 ? count(s, '1') : `${d} * ${count(s, String(d))}`)).join(' + ');
 /** Mined boulders never come back. */
@@ -298,11 +303,12 @@ const rules = {
       },
     },
     // grove/<uid>/<hall key>: what the foresters of the hall's sawmills
-    // planted and dug (see grove.ts). `t`: per cell of the square round the
-    // hall, '0' nothing planted, otherwise the wood and how far it has grown
-    // ('1'-'9', 'a'-'u'). `s`: per cell of the square and then, once any was
-    // dug there, of each cell past the border where its people walk, how
-    // many saplings were dug under its wild trees ('0'-'4'), never fewer.
+    // planted, and the saplings taken from wild trees (see grove.ts). `t`: per
+    // cell of the square round the hall, '0' nothing planted, otherwise the
+    // wood and how far it has grown ('1'-'9', 'a'-'u'). `s`: per cell of the
+    // square and then, once any was taken there, of each cell past the border
+    // where its people walk, how many saplings were taken from its wild trees
+    // (base 36, '0'-'c': three a tree, a third of its crown each), never fewer.
     grove: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
@@ -311,7 +317,7 @@ const rules = {
           '.write': ownHall,
           '.validate': 'newData.hasChildren()',
           t: { '.validate': `newData.isString() && newData.val().length === ${ZONE_CELLS} && newData.val().matches(/^[0-9a-u]+$/)` },
-          s: { '.validate': `${reach('0-4')} && ${neverFewer}` },
+          s: { '.validate': `${reach('0-9a-c')} && ${neverUncut}` },
           $other: { '.validate': false },
         },
       },
@@ -352,7 +358,9 @@ const rules = {
     // mixed, a warehouse's cells with things of several kinds together; food,
     // mills and bakeries (zones 'A'-'D'); port, fishing ports (zones 'E'-'L');
     // bind, working buildings tied to a warehouse (stores/.../b); ruins, countries that died out
-    // (halls/<key>/fell), and new countries founded after.
+    // (halls/<key>/fell), and new countries founded after; steward, the town
+    // hall steward (countries/.../jobs/steward); saplings, three saplings a
+    // tree (grove/.../s '0'-'c') and cells marked to take them (gather '3').
     features: {
       woods: { '.read': 'auth != null' },
       mixed: { '.read': 'auth != null' },
@@ -361,6 +369,7 @@ const rules = {
       bind: { '.read': 'auth != null' },
       ruins: { '.read': 'auth != null' },
       steward: { '.read': 'auth != null' },
+      saplings: { '.read': 'auth != null' },
     },
     // items/<uid>/<hall key>: per cell of the square around the hall, the things
     // lying there: '0' none, a letter for the first kinds and how many, or how
@@ -472,7 +481,8 @@ const rules = {
     },
     // gather/<uid>/<hall key>: per cell of the square around the hall, what the
     // player marked to gather there: '0' nothing, '1' the trees for logs, '2'
-    // the wild wheat for seed, '4' the boulders for stone; then, once any is
+    // the wild wheat for seed, '3' the trees for saplings, '4' the boulders for
+    // stone, '5' things lying in the player's ruins; then, once any is
     // marked there, the same for each cell past the border where its people
     // walk (see gather.ts).
     gather: {

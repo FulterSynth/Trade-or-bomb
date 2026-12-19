@@ -42,7 +42,7 @@ import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happiness
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
-import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf } from './gather';
+import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, isOut, REACH_CELLS, reachAt, reachOf, SAPLINGS_MARK } from './gather';
 import { inputBindsOf, type InputBind, newStoreId, outBindsOf, quotaCells, sameInputBind, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, builtRoads, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
@@ -1016,10 +1016,15 @@ export class GameUi {
     const res = this.resourceAt(cell);
     if (res) {
       const mine = res.hall.uid === this.game.user?.uid;
-      const marked = (this.game.gatherOf(res.hall)?.[res.index] ?? 0) !== 0;
-      const can = this.gatherKind(this.sim.peek(res.hall.key)?.resourceAt(res.index)) !== 0;
-      if (mine && marked) actions.push({ label: 'Не добувати', run: () => this.resourceAction(res.hall, res.index, 'stop') });
+      const mark = this.game.gatherOf(res.hall)?.[res.index] ?? 0;
+      const marked = mark !== 0;
+      const town = this.sim.peek(res.hall.key);
+      const can = this.gatherKind(town?.resourceAt(res.index)) !== 0;
+      if (mine && marked) actions.push({ label: mark === SAPLINGS_MARK ? 'Не збирати' : 'Не добувати', run: () => this.resourceAction(res.hall, res.index, 'stop') });
       else if (mine && can) actions.push({ label: 'Добути', primary: !place, run: () => this.resourceAction(res.hall, res.index, 'mark') });
+      // Saplings from the trees there: three a tree, a third of its crown each, till only the bare trunks stand.
+      if (mine && !marked && this.game.saplingsReady && (town?.saplingsAt(res.index) ?? 0) > 0 && town?.resourceAt(res.index).reachable)
+        actions.push({ label: 'Збирати саджанці', run: () => this.resourceAction(res.hall, res.index, 'saplings') });
       if (mine) actions.push({ label: 'Площа', run: () => this.resourceAction(res.hall, res.index, 'area') });
       actions.push({ label: 'Докладно', run: () => this.openPlace(res.hall, res.index, true) });
     }
@@ -1328,6 +1333,7 @@ export class GameUi {
       looks: this.game.looksOf(hall) ?? null,
       grove: this.game.groveOf(hall),
       dug: this.game.dugOf(hall),
+      saplings: this.game.saplingsReady,
       folk: this.game.folkOf(hall),
       meals: this.game.mealsOf(hall),
       staff: this.game.staffOf(hall),
@@ -3018,13 +3024,15 @@ export class GameUi {
       this.view.refresh();
       return;
     }
-    if (act !== 'mark' && act !== 'stop') return;
+    if (act !== 'mark' && act !== 'stop' && act !== 'saplings') return;
     if (!this.game.gatherReady) {
       this.toast('Видобуток поки не зберігається: сервер гри ще не оновлено.', true);
       return;
     }
-    const res = this.sim.peek(hall.key)?.resourceAt(i);
-    const kind = act === 'mark' ? this.gatherKind(res) : 0;
+    const town = this.sim.peek(hall.key);
+    const res = town?.resourceAt(i);
+    const kind = act === 'mark' ? this.gatherKind(res) : act === 'saplings' && this.game.saplingsReady && (town?.saplingsAt(i) ?? 0) > 0 ? SAPLINGS_MARK : 0;
+    if (act === 'saplings' && !kind) return;
     if (act === 'mark' && !kind) {
       if (res && res.rocks > 0 && !this.game.stoneReady) this.toast('Видобуток каміння поки не зберігається: сервер гри ще не оновлено.', true);
       return;
@@ -3034,7 +3042,7 @@ export class GameUi {
     this.game.saveGather(hall, grid).then(
       () => {
         this.showPlace();
-        if (act === 'mark') this.needGatherers(hall);
+        if (act !== 'stop') this.needGatherers(hall);
       },
       (error) => {
         console.error(error);
@@ -3114,7 +3122,7 @@ export class GameUi {
           notes.push(tree.growth >= 1 ? `${name}, виросло: його зрубають лісники` : `${name}, виросте за ${left} хв`);
         }
         const saplings = trees > 0 ? town.saplingsAt(i) : 0;
-        if (saplings > 0) notes.push(`можна викопати ${itemsText(OAK_SAPLING, saplings).replace(/ дуба$/, '')}`);
+        if (saplings > 0) notes.push(`можна зібрати ${itemsText(OAK_SAPLING, saplings).replace(/ дуба$/, '')}`);
       }
     } else if (this.land.isDetailed(col, row)) {
       // Past every border: nobody's. Road laid there is too, whoever laid it.
@@ -3196,7 +3204,8 @@ export class GameUi {
     }
     if (mine && (!hall || hall.key === mine.key)) {
       const g = reachOf(mine, col, row);
-      if (g >= 0 && this.game.gatherOf(mine)?.[g]) notes.push('позначено для видобутку');
+      const mark = g >= 0 ? (this.game.gatherOf(mine)?.[g] ?? 0) : 0;
+      if (mark) notes.push(mark === SAPLINGS_MARK ? 'позначено: збирати саджанці' : 'позначено для видобутку');
     }
     const detail = notes.join(', ');
     return { what, detail: detail ? detail[0].toUpperCase() + detail.slice(1) : null, owner };
@@ -3277,6 +3286,7 @@ export class GameUi {
         felled: game.felledOf(hall),
         mined: game.minedOf(hall),
         grove: game.groveOf(hall) ?? null,
+        cut: game.dugOf(hall) ?? null,
         stores: this.storeIdsOf(hall),
         gather: hall.uid === uid ? game.gatherOf(hall) : null,
         ways: game.waysOf(hall),
@@ -3349,6 +3359,7 @@ export class GameUi {
       felled: game.felledOf(ruin),
       mined: game.minedOf(ruin),
       grove: game.groveOf(ruin) ?? null,
+      cut: game.dugOf(ruin) ?? null,
       stores: this.storeIdsOf(ruin),
       gather: null,
       ways: game.waysOf(ruin),

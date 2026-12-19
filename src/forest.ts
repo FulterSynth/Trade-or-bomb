@@ -3,7 +3,7 @@ import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './c
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
 import { BROADLEAF, FIR, hash, PALM, SIZES, SNOWY_FIR, type Tree, standing, treeCount, treesOn, unit, wheatTufts, wildLeft, wildSeeds, wildWheat } from './trees';
-import { type Grove, sizeOf, treeOfWood } from './grove';
+import { cutMask, type Grove, sizeOf, thirdsCut, treeOfWood } from './grove';
 import { reachIndex } from './gather';
 import { type Rock, ROCK_CORNERS, rockCount, rocksLeft, rocksOn } from './rocks';
 import { chunkId, WAY_R, wayAtCell, type WayChunks, wayTrees } from './ways';
@@ -39,6 +39,8 @@ export interface ForestHall {
   ways?: WayChunks | null;
   /** The trees its foresters planted (see grove.ts). */
   grove?: Grove | null;
+  /** Saplings taken from the wild trees of each cell of its reach (see grove.ts): thirds of their crowns cut off. */
+  cut?: Uint8Array | null;
 }
 
 interface TreeTile {
@@ -64,6 +66,11 @@ const LIGHTS: Record<number, string> = {
   [SNOWY_FIR]: '#f2f7f5',
 };
 const SHADOW = 'rgba(28, 52, 30, 0.2)';
+/** A trunk left where its crown was cut off (saplings taken, see grove.ts): its bark, and the light wood of the cut. */
+const BARK = '#6e4b2e';
+const CUT_FACE = '#d2ad74';
+/** A third of a crown, as an angle. */
+const THIRD = (2 * Math.PI) / 3;
 /** Boulders: grey stone, or sandstone (most of the desert's) (body, lit top, edge), and the shade they cast. */
 const ROCK_LOOKS = [
   { body: '#8f8a83', top: '#b6b1a8', edge: '#4c4843', dot: '#7c776f' },
@@ -81,6 +88,9 @@ class TreePainter {
   private lights: Path2D[] = [];
   private ears = new Path2D();
   private hearts = new Path2D();
+  private barks = new Path2D();
+  private faces = new Path2D();
+  private piths = new Path2D();
   private rockShadow = new Path2D();
   private rockBodies = [new Path2D(), new Path2D()];
   private rockTops = [new Path2D(), new Path2D()];
@@ -97,9 +107,18 @@ class TreePainter {
     return !this.any;
   }
 
-  /** A tree with its middle at (x, y) and crown radius r, in device pixels; `px` is the radius' size on screen deciding how much detail. */
-  add(t: Tree, x: number, y: number, r: number): void {
+  /**
+   * A tree with its middle at (x, y) and crown radius r, in device pixels;
+   * `px` is the radius' size on screen deciding how much detail. `cut`: the
+   * thirds of its crown cut off with saplings taken (bit j, see cutMask),
+   * where its trunk shows; with all three, the bare trunk alone.
+   */
+  add(t: Tree, x: number, y: number, r: number, cut = 0): void {
     this.any = true;
+    if (cut) {
+      this.cutTree(t, x, y, r, cut);
+      return;
+    }
     const crown = this.crowns[t.kind * 3 + t.shade];
     const light = this.lights[t.kind];
     const detail = r >= 4.5;
@@ -142,6 +161,68 @@ class TreePainter {
         circle(light, x, y, 0.16 * r);
         break;
       }
+    }
+  }
+
+  /**
+   * A tree with thirds of its crown cut off (bit j of `cut`: the third round
+   * its turn + j·120°): the rest of the crown as it was, cut straight to the
+   * middle, where the trunk shows, sawn off, its light wood up.
+   */
+  private cutTree(t: Tree, x: number, y: number, r: number, cut: number): void {
+    const crown = this.crowns[t.kind * 3 + t.shade];
+    const light = this.lights[t.kind];
+    // The thirds start half a lobe before the turn, so a broadleaf's lobes (two a third) and a palm's fronds keep whole.
+    const base = t.turn - Math.PI / 6;
+    const kept = (a: number) => {
+      const j = Math.floor((((a - base) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) / THIRD) % 3;
+      return !(cut & (1 << j));
+    };
+    const pies = (path: Path2D, cx: number, cy: number, radius: number) => {
+      for (let j = 0; j < 3; j++) if (!(cut & (1 << j))) pie(path, cx, cy, radius, base + j * THIRD, base + (j + 1) * THIRD);
+    };
+    const bare = (cut & 7) === 7;
+    const trunk = (t.kind === PALM ? 0.15 : 0.19) * r * (bare ? 1.35 : 1);
+    if (bare) circle(this.shadow, x + 0.2 * r, y + 0.26 * r, trunk * 1.2);
+    else pies(this.shadow, x + 0.2 * r, y + 0.26 * r, r * (t.kind === PALM ? 0.8 : 0.95));
+    if (!bare) {
+      if (r < 4.5) {
+        pies(crown, x, y, t.kind === PALM ? 0.85 * r : r);
+        if (r >= 2.5 && t.kind === BROADLEAF) pies(light, x - 0.28 * r, y - 0.3 * r, 0.4 * r);
+      } else {
+        switch (t.kind) {
+          case BROADLEAF: {
+            pies(crown, x, y, 0.72 * r);
+            for (let k = 0; k < 6; k++) {
+              const a = t.turn + (k * Math.PI) / 3;
+              if (kept(a)) circle(crown, x + Math.cos(a) * 0.6 * r, y + Math.sin(a) * 0.6 * r, 0.4 * r);
+            }
+            pies(light, x - 0.24 * r, y - 0.28 * r, 0.42 * r);
+            break;
+          }
+          case FIR:
+          case SNOWY_FIR: {
+            const snow = t.kind === SNOWY_FIR;
+            spokes(crown, x, y, r, 0.66 * r, 7, t.turn, kept);
+            spokes(light, x, y, (snow ? 0.74 : 0.58) * r, (snow ? 0.46 : 0.36) * r, 7, t.turn + Math.PI / 7, kept);
+            break;
+          }
+          case PALM: {
+            const fronds = 7;
+            for (let k = 0; k < fronds; k++) {
+              const a = t.turn + (k * 2 * Math.PI) / fronds;
+              if (kept(a)) frond(crown, x, y, r, 0.36 * r, a);
+            }
+            break;
+          }
+        }
+      }
+    }
+    // The trunk, sawn off: bark round the light wood of the cut.
+    circle(this.barks, x, y, trunk);
+    if (trunk >= 1.6) {
+      circle(this.faces, x - 0.08 * trunk, y - 0.1 * trunk, 0.72 * trunk);
+      if (trunk >= 4) circle(this.piths, x - 0.08 * trunk, y - 0.1 * trunk, 0.16 * trunk);
     }
   }
 
@@ -210,13 +291,19 @@ class TreePainter {
       ctx.fillStyle = LIGHTS[kind];
       ctx.fill(this.lights[kind]);
     }
+    ctx.fillStyle = BARK;
+    ctx.fill(this.barks);
+    ctx.fillStyle = CUT_FACE;
+    ctx.fill(this.faces);
+    ctx.fillStyle = BARK;
+    ctx.fill(this.piths);
   }
 }
 
-/** A few trees drawn straight onto a canvas, as on the map (pictures in windows): each at its middle, with its crown's radius, in pixels. */
-export function drawTrees(ctx: CanvasRenderingContext2D, trees: Tree[]): void {
+/** A few trees drawn straight onto a canvas, as on the map (pictures in windows): each at its middle, with its crown's radius, in pixels; `cuts`, the thirds of each one's crown cut off (see cutMask). */
+export function drawTrees(ctx: CanvasRenderingContext2D, trees: Tree[], cuts?: number[]): void {
   const painter = new TreePainter();
-  for (const t of trees) painter.add(t, t.x, t.y, t.r);
+  trees.forEach((t, k) => painter.add(t, t.x, t.y, t.r, cuts?.[k] ?? 0));
   painter.fill(ctx);
 }
 
@@ -234,6 +321,28 @@ function outline(path: Path2D, rock: Rock, x: number, y: number, r: number): voi
     else path.moveTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
   }
   path.closePath();
+}
+
+/** A slice of a disc round (x, y), radius r, from angle a0 to a1. */
+function pie(path: Path2D, x: number, y: number, r: number, a0: number, a1: number): void {
+  path.moveTo(x, y);
+  path.arc(x, y, r, a0, a1);
+  path.closePath();
+}
+
+/** The points of a star (see star) that `kept` keeps, each from the middle: what is left of a fir with thirds of its crown cut off. */
+function spokes(path: Path2D, x: number, y: number, outer: number, inner: number, points: number, turn: number, kept: (a: number) => boolean): void {
+  for (let k = 0; k < points; k++) {
+    const a = turn + (k * 2 * Math.PI) / points;
+    if (!kept(a)) continue;
+    const b0 = a - Math.PI / points;
+    const b1 = a + Math.PI / points;
+    path.moveTo(x, y);
+    path.lineTo(x + Math.cos(b0) * inner, y + Math.sin(b0) * inner);
+    path.lineTo(x + Math.cos(a) * outer, y + Math.sin(a) * outer);
+    path.lineTo(x + Math.cos(b1) * inner, y + Math.sin(b1) * inner);
+    path.closePath();
+  }
 }
 
 function star(path: Path2D, x: number, y: number, outer: number, inner: number, points: number, turn: number): void {
@@ -393,7 +502,7 @@ export class TreeLayer {
     const ids = corners.filter((id, k) => corners.indexOf(id) === k);
     for (const hall of halls) {
       let near = Math.abs(wrapDx(hall.col - (col0 + mid))) <= reach && Math.abs(hall.row - (row0 + mid)) <= reach;
-      if (near) deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled, hall.mined ?? null, hall.grove ?? null);
+      if (near) deps.push(hall.key, hall.col, hall.row, hall.zones, hall.felled, hall.mined ?? null, hall.grove ?? null, hall.cut ?? null);
       const ways = hall.ways;
       if (!ways) continue;
       for (const id of ids) {
@@ -435,6 +544,8 @@ export class TreeLayer {
         /** A tree the country's foresters planted there: its wood and how far it has grown. */
         let plantedWood = 0;
         let plantedGrowth = 0;
+        /** Saplings taken from the trees there (see grove.ts): thirds of their crowns cut off, from the first tree on. */
+        let cutN = 0;
         for (let k = 0; k < near.length; k++) {
           const hall = near[k];
           const dc = wrapDx(col - hall.col);
@@ -446,6 +557,7 @@ export class TreeLayer {
           // Wild wheat goes where a country marks anything, and under its town hall; boulders too, and off the ground cleared round it.
           zoned = (Math.abs(dc) <= 1 && Math.abs(dr) <= 1) || (hall.zones !== null && hall.zones[i] !== 0);
           stones = rocksLeft(rocks, dc, dr, hall.zones !== null && hall.zones[i] !== 0, hall.mined ? hall.mined[i] : 0);
+          cutN = hall.cut ? hall.cut[i] : 0;
           if (hall.grove?.wood[i] && !(hall.zones !== null && hall.zones[i] !== 0)) {
             plantedWood = hall.grove.wood[i];
             plantedGrowth = hall.grove.growth[i];
@@ -463,9 +575,10 @@ export class TreeLayer {
             stones = 0;
             continue;
           }
-          if (!hall.felled && !hall.mined) continue;
+          if (!hall.felled && !hall.mined && !hall.cut) continue;
           const g = reachIndex(wrapDx(col - hall.col), r - hall.row);
           if (g < 0) continue;
+          if (hall.cut) cutN = Math.max(cutN, hall.cut[g] ?? 0);
           if (hall.felled) {
             count = Math.min(count, Math.max(0, grown - (hall.felled[g] ?? 0)));
             tufts = Math.min(tufts, wildLeft(seeds, grown, hall.felled[g] ?? 0));
@@ -502,7 +615,8 @@ export class TreeLayer {
         const k = treesOn(col, r, byte, grown, count, trees);
         for (let j = 0; j < k; j++) {
           const t = trees[j];
-          painter.add(t, (c - col0 + t.x) * scale, (r - row0 + t.y) * scale, t.r * scale);
+          const cut = cutN ? cutMask(col, r, j, thirdsCut(cutN, j, k)) : 0;
+          painter.add(t, (c - col0 + t.x) * scale, (r - row0 + t.y) * scale, t.r * scale, cut);
         }
       }
     }

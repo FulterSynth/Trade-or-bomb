@@ -190,7 +190,9 @@ check('Planted trees are a string of the square', (await write(a, plantedOfA('1a
 check('A digs saplings', (await write(a, dugOfA(square('1')))).status === 200);
 check('Many saplings at once after time away, past the border too', (await write(a, dugOfA(square('4321') + '1'.repeat(OUT_CELLS)))).status === 200);
 check('Dug saplings do not come back', (await write(a, dugOfA(square('4320') + '1'.repeat(OUT_CELLS)))).status !== 200);
-check('At most four saplings a cell', (await write(a, dugOfA(square('5321') + '1'.repeat(OUT_CELLS)))).status !== 200);
+check('Three saplings a tree, up to twelve a cell', (await write(a, dugOfA(square('c321') + '1'.repeat(OUT_CELLS)))).status === 200);
+check('Saplings taken do not come back, past nine either', (await write(a, dugOfA(square('b321') + '1'.repeat(OUT_CELLS)))).status !== 200);
+check('At most twelve saplings a cell', (await write(a, dugOfA(square('d321') + '1'.repeat(OUT_CELLS)))).status !== 200);
 check('A fells a planted tree and plants again', (await write(a, plantedOfA(square('10u')))).status === 200);
 check('Nothing else is kept in the grove', (await write(a, { [`grove/${a.uid}/27_11/x`]: 'a' })).status !== 200);
 check('The grove of a hall is not a string', (await write(a, groveOfA('1'))).status !== 200);
@@ -295,6 +297,7 @@ check('Signed-out visitors cannot read the things', (await read(null, 'items')).
 check('Players can see that logs of every wood are kept', (await read(a, 'features/woods')).status === 200);
 check('Players can see that cells of several kinds of things are kept', (await read(a, 'features/mixed')).status === 200);
 check('Players can see that the town hall steward is kept', (await read(a, 'features/steward')).status === 200);
+check('Players can see that three saplings a tree are kept', (await read(a, 'features/saplings')).status === 200);
 check('Nobody can write that either', (await write(a, { 'features/mixed': true })).status !== 200);
 check('Signed-out visitors cannot read the features', (await read(null, 'features/woods')).status !== 200);
 check('Nobody can write the features', (await write(a, { 'features/woods': true })).status !== 200);
@@ -316,7 +319,8 @@ check('A marks trees and wild wheat to gather', (await write(a, gatherOfA(square
 check('Players can read the marks to gather', typeof (await read(b, `gather/${a.uid}/27_11`)).body === 'string');
 check('A marks boulders to gather', (await write(a, gatherOfA(square('0').slice(0, -3) + '412'))).status === 200);
 check('A marks things lying in their ruins to fetch', (await write(a, gatherOfA(square('0').slice(0, -3) + '512'))).status === 200);
-check('Only logs, seed, stone and things in ruins are gathered', (await write(a, gatherOfA(square('0').slice(0, -1) + '3'))).status !== 200);
+check('A marks trees to take saplings from', (await write(a, gatherOfA(square('0').slice(0, -3) + '312'))).status === 200);
+check('Only logs, seed, saplings, stone and things in ruins are gathered', (await write(a, gatherOfA(square('0').slice(0, -1) + '6'))).status !== 200);
 check('Marks to gather are a string of the square', (await write(a, gatherOfA('12'))).status !== 200);
 check('A marks trees past the border to gather', (await write(a, gatherOfA(square('1') + '0'.repeat(OUT_CELLS - 1) + '1'))).status === 200);
 check('Marks past the border are a string of them all', (await write(a, gatherOfA(square('1') + '1'))).status !== 200);

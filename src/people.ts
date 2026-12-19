@@ -30,7 +30,7 @@ import {
   unitsOf,
 } from './crops';
 import { accepts, amountOn, decodeItems, FISH, FOODS, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
-import { copyGrove, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, noGrove, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
+import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
   censusOf,
@@ -89,7 +89,7 @@ import {
 } from './routes';
 import type { Looks } from './looks';
 import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan, woodOfLogs } from './sites';
-import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, WAY_TO_REACH } from './gather';
+import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, SAPLINGS_MARK, WAY_TO_REACH } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
@@ -530,6 +530,8 @@ export interface TownData {
   grove?: Grove | null;
   /** Saplings dug from the wild trees on each cell of the hall's reach: undefined where the server keeps none (none are dug then), null when none were. */
   dug?: Uint8Array | null;
+  /** Whether the server keeps three saplings a tree (up to 12 a cell, the rules have features/saplings): without it no more than 4 a cell are taken. */
+  saplings?: boolean;
   /** Workers wanted in each working building's slots, by its north-west cell. */
   staff?: Map<number, number> | null;
   /** Who was born when (see folk.ts): undefined where the server keeps none (nobody is born or dies then), null when none is kept yet. */
@@ -1443,15 +1445,15 @@ export class Town {
     return cut && this.digCuts.has(i) ? Math.max(dug, cut.base + cut.n) : dug;
   }
 
-  /** Saplings left to dig on a cell of the hall's reach: one a wild tree standing there (none while the server keeps no grove). */
+  /** Saplings left to take on a cell of the hall's reach: three a wild tree standing there, a third of its crown each (none while the server keeps no grove). */
   saplingsAt(i: number): number {
-    return this.groveOn ? saplingsLeft(this.treesAt(i), this.dugAt(i)) : 0;
+    return this.groveOn ? saplingsLeft(this.treesAt(i), this.dugAt(i), this.data.saplings ? MAX_CUT : OLD_MAX_CUT) : 0;
   }
 
-  /** The sapling dug next on a cell: of the wood of the tree it is dug under (they are dug from the first tree on, and felled from the last). */
+  /** The sapling taken next on a cell: of the wood of the tree it is cut from (they are cut from the first tree on, three each, and felled from the last). */
   private nextSapling(i: number): number {
     const [dc, dr] = reachAt(i);
-    return saplingOf(woodIndex(this.woodOf(dc, dr, this.dugAt(i))));
+    return saplingOf(woodIndex(this.woodOf(dc, dr, cutTree(this.dugAt(i)))));
   }
 
   /** A sapling dug on a cell: counted here at once, until the database has it; which it is. */
@@ -2419,6 +2421,7 @@ export class Town {
       looks: this.data.looks ? this.data.looks.slice() : null,
       grove: this.groveOn ? copyGrove(this.grove) : undefined,
       dug: this.groveOn ? this.awayDug() : undefined,
+      saplings: this.data.saplings === true,
       folk: this.folkOn && this.folk ? copyFolk(this.folk) : undefined,
       key: this.hall.key,
       start: from,
@@ -2488,6 +2491,7 @@ export class Town {
         looks: this.data.looks ?? null,
         grove: this.groveOn ? this.grove : undefined,
         dug: this.groveOn ? this.awayDug() : undefined,
+        saplings: this.data.saplings === true,
         folk: this.folkOn && this.folk ? this.folk : undefined,
         key: this.hall.key,
         start: from,
@@ -3507,9 +3511,10 @@ export class Town {
           if (this.digs.get(d.cell) === p.id) this.digs.delete(d.cell);
           this.think(p);
         } else if (this.clock >= d.until) {
-          // A sapling from under a wild tree, which stands on: they take it to plant by the sawmill.
+          // A sapling cut from a wild tree, a third of its crown with it: a forester takes it to plant by the sawmill, a gatherer puts it down for the carriers.
           this.digs.delete(d.cell);
           p.load = this.digUp(d.cell);
+          if (this.marks?.[d.cell] === SAPLINGS_MARK && this.saplingsAt(d.cell) <= 0) this.markDone(d.cell);
           this.think(p);
         }
         break;
@@ -4675,7 +4680,9 @@ export class Town {
     marks[i] =
       marks[i] === SALVAGE
         ? gatherKindOf(this.treesAt(i), this.canMine ? this.rocksAt(i) : 0, wild)
-        : marks[i] === LOG
+        : marks[i] === SAPLINGS_MARK
+          ? 0
+          : marks[i] === LOG
           ? gatherKindOf(0, this.canMine ? this.rocksAt(i) : 0, wild)
           : marks[i] === STONE
             ? gatherKindOf(0, 0, wild)
@@ -4693,7 +4700,9 @@ export class Town {
       const done =
         kind === SALVAGE
           ? lootOn(this.loot, i) <= 0 && !this.salvages.has(i)
-          : kind === LOG
+          : kind === SAPLINGS_MARK
+            ? this.saplingsAt(i) <= 0 && !this.digs.has(i)
+            : kind === LOG
             ? this.treesAt(i) <= 0 && !this.chops.has(i)
             : kind === STONE
               ? this.canMine && this.rocksAt(i) <= 0 && !this.mines.has(i)
@@ -4737,6 +4746,10 @@ export class Town {
       } else if (kind === SALVAGE) {
         const by = this.salvages.get(i);
         if (lootOn(this.loot, i) <= 0 || (by !== undefined && by !== p.id)) continue;
+      } else if (kind === SAPLINGS_MARK) {
+        const by = this.digs.get(i);
+        if (this.saplingsAt(i) <= 0 || (by !== undefined && by !== p.id)) continue;
+        begun = this.dugAt(i) > 0;
       } else if (kind !== SEED || this.gathers.has(i) || !this.wildAt(i)) continue;
       const [mx, my] = reachMiddle(i);
       let d = Math.hypot(mx - p.x, my - p.y);
@@ -4752,11 +4765,19 @@ export class Town {
     if (best < 0) return false;
     p.patch = best;
     const kind = marks[best];
-    const claims = kind === LOG ? this.chops : kind === STONE ? this.mines : kind === SALVAGE ? this.salvages : this.gathers;
+    const claims = kind === LOG ? this.chops : kind === STONE ? this.mines : kind === SALVAGE ? this.salvages : kind === SAPLINGS_MARK ? this.digs : this.gathers;
     claims.set(best, p.id);
     // Past the border too: they walk out, and carry what they get home.
     const then: Then =
-      kind === LOG ? { kind: 'chop', cell: best } : kind === STONE ? { kind: 'mine', cell: best } : kind === SALVAGE ? { kind: 'salvage', cell: best } : { kind: 'gather', cell: best };
+      kind === LOG
+        ? { kind: 'chop', cell: best }
+        : kind === STONE
+          ? { kind: 'mine', cell: best }
+          : kind === SALVAGE
+            ? { kind: 'salvage', cell: best }
+            : kind === SAPLINGS_MARK
+              ? { kind: 'dig', cell: best }
+              : { kind: 'gather', cell: best };
     if (this.goTo(p, best, then)) return true;
     claims.delete(best);
     this.skipCells.set(best, this.clock + SKIP_SECONDS);
