@@ -2367,13 +2367,13 @@ export class GameUi {
       const n = use.count[kind] ?? 0;
       return n && room ? `<span style="width:${((100 * n) / room).toFixed(1)}%;background:${ITEM_LOOKS[kind].color}"></span>` : '';
     }).join('');
-    // What it holds, as in Achikaps: a picture and a number for each kind there is, nothing for what is not.
+    // What it holds, as in Achikaps: a picture, its name and a number for each kind there is, nothing for what is not.
     const goods = KNOWN_ITEMS.filter((kind) => (use.count[kind] ?? 0) > 0)
       .map(
         (kind) =>
           `<span class="store-good" style="--job:${ITEM_LOOKS[kind].color}" title="${ITEM_TITLES[kind]}">` +
           `<span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>` +
-          `<b aria-label="${ITEM_TITLES[kind]}: ${use.count[kind]}">${use.count[kind]}</b></span>`,
+          `<span class="store-good-name">${ITEM_TITLES[kind]}</span><b>${use.count[kind]}</b></span>`,
       )
       .join('');
     const rows = [

@@ -2520,3 +2520,9 @@ body.cutscene .toast {
   padding: 8px 11px;
   font-size: 13px;
 }
+
+.store-good-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ui-muted);
+}
