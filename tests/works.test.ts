@@ -236,3 +236,46 @@ describe('ovens in a bakery of any size', () => {
     expect(one.staff.get(100)).toBe(1);
   });
 });
+
+describe('Building inside a workplace of any size', () => {
+  it('puts a door where the wall was tapped: at a cell, or between two', async () => {
+    const { doorNear } = await import('../src/buildings');
+    // A 3 × 2: a tap near the south wall of its middle cell, in the middle of the side.
+    expect(doorNear(3, 2, 1.5, 1.9)).toEqual({ side: 2, pos: undefined });
+    // On its west cell by the south wall: half a cell along.
+    expect(doorNear(3, 2, 0.45, 1.8)).toEqual({ side: 2, pos: 1 });
+    // Where its first two cells meet on the north wall: between them.
+    expect(doorNear(3, 2, 1.05, 0.1)).toEqual({ side: 0, pos: 2 });
+    // By the east wall of its lower cell (a 2-cell side: the middle is between the cells).
+    expect(doorNear(3, 2, 2.9, 1.5)).toEqual({ side: 1, pos: 3 });
+    expect(doorNear(3, 2, 2.9, 1.0)).toEqual({ side: 1, pos: undefined });
+  });
+
+  it('lets people in through the door where it was put', () => {
+    const b = { kind: 'bakery' as const, dc: 0, dr: 0, w: 3, h: 3, door: 2 };
+    expect(frontOf(b)[0]).toBeCloseTo(1.5);
+    expect(frontOf({ ...b, doorPos: 1 })[0]).toBeCloseTo(0.5);
+    expect(frontOf({ ...b, doorPos: 4 })[0]).toBeCloseTo(2);
+    expect(doorwayOf({ ...b, door: 1, doorPos: 5 })[1]).toBeCloseTo(2.5);
+    // A place that does not fit its side: the middle.
+    expect(frontOf({ ...b, w: 1, doorPos: 5 })[0]).toBeCloseTo(0.5);
+  });
+
+  it('reads doors and pens as kept', async () => {
+    const { pensOf } = await import('../src/stores');
+    const stores = decodeStores({ d: { a40: 4, a41: 9, a42: 0 }, o: { a40: 3 } });
+    expect([...(stores.doors ?? [])]).toEqual([[40, 4]]);
+    expect(pensOf({ kind: 'farm', anchor: 40, door: 2 }, stores.ovens)).toBe(3);
+    // The old farm has no pens, a bakery's mask is its ovens.
+    expect(pensOf({ kind: 'farm', anchor: 40 }, stores.ovens)).toBe(0);
+    expect(pensOf({ kind: 'bakery', anchor: 40, door: 2 }, stores.ovens)).toBe(0);
+  });
+
+  it('keeps a farm grain on its store cells', () => {
+    const grid = applyWork(null, hall, hall.col + 3, hall.row + 3, 2, 2, 2, () => 1, 'farm')!;
+    const farm = layoutOf(grid).buildings.find((b) => b.kind === 'farm')!;
+    expect(farm).toBeTruthy();
+    const built = { ...farm, planned: false };
+    expect(yardCells([built], new Map([[farm.anchor, 0b0011]])).get(farm.anchor)).toEqual(farm.cells.slice(0, 2));
+  });
+});

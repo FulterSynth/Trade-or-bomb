@@ -23,6 +23,44 @@ export interface Footprint {
   shore?: number;
   /** A mill or a bakery of any size: the side its door is on (0 north, 1 east, 2 south, 3 west); others have it to the south. */
   door?: number;
+  /** One of any size: where along that side its door is, in half cells from its west or north end (see StoreData.doors); none, in the middle. */
+  doorPos?: number;
+}
+
+/**
+ * How far along its side the door of a building of w × h cells with its
+ * door on side `door` is, in cells from the west or north end of that side:
+ * at `pos` half cells when that fits the side, else in the middle.
+ */
+export function doorAlong(w: number, h: number, door: number, pos?: number): number {
+  const len = door % 2 ? h : w;
+  return pos !== undefined && pos >= 1 && pos <= 2 * len - 1 ? pos / 2 : len / 2;
+}
+
+/**
+ * The door a tap at (fx, fy) puts on a building of w × h cells (in cells
+ * from its north-west corner): on the side nearest the tap, in the middle of
+ * the cell along it that was tapped or, near where two cells meet, between
+ * them. `pos` in half cells as for doorPos, undefined in the middle.
+ */
+export function doorNear(w: number, h: number, fx: number, fy: number): { side: number; pos: number | undefined } {
+  const away = [Math.abs(fy), Math.abs(w - fx), Math.abs(h - fy), Math.abs(fx)];
+  let side = 0;
+  for (let k = 1; k < 4; k++) if (away[k] < away[side]) side = k;
+  const len = side % 2 ? h : w;
+  const along = side % 2 ? fy : fx;
+  const pos = Math.max(1, Math.min(2 * len - 1, Math.round(along * 2)));
+  return { side, pos: pos === len ? undefined : pos };
+}
+
+/** Puts where the doors of a layout's working buildings of any size are (see StoreData.doors) on those buildings. */
+export function placeDoors(buildings: readonly { anchor: number; door?: number; doorPos?: number }[], doors: ReadonlyMap<number, number> | null | undefined): void {
+  for (const b of buildings) {
+    if (b.door === undefined) continue;
+    const pos = doors?.get(b.anchor);
+    if (pos === undefined) delete b.doorPos;
+    else b.doorPos = pos;
+  }
 }
 
 /** The walls of a mill or a bakery of any size (one with its door on a side of its own): a little in from the edges of its cells. */
@@ -30,8 +68,11 @@ export const workBox = (w: number, h: number): Box => ({ x: 0.1, y: 0.1, w: w - 
 
 /** Where the door of a building with its door on side `door` (0 north, 1 east, 2 south, 3 west) is: in the middle of that wall, `out` cells out from it (inward when less than 0). */
 function doorAt(b: Footprint, box: Box, door: number, out: number): Point {
-  const cx = b.dc + box.x + box.w / 2;
-  const cy = b.dr + box.y + box.h / 2;
+  // Along its wall: where it was put, kept a little in from the corners.
+  const along = doorAlong(b.w, b.h, door, b.doorPos);
+  const keep = 0.2;
+  const cx = b.dc + Math.max(box.x + keep, Math.min(box.x + box.w - keep, along));
+  const cy = b.dr + Math.max(box.y + keep, Math.min(box.y + box.h - keep, along));
   if (door === 0) return [cx, b.dr + box.y - out];
   if (door === 1) return [b.dc + box.x + box.w + out, cy];
   if (door === 3) return [b.dc + box.x - out, cy];

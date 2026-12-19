@@ -139,6 +139,8 @@ export class Game {
   worksReady = false;
   /** Whether the server keeps ovens in bakeries of any size (the rules have features/ovens, take stores/.../o and up to MAX_SLOTS workers in staff): until then none can be marked. */
   ovensReady = false;
+  /** Whether the server keeps where along its wall the door of a working building of any size is (the rules have features/doors and take stores/.../d): until then doors stay in the middle of their side. */
+  doorsReady = false;
   /** Whether the server keeps working buildings tied to a warehouse (the rules have features/bind, and take stores/.../b): until then none can be tied. */
   bindReady = false;
   /** Whether the server keeps the town hall steward in countries/.../jobs (the rules have features/steward). */
@@ -912,11 +914,17 @@ export class Game {
       const built = new Set(layoutOf(grid).buildings.filter((b) => b.door !== undefined && !b.planned).map((b) => b.anchor));
       for (const anchor of yards.keys()) if (!built.has(anchor)) changes[`${base}/w/a${anchor}`] = null;
     }
-    // Ovens of bakeries and millstones of mills no longer there go with them too.
+    // Ovens of bakeries, millstones of mills and pens of farms no longer there go with them too.
     const ovens = this.storesOf(hall)?.ovens;
     if (ovens?.size) {
-      const built = new Set(layoutOf(grid).buildings.filter((b) => (b.kind === 'bakery' || b.kind === 'mill') && b.door !== undefined && !b.planned).map((b) => b.anchor));
+      const built = new Set(layoutOf(grid).buildings.filter((b) => (b.kind === 'bakery' || b.kind === 'mill' || b.kind === 'farm') && b.door !== undefined && !b.planned).map((b) => b.anchor));
       for (const anchor of ovens.keys()) if (!built.has(anchor)) changes[`${base}/o/a${anchor}`] = null;
+    }
+    // So does where the door of one no longer there was (one only planned keeps it).
+    const doors = this.storesOf(hall)?.doors;
+    if (doors?.size) {
+      const standing = new Set(layoutOf(grid).buildings.filter((b) => b.door !== undefined).map((b) => b.anchor));
+      for (const anchor of doors.keys()) if (!standing.has(anchor)) changes[`${base}/d/a${anchor}`] = null;
     }
     await update(ref(db), changes);
   }
@@ -936,9 +944,10 @@ export class Game {
    * Marks the cells of one of the player's bakeries of any size: `yard` for
    * what it makes (see setYard) and `ovens` where its workers bake (see
    * StoreData.ovens), together; 0 for none. Fewer ovens than workers wanted
-   * there brings the workers wanted down to match.
+   * there brings the workers wanted down to match (unless not `staffed`: a
+   * farm's pens, kept in the same place, take no workers).
    */
-  async setBakeryCells(hall: Hall, anchor: number, yard: number, ovens: number): Promise<void> {
+  async setBakeryCells(hall: Hall, anchor: number, yard: number, ovens: number, staffed = true): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
     const base = `stores/${user.uid}/${hall.key}`;
@@ -946,8 +955,23 @@ export class Game {
     const want = this.staffOf(hall).get(anchor);
     let n = 0;
     for (let m = ovens; m; m &= m - 1) n++;
-    if (want !== undefined && want > (ovens ? n : SLOTS)) changes[`staff/${user.uid}/${hall.key}/${staffKey(anchor)}`] = ovens ? n : SLOTS;
+    if (staffed && want !== undefined && want > (ovens ? n : SLOTS)) changes[`staff/${user.uid}/${hall.key}/${staffKey(anchor)}`] = ovens ? n : SLOTS;
     await update(ref(db), changes);
+  }
+
+  /**
+   * Puts the door of one of the player's working buildings of any size (by
+   * its north-west cell) on side `side`, `pos` half cells along it (see
+   * StoreData.doors; undefined, in the middle). `grid`: the zones with its
+   * anchor turned to that side, when the side changes.
+   */
+  async setDoor(hall: Hall, anchor: number, grid: ZoneGrid | null, pos: number | undefined): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    const changes: Record<string, unknown> = {};
+    if (grid) changes[`zones/${user.uid}/${hall.key}`] = encodeZones(grid);
+    if (this.doorsReady) changes[`stores/${user.uid}/${hall.key}/d/a${anchor}`] = pos ?? null;
+    if (Object.keys(changes).length) await update(ref(db), changes);
   }
 
   /**
@@ -1158,6 +1182,7 @@ export class Game {
     this.portReady = false;
     this.worksReady = false;
     this.ovensReady = false;
+    this.doorsReady = false;
     this.bindReady = false;
     this.stewardReady = false;
     this.saplingsReady = false;
@@ -1427,6 +1452,21 @@ export class Game {
           console.warn('Ovens are not available:', error);
           if (this.user === user) {
             this.ovensReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep where doors stand along their walls (stores/.../d).
+        ref(db, 'features/doors'),
+        () => {
+          this.doorsReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Doors off the middle are not available:', error);
+          if (this.user === user) {
+            this.doorsReady = false;
             this.emit();
           }
         },

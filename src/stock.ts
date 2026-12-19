@@ -44,7 +44,7 @@ export function yardCells(buildings: readonly Building[], yards: ReadonlyMap<num
   const out = new Map<number, number[]>();
   if (!yards?.size) return out;
   for (const b of buildings) {
-    if (b.door === undefined || b.planned || (b.kind !== 'mill' && b.kind !== 'bakery')) continue;
+    if (b.door === undefined || b.planned || (b.kind !== 'mill' && b.kind !== 'bakery' && b.kind !== 'farm')) continue;
     const mask = yards.get(b.anchor) ?? 0;
     const all = (1 << (b.w * b.h)) - 1;
     if (!(mask & all) || (mask & all) === all) continue;

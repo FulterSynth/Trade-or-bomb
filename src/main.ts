@@ -421,6 +421,7 @@ async function main(): Promise<void> {
 
   const view: MapView = {
     zoom: () => camera.zoom,
+    worldAt: (x, y) => camera.screenToWorld(x, y),
     refresh() {
       updateInfo();
       requestFrame();
@@ -487,7 +488,7 @@ async function main(): Promise<void> {
     selecting: () => ui.zoning,
     select(phase, x, y) {
       const cell = cellUnder(x, y);
-      if (phase === 'start') ui.zoneStart(cell);
+      if (phase === 'start') ui.zoneStart(cell, x, y);
       else if (phase === 'move') ui.zoneMove(cell);
       else if (phase === 'end') {
         ui.zoneMove(cell);

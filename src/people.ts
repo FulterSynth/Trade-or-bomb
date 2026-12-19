@@ -8,6 +8,7 @@ import {
   HALL_BOX,
   hallSpot,
   type Rect,
+  placeDoors,
   roomOf,
   spotIn,
   workSpot,
@@ -973,10 +974,13 @@ export class Town {
       this.takeShared(data.roads ?? null);
     }
     const land = landVersion !== this.landVersion || (data.land ?? null) !== (before.land ?? null);
-    const zonesChanged = data.zones !== before.zones || land;
+    // A door moved along its wall: people go in elsewhere and the cell kept clear before it changes, as when the zones change.
+    const doorsMoved = data.stores !== this.storesSeen && !sameDoors(this.storesSeen?.doors, data.stores?.doors);
+    const zonesChanged = data.zones !== before.zones || land || doorsMoved;
     if (zonesChanged || data.stores !== this.storesSeen) {
       this.storesSeen = data.stores;
       const stores = data.stores ?? NO_STORES;
+      placeDoors(layoutOf(data.zones).buildings, stores.doors);
       this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas, stores.binds, layoutOf(data.zones).buildings, stores.yards ?? null);
     }
     if ((data.mined ?? null) !== (before.mined ?? null)) this.takeMined();
@@ -2421,7 +2425,7 @@ export class Town {
       crops: copyCrops(this.crops),
       fert: this.fert.slice(),
       wild: this.awayWild(),
-      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...this.stock.yardMasks.entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()] },
+      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...this.stock.yardMasks.entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()], doors: [...(this.data.stores?.doors ?? new Map()).entries()] },
       gather: this.marks ? this.marks.slice() : null,
       loot: this.loot ? copyLoot(this.loot) : null,
       ways,
@@ -2489,7 +2493,7 @@ export class Town {
         crops: this.crops,
         fert: this.fert,
         wild: this.awayWild(),
-        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.stock.yardMasks, ovens: this.data.stores?.ovens },
+        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.stock.yardMasks, ovens: this.data.stores?.ovens, doors: this.data.stores?.doors },
         gather: this.marks,
         loot: this.loot,
         ways,
@@ -5555,6 +5559,13 @@ export class Sim {
 
 /** People a home has room for (one a cell). */
 const homeRoomOf = (b: Building) => b.w * b.h;
+
+/** Whether two halls' doors (see StoreData.doors) stand in the same places. */
+function sameDoors(a: ReadonlyMap<number, number> | null | undefined, b: ReadonlyMap<number, number> | null | undefined): boolean {
+  if ((a?.size ?? 0) !== (b?.size ?? 0)) return false;
+  for (const [k, v] of a ?? []) if (b?.get(k) !== v) return false;
+  return true;
+}
 
 /** A kept state of the right form, with numbers in range (it comes from the browser's storage). */
 function validState(s: TownState): boolean {
