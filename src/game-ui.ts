@@ -2248,7 +2248,7 @@ export class GameUi {
    */
   private showYard(hall: Hall, b: Building, ovens = false): void {
     if (!(ovens ? this.game.ovensReady : this.game.worksReady)) {
-      this.toast(`${ovens ? 'Печі' : 'Склад продукції'} поки не позначити: сервер гри ще не оновлено.`, true);
+      this.toast(`${ovens ? (b.kind === 'mill' ? 'Жорна' : 'Печі') : 'Склад продукції'} поки не позначити: сервер гри ще не оновлено.`, true);
       return;
     }
     this.closePlace();
@@ -2289,7 +2289,7 @@ export class GameUi {
     const name = b.kind === 'mill' ? 'млина' : 'пекарні';
     const marking = it.marking;
     if (k < 0) {
-      this.toast(marking === 'ovens' ? 'Натискайте на клітинки самої пекарні: там стануть печі.' : `Натискайте на клітинки самого ${name}: вони стануть складом продукції.`, true);
+      this.toast(marking === 'ovens' ? (b.kind === 'mill' ? 'Натискайте на клітинки самого млина: там стануть жорна.' : 'Натискайте на клітинки самої пекарні: там стануть печі.') : `Натискайте на клітинки самого ${name}: вони стануть складом продукції.`, true);
       return;
     }
     const all = (1 << b.cells.length) - 1;
@@ -2308,7 +2308,7 @@ export class GameUi {
       }
       if (yard & bit) oven &= ~bit;
     }
-    const save = b.kind === 'bakery' && this.game.ovensReady ? this.game.setBakeryCells(hall, b.anchor, yard, oven) : this.game.setYard(hall, b.anchor, yard);
+    const save = (b.kind === 'bakery' || b.kind === 'mill') && this.game.ovensReady ? this.game.setBakeryCells(hall, b.anchor, yard, oven) : this.game.setYard(hall, b.anchor, yard);
     save.then(
       () => {
         this.updateBanner();
@@ -2316,21 +2316,27 @@ export class GameUi {
       },
       (error) => {
         console.error(error);
-        this.toast(`Сервер не зберіг ${marking === 'ovens' ? 'печі' : 'склад продукції'}: правила бази ще не оновлено.`, true);
+        this.toast(`Сервер не зберіг ${marking === 'ovens' ? (b.kind === 'mill' ? 'жорна' : 'печі') : 'склад продукції'}: правила бази ще не оновлено.`, true);
       },
     );
   }
 
-  /** The window's row about the ovens of a bakery of any size: a worker bakes at each, and a chimney goes up above it. */
+  /** The window's row about the ovens of a bakery of any size (the millstones of a mill): a worker at each, and a chimney (a tower with sails) above it. */
   private ovenRow(hall: Hall, b: Building, mine: boolean): string {
     const n = cellCount(ovensOf(b, this.game.storesOf(hall)?.ovens));
-    const text = n
-      ? `${n} ${n === 1 ? 'піч' : n < 5 ? 'печі' : 'печей'}: біля кожної працює один пекар, над нею на даху димар. Робітників тут стільки, скільки печей.`
-      : `Печей не позначено: працюють до ${SLOTS} пекарів, як раніше. Позначте клітинки, де стоятимуть печі: біля кожної працюватиме пекар, а над нею на даху буде димар.`;
-    const button = mine ? '<button type="button" class="button secondary place-action" data-act="ovens">Печі</button>' : '';
+    const mill = b.kind === 'mill';
+    const text = mill
+      ? n
+        ? `${n} ${n < 5 ? 'жорна' : 'жорен'}: біля кожних працює один мірошник, над ними вежа з лопатями. Робітників тут стільки, скільки жорен.`
+        : `Жорен не позначено: працюють до ${SLOTS} мірошників, як раніше. Позначте клітинки, де стоятимуть жорна: біля кожних працюватиме мірошник, а над ними буде вежа з лопатями.`
+      : n
+        ? `${n} ${n === 1 ? 'піч' : n < 5 ? 'печі' : 'печей'}: біля кожної працює один пекар, над нею на даху димар. Робітників тут стільки, скільки печей.`
+        : `Печей не позначено: працюють до ${SLOTS} пекарів, як раніше. Позначте клітинки, де стоятимуть печі: біля кожної працюватиме пекар, а над нею на даху буде димар.`;
+    const title = mill ? 'Жорна' : 'Печі';
+    const button = mine ? `<button type="button" class="button secondary place-action" data-act="ovens">${title}</button>` : '';
     return (
-      `<div class="place-row"><span class="job-icon" style="--job:${OVEN_COLOR}" aria-hidden="true">${ITEM_LOOKS[BREAD].icon}</span>` +
-      `<div class="place-text"><strong>Печі</strong><span>${text}</span></div>${button}</div>`
+      `<div class="place-row"><span class="job-icon" style="--job:${OVEN_COLOR}" aria-hidden="true">${ITEM_LOOKS[mill ? FLOUR : BREAD].icon}</span>` +
+      `<div class="place-text"><strong>${title}</strong><span>${text}</span></div>${button}</div>`
     );
   }
 
@@ -2479,7 +2485,7 @@ export class GameUi {
     } else {
       rows.push(this.slotsRow(hall, b, town, mine), ...this.bindRows(hall, b, mine));
       const area = '<button type="button" class="button secondary place-action" data-act="area">Межі роботи</button>';
-      if (shop) rows.push(...this.workshopRows(b, shop, town), ...(b.door !== undefined ? [this.yardRow(hall, b, mine)] : []), ...(b.kind === 'bakery' && b.door !== undefined && this.game.ovensReady ? [this.ovenRow(hall, b, mine)] : []));
+      if (shop) rows.push(...this.workshopRows(b, shop, town), ...(b.door !== undefined ? [this.yardRow(hall, b, mine)] : []), ...((b.kind === 'bakery' || b.kind === 'mill') && b.door !== undefined && this.game.ovensReady ? [this.ovenRow(hall, b, mine)] : []));
       else if (sawmill) {
         const trees = this.treesAround(hall, grid, b.anchor);
         const yard = town?.yardCount(b.anchor) ?? 0;
@@ -3669,7 +3675,9 @@ export class GameUi {
       const it = this.yardBuilding();
       const name = it?.b.kind === 'mill' ? 'млина' : 'пекарні';
       const n = it ? it.b.cells.filter((_, k) => it.mask & (1 << k)).length : 0;
-      if (it?.marking === 'ovens') {
+      if (it?.marking === 'ovens' && it.b.kind === 'mill') {
+        text = `Жорна: натискайте на клітинки млина, щоб поставити жорна (зараз ${cellCount(it.ovens)}). Біля кожних працюватиме мірошник, над ними буде вежа з лопатями. Натисніть ще раз, щоб прибрати.`;
+      } else if (it?.marking === 'ovens') {
         const ovens = cellCount(it.ovens);
         text = `Печі: натискайте на клітинки пекарні, щоб поставити піч (зараз ${ovens}). Біля кожної працюватиме пекар, над нею на даху буде димар. Натисніть ще раз, щоб прибрати.`;
       } else text = `Склад продукції: натискайте на клітинки ${name}, щоб позначити, куди робітники складатимуть зроблене (позначено ${n}). Натисніть ще раз, щоб зняти. Хоч одна клітинка лишається для роботи.`;
@@ -3893,7 +3901,7 @@ export class GameUi {
       const shop = isWorkshop(post.kind) ? post.kind : null;
       const name = `${shop ? SHOP_NAMES[shop].title : post.kind === 'farm' ? 'Ферма' : 'Лісопилка'} ${n}`;
       let dots = '';
-      const most = post.kind === 'bakery' ? slotsOf({ kind: post.kind, anchor: post.anchor, door: 0 }, this.game.storesOf(hall)?.ovens) : SLOTS;
+      const most = post.kind === 'bakery' || post.kind === 'mill' ? slotsOf({ kind: post.kind, anchor: post.anchor, door: 0 }, this.game.storesOf(hall)?.ovens) : SLOTS;
       for (let k = 0; k < most; k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : k < post.want ? 'waiting' : ''}"></span>`;
       const full = (post.kind === 'sawmill' || shop) && town?.yardFull(post.anchor);
       const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;

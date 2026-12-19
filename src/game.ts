@@ -912,10 +912,10 @@ export class Game {
       const built = new Set(layoutOf(grid).buildings.filter((b) => b.door !== undefined && !b.planned).map((b) => b.anchor));
       for (const anchor of yards.keys()) if (!built.has(anchor)) changes[`${base}/w/a${anchor}`] = null;
     }
-    // Ovens of bakeries no longer there go with them too.
+    // Ovens of bakeries and millstones of mills no longer there go with them too.
     const ovens = this.storesOf(hall)?.ovens;
     if (ovens?.size) {
-      const built = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'bakery' && b.door !== undefined && !b.planned).map((b) => b.anchor));
+      const built = new Set(layoutOf(grid).buildings.filter((b) => (b.kind === 'bakery' || b.kind === 'mill') && b.door !== undefined && !b.planned).map((b) => b.anchor));
       for (const anchor of ovens.keys()) if (!built.has(anchor)) changes[`${base}/o/a${anchor}`] = null;
     }
     await update(ref(db), changes);
