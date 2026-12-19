@@ -1540,7 +1540,7 @@ export class MapRenderer {
       const progress = b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1;
       const material = hall.looks && b.anchor < hall.looks.length ? hall.looks[b.anchor] : 0;
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, seed: cellHash(col, row) });
-      else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress, material });
+      else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress, material, door: b.door });
       else if (b.kind === 'sawmill') mills.push({ x, y, progress, material });
       else {
         // A mill's or a bakery's cells that hold what it makes: their ground shows as a warehouse's, within its walls.

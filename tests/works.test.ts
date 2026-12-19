@@ -165,3 +165,44 @@ describe('a mill that keeps its flour inside', () => {
     expect(totalOf(after.items, FLOUR)).toBe(6);
   });
 });
+
+describe('farms and fishing piers of any size', () => {
+  // Water (code 0) west of column 1000, flat land (code 1) from it east.
+  const code = (col: number) => (col < 1000 ? 0 : 1);
+
+  it('a farm takes 1 × 1 to 3 × 3 cells with its door on any side, and costs as the old 2 × 3 did', () => {
+    const zones = applyWork(null, hall, 1003, 501, 3, 1, 0, FLAT, 'farm')!;
+    expect(zones).not.toBeNull();
+    expect(decodeZones(encodeZones(zones))).toEqual(zones);
+    const [b] = layoutOf(zones).buildings;
+    expect(b).toMatchObject({ kind: 'farm', w: 3, h: 1, door: 0, planned: true });
+    expect(frontOf(b)[1]).toBeLessThan(b.dr + 0.1);
+    expect(costOf('farm', 2, 3)).toEqual([
+      [costOf('farm', 2, 3)[0][0], 4],
+      [costOf('farm', 2, 3)[1][0], 2],
+    ]);
+    expect(costOf('farm', 1, 1).reduce((n, [, k]) => n + k, 0)).toBe(1);
+    const site = planSites(zones, layoutOf(zones), 0, () => false, () => 0, 1).find((s) => s.kind === 'farm')!;
+    const [change] = siteChanges(zones, site);
+    expect(change.to).toBe(workAnchor('farm', true, 0));
+  });
+
+  it('a pier stands on water, one side made fast to the shore, and keeps that side as its shore', () => {
+    // Columns 997-999 are water; 1000 on is land. A pier 3 × 1 along the shore's normal, made fast on the east.
+    expect(applyWork(null, hall, 997, 505, 3, 1, 1, code, 'port')).not.toBeNull();
+    // Made fast on the west: open water there, so it does not fit.
+    expect(applyWork(null, hall, 997, 505, 3, 1, 3, code, 'port')).toBeNull();
+    // Not on land.
+    expect(applyWork(null, hall, 999, 505, 2, 1, 1, code, 'port')).toBeNull();
+    const zones = applyWork(null, hall, 998, 505, 2, 3, 1, code, 'port')!;
+    const [b] = layoutOf(zones).buildings;
+    expect(b).toMatchObject({ kind: 'port', w: 2, h: 3, shore: 1, planned: true });
+    expect(b.door).toBeUndefined();
+    // Its people stand on the pier, towards the shore, in front of the hut at its far (west) end.
+    const [fx] = frontOf(b);
+    expect(fx).toBeGreaterThan(b.dc + 0.9);
+    expect(fx).toBeLessThan(b.dc + b.w);
+    expect(costOf('port', 2, 4).reduce((n, [, k]) => n + k, 0)).toBe(8);
+    expect(costOf('port', 2, 3).reduce((n, [, k]) => n + k, 0)).toBe(6);
+  });
+});

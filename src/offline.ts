@@ -73,8 +73,6 @@ import {
   farmOf,
   FIELD_SOWN,
   FIELD_TO_SOW,
-  PORT,
-  SHORES,
   isWorkplace,
   isWorkshop,
   keepsTrees,
@@ -274,9 +272,12 @@ class WalkNet {
 
   rebuild(zones: ZoneGrid, flat: (i: number) => boolean, trees: (i: number) => number, door: number): void {
     this.fields.clear();
+    // A built port's pier is walked as a road, all its cells.
+    const layout = layoutOf(zones);
+    const pier = (i: number) => layout.at[i] >= 0 && layout.buildings[layout.at[i]].kind === 'port' && !layout.buildings[layout.at[i]].planned;
     for (let i = 0; i < ZONE_CELLS; i++) {
       const z = zones[i];
-      if (z === ROAD || (z >= PORT && z < PORT + SHORES)) this.step[i] = 1 / 1.12;
+      if (z === ROAD || pier(i)) this.step[i] = 1 / 1.12;
       else if (flat(i) || i === door || z > 0) this.step[i] = trees(i) > 0 ? 1 / 0.9 : 1;
       else this.step[i] = 0;
     }

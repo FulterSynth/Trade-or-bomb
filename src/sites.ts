@@ -77,19 +77,22 @@ export const COSTS: Record<WorkKind, [number, number][]> = {
  * material (see looks.ts) it takes as many things, all of that material.
  */
 export function costOf(kind: SiteKind, w: number, h: number, material = 0): [number, number][] {
-  const cost: [number, number][] = kind === 'home' ? [[WOOD, w * h]] : kind === 'mill' || kind === 'bakery' ? workCost(kind, w * h) : isWorkplace(kind) ? COSTS[kind] : [];
+  const cost: [number, number][] = kind === 'home' ? [[WOOD, w * h]] : kind === 'mill' || kind === 'bakery' || kind === 'farm' || kind === 'port' ? workCost(kind, w * h) : isWorkplace(kind) ? COSTS[kind] : [];
   const item = MATERIAL_ITEMS[material] ?? 0;
   if (!item || !cost.length) return cost;
   return [[item, cost.reduce((n, [, k]) => n + k, 0)]];
 }
 
 /**
- * What a mill or a bakery of `cells` cells takes: a thing a cell, as many
- * logs and stones as a 2 × 2 one takes for its four (a mill a log in four,
- * a bakery a log in two), and at least a log.
+ * What a mill, a bakery, a farm or a port of `cells` cells takes: a thing a
+ * cell, logs and stones in the same share as the old fixed size took them
+ * (a mill a log in four, a bakery a log in two, a farm two in three, a port
+ * three in four), and at least a log. A 2 × 2 mill or bakery, a 2 × 3 farm
+ * and a 2 × 4 port take what they always did.
  */
-function workCost(kind: 'mill' | 'bakery', cells: number): [number, number][] {
-  const logs = Math.max(1, Math.ceil(kind === 'mill' ? cells / 4 : cells / 2));
+const LOG_SHARE = { mill: 1 / 4, bakery: 1 / 2, farm: 2 / 3, port: 3 / 4 };
+function workCost(kind: 'mill' | 'bakery' | 'farm' | 'port', cells: number): [number, number][] {
+  const logs = Math.max(1, Math.ceil(cells * LOG_SHARE[kind] - 1e-9));
   const stones = cells - logs;
   return stones > 0 ? [[WOOD, logs], [ANY_STONE, stones]] : [[WOOD, logs]];
 }
@@ -226,6 +229,8 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
     case 'sow':
       return [{ index: site.anchor, from: FIELD_TO_SOW, to: FIELD_SOWN }];
     case 'farm':
+      // One of any size turns from planned to built by its anchor (see workAnchor), one of the old fixed size by its own kinds.
+      if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
       return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 2 }];
     case 'sawmill':
       return [{ index: site.anchor, from: SAWMILL_PLAN, to: SAWMILL }];
@@ -235,6 +240,7 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
       if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
       return site.kind === 'mill' ? [{ index: site.anchor, from: MILL_PLAN, to: MILL }] : [{ index: site.anchor, from: BAKERY_PLAN, to: BAKERY }];
     case 'port':
+      if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
       return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + PORT - PORT_PLAN }];
     case 'road':
       return [{ index: site.anchor, from: ROAD_PLAN, to: ROAD }];
