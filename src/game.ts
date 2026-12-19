@@ -707,7 +707,6 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall)) return;
     const changes: Record<string, unknown> = {};
-    if (after.changed.zones && this.zonesReady) changes[`zones/${hall.uid}/${hall.key}`] = encodeZones(after.zones);
     if (after.changed.felled && this.forestReady) changes[`forest/${hall.uid}/${hall.key}`] = encodeFelled(after.felled);
     if (after.changed.mined && this.stoneReady) changes[`stone/${hall.uid}/${hall.key}`] = encodeMined(after.mined);
     if (this.groveReady && after.changed.grove && after.grove) {
@@ -743,6 +742,34 @@ export class Game {
     if (this.clockReady) changes[`clock/${hall.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
     update(ref(db), changes).catch((error) => console.error(error));
+    if (after.changed.zones && this.zonesReady) this.saveZoneEdits(hall, after).catch((error) => console.error(error));
+  }
+
+  /**
+   * The zones as the time away left them, stored cell by cell over what the
+   * database holds now: a cell the player changed meanwhile (road drawn while
+   * the time away was being worked out, or from another device) keeps what
+   * they made of it.
+   */
+  private async saveZoneEdits(hall: Hall, after: CaughtUp): Promise<void> {
+    const edits = after.zoneEdits;
+    if (!edits) {
+      await set(ref(db, `zones/${hall.uid}/${hall.key}`), encodeZones(after.zones));
+      return;
+    }
+    if (!edits.length) return;
+    await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
+      const chars = (typeof text === 'string' && text.length === ZONE_CELLS ? text : encodeZones(new Uint8Array(ZONE_CELLS))).split('');
+      let changed = false;
+      for (const { index, from, to } of edits) {
+        if (chars[index] !== kindChar(from)) continue;
+        chars[index] = kindChar(to);
+        changed = true;
+      }
+      if (!changed) return undefined;
+      const out = chars.join('');
+      return /[^0]/.test(out) ? out : null;
+    });
   }
 
   /** Sets how many workers one of the player's working buildings wants (0 to SLOTS). */

@@ -7,6 +7,7 @@ import { type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/ga
 import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
 import type { Point } from '../src/buildings';
 import { type CaughtUp, catchUp } from '../src/offline';
+import { runOfflineAsync } from '../src/offline-runner';
 import { BUILD_ROAD, CHOP_TREE, setCrowd, Town, type TownData } from '../src/people';
 import { cellAt, cellIndex, COST_ITEMS, groundOf, route, underHall } from '../src/routes';
 import { STORE_GROUND } from '../src/stock';
@@ -32,6 +33,7 @@ import {
   SAWMILL,
   WAREHOUSE,
   ZONE_CELLS,
+  isRoad,
   zoneCount,
   type ZoneGrid,
   zoneIndex,
@@ -1018,6 +1020,37 @@ describe('time away', () => {
     town.sync({ ...data, zones: applyRoads(zones, hall, road, false, code).grid, ready: true }, 0);
     run(town, T0 + 1_800_000, 1);
     expect(caught).not.toBeNull();
+  });
+
+  it('road drawn while a long time away is still being worked out is kept, in the town and in what gets stored', async () => {
+    const zones = applyZones(null, hall, { col0: 1004, row0: 496, col1: 1005, row1: 497 }, RESIDENTIAL, false, code);
+    let caught: CaughtUp | null = null;
+    let go: (() => void) | null = null;
+    const town = new Town(hall, true, code, () => {}, { grown: woodsGrown, felled: () => {} }, {
+      onCatchUp: (a) => (caught = a),
+      // Worked out elsewhere (a Web Worker), done only when let go.
+      catchUpAsync: (away, seconds) => new Promise<CaughtUp>((done) => (go = () => done(runOfflineAsync(away, seconds)))),
+    });
+    const data: TownData = { zones, jobs: { build: 2 }, founded: OLD, felled: null, items: null, staff: null, clock: T0 - 3_600_000, ready: true };
+    town.sync(data, 0);
+    run(town, T0, 1);
+    expect(go).not.toBeNull();
+    // Meanwhile the player draws road, and the database has it.
+    const road = [];
+    for (let col = 993; col <= 996; col++) road.push({ col, row: 507 });
+    const drawn = applyRoads(zones, hall, road, false, code).grid;
+    town.sync({ ...data, zones: drawn }, 0);
+    go!();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(caught).not.toBeNull();
+    const after = caught! as CaughtUp;
+    expect(after.changed.zones).toBe(true);
+    // The homes got built meanwhile, and the road is still there to be laid.
+    expect(zoneCount(after.zones, RESIDENTIAL)).toBe(0);
+    for (const { col, row } of road) expect(isRoad(after.zones[at(col, row)])).toBe(true);
+    // Only the cells the time away changed are stored, over what the database has.
+    expect(after.zoneEdits!.length).toBeGreaterThan(0);
+    for (const { index } of after.zoneEdits!) expect(drawn[index]).not.toBe(ROAD_PLAN);
   });
 
   it('the owner’s browser clears and lays road far past the border over the time away, and stores it chunk by chunk', () => {

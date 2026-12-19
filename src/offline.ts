@@ -210,6 +210,14 @@ export interface CaughtUp {
   crops: Crops;
   ways: AwayWays | null;
   wayChunks?: Map<number, string | null>;
+  /**
+   * The cells of the zones the time away changed, from what they were when
+   * the reckoning started to what they are after it (set by the town as it
+   * takes the result up): stored cell by cell, so whatever the player marked
+   * meanwhile (road drawn while a long time away was being worked out, or on
+   * another device) is kept.
+   */
+  zoneEdits?: { index: number; from: number; to: number }[];
   gather: GatherGrid | null;
   grove: Grove | null;
   dug: Uint8Array | null;
