@@ -711,7 +711,7 @@ describe('things on the ground', () => {
     // From the border straight north to 70 cells from the hall, far past where people walk off the road.
     const road: { col: number; row: number; trees?: number }[] = [];
     for (let dr = 17; dr <= 70; dr++) road.push({ col: 1000, row: 500 - dr });
-    // Woods on it near home (logs carried back) and far out (left by the road).
+    // Woods on it near home and far out: the logs from both are carried back.
     road[30 - 17].trees = 3;
     road[60 - 17].trees = 2;
     road[61 - 17].trees = 1;
@@ -722,9 +722,9 @@ describe('things on the ground', () => {
     });
     expect(farthest).toBeGreaterThan(65);
     expect(road.every(({ col, row }) => wayAtCell(state.ways, col, row) === WAY_ROAD)).toBe(true);
-    // Only the logs from near home were carried back.
+    // Every log was carried back, those from far out too.
     const { lying, carried } = count(town);
-    expect(lying + carried).toBe(3);
+    expect(lying + carried).toBe(6);
   });
 
   it('people out on road that is taken away come home', () => {
@@ -1038,8 +1038,8 @@ describe('time away', () => {
     for (const [id, text] of after.wayChunks!) stored.set(id, decodeChunk(text)!);
     expect(stored.size).toBe(3);
     expect(road.every(({ col, row }) => wayAtCell(stored, col, row) === WAY_ROAD)).toBe(true);
-    // Logs came home from the trees near the border only.
-    expect(kindTotal(after.items, LOG)).toBe(3);
+    // Logs came home from every tree on it, near the border and far out.
+    expect(kindTotal(after.items, LOG)).toBe(5);
   });
 });
 

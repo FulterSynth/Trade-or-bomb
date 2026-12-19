@@ -1696,7 +1696,7 @@ export class GameUi {
         if (added <= 0) return;
         const out =
           beyond > 0
-            ? ` За кордоном ${beyond} ${cellsWord(beyond)}: туди виходять будівельники. Колоди несуть додому з перших ${WALK_BEYOND} клітинок за кордоном, далі ліс лише розчищають.`
+            ? ` За кордоном ${beyond} ${cellsWord(beyond)}: туди виходять будівельники. Колоди з дерев на шляху несуть додому, хоч би як далеко.`
             : '';
         const part = edit.refused > 0 ? ` ${edit.refused} ${cellsWord(edit.refused)} не позначено: там вода, чужа країна або шлях відірвався від вашої землі й дороги.` : '';
         const none = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
