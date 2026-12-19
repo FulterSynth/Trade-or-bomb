@@ -206,3 +206,30 @@ describe('farms and fishing piers of any size', () => {
     expect(costOf('port', 2, 3).reduce((n, [, k]) => n + k, 0)).toBe(6);
   });
 });
+
+describe('ovens in a bakery of any size', () => {
+  it('are kept as a mask of its cells, and it takes a baker at each', async () => {
+    const { ovensOf, slotsOf, cellCount } = await import('../src/stores');
+    const stores = decodeStores({ o: { a40: 0b100101, a41: 600, b42: 3 } });
+    expect(stores.ovens).toEqual(new Map([[40, 0b100101]]));
+    const zones = applyWork(null, hall, 1003, 501, 3, 2, 1, FLAT, 'bakery')!;
+    const [b] = layoutOf(zones).buildings;
+    const ovens = new Map([[b.anchor, 0b100101]]);
+    expect(ovensOf(b, ovens)).toBe(0b100101);
+    expect(slotsOf(b, ovens)).toBe(3);
+    expect(slotsOf(b, new Map([[b.anchor, 0b111111]]))).toBe(6);
+    expect(cellCount(0b111111111)).toBe(9);
+    // None marked: three bakers, as before. A mill keeps three whatever is marked.
+    expect(slotsOf(b, new Map())).toBe(3);
+    expect(slotsOf({ ...b, kind: 'mill' }, new Map([[b.anchor, 0b111111]]))).toBe(3);
+  });
+
+  it('let the steward put a baker at each oven, no more', async () => {
+    const { planSteward } = await import('../src/steward');
+    const base = { living: 20, hungry: 3, food: 0, logs: 10, stone: 10, hasStoreRoom: true, looseItems: 0, foodSites: 0, homeSites: 0, otherSites: 0, needLogs: false, needStone: false, gatherCells: 0, salvageCells: 0 };
+    const six = planSteward({ ...base, adults: 20, workplaces: [{ anchor: 100, kind: 'bakery', active: true, yardFull: false, urgency: 3, slots: 6 }] });
+    expect(six.staff.get(100)).toBe(6);
+    const one = planSteward({ ...base, adults: 20, workplaces: [{ anchor: 100, kind: 'bakery', active: true, yardFull: false, urgency: 3, slots: 1 }] });
+    expect(one.staff.get(100)).toBe(1);
+  });
+});

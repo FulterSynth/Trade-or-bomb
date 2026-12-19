@@ -30,7 +30,7 @@ import {
 } from './stores';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { decodeZones, encodeZones, kindChar, layoutOf, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
+import { decodeZones, encodeZones, kindChar, layoutOf, MAX_SLOTS, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 30_000;
@@ -47,7 +47,7 @@ export function decodeStaff(value: unknown): Map<number, number> {
   for (const [key, count] of Object.entries(value as Record<string, unknown>)) {
     const anchor = /^a\d{1,4}$/.test(key) ? Number(key.slice(1)) : -1;
     if (anchor < 0 || anchor >= ZONE_CELLS || typeof count !== 'number' || !Number.isInteger(count) || count < 0) continue;
-    out.set(anchor, Math.min(SLOTS, count));
+    out.set(anchor, Math.min(MAX_SLOTS, count));
   }
   return out;
 }
@@ -137,6 +137,8 @@ export class Game {
   portReady = false;
   /** Whether the server keeps mills and bakeries of any size with their door on any side, and their store cells (the rules have features/works, take zones up to 'Z' and '_~+=', and stores/.../w): until then they are planned 2 × 2 as before. */
   worksReady = false;
+  /** Whether the server keeps ovens in bakeries of any size (the rules have features/ovens, take stores/.../o and up to MAX_SLOTS workers in staff): until then none can be marked. */
+  ovensReady = false;
   /** Whether the server keeps working buildings tied to a warehouse (the rules have features/bind, and take stores/.../b): until then none can be tied. */
   bindReady = false;
   /** Whether the server keeps the town hall steward in countries/.../jobs (the rules have features/steward). */
@@ -775,11 +777,11 @@ export class Game {
     });
   }
 
-  /** Sets how many workers one of the player's working buildings wants (0 to SLOTS). */
+  /** Sets how many workers one of the player's working buildings wants (0 to its slots, see slotsOf in stores.ts). */
   async setStaff(hall: Hall, anchor: number, count: number): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    await set(ref(db, `staff/${user.uid}/${hall.key}/${staffKey(anchor)}`), Math.max(0, Math.min(SLOTS, Math.floor(count))));
+    await set(ref(db, `staff/${user.uid}/${hall.key}/${staffKey(anchor)}`), Math.max(0, Math.min(MAX_SLOTS, Math.floor(count))));
   }
 
   /**
@@ -910,6 +912,12 @@ export class Game {
       const built = new Set(layoutOf(grid).buildings.filter((b) => b.door !== undefined && !b.planned).map((b) => b.anchor));
       for (const anchor of yards.keys()) if (!built.has(anchor)) changes[`${base}/w/a${anchor}`] = null;
     }
+    // Ovens of bakeries no longer there go with them too.
+    const ovens = this.storesOf(hall)?.ovens;
+    if (ovens?.size) {
+      const built = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'bakery' && b.door !== undefined && !b.planned).map((b) => b.anchor));
+      for (const anchor of ovens.keys()) if (!built.has(anchor)) changes[`${base}/o/a${anchor}`] = null;
+    }
     await update(ref(db), changes);
   }
 
@@ -922,6 +930,24 @@ export class Game {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
     await set(ref(db, `stores/${user.uid}/${hall.key}/w/a${anchor}`), mask > 0 ? mask : null);
+  }
+
+  /**
+   * Marks the cells of one of the player's bakeries of any size: `yard` for
+   * what it makes (see setYard) and `ovens` where its workers bake (see
+   * StoreData.ovens), together; 0 for none. Fewer ovens than workers wanted
+   * there brings the workers wanted down to match.
+   */
+  async setBakeryCells(hall: Hall, anchor: number, yard: number, ovens: number): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    const base = `stores/${user.uid}/${hall.key}`;
+    const changes: Record<string, number | null> = { [`${base}/w/a${anchor}`]: yard > 0 ? yard : null, [`${base}/o/a${anchor}`]: ovens > 0 ? ovens : null };
+    const want = this.staffOf(hall).get(anchor);
+    let n = 0;
+    for (let m = ovens; m; m &= m - 1) n++;
+    if (want !== undefined && want > (ovens ? n : SLOTS)) changes[`staff/${user.uid}/${hall.key}/${staffKey(anchor)}`] = ovens ? n : SLOTS;
+    await update(ref(db), changes);
   }
 
   /**
@@ -1131,6 +1157,7 @@ export class Game {
     this.foodReady = false;
     this.portReady = false;
     this.worksReady = false;
+    this.ovensReady = false;
     this.bindReady = false;
     this.stewardReady = false;
     this.saplingsReady = false;
@@ -1385,6 +1412,21 @@ export class Game {
           console.warn('Mills and bakeries of any size are not available:', error);
           if (this.user === user) {
             this.worksReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep ovens in bakeries of any size (stores/.../o) and up to MAX_SLOTS workers.
+        ref(db, 'features/ovens'),
+        () => {
+          this.ovensReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Ovens are not available:', error);
+          if (this.user === user) {
+            this.ovensReady = false;
             this.emit();
           }
         },

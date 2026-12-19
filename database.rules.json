@@ -196,6 +196,9 @@
       },
       "works": {
         ".read": "auth != null"
+      },
+      "ovens": {
+        ".read": "auth != null"
       }
     },
     "items": {
@@ -349,6 +352,11 @@
               ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 511"
             }
           },
+          "o": {
+            "$slot": {
+              ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 511"
+            }
+          },
           "$other": {
             ".validate": false
           }
@@ -362,7 +370,7 @@
         "$hall": {
           ".write": "auth != null && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())",
           "$slot": {
-            ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= 3"
+            ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= 9"
           }
         }
       }

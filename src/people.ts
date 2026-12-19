@@ -92,7 +92,7 @@ import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type S
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, SAPLINGS_MARK, WAY_TO_REACH } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stock';
-import { NO_STORES, type StoreData, storeIds } from './stores';
+import { maskCells, NO_STORES, ovensOf, slotsOf, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
 import { rocksLeft, stoneOf } from './rocks';
 import { CLEARING, standing, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
@@ -158,7 +158,6 @@ import {
   type Layout,
   layoutOf,
   sawReach,
-  SLOTS,
   treeMask,
   ZONE_CELLS,
   type ZoneGrid,
@@ -2121,7 +2120,7 @@ export class Town {
     const out: Post[] = [];
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned) continue;
-      const want = Math.min(SLOTS, staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+      const want = Math.min(slotsOf(b, this.data.stores?.ovens), staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = (b.kind === 'sawmill' || isWorkshop(b.kind)) && want > 0 && this.stalled(b);
       out.push({ anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor) });
@@ -2422,7 +2421,7 @@ export class Town {
       crops: copyCrops(this.crops),
       fert: this.fert.slice(),
       wild: this.awayWild(),
-      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...this.stock.yardMasks.entries()] },
+      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...this.stock.yardMasks.entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()] },
       gather: this.marks ? this.marks.slice() : null,
       loot: this.loot ? copyLoot(this.loot) : null,
       ways,
@@ -2490,7 +2489,7 @@ export class Town {
         crops: this.crops,
         fert: this.fert,
         wild: this.awayWild(),
-        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.stock.yardMasks },
+        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.stock.yardMasks, ovens: this.data.stores?.ovens },
         gather: this.marks,
         loot: this.loot,
         ways,
@@ -3200,7 +3199,7 @@ export class Town {
     const out: { anchor: number; want: number }[] = [];
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned) continue;
-      const want = Math.min(SLOTS, staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+      const want = Math.min(slotsOf(b, this.data.stores?.ovens), staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       if (want > 0) out.push({ anchor: b.anchor, want });
     }
     return out;
@@ -4252,7 +4251,11 @@ export class Town {
     p.place = building;
     p.spot = k;
     const b = building === HALL ? null : this.building(building);
-    return b ? spotIn(b, k) : hallSpot(k);
+    if (!b) return hallSpot(k);
+    // A baker of a bakery with ovens stands at the k-th oven, in front of its mouth (on the south side of its cell).
+    const ovens = maskCells(ovensOf(b, this.data.stores?.ovens));
+    if (k < ovens.length) return [b.dc + (ovens[k] % b.w) + 0.5, b.dr + Math.floor(ovens[k] / b.w) + 0.74];
+    return spotIn(b, k);
   }
 
   private idle(p: Person, seconds: number): void {

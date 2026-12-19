@@ -137,6 +137,8 @@ export interface HallDraw {
   cut?: Uint8Array | null;
   /** Which warehouse each cell of its warehouse ground belongs to (0: none), so warehouses side by side show apart. */
   stores?: Uint8Array | null;
+  /** The ovens of its bakeries of any size, by north-west cell (see StoreData.ovens). */
+  ovens?: Map<number, number> | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
   gather?: Uint8Array | null;
   /** Road past its border (see ways.ts), chunk by chunk, if any. */
@@ -1558,7 +1560,8 @@ export class MapRenderer {
             stores.push({ x: x + c * zoom, y: y + r * zoom, col: col + c, row: row + r, edges });
           });
         }
-        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: b.door, yard });
+        const ovens = b.kind === 'bakery' && b.door !== undefined && !b.planned ? (hall.ovens?.get(b.anchor) ?? 0) : 0;
+        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: b.door, yard, ovens });
       }
     }
     const sites: HomeSiteSpot[] = [];
@@ -1728,7 +1731,7 @@ export class MapRenderer {
           kind: b.kind,
           working,
           phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * Math.PI * 2,
-          ...(b.door !== undefined ? { w: b.w, h: b.h, door: b.door, yard } : {}),
+          ...(b.door !== undefined ? { w: b.w, h: b.h, door: b.door, yard, ovens: b.kind === 'bakery' ? (hall.ovens?.get(b.anchor) ?? 0) : 0 } : {}),
         });
       }
     }

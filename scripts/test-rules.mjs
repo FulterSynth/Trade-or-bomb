@@ -120,6 +120,10 @@ check('A marks the cells of a mill that hold its flour', (await write(a, { [`sto
 check('A cannot mark more cells than a 3 × 3 has', (await write(a, { [`stores/${a.uid}/27_11/w/a40`]: 512 })).status !== 200);
 check('Store cells are kept by a building’s cell', (await write(a, { [`stores/${a.uid}/27_11/w/b40`]: 6 })).status !== 200);
 check('Players see that mills and bakeries of any size are kept', (await read(a, 'features/works')).status === 200);
+// Ovens in bakeries of any size: their cells (stores/.../o) and a baker at each, up to nine workers.
+check('A marks the ovens of a bakery', (await write(a, { [`stores/${a.uid}/27_11/o/a40`]: 5 })).status === 200);
+check('A cannot mark more ovens than a 3 × 3 has', (await write(a, { [`stores/${a.uid}/27_11/o/a40`]: 512 })).status !== 200);
+check('Players see that ovens are kept', (await read(a, 'features/ovens')).status === 200);
 // Running someone else's country while its owner is away (host/<hall key>).
 const hostOf = (user, until = Date.now() + 20_000) => ({ 'host/27_11': { uid: user.uid, until } });
 check('B cannot store A’s zones without running A’s country', (await write(b, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
@@ -278,7 +282,8 @@ const slotOfA = (anchor, n) => ({ [`staff/${a.uid}/27_11/a${anchor}`]: n });
 check('A wants two workers at the farm', (await write(a, slotOfA(1062, 2))).status === 200);
 check('Players can read the slots', (await read(b, `staff/${a.uid}/27_11/a1062`)).body === 2);
 check('A wants none at a farm', (await write(a, slotOfA(1062, 0))).status === 200);
-check('At most three workers a building', (await write(a, slotOfA(1062, 4))).status !== 200);
+check('A bakery with nine ovens takes nine workers', (await write(a, slotOfA(1062, 9))).status === 200);
+check('At most nine workers a building', (await write(a, slotOfA(1062, 10))).status !== 200);
 check('Workers are whole people', (await write(a, slotOfA(1062, 1.5))).status !== 200);
 check('Slots are by a cell of the square', (await write(a, slotOfA(5000, 1))).status !== 200);
 check('Slots are numbers', (await write(a, slotOfA(1062, 'two'))).status !== 200);
