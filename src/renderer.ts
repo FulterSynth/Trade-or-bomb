@@ -54,7 +54,7 @@ import {
 import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
 import { SITE_GROUND, WORK_GROUND } from './stock';
 import type { Camera } from './camera';
-import { boxOf, HALL_BOX, type Point } from './buildings';
+import { boxOf, doorAlong, HALL_BOX, placeDoors, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
 import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
 import {
@@ -83,6 +83,7 @@ import { tilesInView } from './view-tiles';
 import { reachAt, reachIndex } from './gather';
 import { CHUNK_CELLS, chunkCorner, NO_ROAD, ROAD_BUILT, roadExtent, roadOn, WAY_CHUNK, WAY_R, WAY_ROAD, wayAtCell, type WayChunks } from './ways';
 import {
+  type Building,
   type CellRect,
   COMMERCIAL,
   FIELD,
@@ -139,6 +140,8 @@ export interface HallDraw {
   stores?: Uint8Array | null;
   /** The ovens of its bakeries of any size, by north-west cell (see StoreData.ovens). */
   ovens?: Map<number, number> | null;
+  /** Where along their walls the doors of its working buildings of any size are, by north-west cell (see StoreData.doors). */
+  doors?: Map<number, number> | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
   gather?: Uint8Array | null;
   /** Road past its border (see ways.ts), chunk by chunk, if any. */
@@ -208,7 +211,7 @@ export interface Scene {
   /** A rectangle of cells being marked as a zone or a field (or cleared of it), in the colour of what it marks. */
   selection: (CellRect & { color: string; erase: boolean }) | null;
   /** A building being placed: its north-west cell, size in cells, and whether it fits there. */
-  ghost: { col: number; row: number; w: number; h: number; valid: boolean; door?: number } | null;
+  ghost: { col: number; row: number; w: number; h: number; valid: boolean; door?: number; doorPos?: number } | null;
   /** Where fields may go while they are being marked: a rectangle of cells shown dashed. */
   reach: CellRect | null;
   /** How much wheat the land there would give, per cell, while fields are marked or sown: sheaves a cell, and fertility (1: ordinary). */
@@ -1531,7 +1534,9 @@ export class MapRenderer {
     const farms: FarmSpot[] = [];
     const mills: SawmillSpot[] = [];
     const workshops: WorkshopSpot[] = [];
-    for (const b of layoutOf(grid).buildings) {
+    const built = layoutOf(grid).buildings;
+    placeDoors(built, hall.doors);
+    for (const b of built) {
       const x = x0 + b.dc * zoom;
       const y = y0 + b.dr * zoom;
       if (b.kind === 'shop' || !onScreen(x, y, b.w, b.h)) continue;
@@ -1542,26 +1547,18 @@ export class MapRenderer {
       const progress = b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1;
       const material = hall.looks && b.anchor < hall.looks.length ? hall.looks[b.anchor] : 0;
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, seed: cellHash(col, row) });
-      else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress, material, door: b.door });
+      else if (b.kind === 'farm') {
+        // A farm of any size: its grain store cells (their ground shows as a warehouse's) and its animal pens.
+        const yard = b.door !== undefined && !b.planned && spots ? this.yardCellsOf(b, spots.ground, x, y, col, row, zoom, stores) : 0;
+        const pens = b.door !== undefined && !b.planned ? (hall.ovens?.get(b.anchor) ?? 0) : 0;
+        farms.push({ x, y, w: b.w, h: b.h, progress, material, door: b.door, doorPos: b.doorPos, yard, pens });
+      }
       else if (b.kind === 'sawmill') mills.push({ x, y, progress, material });
       else {
         // A mill's or a bakery's cells that hold what it makes: their ground shows as a warehouse's, within its walls.
-        let yard = 0;
-        if (b.door !== undefined && !b.planned && spots) {
-          b.cells.forEach((i, k) => {
-            if (spots.ground[i] === WORK_GROUND) yard |= 1 << k;
-          });
-          const mine = (k: number, c: number, r: number) => c >= 0 && r >= 0 && c < b.w && r < b.h && (yard & (1 << (r * b.w + c))) !== 0 && k >= 0;
-          b.cells.forEach((_, k) => {
-            if (!(yard & (1 << k))) return;
-            const c = k % b.w;
-            const r = Math.floor(k / b.w);
-            const edges = (!mine(k, c, r - 1) ? EDGE_N : 0) | (!mine(k, c + 1, r) ? EDGE_E : 0) | (!mine(k, c, r + 1) ? EDGE_S : 0) | (!mine(k, c - 1, r) ? EDGE_W : 0);
-            stores.push({ x: x + c * zoom, y: y + r * zoom, col: col + c, row: row + r, edges });
-          });
-        }
+        const yard = b.door !== undefined && !b.planned && spots ? this.yardCellsOf(b, spots.ground, x, y, col, row, zoom, stores) : 0;
         const ovens = (b.kind === 'bakery' || b.kind === 'mill') && b.door !== undefined && !b.planned ? (hall.ovens?.get(b.anchor) ?? 0) : 0;
-        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: b.door, yard, ovens });
+        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: b.door, doorPos: b.doorPos, yard, ovens });
       }
     }
     const sites: HomeSiteSpot[] = [];
@@ -1940,6 +1937,27 @@ export class MapRenderer {
   }
 
   /** A building being placed: its cells washed in green where it fits, red where it does not, with a frame. */
+  /**
+   * The cells of a working building of any size kept for what it makes
+   * (those whose ground holds it): their mask, bit r × w + c, each added to
+   * `stores` so their ground shows as a warehouse's within its walls.
+   */
+  private yardCellsOf(b: Building, ground: ArrayLike<number>, x: number, y: number, col: number, row: number, zoom: number, stores: RegionSpot[]): number {
+    let yard = 0;
+    b.cells.forEach((i, k) => {
+      if (ground[i] === WORK_GROUND) yard |= 1 << k;
+    });
+    const mine = (c: number, r: number) => c >= 0 && r >= 0 && c < b.w && r < b.h && (yard & (1 << (r * b.w + c))) !== 0;
+    b.cells.forEach((_, k) => {
+      if (!(yard & (1 << k))) return;
+      const c = k % b.w;
+      const r = Math.floor(k / b.w);
+      const edges = (!mine(c, r - 1) ? EDGE_N : 0) | (!mine(c + 1, r) ? EDGE_E : 0) | (!mine(c, r + 1) ? EDGE_S : 0) | (!mine(c - 1, r) ? EDGE_W : 0);
+      stores.push({ x: x + c * zoom, y: y + r * zoom, col: col + c, row: row + r, edges });
+    });
+    return yard;
+  }
+
   private drawGhost(g: NonNullable<Scene['ghost']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
     const { ctx } = this;
     const x = near(g.col);
@@ -1964,8 +1982,9 @@ export class MapRenderer {
       const d = g.door;
       const side = d % 2 ? h : w;
       const len = Math.min(side * 0.5, Math.max(0.36 * zoom, 10 * scale));
-      const cx = d === 1 ? x + w : d === 3 ? x : x + w / 2;
-      const cy = d === 0 ? y : d === 2 ? y + h : y + h / 2;
+      const along = doorAlong(g.w, g.h, d, g.doorPos) * zoom;
+      const cx = d === 1 ? x + w : d === 3 ? x : x + along;
+      const cy = d === 0 ? y : d === 2 ? y + h : y + along;
       const [ux, uy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][d];
       ctx.lineCap = 'round';
       ctx.lineWidth = Math.max(4 * scale, 0.09 * zoom);

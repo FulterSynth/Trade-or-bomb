@@ -1,4 +1,4 @@
-import { bedOf, farmBox, HALL_TABLE, homeBox, type Point, portBox, SAWMILL_BOX, TABLE_RADIUS, workBox } from './buildings';
+import { bedOf, doorAlong, farmBox, HALL_TABLE, homeBox, type Point, portBox, SAWMILL_BOX, TABLE_RADIUS, workBox } from './buildings';
 import { hexToRgb } from './colors';
 import { BREAD, FISH, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { Rgb } from './renderer';
@@ -1079,6 +1079,11 @@ export interface FarmSpot {
   material?: number;
   /** A farm of any size: the side its barn door is on (0 north, 1 east, 2 south, 3 west); the old ones have it to the south, with a yard in front. */
   door?: number;
+  /** Where along that side the door is, in half cells (see doorAlong); none, in the middle. */
+  doorPos?: number;
+  /** Its cells that keep its grain (their ground shows as a warehouse's), and its animal pens: bit r × w + c. */
+  yard?: number;
+  pens?: number;
 }
 
 /**
@@ -1283,113 +1288,190 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
       }
       continue;
     }
-    const st = styleOfMaterial(f.material);
-    if (st) southWall(ctx, x, y, w, d, st, u);
-    else {
-      ctx.fillStyle = '#7a2f22';
-      ctx.fillRect(x, y + 0.1 * u, w, d);
-    }
-    if (far) {
-      ctx.fillStyle = st?.far ?? '#b8463a';
-      ctx.fillRect(x, y, w, d);
-      continue;
-    }
-    // Square hay bales in the yard by the door (oblong, with a band, so they never pass for people); one of any size has no yard.
-    ctx.lineWidth = Math.max(1, 0.03 * u);
-    for (const bx of f.door !== undefined ? [] : [f.x + 0.16 * u, f.x + f.w * u - 0.44 * u]) {
-      const by = f.y + f.h * u - 0.24 * u;
-      ctx.fillStyle = '#e8c35a';
-      ctx.strokeStyle = '#b98f34';
-      ctx.beginPath();
-      roundRect(ctx, bx, by, 0.28 * u, 0.17 * u, 0.03 * u);
-      ctx.fill();
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(bx + 0.14 * u, by);
-      ctx.lineTo(bx + 0.14 * u, by + 0.17 * u);
-      ctx.stroke();
-    }
-    const wide = w >= d;
-    if (open) {
-      const wall = 0.06 * u;
-      ctx.fillStyle = st?.wall ?? '#9c4a3a';
-      ctx.fillRect(x, y, w, d);
-      ctx.fillStyle = st?.floor ?? '#eadbb8';
-      ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
-      const [ox, oy, ow, oh] = doorRect(x, y, w, d, side, u, wall + 2, -wall - 1);
-      ctx.fillRect(ox, oy, ow, oh);
-      // Hay stacked along the back wall, and stalls down the sides.
-      ctx.fillStyle = '#e8c35a';
-      roundRectFill(ctx, x + wall + 0.06 * u, y + wall + 0.06 * u, w - 2 * wall - 0.12 * u, 0.22 * u, 0.06 * u);
-      ctx.strokeStyle = '#a0765a';
-      ctx.lineWidth = Math.max(1, 0.035 * u);
-      ctx.beginPath();
-      const stalls = Math.max(1, Math.round((wide ? w : d) / u) - 1);
-      for (let k = 1; k <= stalls; k++) {
-        if (wide) {
-          const sx = x + (w * k) / (stalls + 1);
-          ctx.moveTo(sx, y + wall + 0.34 * u);
-          ctx.lineTo(sx, y + d * 0.55);
-        } else {
-          const sy = y + wall + 0.34 * u + ((d - 0.5 * u) * k) / (stalls + 1);
-          ctx.moveTo(x + wall, sy);
-          ctx.lineTo(x + wall + 0.3 * u, sy);
-          ctx.moveTo(x + w - wall, sy);
-          ctx.lineTo(x + w - wall - 0.3 * u, sy);
-        }
+    // Where along its wall the door is (one of any size may have it off the middle).
+    const along = f.door !== undefined ? doorAlong(f.w, f.h, side, f.doorPos) * u : (side % 2 ? f.h : f.w) * u * 0.5;
+    const at = side % 2 ? f.y + along : f.x + along;
+    const cut = (f.yard ?? 0) | (f.pens ?? 0);
+    // The barn door is drawn after, over any pen or store cell by its wall.
+    let door: [string, string] | null = null;
+    const barn = () => {
+      const st = styleOfMaterial(f.material);
+      if (st) southWall(ctx, x, y, w, d, st, u);
+      else {
+        ctx.fillStyle = '#7a2f22';
+        ctx.fillRect(x, y + 0.1 * u, w, d);
       }
-      ctx.stroke();
-      continue;
-    }
-    if (st) {
-      // Of a material: its roof, a hay loft hatch on the ridge, and the barn door.
-      materialRoof(ctx, x, y, w, d, wide ? 'x' : 'y', st, u);
-      ctx.fillStyle = st.edge;
-      ctx.fillRect(x + w / 2 - 0.1 * u, y + d / 2 - 0.1 * u, 0.2 * u, 0.2 * u);
-      ctx.strokeStyle = st.trim;
+      if (far) {
+        ctx.fillStyle = st?.far ?? '#b8463a';
+        ctx.fillRect(x, y, w, d);
+        return;
+      }
+      // Square hay bales in the yard by the door (oblong, with a band, so they never pass for people); one of any size has no yard.
+      ctx.lineWidth = Math.max(1, 0.03 * u);
+      for (const bx of f.door !== undefined ? [] : [f.x + 0.16 * u, f.x + f.w * u - 0.44 * u]) {
+        const by = f.y + f.h * u - 0.24 * u;
+        ctx.fillStyle = '#e8c35a';
+        ctx.strokeStyle = '#b98f34';
+        ctx.beginPath();
+        roundRect(ctx, bx, by, 0.28 * u, 0.17 * u, 0.03 * u);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(bx + 0.14 * u, by);
+        ctx.lineTo(bx + 0.14 * u, by + 0.17 * u);
+        ctx.stroke();
+      }
+      const wide = w >= d;
+      if (open) {
+        const wall = 0.06 * u;
+        ctx.fillStyle = st?.wall ?? '#9c4a3a';
+        ctx.fillRect(x, y, w, d);
+        ctx.fillStyle = st?.floor ?? '#eadbb8';
+        ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
+        const [ox, oy, ow, oh] = doorRect(x, y, w, d, side, u, wall + 2, -wall - 1, at);
+        ctx.fillRect(ox, oy, ow, oh);
+        // Hay stacked along the back wall, and stalls down the sides.
+        ctx.fillStyle = '#e8c35a';
+        roundRectFill(ctx, x + wall + 0.06 * u, y + wall + 0.06 * u, w - 2 * wall - 0.12 * u, 0.22 * u, 0.06 * u);
+        ctx.strokeStyle = '#a0765a';
+        ctx.lineWidth = Math.max(1, 0.035 * u);
+        ctx.beginPath();
+        const stalls = Math.max(1, Math.round((wide ? w : d) / u) - 1);
+        for (let k = 1; k <= stalls; k++) {
+          if (wide) {
+            const sx = x + (w * k) / (stalls + 1);
+            ctx.moveTo(sx, y + wall + 0.34 * u);
+            ctx.lineTo(sx, y + d * 0.55);
+          } else {
+            const sy = y + wall + 0.34 * u + ((d - 0.5 * u) * k) / (stalls + 1);
+            ctx.moveTo(x + wall, sy);
+            ctx.lineTo(x + wall + 0.3 * u, sy);
+            ctx.moveTo(x + w - wall, sy);
+            ctx.lineTo(x + w - wall - 0.3 * u, sy);
+          }
+        }
+        ctx.stroke();
+        return;
+      }
+      if (st) {
+        // Of a material: its roof, a hay loft hatch on the ridge, and the barn door.
+        materialRoof(ctx, x, y, w, d, wide ? 'x' : 'y', st, u);
+        ctx.fillStyle = st.edge;
+        ctx.fillRect(x + w / 2 - 0.1 * u, y + d / 2 - 0.1 * u, 0.2 * u, 0.2 * u);
+        ctx.strokeStyle = st.trim;
+        ctx.lineWidth = Math.max(1, 0.025 * u);
+        ctx.strokeRect(x + w / 2 - 0.1 * u, y + d / 2 - 0.1 * u, 0.2 * u, 0.2 * u);
+        door = [st.wall, 'rgba(0, 0, 0, 0.45)'];
+        return;
+      }
+      // The roof: two slopes either side of the ridge, the sunny one lighter.
+      ctx.fillStyle = '#c4473a';
+      if (wide) ctx.fillRect(x, y, w, d / 2);
+      else ctx.fillRect(x, y, w / 2, d);
+      ctx.fillStyle = '#a63a2f';
+      if (wide) ctx.fillRect(x, y + d / 2, w, d / 2);
+      else ctx.fillRect(x + w / 2, y, w / 2, d);
+      // Roof boards, the white ridge and eaves, and a vent on the ridge.
+      ctx.strokeStyle = 'rgba(90, 20, 14, 0.25)';
       ctx.lineWidth = Math.max(1, 0.025 * u);
-      ctx.strokeRect(x + w / 2 - 0.1 * u, y + d / 2 - 0.1 * u, 0.2 * u, 0.2 * u);
-      barnDoor(ctx, doorRect(x, y, w, d, side, u), side, st.wall, 'rgba(0, 0, 0, 0.45)', u);
-      continue;
-    }
-    // The roof: two slopes either side of the ridge, the sunny one lighter.
-    ctx.fillStyle = '#c4473a';
-    if (wide) ctx.fillRect(x, y, w, d / 2);
-    else ctx.fillRect(x, y, w / 2, d);
-    ctx.fillStyle = '#a63a2f';
-    if (wide) ctx.fillRect(x, y + d / 2, w, d / 2);
-    else ctx.fillRect(x + w / 2, y, w / 2, d);
-    // Roof boards, the white ridge and eaves, and a vent on the ridge.
-    ctx.strokeStyle = 'rgba(90, 20, 14, 0.25)';
-    ctx.lineWidth = Math.max(1, 0.025 * u);
-    ctx.beginPath();
-    const step = 0.22 * u;
-    if (wide) for (let bx = x + step; bx < x + w - 0.05 * u; bx += step) ctx.moveTo(bx, y), ctx.lineTo(bx, y + d);
-    else for (let by = y + step; by < y + d - 0.05 * u; by += step) ctx.moveTo(x, by), ctx.lineTo(x + w, by);
-    ctx.stroke();
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = Math.max(1, 0.05 * u);
-    ctx.strokeRect(x, y, w, d);
-    ctx.beginPath();
-    if (wide) ctx.moveTo(x, y + d / 2), ctx.lineTo(x + w, y + d / 2);
-    else ctx.moveTo(x + w / 2, y), ctx.lineTo(x + w / 2, y + d);
-    ctx.stroke();
-    ctx.fillStyle = '#f4efe6';
-    ctx.fillRect(x + w / 2 - 0.12 * u, y + d / 2 - 0.12 * u, 0.24 * u, 0.24 * u);
-    ctx.fillStyle = '#7a2f22';
-    ctx.fillRect(x + w / 2 - 0.07 * u, y + d / 2 - 0.07 * u, 0.14 * u, 0.14 * u);
-    // The barn door (on the dark south side, or the side it was put on): white frame and cross.
-    barnDoor(ctx, doorRect(x, y, w, d, side, u), side, '#8f3a2e', '#f4efe6', u);
+      ctx.beginPath();
+      const step = 0.22 * u;
+      if (wide) for (let bx = x + step; bx < x + w - 0.05 * u; bx += step) ctx.moveTo(bx, y), ctx.lineTo(bx, y + d);
+      else for (let by = y + step; by < y + d - 0.05 * u; by += step) ctx.moveTo(x, by), ctx.lineTo(x + w, by);
+      ctx.stroke();
+      ctx.strokeStyle = '#f4efe6';
+      ctx.lineWidth = Math.max(1, 0.05 * u);
+      ctx.strokeRect(x, y, w, d);
+      ctx.beginPath();
+      if (wide) ctx.moveTo(x, y + d / 2), ctx.lineTo(x + w, y + d / 2);
+      else ctx.moveTo(x + w / 2, y), ctx.lineTo(x + w / 2, y + d);
+      ctx.stroke();
+      ctx.fillStyle = '#f4efe6';
+      ctx.fillRect(x + w / 2 - 0.12 * u, y + d / 2 - 0.12 * u, 0.24 * u, 0.24 * u);
+      ctx.fillStyle = '#7a2f22';
+      ctx.fillRect(x + w / 2 - 0.07 * u, y + d / 2 - 0.07 * u, 0.14 * u, 0.14 * u);
+      // The barn door (on the dark south side, or the side it was put on): white frame and cross.
+      door = ['#8f3a2e', '#f4efe6'];
+    };
+    ctx.save();
+    clipYard(ctx, f.x, f.y, f.w, f.h, cut, u);
+    barn();
+    ctx.restore();
+    if (f.pens) drawPens(ctx, f.x, f.y, f.w, f.h, f.pens, u, far);
+    if (door) barnDoor(ctx, doorRect(x, y, w, d, side, u, undefined, undefined, at), side, door[0], door[1], u);
   }
 }
 
 /** A barn door 0.36 cells wide on side `side` of the barn at (x, y), w × d: `depth` deep (0.1 cells by default), `shift` out from the wall. */
-function doorRect(x: number, y: number, w: number, d: number, side: number, u: number, depth = 0.1 * u, shift = 0): [number, number, number, number] {
+function doorRect(x: number, y: number, w: number, d: number, side: number, u: number, depth = 0.1 * u, shift = 0, at?: number): [number, number, number, number] {
   const half = 0.18 * u;
-  if (side === 0) return [x + w / 2 - half, y - depth - shift, 2 * half, depth];
-  if (side === 1) return [x + w + shift, y + d / 2 - half, depth, 2 * half];
-  if (side === 3) return [x - depth - shift, y + d / 2 - half, depth, 2 * half];
-  return [x + w / 2 - half, y + d + shift, 2 * half, depth];
+  // Its middle: at `at` along the wall (x for the north and south walls, y for the others), kept off the corners; the middle of the wall if not given.
+  const cx = at === undefined ? x + w / 2 : Math.max(x + half, Math.min(x + w - half, at));
+  const cy = at === undefined ? y + d / 2 : Math.max(y + half, Math.min(y + d - half, at));
+  if (side === 0) return [cx - half, y - depth - shift, 2 * half, depth];
+  if (side === 1) return [x + w + shift, cy - half, depth, 2 * half];
+  if (side === 3) return [x - depth - shift, cy - half, depth, 2 * half];
+  return [cx - half, y + d + shift, 2 * half, depth];
+}
+
+/**
+ * The animal pens of a farm of any size at (x, y), w × h cells: on each of
+ * its cells in `pens` (bit r × w + c) trodden earth with a water trough,
+ * the pens fenced round where they do not meet another pen.
+ */
+function drawPens(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, pens: number, u: number, far: boolean): void {
+  const pen = (c: number, r: number) => c >= 0 && r >= 0 && c < w && r < h && (pens & (1 << (r * w + c))) !== 0;
+  const inset = 0.08 * u;
+  for (let k = 0; k < w * h; k++) {
+    if (!(pens & (1 << k))) continue;
+    const c = k % w;
+    const r = Math.floor(k / w);
+    const px = x + c * u;
+    const py = y + r * u;
+    // The earth, reaching on into a pen next door.
+    const x0 = px + (pen(c - 1, r) ? 0 : inset);
+    const y0 = py + (pen(c, r - 1) ? 0 : inset);
+    const x1 = px + u - (pen(c + 1, r) ? 0 : inset);
+    const y1 = py + u - (pen(c, r + 1) ? 0 : inset);
+    ctx.fillStyle = '#b89a66';
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    if (far) continue;
+    // Straw strewn about, and a trough of water by the back fence.
+    ctx.strokeStyle = 'rgba(232, 195, 90, 0.8)';
+    ctx.lineWidth = Math.max(1, 0.025 * u);
+    ctx.beginPath();
+    for (let s = 0; s < 5; s++) {
+      const sx = px + (0.22 + ((s * 37 + k * 11) % 60) / 100) * u;
+      const sy = py + (0.4 + ((s * 53 + k * 7) % 45) / 100) * u;
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + 0.1 * u, sy + (s % 2 ? 0.03 : -0.03) * u);
+    }
+    ctx.stroke();
+    ctx.fillStyle = '#7a5230';
+    ctx.fillRect(px + 0.28 * u, py + 0.16 * u, 0.44 * u, 0.13 * u);
+    ctx.fillStyle = '#5fa7d6';
+    ctx.fillRect(px + 0.31 * u, py + 0.185 * u, 0.38 * u, 0.08 * u);
+    // The fence: rails along its outer sides, a post at each end.
+    const rail = Math.max(1, 0.045 * u);
+    ctx.strokeStyle = '#6b4526';
+    ctx.lineWidth = rail;
+    ctx.beginPath();
+    const sides: [boolean, number, number, number, number][] = [
+      [!pen(c, r - 1), x0, y0, x1, y0],
+      [!pen(c + 1, r), x1, y0, x1, y1],
+      [!pen(c, r + 1), x0, y1, x1, y1],
+      [!pen(c - 1, r), x0, y0, x0, y1],
+    ];
+    for (const [on, ax, ay, bx, by] of sides) if (on) ctx.moveTo(ax, ay), ctx.lineTo(bx, by);
+    ctx.stroke();
+    ctx.fillStyle = '#4e321b';
+    const post = 0.07 * u;
+    for (const [on, ax, ay, bx, by] of sides) {
+      if (!on) continue;
+      ctx.fillRect(ax - post / 2, ay - post / 2, post, post);
+      ctx.fillRect(bx - post / 2, by - post / 2, post, post);
+    }
+  }
 }
 
 /** A barn door: filled, framed, and crossed. */
@@ -1563,6 +1645,8 @@ export interface WorkshopSpot {
   material?: number;
   /** A mill or a bakery of any size: the side its door is on (0 north, 1 east, 2 south, 3 west), and its cells that hold what it makes (bit r × w + c). */
   door?: number;
+  /** Where along that side the door is, in half cells (see doorAlong); none, in the middle. */
+  doorPos?: number;
   yard?: number;
   /** A bakery of any size: its cells with an oven (bit r × w + c), a chimney on the roof over each; a mill: its cells with millstones, a tower with sails over each. */
   ovens?: number;
@@ -2162,17 +2246,20 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
       }
     });
   }
-  // The door, in the middle of its wall.
+  // The door, where it was put along its wall (the middle unless moved), kept off the corners.
   const dw = 0.34 * u;
   const dt = 0.1 * u;
+  const along = doorAlong(m.w, m.h, door, m.doorPos) * u;
+  const ax = Math.max(x + dw / 2, Math.min(x + w - dw / 2, m.x + along));
+  const ay = Math.max(y + dw / 2, Math.min(y + d - dw / 2, m.y + along));
   const [dx, dy, ww, hh] =
     door === 0
-      ? [x + w / 2 - dw / 2, y - dt, dw, dt]
+      ? [ax - dw / 2, y - dt, dw, dt]
       : door === 2
-        ? [x + w / 2 - dw / 2, y + d, dw, dt]
+        ? [ax - dw / 2, y + d, dw, dt]
         : door === 1
-          ? [x + w, y + d / 2 - dw / 2, dt, dw]
-          : [x - dt, y + d / 2 - dw / 2, dt, dw];
+          ? [x + w, ay - dw / 2, dt, dw]
+          : [x - dt, ay - dw / 2, dt, dw];
   ctx.fillStyle = mill ? '#4f3a2b' : '#5c3b22';
   ctx.fillRect(dx, dy, ww, hh);
   ctx.strokeStyle = '#f4efe6';
@@ -2182,8 +2269,8 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
     // A loaf hung over the door.
     const crust = new Path2D();
     const cuts = new Path2D();
-    const lx = door === 1 ? x + w - 0.2 * u : door === 3 ? x + 0.2 * u : x + w / 2;
-    const ly = door === 0 ? y + 0.2 * u : door === 2 ? y + d - 0.2 * u : y + d / 2;
+    const lx = door === 1 ? x + w - 0.2 * u : door === 3 ? x + 0.2 * u : ax;
+    const ly = door === 0 ? y + 0.2 * u : door === 2 ? y + d - 0.2 * u : ay;
     loaf(crust, cuts, lx, ly, door % 2 ? 0 : 1, door % 2 ? 1 : 0, 1.2 * u);
     ctx.fillStyle = BREAD_LOOK.fill;
     ctx.strokeStyle = BREAD_LOOK.edge;

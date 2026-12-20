@@ -45,12 +45,22 @@ export interface StoreData {
    * any size (by its north-west cell): a mask of its cells as for yards
    * (stores/.../o/a<cell>). A worker bakes or grinds at each, so it takes as
    * many workers as it has of them; one with none marked takes SLOTS, as
-   * before.
+   * before. A farm of any size keeps its animal pens in the same mask.
    */
   ovens?: Map<number, number>;
+  /**
+   * Where along its side the door of a working building of any size is (by
+   * its north-west cell): in half cells from the west or north end of that
+   * side, odd in the middle of a cell, even between two (stores/.../d/a<cell>,
+   * 1 to MAX_DOOR_POS). None: in the middle of the side.
+   */
+  doors?: Map<number, number>;
 }
 
-export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map() };
+export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map(), doors: new Map() };
+
+/** The furthest a door can be along a side, in half cells (the middle of the third cell of a 3-cell side). */
+export const MAX_DOOR_POS = 5;
 
 /** How many cells a mask of a building's cells marks. */
 export function cellCount(mask: number): number {
@@ -69,6 +79,10 @@ export function maskCells(mask: number): number[] {
 /** The ovens of a building (a mill's millstones): a bakery or a mill of any size with them marked has its mask, anything else 0. */
 export const ovensOf = (b: { kind: string; anchor: number; door?: number; planned?: boolean }, ovens: Map<number, number> | null | undefined) =>
   (b.kind === 'bakery' || b.kind === 'mill') && b.door !== undefined ? (ovens?.get(b.anchor) ?? 0) : 0;
+
+/** The animal pens of a farm of any size: its mask (kept with the ovens, see StoreData.ovens), anything else 0. */
+export const pensOf = (b: { kind: string; anchor: number; door?: number }, ovens: Map<number, number> | null | undefined) =>
+  b.kind === 'farm' && b.door !== undefined ? (ovens?.get(b.anchor) ?? 0) : 0;
 
 /** Workers a working building takes at most: a bakery with ovens or a mill with millstones one at each, the rest SLOTS. */
 export function slotsOf(b: { kind: string; anchor: number; door?: number }, ovens: Map<number, number> | null | undefined): number {
@@ -379,7 +393,7 @@ const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122
 /** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
 export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
-  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown };
+  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown; d?: unknown };
   let cells: Uint8Array | null = null;
   if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
     cells = new Uint8Array(ZONE_CELLS);
@@ -437,7 +451,15 @@ export function decodeStores(value: unknown): StoreData {
       ovens.set(anchor, mask);
     }
   }
-  return { cells, quotas, binds, yards, ovens };
+  const doors = new Map<number, number>();
+  if (v.d && typeof v.d === 'object') {
+    for (const [key, pos] of Object.entries(v.d as Record<string, unknown>)) {
+      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
+      if (anchor < 0 || anchor >= ZONE_CELLS || typeof pos !== 'number' || !Number.isInteger(pos) || pos < 1 || pos > MAX_DOOR_POS) continue;
+      doors.set(anchor, pos);
+    }
+  }
+  return { cells, quotas, binds, yards, ovens, doors };
 }
 
 export function encodeStoreCells(ids: Uint8Array): string {

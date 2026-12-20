@@ -199,6 +199,9 @@
       },
       "ovens": {
         ".read": "auth != null"
+      },
+      "doors": {
+        ".read": "auth != null"
       }
     },
     "items": {
@@ -355,6 +358,11 @@
           "o": {
             "$slot": {
               ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 511"
+            }
+          },
+          "d": {
+            "$slot": {
+              ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 5"
             }
           },
           "$other": {

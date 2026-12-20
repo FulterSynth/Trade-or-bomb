@@ -43,6 +43,7 @@ import {
   roomForChild,
   STARVE,
 } from './folk';
+import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
 import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, STORE_GROUND, type StoreNeed } from './stock';
@@ -167,7 +168,7 @@ export interface Away {
   crops?: Crops | null;
   fert?: Float32Array;
   wild?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number> };
+  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number>; doors?: Map<number, number> };
   gather?: Uint8Array | null;
   loot?: Loot | null;
   ways?: AwayWays | null;
@@ -782,6 +783,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let farmFields = new Map<number, number[]>();
   let stores: number[] = [];
   let layout = layoutOf(zones);
+  placeDoors(layout.buildings, away.stores?.doors);
   let dirty = true;
   let plannedFor = living;
 
@@ -823,6 +825,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const refresh = () => {
     dirty = false;
     layout = layoutOf(zones);
+    placeDoors(layout.buildings, away.stores?.doors);
     mask = treeMask(zones);
     if (grove) {
       for (const i of [...groveCells]) {

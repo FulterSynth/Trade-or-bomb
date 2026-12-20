@@ -316,6 +316,8 @@ export interface Building {
   shore?: number;
   /** A mill, a bakery or a farm of any size (see WORK_ANCHOR): the side its door is on (0 north, 1 east, 2 south, 3 west). Others have theirs to the south. */
   door?: number;
+  /** One of any size: where along that side its door is, in half cells, once its hall's stores say (see placeDoors in buildings.ts); none, in the middle. */
+  doorPos?: number;
   cells: number[];
 }
 

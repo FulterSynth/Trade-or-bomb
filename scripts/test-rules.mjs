@@ -124,6 +124,10 @@ check('Players see that mills and bakeries of any size are kept', (await read(a,
 check('A marks the ovens of a bakery', (await write(a, { [`stores/${a.uid}/27_11/o/a40`]: 5 })).status === 200);
 check('A cannot mark more ovens than a 3 × 3 has', (await write(a, { [`stores/${a.uid}/27_11/o/a40`]: 512 })).status !== 200);
 check('Players see that ovens are kept', (await read(a, 'features/ovens')).status === 200);
+check('A moves the door of a workplace along its wall', (await write(a, { [`stores/${a.uid}/27_11/d/a40`]: 4 })).status === 200);
+check('A cannot put a door past a 3-cell wall', (await write(a, { [`stores/${a.uid}/27_11/d/a40`]: 6 })).status !== 200);
+check('A cannot put a door half way into a cell', (await write(a, { [`stores/${a.uid}/27_11/d/a40`]: 2.5 })).status !== 200);
+check('Players see that doors off the middle are kept', (await read(a, 'features/doors')).status === 200);
 // Running someone else's country while its owner is away (host/<hall key>).
 const hostOf = (user, until = Date.now() + 20_000) => ({ 'host/27_11': { uid: user.uid, until } });
 check('B cannot store A’s zones without running A’s country', (await write(b, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
