@@ -83,7 +83,8 @@ describe('work places inside every working building', () => {
     const zones = applyWork(null, hall, 1003, 501, 3, 2, 2, FLAT, 'farm')!;
     zones[at(1003, 501)] += 4;
     const [farm] = layoutOf(zones).buildings;
-    expect(slotsOf(farm, {})).toBe(3);
+    // Empty until work places are built in it: nobody works there.
+    expect(slotsOf(farm, {})).toBe(0);
     expect(slotsOf(farm, { yards: new Map([[farm.anchor, 0b10101]]) })).toBe(3);
     expect(slotsOf(farm, { yards: new Map([[farm.anchor, 0b111111]]) })).toBe(6);
   });

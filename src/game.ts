@@ -21,6 +21,7 @@ import {
   encodeStoreCells,
   hasInside,
   type InputBind,
+  movedInputBinds,
   kindKey,
   oldKindKey,
   outsideOf,
@@ -37,7 +38,7 @@ import {
 import { cellIndex } from './routes';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { type Building, decodeZones, encodeZones, isField, kindChar, layoutOf, MAX_SLOTS, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, decodeZones, encodeZones, isField, kindChar, layoutOf, MAX_SLOTS, modernized, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 30_000;
@@ -998,8 +999,9 @@ export class Game {
     // What is built round it, outside its walls (see outsideOf).
     const around = outside.spots + (b.kind === 'farm' ? outside.pens : 0) * OUTSIDE_PENS;
     if (this.outsideReady) changes[`${base}/x/${key}`] = around > 0 ? around : null;
+    // As many workers as work places at most: none without any.
     const n = cellCount(spots) + (this.outsideReady ? cellCount(outside.spots) : 0);
-    const most = n ? Math.min(MAX_SLOTS, n) : SLOTS;
+    const most = Math.min(MAX_SLOTS, n);
     const want = this.staffOf(hall).get(b.anchor);
     if (want !== undefined && want > most) changes[`staff/${user.uid}/${hall.key}/${staffKey(b.anchor)}`] = most;
     await update(ref(db), changes);
@@ -1020,6 +1022,28 @@ export class Game {
     const changes: Record<string, unknown> = { [`zones/${user.uid}/${hall.key}`]: grid.some((v) => v !== 0) ? encodeZones(grid) : null };
     for (const [cell, farm] of ties) changes[`stores/${user.uid}/${hall.key}/f/a${cell}`] = farm === null ? null : farm + 1;
     await update(ref(db), changes);
+  }
+
+  /**
+   * Makes one of the player's old working buildings of a fixed size one of
+   * any size on the same cells (see modernized in zones.ts), so that work
+   * places can be built in it. False if it is not one.
+   */
+  async modernize(hall: Hall, b: Building): Promise<boolean> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    const zones = this.zonesOf(hall);
+    const grid = zones && modernized(zones, b);
+    if (!grid) return false;
+    const changes: Record<string, unknown> = { [`zones/${user.uid}/${hall.key}`]: encodeZones(grid) };
+    // A mill's or a bakery's ties to where it fetches from were kept on its own cells next to its anchor: one of any size keeps them all in the corner slots.
+    const prev = this.storesOf(hall)?.binds;
+    const next = b.kind === 'mill' || b.kind === 'bakery' ? movedInputBinds(prev, b.anchor) : null;
+    if (next) Object.assign(changes, diffBindChanges(`stores/${user.uid}/${hall.key}/b`, prev, next));
+    // A farm given its worker the old way keeps wanting one.
+    if (b.worked && this.staffReady && this.staffOf(hall).get(b.anchor) === undefined) changes[`staff/${user.uid}/${hall.key}/${staffKey(b.anchor)}`] = 1;
+    await update(ref(db), changes);
+    return true;
   }
 
   /**

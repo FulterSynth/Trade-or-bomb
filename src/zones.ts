@@ -98,6 +98,8 @@ export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port'] as const;
 export type FreeWork = (typeof FREE_WORKS)[number];
 /** Cells across and down a working building of any size takes at most (and 1 at least). */
 export const WORK_MAX = 3;
+/** Cells a pier made of an old port (see modernized) takes along its length; it is 2 across then. */
+export const PORT_LONG = 4;
 /** Doors: north, east, south, west. */
 export const DOORS = 4;
 /** The anchor's kind of a working building of any size. */
@@ -400,13 +402,16 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
     } else if (kind >= MILL_PLAN && kind <= BAKERY) {
       take({ ...base, kind: kind <= MILL ? 'mill' : 'bakery', w: SHOP_SIZE, h: SHOP_SIZE, planned: kind === MILL_PLAN || kind === BAKERY_PLAN }, FARM_PART);
     } else if (isWorkAnchor(kind)) {
-      // Its size: its top row runs east while the cells say its anchor is to the west, its first column south while they say it is to the north.
-      let w = 1;
-      while (w < WORK_MAX && x + w < ZONE_SIDE && grid[i + w] === WORK_PART_W && at[i + w] < 0) w++;
-      let h = 1;
-      while (h < WORK_MAX && i + h * ZONE_SIDE < ZONE_CELLS && grid[i + h * ZONE_SIDE] === WORK_PART_N && at[i + h * ZONE_SIDE] < 0) h++;
       const k = kind - WORK_ANCHOR;
       const what = FREE_WORKS[Math.floor(k / 8)];
+      // Its size: its top row runs east while the cells say its anchor is to the west, its first column south while they say it is to the north.
+      // A pier made of an old port (see modernized) may be PORT_LONG long one way, and then 2 across.
+      const pier = what === 'port';
+      let w = 1;
+      while (w < (pier ? PORT_LONG : WORK_MAX) && x + w < ZONE_SIDE && grid[i + w] === WORK_PART_W && at[i + w] < 0) w++;
+      const most = pier ? (w > WORK_MAX ? 2 : w === WORK_MAX ? WORK_MAX : PORT_LONG) : WORK_MAX;
+      let h = 1;
+      while (h < most && i + h * ZONE_SIDE < ZONE_CELLS && grid[i + h * ZONE_SIDE] === WORK_PART_N && at[i + h * ZONE_SIDE] < 0) h++;
       // A pier's "door" is the side made fast to the shore: it keeps that as a port does.
       const b = { ...base, kind: what, planned: k % 8 < 4, free: true, ...(what === 'port' ? { shore: k % 4 } : { door: k % 4 }) };
       // A row below the first that is not all the building's own makes it shorter.
@@ -717,6 +722,25 @@ export function applyWork(
     }
   }
   cells.forEach((i, k) => (out[i] = i === anchor ? workAnchor(kind, false, door) : k < w ? WORK_PART_W : WORK_PART_N));
+  return out;
+}
+
+/** Whether a building is a mill, a bakery, a farm or a port of the old fixed sizes, not one of any size (see modernized). */
+export const isOldWork = (b: Pick<Building, 'kind' | 'free' | 'door'>) =>
+  !b.free && b.door === undefined && (b.kind === 'mill' || b.kind === 'bakery' || b.kind === 'farm' || b.kind === 'port');
+
+/**
+ * An old working building of a fixed size (a 2 × 2 mill or bakery, a farm
+ * of 3 × 2 or 2 × 3, a port of 4 × 2 or 2 × 4) made one of any size on the
+ * same cells, so that its player can build work places in it: its door to
+ * the south as before (a pier: the side made fast to the shore). The grid
+ * with it so, or null for any other building.
+ */
+export function modernized(grid: ZoneGrid, b: Building): ZoneGrid | null {
+  if (!isOldWork(b) || b.cells.length !== b.w * b.h) return null;
+  const door = b.kind === 'port' ? (b.shore ?? 2) : 2;
+  const out = grid.slice();
+  b.cells.forEach((i, k) => (out[i] = i === b.anchor ? workAnchor(b.kind as FreeWork, !b.planned, door) : k < b.w ? WORK_PART_W : WORK_PART_N));
   return out;
 }
 

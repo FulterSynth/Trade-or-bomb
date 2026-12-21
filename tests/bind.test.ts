@@ -19,6 +19,7 @@ import {
   storeIds,
 } from '../src/stores';
 import { applySawmill, applyWorkshop, applyZones, layoutOf, MILL, SAWMILL, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
+import { fitAway, fitGrid, fitStores } from './fit';
 
 // A working building tied to a warehouse: what lies in its yard is carried
 // only there, and that warehouse takes nothing else.
@@ -172,6 +173,8 @@ describe('a working building tied to a warehouse', () => {
     let zones = applyWorkshop(null, hall, 995, 495, code, 'mill')!;
     const millAnchor = at(995, 495);
     zones[millAnchor] = MILL;
+    // Made of any size with millstones in it (see fit.ts): its input ties are kept in the corner slots then.
+    zones = fitGrid(zones);
     zones = store(992, 495, 992, 495, zones); // Store A (empty)
     zones = store(1003, 500, 1003, 500, zones); // Store B (has wheat)
     const ids = storeIds(zones, null);
@@ -186,7 +189,7 @@ describe('a working building tied to a warehouse', () => {
 
     // Mill bound to empty Store A: offline simulation must NOT take wheat from Store B.
     const bindsA = new Map<number, number>();
-    applyInputBind(bindsA, millAnchor, { kind: 'store', id: idA });
+    setInputBindsInMap(bindsA, millAnchor, [{ kind: 'store', id: idA }], false);
     const blocked = catchUp(
       {
         zones,
@@ -199,7 +202,7 @@ describe('a working building tied to a warehouse', () => {
         grown: new Uint8Array(ZONE_CELLS),
         flat: (i) => i >= 0,
         door: cellIndex(0, 2),
-        stores: { ids, quotas: new Map(), binds: bindsA },
+        stores: fitAway(zones, 3, { ids, quotas: new Map(), binds: bindsA }),
       },
       1800,
     );
@@ -208,7 +211,7 @@ describe('a working building tied to a warehouse', () => {
 
     // Mill bound to Store B: grinds wheat into flour offline.
     const bindsB = new Map<number, number>();
-    applyInputBind(bindsB, millAnchor, { kind: 'store', id: idB });
+    setInputBindsInMap(bindsB, millAnchor, [{ kind: 'store', id: idB }], false);
     const ok = catchUp(
       {
         zones,
@@ -221,7 +224,7 @@ describe('a working building tied to a warehouse', () => {
         grown: new Uint8Array(ZONE_CELLS),
         flat: (i) => i >= 0,
         door: cellIndex(0, 2),
-        stores: { ids, quotas: new Map(), binds: bindsB },
+        stores: fitAway(zones, 3, { ids, quotas: new Map(), binds: bindsB }),
       },
       1800,
     );
@@ -229,7 +232,7 @@ describe('a working building tied to a warehouse', () => {
     expect(totalOf(ok.items, FLOUR)).toBeGreaterThanOrEqual(1);
 
     // Live simulation: while miller is inside grinding, post.working becomes true.
-    const live = liveTown(zones, items.slice(), { cells: null, quotas: new Map(), binds: bindsB }, { work: 1 }, new Map([[millAnchor, 1]]));
+    const live = liveTown(zones, items.slice(), fitStores(zones, 3, { cells: null, quotas: new Map(), binds: bindsB }), { work: 1 }, new Map([[millAnchor, 1]]));
     let sawWorking = false;
     let t = T0;
     for (let step = 0; step < 600; step++) {

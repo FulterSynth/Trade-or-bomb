@@ -43,6 +43,7 @@ import {
   type ZoneGrid,
   zoneIndex,
 } from '../src/zones';
+import { fitAway } from './fit';
 
 // Logs of three woods: a tree gives the log of its kind (oak from broadleaf
 // trees, fir from firs, palm from palms), buildings take logs of any wood,
@@ -279,7 +280,7 @@ describe('time away', () => {
 
   it('a sawmill’s workers lay down the logs of the trees they fell', () => {
     const zones = applySawmill(null, hall, 1003, 505, TUNDRA)!;
-    // Built already, with a worker.
+    // Built already, with a worker at its sawhorses.
     const built = zones.slice();
     built[at(1003, 505)] = SAWMILL;
     const after = catchUp(
@@ -288,6 +289,8 @@ describe('time away', () => {
         felled: null,
         items: null,
         staff: new Map([[at(1003, 505), 1]]),
+        // Its sawhorses built (see fit.ts).
+        stores: fitAway(built),
         jobs: { work: 1 },
         people: 4,
         seed: 7,
