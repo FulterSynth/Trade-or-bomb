@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { REACH_CELLS } from '../src/gather';
-import { ANY_STONE, BREAD, FLOUR, type Items, LOG, noItems, setThings, totalOf, WHEAT } from '../src/items';
+import { ANY_STONE, BAKED_FISH, BAKED_POTATO, BREAD, FISH, FLOUR, POTATO, type Items, LOG, noItems, setThings, totalOf, WHEAT } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
@@ -135,6 +135,38 @@ describe('millers and bakers', () => {
     run(idle, T0, 200);
     expect(count(idle, FLOUR)).toBe(0);
     expect(count(idle, LOG)).toBe(3);
+  });
+
+  it('a baker bakes raw fish and potatoes in the oven too', () => {
+    const town = shopTown(lying([FISH, 2, -6, 4], [POTATO, 2, -6, 5]), new Map([[BAKERY_AT, 1]]), 1);
+    run(town, T0, 4 * (BAKE_BREAD + 40));
+    expect(count(town, BAKED_FISH)).toBe(2);
+    expect(count(town, BAKED_POTATO)).toBe(2);
+    expect(count(town, FISH) + count(town, POTATO)).toBe(0);
+  });
+
+  it('bakeries bake fish and potatoes while nobody watches', () => {
+    const after = catchUp(
+      {
+        zones: shopZones(),
+        felled: null,
+        items: lying([FISH, 3, -6, 4], [POTATO, 3, -6, 5], [FLOUR, 2, -6, 6]),
+        staff: new Map([[BAKERY_AT, 1]]),
+        jobs: { work: 1 },
+        people: 4,
+        seed: 7,
+        grown: new Uint8Array(REACH_CELLS),
+        flat: () => true,
+        door: cellIndex(0, 2),
+        mixed: true,
+        stores: fitAway(shopZones()),
+      },
+      2 * 3600,
+    );
+    expect(totalOf(after.items, FISH) + totalOf(after.items, POTATO) + totalOf(after.items, FLOUR)).toBe(0);
+    expect(totalOf(after.items, BAKED_FISH)).toBe(3);
+    expect(totalOf(after.items, BAKED_POTATO)).toBe(3);
+    expect(totalOf(after.items, BREAD)).toBe(2);
   });
 
   it('the work of mills and bakeries goes on while nobody watches', () => {

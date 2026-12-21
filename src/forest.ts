@@ -2,7 +2,7 @@ import type { Camera } from './camera';
 import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './config';
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
-import { BROADLEAF, FIR, hash, PALM, SIZES, SNOWY_FIR, type Tree, standing, treeCount, treesOn, unit, wheatTufts, wildLeft, wildSeeds, wildWheat } from './trees';
+import { BROADLEAF, FIR, hash, PALM, SIZES, SNOWY_FIR, type Tree, standing, treeCount, treesOn, unit, wheatTufts, wildLeft, wildPotato, wildSeeds, wildWheat } from './trees';
 import { cutMask, type Grove, sizeOf, thirdsCut, treeOfWood } from './grove';
 import { reachIndex } from './gather';
 import { type Rock, ROCK_CORNERS, rockCount, rocksLeft, rocksOn } from './rocks';
@@ -80,6 +80,9 @@ const ROCK_SHADOW = 'rgba(34, 36, 40, 0.26)';
 /** Wild wheat: the grass of each tuft, and its ears. */
 const WHEAT_GRASS = '#93b852';
 const WHEAT_EARS = '#d9b84f';
+/** Wild potato: a low bush of dark leaves, pale violet flowers on top. */
+const POTATO_LEAVES = '#4f7f35';
+const POTATO_FLOWERS = '#efe4fb';
 
 /** Collects the shapes of many trees, one path per colour, and fills them in one go. */
 class TreePainter {
@@ -88,6 +91,8 @@ class TreePainter {
   private lights: Path2D[] = [];
   private ears = new Path2D();
   private hearts = new Path2D();
+  private leaves = new Path2D();
+  private flowers = new Path2D();
   private barks = new Path2D();
   private faces = new Path2D();
   private piths = new Path2D();
@@ -243,6 +248,27 @@ class TreePainter {
     }
   }
 
+  /** A wild potato bush with its middle at (x, y), `r` from its middle to its leaf tips, in device pixels: rounded leaves round about, a few flowers on top. */
+  potato(x: number, y: number, r: number, turn: number): void {
+    this.any = true;
+    if (r < 2) {
+      circle(this.leaves, x, y, Math.max(0.7, 0.6 * r));
+      return;
+    }
+    circle(this.leaves, x, y, 0.45 * r);
+    for (let k = 0; k < 6; k++) {
+      const a = turn + (k * 2 * Math.PI) / 6;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      this.leaves.moveTo(x + c * r, y + s * r);
+      this.leaves.ellipse(x + c * 0.6 * r, y + s * 0.6 * r, 0.36 * r, 0.24 * r, a, 0, 2 * Math.PI);
+    }
+    for (let k = 0; k < 3; k++) {
+      const a = turn * 1.7 + (k * 2 * Math.PI) / 3;
+      circle(this.flowers, x + Math.cos(a) * 0.3 * r, y + Math.sin(a) * 0.3 * r, 0.17 * r);
+    }
+  }
+
   /**
    * A boulder with its middle at (x, y), `r` from its middle to its rim, in
    * device pixels: a lumpy outline (see Rock.corners) lit from the
@@ -267,6 +293,10 @@ class TreePainter {
     ctx.fill(this.hearts);
     ctx.fillStyle = WHEAT_EARS;
     ctx.fill(this.ears);
+    ctx.fillStyle = POTATO_LEAVES;
+    ctx.fill(this.leaves);
+    ctx.fillStyle = POTATO_FLOWERS;
+    ctx.fill(this.flowers);
     ctx.fillStyle = ROCK_SHADOW;
     ctx.fill(this.rockShadow);
     ctx.lineWidth = this.rockEdge;
@@ -587,7 +617,11 @@ export class TreeLayer {
         }
         if (wild && !zoned) {
           // Gathered tufts go from the last drawn, the same for everyone.
-          for (const [u, v] of wheatTufts(col, r).slice(0, tufts)) painter.wheat((c - col0 + u) * scale, (r - row0 + v) * scale, 0.13 * scale, (u + v) * 7);
+          const potato = wildPotato(col, r);
+          for (const [u, v] of wheatTufts(col, r).slice(0, tufts)) {
+            if (potato) painter.potato((c - col0 + u) * scale, (r - row0 + v) * scale, 0.17 * scale, (u + v) * 7);
+            else painter.wheat((c - col0 + u) * scale, (r - row0 + v) * scale, 0.13 * scale, (u + v) * 7);
+          }
         }
         if (stones > 0) {
           // Mined boulders go from the last drawn, the same for everyone.

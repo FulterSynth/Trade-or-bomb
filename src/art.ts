@@ -1,6 +1,6 @@
 import { bedOf, doorAlong, farmBox, HALL_TABLE, homeBox, type Point, portBox, SAWMILL_BOX, TABLE_RADIUS, workBox } from './buildings';
 import { hexToRgb } from './colors';
-import { BREAD, FISH, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
+import { BAKED_FISH, BAKED_POTATO, BREAD, FISH, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -3438,7 +3438,11 @@ const FLOUR_LOOK = { fill: '#f1ead8', edge: '#9c8f74', detail: '#c9b994' };
 const BREAD_LOOK = { fill: '#c9813a', edge: '#7d4a1d', detail: '#f0c98a' };
 /** A fish: silver-blue with a darker back, its tail darker still. */
 const FISH_LOOK = { fill: '#9bb4c4', edge: '#4d6a7c', detail: '#5f7f93' };
-const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK];
+/** A fish baked in the oven: a golden-brown crust, darker grill lines; a potato: earthy skin with pale eyes; baked: darker skin split open, golden inside. */
+const BAKED_FISH_LOOK = { fill: '#c98a45', edge: '#7a4a1e', detail: '#8c5426' };
+const POTATO_LOOK = { fill: '#c4a272', edge: '#7a5c34', detail: '#e6d2a6' };
+const BAKED_POTATO_LOOK = { fill: '#8c5a2c', edge: '#4f3015', detail: '#f3d27a' };
+const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK, BAKED_FISH_LOOK, POTATO_LOOK, BAKED_POTATO_LOOK];
 /** Which of LOOKS a kind of thing has. */
 const lookIndex = (kind: number) =>
   kind === SEED
@@ -3465,7 +3469,13 @@ const lookIndex = (kind: number) =>
                         ? 11
                         : kind === FISH
                           ? 12
-                          : 0;
+                          : kind === BAKED_FISH
+                            ? 13
+                            : kind === POTATO
+                              ? 14
+                              : kind === BAKED_POTATO
+                                ? 15
+                                : 0;
 const lookOf = (kind: number) => LOOKS[lookIndex(kind)];
 
 /** A block of stone: `w` long and `h` wide with its corners knocked off, its middle at (x, y), turned by `angle`. */
@@ -3557,6 +3567,31 @@ function fish(body: Path2D, tail: Path2D, x: number, y: number, ux: number, uy: 
   tail.lineTo(tx - uy * 0.06 * u, ty + ux * 0.06 * u);
   tail.lineTo(tx + uy * 0.06 * u, ty - ux * 0.06 * u);
   tail.closePath();
+}
+
+/** A potato lying along (ux, uy) round (x, y), `u` a cell: a lumpy oval, and its eyes (raw) or the split in its skin (baked). */
+function potato(body: Path2D, detail: Path2D, x: number, y: number, ux: number, uy: number, u: number, baked: boolean): void {
+  const a = Math.atan2(uy, ux);
+  const len = 0.075 * u;
+  const wide = 0.052 * u;
+  body.moveTo(x + ux * len, y + uy * len);
+  body.ellipse(x, y, len, wide, a, 0, Math.PI * 2);
+  if (baked) {
+    // Split along the top, the golden inside showing.
+    detail.moveTo(x + ux * len * 0.6 - uy * 0.006 * u, y + uy * len * 0.6 + ux * 0.006 * u);
+    detail.ellipse(x - uy * 0.006 * u, y + ux * 0.006 * u, len * 0.6, wide * 0.32, a, 0, Math.PI * 2);
+    return;
+  }
+  for (const [t, s] of [
+    [0.45, 0.35],
+    [-0.35, -0.3],
+    [0, 0.5],
+  ]) {
+    const ex = x + ux * len * t - uy * wide * s;
+    const ey = y + uy * len * t + ux * wide * s;
+    detail.moveTo(ex + 0.009 * u, ey);
+    detail.arc(ex, ey, 0.009 * u, 0, Math.PI * 2);
+  }
 }
 
 /** A few grains of seed round (x, y), `u` a cell, turned by `angle`: what one seed of the game looks like. */
@@ -3668,6 +3703,9 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
       else if (it.kind === FLOUR) sack(bodies[9], details[9], it.x, it.y, it.angle, sz);
       else if (it.kind === BREAD) loaf(bodies[10], details[10], it.x, it.y, ux, uy, sz);
       else if (it.kind === FISH) fish(bodies[12], details[12], it.x, it.y, ux, uy, sz);
+      else if (it.kind === BAKED_FISH) fish(bodies[13], details[13], it.x, it.y, ux, uy, sz);
+      else if (it.kind === POTATO) potato(bodies[14], details[14], it.x, it.y, ux, uy, sz, false);
+      else if (it.kind === BAKED_POTATO) potato(bodies[15], details[15], it.x, it.y, ux, uy, sz, true);
       else if (isStone(it.kind)) {
         // A block of stone (or sandstone), its top lit whichever way it lies.
         const k = lookIndex(it.kind);
@@ -3712,7 +3750,7 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
       }
       ctx.fillStyle = look.detail;
       ctx.fill(details[k]);
-      if (k === 9 || k === 12) ctx.stroke(details[k]);
+      if (k === 9 || k === 12 || k === 13) ctx.stroke(details[k]);
     });
   };
   drawLayer(layers[0], false);
@@ -3744,6 +3782,9 @@ const PILE_FITS: readonly { upright: number; across: number; length: number; siz
   { upright: Math.PI / 2, across: 0.12, length: 0.2 }, // bread
   { upright: Math.PI / 2, across: 0.15, length: 0.22 }, // sandstone
   { upright: -Math.PI / 2, across: 0.1, length: 0.3, size: 0.8 }, // fish
+  { upright: -Math.PI / 2, across: 0.1, length: 0.3, size: 0.8 }, // baked fish
+  { upright: Math.PI / 2, across: 0.13, length: 0.17 }, // potato
+  { upright: Math.PI / 2, across: 0.13, length: 0.17 }, // baked potato
 ];
 
 /** A working building's workers on screen: the middle of its top edge, the workers there now and those wanted, and whether its work waits. */
@@ -3997,6 +4038,12 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const loafCuts = new Path2D();
   const fishes = new Path2D();
   const fishTails = new Path2D();
+  const bakedFishes = new Path2D();
+  const bakedTails = new Path2D();
+  const potatoes = new Path2D();
+  const potatoEyes = new Path2D();
+  const bakedPotatoes = new Path2D();
+  const potatoSplits = new Path2D();
   for (const p of people) {
     const s = r * p.size;
     // A hop with every step; builders hammer away with a quicker one.
@@ -4038,6 +4085,9 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     } else if (p.load === FLOUR) sack(sacks, sackTies, p.x + 0.4 * s, y - 1.0 * s, -0.3, 11 * s);
     else if (p.load === BREAD) loaf(loaves, loafCuts, p.x + 0.4 * s, y - 1.0 * s, 1, 0, 10 * s);
     else if (p.load === FISH) fish(fishes, fishTails, p.x + 0.4 * s, y - 1.0 * s, 1, 0.2, 10 * s);
+    else if (p.load === BAKED_FISH) fish(bakedFishes, bakedTails, p.x + 0.4 * s, y - 1.0 * s, 1, 0.2, 10 * s);
+    else if (p.load === POTATO) potato(potatoes, potatoEyes, p.x + 0.4 * s, y - 1.0 * s, 1, 0.1, 13 * s, false);
+    else if (p.load === BAKED_POTATO) potato(bakedPotatoes, potatoSplits, p.x + 0.4 * s, y - 1.0 * s, 1, 0.1, 13 * s, true);
     else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
   }
   ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
@@ -4123,6 +4173,24 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.fillStyle = FISH_LOOK.detail;
   ctx.fill(fishTails);
   ctx.stroke(fishTails);
+  ctx.strokeStyle = BAKED_FISH_LOOK.edge;
+  ctx.fillStyle = BAKED_FISH_LOOK.fill;
+  ctx.fill(bakedFishes);
+  ctx.stroke(bakedFishes);
+  ctx.fillStyle = BAKED_FISH_LOOK.detail;
+  ctx.fill(bakedTails);
+  ctx.stroke(bakedTails);
+  for (const [body, detail, look] of [
+    [potatoes, potatoEyes, POTATO_LOOK],
+    [bakedPotatoes, potatoSplits, BAKED_POTATO_LOOK],
+  ] as const) {
+    ctx.strokeStyle = look.edge;
+    ctx.fillStyle = look.fill;
+    ctx.fill(body);
+    ctx.stroke(body);
+    ctx.fillStyle = look.detail;
+    ctx.fill(detail);
+  }
 }
 
 /**

@@ -324,6 +324,39 @@ export function wildWheat(col: number, row: number, byte: number, grown: number)
 }
 
 /**
+ * Where wild potatoes grow on Earth: the Americas only, where their wild
+ * kin live: the dry uplands of the south-west of the United States and
+ * Mexico, the highlands of Central America, the Andes from Venezuela to
+ * Bolivia, and the south of the continent (Chile, Argentina, Uruguay,
+ * Paraguay, the south of Brazil). Boxes of latitude and longitude, rough.
+ */
+const POTATO_LANDS: readonly [number, number, number, number][] = [
+  // lat from, lat to, lon from, lon to
+  [14, 38, -114, -97],
+  [7, 19, -93, -77],
+  [-24, 11, -81, -64],
+  [-46, -24, -75, -50],
+];
+/** Whether a cell lies where wild potatoes grow on Earth (see POTATO_LANDS). */
+export function potatoLand(col: number, row: number): boolean {
+  const lat = latOf(row);
+  const lon = lonOf(col);
+  return POTATO_LANDS.some(([a, b, c, d]) => lat >= a && lat <= b && lon >= c && lon <= d);
+}
+
+/**
+ * Wild potatoes: on a cell where wild plants grow (see wildWheat) in the
+ * lands where they grow wild (see potatoLand), about half the patches are
+ * potatoes in place of wheat, whole patches at a time. Each plant gives one
+ * potato and is gone once dug, as a tuft of wheat gives a seed: they are
+ * counted the same way (see wildSeeds, wildLeft), and gathered with the
+ * same mark.
+ */
+export function wildPotato(col: number, row: number): boolean {
+  return potatoLand(col, row) && noise(col / 9, row / 9, 97) > 0.5;
+}
+
+/**
  * Tufts of wild wheat on a cell where it grows (see wildWheat), each giving
  * one seed and gone once gathered: as many as are drawn (wheatTufts), and no
  * more than 4 with the cell's lone tree, since the felled count of a cell

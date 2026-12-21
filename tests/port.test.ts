@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { censusOf, feedFrom, type Folk, founders, reckonBirths } from '../src/folk';
 import { REACH_CELLS } from '../src/gather';
-import { ANY_STONE, BREAD, FISH, type Items, LOG as WOOD_LOG, noItems, setThings, STONE, totalOf, WOOD } from '../src/items';
+import { ANY_STONE, BAKED_FISH, BREAD, FISH, type Items, POTATO, LOG as WOOD_LOG, noItems, setThings, STONE, totalOf, WOOD } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellAt, cellIndex, groundOf } from '../src/routes';
@@ -187,7 +187,9 @@ describe('fishers', () => {
     const fish = count(town, FISH);
     expect(fish).toBeGreaterThanOrEqual(2);
     expect(town.yardCount(PORT_AT)).toBe(fish);
-    expect(town.fish).toBe(fish);
+    // Raw fish is no food: it waits for a bakery's oven.
+    expect(town.raw).toBe(fish);
+    expect(town.bread).toBe(0);
   });
 
   it('fish on while nobody watches', () => {
@@ -216,7 +218,7 @@ describe('fishers', () => {
   });
 });
 
-describe('fish as food', () => {
+describe('baked fish as food', () => {
   const homes = (): ZoneGrid => {
     const zones: ZoneGrid = new Uint8Array(ZONE_CELLS);
     for (const [col, row] of [
@@ -250,16 +252,24 @@ describe('fish as food', () => {
       seconds,
     );
 
-  it('the hungry eat fish as they eat bread, as everyone else reckons it', () => {
-    const items = lying(FISH, 5, -6, 3);
+  it('the hungry eat baked fish as they eat bread, as everyone else reckons it', () => {
+    const items = lying(BAKED_FISH, 5, -6, 3);
     setThings(items, cellIndex(-5, 3), BREAD, 3);
     const after = away(items, 30 * HOUR);
     expect(after.changed.meals).toBe(true);
-    expect(totalOf(after.items, FISH) + totalOf(after.items, BREAD)).toBeLessThan(8);
+    expect(totalOf(after.items, BAKED_FISH) + totalOf(after.items, BREAD)).toBeLessThan(8);
     const reckoned = fed(NOW + HOUR);
     const food = { bread: 8, ate: 0 };
     reckonBirths(reckoned, hall.key, NOW, NOW + 30 * HOUR, 4, 4, food);
     expect(censusOf(reckoned, hall.key, NOW + 30 * HOUR)).toEqual(censusOf(after.folk!, hall.key, NOW + 30 * HOUR));
-    expect(food.bread).toBe(totalOf(after.items, FISH) + totalOf(after.items, BREAD));
+    expect(food.bread).toBe(totalOf(after.items, BAKED_FISH) + totalOf(after.items, BREAD));
+  });
+
+  it('nobody eats raw fish or raw potatoes', () => {
+    const items = lying(FISH, 5, -6, 3);
+    setThings(items, cellIndex(-5, 3), POTATO, 3);
+    const after = away(items, 30 * HOUR);
+    expect(totalOf(after.items, FISH)).toBe(5);
+    expect(totalOf(after.items, POTATO)).toBe(3);
   });
 });
