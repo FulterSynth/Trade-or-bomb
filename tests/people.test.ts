@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avoidBuildings, type Box, boxOf, depthIn, HALL_BOX, roomOf, SHOP_BOX } from '../src/buildings';
+import { avoidBuildings, type Box, boxOf, depthIn, HALL_BOX, roomOf, SHOP_BOX, doorwayOf } from '../src/buildings';
 import { TERRITORY_R2 } from '../src/config';
 import { households, planHomes, random } from '../src/homes';
 import { jeepAt, planJeep } from '../src/jeep';
@@ -175,7 +175,7 @@ function watchDoors(town: Town, zones: () => ZoneGrid | null, hallDoor: [number,
           if (b) {
             const box: Box = boxOf(b);
             depth = depthIn(box, b.dc, b.dr, p.x, p.y);
-            door = [b.dc + box.x + box.w / 2, b.dr + box.y + box.h];
+            door = doorwayOf(b);
           }
         }
         if (depth === 0) {

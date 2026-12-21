@@ -1681,7 +1681,7 @@ export class MapRenderer {
       const row = hall.row + b.dr;
       const progress = b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1;
       const material = hall.looks && b.anchor < hall.looks.length ? hall.looks[b.anchor] : 0;
-      if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, seed: cellHash(col, row) });
+      if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row) });
       else if (b.kind === 'farm') {
         // A farm of any size: its threshing floors and its animal pens.
         const inside = hall.yards || hall.ovens ? { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined } : null;

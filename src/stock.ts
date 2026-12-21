@@ -1063,7 +1063,7 @@ export function doorCells(layout: Layout, hallDoor: number): number[] {
     // A port's door opens onto its own pier.
     if (b.planned || b.kind === 'port') continue;
     const [x, y] = frontOf(b);
-    const door = b.door ?? 2;
+    const door = b.door ?? b.entry ?? 2;
     out.push(door === 0 ? cellIndex(Math.floor(x), b.dr - 1) : door === 1 ? cellIndex(b.dc + b.w, Math.floor(y)) : door === 3 ? cellIndex(b.dc - 1, Math.floor(y)) : cellIndex(Math.floor(x), b.dr + b.h));
   }
   return out;

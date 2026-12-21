@@ -25,6 +25,8 @@ export interface Footprint {
   door?: number;
   /** One of any size: where along that side its door is, in half cells from its west or north end (see StoreData.doors); none, in the middle. */
   doorPos?: number;
+  /** A home: the side its door is on (0 north, 1 east, 2 south, 3 west), see homeDoor in zones.ts; south if not given. */
+  entry?: number;
 }
 
 /**
@@ -206,6 +208,7 @@ export function frontOf(b: Footprint): Point {
   }
   const box = boxOf(b);
   if (b.door !== undefined) return doorAt(b, box, b.door, 0.03);
+  if (b.kind === 'home' && b.entry !== undefined && b.entry !== 2) return doorAt(b, box, b.entry, 0.12);
   return [b.dc + box.x + box.w / 2, b.dr + b.h - 0.07];
 }
 
@@ -217,6 +220,7 @@ export function doorwayOf(b: Footprint): Point {
   }
   const box = boxOf(b);
   if (b.door !== undefined) return doorAt(b, box, b.door, -0.07);
+  if (b.kind === 'home' && b.entry !== undefined && b.entry !== 2) return doorAt(b, box, b.entry, -0.07);
   return [b.dc + box.x + box.w / 2, b.dr + box.y + box.h - 0.07];
 }
 
