@@ -6,7 +6,7 @@ import * as THREE from 'three';
 // shingles, clay tiles, palm fronds, slate, packed clay and snow for roofs.
 // Each picture is a pattern in greys (and a touch of warmth or cold) that the
 // building's own colour is multiplied by, so every look keeps its colours and
-// gains the grain of what it is built from.
+// shows what it is built from, in the clean lines the flat map drew it with.
 
 export type Skin =
   | 'logs'
@@ -25,7 +25,11 @@ export type Skin =
   | 'clay'
   | 'snow'
   | 'paving'
-  | 'deck';
+  | 'deck'
+  | 'bark'
+  | 'rings'
+  | 'rock'
+  | 'grain';
 
 /** How big one repeat of each picture is on a building, in cells. */
 export const TILE: Record<Skin, number> = {
@@ -46,6 +50,10 @@ export const TILE: Record<Skin, number> = {
   snow: 0.8,
   paving: 0.75,
   deck: 0.6,
+  bark: 0.3,
+  rings: 1,
+  rock: 0.3,
+  grain: 0.3,
 };
 
 const N = 256;
@@ -92,68 +100,164 @@ function speckle(ctx: CanvasRenderingContext2D, r: () => number, amount: number,
   ctx.putImageData(img, 0, 0);
 }
 
-/** Soft blotches: some lighter, some darker, for weathering. */
-function blotches(ctx: CanvasRenderingContext2D, r: () => number, count: number, size: number, strength: number): void {
-  for (let i = 0; i < count; i++) {
-    const x = r() * N;
-    const y = r() * N;
-    const s = size * (0.5 + r());
-    const light = r() < 0.5;
-    wrapped((dx, dy) => {
-      const g = ctx.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, s);
-      g.addColorStop(0, light ? `rgba(255,255,255,${strength})` : `rgba(0,0,0,${strength})`);
-      g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(x + dx - s, y + dy - s, 2 * s, 2 * s);
-    });
-  }
-}
-
 type Painter = (ctx: CanvasRenderingContext2D, r: () => number) => void;
 
-/** Logs lying one on another: round in shade, bark streaks, a dark seam between. */
-const logs: Painter = (ctx, r) => {
-  const rows = 4;
-  const h = N / rows;
-  for (let k = 0; k < rows; k++) {
-    const y = k * h;
-    const g = ctx.createLinearGradient(0, y, 0, y + h);
-    const base = 215 + r() * 25;
-    g.addColorStop(0, grey(base - 95, 4));
-    g.addColorStop(0.18, grey(base - 20, 6));
-    g.addColorStop(0.45, grey(base + 15, 6));
-    g.addColorStop(0.8, grey(base - 25, 6));
-    g.addColorStop(1, grey(base - 110, 4));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, y, N, h);
-    // Bark: short dark streaks along the log.
-    for (let i = 0; i < 70; i++) {
-      const sx = r() * N;
-      const sy = y + h * (0.15 + r() * 0.7);
-      const len = 10 + r() * 40;
-      ctx.strokeStyle = `rgba(40,25,10,${0.15 + r() * 0.25})`;
-      ctx.lineWidth = 1 + r() * 1.5;
-      wrapped((dx) => {
-        ctx.beginPath();
-        ctx.moveTo(sx + dx, sy);
-        ctx.lineTo(sx + dx + len, sy + (r() - 0.5) * 2);
-        ctx.stroke();
-      });
+// The pictures are drawn as the flat map draws its buildings (art.ts): one
+// clean colour with thin lines laid in courses, no grain or weathering, so
+// the town in 3D keeps the look it had from above.
+
+/** One flat colour over the whole picture. */
+function flat(ctx: CanvasRenderingContext2D, v: number, warm = 0): void {
+  ctx.fillStyle = grey(v, warm);
+  ctx.fillRect(0, 0, N, N);
+}
+
+/** Straight lines in `color`, `width` pixels thick, each from (x0, y0) to (x1, y1), wrapping round the picture's edges. */
+function strokes(ctx: CanvasRenderingContext2D, color: string, width: number, segments: [number, number, number, number][]): void {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = 'butt';
+  ctx.beginPath();
+  wrapped((dx, dy) => {
+    for (const [x0, y0, x1, y1] of segments) {
+      ctx.moveTo(x0 + dx, y0 + dy);
+      ctx.lineTo(x1 + dx, y1 + dy);
     }
-    // A knot now and then.
-    if (r() < 0.8) {
-      const kx = r() * N;
-      const ky = y + h * (0.35 + r() * 0.3);
-      ctx.fillStyle = 'rgba(50,30,15,0.45)';
-      wrapped((dx) => {
-        ctx.beginPath();
-        ctx.ellipse(kx + dx, ky, 5 + r() * 4, 3 + r() * 2, 0, 0, Math.PI * 2);
-        ctx.fill();
-      });
+  });
+  ctx.stroke();
+}
+
+/** Courses `rows` high, each cut into blocks `cols` to a course, every other course shifted half a block: the lines between them. */
+function courses(rows: number, cols: number): [number, number, number, number][] {
+  const h = N / rows;
+  const w = N / cols;
+  const out: [number, number, number, number][] = [];
+  for (let k = 0; k < rows; k++) {
+    out.push([0, k * h, N, k * h]);
+    for (let i = 0; i < cols; i++) {
+      const x = i * w + (k % 2 ? w / 2 : 0);
+      out.push([x, k * h, x, (k + 1) * h]);
     }
   }
-  speckle(ctx, r, 8);
+  return out;
+}
+
+/** The darker lines between logs and stones, and on roofs, as the flat map draws them. */
+const SEAM = 'rgba(70, 40, 15, 0.42)';
+const JOINT = 'rgba(45, 35, 25, 0.3)';
+
+/** Logs one on another: a seam between, a little light along each top. */
+const logs: Painter = (ctx) => {
+  flat(ctx, 232, 4);
+  const h = N / 4;
+  strokes(ctx, 'rgba(255, 240, 210, 0.28)', 6, Array.from({ length: 4 }, (_, k) => [0, k * h + 10, N, k * h + 10] as [number, number, number, number]));
+  strokes(ctx, SEAM, 12, Array.from({ length: 4 }, (_, k) => [0, k * h, N, k * h] as [number, number, number, number]));
 };
+
+/** Upright boards side by side. */
+const planks: Painter = (ctx) => {
+  flat(ctx, 234, 4);
+  strokes(ctx, SEAM, 7, Array.from({ length: 6 }, (_, k) => [(k * N) / 6, 0, (k * N) / 6, N] as [number, number, number, number]));
+};
+
+/** Stone in courses, joints staggered. */
+const stone: Painter = (ctx) => {
+  flat(ctx, 234, -2);
+  strokes(ctx, JOINT, 7, courses(8, 4));
+};
+
+/** Sandstone: bigger blocks. */
+const ashlar: Painter = (ctx) => {
+  flat(ctx, 236, 5);
+  strokes(ctx, 'rgba(120, 75, 35, 0.3)', 6, courses(4, 2));
+};
+
+const brick: Painter = (ctx) => {
+  flat(ctx, 232, 6);
+  strokes(ctx, 'rgba(255, 245, 230, 0.6)', 6, courses(8, 4));
+};
+
+/** Ice blocks, the joints a light blue. */
+const ice: Painter = (ctx) => {
+  flat(ctx, 244, -6);
+  strokes(ctx, 'rgba(90, 140, 180, 0.35)', 5, courses(8, 4));
+};
+
+const plaster: Painter = (ctx) => flat(ctx, 238, 3);
+
+/** Thatch: straws running down the roof, every other one from a little lower, and a course line across. */
+const thatch: Painter = (ctx) => {
+  flat(ctx, 234, 6);
+  const step = N / 6;
+  const straws: [number, number, number, number][] = [];
+  for (let k = 0; k < 6; k++) {
+    const x = step / 2 + k * step;
+    straws.push([x, k % 2 ? 26 : 10, x + 3, N - 6]);
+  }
+  strokes(ctx, 'rgba(110, 75, 25, 0.5)', 9, straws);
+  strokes(ctx, 'rgba(110, 75, 25, 0.5)', 9, [[0, 0, N, 0]]);
+};
+
+/** Wooden shingles: courses along the eaves, the joints staggered. */
+const shingles: Painter = (ctx) => {
+  flat(ctx, 232, 5);
+  strokes(ctx, 'rgba(60, 28, 10, 0.45)', 11, courses(2, 2));
+};
+
+/** Clay tiles: smaller courses. */
+const tiles: Painter = (ctx) => {
+  flat(ctx, 232, 4);
+  strokes(ctx, 'rgba(70, 25, 10, 0.4)', 8, courses(4, 4));
+};
+
+/** Slate: courses of slates, the joints staggered. */
+const slate: Painter = (ctx) => {
+  flat(ctx, 232, -3);
+  strokes(ctx, 'rgba(25, 35, 45, 0.35)', 8, courses(3, 2));
+};
+
+const clay: Painter = (ctx) => flat(ctx, 236, 5);
+
+const snow: Painter = (ctx) => flat(ctx, 246, -3);
+
+/** Paving: square slabs. */
+const paving: Painter = (ctx) => {
+  flat(ctx, 236, 2);
+  strokes(ctx, 'rgba(60, 50, 40, 0.22)', 6, courses(4, 4));
+};
+
+/** Deck boards across the pier, their ends staggered. */
+const deck: Painter = (ctx) => {
+  flat(ctx, 232, 5);
+  strokes(ctx, SEAM, 8, courses(8, 1));
+};
+
+/** Bark along a log (the picture's height runs along it): one clean colour, a line or two along. */
+const bark: Painter = (ctx) => {
+  flat(ctx, 232, 5);
+  strokes(ctx, 'rgba(60, 35, 15, 0.2)', 6, [[N * 0.3, 0, N * 0.3, N], [N * 0.72, 0, N * 0.72, N]]);
+};
+
+/** A log's cut end: light wood, a ring in it, bark round the edge. */
+const rings: Painter = (ctx) => {
+  const c = N / 2;
+  flat(ctx, 120, 8);
+  ctx.fillStyle = grey(246, 8);
+  ctx.beginPath();
+  ctx.arc(c, c, c * 0.86, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(150, 100, 50, 0.4)';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(c, c, c * 0.45, 0, Math.PI * 2);
+  ctx.stroke();
+};
+
+/** Stone of a stone wall: each stone its own shape, so one clean colour. */
+const rock: Painter = (ctx) => flat(ctx, 236, 0);
+
+/** Sandstone blocks: one clean colour too. */
+const grain: Painter = (ctx) => flat(ctx, 238, 5);
 
 /** Palm poles standing side by side, with rings where the fronds grew. */
 const poles: Painter = (ctx, r) => {
@@ -181,260 +285,6 @@ const poles: Painter = (ctx, r) => {
     }
   }
   speckle(ctx, r, 7);
-};
-
-/** Upright boards: grain lines, a dark seam between, a nail at top and bottom. */
-const planks: Painter = (ctx, r) => {
-  const cols = 6;
-  const w = Math.round(N / cols);
-  for (let k = 0; k < cols; k++) {
-    const x = k * w;
-    const ww = k === cols - 1 ? N - x : w;
-    ctx.fillStyle = grey(222 + r() * 26, 6);
-    ctx.fillRect(x, 0, ww, N);
-    for (let i = 0; i < 9; i++) {
-      const gx = x + 3 + r() * (ww - 6);
-      ctx.strokeStyle = `rgba(70,45,20,${0.1 + r() * 0.18})`;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(gx, 0);
-      for (let y = 0; y <= N; y += 32) ctx.lineTo(gx + Math.sin(y / 30 + i) * 1.5, y);
-      ctx.stroke();
-    }
-    ctx.fillStyle = 'rgba(30,18,8,0.65)';
-    ctx.fillRect(x, 0, 2, N);
-    ctx.fillStyle = 'rgba(255,250,235,0.25)';
-    ctx.fillRect(x + 2, 0, 1, N);
-    ctx.fillStyle = 'rgba(40,40,45,0.6)';
-    for (const ny of [24, N - 24]) ctx.fillRect(x + ww / 2 - 1.5, ny, 3, 3);
-  }
-  speckle(ctx, r, 6);
-};
-
-/** Courses of stones of every size, mortar between, each stone its own shade. */
-function masonry(ctx: CanvasRenderingContext2D, r: () => number, rows: number[], width: () => number, rough: number, warm: number, mortar: string): void {
-  ctx.fillStyle = mortar;
-  ctx.fillRect(0, 0, N, N);
-  let y = 0;
-  for (const h of rows) {
-    let x = r() * 40;
-    const start = x;
-    while (x < start + N) {
-      let w = width();
-      if (x + w > start + N - 12) w = start + N - x;
-      const base = 205 + r() * 45;
-      const sx = x;
-      const sy = y;
-      const shade = warm + (r() - 0.5) * 8;
-      wrapped((dx, dy) => {
-        const gap = 2.5;
-        const x0 = sx + dx + gap;
-        const y0 = sy + dy + gap;
-        const ww = w - 2 * gap;
-        const hh = h - 2 * gap;
-        ctx.beginPath();
-        ctx.roundRect(x0, y0, ww, hh, rough);
-        const g = ctx.createLinearGradient(x0, y0, x0, y0 + hh);
-        g.addColorStop(0, grey(base + 18, shade));
-        g.addColorStop(0.6, grey(base, shade));
-        g.addColorStop(1, grey(base - 40, shade));
-        ctx.fillStyle = g;
-        ctx.fill();
-      });
-      x += w;
-    }
-    y += h;
-  }
-}
-
-const rowsOf = (r: () => number, min: number, max: number): number[] => {
-  const rows: number[] = [];
-  let left = N;
-  while (left > 0) {
-    let h = Math.round(min + r() * (max - min));
-    if (left - h < min) h = left;
-    rows.push(h);
-    left -= h;
-  }
-  return rows;
-};
-
-const stone: Painter = (ctx, r) => {
-  masonry(ctx, r, rowsOf(r, 28, 52), () => 34 + r() * 60, 10, -3, grey(120, -2));
-  blotches(ctx, r, 14, 30, 0.08);
-  speckle(ctx, r, 14, 2);
-};
-
-const ashlar: Painter = (ctx, r) => {
-  masonry(ctx, r, [64, 64, 64, 64], () => 128, 2, 6, grey(160, 8));
-  // Layers in the sandstone.
-  for (let i = 0; i < 40; i++) {
-    const y = r() * N;
-    ctx.fillStyle = `rgba(120,80,40,${0.05 + r() * 0.07})`;
-    ctx.fillRect(0, y, N, 1 + r() * 2);
-  }
-  speckle(ctx, r, 10);
-};
-
-const brick: Painter = (ctx, r) => {
-  ctx.fillStyle = grey(200, 4);
-  ctx.fillRect(0, 0, N, N);
-  const h = 32;
-  const w = 64;
-  for (let k = 0; k < N / h; k++) {
-    const off = k % 2 ? w / 2 : 0;
-    for (let x = -w; x < N + w; x += w) {
-      const base = 185 + r() * 50;
-      ctx.fillStyle = grey(base, 10);
-      ctx.fillRect(x + off + 2, k * h + 2, w - 4, h - 4);
-      ctx.fillStyle = 'rgba(0,0,0,0.12)';
-      ctx.fillRect(x + off + 2, k * h + h - 7, w - 4, 5);
-    }
-  }
-  speckle(ctx, r, 12);
-};
-
-const ice: Painter = (ctx, r) => {
-  ctx.fillStyle = grey(190, -10);
-  ctx.fillRect(0, 0, N, N);
-  const h = 64;
-  for (let k = 0; k < N / h; k++) {
-    const off = k % 2 ? 64 : 0;
-    for (let x = -128; x < N + 128; x += 128) {
-      const g = ctx.createLinearGradient(x + off, k * h, x + off + 128, k * h + h);
-      g.addColorStop(0, grey(255, -6));
-      g.addColorStop(0.5, grey(238, -10));
-      g.addColorStop(1, grey(222, -14));
-      ctx.fillStyle = g;
-      ctx.fillRect(x + off + 2, k * h + 2, 124, h - 4);
-    }
-  }
-  // Cracks and glints.
-  for (let i = 0; i < 22; i++) {
-    let x = r() * N;
-    let y = r() * N;
-    ctx.strokeStyle = `rgba(90,130,170,${0.18 + r() * 0.2})`;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    for (let s = 0; s < 4; s++) {
-      x += (r() - 0.5) * 24;
-      y += (r() - 0.5) * 24;
-      ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
-  blotches(ctx, r, 10, 26, 0.12);
-};
-
-const plaster: Painter = (ctx, r) => {
-  ctx.fillStyle = grey(236, 3);
-  ctx.fillRect(0, 0, N, N);
-  blotches(ctx, r, 30, 40, 0.07);
-  // Where the plaster has come off, the wattle shows.
-  for (let i = 0; i < 3; i++) {
-    const x = r() * N;
-    const y = r() * N;
-    const w = 20 + r() * 26;
-    const h = 12 + r() * 14;
-    wrapped((dx, dy) => {
-      ctx.fillStyle = 'rgba(110,80,50,0.35)';
-      ctx.beginPath();
-      ctx.ellipse(x + dx, y + dy, w / 2, h / 2, r() * 0.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(80,55,30,0.35)';
-      for (let k = -2; k <= 2; k++) {
-        ctx.beginPath();
-        ctx.moveTo(x + dx - w / 3, y + dy + k * 3);
-        ctx.lineTo(x + dx + w / 3, y + dy + k * 3);
-        ctx.stroke();
-      }
-    });
-  }
-  speckle(ctx, r, 9, 2);
-};
-
-/** Thatch: straws running down the roof, laid in layers, each layer's edge in shade. */
-const thatch: Painter = (ctx, r) => {
-  ctx.fillStyle = grey(200, 6);
-  ctx.fillRect(0, 0, N, N);
-  const layers = 4;
-  const h = N / layers;
-  for (let k = 0; k < layers; k++) {
-    const y = k * h;
-    for (let i = 0; i < 520; i++) {
-      const x = r() * N;
-      const len = h * (0.6 + r() * 0.6);
-      const v = 170 + r() * 85;
-      ctx.strokeStyle = grey(v, 10);
-      ctx.lineWidth = 1 + r() * 1.2;
-      const lean = (r() - 0.5) * 6;
-      wrapped((dx) => {
-        ctx.beginPath();
-        ctx.moveTo(x + dx, y - 4);
-        ctx.lineTo(x + dx + lean, y + len);
-        ctx.stroke();
-      });
-    }
-    const g = ctx.createLinearGradient(0, y + h - 14, 0, y + h);
-    g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(1, 'rgba(40,25,5,0.45)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, y + h - 14, N, 14);
-  }
-};
-
-/** Wooden shingles in rows, each overlapping the one below, its own shade and a dark lower edge. */
-const shingles: Painter = (ctx, r) => {
-  const rows = 8;
-  const h = N / rows;
-  ctx.fillStyle = grey(110, 4);
-  ctx.fillRect(0, 0, N, N);
-  for (let k = 0; k < rows; k++) {
-    let x = -r() * 30;
-    while (x < N) {
-      const w = 22 + r() * 18;
-      const v = 190 + r() * 60;
-      const sx = x;
-      wrapped((dx) => {
-        const g = ctx.createLinearGradient(0, k * h, 0, k * h + h);
-        g.addColorStop(0, grey(v - 30, 6));
-        g.addColorStop(0.7, grey(v, 6));
-        g.addColorStop(1, grey(v - 70, 4));
-        ctx.fillStyle = g;
-        ctx.fillRect(sx + dx + 1, k * h, w - 2, h - 2);
-        ctx.strokeStyle = 'rgba(60,40,20,0.2)';
-        ctx.beginPath();
-        ctx.moveTo(sx + dx + w * 0.4, k * h + 2);
-        ctx.lineTo(sx + dx + w * 0.4, k * h + h - 4);
-        ctx.stroke();
-      });
-      x += w;
-    }
-  }
-  speckle(ctx, r, 7);
-};
-
-/** Clay tiles: rows of half-round tiles, light on their crowns, dark between. */
-const tiles: Painter = (ctx, r) => {
-  const rows = 8;
-  const h = N / rows;
-  const w = 32;
-  for (let k = 0; k < rows; k++) {
-    for (let x = 0; x < N; x += w) {
-      const v = 205 + r() * 45;
-      const g = ctx.createLinearGradient(x, 0, x + w, 0);
-      g.addColorStop(0, grey(v - 90, 8));
-      g.addColorStop(0.3, grey(v, 10));
-      g.addColorStop(0.55, grey(v + 15, 10));
-      g.addColorStop(1, grey(v - 80, 8));
-      ctx.fillStyle = g;
-      ctx.fillRect(x, k * h, w, h);
-      ctx.fillStyle = 'rgba(30,10,0,0.35)';
-      ctx.fillRect(x, k * h + h - 4, w, 4);
-    }
-  }
-  speckle(ctx, r, 8);
 };
 
 /** Palm fronds laid in rows: long leaves fanning down the roof. */
@@ -472,82 +322,7 @@ const fronds: Painter = (ctx, r) => {
   }
 };
 
-/** Slate: thin rectangular slates in staggered rows. */
-const slate: Painter = (ctx, r) => {
-  ctx.fillStyle = grey(95, -4);
-  ctx.fillRect(0, 0, N, N);
-  const rows = 8;
-  const h = N / rows;
-  const w = 42.67;
-  for (let k = 0; k < rows; k++) {
-    const off = k % 2 ? w / 2 : 0;
-    for (let i = -1; i < 7; i++) {
-      const x = off + i * w;
-      const v = 195 + r() * 55;
-      const g = ctx.createLinearGradient(0, k * h, 0, k * h + h);
-      g.addColorStop(0, grey(v - 20, -5));
-      g.addColorStop(0.8, grey(v, -5));
-      g.addColorStop(1, grey(v - 60, -5));
-      ctx.fillStyle = g;
-      ctx.fillRect(x + 1.5, k * h + 1, w - 3, h - 3);
-    }
-  }
-  speckle(ctx, r, 10);
-};
-
-const clay: Painter = (ctx, r) => {
-  ctx.fillStyle = grey(228, 6);
-  ctx.fillRect(0, 0, N, N);
-  blotches(ctx, r, 40, 34, 0.08);
-  for (let i = 0; i < 16; i++) {
-    let x = r() * N;
-    let y = r() * N;
-    ctx.strokeStyle = 'rgba(80,50,20,0.2)';
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    for (let s = 0; s < 3; s++) {
-      x += (r() - 0.5) * 30;
-      y += (r() - 0.5) * 30;
-      ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
-  speckle(ctx, r, 12, 2);
-};
-
-const snow: Painter = (ctx, r) => {
-  ctx.fillStyle = grey(244, -4);
-  ctx.fillRect(0, 0, N, N);
-  blotches(ctx, r, 40, 30, 0.07);
-  speckle(ctx, r, 6, 2);
-};
-
-const paving: Painter = (ctx, r) => {
-  masonry(ctx, r, [64, 64, 64, 64], () => 64, 4, 2, grey(170, 2));
-  speckle(ctx, r, 10, 2);
-};
-
-/** Deck boards across the pier. */
-const deck: Painter = (ctx, r) => {
-  const rows = 8;
-  const h = N / rows;
-  for (let k = 0; k < rows; k++) {
-    ctx.fillStyle = grey(215 + r() * 35, 6);
-    ctx.fillRect(0, k * h, N, h);
-    for (let i = 0; i < 5; i++) {
-      ctx.fillStyle = `rgba(70,45,20,${0.08 + r() * 0.12})`;
-      ctx.fillRect(0, k * h + 3 + r() * (h - 6), N, 1);
-    }
-    ctx.fillStyle = 'rgba(25,15,5,0.6)';
-    ctx.fillRect(0, k * h, N, 2);
-    // Board ends, staggered.
-    const end = r() * N;
-    ctx.fillRect(end, k * h, 2, h);
-  }
-  speckle(ctx, r, 6);
-};
-
-const PAINTERS: Record<Skin, Painter> = { logs, poles, planks, stone, ashlar, brick, ice, plaster, thatch, shingles, tiles, fronds, slate, clay, snow, paving, deck };
+const PAINTERS: Record<Skin, Painter> = { logs, poles, planks, stone, ashlar, brick, ice, plaster, thatch, shingles, tiles, fronds, slate, clay, snow, paving, deck, bark, rings, rock, grain };
 
 const made = new Map<Skin, { map: THREE.Texture; gain: number }>();
 

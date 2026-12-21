@@ -144,6 +144,8 @@ export class Trees3D {
   get shownKey(): string {
     return this.shown;
   }
+  /** Cells kept clear of trees (see Solids.clear). */
+  private clear: Set<number> = new Set();
   private originCol = 0;
   private originRow = 0;
   private frame = 0;
@@ -164,7 +166,7 @@ export class Trees3D {
    * none when `trees` is null. Lists squares not yet listed for up to
    * `budget` milliseconds; returns true while some are left to list.
    */
-  update(eye: Camera, trees: TreeLayer | null, halls: ForestHall[], shadows: boolean, budget = 8): boolean {
+  update(eye: Camera, trees: TreeLayer | null, halls: ForestHall[], shadows: boolean, clear: Set<number> = new Set(), budget = 8): boolean {
     this.frame++;
     if (!trees) {
       this.group.visible = false;
@@ -218,9 +220,12 @@ export class Trees3D {
         list.push(sq);
       }
     }
-    const shown = keys.join('|');
+    let cleared = 0;
+    for (const c of clear) cleared = (Math.imul(cleared, 31) + c) | 0;
+    const shown = `${keys.join('|')}#${clear.size}/${cleared}`;
     if (shown !== this.shown) {
       this.shown = shown;
+      this.clear = clear;
       this.rebuild(list, eye);
     }
     this.group.position.set(wrapDx(this.originCol - eye.x), 0, this.originRow - eye.y);
@@ -256,6 +261,7 @@ export class Trees3D {
         const dx = wrapDx(sq.col0 - this.originCol);
         const dz = sq.row0 - this.originRow;
         for (const [x, y, z, sx, sy, sz, turn, color] of pieces) {
+          if (this.clear.size && this.clear.has((sq.row0 + Math.floor(z)) * GRID_COLS + ((sq.col0 + Math.floor(x)) % GRID_COLS))) continue;
           this.quat.setFromAxisAngle(this.up, turn);
           this.pos.set(dx + x, y, dz + z);
           this.size.set(sx, sy, sz);

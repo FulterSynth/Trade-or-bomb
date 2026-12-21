@@ -12,6 +12,7 @@ import {
   drawFarms,
   drawFelling,
   drawFields,
+  plantSpots,
   drawHall,
   drawHomes,
   drawHomeSites,
@@ -69,7 +70,7 @@ import { drawMods, type ModSpot } from './mod-art';
 import { MOD_RING } from './mods';
 import { homesteadAt } from './homestead';
 import { Camera, type FlatView } from './camera';
-import { emptySolids, type Solids } from './world3d';
+import { CROP_KIND, emptySolids, worldCell, type Solids, type SolidProp } from './world3d';
 import { boxOf, doorAlong, frontOf, HALL_BOX, placeDoors, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
 import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
@@ -699,6 +700,11 @@ export class MapRenderer {
       sol.homes = [];
       sol.shops = [];
       sol.works = [];
+      sol.things = [];
+      sol.sites = [];
+      sol.yards = [];
+      sol.busy = new Set();
+      sol.clear = new Set();
       sol.open = !scene.roofs;
       sol.version++;
     }
@@ -1380,8 +1386,9 @@ export class MapRenderer {
     const hx = x0 - left - HALF * zoom;
     const hy = y0 - top - HALF * zoom;
     if (hall) {
+      if (this.solid) this.solids.halls.push({ key: `ruin:${ruin.key}`, col: ruin.col - HALF, row: ruin.row - HALF, color: ruin.color, inner: ruin.inner, door: this.doorOf(ruin), alpha: 1, stage });
       if (stage >= RUINS) oldSquare(octx, hx, hy, zoom);
-      else drawHall(octx, hx, hy, zoom, ruin.color, ruin.inner, 1, this.doorOf(ruin), open, false);
+      else if (!this.solid || open) drawHall(octx, hx, hy, zoom, ruin.color, ruin.inner, 1, this.doorOf(ruin), open, false);
     }
     // The walls of every building (the town hall's too), on the town's own canvas.
     const boxes: RuinBox[] = [];
@@ -1397,8 +1404,46 @@ export class MapRenderer {
       b.x += left;
       b.y += top;
     }
-    if (stage >= RUINS) remains(ground, boxes, zoom, scale);
+    // In 3D the broken walls stand up (see world3d.ts).
+    if (stage >= RUINS) {
+      if (!this.solid) remains(ground, boxes, zoom, scale);
+    }
     else overgrow(ground, boxes, stage, zoom, scale);
+  }
+
+  /**
+   * What a working building built inside and round it (see mods.ts), as it
+   * stands in 3D: each place's character and cell, and (in Solids.busy)
+   * which of them someone works at now.
+   */
+  private propsOf(hall: HallDraw, view: TownView | null, b: Building, key: string, stores: Parameters<typeof modsBuilt>[1]): SolidProp[] {
+    if (b.planned || !hasInside(b)) return [];
+    const out: SolidProp[] = [];
+    const ring = ringOf(b.w, b.h);
+    const text = hall.mods?.get(b.anchor) ?? '';
+    const busy = view?.posts.find((q) => q.anchor === b.anchor)?.busy ?? 0;
+    let next = 0;
+    for (const m of modsBuilt(b, stores)) {
+      const id = text[m.outside ? MOD_RING + m.k : m.k];
+      const [c, r] = m.outside ? ring[m.k] : [m.k % b.w, Math.floor(m.k / b.w)];
+      const water = m.outside && this.land.byte(hall.col + b.dc + c, hall.row + b.dr + r) % CODES === 0;
+      let on = false;
+      for (let n = 0; n < m.mod.workers; n++) on = ((busy >> next++) & 1) === 1 || on;
+      if (on) this.solids.busy.add(`${key}#${out.length}`);
+      // Nor through what was built out of doors.
+      if (m.outside) this.solids.clear.add(worldCell(hall.col + b.dc + c, hall.row + b.dr + r));
+      out.push({ id: !id || id === '0' ? (m.outside ? 'out' : 'in') : id, c, r, outside: m.outside, water });
+    }
+    // A farm's animal pens round it.
+    if (b.kind === 'farm') {
+      const { pens } = outsideOf(b, { outside: hall.outside ?? undefined });
+      ring.forEach(([c, r], k) => {
+        if (!(pens & (1 << k))) return;
+        out.push({ id: 'pen', c, r, outside: true, water: false });
+        this.solids.clear.add(worldCell(hall.col + b.dc + c, hall.row + b.dr + r));
+      });
+    }
+    return out;
   }
 
   /** What shows of a town in ruins: its zones and buildings but those on a living country's land, and whether its town hall does. */
@@ -1454,8 +1499,8 @@ export class MapRenderer {
     part: 'all' | 'ways' | 'square' = 'all',
   ): void {
     const ruin = decay >= 0;
-    /** Its buildings stand in 3D (see world3d.ts); a town in ruins keeps its flat look as it weathers. */
-    const solid = this.solid && !ruin;
+    /** Its buildings stand in 3D (see world3d.ts), those of a town in ruins too, falling apart. */
+    const solid = this.solid;
     const grid = part === 'ways' ? null : hall.zones;
     const ways = part === 'square' ? null : (hall.ways ?? null);
     // Marks to gather alone (a country with no zones yet) show too.
@@ -1573,7 +1618,10 @@ export class MapRenderer {
       } else if (isField(kind)) {
         const stage = kind === FIELD ? MARKED : kind === FIELD_TILLED ? TILLED : kind === FIELD_TO_SOW ? TO_SOW : kind === FIELD_SOWN ? SOWN : MARKED;
         const sown = kind === FIELD_SOWN && crops;
-        fields.push({ x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0, plants: sown ? crops.plants[i] : 0 });
+        const field = { x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0, plants: sown ? crops.plants[i] : 0 };
+        fields.push(field);
+        // In 3D the wheat stands up on its field.
+        if (solid) for (const [px, py, k] of plantSpots(field)) this.solids.things.push({ x: hall.col + dc + px, y: hall.row + dr + py, kind: CROP_KIND + k, angle: ((cellHash(hall.col + dc, hall.row + dr) + px * 97) % 7) * 0.9, pile: -1 });
       } else if (kind === WAREHOUSE) {
         stores.push({ x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) });
       }
@@ -1639,6 +1687,10 @@ export class MapRenderer {
         const piled = spots.ground[i] !== SITE_GROUND;
         for (let k = 0; k < n; k++) {
           const at = i * STACK + k;
+          if (solid) {
+            this.solids.things.push({ x: hall.col + spots.px[at], y: hall.row + spots.py[at], kind: lying[at], angle: spots.pa[at], pile: piled ? k % PILE : -1 });
+            continue;
+          }
           things.push({
             x: x0 + spots.px[at] * zoom,
             y: y0 + spots.py[at] * zoom,
@@ -1677,6 +1729,8 @@ export class MapRenderer {
         const h = homesteadAt(b, grid, { outside: hall.outside ?? undefined }, flat, taken);
         if (!h.path.length && !h.level) continue;
         const ground = h.cells.filter((i) => !h.own.has(i));
+        // In 3D no tree stands up through a homestead.
+        if (solid) for (const i of h.cells) this.solids.clear.add(worldCell(hall.col + cellAt(i)[0], hall.row + cellAt(i)[1]));
         const [fx, fy] = frontOf(b);
         const path: [number, number][] = [];
         if (h.path.length) {
@@ -1721,6 +1775,23 @@ export class MapRenderer {
           const at = cellIndex(Math.floor(bx), Math.floor(by));
           if (at >= 0 && !h.own.has(at) && (h.cells.includes(at) || (grid[at] === 0 && flat(at) && !taken.has(at)))) bench = [x0 + bx * zoom, y0 + by * zoom, side];
         }
+        if (solid) {
+          // Its fence, gate, flowers and bench stand up in 3D (cells from the hall's middle).
+          const at = (i: number) => cellAt(i);
+          const back = ([x, y]: [number, number]): [number, number] => [(x - x0) / zoom, (y - y0) / zoom];
+          this.solids.yards.push({
+            key: `${hall.key}/${b.anchor}`,
+            col: hall.col,
+            row: hall.row,
+            fence: h.fence.map(([i, side]) => [...at(i), side] as [number, number, number]),
+            gate: h.gate ? ([...at(h.gate[0]), h.gate[1]] as [number, number, number]) : null,
+            level: h.level,
+            flowers: flowers.map(at),
+            beds: beds.map(back),
+            bench: bench ? ([...back([bench[0], bench[1]]), bench[2]] as [number, number, number]) : null,
+            seed: cellHash(hall.col + b.dc, hall.row + b.dr) % 1000,
+          });
+        }
         homesteads.push({
           ground: ground.map(px),
           fence: h.fence.map(([i, side]) => [...px(i), side] as [number, number, number]),
@@ -1744,13 +1815,15 @@ export class MapRenderer {
       if (base?.more.length && onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) {
         const ring = ringOf(b.w, b.h);
         for (const m of base.more) {
+          // Out of doors they stand in 3D.
+          if (solid && m.outside) continue;
           const [c, r] = m.outside ? ring[m.k] : [m.k % b.w, Math.floor(m.k / b.w)];
           const water = m.outside && this.land.byte(hall.col + b.dc + c, hall.row + b.dr + r) % CODES === 0;
           modSpots.push({ x: x + (c + 0.5) * zoom, y: y + (r + 0.5) * zoom, kind: b.kind, id: (hall.mods?.get(b.anchor) ?? '')[m.outside ? MOD_RING + m.k : m.k], outside: m.outside, water });
         }
       }
       // What it built round it, outside its walls (see outsideOf in stores.ts).
-      if (hall.outside?.size && !(ruin && decay >= RUINS) && onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) {
+      if (!solid && hall.outside?.size && !(ruin && decay >= RUINS) && onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) {
         const { pens } = outsideOf(b, { outside: hall.outside });
         const spots = base ? base.outside : 0;
         if (spots | pens) {
@@ -1760,24 +1833,31 @@ export class MapRenderer {
           round.push({ x, y, w: b.w, h: b.h, kind: b.kind, spots, pens, water, material, shore: b.shore });
         }
       }
-      if (b.kind === 'shop' || !onScreen(x, y, b.w, b.h)) continue;
+      if (b.kind === 'shop' || !onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) continue;
       // Of a town in ruins only what was built stands, and at last only its remains.
-      if (ruin && (b.planned || decay >= RUINS)) continue;
+      if (ruin && b.planned) continue;
       const col = hall.col + b.dc;
       const row = hall.row + b.dr;
       const progress = b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1;
       const material = hall.looks && b.anchor < hall.looks.length ? hall.looks[b.anchor] : 0;
       if (solid) {
         const windows = hall.windows?.get(b.anchor) ?? null;
+        const stage = ruin ? decay : 0;
+        const key = `${ruin ? 'ruin:' : ''}${hall.key}:${b.anchor}`;
         if (b.kind === 'home') {
           const biome = this.land.byte(col, row) % CODES;
-          this.solids.homes.push({ key: `${hall.key}:${b.anchor}`, col, row, w: b.w, h: b.h, look: homeLook({ wood: b.wood ?? 0, material, biome }), snowy: biome === TUNDRA, door: b.entry ?? 2, seed: cellHash(col, row), windows });
+          this.solids.homes.push({ key, col, row, w: b.w, h: b.h, look: homeLook({ wood: b.wood ?? 0, material, biome }), snowy: biome === TUNDRA, door: b.entry ?? 2, seed: cellHash(col, row), windows, stage });
         } else {
-          this.solids.works.push({ key: `${hall.key}:${b.anchor}`, kind: b.kind, col, row, w: b.w, h: b.h, progress, material, door: doorOf(b) ?? b.door ?? 2, shore: b.shore, old: b.door === undefined, windows });
+          const props = !ruin || decay < RUINS ? this.propsOf(hall, view, b, key, modStores) : [];
+          // An old mill's sails turn, an old bakery's chimney smokes, while someone works there.
+          if (!ruin && b.door === undefined && view?.posts.some((q) => q.anchor === b.anchor && q.working)) this.solids.busy.add(`${key}#old`);
+          this.solids.works.push({ key, kind: b.kind, col, row, w: b.w, h: b.h, progress, material, door: doorOf(b) ?? b.door ?? 2, shore: b.shore, old: b.door === undefined, windows, stage, props });
         }
         // Roofs off, the flat map shows the insides (beds, work places) between the 3D walls.
-        if (!open) continue;
+        if (!open || (ruin && decay >= RUINS)) continue;
       }
+      if (ruin && decay >= RUINS) continue;
+      if (!onScreen(x, y, b.w, b.h)) continue;
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row) });
       else if (b.kind === 'farm') {
         // A farm of any size: its threshing floors and its animal pens.
@@ -1798,16 +1878,18 @@ export class MapRenderer {
       const dr = Math.floor(site.anchor / ZONE_SIDE) - TERRITORY_RADIUS;
       const x = x0 + dc * zoom;
       const y = y0 + dr * zoom;
-      if (onScreen(x, y, site.w, site.h)) sites.push({ x, y, w: site.w, h: site.h, progress: site.progress });
+      if (solid) this.solids.sites.push({ key: `${hall.key}:${site.anchor}`, col: hall.col + dc, row: hall.row + dr, w: site.w, h: site.h, progress: site.progress });
+      else if (onScreen(x, y, site.w, site.h)) sites.push({ x, y, w: site.w, h: site.h, progress: site.progress });
     }
     // The roads of a town in ruins wear away.
     drawRoads(this.ctx, roads, planned, zoom, scale, !ruin ? 1 : decay >= RUINS ? 0.4 : decay >= 4 ? 0.7 : 1);
-    drawHomesteads(this.ctx, homesteads, zoom, scale);
+    drawHomesteads(this.ctx, homesteads, zoom, scale, !solid);
     drawZone(this.ctx, 1, plots[1], [], zoom, scale, open);
-    if (solid) for (const c of shops) this.solids.shops.push({ col: c.col, row: c.row, seed: cellHash(c.col, c.row) });
-    drawZone(this.ctx, 2, plots[2], solid ? [] : shops, zoom, scale, open);
+    const solidShops = solid && !ruin;
+    if (solidShops) for (const c of shops) this.solids.shops.push({ col: c.col, row: c.row, seed: cellHash(c.col, c.row) });
+    drawZone(this.ctx, 2, plots[2], solidShops ? [] : shops, zoom, scale, open);
     drawStores(this.ctx, stores, zoom, scale);
-    drawFields(this.ctx, fields, zoom, scale);
+    drawFields(this.ctx, fields, zoom, scale, !solid);
     drawItems(this.ctx, items, things, zoom, scale);
     drawGather(this.ctx, gather, zoom, scale);
     drawHomeSites(this.ctx, sites, zoom, scale);
@@ -1855,7 +1937,7 @@ export class MapRenderer {
         const alpha = roofs ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
         if (this.solid) {
-          this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale });
+          this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });
           continue;
         }
         people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger });
@@ -2012,7 +2094,8 @@ export class MapRenderer {
         });
       }
     }
-    if (spots.length) drawWorkshopEffects(this.ctx, spots, zoom, scale, open, now / 1000);
+    // In 3D sails turn and smoke rises on the buildings themselves (see world3d.ts).
+    if (spots.length && !this.solid) drawWorkshopEffects(this.ctx, spots, zoom, scale, open, now / 1000);
     drawSpotEffects(this.ctx, effects, zoom, scale, now / 1000);
   }
 
