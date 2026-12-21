@@ -37,7 +37,7 @@ import type { OfflineReport } from './offline';
 import { runOfflineAsync } from './offline-runner';
 import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
-import { amountOf, BREAD, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GROUND_STACK, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT } from './items';
+import { amountOf, BAKED_FISH, BAKED_POTATO, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GROUND_STACK, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, WHEAT, WOOD, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, STARVE } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
@@ -48,7 +48,7 @@ import { doorNear } from './buildings';
 import { cellCount, hasInside, inputBindsOf, type InputBind, newStoreId, outBindsOf, outsideCells, outsideOf, ownsInputSlots, ringCells, ringOf, spotCount, spotsInOvens, workSpotsOf, pensOf, quotaCells, sameInputBind, slotsOf, storeCells, storeIds, type StoreData } from './stores';
 import { homesteadOf, MAX_HOMESTEAD, toNextLevel } from './homestead';
 import { doorCells } from './stock';
-import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
+import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, builtRoads, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
 import { type Hall, type MapLookup, hallAt, inLand, landMask, ownerOf, placementProblem, wrapDx } from './territory';
 import {
@@ -250,7 +250,6 @@ function wordFor(n: number, one: string, few: string, many: string): string {
 
 const peopleWord = (n: number) => wordFor(n, 'людина', 'людини', 'людей');
 const breadWord = (n: number) => wordFor(n, 'хлібина', 'хлібини', 'хлібин');
-const fishWord = (n: number) => wordFor(n, 'рибина', 'рибини', 'рибин');
 const hungryWord = (n: number) => wordFor(n, 'голодний', 'голодні', 'голодних');
 
 /**
@@ -511,6 +510,15 @@ const BREAD_ICON =
 const FISH_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.5 12c2.6-3.6 6-5.4 9.6-5.4 3.4 0 6 1.7 7.6 3.9L22 7.8v8.4l-2.3-2.7c-1.6 2.2-4.2 3.9-7.6 3.9-3.6 0-7-1.8-9.6-5.4z"/>' +
   '<circle cx="7.4" cy="11" r="1.2" fill="#fff" opacity=".85"/></svg>';
+const POTATO_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M5.2 8.4C7 5 12.4 4.2 16.6 5.8c3.6 1.4 4.8 4.8 3.4 8.2-1.6 3.8-6.4 5.6-10.8 4.6C4.6 17.6 3.4 11.8 5.2 8.4z"/>' +
+  '<circle cx="9" cy="9.6" r=".9" fill="#fff" opacity=".6"/><circle cx="14.6" cy="9" r=".8" fill="#fff" opacity=".6"/><circle cx="12" cy="14.4" r=".9" fill="#fff" opacity=".6"/></svg>';
+const BAKED_POTATO_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M5.2 8.4C7 5 12.4 4.2 16.6 5.8c3.6 1.4 4.8 4.8 3.4 8.2-1.6 3.8-6.4 5.6-10.8 4.6C4.6 17.6 3.4 11.8 5.2 8.4z"/>' +
+  '<path d="M7.6 12.6c2-1.8 6.4-2.6 9.2-1.2" stroke="#f6dc8a" stroke-width="2.2" stroke-linecap="round" fill="none"/></svg>';
+const BAKED_FISH_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.5 12c2.6-3.6 6-5.4 9.6-5.4 3.4 0 6 1.7 7.6 3.9L22 7.8v8.4l-2.3-2.7c-1.6 2.2-4.2 3.9-7.6 3.9-3.6 0-7-1.8-9.6-5.4z"/>' +
+  '<path d="M10 9l-1.2 6M13.4 8.6l-1.2 6.6M16.6 9.6l-1 4.8" stroke="#f3c77a" stroke-width="1.3" stroke-linecap="round" opacity=".85"/></svg>';
 const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [LOG]: { icon: LOG_ICON, color: '#8a5a34' },
   [FIR_LOG]: { icon: LOG_ICON, color: '#b8733c' },
@@ -527,6 +535,9 @@ const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [FLOUR]: { icon: FLOUR_ICON, color: '#b59a6a' },
   [BREAD]: { icon: BREAD_ICON, color: '#c9813a' },
   [FISH]: { icon: FISH_ICON, color: '#6f8fa3' },
+  [BAKED_FISH]: { icon: BAKED_FISH_ICON, color: '#b5763a' },
+  [POTATO]: { icon: POTATO_ICON, color: '#a7875a' },
+  [BAKED_POTATO]: { icon: BAKED_POTATO_ICON, color: '#8c5a2c' },
 };
 
 /** "4 колоди, 2 камені": what a building takes. */
@@ -1737,7 +1748,7 @@ export class GameUi {
     const after = this.gatherAfterDrag(hall, drag);
     this.view.refresh();
     if (after === before || (!before && !after.some((v) => v !== 0))) {
-      if (!drag.erase) this.toast(`Тут немає дерев, каміння, дикої пшениці чи речей у ваших руїнах, до яких дійдуть ваші люди: у своїй країні або до ${WALK_BEYOND} клітинок за кордоном, не в чужій країні й не на дорозі. У гори не заходять: каміння добувають з краю.`, true, 6400);
+      if (!drag.erase) this.toast(`Тут немає дерев, каміння, дикої пшениці, картоплі чи речей у ваших руїнах, до яких дійдуть ваші люди: у своїй країні або до ${WALK_BEYOND} клітинок за кордоном, не в чужій країні й не на дорозі. У гори не заходять: каміння добувають з краю.`, true, 6400);
       return;
     }
     if (!this.game.gatherReady) {
@@ -3221,8 +3232,10 @@ export class GameUi {
     const input = WORKSHOP_INPUT[shop];
     const output = WORKSHOP_OUTPUT[shop];
     const { kept, loose } = town?.stores() ?? { kept: [], loose: [] };
-    const stored = kept[input] ?? 0;
-    const lying = loose[input] ?? 0;
+    // A bakery's oven bakes flour, raw fish and potatoes: all of them count.
+    const inputs = shop === 'port' ? [] : WORKSHOP_RECIPES[shop].map(([k]) => k);
+    const stored = inputs.reduce((n, k) => n + (kept[k] ?? 0), 0);
+    const lying = inputs.reduce((n, k) => n + (loose[k] ?? 0), 0);
     const yard = town?.yardCount(b.anchor) ?? 0;
     const full = town?.yardFull(b.anchor) ?? false;
     const inside = town?.keepsInside(b.anchor) ?? false;
@@ -3231,17 +3244,19 @@ export class GameUi {
     const how =
       shop === 'mill'
         ? `Робітник бере сніп пшениці (зі складу чи звідки лежить найближчий), несе в млин і меле ${seconds} с: з одного снопа мішок борошна.`
-        : `Робітник бере мішок борошна (зі складу чи звідки лежить найближчий), несе в пекарню і пече ${seconds} с: з одного мішка хлібина.`;
+        : `Робітник бере найближче, що є: мішок борошна, сиру рибину чи картоплину, несе в пекарню і пече ${seconds} с: хлібину, печену рибину чи печену картоплину. Сирого люди не їдять.`;
     const none = stored + lying === 0;
     const inLook = ITEM_LOOKS[input];
     const outLook = ITEM_LOOKS[output];
     return [
       `<div class="place-row${none ? ' alert' : ''}"><span class="job-icon" style="--job:${inLook.color}" aria-hidden="true">${inLook.icon}</span>` +
-        `<div class="place-text"><strong>${ITEM_TITLES[input]} у складах: ${stored}</strong>` +
-        `<span>${lying ? `Ще ${itemsText(input, lying)} поза складами. ` : ''}${how}${none ? (shop === 'mill' ? ' Пшениці немає: її жнуть на фермах.' : ' Борошна немає: його мелють у млині.') : ''}</span></div></div>`,
+        `<div class="place-text"><strong>${
+          shop === 'bakery' ? `У складах: ${inputs.map((k) => `${ITEM_TITLES[k].toLowerCase()} ${kept[k] ?? 0}`).join(', ')}` : `${ITEM_TITLES[input]} у складах: ${stored}`
+        }</strong>` +
+        `<span>${lying ? `Ще ${shop === 'bakery' ? lying : itemsText(input, lying)} поза складами. ` : ''}${how}${none ? (shop === 'mill' ? ' Пшениці немає: її жнуть на фермах.' : ' Печи нічого: борошно мелють у млині, рибу ловлять на пірсі, дику картоплю копають.') : ''}</span></div></div>`,
       `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:${outLook.color}" aria-hidden="true">${outLook.icon}</span>` +
         `<div class="place-text"><strong>${full ? `Робота стоїть: ${inside ? 'склад продукції повний' : 'поруч немає місця'}` : `${ITEM_TITLES[output]} ${inside ? 'у складі продукції' : `біля ${shop === 'mill' ? 'млина' : 'пекарні'}`}: ${yard}`}</strong>` +
-        `<span>Робітники кладуть ${shop === 'mill' ? 'мішки' : 'хліб'} ${inside ? `на позначені клітинки всередині, по ${STORE_STACK} на клітинку` : `на землю поруч, по ${GROUND_STACK} на клітинку`}. Транспортувальники відносять ${shop === 'mill' ? 'їх' : 'його'} на склад${full ? ', тоді робота піде далі' : ''}.</span></div></div>`,
+        `<span>Робітники кладуть ${shop === 'mill' ? 'мішки' : 'спечене'} ${inside ? `на позначені клітинки всередині, по ${STORE_STACK} на клітинку` : `на землю поруч, по ${GROUND_STACK} на клітинку`}. Транспортувальники відносять ${shop === 'mill' ? 'їх' : 'його'} на склад${full ? ', тоді робота піде далі' : ''}.</span></div></div>`,
     ];
   }
 
@@ -3253,7 +3268,7 @@ export class GameUi {
     return [
       `<div class="place-row${full ? ' alert' : ''}"><span class="job-icon" style="--job:${look.color}" aria-hidden="true">${look.icon}</span>` +
         `<div class="place-text"><strong>${full ? 'Робота стоїть: на березі немає місця' : `Риби біля порту: ${yard}`}</strong>` +
-        `<span>Робітник іде з берега помостом до хатини рибалок і ловить ${CATCH_FISH / 60} хв: одна рибина за раз. Улов кладе на березі поруч, по ${GROUND_STACK} на клітинку, а транспортувальники відносять його на склад${full ? ', тоді робота піде далі' : ''}. Рибу їдять, як хліб: рибина ситить людину ${FULL / 3600} год.</span></div></div>`,
+        `<span>Робітник іде з берега помостом до хатини рибалок і ловить ${CATCH_FISH / 60} хв: одна рибина за раз. Улов кладе на березі поруч, по ${GROUND_STACK} на клітинку, а транспортувальники відносять його на склад${full ? ', тоді робота піде далі' : ''}. Сиру рибу не їдять: її печуть у печі пекарні, і печена рибина ситить людину ${FULL / 3600} год.</span></div></div>`,
     ];
   }
 
@@ -3569,11 +3584,11 @@ export class GameUi {
   private showResource(hall: Hall, country: Country, i: number): void {
     const mine = hall.uid === this.game.user?.uid;
     const town = this.townOf(hall);
-    const res = town?.resourceAt(i) ?? { trees: 0, rocks: 0, wild: false, ready: false, tufts: 0, loot: 0, reachable: false };
+    const res = town?.resourceAt(i) ?? { trees: 0, rocks: 0, wild: false, potato: false, ready: false, tufts: 0, loot: 0, reachable: false };
     const marks = this.game.gatherOf(hall);
     const marked = (marks?.[i] ?? 0) !== 0;
     const out = isOut(i);
-    this.placeTitle.textContent = res.loot > 0 ? 'Речі в руїнах' : res.trees > 0 ? 'Дерева' : res.rocks > 0 ? 'Каміння' : res.wild ? 'Дика пшениця' : 'Видобуток';
+    this.placeTitle.textContent = res.loot > 0 ? 'Речі в руїнах' : res.trees > 0 ? 'Дерева' : res.rocks > 0 ? 'Каміння' : res.wild ? (res.potato ? 'Дика картопля' : 'Дика пшениця') : 'Видобуток';
     this.placeSub.textContent = `${out ? 'За кордоном · нічия земля' : `${country.name} (${country.nick})`}${marked ? ' · позначено для видобутку' : ''}`;
     const put = out ? 'несе додому й кладе на вільну землю країни' : 'кладе поруч';
     const rows: string[] = [];
@@ -3607,7 +3622,13 @@ export class GameUi {
           `<span>${sand > 0 ? 'Жовтуватий пісковиковий валун дає пісковик, сірий дає звичайний камінь; будують з обох однаково.' : 'Один валун дає один камінь.'} Робітник видобуває його ${MINE_MINUTES} (над валуном видно, скільки лишилось)${res.trees > 0 ? ', коли зрубають дерева,' : ''} і ${put} камінь.${mountain ? ' У гори люди не заходять: добувають, стоячи біля краю.' : ''}${this.game.stoneReady ? '' : ' Поки сервер гри не оновлено, каміння не добувають.'}</span></div></div>`,
       );
     }
-    if (res.wild) {
+    if (res.wild && res.potato) {
+      rows.push(
+        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[POTATO].color}" aria-hidden="true">${ITEM_LOOKS[POTATO].icon}</span>` +
+          `<div class="place-text"><strong>Дика картопля: ${res.tufts} ${bushWord(res.tufts)}</strong>` +
+          `<span>Кущ дає картоплину за ${GATHER_SEED} с і зникає. ${res.ready ? '' : 'Спершу зрубають дерево. '}Сиру не їдять: її печуть у печі пекарні.</span></div></div>`,
+      );
+    } else if (res.wild) {
       rows.push(
         `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[WHEAT].color}" aria-hidden="true">${WHEAT_ICON}</span>` +
           `<div class="place-text"><strong>Дика пшениця: ${res.tufts} ${tuftsWord(res.tufts)}</strong>` +
@@ -3625,7 +3646,7 @@ export class GameUi {
     rows.push(
       `<div class="place-row${!free && count ? ' alert' : ''}"><span class="job-icon" style="--job:${JOB_COLORS[WORKERS]}" aria-hidden="true">${SLOT_PERSON}</span>` +
         `<div class="place-text"><strong>Добувають: ${free} ${free === 1 ? 'робітник' : free >= 2 && free <= 4 ? 'робітники' : 'робітників'}</strong>` +
-        `<span>Позначену клітинку добувають повністю робітники, яких не поставили в робочу будівлю: заберуть речі з ваших руїн, зрубають усі дерева, видобудуть каміння, зберуть дику пшеницю, і позначка зникне. За кордоном (до ${WALK_BEYOND} клітинок) теж: туди ходять і несуть добуте додому.${free ? '' : ' Зараз таких робітників немає: додайте людям роботу «Робітники» в ратуші.'} Позначено ${count} ${cellsWord(count)}.</span></div></div>`,
+        `<span>Позначену клітинку добувають повністю робітники, яких не поставили в робочу будівлю: заберуть речі з ваших руїн, зрубають усі дерева, видобудуть каміння, зберуть дику пшеницю й картоплю, і позначка зникне. За кордоном (до ${WALK_BEYOND} клітинок) теж: туди ходять і несуть добуте додому.${free ? '' : ' Зараз таких робітників немає: додайте людям роботу «Робітники» в ратуші.'} Позначено ${count} ${cellsWord(count)}.</span></div></div>`,
     );
     if (mine) {
       const can = this.gatherKind(res) !== 0;
@@ -3825,8 +3846,9 @@ export class GameUi {
       if (!what) what = 'Ліс';
       notes.unshift(this.treesText(col, row, trees));
     } else if (wild) {
-      if (!what) what = 'Дика пшениця';
-      else notes.push('дика пшениця');
+      const potato = wildPotato(wrapCol(col), row);
+      if (!what) what = potato ? 'Дика картопля' : 'Дика пшениця';
+      else notes.push(potato ? 'дика картопля' : 'дика пшениця');
     }
     if (mine && (!hall || hall.key === mine.key)) {
       const g = reachOf(mine, col, row);
@@ -4401,14 +4423,15 @@ export class GameUi {
     if (!town) return;
     // All the food (bread and fish), and the fish among it.
     const bread = town.bread;
-    const fish = town.fish;
+    const foods = town.foods;
+    const raw = town.raw;
     const hungry = people.hungry;
     const foodText = hungry ? `${bread} · ${hungry} ${hungryWord(hungry)}` : String(bread);
     if (this.foodCount.textContent !== foodText) {
       this.foodCount.textContent = foodText;
       this.foodButton.classList.toggle('hungry', hungry > 0);
       const why =
-        `Їжа: ${bread - fish} ${breadWord(bread - fish)}${fish ? ` і ${fish} ${fishWord(fish)}` : ''}. Хлібина чи рибина ситить людину ${FULL / 3600} год, а без їжі після ${STARVE / 3600} год голоду людина помирає` +
+        `Їжа: ${foods.bread} ${breadWord(foods.bread)}${foods.fish ? `, ${itemsText(BAKED_FISH, foods.fish)}` : ''}${foods.potatoes ? `, ${itemsText(BAKED_POTATO, foods.potatoes)}` : ''}${raw ? ` (ще ${raw} сирого чекає печі)` : ''}. Хлібина, печена рибина чи картоплина ситить людину ${FULL / 3600} год, а без їжі після ${STARVE / 3600} год голоду людина помирає` +
         (hungry ? `. Голодують: ${hungry}` : '');
       this.foodButton.setAttribute('aria-label', `${why}. Відкрити ратушу`);
       this.foodButton.title = why;
@@ -4534,6 +4557,8 @@ export class GameUi {
       report.wheat +
       report.flour +
       report.bread +
+      report.bakedFish +
+      report.bakedPotato +
       report.fish +
       report.saplingsPlanted +
       report.salvaged;
@@ -4609,7 +4634,9 @@ export class GameUi {
 
     const prod: string[] = [];
     if (report.bread) prod.push(`<span class="away-pill good">${itemsText(BREAD, report.bread)}</span>`);
-    if (report.fish) prod.push(`<span class="away-pill good">${itemsText(FISH, report.fish)}</span>`);
+    if (report.bakedFish) prod.push(`<span class="away-pill good">${itemsText(BAKED_FISH, report.bakedFish)}</span>`);
+    if (report.bakedPotato) prod.push(`<span class="away-pill good">${itemsText(BAKED_POTATO, report.bakedPotato)}</span>`);
+    if (report.fish) prod.push(`<span class="away-pill">${itemsText(FISH, report.fish)}</span>`);
     if (report.flour) prod.push(`<span class="away-pill">${itemsText(FLOUR, report.flour)}</span>`);
     if (report.wheat) prod.push(`<span class="away-pill">${itemsText(WHEAT, report.wheat)}</span>`);
     if (report.logs) prod.push(`<span class="away-pill">${itemsText(WOOD, report.logs)}</span>`);
@@ -5505,7 +5532,7 @@ export class GameUi {
       port.innerHTML =
         `<span class="build-art">${PORT_ART}</span><span class="build-name">${this.game.worksReady ? 'Рибацький пірс' : 'Рибацький пірс 2×4'}</span>` +
         priceHtml(cost) +
-        `<span class="build-note">${this.game.worksReady ? 'Оберіть область на воді, одним боком до берега, туди можна підвести дорогу. Будівельники приносять по речі на клітинку (2×4: ' + costText(cost) + ') і зводять' : `Ставиться на воді й одним кінцем кріпиться до берега, туди можна підвести дорогу. Будівельники приносять ${costText(cost)} і зводять`} його з хатиною рибалок на краю помосту (${BUILD_CELL} с на клітинку). Робітники в його ячейках ловлять рибу: ${CATCH_FISH / 60} хв на рибину. Рибу їдять, як хліб.${this.game.portReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
+        `<span class="build-note">${this.game.worksReady ? 'Оберіть область на воді, одним боком до берега, туди можна підвести дорогу. Будівельники приносять по речі на клітинку (2×4: ' + costText(cost) + ') і зводять' : `Ставиться на воді й одним кінцем кріпиться до берега, туди можна підвести дорогу. Будівельники приносять ${costText(cost)} і зводять`} його з хатиною рибалок на краю помосту (${BUILD_CELL} с на клітинку). Робітники в його ячейках ловлять рибу: ${CATCH_FISH / 60} хв на рибину. Рибу печуть у пекарні, тоді її їдять.${this.game.portReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
       port.addEventListener('click', () => {
         if (!this.game.portReady) {
           this.closeModal(this.buildModal);
@@ -5555,7 +5582,7 @@ export class GameUi {
     const industry = () => [
       sawmillItem(),
       workshopItem('mill', MILL_ART, `Робітники в його ячейках носять снопи пшениці й мелють їх на борошно: ${GRIND_WHEAT} с на сніп, мішок борошна з кожного.`),
-      workshopItem('bakery', BAKERY_ART, `Робітники в її ячейках носять борошно й печуть хліб: ${BAKE_BREAD} с на мішок, хлібина з кожного.`),
+      workshopItem('bakery', BAKERY_ART, `Робітники в її ячейках печуть хліб з борошна, а також рибу й картоплю: ${BAKE_BREAD} с на кожне.`),
     ];
     let current = GROWTH;
     const select = (index: number) => {
@@ -5646,6 +5673,15 @@ function tuftsWord(n: number): string {
   if (d === 1 && dd !== 11) return 'кущик';
   if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'кущики';
   return 'кущиків';
+}
+
+/** Ukrainian word for bushes of wild potato after a number. */
+function bushWord(n: number): string {
+  const d = n % 10;
+  const dd = n % 100;
+  if (d === 1 && dd !== 11) return 'кущ';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'кущі';
+  return 'кущів';
 }
 
 /** Ukrainian word for boulders after a number. */

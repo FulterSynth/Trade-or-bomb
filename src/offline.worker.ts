@@ -32,6 +32,7 @@ export interface WorkerAway {
   crops?: Crops | null;
   fert?: Float32Array;
   wild?: Uint8Array;
+  potato?: Uint8Array;
   stores?: { ids: Uint8Array; quotas: [number, [number, number][]][]; binds?: [number, number][]; yards?: [number, number][]; ovens?: [number, number][]; doors?: [number, number][]; fields?: [number, number][]; outside?: [number, number][] };
   gather?: GatherGrid | null;
   loot?: Loot | null;
@@ -102,6 +103,7 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
     crops: w.crops,
     fert: w.fert,
     wild: w.wild,
+    potato: w.potato,
     stores,
     gather: w.gather,
     loot: w.loot,
