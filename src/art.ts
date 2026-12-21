@@ -92,9 +92,23 @@ export function drawHall(
   const tall = 2 * STOREY * u;
   if (cell >= 4) castShadow(ctx, bx, by, bw, bh, tall, u);
   {
+    // Its east wall in shade beside the roof, then the south wall leaning out east below it (see facade).
+    const r = 0.32 * u;
+    ctx.beginPath();
+    ctx.moveTo(bx + bw - r, by);
+    ctx.lineTo(bx + bw - r + SKEW * tall, by + tall);
+    ctx.lineTo(bx + bw + SKEW * tall, by + r + tall);
+    ctx.lineTo(bx + bw + SKEW * tall, by + bh - r + tall);
+    ctx.lineTo(bx + bw, by + bh - r);
+    ctx.lineTo(bx + bw, by + r);
+    ctx.closePath();
+    ctx.fillStyle = css(shade(outer, 0.62));
+    ctx.fill();
+    ctx.save();
+    const y0 = by + bh - r;
+    ctx.transform(1, 0, SKEW, 1, -SKEW * y0, 0);
     const wall = new Path2D();
-    roundRect(wall, bx, by + tall, bw, bh, 0.32 * u);
-    wall.rect(bx, by + bh / 2, bw, tall + bh / 2 - 0.32 * u);
+    cornerRect(wall, bx, y0, bw, bh + tall - (y0 - by), 0, 0, r, r);
     ctx.fillStyle = css(shade(outer, 0.78));
     ctx.fill(wall);
     if (cell >= 8) {
@@ -117,6 +131,9 @@ export function drawHall(
           const wy = foot - (s + 1) * STOREY * u + 0.04 * u;
           const ww = 0.11 * u;
           const wh = STOREY * u - 0.08 * u;
+          // Upright, where the leaning wall has it.
+          ctx.save();
+          ctx.transform(1, 0, -SKEW, 1, SKEW * (wy + wh / 2), 0);
           ctx.beginPath();
           ctx.moveTo(cx - ww / 2, wy + wh);
           ctx.lineTo(cx - ww / 2, wy + ww / 2);
@@ -129,6 +146,7 @@ export function drawHall(
           ctx.stroke();
           ctx.fillStyle = '#34495a';
           ctx.fill();
+          ctx.restore();
         }
       }
       const eaves = ctx.createLinearGradient(0, by + bh, 0, by + bh + 0.08 * u);
@@ -142,6 +160,8 @@ export function drawHall(
         const dw = 0.34 * u;
         const dh = 0.3 * u;
         const cx = bx + bw / 2;
+        ctx.save();
+        ctx.transform(1, 0, -SKEW, 1, SKEW * (foot - dh / 2), 0);
         ctx.beginPath();
         ctx.moveTo(cx - dw / 2, foot);
         ctx.lineTo(cx - dw / 2, foot - dh + dw / 2);
@@ -155,8 +175,10 @@ export function drawHall(
         ctx.fill();
         ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
         ctx.fillRect(cx - Math.max(0.5, 0.008 * u), foot - dh + dw / 2, Math.max(1, 0.016 * u), dh - dw / 2);
+        ctx.restore();
       }
     }
+    ctx.restore();
   }
   ctx.beginPath();
   roundRect(ctx, bx, by, bw, bh, 0.32 * u);
@@ -194,8 +216,10 @@ export function drawHall(
   if (cell >= 5) {
     // Steps down from the door to the square.
     const [sx, sy, sw, sh] = HALL_STEPS[door] ?? HALL_STEPS[0];
+    // Before a south door they lie where the leaning wall's foot is.
+    const lean = door === 0 ? SKEW * (2 * STOREY + 0.32) * u : 0;
     ctx.beginPath();
-    roundRect(ctx, x + sx * u, y + sy * u, sw * u, sh * u, 0.08 * u);
+    roundRect(ctx, x + sx * u + lean, y + sy * u, sw * u, sh * u, 0.08 * u);
     ctx.fillStyle = css(shade(outer, 0.5));
     ctx.fill();
   }
@@ -1308,6 +1332,31 @@ function castShadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: numb
  * curving under its roof.
  */
 function facade(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, d: number, storeys: number, f: Face, u: number, far: boolean, door: number | null = null, doorW = 0.12, round = false, ownDoor = true): void {
+  if (round) {
+    wallBand(ctx, x, y, w, d, storeys, f, u, far, door, doorW, true, ownDoor);
+    return;
+  }
+  // Seen a little from the south-east: the east wall beside the roof, in shade, then the south wall below it, both leaning out to the east.
+  const tall = storeys * STOREY * u;
+  ctx.save();
+  ctx.transform(0, 1, SKEW, 1, x + w, y);
+  wallBand(ctx, 0, -tall, d, tall, storeys, f, u, far, null, doorW, false, false);
+  ctx.fillStyle = 'rgba(25, 15, 5, 0.16)';
+  ctx.fillRect(0, -0.02 * u, d, tall + 0.04 * u);
+  ctx.restore();
+  ctx.save();
+  ctx.transform(1, 0, SKEW, 1, -SKEW * (y + d), 0);
+  wallBand(ctx, x, y, w, d, storeys, f, u, far, door, doorW, false, false);
+  ctx.restore();
+  // The door stands upright at the foot of the leaning wall.
+  if (door !== null && ownDoor) entrance(ctx, door + SKEW * tall * 0.75, y + d + tall, Math.min(STOREY * 0.8, 0.17) * u, doorW * u, f, u);
+}
+
+/** How far a wall leans out east for each pixel it goes down: the light tilt of the view, from a little east of south. */
+const SKEW = 0.45;
+
+/** A wall as a flat band under the roof's edge (see facade): x, y, w × d is the roof, the band hangs below its south edge. */
+function wallBand(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, d: number, storeys: number, f: Face, u: number, far: boolean, door: number | null, doorW: number, round: boolean, ownDoor: boolean): void {
   const tall = storeys * STOREY * u;
   const top = y + d;
   const shape = new Path2D();

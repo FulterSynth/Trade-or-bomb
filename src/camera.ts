@@ -13,8 +13,6 @@ export const MIN_PITCH = (30 * Math.PI) / 180;
 export const START_PITCH = Math.atan(Math.SQRT1_2);
 /** And its turn: the map seen corner on, as in the isometric view. */
 export const START_YAW = Math.PI / 4;
-/** The flat map's lean (no 3D): a light tilt, north still up, so the buildings drawn from a little south of overhead (art.ts) keep their look. */
-export const FLAT_LEAN = (58 * Math.PI) / 180;
 /** Turning by the buttons and keys goes a quarter round, from one corner-on view to the next. */
 export const TURN_STEP = Math.PI / 2;
 /** Zoomed out further than this (CSS pixels per cell) the map is seen straight from above, as a map; closer in the camera leans and turns as set. */

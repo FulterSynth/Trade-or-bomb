@@ -1,5 +1,5 @@
 import './style.css';
-import { Camera, FLAT_LEAN, START_PITCH, START_YAW, TOP_DOWN, TURN_STEP } from './camera';
+import { Camera, START_PITCH, START_YAW, TOP_DOWN, TURN_STEP } from './camera';
 import { CELL_DEG, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
 import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
 import { setupAuthUi } from './auth-ui';
@@ -153,7 +153,7 @@ async function main(): Promise<void> {
   }
 
   // What stands on the map, in 3D where the browser can and 3D is on; else the flat map draws it all.
-  // 3D is off for now: the player chose the flat map's own look, lightly tilted (FLAT_LEAN).
+  // 3D is off for now: the player chose the flat map's own look (its buildings drawn a little from the south-east).
   let world: World3D | null = null;
   if (USE_3D && canDraw3D()) {
     try {
@@ -172,7 +172,7 @@ async function main(): Promise<void> {
   if (world) {
     camera.pitch = START_PITCH;
     camera.yaw = START_YAW;
-  } else camera.pitch = FLAT_LEAN;
+  }
   // Testing against the emulators: the camera, the flat map and the 3D scene, for scripts that tap on places and look at what stands.
   if (useEmulator) (window as unknown as { camera: Camera }).camera = camera;
   if (useEmulator) Object.assign(window, { painter, world });
@@ -528,7 +528,7 @@ async function main(): Promise<void> {
       cameraMoved();
     },
     lean(dy) {
-      if (camera.tilt <= 0 || dy === 0) return;
+      if (!world || camera.tilt <= 0 || dy === 0) return;
       turning = null;
       camera.leanTo(camera.pitch - dy * 0.006);
       cameraMoved();
@@ -585,18 +585,18 @@ async function main(): Promise<void> {
     requestFrame();
   };
   const toggleLean = () => {
+    if (!world) return;
     const from = turning ?? { yaw: camera.yaw, pitch: camera.pitch };
     const flat = from.pitch >= TOP_DOWN - 0.01;
     // Back to the lean (isometric in 3D, a light tilt on the flat map), or straight down with north up.
-    turning = { yaw: flat && world ? START_YAW : 0, pitch: flat ? (world ? START_PITCH : FLAT_LEAN) : TOP_DOWN };
+    turning = { yaw: flat ? START_YAW : 0, pitch: flat ? START_PITCH : TOP_DOWN };
     hideHint();
     requestFrame();
   };
   byId('turn-left').addEventListener('click', () => turnBy(-TURN_STEP));
   byId('turn-right').addEventListener('click', () => turnBy(TURN_STEP));
   byId('lean').addEventListener('click', toggleLean);
-  for (const id of ['turn-left', 'turn-right']) byId(id).hidden = !world;
-  byId('lean').hidden = false;
+  for (const id of ['turn-left', 'turn-right', 'lean']) byId(id).hidden = !world;
 
   byId('zoom-in').addEventListener('click', () => zoomBy(2));
   byId('zoom-out').addEventListener('click', () => zoomBy(0.5));
@@ -703,8 +703,8 @@ async function main(): Promise<void> {
     if (firstLayout) {
       firstLayout = false;
       const shared = viewFromHash();
-      // The flat map leans no further than its light tilt and stays north up.
-      if (shared?.pitch !== undefined) camera.leanTo(world ? shared.pitch : Math.max(FLAT_LEAN, shared.pitch));
+      // The flat map is seen straight down, north up (its buildings are drawn a little from the south-east).
+      if (shared?.pitch !== undefined) camera.leanTo(world ? shared.pitch : TOP_DOWN);
       if (shared?.yaw !== undefined && world) camera.yaw = shared.yaw;
       if (shared) camera.set(shared.x, shared.y, shared.zoom);
       // Landscape screens start with the whole world; tall phone screens start with it filling the height.
