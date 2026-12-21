@@ -89,6 +89,7 @@ import {
   underHall,
 } from './routes';
 import type { Looks } from './looks';
+import { builtStoreys } from './storeys';
 import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan, woodOfLogs } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
@@ -611,6 +612,8 @@ export interface TownHooks {
   onLoot?: (ruinKey: string, items: Items) => void;
   /** A thief of the player's picked up one of the things set out for them on the cell they rob (see raids.ts): its kind, or 0 when none is left. */
   onSteal?: () => number;
+  /** Builders put one more storey on the home at `anchor` (see storeys.ts). */
+  onStorey?: (anchor: number) => void;
 }
 
 /**
@@ -987,7 +990,7 @@ export class Town {
     // So do fields tied to another farm: whose workers till them changes.
     const tiesMoved = data.stores !== this.storesSeen && !sameDoors(this.storesSeen?.fields, data.stores?.fields);
     // And something built round a working building, or taken away: the cell under it is kept clear, and its workers stand elsewhere.
-    const builtRound = data.stores !== this.storesSeen && (!sameDoors(this.storesSeen?.outside, data.stores?.outside) || !sameDoors(this.storesSeen?.mods, data.stores?.mods));
+    const builtRound = data.stores !== this.storesSeen && (!sameDoors(this.storesSeen?.outside, data.stores?.outside) || !sameDoors(this.storesSeen?.mods, data.stores?.mods) || !sameDoors(this.storesSeen?.storeys, data.stores?.storeys));
     const zonesChanged = data.zones !== before.zones || land || doorsMoved || tiesMoved || builtRound;
     if (zonesChanged || data.stores !== this.storesSeen) {
       this.storesSeen = data.stores;
@@ -1065,6 +1068,7 @@ export class Town {
       this.data.looks ?? null,
       this.data.stores?.fields,
       (i) => this.marks?.[i] === UNBUILD,
+      this.data.stores?.storeys ?? null,
     );
     const sites = new Map<string, Site>();
     for (const plan of plans) {
@@ -1641,6 +1645,17 @@ export class Town {
   /** The building site a cell is part of (a home, farm or sawmill to put up), or null. */
   siteAt(i: number): { kind: SiteKind; anchor: number } | null {
     for (const site of this.sites.values()) if (site.need.length && site.cells.includes(i)) return { kind: site.kind, anchor: site.anchor };
+    return null;
+  }
+
+  /** A storey being put on the home at `anchor` (see storeys.ts): how many of the things it takes lie there, of how many, and how far its building is (0–1); null if none is. */
+  storeyWork(anchor: number): { brought: number; need: number; progress: number } | null {
+    for (const site of this.sites.values()) {
+      if (site.kind !== 'storey' || site.anchor !== anchor) continue;
+      const need = site.need.filter((kind) => kind > 0).length;
+      const brought = site.need.filter((kind, k) => kind > 0 && this.stock.amount(site.cells[k], kind) >= SITE_THINGS).length;
+      return { brought, need, progress: site.progress };
+    }
     return null;
   }
 
@@ -2472,7 +2487,7 @@ export class Town {
       fert: this.fert.slice(),
       wild: this.awayWild(),
       potato: this.potato.slice(),
-      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...(this.data.stores?.yards ?? new Map()).entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()], doors: [...(this.data.stores?.doors ?? new Map()).entries()], fields: [...(this.data.stores?.fields ?? new Map()).entries()], outside: [...(this.data.stores?.outside ?? new Map()).entries()], mods: [...(this.data.stores?.mods ?? new Map()).entries()] },
+      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...(this.data.stores?.yards ?? new Map()).entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()], doors: [...(this.data.stores?.doors ?? new Map()).entries()], fields: [...(this.data.stores?.fields ?? new Map()).entries()], outside: [...(this.data.stores?.outside ?? new Map()).entries()], mods: [...(this.data.stores?.mods ?? new Map()).entries()], storeys: [...(this.data.stores?.storeys ?? new Map()).entries()] },
       gather: this.marks ? this.marks.slice() : null,
       loot: this.loot ? copyLoot(this.loot) : null,
       ways,
@@ -2541,7 +2556,7 @@ export class Town {
         fert: this.fert,
         wild: this.awayWild(),
       potato: this.potato.slice(),
-        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.data.stores?.yards, ovens: this.data.stores?.ovens, doors: this.data.stores?.doors, fields: this.data.stores?.fields, outside: this.data.stores?.outside, mods: this.data.stores?.mods },
+        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.data.stores?.yards, ovens: this.data.stores?.ovens, doors: this.data.stores?.doors, fields: this.data.stores?.fields, outside: this.data.stores?.outside, mods: this.data.stores?.mods, storeys: this.data.stores?.storeys },
         gather: this.marks,
         loot: this.loot,
         ways,
@@ -2903,7 +2918,7 @@ export class Town {
   private housing(): { homes: number; room: number } {
     if (this.housingVersion !== this.version) {
       this.housingVersion = this.version;
-      this.housed = housingOf(this.data.zones, this.layout, (i) => this.ground.cost[i] > 0);
+      this.housed = housingOf(this.data.zones, this.layout, (i) => this.ground.cost[i] > 0, this.data.stores?.storeys ?? null);
     }
     return this.housed;
   }
@@ -3314,7 +3329,7 @@ export class Town {
   /** Who lives where: everyone keeps their home while it stands, and those without one move into homes with room. */
   private house(): void {
     const room = new Map<number, number>();
-    for (const h of this.homes) room.set(h.anchor, homeRoomOf(h));
+    for (const h of this.homes) room.set(h.anchor, homeRoomOf(h) * builtStoreys(this.data.stores?.storeys, h.anchor));
     for (const p of this.people) {
       const left = room.get(p.home);
       if (left) room.set(p.home, left - 1);
@@ -3786,6 +3801,7 @@ export class Town {
       this.hooks.onItems?.(this.stock.items.slice());
     }
     if (changes.length) this.onComplete(changes);
+    if (site.kind === 'storey') this.hooks.onStorey?.(site.anchor);
   }
 
   private move(p: Person, walk: Walk, h: number): void {
@@ -5546,6 +5562,8 @@ export class Town {
 export interface SimHooks {
   /** A building site, field or road was finished. */
   complete: (hallKey: string, changes: CellChange[]) => void;
+  /** Builders put one more storey on the home at `anchor` in a hall's country. */
+  storey?: (hallKey: string, anchor: number) => void;
   /** Trees growing on a cell of the map. */
   grown?: (col: number, row: number) => number;
   /** A tree was felled on a cell (which grows `grown`). */
@@ -5637,6 +5655,7 @@ export class Sim {
           onGather: (marks) => hooks.gather?.(hall.key, marks),
           onLoot: (ruinKey, items) => hooks.loot?.(hall.key, ruinKey, items),
           onSteal: () => hooks.steal?.(hall.key) ?? 0,
+          onStorey: (anchor) => hooks.storey?.(hall.key, anchor),
         },
       );
       town = made;

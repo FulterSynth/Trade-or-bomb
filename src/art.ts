@@ -403,6 +403,10 @@ export interface HomeSpot {
   /** The side its door is on (0 north, 1 east, 2 south, 3 west; see homeDoor in zones.ts); south if not given. */
   door?: number;
   seed: number;
+  /** How many storeys it has (see storeys.ts); one if not given. */
+  storeys?: number;
+  /** With the roof off, the storey its window shows (1 the ground floor); none: the ground floor. */
+  floor?: number;
 }
 
 /**
@@ -1029,7 +1033,8 @@ function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, 
     }
     for (let k = 0; k < h.w * h.h; k++) {
       const [bx, by, bw, bh] = bedOf(h.w, h.h, k);
-      roundRect(blankets[(h.seed + k) % blankets.length], h.x + bx * u, h.y + by * u, bw * u, bh * u, 0.03 * u);
+      // Each storey's people have blankets of their own.
+      roundRect(blankets[(h.seed + k + ((h.floor ?? 1) - 1) * 2) % blankets.length], h.x + bx * u, h.y + by * u, bw * u, bh * u, 0.03 * u);
       pillows.rect(h.x + (bx + 0.02) * u, h.y + (by + 0.01) * u, (bw - 0.04) * u, 0.04 * u);
     }
   }
@@ -1043,6 +1048,118 @@ function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, 
   });
   ctx.fillStyle = '#ffffff';
   ctx.fill(pillows);
+}
+
+/** Stairs going up to the right: three steps in a square `s` across, its north-west corner at (x, y). */
+function stairs(path: Path2D, x: number, y: number, s: number): void {
+  const step = s / 3;
+  for (let k = 0; k < 3; k++) path.rect(x + k * step, y + (2 - k) * step, s - k * step, step);
+}
+
+/**
+ * Homes of more than one storey stand taller: their shadow falls further to
+ * the south-east, a little more for each storey over the first. Drawn under
+ * the homes; none with the roofs off.
+ */
+export function drawStoreyShadows(ctx: CanvasRenderingContext2D, homes: HomeSpot[], cell: number, scale: number, open: boolean): void {
+  if (open || cell < 6 * scale) return;
+  const u = cell;
+  const shade = new Path2D();
+  for (const h of homes) {
+    const more = (h.storeys ?? 1) - 1;
+    if (more <= 0) continue;
+    const b = homeBox(h.w, h.h);
+    const x = h.x + b.x * u;
+    const y = h.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    const t = 0.09 * more * u;
+    const i = 0.1 * u;
+    shade.moveTo(x + w, y + i);
+    shade.lineTo(x + w + t, y + i + t);
+    shade.lineTo(x + w + t, y + d + t);
+    shade.lineTo(x + i + t, y + d + t);
+    shade.lineTo(x + i, y + d);
+    shade.lineTo(x + w, y + d);
+    shade.closePath();
+  }
+  ctx.fillStyle = 'rgba(40, 52, 30, 0.22)';
+  ctx.fill(shade);
+}
+
+/**
+ * The storeys of homes of more than one, over their roofs: a faint light
+ * line inside the roof's edge for each storey over the first, and in its
+ * corner a small white tag, stairs and how many storeys. With the roofs
+ * off, the home whose storey its window shows has a tag below it, «Поверх 2
+ * з 3», and stairs in its corner.
+ */
+export function drawStoreyMarks(ctx: CanvasRenderingContext2D, homes: HomeSpot[], cell: number, scale: number, open: boolean): void {
+  if (cell < 10 * scale) return;
+  const u = cell;
+  const lines = new Path2D();
+  const steps = new Path2D();
+  const tags: [number, number, string][] = [];
+  const size = Math.min(0.3 * u, 22 * scale);
+  for (const h of homes) {
+    const n = h.storeys ?? 1;
+    if (n <= 1) continue;
+    const b = homeBox(h.w, h.h);
+    const x = h.x + b.x * u;
+    const y = h.y + b.y * u;
+    const w = b.w * u;
+    const d = b.h * u;
+    if (open) {
+      // Stairs up (and down) in the north-west corner of every storey.
+      const s = 0.2 * u;
+      stairs(steps, x + 0.08 * u, y + 0.08 * u, s);
+      if (h.floor) tags.push([x + w / 2, y + d + 0.22 * u, `Поверх ${h.floor} з ${n}`]);
+      continue;
+    }
+    for (let k = 1; k < n; k++) {
+      const i = 0.06 * k * u;
+      lines.rect(x + i, y + i, w - 2 * i, d - 2 * i);
+    }
+    tags.push([x + w - 0.1 * u - size * 1.1, y + 0.1 * u + size * 0.5, String(n)]);
+  }
+  ctx.lineWidth = Math.max(1, 0.02 * u);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.stroke(lines);
+  ctx.fillStyle = 'rgba(70, 60, 50, 0.55)';
+  ctx.fill(steps);
+  ctx.font = `800 ${Math.round(size * 0.78)}px Nunito, system-ui, sans-serif`;
+  ctx.textBaseline = 'middle';
+  for (const [cx, cy, text] of tags) {
+    const long = text.length > 2;
+    const tw = long ? ctx.measureText(text).width + size * 0.9 : size * 2.2;
+    const th = size * 1.1;
+    const left = cx - tw / 2;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+    ctx.beginPath();
+    roundRect(ctx, left + size * 0.06, cy - th / 2 + size * 0.08, tw, th, th / 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    roundRect(ctx, left, cy - th / 2, tw, th, th / 2);
+    ctx.fill();
+    ctx.fillStyle = '#2c3440';
+    if (long) {
+      ctx.textAlign = 'center';
+      ctx.fillText(text, cx, cy);
+      continue;
+    }
+    // Stairs, then the number.
+    const icon = new Path2D();
+    const s = size * 0.55;
+    stairs(icon, left + size * 0.3, cy - s / 2, s);
+    ctx.fillStyle = '#5b6670';
+    ctx.fill(icon);
+    ctx.fillStyle = '#2c3440';
+    ctx.textAlign = 'left';
+    ctx.fillText(text, left + size * 1.05, cy + size * 0.03);
+  }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
 }
 
 /** A home being built, or waiting for builders: where it goes on screen, its size in cells, and how far along it is (0–1). */

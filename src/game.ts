@@ -1,4 +1,5 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
+import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { type Unsubscribe, onValue, push, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
@@ -164,6 +165,8 @@ export class Game {
   modsReady = false;
   /** The rules keep windows set in buildings (stores/.../g; probe: features/windows). */
   windowsReady = false;
+  /** The rules keep the storeys of homes (stores/.../e; probe: features/storeys). */
+  storeysReady = false;
   /** Whether the server keeps working buildings tied to a warehouse (the rules have features/bind, and take stores/.../b): until then none can be tied. */
   bindReady = false;
   /** Whether the server keeps the town hall steward in countries/.../jobs (the rules have features/steward). */
@@ -769,6 +772,11 @@ export class Game {
     if (this.gatherReady && after.changed.gather) {
       changes[`gather/${hall.uid}/${hall.key}`] = after.gather?.some((v) => v !== 0) ? encodeGather(after.gather) : null;
     }
+    // Storeys builders put on homes while nobody watched.
+    if (this.storeysReady && after.storeys) {
+      const before = this.storesOf(hall)?.storeys;
+      for (const [anchor, text] of after.storeys) if (before?.get(anchor) !== text) changes[`stores/${hall.uid}/${hall.key}/e/a${anchor}`] = text;
+    }
     if (this.clockReady) changes[`clock/${hall.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
     update(ref(db), changes).catch((error) => console.error(error));
@@ -987,6 +995,12 @@ export class Game {
       const standing = new Set(layoutOf(grid).buildings.map((b) => b.anchor));
       for (const anchor of windows.keys()) if (!standing.has(anchor)) changes[`${base}/g/a${anchor}`] = null;
     }
+    // And the storeys of a home no longer there.
+    const storeys = this.storesOf(hall)?.storeys;
+    if (storeys?.size) {
+      const homes = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'home').map((b) => b.anchor));
+      for (const anchor of storeys.keys()) if (!homes.has(anchor)) changes[`${base}/e/a${anchor}`] = null;
+    }
     // So does where the door of one no longer there was (one only planned keeps it).
     const doors = this.storesOf(hall)?.doors;
     if (doors?.size) {
@@ -1004,6 +1018,32 @@ export class Game {
    * the ovens, and the store cells they once had go. Fewer work places than
    * workers wanted there brings the workers wanted down to match.
    */
+  /** Has one more storey put on one of the player's homes, or (`more` false) no longer: its builders put it up (see storeys.ts). */
+  async wantStorey(hall: Hall, anchor: number, more: boolean): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!this.storeysReady) throw new Error('Storeys are not available yet');
+    const { built, wanted } = storeysOf(this.storesOf(hall)?.storeys, anchor);
+    const next = more ? Math.min(MAX_STOREYS, Math.max(wanted, built + 1)) : built;
+    await set(ref(db, `stores/${user.uid}/${hall.key}/e/a${anchor}`), encodeStoreys({ built, wanted: next }));
+  }
+
+  /** Builders put one more storey on a home in one of the player's countries: stored at once, keeping how many more are wanted. */
+  async storeyBuilt(hall: Hall, anchor: number): Promise<void> {
+    const user = this.user;
+    if (!user || !this.runs(hall) || !this.storeysReady) return;
+    try {
+      await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/e/a${anchor}`), (text: unknown) => {
+        const read = readStoreys(text);
+        const { built, wanted } = storeysOf(read ? new Map([[anchor, read]]) : null, anchor);
+        if (built >= MAX_STOREYS) return undefined;
+        return encodeStoreys({ built: built + 1, wanted });
+      });
+    } catch (error) {
+      if (!storedOver(error)) throw error;
+    }
+  }
+
   /** Sets the windows in the walls of one of the player's buildings (see windows.ts); null: none, or a home's as its people choose. */
   async setWindows(hall: Hall, anchor: number, plan: string | null): Promise<void> {
     const user = this.user;
@@ -1307,6 +1347,7 @@ export class Game {
     this.outsideReady = false;
     this.modsReady = false;
     this.windowsReady = false;
+    this.storeysReady = false;
     this.bindReady = false;
     this.stewardReady = false;
     this.saplingsReady = false;
@@ -1636,6 +1677,21 @@ export class Game {
           console.warn('features/mods is not available:', error);
           if (this.user === user) {
             this.modsReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep the storeys of homes (stores/.../e).
+        ref(db, 'features/storeys'),
+        () => {
+          this.storeysReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('features/storeys is not available:', error);
+          if (this.user === user) {
+            this.storeysReady = false;
             this.emit();
           }
         },

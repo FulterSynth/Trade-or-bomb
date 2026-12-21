@@ -1563,6 +1563,52 @@ div.post.post-note:hover {
   font-weight: 600;
 }
 
+.storey-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: 18px;
+  background: var(--ui-chip);
+}
+
+.storey-row strong {
+  font-size: 22px;
+  font-weight: 800;
+}
+
+.storey-row > span:not(.storey-icon) {
+  color: var(--ui-muted);
+  font-weight: 800;
+}
+
+.storey-icon {
+  display: grid;
+  place-items: center;
+  color: #5b6670;
+}
+
+.floor-row {
+  align-items: center;
+}
+
+.floor-row > span {
+  color: var(--ui-muted);
+  font-weight: 800;
+  margin-right: 4px;
+}
+
+.floor-button {
+  min-width: 44px;
+  flex: 0 0 auto;
+}
+
+.storey-row .hall-pop-note {
+  flex-basis: 100%;
+}
+
 .jobs {
   display: grid;
   gap: 12px;

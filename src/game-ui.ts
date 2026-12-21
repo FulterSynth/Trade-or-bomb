@@ -1,4 +1,5 @@
 import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
+import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
 import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
 import { ColorWheel } from './color-wheel';
@@ -737,6 +738,8 @@ export class GameUi {
   /** The home or farm whose window is open: its hall and north-west cell. */
   /** The building whose window is open (by its north-west cell), whether its seed chooser shows, and whether a warehouse's split of its room shows; or (`res`) a cell with trees or wild wheat. */
   private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; build?: boolean; windows?: boolean } | null = null;
+  /** The storey of a home looked into with the roofs off (see Scene.floor), until the roofs go back on. */
+  private floorPick: { hall: string; anchor: number; floor: number } | null = null;
   /** The place window is left as it is until then (performance.now()): a slider in it is being moved. */
   private slideUntil = 0;
   /** A raid's write is on its way: the next waits for it. */
@@ -777,6 +780,12 @@ export class GameUi {
         // What the building took up was handed over just before: stored first, so nothing is built for free.
         this.game.flushItems();
         if (hall) this.game.completeSite(hall, changes).catch((error) => console.error(error));
+      },
+      storey: (key, anchor) => {
+        const hall = hallOf(key);
+        // What the storey took up was handed over just before: stored first, so nothing is built for free.
+        this.game.flushItems();
+        if (hall) this.game.storeyBuilt(hall, anchor).catch((error) => console.error(error));
       },
       // Trees and boulders as the map shows them: none until the land there has loaded in full.
       grown: (col, row) => (land.isDetailed(col, row) ? treeCount(wrapCol(col), row, land.byte(col, row)) : 0),
@@ -1315,6 +1324,7 @@ export class GameUi {
       area: mode === AREA_MODE ? this.areaCells() : mode === YARD_MODE ? this.yardArea(hover) : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : null,
       logistics: this.logisticsOverlay(hover, selected),
       roofs: this.roofs,
+      floor: this.floorShown(),
       keep: this.keepTiles(),
       town: (draw) => {
         const hall = this.game.halls.get(draw.key);
@@ -2983,15 +2993,19 @@ export class GameUi {
     if (b.kind === 'home') {
       const homeMaterial = b.wood ? b.wood : materialAt(this.game.looksOf(hall), b.anchor);
       this.placeTitle.textContent = homeName(b, land, homeMaterial);
-      const room = homeRoom(b);
+      const storeys = storeysOf(this.game.storesOf(hall)?.storeys, b.anchor);
+      const perStorey = homeRoom(b);
+      const room = perStorey * storeys.built;
       const people = town?.residents(b.anchor) ?? { living: 0, in: 0 };
+      const storeyRows = b.planned ? [] : this.storeyRows(hall, b, storeys, mine, town?.storeyWork(b.anchor) ?? null);
       const windows = shown.windows ? this.windowRows(hall, b, mine) : this.game.windowsReady && mine && !b.planned ? ['<div class="place-actions store-actions"><button type="button" class="button secondary place-action" data-act="windows">Вікна</button></div>'] : [];
       this.setPlaceBody(
         'place-body',
         '<div class="hall-pop"><span class="hall-pop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">' +
         '<circle cx="12" cy="7.5" r="3.6"/><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z"/></svg></span>' +
         `<div class="hall-pop-text"><strong>${people.living}/${room}</strong><span>мешканців</span></div>` +
-          `<p class="hall-pop-note">Зараз удома: ${people.in}. Домівка дає місце ${room} ${room === 1 ? 'людині' : 'людям'}: одна клітинка на людину.${b.wood ? ` Збудована з ${WOOD_NAMES[b.wood - 1]} колод.` : homeMaterial >= 4 ? ` Збудована ${MATERIAL_OF[homeMaterial]}.` : ''}</p></div>` +
+          `<p class="hall-pop-note">Зараз удома: ${people.in}. Домівка дає місце ${room} ${room === 1 ? 'людині' : 'людям'}: одна клітинка на людину${storeys.built > 1 ? ` на кожному з ${storeys.built} поверхів` : ''}.${b.wood ? ` Збудована з ${WOOD_NAMES[b.wood - 1]} колод.` : homeMaterial >= 4 ? ` Збудована ${MATERIAL_OF[homeMaterial]}.` : ''}</p></div>` +
+          storeyRows.join('') +
           windows.join(''),
         (body) => {
           for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
@@ -3370,8 +3384,69 @@ export class GameUi {
     return left;
   }
 
+  /**
+   * A home's storeys in its window: how many, the one being put on (what was
+   * brought for it and how far it is), and a button to have one more put on
+   * (or to want it no longer).
+   */
+  private storeyRows(hall: Hall, b: Building, storeys: Storeys, mine: boolean, work: { brought: number; need: number; progress: number } | null): string[] {
+    const stairs = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M3 20h18v-4h-5v-4h-5V8H6v4H3z"/></svg>';
+    const rows: string[] = [];
+    let note = '';
+    if (storeys.wanted > storeys.built) {
+      const next = storeys.built + 1;
+      note = work
+        ? work.progress > 0
+          ? `Будують ${next}-й поверх: ${Math.round(work.progress * 100)}%.`
+          : `Будуватимуть ${next}-й поверх: принесли ${work.brought} з ${work.need}.`
+        : `Будуватимуть ${next}-й поверх, коли будівельники візьмуться.`;
+    }
+    rows.push(
+      `<div class="storey-row"><span class="storey-icon">${stairs}</span><strong>${storeys.built}</strong><span>${storeys.built === 1 ? 'поверх' : 'поверхи'}</span>${note ? `<p class="hall-pop-note">${note}</p>` : ''}</div>`,
+    );
+    if (storeys.built > 1) {
+      // Which storey to look into, with the roofs off.
+      const pick = this.floorPick;
+      const at = this.roofs || !pick || pick.hall !== hall.key || pick.anchor !== b.anchor ? 0 : pick.floor;
+      const buttons = Array.from({ length: storeys.built }, (_, k) => storeys.built - k).map(
+        (n) => `<button type="button" class="button ${n === at ? '' : 'secondary '}place-action floor-button" data-act="floor-${n}" aria-pressed="${n === at}">${n}</button>`,
+      );
+      rows.push(`<div class="place-actions store-actions floor-row"><span>Поверх:</span>${buttons.join('')}</div>`);
+    }
+    if (!mine || !this.game.storeysReady) return rows;
+    if (storeys.wanted > storeys.built) {
+      rows.push('<div class="place-actions store-actions"><button type="button" class="button secondary place-action" data-act="storey-cancel">Не добудовувати</button></div>');
+    } else if (storeys.built < MAX_STOREYS) {
+      const cost = costOf('storey', b.w, b.h, materialAt(this.game.looksOf(hall), b.anchor));
+      rows.push(
+        `<div class="place-actions store-actions"><button type="button" class="button place-action" data-act="storey-add">Добудувати поверх</button></div>` +
+          `<p class="hall-pop-note">Треба: ${costText(cost)}. Ще ${homeRoom(b)} ${homeRoom(b) === 1 ? 'місце' : 'місця'} для людей.</p>`,
+      );
+    }
+    return rows;
+  }
+
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
+    if (act.startsWith('floor-')) {
+      // Into that storey: the roofs come off to show it.
+      // Into that storey: the roofs come off and the window closes, to show it on the map.
+      this.floorPick = { hall: hall.key, anchor: b.anchor, floor: Number(act.slice(6)) || 1 };
+      this.closePlace();
+      if (this.roofs) this.toggleRoofs();
+      else this.view.refresh();
+      return;
+    }
+    if (act === 'storey-add' || act === 'storey-cancel') {
+      this.game.wantStorey(hall, b.anchor, act === 'storey-add').then(
+        () => this.showPlace(),
+        (error) => {
+          console.error(error);
+          this.toast('Не вдалося змінити поверхи.');
+        },
+      );
+      return;
+    }
     if (act === 'windows' || act === 'win-back') {
       if (this.placeShown) this.placeShown.windows = act === 'windows';
       this.showPlace();
@@ -3897,6 +3972,7 @@ export class GameUi {
         outside: game.storesOf(hall)?.outside ?? null,
         mods: game.storesOf(hall)?.mods ?? null,
         windows: game.storesOf(hall)?.windows ?? null,
+        storeys: game.storesOf(hall)?.storeys ?? null,
         doors: game.storesOf(hall)?.doors ?? null,
         gather: hall.uid === uid ? game.gatherOf(hall) : null,
         ways: game.waysOf(hall),
@@ -4423,7 +4499,7 @@ export class GameUi {
 
   /** How many of a country's `total` people have a home: a cell of a home each, the rest live in the town hall. */
   private housedIn(hall: Hall, total: number): number {
-    const room = layoutOf(this.game.zonesOf(hall)).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) : 0), 0);
+    const room = layoutOf(this.game.zonesOf(hall)).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) * storeysOf(this.game.storesOf(hall)?.storeys, b.anchor).built : 0), 0);
     return Math.min(total, room);
   }
 
@@ -5240,6 +5316,11 @@ export class GameUi {
   }
 
   // Roofs
+
+  /** The storey of a home its open window shows, with the roofs off (see Scene.floor). */
+  private floorShown(): { hall: string; anchor: number; floor: number } | null {
+    return this.roofs ? null : this.floorPick;
+  }
 
   /** Takes the roofs off the buildings, to see who is inside, or puts them back. */
   toggleRoofs(): void {
