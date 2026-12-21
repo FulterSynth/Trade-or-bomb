@@ -37,7 +37,7 @@ const SHOP_FLOOR = '#f1f5f9';
  * 3 × 3 cells: x, y, width, height.
  */
 const HALL_STEPS = [
-  [1.16, 2.8, 0.68, 0.12],
+  [1.18, 2.48, 0.64, 0.3],
   [2.58, 1.02, 0.3, 0.64],
   [0.12, 1.02, 0.3, 0.64],
   [1.18, 0.06, 0.64, 0.3],
@@ -84,80 +84,16 @@ export function drawHall(
     ctx.strokeStyle = PLAZA_EDGE;
     ctx.stroke();
   }
-  // The hall: its shadow, its south wall of two storeys (see facade) with tall windows and the door, then the roof.
+  // The hall: its south edge first, a shade darker, then the roof.
   const bx = x + 0.38 * u;
   const by = y + 0.32 * u;
   const bw = 2.24 * u;
   const bh = 2.04 * u;
-  const tall = 2 * STOREY * u;
-  if (cell >= 4) castShadow(ctx, bx, by, bw, bh, tall, u);
-  {
-    const wall = new Path2D();
-    roundRect(wall, bx, by + tall, bw, bh, 0.32 * u);
-    wall.rect(bx, by + bh / 2, bw, tall + bh / 2 - 0.32 * u);
-    ctx.fillStyle = css(shade(outer, 0.78));
-    ctx.fill(wall);
-    if (cell >= 8) {
-      ctx.save();
-      ctx.clip(wall);
-      // Pilasters in white between tall arched windows, a beam between storeys, and the door in the middle when it is on the south side.
-      const foot = by + bh + tall;
-      const n = 6;
-      const step = bw / n;
-      for (let k = 0; k <= n; k++) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-        ctx.fillRect(bx + k * step - 0.025 * u, by + bh - 0.32 * u, 0.05 * u, tall + 0.32 * u);
-      }
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-      ctx.fillRect(bx, foot - STOREY * u - 0.015 * u, bw, 0.03 * u);
-      for (let s = 0; s < 2; s++) {
-        for (let k = 0; k < n; k++) {
-          const cx = bx + (k + 0.5) * step;
-          if (door === 0 && s === 0 && (k === n / 2 - 1 || k === n / 2)) continue;
-          const wy = foot - (s + 1) * STOREY * u + 0.04 * u;
-          const ww = 0.11 * u;
-          const wh = STOREY * u - 0.08 * u;
-          ctx.beginPath();
-          ctx.moveTo(cx - ww / 2, wy + wh);
-          ctx.lineTo(cx - ww / 2, wy + ww / 2);
-          ctx.arc(cx, wy + ww / 2, ww / 2, Math.PI, 0);
-          ctx.lineTo(cx + ww / 2, wy + wh);
-          ctx.closePath();
-          ctx.fillStyle = '#ffffff';
-          ctx.lineWidth = Math.max(1, 0.03 * u);
-          ctx.strokeStyle = '#ffffff';
-          ctx.stroke();
-          ctx.fillStyle = '#34495a';
-          ctx.fill();
-        }
-      }
-      const eaves = ctx.createLinearGradient(0, by + bh, 0, by + bh + 0.08 * u);
-      eaves.addColorStop(0, 'rgba(20, 10, 0, 0.4)');
-      eaves.addColorStop(1, 'rgba(20, 10, 0, 0)');
-      ctx.fillStyle = eaves;
-      ctx.fillRect(bx, by + bh / 2, bw, bh / 2 + 0.08 * u);
-      ctx.restore();
-      if (door === 0) {
-        // Double doors under an arch.
-        const dw = 0.34 * u;
-        const dh = 0.3 * u;
-        const cx = bx + bw / 2;
-        ctx.beginPath();
-        ctx.moveTo(cx - dw / 2, foot);
-        ctx.lineTo(cx - dw / 2, foot - dh + dw / 2);
-        ctx.arc(cx, foot - dh + dw / 2, dw / 2, Math.PI, 0);
-        ctx.lineTo(cx + dw / 2, foot);
-        ctx.closePath();
-        ctx.lineWidth = Math.max(1, 0.04 * u);
-        ctx.strokeStyle = '#ffffff';
-        ctx.stroke();
-        ctx.fillStyle = '#5a3a22';
-        ctx.fill();
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-        ctx.fillRect(cx - Math.max(0.5, 0.008 * u), foot - dh + dw / 2, Math.max(1, 0.016 * u), dh - dw / 2);
-      }
-    }
-  }
+  const edge = 0.16 * u;
+  ctx.beginPath();
+  roundRect(ctx, bx, by + edge, bw, bh, 0.32 * u);
+  ctx.fillStyle = css(shade(outer, 0.62));
+  ctx.fill();
   ctx.beginPath();
   roundRect(ctx, bx, by, bw, bh, 0.32 * u);
   ctx.fillStyle = css(open ? shade(outer, 0.8) : outer);
@@ -398,7 +334,7 @@ export function drawZone(
  * the front one.
  */
 function drawShops(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: number, open: boolean): void {
-  const fronts: [number, number, number, number][] = [];
+  const edges = new Path2D();
   const roofs = new Path2D();
   const awnings = new Path2D();
   const units = new Path2D();
@@ -411,7 +347,7 @@ function drawShops(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: numbe
     const x = c.x + (cell - w) / 2;
     const y = c.y + (cell - d) / 2 - 0.05 * cell;
     const edge = 0.08 * cell;
-    fronts.push([x, y, w, d]);
+    edges.rect(x, y + edge, w, d);
     roofs.rect(x, y, w, d);
     if (open) {
       floors.rect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
@@ -426,9 +362,8 @@ function drawShops(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: numbe
     const ux = x + ((h >>> 8) & 1 ? 0.12 * cell : w - 0.3 * cell);
     units.rect(ux, y + 0.1 * cell, 0.18 * cell, 0.14 * cell);
   }
-  // Each shop's shadow and its shopfront (see facade), the door in the middle.
-  for (const [x, y, w, d] of fronts) castShadow(ctx, x, y, w, d, STOREY * cell, cell);
-  for (const [x, y, w, d] of fronts) facade(ctx, x, y, w, d, 1, SHOP_FACE, cell, cell < 10, x + w / 2, 0.12);
+  ctx.fillStyle = 'rgba(40, 60, 90, 0.5)';
+  ctx.fill(edges);
   ctx.fillStyle = open ? '#8da2b8' : '#f5f7fa';
   ctx.fill(roofs);
   if (open) {
@@ -440,9 +375,6 @@ function drawShops(ctx: CanvasRenderingContext2D, cells: CellSpot[], cell: numbe
   ctx.fillStyle = open ? '#2f6fbf' : '#c9d3de';
   ctx.fill(units);
 }
-
-/** A shopfront: white plaster, wide windows of blue glass. */
-const SHOP_FACE: Face = { wall: '#e9edf2', courses: 'plain', line: 'rgba(40, 60, 90, 0.3)', glass: '#5b88b8', frame: '#ffffff', door: '#2f5f99' };
 
 /**
  * How a home is built: the way of its land for homes from before homes took
@@ -468,9 +400,23 @@ export interface HomeSpot {
   wood?: number;
   /** What it was built of (see looks.ts): stone and sandstone have looks of their own, logs go by `wood`. */
   material?: number;
-  /** The side its door is on (0 north, 1 east, 2 south, 3 west): wherever its builders put it (see homeDoor in zones.ts). South if not given. */
+  /** The side its door is on (0 north, 1 east, 2 south, 3 west; see homeDoor in zones.ts); south if not given. */
   door?: number;
   seed: number;
+}
+
+/**
+ * Where a home's door goes on the side `side` of its box (x, y, w × d): `half`
+ * either way of the middle of that wall, from `from` to `to` out of it
+ * (less than 0: inside), as [x, y, w, h].
+ */
+function doorBox(side: number | undefined, x: number, y: number, w: number, d: number, half: number, from: number, to: number): [number, number, number, number] {
+  const cx = x + w / 2;
+  const cy = y + d / 2;
+  if (side === 0) return [cx - half, y - to, 2 * half, to - from];
+  if (side === 1) return [x + w + from, cy - half, to - from, 2 * half];
+  if (side === 3) return [x - to, cy - half, to - from, 2 * half];
+  return [cx - half, y + d + from, 2 * half, to - from];
 }
 
 /** How each kind of home looks: roofs, its dark south side, and with the roof off its walls, floor and blankets. */
@@ -483,19 +429,6 @@ const HOME_STYLES = {
   [PALM]: { far: '#a9b862', edge: '#8a7552', wall: '#c4aa7a', floor: '#f6ebd2', blankets: ['#e07a3a', '#2f9aa0', '#e0b23a'], door: '#5c4630' },
   [STONE_HOME]: { far: '#76838f', edge: '#58554f', wall: '#8b8780', floor: '#ece6da', blankets: ['#5d7fb0', '#b5574a', '#6f9a5a'], door: '#3e3a36' },
 } as const;
-
-/** The south wall of each kind of home under its roof (see facade): wattle and daub, logs, canes, stone, sandstone, ice. */
-const HOME_FACES: Record<number, Face> = {
-  [GRASS]: { wall: '#e9d8b4', courses: 'plaster', line: '#8f6446', glass: '#3d4f5e', frame: '#8f6446', door: '#4a3020' },
-  [DESERT]: { wall: '#ddb07a', courses: 'plain', line: 'rgba(150, 100, 50, 0.3)', glass: '#3a2c22', frame: '#c48a52', door: '#6b4423', arch: true },
-  [TUNDRA]: { wall: '#cfe6f3', courses: 'ice', line: 'rgba(120, 165, 195, 0.7)', glass: '#7fb3d0', frame: '#eef8fd', door: '#4f7389' },
-  [OAK]: { wall: '#7a4c2c', courses: 'logs', line: 'rgba(30, 15, 5, 0.45)', glass: '#2f3b45', frame: '#d9b98a', door: '#3a2414' },
-  [FIR]: { wall: '#b98050', courses: 'logs', line: 'rgba(70, 35, 15, 0.45)', glass: '#33424f', frame: '#f2e6d2', door: '#4a2c18' },
-  [PALM]: { wall: '#cdb487', courses: 'boards', line: 'rgba(110, 85, 45, 0.45)', glass: '#3a3226', frame: '#8a7552', door: '#5c4630' },
-  [STONE_HOME]: { wall: '#a8a39a', courses: 'blocks', line: 'rgba(50, 45, 40, 0.35)', glass: '#33414d', frame: '#dfe5ea', door: '#3e3a36' },
-};
-/** Storeys of a home: two on the big ones of four. */
-const homeStoreys = (h: HomeSpot) => (h.w * h.h >= 4 ? 2 : 1);
 
 /** Which way a home is built (see GRASS … PALM). */
 export const homeLook = (h: Pick<HomeSpot, 'wood' | 'material' | 'biome'>) =>
@@ -530,15 +463,11 @@ export function drawHomes(ctx: CanvasRenderingContext2D, homes: HomeSpot[], cell
       const blocks = new Path2D();
       // Fir roofs are under snow in the tundra.
       const snowy = new Path2D();
-      const walls = new Path2D();
       for (const h of homes) {
         if (homeLook(h) !== look) continue;
         const b = homeBox(h.w, h.h);
         (look === FIR && h.biome === TUNDRA ? snowy : blocks).rect(h.x + b.x * u, h.y + b.y * u, b.w * u, b.h * u);
-        walls.rect(h.x + b.x * u, h.y + (b.y + b.h) * u, b.w * u, homeStoreys(h) * STOREY * u);
       }
-      ctx.fillStyle = styleOf(look).edge;
-      ctx.fill(walls);
       ctx.fillStyle = styleOf(look).far;
       ctx.fill(blocks);
       if (look === FIR) {
@@ -548,32 +477,24 @@ export function drawHomes(ctx: CanvasRenderingContext2D, homes: HomeSpot[], cell
     }
     return;
   }
-  // Every home's shadow first, then its south wall with its windows and door (see facade), then each kind's roof (or its insides).
-  for (const h of homes) {
-    const look = homeLook(h);
-    const b = homeBox(h.w, h.h);
-    const ball = round(h, look);
-    const s = ball ? Math.min(b.w, b.h) : 0;
-    const [x, y, w, d] = ball ? [h.x + (b.x + (b.w - s) / 2) * u, h.y + (b.y + (b.h - s) / 2) * u, s * u, s * u] : [h.x + b.x * u, h.y + b.y * u, b.w * u, b.h * u];
-    castShadow(ctx, x, y, w, d, homeStoreys(h) * STOREY * u, u, ball);
-  }
-  for (const h of homes) {
-    const look = homeLook(h);
-    const b = homeBox(h.w, h.h);
-    const side = h.door ?? 2;
-    if (round(h, look)) {
-      const s = Math.min(b.w, b.h);
-      const x = h.x + (b.x + (b.w - s) / 2) * u;
-      // An igloo is low, a round hut a storey.
-      facade(ctx, x, h.y + (b.y + (b.h + s) / 2 - s) * u, s * u, s * u, look === TUNDRA ? 0.6 : 1, HOME_FACES[look], u, false, side === 2 && look !== TUNDRA ? x + (s * u) / 2 : null, 0.11, true);
-    } else {
-      const x = h.x + b.x * u;
-      facade(ctx, x, h.y + b.y * u, b.w * u, b.h * u, homeStoreys(h), HOME_FACES[look] ?? HOME_FACES[GRASS], u, false, side === 2 && look !== TUNDRA ? x + (b.w * u) / 2 : null);
-    }
-  }
+  // The dark south side of every home first, then each kind's roof (or its insides).
   for (const look of LOOK_ORDER) {
     const mine = homes.filter((h) => homeLook(h) === look);
     if (!mine.length) continue;
+    const style = styleOf(look);
+    const edges = new Path2D();
+    for (const h of mine) {
+      const b = homeBox(h.w, h.h);
+      const x = h.x + b.x * u;
+      const y = h.y + b.y * u;
+      if (round(h, look)) {
+        const r = Math.min(b.w, b.h) * u * 0.5;
+        edges.moveTo(x + b.w * u * 0.5 + r, y + b.h * u * 0.5 + 0.08 * u);
+        edges.arc(x + b.w * u * 0.5, y + b.h * u * 0.5 + 0.08 * u, r, 0, Math.PI * 2);
+      } else roundRect(edges, x, y + 0.08 * u, b.w * u, b.h * u, corner(look) * u);
+    }
+    ctx.fillStyle = style.edge;
+    ctx.fill(edges);
     if (open) drawRooms(ctx, mine, u, look);
     else if (look === GRASS) drawHuts(ctx, mine, u, GRASS);
     else if (look === DESERT) drawSandstone(ctx, mine, u);
@@ -584,21 +505,6 @@ export function drawHomes(ctx: CanvasRenderingContext2D, homes: HomeSpot[], cell
       drawCabins(ctx, mine.filter((h) => h.biome !== TUNDRA), u, false);
       drawCabins(ctx, mine.filter((h) => h.biome === TUNDRA), u, true);
     } else drawPalmHuts(ctx, mine, u);
-  }
-  // Doors on the sides the view does not show: a gap under the eaves and a path out (an igloo's tunnel points its way, see drawIce).
-  for (const h of homes) {
-    const side = h.door ?? 2;
-    const look = homeLook(h);
-    if (side === 2 || look === TUNDRA) continue;
-    const b = homeBox(h.w, h.h);
-    const x = h.x + b.x * u;
-    const y = h.y + b.y * u;
-    const [w, d] = [b.w * u, b.h * u];
-    const tall = homeStoreys(h) * STOREY * u;
-    const ball = round(h, look);
-    const s = Math.min(b.w, b.h) * u;
-    const [rx, ry, rw, rd] = ball ? [x + (w - s) / 2, y + (d - s) / 2, s, s] : [x, y, w, d];
-    sideEntrance(ctx, rx, ry, rw, rd, tall, side, side === 0 ? rx + rw / 2 : h.y + Math.max(b.y + 0.2, Math.min(b.y + b.h - 0.2, h.h / 2)) * u, u, HOME_FACES[look] ?? HOME_FACES[GRASS], side === 0 ? (ball ? (d - s) / 2 + b.y * u : b.y * u) : (ball ? (w - s) / 2 + b.x * u : b.x * u));
   }
 }
 
@@ -613,6 +519,7 @@ function drawHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, l
   const facets = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
   const lines = new Path2D();
   const tips = new Path2D();
+  const doors = new Path2D();
   for (const h of homes) {
     const b = homeBox(h.w, h.h);
     const x = h.x + b.x * u;
@@ -640,11 +547,13 @@ function drawHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, l
       }
       tips.moveTo(cx + 0.06 * u, cy);
       tips.arc(cx, cy, 0.06 * u, 0, Math.PI * 2);
+      doors.rect(...doorBox(h.door, cx - r, cy - r, 2 * r, 2 * r, 0.065 * u, -0.02 * u, 0.08 * u));
       continue;
     }
     roundRect(rims, x, y, w, d, 0.14 * u);
     const i = 0.035 * u;
     hipRoof(facets, lines, x + i, y + i, w - 2 * i, d - 2 * i);
+    doors.rect(...doorBox(h.door, x, y, w, d, 0.07 * u, -0.01 * u, 0.08 * u));
   }
   ctx.fillStyle = '#b4843c';
   ctx.fill(rims);
@@ -659,6 +568,8 @@ function drawHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, l
   ctx.lineCap = 'butt';
   ctx.fillStyle = '#9c6f2c';
   ctx.fill(tips);
+  ctx.fillStyle = styleOf(look).door;
+  ctx.fill(doors);
 }
 
 /**
@@ -676,6 +587,7 @@ function drawCabins(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number,
   const chimneys = new Path2D();
   const chimneyTops = new Path2D();
   const ends = new Path2D();
+  const doors = new Path2D();
   for (const h of homes) {
     const b = homeBox(h.w, h.h);
     const x = h.x + b.x * u;
@@ -722,6 +634,7 @@ function drawCabins(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number,
     const cy = across ? y + d / 2 - c - 0.04 * u : h.seed & 1 ? y + 0.12 * u : y + d - 0.12 * u - c;
     chimneys.rect(cx, cy, c, c);
     chimneyTops.rect(cx + 0.03 * u, cy + 0.03 * u, c - 0.06 * u, c - 0.06 * u);
+    doors.rect(...doorBox(h.door, x, y, w, d, 0.07 * u, -0.01 * u, 0.08 * u));
   }
   ctx.fillStyle = snowy ? '#f3f8fb' : '#b46c3e';
   ctx.fill(lit);
@@ -738,6 +651,8 @@ function drawCabins(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number,
   ctx.fill(chimneys);
   ctx.fillStyle = '#4f4b46';
   ctx.fill(chimneyTops);
+  ctx.fillStyle = HOME_STYLES[FIR].door;
+  ctx.fill(doors);
 }
 
 /**
@@ -750,6 +665,7 @@ function drawPalmHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: numbe
   const facets = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
   const ribs = new Path2D();
   const tops = new Path2D();
+  const doors = new Path2D();
   /** A frond tip hanging over the eaves at (px, py), pointing along (dx, dy). */
   const tip = (px: number, py: number, dx: number, dy: number) => {
     const l = 0.09 * u;
@@ -787,6 +703,7 @@ function drawPalmHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: numbe
       }
       tops.moveTo(cx + 0.055 * u, cy);
       tops.arc(cx, cy, 0.055 * u, 0, Math.PI * 2);
+      doors.rect(...doorBox(h.door, cx - r, cy - r, 2 * r, 2 * r, 0.065 * u, -0.02 * u, 0.08 * u));
       continue;
     }
     // Frond tips along every side.
@@ -817,6 +734,7 @@ function drawPalmHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: numbe
         ribs.lineTo(x + w - i - 0.02 * u, py);
       }
     }
+    doors.rect(...doorBox(h.door, x, y, w, d, 0.07 * u, -0.01 * u, 0.08 * u));
   }
   ctx.fillStyle = '#7f9440';
   ctx.fill(fringe);
@@ -831,6 +749,8 @@ function drawPalmHuts(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: numbe
   ctx.lineCap = 'butt';
   ctx.fillStyle = '#7a6a40';
   ctx.fill(tops);
+  ctx.fillStyle = HOME_STYLES[PALM].door;
+  ctx.fill(doors);
 }
 
 /**
@@ -890,6 +810,7 @@ function drawStoneHouses(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: nu
   const hips = new Path2D();
   const courses = new Path2D();
   const chimneys = new Path2D();
+  const doors = new Path2D();
   for (const h of homes) {
     const b = homeBox(h.w, h.h);
     const x = h.x + b.x * u;
@@ -907,6 +828,7 @@ function drawStoneHouses(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: nu
     }
     const cx = h.seed & 1 ? x + 0.2 * u : x + w - 0.36 * u;
     chimneys.rect(cx, y + 0.12 * u, 0.16 * u, 0.16 * u);
+    doors.rect(...doorBox(h.door, x, y, w, d, 0.08 * u, -0.01 * u, 0.08 * u));
   }
   ctx.fillStyle = '#9b968c';
   ctx.fill(walls);
@@ -925,6 +847,8 @@ function drawStoneHouses(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: nu
   ctx.lineWidth = Math.max(1, 0.02 * u);
   ctx.strokeStyle = '#4f4a44';
   ctx.stroke(chimneys);
+  ctx.fillStyle = HOME_STYLES[STONE_HOME].door;
+  ctx.fill(doors);
 }
 
 /** Sandstone houses: a flat roof inside a low parapet, a hatch onto it, and on the biggest a small dome. */
@@ -936,6 +860,7 @@ function drawSandstone(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: numb
   const hatches = new Path2D();
   const domes = new Path2D();
   const domeShade = new Path2D();
+  const doors = new Path2D();
   for (const h of homes) {
     const b = homeBox(h.w, h.h);
     const x = h.x + b.x * u;
@@ -964,6 +889,13 @@ function drawSandstone(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: numb
     }
     const hx = h.seed & 2 ? x + p + 0.04 * u : x + w - p - 0.18 * u;
     hatches.rect(hx, y + d - p - 0.18 * u, 0.14 * u, 0.12 * u);
+    if ((h.door ?? 2) === 2) {
+      doors.moveTo(x + w / 2 - 0.07 * u, y + d + 0.08 * u);
+      doors.lineTo(x + w / 2 - 0.07 * u, y + d + 0.01 * u);
+      doors.arc(x + w / 2, y + d + 0.01 * u, 0.07 * u, Math.PI, 0);
+      doors.lineTo(x + w / 2 + 0.07 * u, y + d + 0.08 * u);
+      doors.closePath();
+    } else doors.rect(...doorBox(h.door, x, y, w, d, 0.07 * u, -0.01 * u, 0.08 * u));
   }
   ctx.fillStyle = '#d29c62';
   ctx.fill(walls);
@@ -979,6 +911,8 @@ function drawSandstone(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: numb
   ctx.fill(domes);
   ctx.fillStyle = '#b07a44';
   ctx.fill(hatches);
+  ctx.fillStyle = HOME_STYLES[DESERT].door;
+  ctx.fill(doors);
 }
 
 /** Ice: an igloo of snow blocks, or a bungalow of ice blocks with a skylight, a tunnel to the door on the south side. */
@@ -1018,7 +952,8 @@ function drawIce(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): v
       }
       shine.moveTo(cx - r * 0.35 + r * 0.2, cy - r * 0.38);
       shine.ellipse(cx - r * 0.35, cy - r * 0.38, r * 0.2, r * 0.12, -0.6, 0, Math.PI * 2);
-      tunnel(tunnels, holes, cx, cy, r, r, h.door ?? 2, 0.6 * STOREY * u, u);
+      roundRect(tunnels, cx - 0.1 * u, cy + r * 0.62, 0.2 * u, r * 0.38 + 0.12 * u, 0.06 * u);
+      holes.rect(cx - 0.055 * u, cy + r + 0.03 * u, 0.11 * u, 0.07 * u);
       continue;
     }
     roundRect(tops, x, y, w, d, 0.14 * u);
@@ -1041,7 +976,8 @@ function drawIce(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): v
     const ly = y + d * 0.36;
     lights.moveTo(lx + 0.08 * u, ly);
     lights.arc(lx, ly, 0.08 * u, 0, Math.PI * 2);
-    tunnel(tunnels, holes, cx, y + d / 2, w / 2, d / 2, h.door ?? 2, homeStoreys(h) * STOREY * u, u);
+    roundRect(tunnels, ...doorBox(h.door, x, y, w, d, 0.1 * u, -0.06 * u, 0.12 * u), 0.06 * u);
+    holes.rect(...doorBox(h.door, x, y, w, d, 0.055 * u, 0.04 * u, 0.11 * u));
   }
   ctx.fillStyle = '#eef8fd';
   ctx.fill(tops);
@@ -1061,36 +997,6 @@ function drawIce(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): v
   ctx.stroke(tunnels);
   ctx.fillStyle = HOME_STYLES[TUNDRA].door;
   ctx.fill(holes);
-}
-
-/**
- * The snow tunnel to an ice home's door, out from its middle (cx, cy) past
- * its walls (rx, ry from the middle) on side `side`, its mouth dark; to the
- * south it reaches down past the wall, `tall` pixels high.
- */
-function tunnel(tunnels: Path2D, holes: Path2D, cx: number, cy: number, rx: number, ry: number, side: number, tall: number, u: number): void {
-  const half = 0.1 * u;
-  if (side === 2) {
-    roundRect(tunnels, cx - half, cy + ry - 0.06 * u, 2 * half, 0.1 * u + tall, 0.06 * u);
-    holes.rect(cx - 0.055 * u, cy + ry + tall - 0.04 * u, 0.11 * u, 0.07 * u);
-  } else if (side === 0) {
-    roundRect(tunnels, cx - half, cy - ry - 0.12 * u, 2 * half, 0.18 * u, 0.06 * u);
-    holes.rect(cx - 0.055 * u, cy - ry - 0.12 * u, 0.11 * u, 0.05 * u);
-  } else {
-    const sgn = side === 1 ? 1 : -1;
-    const ex = cx + sgn * (rx + 0.12 * u);
-    roundRect(tunnels, Math.min(ex, cx + sgn * (rx - 0.06 * u)), cy - half + 0.04 * u, 0.18 * u, 2 * half, 0.06 * u);
-    holes.rect(side === 1 ? ex - 0.05 * u : ex, cy - 0.015 * u, 0.05 * u, 0.11 * u);
-  }
-}
-
-/** The gap through a wall `wall` thick for a door in the middle of side `side` of a room (x, y, w × d), seen with the roof off. */
-function doorway(path: Path2D, x: number, y: number, w: number, d: number, side: number, wall: number, u: number): void {
-  const half = 0.07 * u;
-  if (side === 0) path.rect(x + w / 2 - half, y - 1, 2 * half, wall + 2);
-  else if (side === 1) path.rect(x + w - wall - 1, y + d / 2 - half, wall + 2, 2 * half);
-  else if (side === 3) path.rect(x - 1, y + d / 2 - half, wall + 2, 2 * half);
-  else path.rect(x + w / 2 - half, y + d - wall - 1, 2 * half, wall + 2);
 }
 
 /** Homes with the roof off: the walls, the floor inside them, the doorway, and a bed under a blanket for each who lives there. */
@@ -1115,11 +1021,11 @@ function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, 
       walls.arc(cx, cy, r, 0, Math.PI * 2);
       floors.moveTo(cx + r - wall, cy);
       floors.arc(cx, cy, r - wall, 0, Math.PI * 2);
-      doorway(floors, cx - r, cy - r, 2 * r, 2 * r, h.door ?? 2, wall, u);
+      floors.rect(...doorBox(h.door, cx - r, cy - r, 2 * r, 2 * r, 0.07 * u, -wall - 1, 1));
     } else {
       roundRect(walls, x, y, w, d, Math.min(0.12, corner(look)) * u);
       roundRect(floors, x + wall, y + wall, w - 2 * wall, d - 2 * wall, Math.min(0.09, corner(look) / 2) * u);
-      doorway(floors, x, y, w, d, h.door ?? 2, wall, u);
+      floors.rect(...doorBox(h.door, x, y, w, d, 0.07 * u, -wall - 1, 1));
     }
     for (let k = 0; k < h.w * h.h; k++) {
       const [bx, by, bw, bh] = bedOf(h.w, h.h, k);
@@ -1166,15 +1072,6 @@ export function drawHomeSites(ctx: CanvasRenderingContext2D, sites: HomeSiteSpot
     if (s.progress > 0) {
       ctx.fillStyle = 'rgba(214, 178, 128, 0.85)';
       ctx.fillRect(x, y + d * (1 - s.progress), w, d * s.progress);
-      // Its south wall going up in light timber: posts first, then boards between them.
-      const tall = STOREY * u * Math.min(1, s.progress * 1.5);
-      ctx.fillStyle = 'rgba(196, 150, 96, 0.9)';
-      ctx.fillRect(x, y + d + STOREY * u - tall, w, tall);
-      ctx.fillStyle = '#8a6542';
-      for (let k = 0; k <= Math.max(1, Math.round(w / (0.3 * u))); k++) {
-        const px = x + (k * (w - 0.03 * u)) / Math.max(1, Math.round(w / (0.3 * u)));
-        ctx.fillRect(px, y + d, 0.03 * u, STOREY * u);
-      }
     }
     ctx.globalAlpha = s.progress > 0 ? 1 : 0.55;
     ctx.strokeStyle = '#9a6b45';
@@ -1238,196 +1135,28 @@ const BUILD_STYLES: Record<number, BuildStyle> = {
 };
 const styleOfMaterial = (material?: number): BuildStyle | null => (material ? (BUILD_STYLES[material] ?? null) : null);
 
-/**
- * The 3/4 view: every building is seen from a little south of overhead, so
- * under its roof its south wall shows, a band STOREY cells tall for each
- * storey with a row of windows, the door in it when the door is on that
- * side. The roof stays on the building's own cells and the wall hangs below
- * it into the room left in front, so nothing is drawn over a neighbour.
- */
-export const STOREY = 0.2;
-
-/** How a wall looks from the south: its colour, how it is laid, its windows and its door. */
-export interface Face {
-  wall: string;
-  courses: 'logs' | 'blocks' | 'plain' | 'plaster' | 'boards' | 'ice';
-  /** Timber posts and beams (plaster), or the darker lines between logs and blocks. */
-  line: string;
-  glass: string;
-  frame: string;
-  door: string;
-  /** An arched door (sandstone, the hall). */
-  arch?: boolean;
-}
-
-/** The wall of a building of a material (see BUILD_STYLES), or `fallback` for one of the old look. */
-const faceOf = (st: BuildStyle | null, fallback: Face): Face =>
-  st
-    ? {
-        wall: st.wall,
-        courses: st.courses === 'plain' ? 'boards' : st.courses,
-        line: st.courses === 'blocks' ? 'rgba(40, 30, 20, 0.28)' : 'rgba(30, 15, 5, 0.38)',
-        glass: '#3d4f5e',
-        frame: st.trim === '#f2e6d2' || st.trim === '#dfe5ea' ? st.trim : '#efe4cc',
-        door: st.edge,
-        arch: st.roof === 'flat',
-      }
-    : fallback;
-
-/**
- * The shadow a building casts to the north-east, the sun being in the
- * south-west: from its roof (x, y, w × d) and its wall, `tall` pixels high,
- * a little way east and less north, so it stays within the building's cells.
- */
-function castShadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, d: number, tall: number, u: number, round = false): void {
-  const sx = Math.min(0.14 * u, 0.35 * tall + 0.05 * u);
-  const sy = Math.min(0.08 * u, 0.2 * tall + 0.03 * u);
-  ctx.fillStyle = 'rgba(70, 50, 20, 0.2)';
+/** The dark south side of a building of a material, under its roof (x, y, w, d), its courses showing. */
+function southWall(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, d: number, st: BuildStyle, u: number): void {
+  ctx.fillStyle = st.edge;
+  ctx.fillRect(x, y + 0.1 * u, w, d);
+  if (u < 14) return;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.22)';
+  ctx.lineWidth = Math.max(1, 0.015 * u);
   ctx.beginPath();
-  if (round) {
-    const r = Math.min(w, d) / 2;
-    ctx.ellipse(x + w / 2 + sx, y + d / 2 - sy + tall * 0.5, r, r + tall * 0.5, 0, 0, Math.PI * 2);
-  } else {
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + sx, y - sy);
-    ctx.lineTo(x + w + sx, y - sy);
-    ctx.lineTo(x + w + sx, y + d + tall - sy);
-    ctx.lineTo(x + w, y + d + tall);
-    ctx.lineTo(x, y + d + tall);
-    ctx.closePath();
-  }
-  ctx.fill();
-}
-
-/**
- * The south wall of a building under its roof (x, y, w × d in pixels),
- * `storeys` tall: its courses, a beam between storeys, a row of windows on
- * each, the eaves' shadow along the top, and on the ground storey the door
- * at `door` (its middle, in pixels across) when there is one on this side,
- * `doorW` wide, with a step before it. `round`: the wall of a round hut,
- * curving under its roof.
- */
-function facade(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, d: number, storeys: number, f: Face, u: number, far: boolean, door: number | null = null, doorW = 0.12, round = false, ownDoor = true): void {
-  const tall = storeys * STOREY * u;
   const top = y + d;
-  const shape = new Path2D();
-  if (round) {
-    // The lower half of the round roof, and the same again `tall` lower: the band between them.
-    const r = w / 2;
-    shape.arc(x + r, top - r + tall, r, 0, Math.PI);
-    shape.lineTo(x, top - r);
-    shape.arc(x + r, top - r, r, Math.PI, 0, true);
-    shape.closePath();
-  } else shape.rect(x, top - 0.02 * u, w, tall + 0.02 * u);
-  ctx.fillStyle = f.wall;
-  ctx.fill(shape);
-  if (far) return;
-  // Close enough for courses and windows to show; the door shows anyway.
-  if (u < 16) {
-    ctx.fillStyle = 'rgba(20, 10, 0, 0.3)';
-    ctx.fillRect(x, top - 0.02 * u, w, Math.max(1, 0.04 * u));
-    if (door !== null && ownDoor) entrance(ctx, door, top + tall, Math.min(STOREY * 0.8, 0.17) * u, doorW * u, f, u);
-    return;
-  }
-  ctx.save();
-  ctx.clip(shape);
-  const bottom = top + tall;
-  const thin = Math.max(1, 0.016 * u);
-  ctx.lineWidth = thin;
-  ctx.strokeStyle = f.line;
-  ctx.beginPath();
-  if (f.courses === 'logs') {
-    for (let ly = top + 0.045 * u; ly < bottom; ly += 0.045 * u) ctx.moveTo(x, ly), ctx.lineTo(x + w, ly);
-  } else if (f.courses === 'blocks' || f.courses === 'ice') {
-    const row = (f.courses === 'ice' ? 0.07 : 0.055) * u;
-    const len = (f.courses === 'ice' ? 0.16 : 0.12) * u;
-    for (let k = 0, ly = top; ly < bottom; ly += row, k++) {
-      if (k) ctx.moveTo(x, ly), ctx.lineTo(x + w, ly);
-      for (let bx = x + (k % 2 ? len / 2 : len); bx < x + w; bx += len) ctx.moveTo(bx, ly), ctx.lineTo(bx, ly + row);
+  if (st.courses === 'logs') {
+    ctx.moveTo(x, top + 0.05 * u);
+    ctx.lineTo(x + w, top + 0.05 * u);
+  } else if (st.courses === 'blocks') {
+    ctx.moveTo(x, top + 0.05 * u);
+    ctx.lineTo(x + w, top + 0.05 * u);
+    for (let k = 0, bx = x + 0.14 * u; bx < x + w - 0.04 * u; bx += 0.14 * u, k++) {
+      const off = k % 2 ? 0.05 * u : 0;
+      ctx.moveTo(bx, top + off);
+      ctx.lineTo(bx, top + off + 0.05 * u);
     }
-  } else if (f.courses === 'boards') {
-    for (let bx = x + 0.05 * u; bx < x + w; bx += 0.05 * u) ctx.moveTo(bx, top), ctx.lineTo(bx, bottom);
   }
   ctx.stroke();
-  if (f.courses === 'plaster' || storeys > 1) {
-    // Timber: posts at the corners and a beam between storeys (plaster), or just the beam.
-    ctx.fillStyle = f.courses === 'plaster' ? f.line : 'rgba(0, 0, 0, 0.18)';
-    for (let s = 1; s < storeys; s++) ctx.fillRect(x, top + s * STOREY * u - 0.015 * u, w, 0.03 * u);
-    if (f.courses === 'plaster' && !round) {
-      ctx.fillRect(x, top, 0.035 * u, tall);
-      ctx.fillRect(x + w - 0.035 * u, top, 0.035 * u, tall);
-    }
-  }
-  if (f.courses === 'logs' && !round) {
-    // Log ends at the corners.
-    ctx.fillStyle = 'rgba(255, 230, 190, 0.35)';
-    for (let ly = top + 0.0225 * u; ly < bottom; ly += 0.045 * u) {
-      ctx.fillRect(x, ly - 0.016 * u, 0.03 * u, 0.032 * u);
-      ctx.fillRect(x + w - 0.03 * u, ly - 0.016 * u, 0.03 * u, 0.032 * u);
-    }
-  }
-  // No windows: a player puts them in where they want them (see windows.ts; they show in 3D).
-  // The eaves' shadow, and the ground along the foot of the wall.
-  const eaves = ctx.createLinearGradient(0, top, 0, top + 0.06 * u);
-  eaves.addColorStop(0, 'rgba(20, 10, 0, 0.38)');
-  eaves.addColorStop(1, 'rgba(20, 10, 0, 0)');
-  ctx.fillStyle = eaves;
-  ctx.fillRect(x, top - 0.02 * u, w, 0.08 * u);
-  ctx.restore();
-  if (door !== null && ownDoor) entrance(ctx, door, top + tall, Math.min(STOREY * 0.8, 0.17) * u, doorW * u, f, u);
-}
-
-/** A door in a south wall, its foot at (cx, foot): framed, `dh` tall and `dw` wide (arched for some), and a step before it. */
-function entrance(ctx: CanvasRenderingContext2D, cx: number, foot: number, dh: number, dw: number, f: Face, u: number): void {
-  const thin = Math.max(1, 0.016 * u);
-  const door = new Path2D();
-  if (f.arch) {
-    door.moveTo(cx - dw / 2, foot);
-    door.lineTo(cx - dw / 2, foot - dh + dw / 2);
-    door.arc(cx, foot - dh + dw / 2, dw / 2, Math.PI, 0);
-    door.lineTo(cx + dw / 2, foot);
-    door.closePath();
-  } else door.rect(cx - dw / 2, foot - dh, dw, dh);
-  ctx.lineWidth = 2 * thin;
-  ctx.strokeStyle = f.frame;
-  ctx.stroke(door);
-  ctx.fillStyle = f.door;
-  ctx.fill(door);
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
-  ctx.fillRect(cx - dw / 2, foot - dh, dw, Math.max(1, 0.02 * u));
-  // The step.
-  ctx.fillStyle = '#b9ad98';
-  ctx.fillRect(cx - dw / 2 - 0.02 * u, foot, dw + 0.04 * u, Math.max(1.5, 0.03 * u));
-}
-
-/**
- * A door on a side the 3/4 view does not show (0 north, 1 east, 3 west) of
- * a building with its roof at (x, y, w × d) and its wall `tall` pixels
- * high: a dark gap under the eaves at `at` along that side (pixels across
- * for the north side, down for the others), a step, and a path worn out
- * from it `reach` pixels.
- */
-function sideEntrance(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, d: number, tall: number, side: number, at: number, u: number, f: Face, reach = 0.12 * u): void {
-  const gap = 0.12 * u;
-  const deep = 0.05 * u;
-  ctx.fillStyle = 'rgba(150, 120, 80, 0.55)';
-  if (side === 0) {
-    ctx.fillRect(at - gap / 2, y - reach, gap, reach);
-    ctx.fillStyle = f.door;
-    ctx.fillRect(at - gap / 2, y - deep * 0.5, gap, deep);
-    ctx.fillStyle = '#b9ad98';
-    ctx.fillRect(at - gap / 2 - 0.015 * u, y - deep * 0.5 - 0.03 * u, gap + 0.03 * u, 0.03 * u);
-    return;
-  }
-  // East or west: the door in the end wall, seen edge on below the eaves, as low on that side as the wall shows.
-  const sgn = side === 1 ? 1 : -1;
-  const edge = side === 1 ? x + w : x;
-  const cy = Math.min(at, y + d + tall - gap / 2 - 0.02 * u);
-  ctx.fillRect(side === 1 ? edge : edge - reach, cy - gap / 2, reach, gap);
-  ctx.fillStyle = f.door;
-  ctx.fillRect(side === 1 ? edge - deep * 0.5 : edge - deep * 0.5, cy - gap / 2, deep, gap);
-  ctx.fillStyle = '#b9ad98';
-  ctx.fillRect(edge + sgn * deep * 0.5 + (side === 1 ? 0 : -0.03 * u), cy - gap / 2 - 0.015 * u, 0.03 * u, gap + 0.03 * u);
 }
 
 /**
@@ -1584,12 +1313,13 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
     const at = side % 2 ? f.y + along : f.x + along;
     // The barn door is drawn after, over any pen or store cell by its wall.
     let door: [string, string] | null = null;
-    const st = styleOfMaterial(f.material);
-    const face = faceOf(st, BARN_FACE);
     const barn = () => {
-      // Its shadow, and its tall south wall (the barn door is put in it after).
-      castShadow(ctx, x, y, w, d, BARN_STOREYS * STOREY * u, u);
-      facade(ctx, x, y, w, d, BARN_STOREYS, face, u, far, side === 2 ? at : null, 0.3, false, false);
+      const st = styleOfMaterial(f.material);
+      if (st) southWall(ctx, x, y, w, d, st, u);
+      else {
+        ctx.fillStyle = '#7a2f22';
+        ctx.fillRect(x, y + 0.1 * u, w, d);
+      }
       if (far) {
         ctx.fillStyle = st?.far ?? '#b8463a';
         ctx.fillRect(x, y, w, d);
@@ -1654,28 +1384,9 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
     ctx.restore();
     if (f.pens) drawPens(ctx, f.x, f.y, f.w, f.h, f.pens, u, far);
     if (f.spots && open) drawWorkSpots(ctx, 'farm', f.x, f.y, f.w, f.h, f.spots, u, far);
-    if (door && !far) {
-      // In the south wall, or on a side the view does not show.
-      const tall = BARN_STOREYS * STOREY * u;
-      const half = Math.max(x + 0.15 * u, Math.min(x + w - 0.15 * u, at));
-      if (side === 2) barnDoor(ctx, [half - 0.15 * u, y + d + tall - 0.22 * u, 0.3 * u, 0.22 * u], side, door[0], door[1], u);
-      else sideEntrance(ctx, x, y, w, d, tall, side, side === 0 ? half : Math.max(y + 0.15 * u, Math.min(y + d - 0.15 * u, at)), u, face);
-    }
+    if (door) barnDoor(ctx, doorRect(x, y, w, d, side, u, undefined, undefined, at), side, door[0], door[1], u);
   }
 }
-
-/** The south wall of a sawmill or a workshop of the old look: brown boards. */
-const SHED_FACE: Face = { wall: '#8a5a34', courses: 'boards', line: 'rgba(40, 20, 5, 0.4)', glass: '#2f2a24', frame: '#f4efe6', door: '#4f3320' };
-
-/** The round wall of a mill's tower of the old look: grey stone. */
-const TOWER_FACE: Face = { wall: '#9a978e', courses: 'blocks', line: 'rgba(40, 38, 34, 0.35)', glass: '#2f3b45', frame: '#f4efe6', door: '#4f3a2b' };
-/** The south wall of a bakery of the old look: red brick. */
-const BAKERY_FACE: Face = { wall: '#b4553a', courses: 'blocks', line: 'rgba(70, 20, 10, 0.35)', glass: '#3a2a26', frame: '#f4efe6', door: '#5c3b22' };
-
-/** A barn is a storey and a half tall: a row of windows, and the hay loft above. */
-const BARN_STOREYS = 1.5;
-/** The south wall of a barn of the old look: red boards. */
-const BARN_FACE: Face = { wall: '#a8443a', courses: 'boards', line: 'rgba(60, 15, 10, 0.35)', glass: '#3a2a26', frame: '#f4efe6', door: '#8f3a2e' };
 
 /** A barn door 0.36 cells wide on side `side` of the barn at (x, y), w × d: `depth` deep (0.1 cells by default), `shift` out from the wall. */
 function doorRect(x: number, y: number, w: number, d: number, side: number, u: number, depth = 0.1 * u, shift = 0, at?: number): [number, number, number, number] {
@@ -1822,14 +1533,14 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
     const side = m.door ?? 2;
     const along = m.door !== undefined ? doorAlong(cw, ch, side, m.doorPos) * u : (side % 2 ? d : w) / 2;
     const at = m.door !== undefined ? (side % 2 ? m.y : m.x) + along : (side % 2 ? y : x) + along;
-    const doorX = Math.max(x + 0.2 * u, Math.min(x + w - 0.2 * u, at));
     const st = styleOfMaterial(m.material);
-    const face = faceOf(st, SHED_FACE);
     const shed = () => {
-      // Its shadow and its south wall, a wide door onto the yard when it is on that side.
-      castShadow(ctx, x, y, w, d, STOREY * u, u);
-      facade(ctx, x, y, w, d, 1, face, u, far, side === 2 ? doorX : null, 0.36, false, false);
-      if (!far && side === 2) barnDoor(ctx, [doorX - 0.18 * u, y + d + STOREY * u - 0.16 * u, 0.36 * u, 0.16 * u], 2, face.door, face.frame, u);
+      // The dark south side.
+      if (st) southWall(ctx, x, y, w, d, st, u);
+      else {
+        ctx.fillStyle = '#5c3b22';
+        ctx.fillRect(x, y + 0.1 * u, w, d);
+      }
       if (far) {
         ctx.fillStyle = st?.far ?? '#a5713f';
         ctx.fillRect(x, y, w, d);
@@ -1877,12 +1588,17 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
       ctx.beginPath();
       ctx.arc(x + w / 2, y + d / 2, 0.05 * u, 0, Math.PI * 2);
       ctx.fill();
+      // The door onto the yard, on the side it was put.
+      const [dx, dy, dw, dh] = doorRect(x, y, w, d, side, u, undefined, undefined, at);
+      ctx.fillStyle = st ? st.wall : '#5c3b22';
+      ctx.fillRect(dx, dy, dw, dh);
+      ctx.strokeStyle = st ? 'rgba(0, 0, 0, 0.45)' : '#f4efe6';
+      ctx.lineWidth = Math.max(1, 0.025 * u);
+      ctx.strokeRect(dx, dy, dw, dh);
     };
     // Its sawhorses stand under its roof: they show only with the roofs off.
     shed();
     if (spots && open) drawWorkSpots(ctx, 'sawmill', m.x, m.y, cw, ch, spots, u, far);
-    // A door on a side the view does not show from the south.
-    if (!far && side !== 2) sideEntrance(ctx, x, y, w, d, STOREY * u, side, side === 0 ? doorX : Math.max(y + 0.15 * u, Math.min(y + d - 0.15 * u, at)), u, face);
   }
 }
 
@@ -2379,10 +2095,12 @@ export function drawWorkshops(
     const cy = y + d / 2;
     const st = styleOfMaterial(m.material);
     if (mill) {
-      // The tower: a round wall of stone two storeys tall, its shadow, its door in the south of it.
+      // The tower: a round wall of stone, its south side in shadow.
       const r = Math.min(w, d) * 0.5;
-      castShadow(ctx, cx - r, cy - r, 2 * r, 2 * r, 2 * STOREY * u, u, true);
-      facade(ctx, cx - r, cy - r, 2 * r, 2 * r, 2, faceOf(st, TOWER_FACE), u, far, cx, 0.2, true);
+      ctx.fillStyle = st?.edge ?? '#6d6c66';
+      ctx.beginPath();
+      ctx.arc(cx, cy + 0.08 * u, r, 0, Math.PI * 2);
+      ctx.fill();
       if (far) {
         ctx.fillStyle = st?.far ?? '#a9a69c';
         ctx.beginPath();
@@ -2430,12 +2148,22 @@ export function drawWorkshops(
         ctx.lineWidth = Math.max(1, 0.05 * u);
         ctx.stroke();
       }
+      // The door onto the yard.
+      const dx = cx - 0.15 * u;
+      ctx.fillStyle = '#4f3a2b';
+      ctx.fillRect(dx, cy + r - 0.02 * u, 0.3 * u, 0.12 * u);
+      ctx.strokeStyle = '#f4efe6';
+      ctx.lineWidth = line;
+      ctx.strokeRect(dx, cy + r - 0.02 * u, 0.3 * u, 0.12 * u);
       if (!skipEffects) drawMillSails(ctx, cx, cy, u, line, time * 0.6 + 0.4);
       continue;
     }
-    // A bakery: its shadow, and its south wall with the door in the middle.
-    castShadow(ctx, x, y, w, d, STOREY * u, u);
-    facade(ctx, x, y, w, d, 1, faceOf(st, BAKERY_FACE), u, far, cx, 0.16);
+    // A bakery. The dark south side.
+    if (st) southWall(ctx, x, y, w, d, st, u);
+    else {
+      ctx.fillStyle = '#7a3a26';
+      ctx.fillRect(x, y + 0.1 * u, w, d);
+    }
     if (far) {
       ctx.fillStyle = st?.far ?? '#c0583a';
       ctx.fillRect(x, y, w, d);
@@ -2494,7 +2222,13 @@ export function drawWorkshops(
     ctx.lineWidth = line;
     ctx.strokeRect(chx - 0.1 * u, chy - 0.1 * u, 0.2 * u, 0.2 * u);
     if (!skipEffects && !cold) drawBakerySmoke(ctx, chx, chy, u, time, 0);
-    // A loaf hung over the door.
+    // The door onto the yard, a loaf hung over it.
+    const dx = cx - 0.18 * u;
+    ctx.fillStyle = '#5c3b22';
+    ctx.fillRect(dx, y + d, 0.36 * u, 0.1 * u);
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = line;
+    ctx.strokeRect(dx, y + d, 0.36 * u, 0.1 * u);
     const crust = new Path2D();
     const cuts = new Path2D();
     loaf(crust, cuts, cx, y + d * 0.74, 1, 0, 1.5 * u);
@@ -2763,17 +2497,14 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   const { bx: x, by: y, bw: w, bd: d } = p;
   const st = styleOfMaterial(m.material);
   const line = Math.max(1, 0.025 * u);
-  // Its door, where it was put along its wall (the middle unless moved), kept off the corners.
-  const dw = 0.2 * u;
-  const along = doorAlong(m.w, m.h, door, m.doorPos) * u;
-  const ax = Math.max(x + dw / 2 + 0.04 * u, Math.min(x + w - dw / 2 - 0.04 * u, m.x + along));
-  const ay = Math.max(y + dw / 2, Math.min(y + d - dw / 2, m.y + along));
-  const face = faceOf(st, mill ? TOWER_FACE : BAKERY_FACE);
   ctx.save();
   clipYard(ctx, m.x, m.y, m.w, m.h, yard, u);
-  // Its shadow, and its south wall under the roof, the door in it when it is on that side.
-  castShadow(ctx, x, y, w, d, STOREY * u, u);
-  facade(ctx, x, y, w, d, 1, face, u, far, door === 2 ? ax : null, 0.2);
+  // The south side in shadow, under the roof.
+  if (st) southWall(ctx, x, y, w, d, st, u);
+  else {
+    ctx.fillStyle = mill ? '#6d6c66' : '#7a3a26';
+    ctx.fillRect(x, y + 0.1 * u, w, d);
+  }
   if (far) {
     ctx.fillStyle = st?.far ?? (mill ? '#a9a69c' : '#c0583a');
     ctx.fillRect(x, y, w, d);
@@ -2835,8 +2566,25 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
       }
     });
   }
-  // A door on a side the view does not show: a gap under the eaves and a path out.
-  if (door !== 2) sideEntrance(ctx, x, y, w, d, STOREY * u, door, door === 0 ? ax : ay, u, face, 0.1 * u);
+  // The door, where it was put along its wall (the middle unless moved), kept off the corners.
+  const dw = 0.34 * u;
+  const dt = 0.1 * u;
+  const along = doorAlong(m.w, m.h, door, m.doorPos) * u;
+  const ax = Math.max(x + dw / 2, Math.min(x + w - dw / 2, m.x + along));
+  const ay = Math.max(y + dw / 2, Math.min(y + d - dw / 2, m.y + along));
+  const [dx, dy, ww, hh] =
+    door === 0
+      ? [ax - dw / 2, y - dt, dw, dt]
+      : door === 2
+        ? [ax - dw / 2, y + d, dw, dt]
+        : door === 1
+          ? [x + w, ay - dw / 2, dt, dw]
+          : [x - dt, ay - dw / 2, dt, dw];
+  ctx.fillStyle = mill ? '#4f3a2b' : '#5c3b22';
+  ctx.fillRect(dx, dy, ww, hh);
+  ctx.strokeStyle = '#f4efe6';
+  ctx.lineWidth = line;
+  ctx.strokeRect(dx, dy, ww, hh);
   if (!mill && !open) {
     // A loaf hung over the door.
     const crust = new Path2D();
@@ -3020,10 +2768,18 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
     }
     ctx.stroke();
     }
-    // The hut: its shadow, its south wall (the door in it when the shore is that way), then its roof (or, open, its inside).
-    const face = faceOf(st, HUT_FACE);
-    castShadow(ctx, hx, hy, hw, hh, STOREY * u, u);
-    facade(ctx, hx, hy, hw, hh, 1, face, u, false, shore === 2 ? hx + hw / 2 : null, 0.18);
+    // The hut: its dark south side, then its roof (or, open, its inside).
+    ctx.fillStyle = st?.edge ?? '#284a5e';
+    ctx.fillRect(hx, hy + 0.08 * u, hw, hh);
+    // Its door, on the side towards the shore.
+    const door: [number, number, number, number] =
+      shore === 0
+        ? [hx + hw / 2 - 0.15 * u, hy - 0.1 * u, 0.3 * u, 0.1 * u]
+        : shore === 2
+          ? [hx + hw / 2 - 0.15 * u, hy + hh, 0.3 * u, 0.1 * u]
+          : shore === 1
+            ? [hx + hw, hy + hh / 2 - 0.15 * u, 0.1 * u, 0.3 * u]
+            : [hx - 0.1 * u, hy + hh / 2 - 0.15 * u, 0.1 * u, 0.3 * u];
     if (open) {
       const wall = 0.06 * u;
       ctx.fillStyle = st?.wall ?? '#6b4a2b';
@@ -3069,13 +2825,13 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
       else ctx.moveTo(hx, hy + hh / 2), ctx.lineTo(hx + hw, hy + hh / 2);
       ctx.stroke();
     }
-    // Its door on the side towards the shore, when the view does not show that side.
-    if (shore !== 2) sideEntrance(ctx, hx, hy, hw, hh, STOREY * u, shore, shore === 0 ? hx + hw / 2 : hy + hh / 2, u, face, 0.08 * u);
+    ctx.fillStyle = '#5c3b22';
+    ctx.fillRect(...door);
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = line;
+    ctx.strokeRect(...door);
   }
 }
-
-/** The south wall of a fishers' hut of the old look: boards stained blue-grey. */
-const HUT_FACE: Face = { wall: '#5b7f93', courses: 'boards', line: 'rgba(20, 40, 55, 0.4)', glass: '#23323c', frame: '#f4efe6', door: '#3a2a1c' };
 
 /** A star (a saw blade's teeth) round (x, y): `points` points out to `outer`, in to `inner`. */
 function star(ctx: CanvasRenderingContext2D, x: number, y: number, outer: number, inner: number, points: number): void {
@@ -3962,6 +3718,8 @@ export interface PersonSpot {
   pale: number;
   /** How hungry: 0 full, up to 1 as they starve (their ring broken into dashes, the more the hungrier). Left out: full. */
   hunger?: number;
+  /** Their country's two colours, shown as a little flag over them, so one's own are told from others'. */
+  flag?: [Rgb, Rgb];
 }
 
 /** `a` mixed toward `b` by `k` (0–1), as a CSS colour. */
@@ -4091,6 +3849,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   }
   ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
   ctx.fill(shadows);
+  drawFlags(ctx, people, r, time);
   ctx.lineWidth = Math.max(1, r * 0.42);
   // Rings under the bodies: whole for the full, broken into dashes for the hungry, the gaps wider the hungrier they are.
   const round = 2 * Math.PI * r;
@@ -4190,6 +3949,31 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     ctx.fillStyle = look.detail;
     ctx.fill(detail);
   }
+}
+
+/**
+ * Each one's country, quietly: two short bands in its colours, one over the
+ * other like its flag, a little above their head (and anything they carry),
+ * half see-through and only once they are big enough on screen to make out.
+ */
+function drawFlags(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: number, time: number): void {
+  if (r < 3) return;
+  const alpha = ctx.globalAlpha;
+  ctx.globalAlpha = alpha * Math.min(0.75, (r - 3) / 4);
+  for (const p of people) {
+    if (!p.flag) continue;
+    const s = r * p.size;
+    const lift = p.work ? Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * s : p.bob * 0.32 * s;
+    const w = 1.1 * s;
+    const h = Math.max(1, 0.2 * s);
+    const x = p.x - w / 2;
+    const y = p.y - lift - 2.05 * s;
+    ctx.fillStyle = css(p.flag[0]);
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = css(p.flag[1]);
+    ctx.fillRect(x, y + h, w, h);
+  }
+  ctx.globalAlpha = alpha;
 }
 
 /**
