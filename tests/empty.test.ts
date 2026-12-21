@@ -143,9 +143,9 @@ describe('an old working building of a fixed size', () => {
     farms[at(1003, 501)] = FARM_WIDE;
     const [farm] = layoutOf(farms).buildings;
     expect(read(modernized(farms, farm)!)).toMatchObject({ kind: 'farm', w: 3, h: 2, door: 2, free: true, planned: false });
-    // A sawmill has its insides already; homes and the rest are no working buildings of a fixed size.
+    // An old 2 × 2 sawmill becomes one of any size too, its door to the south.
     const saw = applySawmill(null, hall, 1003, 501, FLAT)!;
-    expect(modernized(saw, layoutOf(saw).buildings[0])).toBeNull();
+    expect(read(modernized(saw, layoutOf(saw).buildings[0])!)).toMatchObject({ kind: 'sawmill', w: 2, h: 2, door: 2, free: true, planned: true });
   });
 
   it('a port of 4 × 2 becomes a pier of 4 × 2, made fast to the same shore', () => {

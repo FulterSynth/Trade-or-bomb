@@ -58,10 +58,10 @@ describe('zones', () => {
     const grid = new Uint8Array(ZONE_CELLS).map((_, i) => i % ZONE_KINDS);
     const text = encodeZones(grid);
     expect(text).toHaveLength(ZONE_CELLS);
-    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_~+=!#$%&()*,.:;<>?@');
+    expect(text.slice(0, ZONE_KINDS)).toBe('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_~+=!#$%&()*,.:;<>?@{}|^`\'[]');
     expect(decodeZones(text)).toEqual(grid);
     expect(decodeZones(text.slice(1))).toBeNull();
-    for (const bad of ['-', ' ', '^']) expect(decodeZones(`${bad}${text.slice(1)}`)).toBeNull();
+    for (const bad of ['-', ' ', '/']) expect(decodeZones(`${bad}${text.slice(1)}`)).toBeNull();
     expect(decodeZones(`k${text.slice(1)}`)?.[0]).toBe(SAWMILL);
     expect(decodeZones(`B${text.slice(1)}`)?.[0]).toBe(MILL);
     expect(decodeZones(`C${text.slice(1)}`)?.[0]).toBe(BAKERY_PLAN);

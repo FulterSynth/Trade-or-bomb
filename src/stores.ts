@@ -1,6 +1,7 @@
 import { TERRITORY_R2 } from './config';
 import { KNOWN_ITEMS, STORE_STACK } from './items';
 import { cellAt, cellIndex } from './routes';
+import { type Mod, MOD_RING, modOf, readMods, speedFrom } from './mods';
 import { MAX_SLOTS, WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Warehouses. The zones say which cells are warehouse ground; which
@@ -68,9 +69,15 @@ export interface StoreData {
    * (stores/.../x/a<cell>; see outsideOf).
    */
   outside?: Map<number, number>;
+  /**
+   * Which modification stands at each work place of a working building (by
+   * its north-west cell): a character a cell, see mods.ts
+   * (stores/.../v/a<cell>). None: the first kind of each place.
+   */
+  mods?: Map<number, string>;
 }
 
-export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map(), doors: new Map(), fields: new Map(), outside: new Map() };
+export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map(), doors: new Map(), fields: new Map(), outside: new Map(), mods: new Map() };
 
 /** The furthest a door can be along a side, in half cells (the middle of the third cell of a 3-cell side). */
 export const MAX_DOOR_POS = 5;
@@ -191,30 +198,89 @@ export function workSpotsOf(b: Work, stores: Pick<StoreData, 'ovens' | 'yards'> 
   return (stores?.yards?.get(b.anchor) ?? 0) & all;
 }
 
-/** How many work places a working building has: inside it (see workSpotsOf) and right round it (see outsideOf). */
-export function spotCount(b: Work, stores: Pick<StoreData, 'ovens' | 'yards' | 'outside'> | null | undefined): number {
-  return cellCount(workSpotsOf(b, stores)) + cellCount(outsideOf(b, stores).spots);
+type ModStores = Pick<StoreData, 'ovens' | 'yards' | 'outside' | 'mods'>;
+
+/** A modification built in or round a working building: what it is, and its cell (inside: r × w + c; round it: its place in ringOf). */
+export interface BuiltMod {
+  mod: Mod;
+  outside: boolean;
+  /** Its cell: inside, its bit in the building's masks; round it, its bit in the ring's. */
+  k: number;
+}
+
+/** Every modification built in a working building and right round it (see mods.ts): inside first. */
+export function modsBuilt(b: Work, stores: ModStores | null | undefined): BuiltMod[] {
+  const out: BuiltMod[] = [];
+  const text = stores?.mods?.get(b.anchor) ?? '';
+  for (const k of maskCells(workSpotsOf(b, stores))) {
+    const mod = modOf(b.kind, text[k], false);
+    if (mod) out.push({ mod, outside: false, k });
+  }
+  for (const k of maskCells(outsideOf(b, stores).spots)) {
+    const mod = modOf(b.kind, text[MOD_RING + k], true);
+    if (mod) out.push({ mod, outside: true, k });
+  }
+  return out;
 }
 
 /**
- * Workers a working building takes at most: one at each of its work places,
- * inside it or round it (see spotCount). A working building stands empty
- * until its player builds work places in it, and nobody works in it till then.
+ * A working building's work places of the first kind of their place (see
+ * MOD_BASE: millstones, ovens, threshing floors, sawhorses, fishing places;
+ * out of doors windmills, clay ovens, boats), drawn with the building, and
+ * the rest (`more`), drawn apart: masks of its cells and of those round it.
  */
-export function slotsOf(b: Work, stores: Pick<StoreData, 'ovens' | 'yards' | 'outside'> | null | undefined): number {
+export function baseMasks(b: Work, stores: ModStores | null | undefined): { inside: number; outside: number; more: BuiltMod[] } {
+  let inside = 0;
+  let outside = 0;
+  const more: BuiltMod[] = [];
+  const text = stores?.mods?.get(b.anchor) ?? '';
+  for (const m of modsBuilt(b, stores)) {
+    const id = text[m.outside ? MOD_RING + m.k : m.k];
+    if (id && id !== '0') more.push(m);
+    else if (m.outside) outside |= 1 << m.k;
+    else inside |= 1 << m.k;
+  }
+  return { inside, outside, more };
+}
+
+/** How many workers a working building's modifications take, inside it (see workSpotsOf) and right round it (see outsideOf): helpers none, some two. */
+export function spotCount(b: Work, stores: ModStores | null | undefined): number {
+  let n = 0;
+  for (const m of modsBuilt(b, stores)) n += m.mod.workers;
+  return n;
+}
+
+/** How fast a working building works, as a share of the usual: from its modifications (see speedFrom in mods.ts); 1 with none. */
+export function speedOf(b: Work, stores: ModStores | null | undefined): number {
+  const built = modsBuilt(b, stores);
+  return built.length ? speedFrom(built.map((m) => m.mod)) : 1;
+}
+
+/**
+ * Workers a working building takes at most: as many as its modifications
+ * take, inside it or round it (see spotCount). A working building stands
+ * empty until its player builds work places in it, and nobody works in it till then.
+ */
+export function slotsOf(b: Work, stores: ModStores | null | undefined): number {
   return Math.min(MAX_SLOTS, spotCount(b, stores));
 }
 
 /**
  * Where each worker of a working building works, in cells from its
- * north-west corner: the middle of each work place inside it first (see
- * workSpotsOf), then of each round it (see outsideOf); `outside` for those.
+ * north-west corner: at each modification inside it first (see
+ * workSpotsOf), then at each round it (see outsideOf), `outside` for
+ * those; one taking two workers has them either side of it, a helper none.
  */
-export function spotPoints(b: Work & { w: number; h: number }, stores: Pick<StoreData, 'ovens' | 'yards' | 'outside'> | null | undefined): { x: number; y: number; outside: boolean }[] {
+export function spotPoints(b: Work & { w: number; h: number }, stores: ModStores | null | undefined): { x: number; y: number; outside: boolean }[] {
   const out: { x: number; y: number; outside: boolean }[] = [];
-  for (const k of maskCells(workSpotsOf(b, stores))) out.push({ x: (k % b.w) + 0.5, y: Math.floor(k / b.w) + 0.5, outside: false });
   const ring = ringOf(b.w, b.h);
-  for (const k of maskCells(outsideOf(b, stores).spots)) out.push({ x: ring[k][0] + 0.5, y: ring[k][1] + 0.5, outside: true });
+  for (const { mod, outside, k } of modsBuilt(b, stores)) {
+    const [c, r] = outside ? ring[k] : [k % b.w, Math.floor(k / b.w)];
+    for (let n = 0; n < mod.workers; n++) {
+      const off = mod.workers > 1 ? (n ? 0.22 : -0.22) : 0;
+      out.push({ x: c + 0.5 + off, y: r + 0.5, outside });
+    }
+  }
   return out;
 }
 
@@ -537,7 +603,7 @@ const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122
 /** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
 export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
-  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown; d?: unknown; f?: unknown; x?: unknown };
+  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown; d?: unknown; f?: unknown; x?: unknown; v?: unknown };
   let cells: Uint8Array | null = null;
   if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
     cells = new Uint8Array(ZONE_CELLS);
@@ -619,7 +685,16 @@ export function decodeStores(value: unknown): StoreData {
       outside.set(anchor, value);
     }
   }
-  return { cells, quotas, binds, yards, ovens, doors, fields, outside };
+  const mods = new Map<number, string>();
+  if (v.v && typeof v.v === 'object') {
+    for (const [key, text] of Object.entries(v.v as Record<string, unknown>)) {
+      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
+      const read = readMods(text);
+      if (anchor < 0 || anchor >= ZONE_CELLS || !read) continue;
+      mods.set(anchor, read);
+    }
+  }
+  return { cells, quotas, binds, yards, ovens, doors, fields, outside, mods };
 }
 
 export function encodeStoreCells(ids: Uint8Array): string {

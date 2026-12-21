@@ -62,7 +62,9 @@ import {
 } from './art';
 import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
 import { SITE_GROUND, WORK_GROUND } from './stock';
-import { hasInside, outsideCells, outsideOf, pensOf, ringOf, spotPoints, workSpotsOf } from './stores';
+import { baseMasks, hasInside, modsBuilt, outsideCells, outsideOf, pensOf, ringOf, spotPoints } from './stores';
+import { drawMods, type ModSpot } from './mod-art';
+import { MOD_RING } from './mods';
 import { homesteadAt } from './homestead';
 import type { Camera } from './camera';
 import { boxOf, doorAlong, frontOf, HALL_BOX, placeDoors, type Point } from './buildings';
@@ -156,6 +158,8 @@ export interface HallDraw {
   yards?: Map<number, number> | null;
   /** What its working buildings built right round them (see StoreData.outside). */
   outside?: Map<number, number> | null;
+  /** What modification stands at each work place of its working buildings (see StoreData.mods). */
+  mods?: Map<number, string> | null;
   /** Where along their walls the doors of its working buildings of any size are, by north-west cell (see StoreData.doors). */
   doors?: Map<number, number> | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
@@ -1661,12 +1665,25 @@ export class MapRenderer {
         });
       }
     }
+    const modSpots: ModSpot[] = [];
+    const modStores = { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined, outside: hall.outside ?? undefined, mods: hall.mods ?? undefined };
     for (const b of built) {
       const x = x0 + b.dc * zoom;
       const y = y0 + b.dr * zoom;
+      // Its work places of the first kind are drawn with it; the rest of its modifications (see mods.ts) apart.
+      const base = hasInside(b) && !b.planned && !(ruin && decay >= RUINS) ? baseMasks(b, modStores) : null;
+      if (base?.more.length && onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) {
+        const ring = ringOf(b.w, b.h);
+        for (const m of base.more) {
+          const [c, r] = m.outside ? ring[m.k] : [m.k % b.w, Math.floor(m.k / b.w)];
+          const water = m.outside && this.land.byte(hall.col + b.dc + c, hall.row + b.dr + r) % CODES === 0;
+          modSpots.push({ x: x + (c + 0.5) * zoom, y: y + (r + 0.5) * zoom, kind: b.kind, id: (hall.mods?.get(b.anchor) ?? '')[m.outside ? MOD_RING + m.k : m.k], outside: m.outside, water });
+        }
+      }
       // What it built round it, outside its walls (see outsideOf in stores.ts).
       if (hall.outside?.size && !(ruin && decay >= RUINS) && onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) {
-        const { spots, pens } = outsideOf(b, { outside: hall.outside });
+        const { pens } = outsideOf(b, { outside: hall.outside });
+        const spots = base ? base.outside : 0;
         if (spots | pens) {
           let water = 0;
           if (b.kind === 'port') ringOf(b.w, b.h).forEach(([c, r], k) => (water |= this.land.byte(hall.col + b.dc + c, hall.row + b.dr + r) % CODES === 0 ? 1 << k : 0));
@@ -1684,15 +1701,14 @@ export class MapRenderer {
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row) });
       else if (b.kind === 'farm') {
         // A farm of any size: its threshing floors and its animal pens.
-        const inside = hall.yards || hall.ovens ? { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined } : null;
-        const spots = !b.planned ? workSpotsOf(b, inside) : 0;
+        const spots = base ? base.inside : 0;
         const pens = !b.planned ? pensOf(b, hall.ovens) : 0;
         farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos, spots, pens });
-      } else if (b.kind === 'sawmill') mills.push({ x, y, progress, material, spots: !b.planned ? workSpotsOf(b, { yards: hall.yards ?? undefined }) : 0 });
+      } else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material, spots: base ? base.inside : 0 });
       else {
         // A mill's millstones and a bakery's ovens, or a pier's fishing places.
-        const ovens = (b.kind === 'bakery' || b.kind === 'mill') && doorOf(b) !== undefined && !b.planned ? (hall.ovens?.get(b.anchor) ?? 0) : 0;
-        const pier = b.kind === 'port' && !b.planned ? workSpotsOf(b, { yards: hall.yards ?? undefined }) : 0;
+        const ovens = (b.kind === 'bakery' || b.kind === 'mill') && doorOf(b) !== undefined && base ? base.inside : 0;
+        const pier = b.kind === 'port' && base ? base.inside : 0;
         workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos, yard: 0, ovens, spots: pier });
       }
     }
@@ -1720,6 +1736,7 @@ export class MapRenderer {
     // Living towns draw mill sails and bakery chimney smoke on the animated top layer (ruins keep static weathered sails).
     drawWorkshops(this.ctx, workshops, zoom, scale, open, 0, ruin, !ruin);
     drawRound(this.ctx, round, zoom, scale, open, ruin);
+    drawMods(this.ctx, modSpots, zoom, scale, open);
     drawUnbuild(this.ctx, doomed, zoom, scale);
   }
 
@@ -1866,9 +1883,11 @@ export class MapRenderer {
         const busy = post?.busy ?? 0;
         if (b.kind === 'farm' || b.kind === 'sawmill' || (b.kind === 'port' && b.door === undefined && hasInside(b))) {
           // Flails, saws and floats at work places: still unless someone works there.
-          const stores = { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined, outside: hall.outside ?? undefined };
+          const stores = { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined, outside: hall.outside ?? undefined, mods: hall.mods ?? undefined };
           if (!hasInside(b)) continue;
           spotPoints(b, stores).forEach((p, k) => {
+            // Under the roof nobody's work shows (a pier's deck is open to the sky).
+            if (!p.outside && !open && b.kind !== 'port') return;
             const on = (busy >> k) & 1;
             if (on) this.animating = true;
             const water = b.kind === 'port' && p.outside && this.land.byte(hall.col + b.dc + Math.floor(p.x), hall.row + b.dr + Math.floor(p.y)) % CODES === 0;
@@ -1883,13 +1902,27 @@ export class MapRenderer {
         const ground = view?.things.ground;
         const door = doorOf(b);
         if (door !== undefined && ground) b.cells.forEach((i, k) => (yard |= ground[i] === WORK_GROUND ? 1 << k : 0));
+        // Its millstones and ovens of the first kind (see baseMasks), and whether someone works at each: inside first, then round it.
+        const stores = { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined, outside: hall.outside ?? undefined, mods: hall.mods ?? undefined };
+        const base = baseMasks(b, stores);
+        let next = 0;
+        let baseBusy = 0;
+        let bit = 0;
+        for (const m of modsBuilt(b, stores)) {
+          let on = false;
+          for (let n = 0; n < m.mod.workers; n++) on = on || ((busy >> next++) & 1) === 1;
+          const mine = m.outside ? base.outside & (1 << m.k) : base.inside & (1 << m.k);
+          if (!mine) continue;
+          if (on) baseBusy |= 1 << bit;
+          bit++;
+        }
         spots.push({
           x,
           y,
           kind: b.kind,
           working,
           phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * Math.PI * 2,
-          ...(door !== undefined ? { w: b.w, h: b.h, door, yard, ovens: hall.ovens?.get(b.anchor) ?? 0, round: roundCentres(x, y, b.w, b.h, outsideOf(b, { outside: hall.outside ?? undefined }).spots, zoom), busy } : {}),
+          ...(door !== undefined ? { w: b.w, h: b.h, door, yard, ovens: base.inside, round: roundCentres(x, y, b.w, b.h, base.outside, zoom), busy: baseBusy } : {}),
         });
       }
     }

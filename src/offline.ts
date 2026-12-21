@@ -53,7 +53,7 @@ import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './si
 import { doorCells, Stock, STORE_GROUND, type StoreNeed } from './stock';
 import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
 import { CLEARING, standing, wildLeft } from './trees';
-import { outsideCells, type Quotas, slotsOf } from './stores';
+import { outsideCells, type Quotas, slotsOf, speedOf } from './stores';
 import {
   allJobCounts,
   BAKE_BREAD,
@@ -177,7 +177,7 @@ export interface Away {
   wild?: Uint8Array;
   /** Per cell of the hall's reach: 1 where the wild plants are potatoes (see trees.ts wildPotato). */
   potato?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number>; outside?: Map<number, number> };
+  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number>; outside?: Map<number, number>; mods?: Map<number, string> };
   gather?: Uint8Array | null;
   loot?: Loot | null;
   ways?: AwayWays | null;
@@ -1475,7 +1475,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           if (to < 0) return false;
           from = to;
         }
-        const work = b.kind === 'mill' ? GRIND_WHEAT : b.kind === 'bakery' ? BAKE_BREAD : CATCH_FISH;
+        const work = (b.kind === 'mill' ? GRIND_WHEAT : b.kind === 'bakery' ? BAKE_BREAD : CATCH_FISH) / speedOf(b, away.stores);
         a.load = taken;
         a.loadFrom = input ? from : -1;
         reserveRoom(a, to, output);
@@ -1541,7 +1541,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           const work = Math.max(1, site.seconds - done);
           incS(busySites, sk);
           a.task = { kind: 'site_build', siteKey: sk, anchor: site.anchor, work };
-          a.nextAt = now + walk(a.cell, site.anchor) + work;
+          a.nextAt = now + walk(a.cell, site.anchor) + work / speedOf(b, away.stores);
           heap.update(a);
           return true;
         }
@@ -1571,7 +1571,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           }
           inc(busySow, i);
           a.task = { kind: 'farm_sow', farm: b.anchor, field: i, source, wild };
-          a.nextAt = now + walk(a.cell, source) + (wild ? GATHER_SEED : HANDLE) + walk(source, i) + SOW_FIELD;
+          a.nextAt = now + walk(a.cell, source) + (wild ? GATHER_SEED : HANDLE) + walk(source, i) + SOW_FIELD / speedOf(b, away.stores);
           heap.update(a);
           return true;
         }
@@ -1604,7 +1604,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
             inc(busyTrees, bestTree);
             reserveRoom(a, to, wood);
             a.task = { kind: 'saw_chop', mill: b.anchor, tree: bestTree, to, wood, wild };
-            a.nextAt = now + walk(a.cell, bestTree) + CHOP_TREE + walk(bestTree, to) + 2 * HANDLE;
+            a.nextAt = now + walk(a.cell, bestTree) + CHOP_TREE / speedOf(b, away.stores) + walk(bestTree, to) + 2 * HANDLE;
             heap.update(a);
             return true;
           }

@@ -15,7 +15,7 @@ import { abandonedFall, isDoomed } from './ruins';
 import { refoundItems } from './salvage';
 import type { CaughtUp } from './offline';
 import {
-  cellCount,
+  spotCount,
   decodeStores,
   diffBindChanges,
   encodeStoreCells,
@@ -155,6 +155,13 @@ export class Game {
   unbuildReady = false;
   /** Whether the server keeps what working buildings have built right round them (the rules have features/outside and take stores/.../x): until then only inside them. */
   outsideReady = false;
+  /**
+   * Whether the server keeps which modification stands at each work place
+   * (the rules have features/mods and take stores/.../v), and sawmills of
+   * any size (zones up to EXTRA_CHARS' last): until then only the first
+   * kind of each place, and sawmills 2 × 2.
+   */
+  modsReady = false;
   /** Whether the server keeps working buildings tied to a warehouse (the rules have features/bind, and take stores/.../b): until then none can be tied. */
   bindReady = false;
   /** Whether the server keeps the town hall steward in countries/.../jobs (the rules have features/steward). */
@@ -966,6 +973,12 @@ export class Game {
         if (!isField(grid[cell]) || k < 0 || layout.buildings[k].kind !== 'farm' || layout.buildings[k].anchor !== farm) changes[`${base}/f/a${cell}`] = null;
       }
     }
+    // So do the modifications of one no longer there.
+    const mods = this.storesOf(hall)?.mods;
+    if (mods?.size) {
+      const built = new Set(layoutOf(grid).buildings.filter((b) => hasInside(b) && !b.planned).map((b) => b.anchor));
+      for (const anchor of mods.keys()) if (!built.has(anchor)) changes[`${base}/v/a${anchor}`] = null;
+    }
     // So does where the door of one no longer there was (one only planned keeps it).
     const doors = this.storesOf(hall)?.doors;
     if (doors?.size) {
@@ -983,12 +996,14 @@ export class Game {
    * the ovens, and the store cells they once had go. Fewer work places than
    * workers wanted there brings the workers wanted down to match.
    */
-  async setInside(hall: Hall, b: Building, spots: number, pens: number, outside: { spots: number; pens: number } = { spots: 0, pens: 0 }): Promise<void> {
+  async setInside(hall: Hall, b: Building, spots: number, pens: number, outside: { spots: number; pens: number } = { spots: 0, pens: 0 }, mods?: string): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
     const base = `stores/${user.uid}/${hall.key}`;
     const key = `a${b.anchor}`;
-    const changes: Record<string, number | null> = {};
+    const changes: Record<string, number | string | null> = {};
+    // Which modification stands where (see mods.ts).
+    if (this.modsReady && mods !== undefined) changes[`${base}/v/${key}`] = /[1-9a-z]/.test(mods) ? mods : null;
     if (spotsInOvens(b)) {
       changes[`${base}/o/${key}`] = spots > 0 ? spots : null;
       changes[`${base}/w/${key}`] = null;
@@ -1000,7 +1015,8 @@ export class Game {
     const around = outside.spots + (b.kind === 'farm' ? outside.pens : 0) * OUTSIDE_PENS;
     if (this.outsideReady) changes[`${base}/x/${key}`] = around > 0 ? around : null;
     // As many workers as work places at most: none without any.
-    const n = cellCount(spots) + (this.outsideReady ? cellCount(outside.spots) : 0);
+    const text = mods ?? this.storesOf(hall)?.mods?.get(b.anchor);
+    const n = spotCount(b, { yards: spotsInOvens(b) ? undefined : new Map([[b.anchor, spots]]), ovens: spotsInOvens(b) ? new Map([[b.anchor, spots]]) : undefined, outside: this.outsideReady ? new Map([[b.anchor, outside.spots]]) : undefined, mods: text ? new Map([[b.anchor, text]]) : undefined });
     const most = Math.min(MAX_SLOTS, n);
     const want = this.staffOf(hall).get(b.anchor);
     if (want !== undefined && want > most) changes[`staff/${user.uid}/${hall.key}/${staffKey(b.anchor)}`] = most;
@@ -1273,6 +1289,7 @@ export class Game {
     this.fieldsReady = false;
     this.unbuildReady = false;
     this.outsideReady = false;
+    this.modsReady = false;
     this.bindReady = false;
     this.stewardReady = false;
     this.saplingsReady = false;
@@ -1587,6 +1604,21 @@ export class Game {
           console.warn('features/unbuild is not available:', error);
           if (this.user === user) {
             this.unbuildReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep modifications (stores/.../v) and sawmills of any size.
+        ref(db, 'features/mods'),
+        () => {
+          this.modsReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('features/mods is not available:', error);
+          if (this.user === user) {
+            this.modsReady = false;
             this.emit();
           }
         },

@@ -93,7 +93,7 @@ import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type S
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stock';
-import { NO_STORES, outsideCells, slotsOf, spotPoints, spotsInOvens, type StoreData, storeIds } from './stores';
+import { NO_STORES, outsideCells, slotsOf, speedOf, spotPoints, spotsInOvens, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
 import { rocksLeft, stoneOf } from './rocks';
 import { CLEARING, standing, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
@@ -987,7 +987,7 @@ export class Town {
     // So do fields tied to another farm: whose workers till them changes.
     const tiesMoved = data.stores !== this.storesSeen && !sameDoors(this.storesSeen?.fields, data.stores?.fields);
     // And something built round a working building, or taken away: the cell under it is kept clear, and its workers stand elsewhere.
-    const builtRound = data.stores !== this.storesSeen && !sameDoors(this.storesSeen?.outside, data.stores?.outside);
+    const builtRound = data.stores !== this.storesSeen && (!sameDoors(this.storesSeen?.outside, data.stores?.outside) || !sameDoors(this.storesSeen?.mods, data.stores?.mods));
     const zonesChanged = data.zones !== before.zones || land || doorsMoved || tiesMoved || builtRound;
     if (zonesChanged || data.stores !== this.storesSeen) {
       this.storesSeen = data.stores;
@@ -2214,6 +2214,12 @@ export class Town {
   }
 
   /** The building whose north-west cell is `anchor`, if it still stands there. */
+  /** How fast a worker works at their post (see speedOf in stores.ts): 1 for anyone else. */
+  private postSpeed(p: Person): number {
+    const post = p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
+    return post ? speedOf(post, this.data.stores) : 1;
+  }
+
   private building(anchor: number): Building | null {
     const b = this.builtAt(anchor);
     return b && b.anchor === anchor ? b : null;
@@ -2466,7 +2472,7 @@ export class Town {
       fert: this.fert.slice(),
       wild: this.awayWild(),
       potato: this.potato.slice(),
-      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...(this.data.stores?.yards ?? new Map()).entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()], doors: [...(this.data.stores?.doors ?? new Map()).entries()], fields: [...(this.data.stores?.fields ?? new Map()).entries()], outside: [...(this.data.stores?.outside ?? new Map()).entries()] },
+      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...(this.data.stores?.yards ?? new Map()).entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()], doors: [...(this.data.stores?.doors ?? new Map()).entries()], fields: [...(this.data.stores?.fields ?? new Map()).entries()], outside: [...(this.data.stores?.outside ?? new Map()).entries()], mods: [...(this.data.stores?.mods ?? new Map()).entries()] },
       gather: this.marks ? this.marks.slice() : null,
       loot: this.loot ? copyLoot(this.loot) : null,
       ways,
@@ -2535,7 +2541,7 @@ export class Town {
         fert: this.fert,
         wild: this.awayWild(),
       potato: this.potato.slice(),
-        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.data.stores?.yards, ovens: this.data.stores?.ovens, doors: this.data.stores?.doors, fields: this.data.stores?.fields, outside: this.data.stores?.outside },
+        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.data.stores?.yards, ovens: this.data.stores?.ovens, doors: this.data.stores?.doors, fields: this.data.stores?.fields, outside: this.data.stores?.outside, mods: this.data.stores?.mods },
         gather: this.marks,
         loot: this.loot,
         ways,
@@ -3465,7 +3471,7 @@ export class Town {
           break;
         }
         // The work on a tree stays done when they leave it: whoever comes back to it carries on.
-        const done = (this.chopDone.get(d.cell) ?? 0) + h;
+        const done = (this.chopDone.get(d.cell) ?? 0) + h * this.postSpeed(p);
         if (done >= CHOP_TREE - 1e-6) this.fell(p, d.cell);
         else this.chopDone.set(d.cell, done);
         break;
@@ -3611,7 +3617,7 @@ export class Town {
           break;
         }
         // Everyone on a site adds their share: two builders build twice as fast.
-        site.progress = Math.min(1, site.progress + h / site.seconds);
+        site.progress = Math.min(1, site.progress + (h * (site.farm >= 0 ? this.postSpeed(p) : 1)) / site.seconds);
         if (site.progress >= 1) {
           if (site.kind === 'sow') {
             // The first seed goes into the bed, and the wheat starts to grow.
@@ -5150,7 +5156,7 @@ export class Town {
       // A port: out along the deck to the hut, and fishing there; the place on the shore for the catch is held from the start.
       if (yard >= 0 && !p.load) {
         this.holdFor(p, yard, output);
-        if (this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: CATCH_FISH, use: 0, make: output })) return;
+        if (this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: CATCH_FISH / speedOf(shop, this.data.stores), use: 0, make: output })) return;
         this.unholdFor(p);
       }
       if (yard < 0) {
@@ -5213,7 +5219,7 @@ export class Town {
     if (!shop || !isWorkshop(shop.kind)) return false;
     const make = madeOf(shop.kind, p.load);
     if (!make) return false;
-    const stay = shop.kind === 'mill' ? GRIND_WHEAT : BAKE_BREAD;
+    const stay = (shop.kind === 'mill' ? GRIND_WHEAT : BAKE_BREAD) / speedOf(shop, this.data.stores);
     return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay, use: p.load, make });
   }
 
@@ -5660,7 +5666,7 @@ function outsideOf(b: Building, [x, y]: Point): boolean {
   return x < b.dc || y < b.dr || x > b.dc + b.w || y > b.dr + b.h;
 }
 
-function sameDoors(a: ReadonlyMap<number, number> | null | undefined, b: ReadonlyMap<number, number> | null | undefined): boolean {
+function sameDoors<T>(a: ReadonlyMap<number, T> | null | undefined, b: ReadonlyMap<number, T> | null | undefined): boolean {
   if ((a?.size ?? 0) !== (b?.size ?? 0)) return false;
   for (const [k, v] of a ?? []) if (b?.get(k) !== v) return false;
   return true;
