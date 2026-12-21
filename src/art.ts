@@ -1,4 +1,5 @@
 import { bedOf, doorAlong, farmBox, HALL_TABLE, homeBox, type Point, portBox, SAWMILL_BOX, TABLE_RADIUS, workBox } from './buildings';
+import { drawMillstone } from './mod-art';
 import { hexToRgb } from './colors';
 import { BREAD, FISH, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { Rgb } from './renderer';
@@ -1292,7 +1293,6 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
     // Where along its wall the door is (one of any size may have it off the middle).
     const along = f.door !== undefined ? doorAlong(f.w, f.h, side, f.doorPos) * u : (side % 2 ? f.h : f.w) * u * 0.5;
     const at = side % 2 ? f.y + along : f.x + along;
-    const cut = (f.spots ?? 0) | (f.pens ?? 0);
     // The barn door is drawn after, over any pen or store cell by its wall.
     let door: [string, string] | null = null;
     const barn = () => {
@@ -1359,12 +1359,13 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
       // The barn door (on the dark south side, or the side it was put on): white frame and cross.
       door = ['#8f3a2e', '#f4efe6'];
     };
+    // Animal pens are fenced in the open; threshing floors stand under the barn roof and show only with the roofs off.
     ctx.save();
-    clipYard(ctx, f.x, f.y, f.w, f.h, cut, u);
+    clipYard(ctx, f.x, f.y, f.w, f.h, f.pens ?? 0, u);
     barn();
     ctx.restore();
     if (f.pens) drawPens(ctx, f.x, f.y, f.w, f.h, f.pens, u, far);
-    if (f.spots) drawWorkSpots(ctx, 'farm', f.x, f.y, f.w, f.h, f.spots, u, far);
+    if (f.spots && open) drawWorkSpots(ctx, 'farm', f.x, f.y, f.w, f.h, f.spots, u, far);
     if (door) barnDoor(ctx, doorRect(x, y, w, d, side, u, undefined, undefined, at), side, door[0], door[1], u);
   }
 }
@@ -1463,8 +1464,13 @@ export interface SawmillSpot {
   progress: number;
   /** What it is built of (see looks.ts; 0 any: the old look). */
   material?: number;
-  /** Its cells with a sawhorse in the open (a sawyer works at each): bit r × 2 + c. */
+  /** Its cells with a sawhorse (a sawyer works at each), under its roof: bit r × w + c. */
   spots?: number;
+  /** One of any size (see FREE_WORKS): its cells across and down, the side its door is on and where along it. */
+  w?: number;
+  h?: number;
+  door?: number;
+  doorPos?: number;
 }
 
 /**
@@ -1478,8 +1484,10 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
   if (!mills.length) return;
   const u = cell;
   const far = cell < 10 * scale;
-  const b = SAWMILL_BOX;
   for (const m of mills) {
+    const b = m.door !== undefined ? workBox(m.w ?? 2, m.h ?? 2) : SAWMILL_BOX;
+    const cw = m.w ?? SAWMILL_SIZE_CELLS;
+    const ch = m.h ?? SAWMILL_SIZE_CELLS;
     const x = m.x + b.x * u;
     const y = m.y + b.y * u;
     const w = b.w * u;
@@ -1551,26 +1559,28 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
       ctx.strokeStyle = '#6b7782';
       ctx.lineWidth = Math.max(1, 0.025 * u);
       ctx.beginPath();
-      star(ctx, x + w / 2, y + d / 2, 0.2 * u, 0.16 * u, 12);
+      star(ctx, x + w / 2, y + d / 2, Math.min(0.2 * u, w * 0.3), Math.min(0.16 * u, w * 0.24), 12);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#6b7782';
       ctx.beginPath();
       ctx.arc(x + w / 2, y + d / 2, 0.05 * u, 0, Math.PI * 2);
       ctx.fill();
-      // The door onto the yard.
-      const dx = x + w / 2 - 0.18 * u;
-      ctx.fillStyle = st ? st.wall : '#5c3b22';
-      ctx.fillRect(dx, y + d, 0.36 * u, 0.1 * u);
-      ctx.strokeStyle = st ? 'rgba(0, 0, 0, 0.45)' : '#f4efe6';
-      ctx.lineWidth = Math.max(1, 0.025 * u);
-      ctx.strokeRect(dx, y + d, 0.36 * u, 0.1 * u);
     };
-    ctx.save();
-    clipYard(ctx, m.x, m.y, SAWMILL_SIZE_CELLS, SAWMILL_SIZE_CELLS, spots, u);
+    // Its sawhorses stand under its roof: they show only with the roofs off.
     shed();
-    ctx.restore();
-    if (spots) drawWorkSpots(ctx, 'sawmill', m.x, m.y, SAWMILL_SIZE_CELLS, SAWMILL_SIZE_CELLS, spots, u, far);
+    if (spots && open) drawWorkSpots(ctx, 'sawmill', m.x, m.y, cw, ch, spots, u, far);
+    if (far) continue;
+    // The door onto the yard, on its side (to the south on the old 2 × 2), where along it it was put.
+    const st = styleOfMaterial(m.material);
+    const side = m.door ?? 2;
+    const at = m.door !== undefined ? doorAlong(cw, ch, side, m.doorPos) * u : (side % 2 ? d : w) / 2;
+    const [dx, dy, dw, dh] = doorRect(x, y, w, d, side, u, undefined, undefined, side % 2 ? m.y + at : m.door !== undefined ? m.x + at : x + at);
+    ctx.fillStyle = st ? st.wall : '#5c3b22';
+    ctx.fillRect(dx, dy, dw, dh);
+    ctx.strokeStyle = st ? 'rgba(0, 0, 0, 0.45)' : '#f4efe6';
+    ctx.lineWidth = Math.max(1, 0.025 * u);
+    ctx.strokeRect(dx, dy, dw, dh);
   }
 }
 
@@ -1889,8 +1899,7 @@ export function drawWorkshopEffects(
         const at = (k: number, off: number) => (m.busy === undefined ? turn : m.busy & (1 << k) ? time * 1.15 + m.phase : 0.4) + off;
         ctx.save();
         if (open) ctx.globalAlpha = 0.42;
-        // A tower with sails over each millstone, or one over its block.
-        inner.forEach(([sx, sy], k) => drawMillSails(ctx, sx, sy, u, line, at(k, k * 0.5), MILLSTONE_SAILS));
+        // Millstones inside turn under the roof; only the windmills round it show their sails.
         // Those of the small towers built round it.
         (m.round ?? []).forEach(([sx, sy], k) => drawMillSails(ctx, sx, sy, u, line, at(inner.length + k, (k + 1) * 0.7), MILLSTONE_SAILS));
         ctx.restore();
@@ -2516,11 +2525,8 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   if (mill) {
     // A tower over each millstone marked, or one over its block.
     // Empty until its millstones are built.
-    const towers: [number, number, number][] = m.ovens ? millstoneSpots(m.x, m.y, m.w, m.ovens, u).map(([sx, sy]) => [sx, sy, MILLSTONE_TOWER * u]) : [];
-    for (const [cx, cy, r] of towers) {
-      millTower(ctx, cx, cy, r, st, open, u, line);
-      if (!skipEffects) drawMillSails(ctx, cx, cy, u, line, time * 0.6 + 0.4, m.ovens ? MILLSTONE_SAILS : r / (0.6 * u));
-    }
+    // Its millstones stand under its roof: they show only with the roofs off (windmills with sails stand out of doors, see drawRound).
+    if (open && !far && m.ovens) for (const [sx, sy] of millstoneSpots(m.x, m.y, m.w, m.ovens, u)) drawMillstone(ctx, sx, sy, u);
   } else {
     // Its ovens: those marked, one in each of their cells, or one in its block. Open, each oven with its fire; closed, a chimney over each.
     // Empty until its ovens are built.

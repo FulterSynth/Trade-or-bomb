@@ -94,7 +94,7 @@ export const WORK_PART_W = 48;
 export const WORK_PART_N = 49;
 export const WORK_ANCHOR = 50;
 /** Kinds of working buildings of any size, in the order of their anchors. */
-export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port'] as const;
+export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill'] as const;
 export type FreeWork = (typeof FREE_WORKS)[number];
 /** Cells across and down a working building of any size takes at most (and 1 at least). */
 export const WORK_MAX = 3;
@@ -109,7 +109,7 @@ export const isWorkAnchor = (kind: number) => kind >= WORK_ANCHOR && kind < WORK
 /** Kinds stored as 'a'-'z'; those after them are capitals, 'A' on, and after 'Z' the characters of EXTRA_CHARS. */
 const LOWER_KINDS = 36;
 const CAPITAL_KINDS = 26;
-const EXTRA_CHARS = '_~+=!#$%&()*,.:;<>?@';
+const EXTRA_CHARS = "_~+=!#$%&()*,.:;<>?@{}|^`'[]";
 /** How many kinds there are: the database takes '0'-'9', 'a'-'z', 'A'-'Z' and the characters of EXTRA_CHARS. */
 export const ZONE_KINDS = WORK_ANCHOR + 8 * FREE_WORKS.length;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
@@ -727,7 +727,7 @@ export function applyWork(
 
 /** Whether a building is a mill, a bakery, a farm or a port of the old fixed sizes, not one of any size (see modernized). */
 export const isOldWork = (b: Pick<Building, 'kind' | 'free' | 'door'>) =>
-  !b.free && b.door === undefined && (b.kind === 'mill' || b.kind === 'bakery' || b.kind === 'farm' || b.kind === 'port');
+  !b.free && b.door === undefined && (b.kind === 'mill' || b.kind === 'bakery' || b.kind === 'farm' || b.kind === 'port' || b.kind === 'sawmill');
 
 /**
  * An old working building of a fixed size (a 2 × 2 mill or bakery, a farm

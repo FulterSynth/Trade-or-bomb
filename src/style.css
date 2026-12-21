@@ -2536,3 +2536,50 @@ body.cutscene .toast {
   font-weight: 700;
   color: var(--ui-muted);
 }
+
+/* A working building's window: chips as a warehouse's; one wanting the player's hand is outlined red. */
+.store-good.alert {
+  box-shadow: inset 0 0 0 2px #e0533d;
+}
+
+/* What is built in a working building: a picture of each modification and how many. */
+.mod-goods {
+  padding: 0 2px;
+}
+
+.mod-good img,
+.mod-pic img {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: block;
+}
+
+.mod-pic {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--ui-chip);
+}
+
+.mod-pic img {
+  width: 38px;
+  height: 38px;
+}
+
+.mod-gives {
+  display: inline-block;
+  margin-right: 4px;
+  color: var(--ui-text);
+  font-weight: 800;
+}
+
+.mod-choice {
+  grid-template-columns: 42px 1fr auto auto;
+}
+
+.mod-choice .mod-pic {
+  background: var(--ui-solid);
+}
