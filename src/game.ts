@@ -15,6 +15,7 @@ import { abandonedFall, isDoomed } from './ruins';
 import { refoundItems } from './salvage';
 import type { CaughtUp } from './offline';
 import {
+  cellCount,
   decodeStores,
   diffBindChanges,
   encodeStoreCells,
@@ -22,14 +23,18 @@ import {
   type InputBind,
   kindKey,
   oldKindKey,
+  outsideOf,
+  OUTSIDE_PENS,
   ownsInputSlots,
   pruneBindsInMap,
+  ringOf,
   setInputBindsInMap,
   setOutBindsInMap,
   spotsInOvens,
   type StoreData,
   storeKey,
 } from './stores';
+import { cellIndex } from './routes';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
 import { type Building, decodeZones, encodeZones, isField, kindChar, layoutOf, MAX_SLOTS, SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -147,6 +152,8 @@ export class Game {
   fieldsReady = false;
   /** Whether the server keeps marks to pull down road and homes (the rules have features/unbuild and take '6' in gather): until then they go at once. */
   unbuildReady = false;
+  /** Whether the server keeps what working buildings have built right round them (the rules have features/outside and take stores/.../x): until then only inside them. */
+  outsideReady = false;
   /** Whether the server keeps working buildings tied to a warehouse (the rules have features/bind, and take stores/.../b): until then none can be tied. */
   bindReady = false;
   /** Whether the server keeps the town hall steward in countries/.../jobs (the rules have features/steward). */
@@ -920,6 +927,29 @@ export class Game {
       const built = new Set(layoutOf(grid).buildings.filter((b) => hasInside(b) && !b.planned).map((b) => b.anchor));
       for (const anchor of yards.keys()) if (!built.has(anchor)) changes[`${base}/w/a${anchor}`] = null;
     }
+    // What was built round working buildings goes with them, and from cells something else now takes (a road, a zone, another building).
+    const outside = this.storesOf(hall)?.outside;
+    if (outside?.size) {
+      const byAnchor = new Map(layoutOf(grid).buildings.filter((b) => hasInside(b) && !b.planned).map((b) => [b.anchor, b]));
+      for (const [anchor, value] of outside) {
+        const b = byAnchor.get(anchor);
+        if (!b) {
+          changes[`${base}/x/a${anchor}`] = null;
+          continue;
+        }
+        const { spots, pens } = outsideOf(b, { outside });
+        const free = (mask: number) => {
+          let kept = 0;
+          ringOf(b.w, b.h).forEach(([c, r], k) => {
+            const i = cellIndex(b.dc + c, b.dr + r);
+            if (mask & (1 << k) && i >= 0 && grid[i] === 0) kept |= 1 << k;
+          });
+          return kept;
+        };
+        const next = free(spots) + free(pens) * OUTSIDE_PENS;
+        if (next !== value) changes[`${base}/x/a${anchor}`] = next > 0 ? next : null;
+      }
+    }
     // Ovens of bakeries, millstones of mills and pens of farms no longer there go with them too.
     const ovens = this.storesOf(hall)?.ovens;
     if (ovens?.size) {
@@ -952,7 +982,7 @@ export class Game {
    * the ovens, and the store cells they once had go. Fewer work places than
    * workers wanted there brings the workers wanted down to match.
    */
-  async setInside(hall: Hall, b: Building, spots: number, pens: number): Promise<void> {
+  async setInside(hall: Hall, b: Building, spots: number, pens: number, outside: { spots: number; pens: number } = { spots: 0, pens: 0 }): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
     const base = `stores/${user.uid}/${hall.key}`;
@@ -965,8 +995,10 @@ export class Game {
       changes[`${base}/w/${key}`] = spots > 0 ? spots : null;
       if (b.kind === 'farm') changes[`${base}/o/${key}`] = pens > 0 ? pens : null;
     }
-    let n = 0;
-    for (let m = spots; m; m &= m - 1) n++;
+    // What is built round it, outside its walls (see outsideOf).
+    const around = outside.spots + (b.kind === 'farm' ? outside.pens : 0) * OUTSIDE_PENS;
+    if (this.outsideReady) changes[`${base}/x/${key}`] = around > 0 ? around : null;
+    const n = cellCount(spots) + (this.outsideReady ? cellCount(outside.spots) : 0);
     const most = n ? Math.min(MAX_SLOTS, n) : SLOTS;
     const want = this.staffOf(hall).get(b.anchor);
     if (want !== undefined && want > most) changes[`staff/${user.uid}/${hall.key}/${staffKey(b.anchor)}`] = most;
@@ -1216,6 +1248,7 @@ export class Game {
     this.doorsReady = false;
     this.fieldsReady = false;
     this.unbuildReady = false;
+    this.outsideReady = false;
     this.bindReady = false;
     this.stewardReady = false;
     this.saplingsReady = false;
@@ -1500,6 +1533,21 @@ export class Game {
           console.warn('features/fields is not available:', error);
           if (this.user === user) {
             this.fieldsReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep what working buildings built right round them (stores/.../x).
+        ref(db, 'features/outside'),
+        () => {
+          this.outsideReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('features/outside is not available:', error);
+          if (this.user === user) {
+            this.outsideReady = false;
             this.emit();
           }
         },

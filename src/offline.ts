@@ -49,7 +49,7 @@ import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './si
 import { doorCells, Stock, STORE_GROUND, type StoreNeed } from './stock';
 import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
 import { CLEARING, standing, wildLeft } from './trees';
-import { type Quotas, slotsOf } from './stores';
+import { outsideCells, type Quotas, slotsOf } from './stores';
 import {
   allJobCounts,
   BAKE_BREAD,
@@ -168,7 +168,7 @@ export interface Away {
   crops?: Crops | null;
   fert?: Float32Array;
   wild?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number> };
+  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number>; outside?: Map<number, number> };
   gather?: Uint8Array | null;
   loot?: Loot | null;
   ways?: AwayWays | null;
@@ -836,7 +836,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         changed.grove = true;
       }
     }
-    stock.lay(zones, away.flat, doorCells(layout, away.door));
+    stock.lay(zones, away.flat, [...doorCells(layout, away.door), ...outsideCells(layout.buildings, away.stores)]);
     if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas, away.stores.binds, layout.buildings, null);
     stores = [];
     loose.clear();
@@ -902,6 +902,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     !grove.wood[i] &&
     !busyPlant.has(i) &&
     !gather?.[i] &&
+    !stock.kept[i] &&
     !stock.inYard(b, i) &&
     trees(i) <= 0 &&
     rocks(i) <= 0 &&

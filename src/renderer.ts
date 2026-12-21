@@ -22,6 +22,9 @@ import {
   drawRoads,
   drawSawmills,
   drawWorkshops,
+  drawRound,
+  roundCentres,
+  type RoundSpot,
   drawWorkshopEffects,
   drawGather,
   drawUnbuild,
@@ -54,7 +57,7 @@ import {
 } from './art';
 import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
 import { SITE_GROUND, WORK_GROUND } from './stock';
-import { pensOf, workSpotsOf } from './stores';
+import { outsideOf, pensOf, ringOf, workSpotsOf } from './stores';
 import type { Camera } from './camera';
 import { boxOf, doorAlong, HALL_BOX, placeDoors, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
@@ -143,6 +146,8 @@ export interface HallDraw {
   ovens?: Map<number, number> | null;
   /** The work places of its farms, piers and sawmills (see workSpotsOf in stores.ts). */
   yards?: Map<number, number> | null;
+  /** What its working buildings built right round them (see StoreData.outside). */
+  outside?: Map<number, number> | null;
   /** Where along their walls the doors of its working buildings of any size are, by north-west cell (see StoreData.doors). */
   doors?: Map<number, number> | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
@@ -1550,11 +1555,22 @@ export class MapRenderer {
     const farms: FarmSpot[] = [];
     const mills: SawmillSpot[] = [];
     const workshops: WorkshopSpot[] = [];
+    const round: RoundSpot[] = [];
     const built = layoutOf(grid).buildings;
     placeDoors(built, hall.doors);
     for (const b of built) {
       const x = x0 + b.dc * zoom;
       const y = y0 + b.dr * zoom;
+      // What it built round it, outside its walls (see outsideOf in stores.ts).
+      if (hall.outside?.size && !(ruin && decay >= RUINS) && onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) {
+        const { spots, pens } = outsideOf(b, { outside: hall.outside });
+        if (spots | pens) {
+          let water = 0;
+          if (b.kind === 'port') ringOf(b.w, b.h).forEach(([c, r], k) => (water |= this.land.byte(hall.col + b.dc + c, hall.row + b.dr + r) % CODES === 0 ? 1 << k : 0));
+          const material = hall.looks && b.anchor < hall.looks.length ? hall.looks[b.anchor] : 0;
+          round.push({ x, y, w: b.w, h: b.h, kind: b.kind, spots, pens, water, material, shore: b.shore });
+        }
+      }
       if (b.kind === 'shop' || !onScreen(x, y, b.w, b.h)) continue;
       // Of a town in ruins only what was built stands, and at last only its remains.
       if (ruin && (b.planned || decay >= RUINS)) continue;
@@ -1599,6 +1615,7 @@ export class MapRenderer {
     drawSawmills(this.ctx, mills, zoom, scale, open);
     // Living towns draw mill sails and bakery chimney smoke on the animated top layer (ruins keep static weathered sails).
     drawWorkshops(this.ctx, workshops, zoom, scale, open, 0, ruin, !ruin);
+    drawRound(this.ctx, round, zoom, scale, open, ruin);
     drawUnbuild(this.ctx, doomed, zoom, scale);
   }
 
@@ -1745,7 +1762,7 @@ export class MapRenderer {
           kind: b.kind,
           working,
           phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * Math.PI * 2,
-          ...(b.door !== undefined ? { w: b.w, h: b.h, door: b.door, yard, ovens: hall.ovens?.get(b.anchor) ?? 0 } : {}),
+          ...(b.door !== undefined ? { w: b.w, h: b.h, door: b.door, yard, ovens: hall.ovens?.get(b.anchor) ?? 0, round: roundCentres(x, y, b.w, b.h, outsideOf(b, { outside: hall.outside ?? undefined }).spots, zoom) } : {}),
         });
       }
     }

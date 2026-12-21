@@ -61,9 +61,16 @@ export interface StoreData {
    * (stores/.../f/a<cell> = the farm's cell + 1; see farmOf in zones.ts).
    */
   fields?: Map<number, number>;
+  /**
+   * What a working building has built right round it, outside its walls (by
+   * its north-west cell): a mask of the cells round it (see ringOf) for its
+   * work places, plus OUTSIDE_PENS times one for a farm's animal pens
+   * (stores/.../x/a<cell>; see outsideOf).
+   */
+  outside?: Map<number, number>;
 }
 
-export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map(), doors: new Map(), fields: new Map() };
+export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map(), doors: new Map(), fields: new Map(), outside: new Map() };
 
 /** The furthest a door can be along a side, in half cells (the middle of the third cell of a 3-cell side). */
 export const MAX_DOOR_POS = 5;
@@ -78,7 +85,72 @@ export function cellCount(mask: number): number {
 /** The cells (indices into its cells, row by row) a mask of a building's cells marks. */
 export function maskCells(mask: number): number[] {
   const out: number[] = [];
-  for (let k = 0; k < 9; k++) if (mask & (1 << k)) out.push(k);
+  for (let k = 0; k < 30; k++) if (mask & (1 << k)) out.push(k);
+  return out;
+}
+
+/** Rings already worked out, by size. */
+const rings = new Map<number, [number, number][]>();
+
+/**
+ * The cells right round a building of w × h cells, corners too: each as
+ * (dc, dr) from its north-west cell, row by row from the north-west corner
+ * outside it. Bit k of a mask of the cells round it (see outsideOf) is the
+ * k-th of these: 16 at most, round one of 3 × 3.
+ */
+export function ringOf(w: number, h: number): [number, number][] {
+  const key = w * 16 + h;
+  let ring = rings.get(key);
+  if (!ring) {
+    ring = [];
+    for (let r = -1; r <= h; r++) for (let c = -1; c <= w; c++) if (r < 0 || c < 0 || r >= h || c >= w) ring.push([c, r]);
+    rings.set(key, ring);
+  }
+  return ring;
+}
+
+/** The bit for one of a farm's animal pens in StoreData.outside: what it is stored times. */
+export const OUTSIDE_PENS = 65536;
+/** The largest value StoreData.outside keeps for one building: every cell round it with a work place and with a pen. */
+export const MAX_OUTSIDE = OUTSIDE_PENS * OUTSIDE_PENS - 1;
+
+/** The two masks of the cells round a building (see ringOf) kept as one value in StoreData.outside: its work places and its pens. */
+export const splitOutside = (value: number): { spots: number; pens: number } => ({ spots: value % OUTSIDE_PENS, pens: Math.floor(value / OUTSIDE_PENS) });
+
+/**
+ * What a working building with insides (see hasInside) has built right
+ * round it, outside its walls: masks of the cells round it (see ringOf) of
+ * its work places, a worker at each, and of a farm's animal pens. Built
+ * ones only; nothing for any other.
+ */
+export function outsideOf(b: Work, stores: Pick<StoreData, 'outside'> | null | undefined): { spots: number; pens: number } {
+  const value = hasInside(b) && !b.planned ? (stores?.outside?.get(b.anchor) ?? 0) : 0;
+  if (!value) return { spots: 0, pens: 0 };
+  const all = b.w && b.h ? (1 << ringOf(b.w, b.h).length) - 1 : OUTSIDE_PENS - 1;
+  const { spots, pens } = splitOutside(value);
+  return { spots: spots & all, pens: b.kind === 'farm' ? pens & all : 0 };
+}
+
+/** The cells (grid indices) round a building a mask of them marks (see ringOf); off the grid ones left out. */
+export function ringCells(b: { dc: number; dr: number; w: number; h: number }, mask: number): number[] {
+  const out: number[] = [];
+  if (!mask) return out;
+  ringOf(b.w, b.h).forEach(([c, r], k) => {
+    if (!(mask & (1 << k))) return;
+    const i = cellIndex(b.dc + c, b.dr + r);
+    if (i >= 0) out.push(i);
+  });
+  return out;
+}
+
+/** The cells of a country taken by what its working buildings have built round them (see outsideOf): nothing else goes there. */
+export function outsideCells(buildings: readonly (Work & { dc: number; dr: number; w: number; h: number })[], stores: Pick<StoreData, 'outside'> | null | undefined): number[] {
+  const out: number[] = [];
+  if (!stores?.outside?.size) return out;
+  for (const b of buildings) {
+    const { spots, pens } = outsideOf(b, stores);
+    if (spots | pens) out.push(...ringCells(b, spots | pens));
+  }
   return out;
 }
 
@@ -91,7 +163,7 @@ export const pensOf = (b: { kind: string; anchor: number; door?: number }, ovens
   b.kind === 'farm' && b.door !== undefined ? (ovens?.get(b.anchor) ?? 0) : 0;
 
 /** A working building as these need it. */
-type Work = { kind: string; anchor: number; door?: number; free?: boolean; w?: number; h?: number };
+type Work = { kind: string; anchor: number; door?: number; free?: boolean; w?: number; h?: number; planned?: boolean };
 
 /**
  * Whether the player builds things inside a working building: a mill, a
@@ -119,10 +191,28 @@ export function workSpotsOf(b: Work, stores: Pick<StoreData, 'ovens' | 'yards'> 
   return (stores?.yards?.get(b.anchor) ?? 0) & all;
 }
 
-/** Workers a working building takes at most: one at each of its work places (see workSpotsOf); with none built, SLOTS, as before. */
-export function slotsOf(b: Work, stores: Pick<StoreData, 'ovens' | 'yards'> | null | undefined): number {
-  const mask = workSpotsOf(b, stores);
-  return mask ? Math.min(MAX_SLOTS, cellCount(mask)) : SLOTS;
+/** How many work places a working building has: inside it (see workSpotsOf) and right round it (see outsideOf). */
+export function spotCount(b: Work, stores: Pick<StoreData, 'ovens' | 'yards' | 'outside'> | null | undefined): number {
+  return cellCount(workSpotsOf(b, stores)) + cellCount(outsideOf(b, stores).spots);
+}
+
+/** Workers a working building takes at most: one at each of its work places, inside it or round it (see spotCount); with none built, SLOTS, as before. */
+export function slotsOf(b: Work, stores: Pick<StoreData, 'ovens' | 'yards' | 'outside'> | null | undefined): number {
+  const n = spotCount(b, stores);
+  return n ? Math.min(MAX_SLOTS, n) : SLOTS;
+}
+
+/**
+ * Where each worker of a working building works, in cells from its
+ * north-west corner: the middle of each work place inside it first (see
+ * workSpotsOf), then of each round it (see outsideOf); `outside` for those.
+ */
+export function spotPoints(b: Work & { w: number; h: number }, stores: Pick<StoreData, 'ovens' | 'yards' | 'outside'> | null | undefined): { x: number; y: number; outside: boolean }[] {
+  const out: { x: number; y: number; outside: boolean }[] = [];
+  for (const k of maskCells(workSpotsOf(b, stores))) out.push({ x: (k % b.w) + 0.5, y: Math.floor(k / b.w) + 0.5, outside: false });
+  const ring = ringOf(b.w, b.h);
+  for (const k of maskCells(outsideOf(b, stores).spots)) out.push({ x: ring[k][0] + 0.5, y: ring[k][1] + 0.5, outside: true });
+  return out;
 }
 
 /** The largest mask of a mill's or a bakery's cells (3 × 3, see WORK_MAX). */
@@ -428,7 +518,7 @@ const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122
 /** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
 export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
-  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown; d?: unknown; f?: unknown };
+  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown; d?: unknown; f?: unknown; x?: unknown };
   let cells: Uint8Array | null = null;
   if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
     cells = new Uint8Array(ZONE_CELLS);
@@ -502,7 +592,15 @@ export function decodeStores(value: unknown): StoreData {
       fields.set(cell, farm - 1);
     }
   }
-  return { cells, quotas, binds, yards, ovens, doors, fields };
+  const outside = new Map<number, number>();
+  if (v.x && typeof v.x === 'object') {
+    for (const [key, value] of Object.entries(v.x as Record<string, unknown>)) {
+      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
+      if (anchor < 0 || anchor >= ZONE_CELLS || typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_OUTSIDE) continue;
+      outside.set(anchor, value);
+    }
+  }
+  return { cells, quotas, binds, yards, ovens, doors, fields, outside };
 }
 
 export function encodeStoreCells(ids: Uint8Array): string {
