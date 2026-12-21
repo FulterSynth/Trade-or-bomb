@@ -25,6 +25,8 @@
     "world-atlas": "^2.0.2"
   },
   "dependencies": {
-    "firebase": "^13.4.0"
+    "@types/three": "^0.188.0",
+    "firebase": "^13.4.0",
+    "three": "^0.188.0"
   }
 }

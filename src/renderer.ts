@@ -59,6 +59,8 @@ import {
   SOWN,
   TILLED,
   TO_SOW,
+  homeLook,
+  TUNDRA,
 } from './art';
 import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
 import { SITE_GROUND, WORK_GROUND } from './stock';
@@ -66,7 +68,8 @@ import { baseMasks, hasInside, modsBuilt, outsideCells, outsideOf, pensOf, ringO
 import { drawMods, type ModSpot } from './mod-art';
 import { MOD_RING } from './mods';
 import { homesteadAt } from './homestead';
-import type { Camera } from './camera';
+import { Camera, type FlatView } from './camera';
+import { emptySolids, type Solids } from './world3d';
 import { boxOf, doorAlong, frontOf, HALL_BOX, placeDoors, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
 import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
@@ -160,6 +163,8 @@ export interface HallDraw {
   outside?: Map<number, number> | null;
   /** What modification stands at each work place of its working buildings (see StoreData.mods). */
   mods?: Map<number, string> | null;
+  /** The windows its player set in its buildings, by north-west cell (see windows.ts). */
+  windows?: Map<number, string> | null;
   /** Where along their walls the doors of its working buildings of any size are, by north-west cell (see StoreData.doors). */
   doors?: Map<number, number> | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
@@ -276,6 +281,8 @@ const BADGES_MIN_ZOOM = 7;
 /** Trees show one by one from this zoom (CSS pixels per cell), fully from TREES_FULL_ZOOM. */
 export const TREES_MIN_ZOOM = 4;
 const TREES_FULL_ZOOM = 7;
+/** From this zoom (CSS pixels per cell) trees, tufts and boulders stand in 3D, when the map draws in 3D. */
+export const SOLID_TREES_ZOOM = 9;
 /** Zoomed out, woods shade the land instead; the shade fades away between these zooms (CSS pixels per cell). */
 const WOOD_SHADE_FROM = 5;
 const WOOD_SHADE_TO = 10;
@@ -429,7 +436,30 @@ export function groundSums(views: Map<string, TownView>): { now: number; soon: n
  */
 const doorOf = (b: Building): number | undefined => b.door ?? (!b.planned && isOldWork(b) && b.kind !== 'port' ? 2 : undefined);
 
+/** Cells drawn past the edges of the screen when the camera leans: what stands there may rise into view. */
+const SOLID_MARGIN = 3;
+const IDENTITY: readonly number[] = [1, 0, 0, 1, 0, 0];
+
+/** A camera looking straight down at the flat view of the map (see Camera.flatView). */
+function flatCamera(eye: Camera, view: FlatView): Camera {
+  const camera = new Camera(eye.cols, eye.rows);
+  camera.x = view.x;
+  camera.y = view.y;
+  camera.zoom = eye.zoom;
+  camera.width = view.width;
+  camera.height = view.height;
+  return camera;
+}
+
 export class MapRenderer {
+  /** Size of the flat map being drawn (device pixels), and how it lies on the screen (see Camera.flatView). */
+  private vw = 1;
+  private vh = 1;
+  private base: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
+  /** Buildings, trees and people stand on the map in 3D (see world3d.ts): the flat map leaves them out and lists them instead. */
+  solid = false;
+  /** What stands on the map, as last listed (see solid). */
+  readonly solids: Solids = emptySolids();
   /** Set by the owner: asks for one more frame, for work spread over several frames. */
   onRedraw: () => void = () => {};
   /** The last frame showed people, who keep walking: draw again soon. */
@@ -511,16 +541,25 @@ export class MapRenderer {
     for (const piece of this.pieces.values()) piece.stale = true;
   }
 
-  render(camera: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene, now = Date.now()): void {
-    const { canvas } = this;
+  render(eye: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene, now = Date.now()): void {
     const started = performance.now();
-    const scale = canvas.width / camera.width; // device pixels per CSS pixel
+    const scale = this.canvas.width / eye.width; // device pixels per CSS pixel
+    // The map is drawn as seen straight from above, over all the ground the
+    // screen shows (and a little more, for what stands tall at its edges),
+    // then laid on the screen as the camera leans and turns.
+    const { view, transform } = eye.flatView(eye.flat ? 0 : SOLID_MARGIN);
+    const camera = flatCamera(eye, view);
+    this.vw = Math.max(1, Math.round(view.width * scale));
+    this.vh = Math.max(1, Math.round(view.height * scale));
+    const [a, b, c, d, e, f] = transform;
+    this.base = [a, b, c, d, e * scale, f * scale];
+    const canvas = { width: this.vw, height: this.vh };
     const zoom = camera.zoom * scale; // device pixels per cell
     this.animating = false;
     const inView = tilesInView(camera, scale);
     this.land.want(scene.keep.length ? [...inView, ...scene.keep] : inView);
 
-    // Screen position (device pixels) of a world point; columns are taken
+    // Position (device pixels on the flat map) of a world point; columns are taken
     // relative to the camera, so the copy across the date line nearest to it.
     const cx = canvas.width / 2;
     const cy = canvas.height / 2;
@@ -559,6 +598,8 @@ export class MapRenderer {
       camera.zoom,
       canvas.width,
       canvas.height,
+      ...this.base,
+      this.solid,
       palette,
       scene.halls,
       scene.roofs,
@@ -602,7 +643,8 @@ export class MapRenderer {
     this.ctx = this.over;
     const { ctx } = this;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, this.top.width, this.top.height);
+    ctx.setTransform(...this.base);
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     if (halls.length && zoom >= 10 * scale) this.drawWorkshopEffects(halls, views, zoom, scale, near, Y, now, !scene.roofs);
     if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
@@ -637,13 +679,29 @@ export class MapRenderer {
     ruins: RuinDraw[] = [],
     stages: number[] = [],
   ): void {
-    const { ctx, canvas } = this;
+    const { ctx } = this;
+    const canvas = { width: this.vw, height: this.vh };
     this.frame++;
     this.updateColors(palette);
     this.markStale();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (!this.base.every((v, k) => v === IDENTITY[k])) {
+      // Round the leaning map the screen shows space.
+      ctx.fillStyle = css(palette.space);
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    }
+    ctx.setTransform(...this.base);
     ctx.imageSmoothingEnabled = false;
+    if (this.solid) {
+      const sol = this.solids;
+      sol.halls = [];
+      sol.homes = [];
+      sol.shops = [];
+      sol.works = [];
+      sol.open = !scene.roofs;
+      sol.version++;
+    }
     ctx.fillStyle = css(palette.space);
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -659,7 +717,13 @@ export class MapRenderer {
     this.smoothEdges(camera, zoom, scale, X, Y);
     this.drawGrid(camera, zoom, scale, X, Y);
     const treeAlpha = smoothstep(TREES_MIN_ZOOM * scale, TREES_FULL_ZOOM * scale, zoom);
-    if (treeAlpha > 0) {
+    // Close up, the trees stand in 3D (see world3d.ts).
+    const solidTrees = this.solid && camera.zoom >= SOLID_TREES_ZOOM;
+    if (this.solid) {
+      this.solids.trees = solidTrees ? this.trees : null;
+      this.solids.forest = ruins.length ? [...halls, ...ruins] : halls;
+    }
+    if (treeAlpha > 0 && !solidTrees) {
       const until = Math.max(performance.now() + 3, started + 9);
       // Living countries first: where a country stands on land a town in ruins had, it is theirs.
       const forest = ruins.length ? [...halls, ...ruins] : halls;
@@ -694,11 +758,14 @@ export class MapRenderer {
     if (camera.zoom >= HALLS_MIN_ZOOM) {
       for (const hall of halls) {
         const door = views.get(hall.key)?.door ?? this.doorOf(hall);
-        drawHall(ctx, near(hall.col) - HALF * zoom, Y(hall.row) - HALF * zoom, zoom, hall.color, hall.inner, 1, door, !scene.roofs);
+        if (this.solid) this.solids.halls.push({ key: hall.key, col: hall.col - HALF, row: hall.row - HALF, color: hall.color, inner: hall.inner, door, alpha: 1 });
+        // Roofs off, the flat map shows the inside between the 3D walls.
+        if (!this.solid || !scene.roofs) drawHall(ctx, near(hall.col) - HALF * zoom, Y(hall.row) - HALF * zoom, zoom, hall.color, hall.inner, 1, door, !scene.roofs);
       }
       if (preview?.valid) {
         const door = doorSide(preview, (col, row) => this.land.byte(col, row) % CODES);
-        drawHall(ctx, near(preview.col) - HALF * zoom, Y(preview.row) - HALF * zoom, zoom, preview.color, preview.inner, 0.6, door);
+        if (this.solid) this.solids.halls.push({ key: 'preview', col: preview.col - HALF, row: preview.row - HALF, color: preview.color, inner: preview.inner, door, alpha: 0.6 });
+        else drawHall(ctx, near(preview.col) - HALF * zoom, Y(preview.row) - HALF * zoom, zoom, preview.color, preview.inner, 0.6, door);
       }
     }
   }
@@ -706,7 +773,7 @@ export class MapRenderer {
   /** The things a town in ruins left lying about, each where it lies close up, a block per cell from far away (as in a living town). */
   private drawRuinItems(lying: Items | null | undefined, x0: number, y0: number, zoom: number, scale: number, ruin: { col: number; row: number }): void {
     if (!lying || !lying.some((v) => v !== 0)) return;
-    const { canvas } = this;
+    const canvas = { width: this.vw, height: this.vh };
     const items: ItemSpot[] = [];
     const things: ThingSpot[] = [];
     const close = zoom >= 8 * scale;
@@ -815,8 +882,8 @@ export class MapRenderer {
     const across = GRID_COLS / step; // samples around the world
     const down = Math.ceil(GRID_ROWS / step);
     const piecesDown = Math.ceil(down / PIECE);
-    const halfW = this.canvas.width / 2 / zoom;
-    const halfH = this.canvas.height / 2 / zoom;
+    const halfW = this.vw / 2 / zoom;
+    const halfH = this.vh / 2 / zoom;
     const s0 = Math.floor((camera.x - halfW) / step);
     const s1 = Math.floor((camera.x + halfW) / step);
     const ty0 = Math.max(0, Math.floor((camera.y - halfH) / step / PIECE));
@@ -945,7 +1012,7 @@ export class MapRenderer {
     const y0 = Math.round(Y(row));
     const x1 = Math.round(X(col + w * step));
     const y1 = Math.round(Y(row + h * step));
-    if (x1 <= 0 || y1 <= 0 || x0 >= this.canvas.width || y0 >= this.canvas.height) return;
+    if (x1 <= 0 || y1 <= 0 || x0 >= this.vw || y0 >= this.vh) return;
     this.ctx.drawImage(canvas, sx, sy, w, h, x0, y0, x1 - x0, y1 - y0);
   }
 
@@ -1067,8 +1134,8 @@ export class MapRenderer {
   private smoothEdges(camera: Camera, zoom: number, scale: number, X: (c: number) => number, Y: (r: number) => number): void {
     const alpha = smoothstep(2.5 * scale, 3.5 * scale, zoom);
     if (alpha <= 0) return;
-    const halfW = this.canvas.width / 2 / zoom;
-    const halfH = this.canvas.height / 2 / zoom;
+    const halfW = this.vw / 2 / zoom;
+    const halfH = this.vh / 2 / zoom;
     const c0 = Math.floor(camera.x - halfW) - 1;
     const r0 = Math.max(0, Math.floor(camera.y - halfH) - 1);
     const r1 = Math.min(GRID_ROWS - 1, Math.floor(camera.y + halfH) + 1);
@@ -1130,7 +1197,7 @@ export class MapRenderer {
   private drawGrid(camera: Camera, zoom: number, scale: number, X: (c: number) => number, Y: (r: number) => number): void {
     const alpha = smoothstep(4 * scale, 10 * scale, zoom);
     if (alpha <= 0) return;
-    const { width, height } = this.canvas;
+    const { vw: width, vh: height } = this;
     const halfW = width / 2 / zoom;
     const halfH = height / 2 / zoom;
     const c0 = Math.floor(camera.x - halfW);
@@ -1281,7 +1348,7 @@ export class MapRenderer {
     const R = TERRITORY_RADIUS;
     const x0 = near(ruin.col);
     const y0 = Y(ruin.row);
-    const { width, height } = this.canvas;
+    const { vw: width, vh: height } = this;
     // Road past the border weathers with the rest of the town: it may go anywhere, so the whole map on screen is the town's canvas then.
     const ways = !!ruin.ways?.size;
     const left = ways ? 0 : Math.max(0, Math.floor(x0 - R * zoom - 2));
@@ -1387,11 +1454,13 @@ export class MapRenderer {
     part: 'all' | 'ways' | 'square' = 'all',
   ): void {
     const ruin = decay >= 0;
+    /** Its buildings stand in 3D (see world3d.ts); a town in ruins keeps its flat look as it weathers. */
+    const solid = this.solid && !ruin;
     const grid = part === 'ways' ? null : hall.zones;
     const ways = part === 'square' ? null : (hall.ways ?? null);
     // Marks to gather alone (a country with no zones yet) show too.
     if (!grid && !ways && !hall.gather) return;
-    const { width, height } = this.canvas;
+    const { vw: width, vh: height } = this;
     const plots: Record<1 | 2, RegionSpot[]> = { 1: [], 2: [] };
     const shops: CellSpot[] = [];
     const roads: RoadSpot[] = [];
@@ -1698,6 +1767,17 @@ export class MapRenderer {
       const row = hall.row + b.dr;
       const progress = b.planned ? (view?.progress.get(b.anchor) ?? 0) : -1;
       const material = hall.looks && b.anchor < hall.looks.length ? hall.looks[b.anchor] : 0;
+      if (solid) {
+        const windows = hall.windows?.get(b.anchor) ?? null;
+        if (b.kind === 'home') {
+          const biome = this.land.byte(col, row) % CODES;
+          this.solids.homes.push({ key: `${hall.key}:${b.anchor}`, col, row, w: b.w, h: b.h, look: homeLook({ wood: b.wood ?? 0, material, biome }), snowy: biome === TUNDRA, door: b.entry ?? 2, seed: cellHash(col, row), windows });
+        } else {
+          this.solids.works.push({ key: `${hall.key}:${b.anchor}`, kind: b.kind, col, row, w: b.w, h: b.h, progress, material, door: doorOf(b) ?? b.door ?? 2, shore: b.shore, old: b.door === undefined, windows });
+        }
+        // Roofs off, the flat map shows the insides (beds, work places) between the 3D walls.
+        if (!open) continue;
+      }
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row) });
       else if (b.kind === 'farm') {
         // A farm of any size: its threshing floors and its animal pens.
@@ -1724,7 +1804,8 @@ export class MapRenderer {
     drawRoads(this.ctx, roads, planned, zoom, scale, !ruin ? 1 : decay >= RUINS ? 0.4 : decay >= 4 ? 0.7 : 1);
     drawHomesteads(this.ctx, homesteads, zoom, scale);
     drawZone(this.ctx, 1, plots[1], [], zoom, scale, open);
-    drawZone(this.ctx, 2, plots[2], shops, zoom, scale, open);
+    if (solid) for (const c of shops) this.solids.shops.push({ col: c.col, row: c.row, seed: cellHash(c.col, c.row) });
+    drawZone(this.ctx, 2, plots[2], solid ? [] : shops, zoom, scale, open);
     drawStores(this.ctx, stores, zoom, scale);
     drawFields(this.ctx, fields, zoom, scale);
     drawItems(this.ctx, items, things, zoom, scale);
@@ -1759,6 +1840,7 @@ export class MapRenderer {
   ): void {
     const people: PersonSpot[] = [];
     const bodies: Point[] = fallen.slice();
+    if (this.solid) this.solids.people = [];
     // Their size in cells, but never too small to make out.
     const r = Math.max(1.6 * scale, PERSON_RADIUS * zoom);
     // Fade in as they come into view, so they do not pop up.
@@ -1772,6 +1854,10 @@ export class MapRenderer {
       for (const w of view.walkers) {
         const alpha = roofs ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
+        if (this.solid) {
+          this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale });
+          continue;
+        }
         people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger });
       }
     }
@@ -1789,7 +1875,7 @@ export class MapRenderer {
   /** A tag over each working building in view: its workers now and those wanted. */
   private drawBadges(halls: HallDraw[], views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
     const badges: BadgeSpot[] = [];
-    const { width, height } = this.canvas;
+    const { vw: width, vh: height } = this;
     for (const hall of halls) {
       const view = views.get(hall.key);
       if (!view) continue;
@@ -1807,7 +1893,7 @@ export class MapRenderer {
 
   /** Over each tree being felled, how far along it is: a little bar over its crown; and over each boulder being mined. */
   private drawFelling(views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
-    const { width, height } = this.canvas;
+    const { vw: width, vh: height } = this;
     const trees = this.fellTrees;
     for (const view of views.values()) {
       for (const [cell, { share, trees: standing }] of view.felling) {
@@ -1862,7 +1948,7 @@ export class MapRenderer {
     now: number,
     open: boolean,
   ): void {
-    const { width, height } = this.canvas;
+    const { vw: width, vh: height } = this;
     const spots: WorkshopEffectSpot[] = [];
     const effects: SpotEffect[] = [];
     for (const hall of halls) {
@@ -2120,7 +2206,7 @@ export class MapRenderer {
 
   /** How much wheat each cell would give: a small tag with its sheaves, from orange (poor land) to green (rich). */
   private drawFertility(cells: NonNullable<Scene['fertility']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
-    const { width, height } = this.canvas;
+    const { vw: width, vh: height } = this;
     const spots: FertilitySpot[] = [];
     for (const c of cells) {
       const x = near(c.col);

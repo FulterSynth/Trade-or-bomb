@@ -498,7 +498,7 @@ const HOME_FACES: Record<number, Face> = {
 const homeStoreys = (h: HomeSpot) => (h.w * h.h >= 4 ? 2 : 1);
 
 /** Which way a home is built (see GRASS … PALM). */
-const homeLook = (h: HomeSpot) =>
+export const homeLook = (h: Pick<HomeSpot, 'wood' | 'material' | 'biome'>) =>
   h.wood && h.wood >= 1 && h.wood <= 3
     ? OAK + h.wood - 1
     : h.material === 4
@@ -1366,27 +1366,7 @@ function facade(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, 
       ctx.fillRect(x + w - 0.03 * u, ly - 0.016 * u, 0.03 * u, 0.032 * u);
     }
   }
-  // Windows, a row on each storey, clear of the door.
-  const ww = 0.085 * u;
-  const wh = Math.min(0.09, STOREY * 0.48) * u;
-  const count = Math.max(round ? 1 : 0, Math.floor((w / u + 0.05) / 0.34));
-  const dw = doorW * u;
-  for (let s = 0; s < Math.floor(storeys); s++) {
-    const cy = top + tall - (s + 0.5) * STOREY * u - (s ? 0 : 0.01 * u) - (round ? 0.08 * w : 0);
-    for (let k = 0; k < count; k++) {
-      const cx = round ? x + w * (door !== null ? 0.24 : 0.5) : x + (w * (k + 0.5)) / count;
-      if (s === 0 && door !== null && Math.abs(cx - door) < (dw + ww) / 2 + 0.03 * u) continue;
-      ctx.fillStyle = f.frame;
-      ctx.fillRect(cx - ww / 2 - thin, cy - wh / 2 - thin, ww + 2 * thin, wh + 2 * thin);
-      // Now and then a window with the warm glow of a room inside.
-      ctx.fillStyle = (Math.round(cx / u * 7 + cy / u * 13) & 3) === 0 ? '#e8c46c' : f.glass;
-      ctx.fillRect(cx - ww / 2, cy - wh / 2, ww, wh);
-      ctx.fillStyle = f.frame;
-      ctx.fillRect(cx - thin / 2, cy - wh / 2, thin, wh);
-      // A sill.
-      ctx.fillRect(cx - ww / 2 - 2 * thin, cy + wh / 2, ww + 4 * thin, thin * 1.5);
-    }
-  }
+  // No windows: a player puts them in where they want them (see windows.ts; they show in 3D).
   // The eaves' shadow, and the ground along the foot of the wall.
   const eaves = ctx.createLinearGradient(0, top, 0, top + 0.06 * u);
   eaves.addColorStop(0, 'rgba(20, 10, 0, 0.38)');
@@ -1394,7 +1374,7 @@ function facade(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, 
   ctx.fillStyle = eaves;
   ctx.fillRect(x, top - 0.02 * u, w, 0.08 * u);
   ctx.restore();
-  if (door !== null && ownDoor) entrance(ctx, door, top + tall, Math.min(STOREY * 0.8, 0.17) * u, dw, f, u);
+  if (door !== null && ownDoor) entrance(ctx, door, top + tall, Math.min(STOREY * 0.8, 0.17) * u, doorW * u, f, u);
 }
 
 /** A door in a south wall, its foot at (cx, foot): framed, `dh` tall and `dw` wide (arched for some), and a step before it. */

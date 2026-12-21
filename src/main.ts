@@ -1,5 +1,5 @@
 import './style.css';
-import { Camera } from './camera';
+import { Camera, START_PITCH, TOP_DOWN } from './camera';
 import { CELL_DEG, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
 import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
 import { setupAuthUi } from './auth-ui';
@@ -10,6 +10,7 @@ import { attachMapInput } from './input';
 import { type LandMask, loadLandMask } from './land';
 import { Overlay } from './overlay';
 import { MapRenderer, type Palette, type Rgb } from './renderer';
+import { canDraw3D, World3D } from './world3d';
 import { wrapDx } from './territory';
 import { setCrowd } from './work';
 
@@ -24,6 +25,8 @@ const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getEl
 const canvas = byId<HTMLCanvasElement>('map');
 /** Laid over the map: the people and whatever follows the pointer, drawn every frame (the map under them only when it changes). */
 const topCanvas = byId<HTMLCanvasElement>('map-top');
+/** Between them: buildings, trees and people standing in 3D (see world3d.ts). */
+const solidCanvas = byId<HTMLCanvasElement>('map-3d');
 const statusBox = byId('status');
 const hint = byId('hint');
 const cellBar = byId('cell-actions');
@@ -103,18 +106,22 @@ function readPalette(): Palette {
 }
 
 /** Reads a view like `#50.45,30.52,24` (latitude, longitude, pixels per cell). */
-function viewFromHash(): { x: number; y: number; zoom: number } | null {
+function viewFromHash(): { x: number; y: number; zoom: number; pitch?: number; yaw?: number } | null {
   const parts = location.hash.slice(1).split(',').map(Number);
-  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
-  const [lat, lon, zoom] = parts;
-  return { x: (lon + 180) / CELL_DEG, y: (90 - lat) / CELL_DEG, zoom };
+  if ((parts.length !== 3 && parts.length !== 5) || parts.some((n) => !Number.isFinite(n))) return null;
+  const [lat, lon, zoom, pitch, yaw] = parts;
+  const rad = Math.PI / 180;
+  return { x: (lon + 180) / CELL_DEG, y: (90 - lat) / CELL_DEG, zoom, ...(parts.length === 5 ? { pitch: pitch * rad, yaw: yaw * rad } : {}) };
 }
 
 function writeHash(camera: Camera): void {
   const lat = 90 - camera.y * CELL_DEG;
   const lon = camera.x * CELL_DEG - 180; // camera.x is always within [0, GRID_COLS)
   try {
-    history.replaceState(null, '', `#${lat.toFixed(2)},${lon.toFixed(2)},${camera.zoom.toFixed(2)}`);
+    // How the camera leans and turns, in degrees, when it does.
+    const deg = 180 / Math.PI;
+    const lean = camera.pitch < TOP_DOWN - 1e-3 || Math.abs(camera.yaw) > 1e-3 ? `,${Math.round(camera.pitch * deg)},${Math.round(camera.yaw * deg)}` : '';
+    history.replaceState(null, '', `#${lat.toFixed(2)},${lon.toFixed(2)},${camera.zoom.toFixed(2)}${lean}`);
   } catch {
     // Some embedded contexts block history changes; the view just isn't shareable there.
   }
@@ -142,8 +149,25 @@ async function main(): Promise<void> {
     return;
   }
 
+  // What stands on the map, in 3D where the browser can (else the flat map draws it all, from straight above).
+  let world: World3D | null = null;
+  if (canDraw3D()) {
+    try {
+      world = new World3D(solidCanvas);
+      painter.solid = true;
+    } catch (error) {
+      console.warn('No 3D:', error);
+      world = null;
+    }
+  }
+  if (!world) solidCanvas.hidden = true;
+
   const overlay = new Overlay(topCanvas);
   const camera = new Camera(GRID_COLS, GRID_ROWS);
+  // In 3D the camera leans over the map close up (far out it looks straight down anyway).
+  if (world) camera.pitch = START_PITCH;
+  // Testing against the emulators: the camera, for scripts that tap on places.
+  if (useEmulator) (window as unknown as { camera: Camera }).camera = camera;
   // A full-detail tile arrived: redraw, and the cell under the pointer may have changed.
   land.onChange = () => {
     requestFrame();
@@ -163,6 +187,8 @@ async function main(): Promise<void> {
   let anchorX = 0;
   let anchorY = 0;
   let flight: Flight | null = null;
+  /** Where the buttons turn and lean the camera to. */
+  let turning: { yaw: number; pitch: number } | null = null;
 
   let frameId = 0;
   let lastFrame = 0;
@@ -201,6 +227,7 @@ async function main(): Promise<void> {
   const applyPixelRatio = () => {
     const { width, height, dpr } = cssSize;
     painter.resize(width, height, Math.max(Math.min(dpr, 1), dpr * QUALITY[quality]));
+    world?.resize(width, height, Math.max(Math.min(dpr, 1), dpr * QUALITY[quality]));
   };
   const measureFrame = (now: number) => {
     const ms = now - prevFrameAt;
@@ -376,6 +403,24 @@ async function main(): Promise<void> {
       }
     }
 
+    // The buttons turn and lean the camera smoothly.
+    if (turning) {
+      const k = 1 - Math.exp(-dt / 0.12);
+      let dyaw = turning.yaw - camera.yaw;
+      dyaw -= 2 * Math.PI * Math.round(dyaw / (2 * Math.PI));
+      const dpitch = turning.pitch - camera.pitch;
+      if (Math.abs(dyaw) < 1e-3 && Math.abs(dpitch) < 1e-3) {
+        camera.turnAt(camera.width / 2, camera.height / 2, dyaw);
+        camera.leanTo(turning.pitch);
+        turning = null;
+      } else {
+        camera.turnAt(camera.width / 2, camera.height / 2, dyaw * k);
+        camera.leanTo(camera.pitch + dpitch * k);
+        animating = true;
+      }
+      changed = true;
+    }
+
     if (changed) cameraMoved();
     draw();
     inFrame = false;
@@ -389,6 +434,7 @@ async function main(): Promise<void> {
 
   function draw(): void {
     painter.render(camera, hover, selected, palette, ui.scene(hover, selected));
+    if (world?.render(camera, painter.solids, performance.now() / 1000)) painter.onRedraw();
     overlay.draw(camera, ui.markers());
     placeBar();
   }
@@ -466,6 +512,19 @@ async function main(): Promise<void> {
       zoomTarget = camera.zoom;
       cameraMoved();
     },
+    turn(x, y, angle) {
+      if (!world || camera.tilt <= 0 || angle === 0) return;
+      flight = null;
+      turning = null;
+      camera.turnAt(x, y, angle);
+      cameraMoved();
+    },
+    lean(dy) {
+      if (!world || camera.tilt <= 0 || dy === 0) return;
+      turning = null;
+      camera.leanTo(camera.pitch - dy * 0.006);
+      cameraMoved();
+    },
     wheel(x, y, delta, isPinch) {
       zoomBy(Math.exp(-delta * (isPinch ? 0.01 : 0.002)), x, y);
     },
@@ -509,6 +568,27 @@ async function main(): Promise<void> {
   document.addEventListener('focusout', () => setTimeout(unscroll, 100));
   window.visualViewport?.addEventListener('resize', unscroll);
 
+  // Turning and leaning the camera: buttons, and keys Q and E (turn), T (lean or look straight down).
+  const turnBy = (angle: number) => {
+    if (!world) return;
+    const from = turning ?? { yaw: camera.yaw, pitch: camera.pitch };
+    turning = { yaw: from.yaw + angle, pitch: from.pitch };
+    hideHint();
+    requestFrame();
+  };
+  const toggleLean = () => {
+    if (!world) return;
+    const from = turning ?? { yaw: camera.yaw, pitch: camera.pitch };
+    const flat = from.pitch >= TOP_DOWN - 0.01;
+    turning = { yaw: flat ? from.yaw : 0, pitch: flat ? START_PITCH : TOP_DOWN };
+    hideHint();
+    requestFrame();
+  };
+  byId('turn-left').addEventListener('click', () => turnBy(-Math.PI / 4));
+  byId('turn-right').addEventListener('click', () => turnBy(Math.PI / 4));
+  byId('lean').addEventListener('click', toggleLean);
+  for (const id of ['turn-left', 'turn-right', 'lean']) byId(id).hidden = !world;
+
   byId('zoom-in').addEventListener('click', () => zoomBy(2));
   byId('zoom-out').addEventListener('click', () => zoomBy(0.5));
   byId('zoom-fit').addEventListener('click', fitWorld);
@@ -526,6 +606,17 @@ async function main(): Promise<void> {
     if (e.code === 'KeyR') {
       e.preventDefault();
       ui.toggleRoofs();
+      return;
+    }
+    // Q and E turn the map, T leans the camera over or looks straight down.
+    if (e.code === 'KeyQ' || e.code === 'KeyE') {
+      e.preventDefault();
+      turnBy(e.code === 'KeyQ' ? -Math.PI / 4 : Math.PI / 4);
+      return;
+    }
+    if (e.code === 'KeyT') {
+      e.preventDefault();
+      toggleLean();
       return;
     }
     // L: logistics overlay (all dashed links, warehouse fill, stalled yards) on and off.
@@ -603,6 +694,8 @@ async function main(): Promise<void> {
     if (firstLayout) {
       firstLayout = false;
       const shared = viewFromHash();
+      if (shared?.pitch !== undefined) camera.leanTo(shared.pitch);
+      if (shared?.yaw !== undefined) camera.yaw = shared.yaw;
       if (shared) camera.set(shared.x, shared.y, shared.zoom);
       // Landscape screens start with the whole world; tall phone screens start with it filling the height.
       else camera.set(GRID_COLS / 2, GRID_ROWS / 2, height > width ? height / GRID_ROWS : camera.minZoom);

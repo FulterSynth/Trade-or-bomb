@@ -214,6 +214,9 @@
       },
       "mods": {
         ".read": "auth != null"
+      },
+      "windows": {
+        ".read": "auth != null"
       }
     },
     "items": {
@@ -390,6 +393,11 @@
           "v": {
             "$slot": {
               ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isString() && newData.val().length >= 1 && newData.val().length <= 25 && newData.val().matches(/^[0-9a-z]+$/)"
+            }
+          },
+          "g": {
+            "$slot": {
+              ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isString() && newData.val().matches(/^[0-3][0-3][0-3][0-3]$/)"
             }
           },
           "$other": {

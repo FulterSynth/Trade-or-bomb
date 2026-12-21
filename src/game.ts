@@ -162,6 +162,8 @@ export class Game {
    * kind of each place, and sawmills 2 × 2.
    */
   modsReady = false;
+  /** The rules keep windows set in buildings (stores/.../g; probe: features/windows). */
+  windowsReady = false;
   /** Whether the server keeps working buildings tied to a warehouse (the rules have features/bind, and take stores/.../b): until then none can be tied. */
   bindReady = false;
   /** Whether the server keeps the town hall steward in countries/.../jobs (the rules have features/steward). */
@@ -979,6 +981,12 @@ export class Game {
       const built = new Set(layoutOf(grid).buildings.filter((b) => hasInside(b) && !b.planned).map((b) => b.anchor));
       for (const anchor of mods.keys()) if (!built.has(anchor)) changes[`${base}/v/a${anchor}`] = null;
     }
+    // And the windows set in one no longer there.
+    const windows = this.storesOf(hall)?.windows;
+    if (windows?.size) {
+      const standing = new Set(layoutOf(grid).buildings.map((b) => b.anchor));
+      for (const anchor of windows.keys()) if (!standing.has(anchor)) changes[`${base}/g/a${anchor}`] = null;
+    }
     // So does where the door of one no longer there was (one only planned keeps it).
     const doors = this.storesOf(hall)?.doors;
     if (doors?.size) {
@@ -996,6 +1004,14 @@ export class Game {
    * the ovens, and the store cells they once had go. Fewer work places than
    * workers wanted there brings the workers wanted down to match.
    */
+  /** Sets the windows in the walls of one of the player's buildings (see windows.ts); null: none, or a home's as its people choose. */
+  async setWindows(hall: Hall, anchor: number, plan: string | null): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!this.windowsReady) throw new Error('Windows are not available yet');
+    await set(ref(db, `stores/${user.uid}/${hall.key}/g/a${anchor}`), plan && /^[0-3]{4}$/.test(plan) ? plan : null);
+  }
+
   async setInside(hall: Hall, b: Building, spots: number, pens: number, outside: { spots: number; pens: number } = { spots: 0, pens: 0 }, mods?: string): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
@@ -1290,6 +1306,7 @@ export class Game {
     this.unbuildReady = false;
     this.outsideReady = false;
     this.modsReady = false;
+    this.windowsReady = false;
     this.bindReady = false;
     this.stewardReady = false;
     this.saplingsReady = false;
@@ -1619,6 +1636,21 @@ export class Game {
           console.warn('features/mods is not available:', error);
           if (this.user === user) {
             this.modsReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep the windows set in buildings (stores/.../g).
+        ref(db, 'features/windows'),
+        () => {
+          this.windowsReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('features/windows is not available:', error);
+          if (this.user === user) {
+            this.windowsReady = false;
             this.emit();
           }
         },
