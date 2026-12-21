@@ -1887,6 +1887,8 @@ export interface WorkshopEffectSpot {
   door?: number;
   yard?: number;
   ovens?: number;
+  /** The middles of the cells round it with millstones or ovens built out of doors (see drawRound). */
+  round?: [number, number][];
 }
 
 function drawMillSails(ctx: CanvasRenderingContext2D, cx: number, cy: number, u: number, line: number, turn: number, size = 1): void {
@@ -1973,6 +1975,8 @@ export function drawWorkshopEffects(
         // A tower with sails over each millstone, or one over its block.
         if (m.ovens) millstoneSpots(m.x, m.y, m.w ?? 1, m.ovens, u).forEach(([sx, sy], k) => drawMillSails(ctx, sx, sy, u, line, turn + k * 0.5, MILLSTONE_SAILS));
         else drawMillSails(ctx, p.cx, p.cy, u, line, turn, p.radius / (0.6 * u));
+        // Those of the small towers built round it.
+        (m.round ?? []).forEach(([sx, sy], k) => drawMillSails(ctx, sx, sy, u, line, turn + (k + 1) * 0.7, MILLSTONE_SAILS));
         ctx.restore();
       } else if (m.working) {
         // Each oven glows (roof off), or smoke goes up each chimney.
@@ -1983,6 +1987,15 @@ export function drawWorkshopEffects(
             ctx.fillStyle = `rgba(255, 198, 66, ${pulse.toFixed(3)})`;
             roundRectFill(ctx, ox - 0.11 * u, oy - 0.05 * u, 0.22 * u, 0.1 * u, 0.05 * u);
           } else drawBakerySmoke(ctx, ox, oy, u, time, m.phase + k * 1.7);
+        });
+        // The ovens out of doors: fire in the mouth and smoke from the chimney, roofs or not.
+        (m.round ?? []).forEach(([ox, oy], k) => {
+          const pulse = 0.55 + 0.35 * Math.sin(time * 7 + m.phase * 6 + k + 3);
+          ctx.fillStyle = `rgba(255, 168, 56, ${pulse.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(ox + OUTDOOR_MOUTH[0] * u, oy + OUTDOOR_MOUTH[1] * u, 0.07 * u, 0.05 * u, 0, Math.PI, 0);
+          ctx.fill();
+          drawBakerySmoke(ctx, ox + OUTDOOR_CHIMNEY[0] * u, oy + (OUTDOOR_CHIMNEY[1] - 0.06) * u, u, time, m.phase + (k + 3) * 1.7);
         });
       }
       continue;
@@ -2290,6 +2303,245 @@ export function drawWorkshops(
  * from the biggest block of the rest; a bakery has its oven there, the
  * chimney on the roof over it.
  */
+/** A mill's round tower over a millstone, its south side in shadow, under its cone roof (or `open`, its millstone showing). */
+function millTower(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, st: BuildStyle | null, open: boolean, u: number, line: number): void {
+  ctx.fillStyle = st?.edge ?? '#6d6c66';
+  ctx.beginPath();
+  ctx.arc(cx, cy + 0.08 * u, r, 0, Math.PI * 2);
+  ctx.fill();
+  if (open) {
+    ctx.fillStyle = st?.wall ?? '#8f8c83';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = st?.floor ?? '#e9e1cf';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 0.06 * u, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#b3aea6';
+    ctx.strokeStyle = '#625d57';
+    ctx.lineWidth = line;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (st) coneRoof(ctx, cx, cy, r, st, u);
+  else {
+    const roof = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, 0.02 * u, cx, cy, r);
+    roof.addColorStop(0, '#8a6a52');
+    roof.addColorStop(1, '#4f3a2b');
+    ctx.fillStyle = roof;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#f4efe6';
+    ctx.lineWidth = Math.max(1, 0.04 * u);
+    ctx.stroke();
+  }
+}
+
+/** Where the chimney of an oven built out of doors stands (see drawRound), from the middle of its cell, in cells. */
+const OUTDOOR_CHIMNEY: [number, number] = [0.16, -0.22];
+/** Where the mouth of an oven built out of doors is, from the middle of its cell, in cells: on its south side, its baker in front. */
+const OUTDOOR_MOUTH: [number, number] = [0, 0.1];
+
+/**
+ * What working buildings have built right round them, outside their walls
+ * (see outsideOf in stores.ts), each building with the masks of the cells
+ * round it: `spots`, its work places, and a farm's `pens`; `water` the
+ * cells round a pier that are open water. Its north-west corner (x, y) as
+ * for the building itself.
+ */
+export interface RoundSpot {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  kind: string;
+  spots: number;
+  pens: number;
+  water: number;
+  material: number;
+  shore?: number;
+}
+
+/** A mask of the cells round a building (see ringOf in stores.ts) as one of the cells of the building and those round it, w + 2 across. */
+function ringFrame(w: number, h: number, mask: number): number {
+  let out = 0;
+  let k = 0;
+  for (let r = -1; r <= h; r++)
+    for (let c = -1; c <= w; c++) {
+      if (r >= 0 && c >= 0 && r < h && c < w) continue;
+      if (mask & (1 << k)) out |= 1 << ((r + 1) * (w + 2) + c + 1);
+      k++;
+    }
+  return out;
+}
+
+/** Where on screen the cells of a mask of those round a building are (see ringOf in stores.ts): the middle of each. */
+export function roundCentres(x: number, y: number, w: number, h: number, mask: number, u: number): [number, number][] {
+  const out: [number, number][] = [];
+  const frame = ringFrame(w, h, mask);
+  for (let k = 0; k < (w + 2) * (h + 2); k++) if (frame & (1 << k)) out.push([x + ((k % (w + 2)) - 0.5) * u, y + (Math.floor(k / (w + 2)) - 0.5) * u]);
+  return out;
+}
+
+/**
+ * Draws what working buildings built round them (see RoundSpot): a farm's
+ * threshing floors and fenced pens, a sawmill's sawhorses, a fisher's
+ * bench on the bank or a boat on the water by a pier, a mill's own small
+ * tower with sails over each millstone, and a bakery's clay oven out of
+ * doors under its little chimney. Sails turn and smoke rises on the top
+ * layer (see drawWorkshopEffects) unless `still`.
+ */
+export function drawRound(ctx: CanvasRenderingContext2D, all: RoundSpot[], cell: number, scale: number, open: boolean, still: boolean): void {
+  if (!all.length) return;
+  const u = cell;
+  const far = cell < 10 * scale;
+  const line = Math.max(1, 0.025 * u);
+  for (const m of all) {
+    const fw = m.w + 2;
+    const fh = m.h + 2;
+    const fx = m.x - u;
+    const fy = m.y - u;
+    if (m.kind === 'farm') {
+      if (m.pens) drawPens(ctx, fx, fy, fw, fh, ringFrame(m.w, m.h, m.pens), u, far);
+      if (m.spots) drawWorkSpots(ctx, 'farm', fx, fy, fw, fh, ringFrame(m.w, m.h, m.spots), u, far);
+    } else if (m.kind === 'sawmill') {
+      if (m.spots) drawWorkSpots(ctx, 'sawmill', fx, fy, fw, fh, ringFrame(m.w, m.h, m.spots), u, far);
+    } else if (m.kind === 'port') {
+      const land = m.spots & ~m.water;
+      if (land) drawWorkSpots(ctx, 'port', fx, fy, fw, fh, ringFrame(m.w, m.h, land), u, far, m.shore ?? 2);
+      for (const [cx, cy] of roundCentres(m.x, m.y, m.w, m.h, m.spots & m.water, u)) drawBoat(ctx, cx, cy, m.shore ?? 2, u, far);
+    } else if (m.kind === 'mill') {
+      const st = styleOfMaterial(m.material);
+      roundCentres(m.x, m.y, m.w, m.h, m.spots, u).forEach(([cx, cy], k) => {
+        if (far) {
+          ctx.fillStyle = st?.far ?? '#a9a69c';
+          ctx.beginPath();
+          ctx.arc(cx, cy, MILLSTONE_TOWER * u, 0, Math.PI * 2);
+          ctx.fill();
+          return;
+        }
+        millTower(ctx, cx, cy, MILLSTONE_TOWER * u, st, open, u, line);
+        if (still) drawMillSails(ctx, cx, cy, u, line, 0.4 + k * 0.5, MILLSTONE_SAILS);
+      });
+    } else if (m.kind === 'bakery') {
+      for (const [cx, cy] of roundCentres(m.x, m.y, m.w, m.h, m.spots, u)) outdoorOven(ctx, cx, cy, u, far, line);
+    }
+  }
+}
+
+/** A clay oven out of doors, in the middle of its cell at (cx, cy): on a stone footing, its mouth to the south, a little brick chimney at the back. */
+function outdoorOven(ctx: CanvasRenderingContext2D, cx: number, cy: number, u: number, far: boolean, line: number): void {
+  // Trodden ground round it.
+  ctx.fillStyle = 'rgba(160, 128, 88, 0.55)';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 0.06 * u, 0.44 * u, 0.4 * u, 0, 0, Math.PI * 2);
+  ctx.fill();
+  if (far) {
+    ctx.fillStyle = '#b5673e';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 0.26 * u, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+  // The footing of stones.
+  ctx.fillStyle = '#8b8780';
+  ctx.strokeStyle = '#5f5b55';
+  ctx.lineWidth = line;
+  ctx.beginPath();
+  roundRect(ctx, cx - 0.32 * u, cy - 0.22 * u, 0.64 * u, 0.5 * u, 0.1 * u);
+  ctx.fill();
+  ctx.stroke();
+  // The dome of clay, lit from the north-west.
+  const dome = ctx.createRadialGradient(cx - 0.08 * u, cy - 0.1 * u, 0.02 * u, cx, cy, 0.28 * u);
+  dome.addColorStop(0, '#d98a5c');
+  dome.addColorStop(1, '#9c5230');
+  ctx.fillStyle = dome;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy - 0.01 * u, 0.26 * u, 0.22 * u, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#6e3a22';
+  ctx.stroke();
+  // Its mouth.
+  const [mx, my] = OUTDOOR_MOUTH;
+  ctx.fillStyle = '#3a2418';
+  ctx.beginPath();
+  ctx.ellipse(cx + mx * u, cy + my * u, 0.1 * u, 0.07 * u, 0, Math.PI, 0);
+  ctx.fill();
+  // The chimney at the back.
+  const [chx, chy] = OUTDOOR_CHIMNEY;
+  ctx.fillStyle = '#8f3d28';
+  ctx.fillRect(cx + (chx - 0.05) * u, cy + (chy - 0.1) * u, 0.1 * u, 0.14 * u);
+  ctx.strokeStyle = '#f4efe6';
+  ctx.strokeRect(cx + (chx - 0.05) * u, cy + (chy - 0.1) * u, 0.1 * u, 0.14 * u);
+  // Split logs stacked beside it.
+  ctx.fillStyle = '#8a5a32';
+  for (let k = 0; k < 3; k++) {
+    ctx.beginPath();
+    ctx.arc(cx - 0.34 * u + (k % 2) * 0.07 * u, cy + 0.3 * u - Math.floor(k / 2) * 0.06 * u, 0.04 * u, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** A rowing boat on the water by a pier, in the middle of its cell at (cx, cy), pointing away from the shore (side `shore`), a rod out over its side. */
+function drawBoat(ctx: CanvasRenderingContext2D, cx: number, cy: number, shore: number, u: number, far: boolean): void {
+  const [ox, oy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][shore % 4];
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(Math.atan2(oy, ox));
+  // Ripples round it.
+  ctx.strokeStyle = 'rgba(235, 245, 250, 0.5)';
+  ctx.lineWidth = Math.max(1, 0.02 * u);
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 0.42 * u, 0.2 * u, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  // The hull, pointed at the bow.
+  ctx.fillStyle = '#7a4e2c';
+  ctx.beginPath();
+  ctx.moveTo(0.34 * u, 0);
+  ctx.quadraticCurveTo(0.12 * u, -0.17 * u, -0.28 * u, -0.13 * u);
+  ctx.lineTo(-0.28 * u, 0.13 * u);
+  ctx.quadraticCurveTo(0.12 * u, 0.17 * u, 0.34 * u, 0);
+  ctx.closePath();
+  ctx.fill();
+  if (!far) {
+    ctx.strokeStyle = '#4a2f1a';
+    ctx.lineWidth = Math.max(1, 0.025 * u);
+    ctx.stroke();
+    // Inside it, and a seat across.
+    ctx.fillStyle = '#a77b4c';
+    ctx.beginPath();
+    ctx.moveTo(0.26 * u, 0);
+    ctx.quadraticCurveTo(0.1 * u, -0.11 * u, -0.22 * u, -0.08 * u);
+    ctx.lineTo(-0.22 * u, 0.08 * u);
+    ctx.quadraticCurveTo(0.1 * u, 0.11 * u, 0.26 * u, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#5c3b22';
+    ctx.fillRect(0.04 * u, -0.1 * u, 0.05 * u, 0.2 * u);
+    // The rod over the side, its line and float.
+    ctx.strokeStyle = '#5c3b22';
+    ctx.lineWidth = Math.max(1, 0.022 * u);
+    ctx.beginPath();
+    ctx.moveTo(-0.08 * u, 0.04 * u);
+    ctx.lineTo(0.12 * u, 0.42 * u);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(240, 240, 240, 0.8)';
+    ctx.lineWidth = Math.max(1, 0.012 * u);
+    ctx.beginPath();
+    ctx.moveTo(0.12 * u, 0.42 * u);
+    ctx.lineTo(0.16 * u, 0.5 * u);
+    ctx.stroke();
+    ctx.fillStyle = '#d8402f';
+    ctx.beginPath();
+    ctx.arc(0.16 * u, 0.5 * u, 0.03 * u, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: number, scale: number, open: boolean, time: number, cold: boolean, skipEffects: boolean): void {
   const mill = m.kind === 'mill';
   const far = u < 10 * scale;
@@ -2346,40 +2598,7 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
     // A tower over each millstone marked, or one over its block.
     const towers: [number, number, number][] = m.ovens ? millstoneSpots(m.x, m.y, m.w, m.ovens, u).map(([sx, sy]) => [sx, sy, MILLSTONE_TOWER * u]) : [[p.cx, p.cy, p.radius]];
     for (const [cx, cy, r] of towers) {
-      // The tower, its south side in shadow, under its cone roof (or open, its millstones showing).
-      ctx.fillStyle = st?.edge ?? '#6d6c66';
-      ctx.beginPath();
-      ctx.arc(cx, cy + 0.08 * u, r, 0, Math.PI * 2);
-      ctx.fill();
-      if (open) {
-        ctx.fillStyle = st?.wall ?? '#8f8c83';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = st?.floor ?? '#e9e1cf';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r - 0.06 * u, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#b3aea6';
-        ctx.strokeStyle = '#625d57';
-        ctx.lineWidth = line;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * 0.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      } else if (st) coneRoof(ctx, cx, cy, r, st, u);
-      else {
-        const roof = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, 0.02 * u, cx, cy, r);
-        roof.addColorStop(0, '#8a6a52');
-        roof.addColorStop(1, '#4f3a2b');
-        ctx.fillStyle = roof;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#f4efe6';
-        ctx.lineWidth = Math.max(1, 0.04 * u);
-        ctx.stroke();
-      }
+      millTower(ctx, cx, cy, r, st, open, u, line);
       if (!skipEffects) drawMillSails(ctx, cx, cy, u, line, time * 0.6 + 0.4, m.ovens ? MILLSTONE_SAILS : r / (0.6 * u));
     }
   } else {

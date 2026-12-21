@@ -168,6 +168,8 @@ export class Stock {
   private readonly outBy = new Uint8Array(ZONE_CELLS * KINDS);
   /** Per cell: NO_GROUND, OPEN_GROUND, STORE_GROUND or SITE_GROUND. */
   readonly ground = new Uint8Array(ZONE_CELLS);
+  /** Per cell, 1 where it is kept clear (see lay): in front of a door, or under what a working building built round it. */
+  readonly kept = new Uint8Array(ZONE_CELLS);
   /** Per cell of a building site: the kind of thing its builders bring there, WOOD for a log of any wood (0: not a site's cell). */
   readonly want = new Uint8Array(ZONE_CELLS);
   /** The ground as the zones make it, building sites aside. */
@@ -178,6 +180,7 @@ export class Stock {
    * flat land by index) and the doors to keep clear.
    */
   lay(zones: ZoneGrid | null, flat: (i: number) => boolean, doors: Iterable<number>): void {
+    this.kept.fill(0);
     for (let i = 0; i < ZONE_CELLS; i++) {
       const zone = zones ? zones[i] : 0;
       const [dc, dr] = cellAt(i);
@@ -192,7 +195,11 @@ export class Stock {
         for (let k = 1; k < this.counts[i]; k++) this.joinPile(i, k);
       }
     }
-    for (const i of doors) if (i >= 0) this.ground[i] = NO_GROUND;
+    for (const i of doors) {
+      if (i < 0) continue;
+      this.ground[i] = NO_GROUND;
+      this.kept[i] = 1;
+    }
     // A mill's or a bakery's store, on its own cells.
     for (let i = 0; i < ZONE_CELLS; i++) if (this.yardOwner[i] >= 0 && zones && zones[i] !== 0) this.ground[i] = WORK_GROUND;
     this.bare.set(this.ground);

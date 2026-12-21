@@ -45,7 +45,8 @@ import { costOf } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, GATHERED, isOut, REACH_CELLS, reachAt, reachOf, SAPLINGS_MARK, UNBUILD } from './gather';
 import { doorNear } from './buildings';
-import { cellCount, hasInside, inputBindsOf, type InputBind, newStoreId, outBindsOf, ownsInputSlots, spotsInOvens, workSpotsOf, pensOf, quotaCells, sameInputBind, slotsOf, storeCells, storeIds, type StoreData } from './stores';
+import { cellCount, hasInside, inputBindsOf, type InputBind, newStoreId, outBindsOf, outsideCells, outsideOf, ownsInputSlots, ringCells, ringOf, spotCount, spotsInOvens, workSpotsOf, pensOf, quotaCells, sameInputBind, slotsOf, storeCells, storeIds, type StoreData } from './stores';
+import { doorCells } from './stock';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, builtRoads, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
 import { type Hall, type MapLookup, hallAt, inLand, landMask, ownerOf, placementProblem, wrapDx } from './territory';
@@ -167,9 +168,9 @@ type Inner = 'spots' | 'pens' | 'door';
  */
 const SPOTS: Record<string, { one: string; many: string; note: string; becomes: string; worker: string; workers: string }> = {
   mill: { one: 'Жорна', many: 'Жорна', note: 'Біля кожних мірошник, над ними вежа з лопатями.', becomes: 'стануть жорна', worker: 'мірошник', workers: 'мірошників' },
-  bakery: { one: 'Піч', many: 'Печі', note: 'Біля кожної пекар, над нею на даху димар.', becomes: 'стане піч', worker: 'пекар', workers: 'пекарів' },
+  bakery: { one: 'Піч', many: 'Печі', note: 'Біля кожної пекар, над нею димар.', becomes: 'стане піч', worker: 'пекар', workers: 'пекарів' },
   farm: { one: 'Тік', many: 'Токи', note: 'Утоптаний майданчик із ціпом: на кожному між роботою в полі молотить снопи один хлібороб.', becomes: 'буде тік', worker: 'хлібороб', workers: 'хліборобів' },
-  port: { one: 'Місце рибалки', many: 'Місця рибалок', note: 'Лава з вудкою й відром на краю пірса: на кожному рибалить один рибалка.', becomes: 'сяде рибалка', worker: 'рибалка', workers: 'рибалок' },
+  port: { one: 'Місце рибалки', many: 'Місця рибалок', note: 'Лава з вудкою й відром на краю пірса чи човен поряд: на кожному рибалить один рибалка.', becomes: 'сяде рибалка', worker: 'рибалка', workers: 'рибалок' },
   sawmill: { one: 'Козли', many: 'Козли', note: 'Козли з колодою і пилкою: біля кожних один пильщик.', becomes: 'стануть козли', worker: 'пильщик', workers: 'пильщиків' },
 };
 /** The sides a door can be on, as the door button says them (in the order of DOORS). */
@@ -2440,13 +2441,13 @@ export class GameUi {
   }
 
   /** The building something is being built in, its work places (`spots`), a farm's pens, and what is being built. */
-  private yardBuilding(): { hall: Hall; b: Building; spots: number; pens: number; marking: Inner } | null {
+  private yardBuilding(): { hall: Hall; b: Building; spots: number; pens: number; outside: { spots: number; pens: number }; marking: Inner } | null {
     const pick = this.yardOf;
     const hall = pick && this.game.halls.get(pick.key);
     const b = hall ? this.buildingOf(hall, pick.anchor) : null;
     if (!hall || !b || !hasInside(b) || b.planned) return null;
     const stores = this.game.storesOf(hall);
-    return { hall, b, spots: workSpotsOf(b, stores), pens: pensOf(b, stores?.ovens), marking: pick.marking };
+    return { hall, b, spots: workSpotsOf(b, stores), pens: pensOf(b, stores?.ovens), outside: outsideOf(b, stores), marking: pick.marking };
   }
 
   /** What is being built, to show on the map: the cells it takes (for the door, the building alone). */
@@ -2455,7 +2456,8 @@ export class GameUi {
     if (!it) return null;
     const { hall, b, marking } = it;
     const mask = marking === 'door' ? 0 : marking === 'pens' ? it.pens : it.spots;
-    const cells = b.cells.filter((_, k) => mask & (1 << k)).map((i) => zoneCell(hall, i));
+    const round = marking === 'door' ? 0 : marking === 'pens' ? it.outside.pens : it.outside.spots;
+    const cells = [...b.cells.filter((_, k) => mask & (1 << k)), ...ringCells(b, round)].map((i) => zoneCell(hall, i));
     const color = marking === 'pens' ? PEN_COLOR : marking === 'door' ? DOOR_COLOR : OVEN_COLOR;
     return { cells, color, building: { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h } };
   }
@@ -2472,7 +2474,15 @@ export class GameUi {
     const k = b.cells.indexOf(zoneIndex(hall, cell.col, cell.row));
     const name = WORK_OF[b.kind] ?? 'будівлі';
     if (k < 0) {
-      this.toast(`Натискайте на клітинки самого ${name}: там ${marking === 'pens' ? 'буде загін' : (SPOTS[b.kind]?.becomes ?? 'буде робоче місце')}.`, true);
+      // Right round it, outside its walls.
+      const dc = wrapDx(cell.col - (hall.col + b.dc));
+      const dr = cell.row - (hall.row + b.dr);
+      const ring = ringOf(b.w, b.h).findIndex(([c, r]) => c === dc && r === dr);
+      if (ring < 0) {
+        this.toast(`Натискайте на клітинки ${name} або на землю щільно поряд: там ${marking === 'pens' ? 'буде загін' : (SPOTS[b.kind]?.becomes ?? 'буде робоче місце')}.`, true);
+        return;
+      }
+      this.roundTap(it, ring, zoneIndex(hall, cell.col, cell.row), cell);
       return;
     }
     const all = (1 << b.cells.length) - 1;
@@ -2492,7 +2502,7 @@ export class GameUi {
       this.toast(`Хоч одна клітинка ${name} лишається для стайні.`, true);
       return;
     }
-    this.game.setInside(hall, b, spots, pens).then(
+    this.game.setInside(hall, b, spots, pens, it.outside).then(
       () => {
         this.updateBanner();
         this.view.refresh();
@@ -2502,6 +2512,72 @@ export class GameUi {
         this.toast(`Сервер не зберіг: ${innerName(b, marking).toLowerCase()}. Правила бази ще не оновлено.`, true);
       },
     );
+  }
+
+  /**
+   * A tap on a cell right round a working building while building in it
+   * (see yardTap): what is being built goes there, outside its walls, or
+   * comes away. Only on open ground of the country with nothing on it
+   * (a pier's on open water too), not in front of a door and not where
+   * something of another building stands.
+   */
+  private roundTap(it: NonNullable<ReturnType<GameUi['yardBuilding']>>, ring: number, i: number, cell: Cell): void {
+    const { hall, b, marking } = it;
+    const name = WORK_OF[b.kind] ?? 'будівлі';
+    if (!this.game.outsideReady) {
+      this.toast(`Поряд із будівлею поки не збудувати: сервер гри ще не оновлено. Ставте всередині ${name}.`, true);
+      return;
+    }
+    const bit = 1 << ring;
+    let { spots, pens } = it.outside;
+    const pen = marking === 'pens';
+    const there = (pen ? pens : spots) & bit;
+    if (!there) {
+      const problem = this.roundProblem(hall, b, i, cell);
+      if (problem) {
+        this.toast(problem, true);
+        return;
+      }
+    }
+    // A work place and a pen do not share a cell: the one there gives way.
+    if (pen) {
+      pens ^= bit;
+      if (pens & bit) spots &= ~bit;
+    } else {
+      spots ^= bit;
+      if (spots & bit) pens &= ~bit;
+    }
+    this.game.setInside(hall, b, it.spots, it.pens, { spots, pens }).then(
+      () => {
+        this.updateBanner();
+        this.view.refresh();
+      },
+      (error) => {
+        console.error(error);
+        this.toast(`Сервер не зберіг: ${innerName(b, marking).toLowerCase()}. Правила бази ще не оновлено.`, true);
+      },
+    );
+  }
+
+  /** Why nothing can be built on a cell right round a working building (see roundTap), or null when it can. */
+  private roundProblem(hall: Hall, b: Building, i: number, cell: Cell): string | null {
+    const grid = this.game.zonesOf(hall);
+    if (i < 0 || !grid) return 'Тут уже не ваша земля.';
+    if (grid[i] !== 0) return 'Тут уже щось є: ставте на вільну землю поряд.';
+    const water = this.lookup.code(cell.col, cell.row) === 0;
+    if (b.kind === 'port' ? !inLand(hall, cell.col, cell.row) || (!water && !zoneable(hall, cell.col, cell.row, this.lookup.code)) : !zoneable(hall, cell.col, cell.row, this.lookup.code))
+      return b.kind === 'port' ? 'Тут не ваша вода й не рівна земля.' : 'Тут не рівна земля вашої країни.';
+    const town = this.townOf(hall);
+    if (town && town.treesAt(i) > 0) return 'Тут ростуть дерева: спершу позначте їх для видобутку, хай зрубають.';
+    if (town && town.rocksAt(i) > 0) return 'Тут лежить каміння: спершу позначте його для видобутку.';
+    const layout = layoutOf(grid);
+    if (doorCells(layout, -1).includes(i)) return 'Тут вхід: перед дверима лишається вільно.';
+    const others = outsideCells(
+      layout.buildings.filter((o) => o.anchor !== b.anchor),
+      this.game.storesOf(hall),
+    );
+    if (others.includes(i)) return 'Тут уже стоїть те, що збудовано біля іншої будівлі.';
+    return null;
   }
 
   /** A tap while the door of a building of any size is being moved: it goes by the wall nearest the tap, at the cell tapped or between two. */
@@ -2543,11 +2619,13 @@ export class GameUi {
       `<span class="job-icon" aria-hidden="true">${icon}</span>` +
       `<span class="post-name">${name}<small>${note}</small></span><span></span>` +
       `<span class="post-count">${count}</span></button>`;
-    const rows = [`<div class="place-row"><div class="place-text"><strong>Що збудувати?</strong><span>Оберіть, тоді натискайте на клітинки ${WORK_OF[b.kind] ?? 'будівлі'} на мапі.</span></div></div>`];
+    const where = this.game.outsideReady ? `на клітинки ${WORK_OF[b.kind] ?? 'будівлі'} або на вільну землю щільно поряд` : `на клітинки ${WORK_OF[b.kind] ?? 'будівлі'}`;
+    const rows = [`<div class="place-row"><div class="place-text"><strong>Що збудувати?</strong><span>Оберіть, тоді натискайте ${where} на мапі.</span></div></div>`];
     const spot = SPOTS[b.kind];
     const ready = spotsInOvens(b) ? this.game.ovensReady : this.game.worksReady;
-    if (spot && ready) rows.push(choice('mark-spots', OVEN_COLOR, this.spotIcon(b), spot.one, spot.note, String(cellCount(workSpotsOf(b, stores)))));
-    if (b.kind === 'farm' && this.game.ovensReady) rows.push(choice('mark-pens', PEN_COLOR, PEN_ICON, 'Загін для тварин', 'Огороджене місце з коритом, по клітинці на загін.', String(cellCount(pensOf(b, stores?.ovens)))));
+    const round = outsideOf(b, stores);
+    if (spot && ready) rows.push(choice('mark-spots', OVEN_COLOR, this.spotIcon(b), spot.one, spot.note, String(spotCount(b, stores))));
+    if (b.kind === 'farm' && this.game.ovensReady) rows.push(choice('mark-pens', PEN_COLOR, PEN_ICON, 'Загін для тварин', 'Огороджене місце з коритом, по клітинці на загін.', String(cellCount(pensOf(b, stores?.ovens)) + cellCount(round.pens))));
     if (b.door !== undefined) rows.push(choice('mark-door', DOOR_COLOR, DOOR_ARROWS[b.door], 'Вхід', `Зараз: ${DOOR_SIDES[b.door]}. Натисніть на клітинку біля стіни або між двома.`, DOOR_ARROWS[b.door]));
     rows.push('<div class="place-actions"><button type="button" class="button secondary place-action" data-act="build-back">Назад</button></div>');
     return rows;
@@ -2561,17 +2639,17 @@ export class GameUi {
   /** The window's row about a working building's work places: a worker at each (an oven, millstones, a threshing floor, a fishing place, a sawhorse). */
   private spotsRow(hall: Hall, b: Building): string {
     const stores = this.game.storesOf(hall);
-    const n = cellCount(workSpotsOf(b, stores));
+    const n = spotCount(b, stores);
     const spot = SPOTS[b.kind];
-    const pens = cellCount(pensOf(b, stores?.ovens));
+    const pens = cellCount(pensOf(b, stores?.ovens)) + cellCount(outsideOf(b, stores).pens);
     const door = b.door !== undefined ? ` Вхід: ${DOOR_SIDES[b.door]}.` : '';
     const text = n
       ? `${spot.many}: ${n}. ${spot.note} Робітників тут стільки, скільки робочих місць.`
-      : `Робочих місць не збудовано: працюють до ${SLOTS} ${spot.workers}, як раніше. «Будувати» ставить їх усередині: ${spot.note.charAt(0).toLowerCase()}${spot.note.slice(1)}`;
+      : `Робочих місць не збудовано: працюють до ${SLOTS} ${spot.workers}, як раніше. «Будувати» ставить їх усередині${this.game.outsideReady ? ' або поряд надворі' : ''}: ${spot.note.charAt(0).toLowerCase()}${spot.note.slice(1)}`;
     const more = b.kind === 'farm' ? ` ${pens ? `Загонів для тварин: ${pens}.` : 'Загонів для тварин немає.'}` : '';
     return (
       `<div class="place-row"><span class="job-icon" style="--job:${OVEN_COLOR}" aria-hidden="true">${this.spotIcon(b)}</span>` +
-      `<div class="place-text"><strong>Усередині</strong><span>${text}${more}${door} ${b.kind === 'farm' ? 'Снопи' : 'Зроблене'} транспортувальники відносять на прив'язаний склад.</span></div></div>`
+      `<div class="place-text"><strong>Робочі місця</strong><span>${text}${more}${door} ${b.kind === 'farm' ? 'Снопи' : 'Зроблене'} транспортувальники відносять на прив'язаний склад.</span></div></div>`
     );
   }
 
@@ -3762,6 +3840,7 @@ export class GameUi {
         stores: this.storeIdsOf(hall),
         ovens: game.storesOf(hall)?.ovens ?? null,
         yards: game.storesOf(hall)?.yards ?? null,
+        outside: game.storesOf(hall)?.outside ?? null,
         doors: game.storesOf(hall)?.doors ?? null,
         gather: hall.uid === uid ? game.gatherOf(hall) : null,
         ways: game.waysOf(hall),
@@ -3838,6 +3917,7 @@ export class GameUi {
       stores: this.storeIdsOf(ruin),
       ovens: game.storesOf(ruin)?.ovens ?? null,
       yards: game.storesOf(ruin)?.yards ?? null,
+      outside: game.storesOf(ruin)?.outside ?? null,
       doors: game.storesOf(ruin)?.doors ?? null,
       gather: null,
       ways: game.waysOf(ruin),
@@ -3912,10 +3992,12 @@ export class GameUi {
       if (it?.marking === 'door') {
         text = `Вхід: натисніть на клітинку ${name} біля стіни, де він буде, або між двома клітинками (зараз: ${DOOR_SIDES[it.b.door ?? 2]} ${DOOR_ARROWS[it.b.door ?? 2]}).`;
       } else if (it?.marking === 'pens') {
-        text = `Загін для тварин: натискайте на клітинки ферми, щоб огородити там загін (зараз ${cellCount(it.pens)}). Натисніть ще раз, щоб прибрати. Хоч одна клітинка лишається для стайні.`;
+        const near = this.game.outsideReady ? ' або на вільну землю щільно поряд' : '';
+        text = `Загін для тварин: натискайте на клітинки ферми${near}, щоб огородити там загін (зараз ${cellCount(it.pens) + cellCount(it.outside.pens)}). Натисніть ще раз, щоб прибрати. Хоч одна клітинка ферми лишається для стайні.`;
       } else if (it) {
         const spot = SPOTS[it.b.kind];
-        text = `${spot.many}: натискайте на клітинки ${name}, там ${spot.becomes} (зараз ${cellCount(it.spots)}). ${spot.note} Робітників буде стільки, скільки робочих місць. Натисніть ще раз, щоб прибрати.`;
+        const near = this.game.outsideReady ? ` або на вільну землю щільно поряд (${it.b.kind === 'port' ? 'на воді там буде човен' : 'надворі'})` : '';
+        text = `${spot.many}: натискайте на клітинки ${name}${near}, там ${spot.becomes} (зараз ${cellCount(it.spots) + cellCount(it.outside.spots)}). ${spot.note} Робітників буде стільки, скільки робочих місць. Натисніть ще раз, щоб прибрати.`;
       }
     } else if (this.zoneMode === GATHER_MODE) {
       text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами, камінням, дикою пшеницею і речами, що лишилися у ваших руїнах. Кожну робітники без робочої будівлі добудуть повністю: спершу заберуть речі з руїн, тоді усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
