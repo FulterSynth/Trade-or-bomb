@@ -5,6 +5,7 @@ import { wrapDx } from './territory';
 import { windowsOf, type WindowPlan } from './windows';
 import type { ForestHall, TreeLayer } from './forest';
 import { Trees3D } from './trees3d';
+import { textureOf, skinned, markCurved, type Skin } from './textures3d';
 
 // The world in 3D: buildings, trees, boulders and people stand on the flat
 // map (drawn by renderer.ts on the canvas under this one) as solid shapes,
@@ -110,46 +111,55 @@ const LOAD_COLORS: Record<number, string> = {
 };
 
 /** Walls, roofs and doors of each look of home (colours as in art.ts). */
-const HOME_LOOKS: Record<number, { wall: string; roof: string; door: string; roofKind: RoofKind; glass: string }> = {
-  1: { wall: '#e9d8b4', roof: '#d9a957', door: '#4a3020', roofKind: 'hip', glass: '#3d4f5e' },
-  2: { wall: '#ddb07a', roof: '#e2b77d', door: '#6b4423', roofKind: 'flat', glass: '#3a2c22' },
-  3: { wall: '#cfe6f3', roof: '#e4f3fb', door: '#4f7389', roofKind: 'dome', glass: '#7fb3d0' },
-  4: { wall: '#7a4c2c', roof: '#d9a957', door: '#3a2414', roofKind: 'hip', glass: '#2f3b45' },
-  5: { wall: '#b98050', roof: '#a2603a', door: '#4a2c18', roofKind: 'gable', glass: '#33424f' },
-  6: { wall: '#cdb487', roof: '#a9b862', door: '#5c4630', roofKind: 'steep', glass: '#3a3226' },
-  7: { wall: '#a8a39a', roof: '#76838f', door: '#3e3a36', roofKind: 'gable', glass: '#33414d' },
+const HOME_LOOKS: Record<number, { wall: string; roof: string; door: string; roofKind: RoofKind; glass: string } & Skins> = {
+  1: { wall: '#e9d8b4', roof: '#d9a957', door: '#4a3020', roofKind: 'hip', glass: '#3d4f5e', walls: 'plaster', top: 'thatch' },
+  2: { wall: '#ddb07a', roof: '#e2b77d', door: '#6b4423', roofKind: 'flat', glass: '#3a2c22', walls: 'ashlar', top: 'clay' },
+  3: { wall: '#cfe6f3', roof: '#e4f3fb', door: '#4f7389', roofKind: 'dome', glass: '#7fb3d0', walls: 'ice', top: 'snow' },
+  4: { wall: '#7a4c2c', roof: '#d9a957', door: '#3a2414', roofKind: 'hip', glass: '#2f3b45', walls: 'logs', top: 'thatch' },
+  5: { wall: '#b98050', roof: '#a2603a', door: '#4a2c18', roofKind: 'gable', glass: '#33424f', walls: 'logs', top: 'shingles' },
+  6: { wall: '#cdb487', roof: '#a9b862', door: '#5c4630', roofKind: 'steep', glass: '#3a3226', walls: 'poles', top: 'fronds' },
+  7: { wall: '#a8a39a', roof: '#76838f', door: '#3e3a36', roofKind: 'gable', glass: '#33414d', walls: 'stone', top: 'slate' },
 };
 
+/** What walls and roof are made of (textures3d.ts). */
+interface Skins {
+  walls: Skin;
+  top: Skin;
+}
+
 /** Working buildings by material (looks.ts: 1 oak, 2 fir, 3 palm, 4 stone, 5 sandstone): walls, roof. */
-const MATERIAL_LOOKS: Record<number, { wall: string; roof: string; roofKind: RoofKind }> = {
-  1: { wall: '#6f4528', roof: '#d9a957', roofKind: 'hip' },
-  2: { wall: '#b77d4b', roof: '#a2603a', roofKind: 'gable' },
-  3: { wall: '#c4aa7a', roof: '#a9b862', roofKind: 'steep' },
-  4: { wall: '#8b8780', roof: '#76838f', roofKind: 'gable' },
-  5: { wall: '#cf9a5f', roof: '#e2b77d', roofKind: 'flat' },
+const MATERIAL_LOOKS: Record<number, { wall: string; roof: string; roofKind: RoofKind } & Skins> = {
+  1: { wall: '#6f4528', roof: '#d9a957', roofKind: 'hip', walls: 'logs', top: 'thatch' },
+  2: { wall: '#b77d4b', roof: '#a2603a', roofKind: 'gable', walls: 'logs', top: 'shingles' },
+  3: { wall: '#c4aa7a', roof: '#a9b862', roofKind: 'steep', walls: 'poles', top: 'fronds' },
+  4: { wall: '#8b8780', roof: '#76838f', roofKind: 'gable', walls: 'stone', top: 'slate' },
+  5: { wall: '#cf9a5f', roof: '#e2b77d', roofKind: 'flat', walls: 'ashlar', top: 'clay' },
 };
 /** And of no material picked, by kind. */
-const KIND_LOOKS: Record<string, { wall: string; roof: string; roofKind: RoofKind }> = {
-  farm: { wall: '#a8443a', roof: '#c8463c', roofKind: 'gable' },
-  sawmill: { wall: '#8a5a34', roof: '#7d5a3c', roofKind: 'gable' },
-  mill: { wall: '#9a978e', roof: '#8a8f96', roofKind: 'gable' },
-  bakery: { wall: '#b4553a', roof: '#c9653e', roofKind: 'gable' },
-  port: { wall: '#5b7f93', roof: '#41657a', roofKind: 'gable' },
+const KIND_LOOKS: Record<string, { wall: string; roof: string; roofKind: RoofKind } & Skins> = {
+  farm: { wall: '#a8443a', roof: '#c8463c', roofKind: 'gable', walls: 'planks', top: 'shingles' },
+  sawmill: { wall: '#8a5a34', roof: '#7d5a3c', roofKind: 'gable', walls: 'planks', top: 'shingles' },
+  mill: { wall: '#9a978e', roof: '#8a8f96', roofKind: 'gable', walls: 'stone', top: 'slate' },
+  bakery: { wall: '#b4553a', roof: '#c9653e', roofKind: 'gable', walls: 'brick', top: 'tiles' },
+  port: { wall: '#5b7f93', roof: '#41657a', roofKind: 'gable', walls: 'planks', top: 'tiles' },
 };
 
 type RoofKind = 'hip' | 'gable' | 'steep' | 'flat' | 'dome';
 
 const SUN = new THREE.Vector3(-0.55, 1, 0.75).normalize();
 
-/** Cached materials, one per colour (and see-through or not). */
+/** Cached materials, one per colour, what it is made of, and see-through or not. */
 class Paints {
   private readonly cache = new Map<string, THREE.Material>();
-  get(color: string | Rgb, alpha = 1): THREE.Material {
+  get(color: string | Rgb, alpha = 1, skin?: Skin): THREE.Material {
     const hex = typeof color === 'string' ? color : css(color);
-    const key = `${hex}/${alpha}`;
+    const key = `${hex}/${alpha}/${skin ?? ''}`;
     let m = this.cache.get(key);
     if (!m) {
-      m = new THREE.MeshLambertMaterial({ color: new THREE.Color(hex), transparent: alpha < 1, opacity: alpha, flatShading: true });
+      const c = new THREE.Color(hex);
+      const tex = skin ? textureOf(skin) : null;
+      if (tex) c.multiplyScalar(tex.gain);
+      m = new THREE.MeshLambertMaterial({ color: c, map: tex?.map ?? null, transparent: alpha < 1, opacity: alpha, flatShading: true });
       this.cache.set(key, m);
     }
     return m;
@@ -228,32 +238,35 @@ function fixNormals(g: THREE.BufferGeometry): void {
   n.needsUpdate = true;
 }
 
-const unitBox = new THREE.BoxGeometry(1, 1, 1);
+const unitBox: THREE.BufferGeometry = new THREE.BoxGeometry(1, 1, 1);
 unitBox.translate(0, 0.5, 0);
 const unitCylinder = new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
 unitCylinder.translate(0, 0.5, 0);
 const unitCone = new THREE.ConeGeometry(0.5, 1, 12);
 unitCone.translate(0, 0.5, 0);
 const unitSphere = new THREE.SphereGeometry(0.5, 12, 8);
+for (const g of [unitCylinder, unitCone, unitSphere]) markCurved(g);
 
 /** Builds the shapes of things, from shared geometry and paints. */
 class Maker {
   constructor(private readonly paints: Paints) {}
 
-  box(parent: THREE.Object3D, color: string | Rgb, x: number, y: number, z: number, w: number, h: number, d: number, alpha = 1): THREE.Mesh {
-    const m = new THREE.Mesh(unitBox, this.paints.get(color, alpha));
+  box(parent: THREE.Object3D, color: string | Rgb, x: number, y: number, z: number, w: number, h: number, d: number, alpha = 1, skin?: Skin): THREE.Mesh {
+    const m = new THREE.Mesh(unitBox, this.paints.get(color, alpha, skin));
     m.position.set(x, y, z);
     m.scale.set(w, h, d);
+    if (skin) m.geometry = skinned(unitBox, m.scale, skin, true);
     m.castShadow = alpha >= 1;
     m.receiveShadow = true;
     parent.add(m);
     return m;
   }
 
-  shape(parent: THREE.Object3D, geo: THREE.BufferGeometry, color: string | Rgb, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1, alpha = 1): THREE.Mesh {
-    const m = new THREE.Mesh(geo, this.paints.get(color, alpha));
+  shape(parent: THREE.Object3D, geo: THREE.BufferGeometry, color: string | Rgb, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1, alpha = 1, skin?: Skin): THREE.Mesh {
+    const m = new THREE.Mesh(geo, this.paints.get(color, alpha, skin));
     m.position.set(x, y, z);
     m.scale.set(sx, sy, sz);
+    if (skin) m.geometry = skinned(geo, m.scale, skin, true);
     m.castShadow = alpha >= 1;
     m.receiveShadow = true;
     parent.add(m);
@@ -261,20 +274,22 @@ class Maker {
   }
 
   /** The walls of a box w × d, `h` tall from its middle: solid, or with `open` (roofs off) only the walls, the inside showing. */
-  walls(parent: THREE.Object3D, color: string | Rgb, w: number, h: number, d: number, open: boolean): void {
+  walls(parent: THREE.Object3D, color: string | Rgb, w: number, h: number, d: number, open: boolean, skin?: Skin): void {
     if (!open) {
-      this.box(parent, color, 0, 0, 0, w, h, d);
+      this.box(parent, color, 0, 0, 0, w, h, d, 1, skin);
       return;
     }
     const t = 0.05;
-    this.box(parent, color, 0, 0, -d / 2 + t / 2, w, h, t);
-    this.box(parent, color, 0, 0, d / 2 - t / 2, w, h, t);
-    this.box(parent, color, -w / 2 + t / 2, 0, 0, t, h, d - 2 * t);
-    this.box(parent, color, w / 2 - t / 2, 0, 0, t, h, d - 2 * t);
+    this.box(parent, color, 0, 0, -d / 2 + t / 2, w, h, t, 1, skin);
+    this.box(parent, color, 0, 0, d / 2 - t / 2, w, h, t, 1, skin);
+    this.box(parent, color, -w / 2 + t / 2, 0, 0, t, h, d - 2 * t, 1, skin);
+    this.box(parent, color, w / 2 - t / 2, 0, 0, t, h, d - 2 * t, 1, skin);
   }
 
-  roof(parent: THREE.Object3D, kind: RoofKind, color: string, x: number, y: number, z: number, w: number, d: number, h: number): THREE.Mesh {
-    const m = new THREE.Mesh(roofGeometry(kind, w, d, h), this.paints.get(color));
+  roof(parent: THREE.Object3D, kind: RoofKind, color: string, x: number, y: number, z: number, w: number, d: number, h: number, skin?: Skin): THREE.Mesh {
+    const geo = roofGeometry(kind, w, d, h);
+    if (skin) skinned(geo, new THREE.Vector3(1, 1, 1), skin, false);
+    const m = new THREE.Mesh(geo, this.paints.get(color, 1, skin));
     (m.material as THREE.Material).side = THREE.DoubleSide;
     m.position.set(x, y, z);
     m.castShadow = true;
@@ -489,19 +504,19 @@ export class World3D {
     const g = new THREE.Group();
     const m = this.make;
     // The stone square, the hall of two storeys in the country's colour, its roof and dome, and the flag.
-    m.box(g, '#e4ddd0', 1.5, 0, 1.5, 2.88, 0.04, 2.88);
+    m.box(g, '#e4ddd0', 1.5, 0, 1.5, 2.88, 0.04, 2.88, 1, 'paving');
     const body = new THREE.Group();
     body.position.set(1.5, 0.04, 1.42);
     g.add(body);
     const w = 2.24;
     const d = 2.04;
     const tall = 2 * STOREY_H + 0.04;
-    m.walls(body, shade(hall.color, 0.86), w, tall, d, this.open);
+    m.walls(body, shade(hall.color, 0.86), w, tall, d, this.open, 'plaster');
     // White pilasters and a cornice.
     for (let k = 0; k <= 6; k++) m.box(body, '#f4efe6', -w / 2 + (k * w) / 6, 0, d / 2, 0.06, tall, 0.04);
     m.box(body, '#f4efe6', 0, tall - 0.06, 0, w + 0.08, 0.06, d + 0.08).userData.roof = true;
     m.door(body, '#5a4632', hall.door, w, d, middle(hall.door, w, d), 0.3, 0.34);
-    m.roof(body, 'hip', css(hall.color), 0, tall, 0, w + 0.1, d + 0.1, 0.32);
+    m.roof(body, 'hip', css(hall.color), 0, tall, 0, w + 0.1, d + 0.1, 0.32, 'tiles');
     const dome = m.shape(body, unitSphere, hall.inner, 0, tall + 0.22, 0, 0.9, 0.9, 0.9);
     dome.userData.roof = true;
     m.box(body, '#f4efe6', 0, tall + 0.2, 0, 0.7, 0.1, 0.7).userData.roof = true;
@@ -533,29 +548,30 @@ export class World3D {
     const round = home.w === 1 && home.h === 1 && (home.look === 1 || home.look === 3);
     if (round && home.look === 3) {
       // An igloo.
-      m.shape(body, unitSphere, look.wall, 0, 0, 0, b.w, b.w * 0.9, b.h);
+      m.shape(body, unitSphere, look.wall, 0, 0, 0, b.w, b.w * 0.9, b.h, 1, look.walls);
       m.door(body, look.door, home.door, b.w * 0.7, b.h * 0.7, middle(home.door, b.w * 0.7, b.h * 0.7), 0.16, 0.16);
       return g;
     }
     if (round) {
       // A round hut under a cone of thatch.
-      m.shape(body, unitCylinder, look.wall, 0, 0, 0, b.w * 0.9, tall, b.h * 0.9);
+      m.shape(body, unitCylinder, look.wall, 0, 0, 0, b.w * 0.9, tall, b.h * 0.9, 1, look.walls);
       m.door(body, look.door, home.door, b.w * 0.86, b.h * 0.86, middle(home.door, b.w * 0.86, b.h * 0.86));
       m.windows(body, windowsOf(home.windows, home.seed, home.w, home.h, home.door), b.w * 0.86, b.h * 0.86, 1, look.glass, '#efe4cc');
-      const cone = m.shape(body, unitCone, look.roof, 0, tall, 0, b.w * 1.08, 0.42, b.h * 1.08);
+      const cone = m.shape(body, unitCone, look.roof, 0, tall, 0, b.w * 1.08, 0.42, b.h * 1.08, 1, look.top);
       cone.userData.roof = true;
       return g;
     }
-    m.walls(body, look.wall, b.w, tall, b.h, this.open);
+    m.walls(body, look.wall, b.w, tall, b.h, this.open, look.walls);
     // Corner posts of a log house.
     if (home.look === 4 || home.look === 5) for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) m.box(body, shade(hex(look.wall), 0.75), (sx * b.w) / 2, 0, (sz * b.h) / 2, 0.06, tall, 0.06);
     m.door(body, look.door, home.door, b.w, b.h, middle(home.door, b.w, b.h));
     m.windows(body, windowsOf(home.windows, home.seed, home.w, home.h, home.door), b.w, b.h, storeys, look.glass, '#efe4cc');
     const kind = look.roofKind === 'dome' ? 'flat' : look.roofKind;
-    const roofColor = home.snowy && (home.look === 5 || home.look === 7) ? '#f2f7f5' : look.roof;
+    const snowed = home.snowy && (home.look === 5 || home.look === 7);
+    const roofColor = snowed ? '#f2f7f5' : look.roof;
     const lift = kind === 'flat' ? 0 : Math.min(b.w, b.h) * (kind === 'steep' ? 0.62 : 0.36);
-    m.roof(body, kind, roofColor, 0, tall, 0, b.w + 0.1, b.h + 0.1, lift);
-    if (kind === 'flat') m.box(body, shade(hex(look.wall), 0.9), 0, tall, 0, b.w + 0.04, 0.07, b.h + 0.04).userData.roof = true;
+    m.roof(body, kind, roofColor, 0, tall, 0, b.w + 0.1, b.h + 0.1, lift, snowed ? 'snow' : look.top);
+    if (kind === 'flat') m.box(body, shade(hex(look.wall), 0.9), 0, tall, 0, b.w + 0.04, 0.07, b.h + 0.04, 1, look.walls).userData.roof = true;
     return g;
   }
 
@@ -568,7 +584,7 @@ export class World3D {
     const body = new THREE.Group();
     body.position.set(0.5, 0, b.y + d / 2);
     g.add(body);
-    m.walls(body, '#e9edf2', w, STOREY_H, d, this.open);
+    m.walls(body, '#e9edf2', w, STOREY_H, d, this.open, 'plaster');
     m.box(body, '#f5f7fa', 0, STOREY_H, 0, w + 0.04, 0.04, d + 0.04).userData.roof = true;
     // A blue awning over the shopfront, wide glass, and the door.
     const awn = m.box(body, '#3f86de', 0, STOREY_H * 0.62, d / 2 + 0.08, w, 0.03, 0.18);
@@ -594,27 +610,27 @@ export class World3D {
       // Being built: the foundation, posts at the corners, and the walls rising as the work goes on.
       m.box(body, '#c8bba4', 0, 0, 0, b.w, 0.03, b.h);
       for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) m.box(body, '#8a6a48', (sx * (b.w - 0.06)) / 2, 0, (sz * (b.h - 0.06)) / 2, 0.05, tall, 0.05);
-      if (work.progress > 0) m.box(body, look.wall, 0, 0.03, 0, b.w - 0.04, (tall - 0.03) * work.progress, b.h - 0.04, 0.85);
+      if (work.progress > 0) m.box(body, look.wall, 0, 0.03, 0, b.w - 0.04, (tall - 0.03) * work.progress, b.h - 0.04, 0.85, look.walls);
       return g;
     }
-    m.walls(body, look.wall, b.w, tall, b.h, this.open);
+    m.walls(body, look.wall, b.w, tall, b.h, this.open, look.walls);
     m.door(body, '#4f3320', work.door, b.w, b.h, middle(work.door, b.w, b.h), work.kind === 'farm' ? 0.3 : 0.18, work.kind === 'farm' ? 0.3 : 0.24);
     m.windows(body, windowsOf(work.windows, 0, work.w, work.h, work.door, true), b.w, b.h, Math.floor(storeys), '#33414d', '#efe4cc');
     const lift = look.roofKind === 'flat' ? 0 : Math.min(b.w, b.h) * (look.roofKind === 'steep' ? 0.5 : 0.32);
-    m.roof(body, look.roofKind === 'dome' ? 'gable' : look.roofKind, look.roof, 0, tall, 0, b.w + 0.12, b.h + 0.12, lift);
+    m.roof(body, look.roofKind === 'dome' ? 'gable' : look.roofKind, look.roof, 0, tall, 0, b.w + 0.12, b.h + 0.12, lift, look.top);
     if (work.kind === 'bakery') {
       // The bakery's chimney.
-      const ch = m.box(body, '#8a4a36', b.w * 0.25, tall, -b.h * 0.15, 0.14, lift + 0.22, 0.14);
+      const ch = m.box(body, '#8a4a36', b.w * 0.25, tall, -b.h * 0.15, 0.14, lift + 0.22, 0.14, 1, 'brick');
       ch.userData.roof = false;
     }
     if (work.kind === 'sawmill') {
       // A pile of logs and the saw horse by the door.
-      m.box(body, '#9a6a40', 0, 0, b.h / 2 + 0.22, 0.5, 0.1, 0.14);
+      m.box(body, '#9a6a40', 0, 0, b.h / 2 + 0.22, 0.5, 0.1, 0.14, 1, 'logs');
     }
     return g;
   }
 
-  private pierShape(work: SolidWork, look: { wall: string; roof: string }): THREE.Object3D {
+  private pierShape(work: SolidWork, look: { wall: string; roof: string } & Skins): THREE.Object3D {
     const g = new THREE.Group();
     const m = this.make;
     const shore = work.shore ?? 2;
@@ -623,15 +639,15 @@ export class World3D {
       return g;
     }
     // The deck on its piles, the fishers' hut at the far end.
-    m.box(g, '#a88a62', work.w / 2, 0.06, work.h / 2, work.w - 0.1, 0.05, work.h - 0.1);
+    m.box(g, '#a88a62', work.w / 2, 0.06, work.h / 2, work.w - 0.1, 0.05, work.h - 0.1, 1, 'deck');
     for (let x = 0.15; x < work.w; x += 0.7) for (let z = 0.15; z < work.h; z += 0.7) m.box(g, '#6e5236', x, -0.05, z, 0.06, 0.12, 0.06);
     const b = portBox(shore, work.w, work.h);
     const hut = new THREE.Group();
     hut.position.set(b.x + b.w / 2, 0.11, b.y + b.h / 2);
     g.add(hut);
-    m.walls(hut, look.wall, b.w, STOREY_H, b.h, this.open);
+    m.walls(hut, look.wall, b.w, STOREY_H, b.h, this.open, look.walls);
     m.door(hut, '#3a2a1c', shore, b.w, b.h, middle(shore, b.w, b.h));
-    m.roof(hut, 'gable', look.roof, 0, STOREY_H, 0, b.w + 0.1, b.h + 0.1, Math.min(b.w, b.h) * 0.35);
+    m.roof(hut, 'gable', look.roof, 0, STOREY_H, 0, b.w + 0.1, b.h + 0.1, Math.min(b.w, b.h) * 0.35, look.top);
     return g;
   }
 
