@@ -9,11 +9,11 @@ const smooth = (a: number, b: number, v: number) => {
 export const TOP_DOWN = Math.PI / 2;
 /** How far the camera may lean over: never flatter than this above the ground. */
 export const MIN_PITCH = (30 * Math.PI) / 180;
-/** The lean the game starts with: that of the isometric view (a cube's three faces seen alike). */
-export const START_PITCH = Math.atan(Math.SQRT1_2);
-/** And its turn: the map seen corner on, as in the isometric view. */
-export const START_YAW = Math.PI / 4;
-/** Turning by the buttons and keys goes a quarter round, from one corner-on view to the next. */
+/** The lean the game starts with: a light one, 55° above the ground, so roofs keep their shape and the south walls show. */
+export const START_PITCH = (55 * Math.PI) / 180;
+/** And its turn: none, north up, the map laid out as the flat one. */
+export const START_YAW = 0;
+/** Turning by the buttons and keys goes a quarter round, from one side-on view to the next. */
 export const TURN_STEP = Math.PI / 2;
 /** Zoomed out further than this (CSS pixels per cell) the map is seen straight from above, as a map; closer in the camera leans and turns as set. */
 export const FLAT_ZOOM = 1.5;

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { People3D, type PersonCard } from './people3d';
+import { PERSON_RADIUS } from './people';
 import type { Camera } from './camera';
 import { portBox, workBox, farmBox, SHOP_BOX, SAWMILL_BOX, type Box } from './buildings';
 import { wrapDx } from './territory';
@@ -120,20 +122,8 @@ export interface SolidSite {
   progress: number;
 }
 
-/** Someone out and about: where (cells), job, what they carry, how big, pale and hungry, how faint, and their country's colour. */
-export interface SolidPerson {
-  x: number;
-  y: number;
-  job: number;
-  load: number;
-  work: boolean;
-  bob: number;
-  size: number;
-  pale: number;
-  alpha: number;
-  hunger: number;
-  nation: Rgb;
-}
+/** Someone out and about (see people3d.ts). */
+export type SolidPerson = PersonCard;
 
 /** What stands on the map: kept between frames (the flat map lists it when it draws), but for the people. */
 /**
@@ -178,7 +168,6 @@ export interface Solids {
 
 export const emptySolids = (): Solids => ({ halls: [], homes: [], shops: [], works: [], people: [], things: [], sites: [], yards: [], busy: new Set(), clear: new Set(), open: false, trees: null, forest: [], version: 0 });
 
-const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9'];
 /** Walls, roofs and doors of each look of home (colours as in art.ts). */
 const HOME_LOOKS: Record<number, { wall: string; roof: string; door: string; roofKind: RoofKind; glass: string } & Skins> = {
   1: { wall: '#e9d8b4', roof: '#d9a957', door: '#4a3020', roofKind: 'hip', glass: '#3d4f5e', walls: 'plaster', top: 'thatch' },
@@ -648,19 +637,13 @@ export class World3D {
   private frame = 0;
   private version = -1;
   private open = false;
-  private readonly bodies: THREE.InstancedMesh;
-  /** The band round each, in their country's colour: whole, or broken the more the hungrier they are. */
-  private readonly bands: THREE.InstancedMesh[];
+  /** People as the flat map draws them, stood up where they are. */
+  private readonly people = new People3D();
   private readonly shades: THREE.InstancedMesh;
-  /** What they carry on their heads, by shape. */
-  private readonly loads = new Map<ThingShape, THREE.InstancedMesh>();
   private readonly matrix = new THREE.Matrix4();
-  private readonly color = new THREE.Color();
   private readonly at = new THREE.Vector3();
   private readonly scale = new THREE.Vector3();
   private readonly still = new THREE.Quaternion();
-  private readonly turn = new THREE.Quaternion();
-  private readonly up = new THREE.Vector3(0, 1, 0);
   private width = 1;
   private height = 1;
   /** What the sun's view was last drawn for. */
@@ -690,31 +673,13 @@ export class World3D {
     this.shadowCatcher.rotation.x = -Math.PI / 2;
     this.shadowCatcher.receiveShadow = true;
     this.scene.add(this.shadowCatcher);
-    // People are balls, as round as the flat map drew them: a ball of one
-    // radius (scaled to each), the band round its middle, its shade below.
-    this.bodies = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 18, 12), new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_PEOPLE);
-    this.bands = Array.from({ length: HUNGER_STEPS }, (_, step) => new THREE.InstancedMesh(bandGeometry(step), new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_PEOPLE));
+    // People: the flat map's round figures, each a picture stood up where
+    // they are (people3d.ts), and a soft shade on the ground under them.
     this.shades = new THREE.InstancedMesh(footGeometry, roundShade(), MAX_PEOPLE);
-    for (const m of [this.shades, this.bodies, ...this.bands]) {
-      m.castShadow = false;
-      m.count = 0;
-      m.frustumCulled = false;
-      this.scene.add(m);
-    }
-  }
-
-  /** The batch of carried things of `shape`. */
-  private loadOf(shape: ThingShape): THREE.InstancedMesh {
-    let m = this.loads.get(shape);
-    if (!m) {
-      m = new THREE.InstancedMesh(thingGeometry(shape).geo, new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_PEOPLE);
-      m.castShadow = false;
-      m.count = 0;
-      m.frustumCulled = false;
-      this.scene.add(m);
-      this.loads.set(shape, m);
-    }
-    return m;
+    this.shades.castShadow = false;
+    this.shades.count = 0;
+    this.shades.frustumCulled = false;
+    this.scene.add(this.shades, this.people.mesh);
   }
 
   resize(width: number, height: number, pixelRatio: number): void {
@@ -1468,90 +1433,29 @@ export class World3D {
     return g;
   }
 
-  /** Everyone out and about, where they are now: a ball in their job's colour, whitening with age, the band of their country round it, and what they carry on top. */
+  /** Everyone out and about, where they are now (see people3d.ts), and their shades on the ground. */
   private updatePeople(eye: Camera, solids: Solids, time: number): void {
-    const people = solids.people;
-    const n = Math.min(people.length, MAX_PEOPLE);
+    const people = solids.people.length > MAX_PEOPLE ? solids.people.slice(0, MAX_PEOPLE) : solids.people;
+    this.people.update(people, eye.x, eye.y, eye.cols, eye.pitchNow, eye.yawNow, time);
     let k = 0;
-    const bands = new Array<number>(HUNGER_STEPS).fill(0);
-    const loads = new Map<ThingShape, number>();
-    const white = new THREE.Color('#f6f7f8');
-    // Carried things lie across the screen, however the map is turned.
-    this.turn.setFromAxisAngle(this.up, -eye.yawNow);
-    for (let i = 0; i < n; i++) {
-      const p = people[i];
+    for (const p of people) {
       if (p.alpha < 0.3) continue;
-      const r = BALL * p.size;
-      // A hop with every step; builders hammer away with a quicker one.
-      const lift = p.work ? Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * r : p.bob * 0.32 * r;
-      const x = wrapDx(p.x - eye.x);
-      const z = p.y - eye.y;
-      this.at.set(x, r + lift, z);
-      this.scale.set(r, r, r);
-      this.matrix.compose(this.at, this.still, this.scale);
-      this.bodies.setMatrixAt(k, this.matrix);
-      this.color.set(JOB_COLORS[p.job] ?? JOB_COLORS[0]).lerp(white, p.pale);
-      this.bodies.setColorAt(k, this.color);
-      const step = hungerStep(p.hunger);
-      const band = this.bands[step];
-      band.setMatrixAt(bands[step], this.matrix);
-      this.color.setRGB(p.nation[0], p.nation[1], p.nation[2], THREE.SRGBColorSpace);
-      band.setColorAt(bands[step]++, this.color);
+      const r = PERSON_RADIUS * p.size;
       // The shade stays on the ground, a touch smaller while they are up.
-      const sr = r * (1.25 - 0.3 * (lift / r));
-      this.at.set(x, 0.004, z);
+      const lift = p.work ? Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * r : p.bob * 0.32 * r;
+      const sr = r * (1.15 - 0.3 * (lift / r));
+      this.at.set(wrapDx(p.x - eye.x), 0.004, p.y - eye.y);
       this.scale.set(2 * sr, 1, 2 * sr);
       this.matrix.compose(this.at, this.still, this.scale);
-      this.shades.setMatrixAt(k, this.matrix);
-      if (p.load) {
-        const look = THING_LOOKS[p.load] ?? CRATE;
-        const m = this.loadOf(look.shape);
-        const c = loads.get(look.shape) ?? 0;
-        this.at.set(x, 2 * r + lift - 0.012, z);
-        this.scale.set(p.size, p.size, p.size);
-        this.matrix.compose(this.at, this.turn, this.scale);
-        m.setMatrixAt(c, this.matrix);
-        this.color.set(look.color);
-        m.setColorAt(c, this.color);
-        loads.set(look.shape, c + 1);
-      }
-      k++;
+      this.shades.setMatrixAt(k++, this.matrix);
     }
-    this.bodies.count = k;
     this.shades.count = k;
-    this.bands.forEach((m, step) => (m.count = bands[step]));
-    for (const [shape, m] of this.loads) m.count = loads.get(shape) ?? 0;
-    for (const m of [this.bodies, this.shades, ...this.bands, ...this.loads.values()]) {
-      m.instanceMatrix.needsUpdate = true;
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
-    }
+    this.shades.instanceMatrix.needsUpdate = true;
   }
 }
 
 /** The most people drawn at once. */
 const MAX_PEOPLE = 4096;
-/** How big a grown-up's ball is (its radius, in cells): a little smaller than the flat map's round figures (PERSON_RADIUS, people.ts), as a ball stands taller. */
-const BALL = 0.1;
-/** How many steps of hunger a band is drawn in (as art.ts): whole when full, then broken more and more. */
-const HUNGER_STEPS = 6;
-const HUNGER_DASHES = 8;
-const hungerStep = (hunger = 0) => (hunger > 0 ? Math.min(HUNGER_STEPS - 1, 1 + Math.floor(hunger * (HUNGER_STEPS - 1))) : 0);
-/** A thing of no look of its own: a crate. */
-const CRATE = { shape: 'block' as ThingShape, color: '#e8b85a' };
-
-/** A band round a ball of radius 1, flat round its middle: whole (step 0) or in dashes, the gaps wider at each step. */
-function bandGeometry(step: number): THREE.BufferGeometry {
-  const radius = 1.0;
-  const tube = 0.17;
-  if (!step) return new THREE.TorusGeometry(radius, tube, 6, 40).rotateX(Math.PI / 2);
-  const slice = (Math.PI * 2) / HUNGER_DASHES;
-  const gap = slice * (0.2 + (0.55 * (step - 1)) / (HUNGER_STEPS - 2));
-  const parts = Array.from({ length: HUNGER_DASHES }, (_, k) => new THREE.TorusGeometry(radius, tube, 6, 6, slice - gap).rotateZ(k * slice).rotateX(Math.PI / 2));
-  const merged = mergeGeometries(parts)!;
-  for (const g of parts) g.dispose();
-  return merged;
-}
-
 let personShade: THREE.Material | null = null;
 /** A soft round shade on the ground. */
 function roundShade(): THREE.Material {

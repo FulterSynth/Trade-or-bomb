@@ -12,9 +12,6 @@ import { Overlay } from './overlay';
 import { MapRenderer, type Palette, type Rgb } from './renderer';
 import { canDraw3D, World3D } from './world3d';
 import { wrapDx } from './territory';
-
-/** Whether buildings, trees and people stand in 3D (world3d.ts) where the browser can. */
-const USE_3D = false;
 import { setCrowd } from './work';
 
 // Testing against the emulators, `&crowd=400` gives every country that many people (to see how the game copes with crowds).
@@ -152,10 +149,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  // What stands on the map, in 3D where the browser can and 3D is on; else the flat map draws it all.
-  // 3D is off for now: the player chose the flat map's own look (its buildings drawn a little from the south-east).
+  // What stands on the map, in 3D where the browser can (else the flat map draws it all, from straight above).
   let world: World3D | null = null;
-  if (USE_3D && canDraw3D()) {
+  if (canDraw3D()) {
     try {
       world = new World3D(solidCanvas);
       painter.solid = true;
@@ -588,7 +584,7 @@ async function main(): Promise<void> {
     if (!world) return;
     const from = turning ?? { yaw: camera.yaw, pitch: camera.pitch };
     const flat = from.pitch >= TOP_DOWN - 0.01;
-    // Back to the lean (isometric in 3D, a light tilt on the flat map), or straight down with north up.
+    // Back to the isometric view, or straight down with north up.
     turning = { yaw: flat ? START_YAW : 0, pitch: flat ? START_PITCH : TOP_DOWN };
     hideHint();
     requestFrame();
@@ -703,9 +699,8 @@ async function main(): Promise<void> {
     if (firstLayout) {
       firstLayout = false;
       const shared = viewFromHash();
-      // The flat map is seen straight down, north up (its buildings are drawn a little from the south-east).
-      if (shared?.pitch !== undefined) camera.leanTo(world ? shared.pitch : TOP_DOWN);
-      if (shared?.yaw !== undefined && world) camera.yaw = shared.yaw;
+      if (shared?.pitch !== undefined) camera.leanTo(shared.pitch);
+      if (shared?.yaw !== undefined) camera.yaw = shared.yaw;
       if (shared) camera.set(shared.x, shared.y, shared.zoom);
       // Landscape screens start with the whole world; tall phone screens start with it filling the height.
       else camera.set(GRID_COLS / 2, GRID_ROWS / 2, height > width ? height / GRID_ROWS : camera.minZoom);
