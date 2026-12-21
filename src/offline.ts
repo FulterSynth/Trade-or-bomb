@@ -13,6 +13,10 @@ import {
   LOG,
   SAPLING,
   SEED,
+  POTATO,
+  BAKED_FISH,
+  BAKED_POTATO,
+  WORKSHOP_RECIPES,
   STACK,
   STORE_STACK,
   STONE,
@@ -130,6 +134,9 @@ export interface OfflineReport {
   flour: number;
   bread: number;
   fish: number;
+  /** Fish and potatoes baked in bakeries' ovens. */
+  bakedFish: number;
+  bakedPotato: number;
   saplingsPlanted: number;
   salvaged: number;
   stewardActive: boolean;
@@ -168,6 +175,8 @@ export interface Away {
   crops?: Crops | null;
   fert?: Float32Array;
   wild?: Uint8Array;
+  /** Per cell of the hall's reach: 1 where the wild plants are potatoes (see trees.ts wildPotato). */
+  potato?: Uint8Array;
   stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number>; outside?: Map<number, number>; mods?: Map<number, string> };
   gather?: Uint8Array | null;
   loot?: Loot | null;
@@ -539,6 +548,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     flour: 0,
     bread: 0,
     fish: 0,
+    bakedFish: 0,
+    bakedPotato: 0,
     saplingsPlanted: 0,
     salvaged: 0,
     stewardActive: false,
@@ -884,7 +895,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     let best = -1;
     let bestD = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!away.wild[i] || zones[i] !== 0 || !wildReady(i)) continue;
+      if (!away.wild[i] || away.potato?.[i] || zones[i] !== 0 || !wildReady(i)) continue;
       if (tufts(i) <= (busyWild.get(i) ?? 0)) continue;
       const d = dist(i, cell);
       if (d < bestD) {
@@ -1016,7 +1027,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const wakeForItem = (now: number, cell: number, kind: number) => {
     if (stock.ground[cell] !== STORE_GROUND && stores.length) wake(now, TRANSPORT, undefined, 1);
     if (isWood(kind) || isStone(kind)) wake(now, BUILDING, undefined, 1);
-    if (kind === WHEAT || kind === FLOUR || kind === SEED || kind === SAPLING || kind === 7 || kind === 8 || kind === 9) {
+    if (kind === WHEAT || kind === FLOUR || kind === FISH || kind === POTATO || kind === SEED || kind === SAPLING || kind === 7 || kind === 8 || kind === 9) {
       wake(now, WORKERS, undefined, 2);
     }
   };
@@ -1034,7 +1045,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const hasStoreRoom = stores.some((s) => stock.count(s) + heldRoom[s] < STORE_STACK);
     let looseCount = 0;
     for (const c of loose) looseCount += stock.count(c);
-    const totalFood = counts[BREAD] + counts[FISH];
+    const totalFood = counts[BREAD] + counts[BAKED_FISH] + counts[BAKED_POTATO];
     const totalLogs = counts[LOG] + counts[5] + counts[6];
     const totalStone = counts[STONE] + counts[12];
     const hasWild = away.wild ? wildNear(away.door) >= 0 : false;
@@ -1046,8 +1057,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const room = yardSpot(b, FISH) >= 0;
         workplaces.push({ anchor: b.anchor, kind: 'port', active: room, yardFull: !room, urgency: 2, slots: slotsOf(b, away.stores) });
       } else if (b.kind === 'bakery') {
-        const room = yardSpot(b, BREAD) >= 0;
-        const hasFlour = counts[FLOUR] > 0 && stock.freeCount(FLOUR, (i) => !stock.fromInput(b, i)) > 0;
+        // Flour, raw fish and potatoes all go into the oven.
+        let room = false;
+        let hasFlour = false;
+        for (const [input, output] of WORKSHOP_RECIPES.bakery) {
+          if (!(counts[input] > 0 && stock.freeCount(input, (i) => !stock.fromInput(b, i)) > 0)) continue;
+          hasFlour = true;
+          if (yardSpot(b, output) >= 0) room = true;
+        }
+        if (!hasFlour) room = yardSpot(b, BREAD) >= 0;
         const active = room && hasFlour;
         workplaces.push({ anchor: b.anchor, kind: 'bakery', active, yardFull: !room, urgency: hasFlour ? 3 : 0, slots: slotsOf(b, away.stores) });
       } else if (b.kind === 'mill') {
@@ -1426,17 +1444,36 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       const b = a.post >= 0 ? buildingsByAnchor.get(a.post) : undefined;
       if (b && isWorkshop(b.kind)) {
         const input = WORKSHOP_INPUT[b.kind];
-        const output = WORKSHOP_OUTPUT[b.kind];
-        const to = yardSpot(b, output);
-        if (to < 0) return false;
-        let from = to;
+        let output: number = WORKSHOP_OUTPUT[b.kind];
+        let to = -1;
+        let from = -1;
         let taken = 0;
         if (input) {
-          const [tx, ty] = middle(to);
-          from = stock.freeNear(tx, ty, input, (i) => !stock.fromInput(b, i));
+          // The nearest thing there is to work (a bakery bakes flour, fish and potatoes alike), with room for what is made of it.
+          let bestD = Infinity;
+          let take = 0;
+          for (const [inKind, outKind] of WORKSHOP_RECIPES[b.kind]) {
+            const room = yardSpot(b, outKind);
+            if (room < 0) continue;
+            const [tx, ty] = middle(room);
+            const cell = stock.freeNear(tx, ty, inKind, (i) => !stock.fromInput(b, i));
+            if (cell < 0) continue;
+            const d = dist(cell, room);
+            if (d < bestD) {
+              bestD = d;
+              from = cell;
+              to = room;
+              take = inKind;
+              output = outKind;
+            }
+          }
           if (from < 0) return false;
-          taken = takeItem(from, input);
+          taken = takeItem(from, take);
           if (!taken) return false;
+        } else {
+          to = yardSpot(b, output);
+          if (to < 0) return false;
+          from = to;
         }
         const work = (b.kind === 'mill' ? GRIND_WHEAT : b.kind === 'bakery' ? BAKE_BREAD : CATCH_FISH) / speedOf(b, away.stores);
         a.load = taken;
@@ -1656,7 +1693,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
                   ? lying[Math.max(0, lying.length - 1 - salvBusy)]
                   : gk === SAPLINGS_MARK
                     ? nextSapling(best)
-                    : gk;
+                    : gk === SEED && away.potato?.[best]
+                      ? POTATO
+                      : gk;
           if (!thing) return false;
           const [x, y] = reachMiddle(best);
           const to = dropSpot(x, y, thing, (i) => i !== best);
@@ -1853,6 +1892,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (task.output === FLOUR) report.flour++;
         else if (task.output === BREAD) report.bread++;
         else if (task.output === FISH) report.fish++;
+        else if (task.output === BAKED_FISH) report.bakedFish++;
+        else if (task.output === BAKED_POTATO) report.bakedPotato++;
         wakeForItem(now, task.to, task.output);
         break;
       case 'gather':

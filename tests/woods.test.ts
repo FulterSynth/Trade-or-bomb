@@ -97,8 +97,8 @@ describe('logs of three woods', () => {
     expect(decodeItems(text.slice(0, -1))).toBeNull();
     expect(decodeItems(`${'0'.repeat(ZONE_CELLS - 1)}1`)).toBeNull();
     expect(decodeItems(`1z${'0'.repeat(ZONE_CELLS - 1)}`)).toBeNull();
-    // A kind a newer version knows (the fifteenth) reads as nothing.
-    const newer = decodeItems(`3k${text.slice(2)}`);
+    // A kind a newer version knows (the twentieth) reads as nothing, and so do the numbers that stand for any log, sapling or stone.
+    const newer = decodeItems(`3l${text.slice(2)}`);
     expect(newer?.[0]).toBe(0);
     expect(newer?.slice(1)).toEqual(items.slice(1));
   });
