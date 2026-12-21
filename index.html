@@ -13,11 +13,12 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-BsqCYnLb.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-Db_8rghE.css">
+    <script type="module" crossorigin src="./assets/index-BZaVTsiJ.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CxtuW2kB.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
+    <canvas id="map-3d" aria-hidden="true"></canvas>
     <canvas id="map-top" aria-hidden="true"></canvas>
 
     <div class="hud-left">
@@ -140,6 +141,24 @@
           <path d="M6 10.5V19.5h12V10.5" />
           <circle cx="10" cy="15.5" r="1.6" fill="currentColor" stroke="none" />
           <circle cx="14.2" cy="15.5" r="1.6" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
+      <button type="button" id="lean" title="Нахилити камеру або дивитися згори (T)" aria-label="Нахилити камеру" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path d="M4 16.5l8 4 8-4-8-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+          <path d="M12 12.5V4.5M9.2 7.2L12 4.4l2.8 2.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+      <button type="button" id="turn-left" title="Повернути мапу (Q)" aria-label="Повернути мапу ліворуч" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path d="M6.2 9.2A7 7 0 1 1 5 13.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <path d="M3.6 5.4l2.6 3.8 4-2.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+      <button type="button" id="turn-right" title="Повернути мапу (E)" aria-label="Повернути мапу праворуч" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path d="M17.8 9.2A7 7 0 1 0 19 13.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <path d="M20.4 5.4l-2.6 3.8-4-2.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
       <button type="button" id="zoom-in" title="Наблизити (+)" aria-label="Наблизити">+</button>
