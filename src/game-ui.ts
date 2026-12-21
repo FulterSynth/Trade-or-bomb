@@ -1,4 +1,5 @@
-import { drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
+import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
+import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
 import { ColorWheel } from './color-wheel';
 import { CHUNK_COLS, CLAIM_CHUNK, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
@@ -735,7 +736,7 @@ export class GameUi {
   private storeIdCache = new Map<string, { zones: ZoneGrid | null; stores: StoreData | null; ids: Uint8Array }>();
   /** The home or farm whose window is open: its hall and north-west cell. */
   /** The building whose window is open (by its north-west cell), whether its seed chooser shows, and whether a warehouse's split of its room shows; or (`res`) a cell with trees or wild wheat. */
-  private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; build?: boolean } | null = null;
+  private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; build?: boolean; windows?: boolean } | null = null;
   /** The place window is left as it is until then (performance.now()): a slider in it is being moved. */
   private slideUntil = 0;
   /** A raid's write is on its way: the next waits for it. */
@@ -2817,7 +2818,41 @@ export class GameUi {
       if (mine) buttons.push(`<button type="button" class="button secondary place-action" data-act="sow"${tilled ? '' : ' disabled'}>Засіяти</button>`);
     }
     if (b.kind === 'farm' || b.kind === 'sawmill') buttons.push(`<button type="button" class="button secondary place-action" data-act="area">${b.kind === 'farm' ? 'На мапі' : 'Межі'}</button>`);
+    if (mine && this.game.windowsReady && b.kind !== 'port') buttons.push('<button type="button" class="button secondary place-action" data-act="windows">Вікна</button>');
     if (buttons.length) rows.push(`<div class="place-actions store-actions">${buttons.join('')}</div>`);
+    return rows;
+  }
+
+  /**
+   * The windows of a building, wall by wall (see windows.ts): how many on
+   * each, on every storey, − and + to change them. A home with nothing set
+   * shows those its people chose, and can go back to that.
+   */
+  private windowRows(hall: Hall, b: Building, mine: boolean): string[] {
+    const set = this.game.storesOf(hall)?.windows?.get(b.anchor) ?? null;
+    const { col, row } = zoneCell(hall, b.anchor);
+    const home = b.kind === 'home';
+    const plan = windowsOf(set, cellHash(col, row), b.w, b.h, home ? (b.entry ?? 2) : (b.door ?? 2), !home);
+    const rows: string[] = [];
+    const note = set ? 'Вікна, як ви їх поставили.' : home ? 'Вікна, як захотіли мешканці. Поставте свої, і вони будуть такими.' : 'Вікон немає. Поставте, скільки хочете, на кожній стіні.';
+    rows.push(`<div class="place-row"><div class="place-text"><strong>Вікна</strong><span>${note} Число на стіні: вікон на кожному поверсі.</span></div></div>`);
+    WALL_NAMES.forEach((name, side) => {
+      const most = (side % 2 ? b.h : b.w) >= 2 ? MAX_WINDOWS : 1;
+      const n = plan[side];
+      rows.push(
+        `<div class="place-row window-row"><div class="place-text"><strong>${name}</strong></div>` +
+          (mine
+            ? `<button type="button" class="button secondary window-step" data-act="win-${side}-minus"${n <= 0 ? ' disabled' : ''} aria-label="Менше вікон: ${name}">−</button>` +
+              `<b class="window-count">${n}</b>` +
+              `<button type="button" class="button secondary window-step" data-act="win-${side}-plus"${n >= most ? ' disabled' : ''} aria-label="Більше вікон: ${name}">+</button>`
+            : `<b class="window-count">${n}</b>`) +
+          '</div>',
+      );
+    });
+    const buttons: string[] = [];
+    if (mine && set) buttons.push(`<button type="button" class="button secondary place-action" data-act="win-reset">${home ? 'Як захочуть мешканці' : 'Без вікон'}</button>`);
+    buttons.push('<button type="button" class="button primary place-action" data-act="win-back">Готово</button>');
+    rows.push(`<div class="place-actions store-actions">${buttons.join('')}</div>`);
     return rows;
   }
 
@@ -2950,12 +2985,19 @@ export class GameUi {
       this.placeTitle.textContent = homeName(b, land, homeMaterial);
       const room = homeRoom(b);
       const people = town?.residents(b.anchor) ?? { living: 0, in: 0 };
+      const windows = shown.windows ? this.windowRows(hall, b, mine) : this.game.windowsReady && mine && !b.planned ? ['<div class="place-actions store-actions"><button type="button" class="button secondary place-action" data-act="windows">Вікна</button></div>'] : [];
       this.setPlaceBody(
         'place-body',
         '<div class="hall-pop"><span class="hall-pop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">' +
         '<circle cx="12" cy="7.5" r="3.6"/><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z"/></svg></span>' +
         `<div class="hall-pop-text"><strong>${people.living}/${room}</strong><span>мешканців</span></div>` +
-          `<p class="hall-pop-note">Зараз удома: ${people.in}. Домівка дає місце ${room} ${room === 1 ? 'людині' : 'людям'}: одна клітинка на людину.${b.wood ? ` Збудована з ${WOOD_NAMES[b.wood - 1]} колод.` : homeMaterial >= 4 ? ` Збудована ${MATERIAL_OF[homeMaterial]}.` : ''}</p></div>`,
+          `<p class="hall-pop-note">Зараз удома: ${people.in}. Домівка дає місце ${room} ${room === 1 ? 'людині' : 'людям'}: одна клітинка на людину.${b.wood ? ` Збудована з ${WOOD_NAMES[b.wood - 1]} колод.` : homeMaterial >= 4 ? ` Збудована ${MATERIAL_OF[homeMaterial]}.` : ''}</p></div>` +
+          windows.join(''),
+        (body) => {
+          for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
+            button.addEventListener('click', () => this.placeAction(hall, b, button.dataset.act ?? ''));
+          }
+        },
       );
       return;
     }
@@ -2993,6 +3035,8 @@ export class GameUi {
       rows.push(...this.buildChooser(hall, b));
     } else if (mine && shown.choose && b.kind === 'farm') {
       rows.push(...this.seedChooser(town));
+    } else if (shown.windows) {
+      rows.push(...this.windowRows(hall, b, mine));
     } else {
       // A working building: what it makes and of what, its workers and what is built in it, as pictures and numbers, a word only where something is wrong.
       rows.push(...this.workRows(hall, b, town, mine, grid));
@@ -3328,6 +3372,32 @@ export class GameUi {
 
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
+    if (act === 'windows' || act === 'win-back') {
+      if (this.placeShown) this.placeShown.windows = act === 'windows';
+      this.showPlace();
+      return;
+    }
+    if (act.startsWith('win-')) {
+      const set = this.game.storesOf(hall)?.windows?.get(b.anchor) ?? null;
+      const { col, row } = zoneCell(hall, b.anchor);
+      const home = b.kind === 'home';
+      const plan = windowsOf(set, cellHash(col, row), b.w, b.h, home ? (b.entry ?? 2) : (b.door ?? 2), !home);
+      let text: string | null = null;
+      if (act !== 'win-reset') {
+        const [, side, way] = act.split('-');
+        const k = Number(side);
+        plan[k] = Math.max(0, Math.min(MAX_WINDOWS, plan[k] + (way === 'plus' ? 1 : -1)));
+        text = encodeWindows(plan);
+      }
+      this.game.setWindows(hall, b.anchor, text).then(
+        () => this.showPlace(),
+        (error) => {
+          console.error(error);
+          this.toast('Сервер не зберіг вікна: правила бази ще не оновлено.', true);
+        },
+      );
+      return;
+    }
     if (act === 'area') {
       this.showArea(hall, b);
       return;
@@ -3826,6 +3896,7 @@ export class GameUi {
         yards: game.storesOf(hall)?.yards ?? null,
         outside: game.storesOf(hall)?.outside ?? null,
         mods: game.storesOf(hall)?.mods ?? null,
+        windows: game.storesOf(hall)?.windows ?? null,
         doors: game.storesOf(hall)?.doors ?? null,
         gather: hall.uid === uid ? game.gatherOf(hall) : null,
         ways: game.waysOf(hall),

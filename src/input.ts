@@ -3,6 +3,10 @@ export interface MapInputHandlers {
   /** Drag by (dx, dy). */
   pan(dx: number, dy: number): void;
   pinch(x: number, y: number, factor: number): void;
+  /** Turn the map by `angle` radians round (x, y): two fingers twisting, or a drag with the middle button or Shift held across. */
+  turn(x: number, y: number, angle: number): void;
+  /** Lean the camera by `dy` pixels' worth: a drag with the middle button or Shift held up or down. */
+  lean(dy: number): void;
   wheel(x: number, y: number, deltaPixels: number, isPinch: boolean): void;
   hover(x: number, y: number): void;
   leave(): void;
@@ -29,6 +33,9 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
   let pinchDistance = 1;
   let pinchX = 0;
   let pinchY = 0;
+  let pinchAngle = 0;
+  /** The current mouse gesture turns and leans the camera (middle button, or Shift held). */
+  let orbit = false;
 
   const local = (e: MouseEvent) => {
     const rect = el.getBoundingClientRect();
@@ -40,6 +47,7 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
     pinchDistance = Math.hypot(a.x - b.x, a.y - b.y) || 1;
     pinchX = (a.x + b.x) / 2;
     pinchY = (a.y + b.y) / 2;
+    pinchAngle = Math.atan2(b.y - a.y, b.x - a.x);
   };
 
   // The right button drags the map too (handy while picking areas), so no menu.
@@ -57,7 +65,8 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
       downX = p.x;
       downY = p.y;
       moved = false;
-      panOnly = mouse && e.button !== 0;
+      orbit = mouse && (e.button === 1 || (e.button === 0 && e.shiftKey));
+      panOnly = (mouse && e.button !== 0) || orbit;
       picking = !panOnly && h.selecting();
       if (picking) h.select('start', p.x, p.y);
     } else {
@@ -81,18 +90,26 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
     if (pointers.size === 1) {
       if (!moved && Math.hypot(p.x - downX, p.y - downY) > (TAP_SLOP[e.pointerType] ?? 6)) moved = true;
       if (picking) h.select('move', p.x, p.y);
-      else if (moved) h.pan(p.x - prev.x, p.y - prev.y);
+      else if (moved && orbit) {
+        h.turn(el.clientWidth / 2, el.clientHeight / 2, (p.x - prev.x) * 0.008);
+        h.lean(p.y - prev.y);
+      } else if (moved) h.pan(p.x - prev.x, p.y - prev.y);
       if (e.pointerType === 'mouse') h.hover(p.x, p.y);
     } else if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       const distance = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       const x = (a.x + b.x) / 2;
       const y = (a.y + b.y) / 2;
+      const angle = Math.atan2(b.y - a.y, b.x - a.x);
+      let twist = angle - pinchAngle;
+      twist -= 2 * Math.PI * Math.round(twist / (2 * Math.PI));
       h.pan(x - pinchX, y - pinchY);
       h.pinch(x, y, distance / pinchDistance);
+      h.turn(x, y, twist);
       pinchDistance = distance;
       pinchX = x;
       pinchY = y;
+      pinchAngle = angle;
     }
   });
 

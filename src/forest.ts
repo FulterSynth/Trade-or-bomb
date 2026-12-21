@@ -84,8 +84,17 @@ const WHEAT_EARS = '#d9b84f';
 const POTATO_LEAVES = '#4f7f35';
 const POTATO_FLOWERS = '#efe4fb';
 
+/** What takes the trees, tufts and boulders of the land, one by one (positions and sizes in its own units). */
+export interface ForestSink {
+  /** A tree; `cut`: the thirds of its crown cut off (see cutMask), all three for a bare trunk. */
+  add(t: Tree, x: number, y: number, r: number, cut?: number): void;
+  wheat(x: number, y: number, r: number, turn: number): void;
+  potato(x: number, y: number, r: number, turn: number): void;
+  rock(rock: Rock, x: number, y: number, r: number, sandy: boolean): void;
+}
+
 /** Collects the shapes of many trees, one path per colour, and fills them in one go. */
-class TreePainter {
+class TreePainter implements ForestSink {
   private shadow = new Path2D();
   private crowns: Path2D[] = [];
   private lights: Path2D[] = [];
@@ -547,15 +556,52 @@ export class TreeLayer {
   }
 
   private paint(scale: number, wtx: number, ty: number, deps: unknown[], halls: ForestHall[], old?: TreeTile): TreeTile {
-    const { land, trees, rocks: rockList } = this;
     const n = TILE / scale;
-    const col0 = wtx * n;
-    const row0 = ty * n;
+    const painter = new TreePainter();
+    this.visit(wtx * n, ty * n, n, deps, halls, painter, scale, true);
+    let canvas = old?.canvas ?? null;
+    if (painter.empty) {
+      if (canvas) this.drop(canvas);
+      canvas = null;
+    } else {
+      if (!canvas) {
+        canvas = this.spare.pop() ?? document.createElement('canvas');
+        canvas.width = TILE;
+        canvas.height = TILE;
+      }
+      const ctx = canvas.getContext('2d')!;
+      ctx.clearRect(0, 0, TILE, TILE);
+      painter.fill(ctx);
+    }
+    return { canvas, deps, used: 0 };
+  }
+
+  /**
+   * Whether the land under n × n cells from (col0, row0) is loaded, and what
+   * its trees depend on (see depsOf): for the 3D trees (see world3d.ts).
+   */
+  square(col0: number, row0: number, n: number, halls: ForestHall[]): unknown[] | null {
+    return this.ready(col0, row0, n) ? this.depsOf(col0, row0, n, halls) : null;
+  }
+
+  /** Lists the trees, wild wheat and boulders on n × n cells from (col0, row0) to `sink`, in cells from (col0, row0). */
+  list(col0: number, row0: number, n: number, deps: unknown[], halls: ForestHall[], sink: ForestSink): void {
+    this.visit(col0, row0, n, deps, halls, sink, 1, false);
+  }
+
+  /**
+   * Hands every tree, tuft of wild wheat and boulder on n × n cells from
+   * (col0, row0) to `painter`, `scale` units a cell from that corner; with
+   * `edge` those on the cells just round them too (a picture's trees reach
+   * over its edge).
+   */
+  private visit(col0: number, row0: number, n: number, deps: unknown[], halls: ForestHall[], painter: ForestSink, scale: number, edge: boolean): void {
+    const { land, trees, rocks: rockList } = this;
     const near = halls.filter((h) => deps.includes(h.key));
     const masks = near.map((h) => treeMask(h.zones));
-    const painter = new TreePainter();
-    for (let r = Math.max(0, row0 - 1); r <= Math.min(GRID_ROWS - 1, row0 + n); r++) {
-      for (let c = col0 - 1; c <= col0 + n; c++) {
+    const e = edge ? 1 : 0;
+    for (let r = Math.max(0, row0 - e); r <= Math.min(GRID_ROWS - 1, row0 + n - 1 + e); r++) {
+      for (let c = col0 - e; c <= col0 + n - 1 + e; c++) {
         const col = wrapCol(c);
         const byte = land.byte(col, r);
         if (byte % CODES === 0) continue;
@@ -654,21 +700,6 @@ export class TreeLayer {
         }
       }
     }
-    let canvas = old?.canvas ?? null;
-    if (painter.empty) {
-      if (canvas) this.drop(canvas);
-      canvas = null;
-    } else {
-      if (!canvas) {
-        canvas = this.spare.pop() ?? document.createElement('canvas');
-        canvas.width = TILE;
-        canvas.height = TILE;
-      }
-      const ctx = canvas.getContext('2d')!;
-      ctx.clearRect(0, 0, TILE, TILE);
-      painter.fill(ctx);
-    }
-    return { canvas, deps, used: 0 };
   }
 
   /** While a picture is being painted, one at the next scale up or down stands in for it, if there is one. */

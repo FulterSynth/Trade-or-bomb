@@ -56,7 +56,8 @@ body {
   cursor: grabbing;
 }
 
-/* People and pointer marks over the map; taps go through to the map under it. */
+/* Buildings, trees and people standing on the map in 3D, then people and pointer marks over it; taps go through to the map under them. */
+#map-3d,
 #map-top {
   position: fixed;
   inset: 0;
@@ -343,6 +344,10 @@ body {
   font: 800 22px/1 'Nunito', system-ui, sans-serif;
   cursor: pointer;
   transition: transform 0.12s ease;
+}
+
+.zoom button[hidden] {
+  display: none;
 }
 
 .zoom button:hover {
@@ -2582,4 +2587,24 @@ body.cutscene .toast {
 
 .mod-choice .mod-pic {
   background: var(--ui-solid);
+}
+
+/* Windows of a building, wall by wall: − count + */
+.place-row.window-row {
+  grid-template-columns: 1fr auto auto auto;
+  padding: 8px 10px 8px 14px;
+}
+
+.window-step {
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  padding: 0;
+  font-size: 20px;
+}
+
+.window-count {
+  min-width: 22px;
+  text-align: center;
+  font-size: 18px;
 }
