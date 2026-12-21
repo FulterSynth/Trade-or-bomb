@@ -314,6 +314,8 @@ export interface Building {
   worked: boolean;
   /** A home: the wood it was built of (see homeWood; 0 none known). */
   wood?: number;
+  /** A home: the side its builders put its door on (0 north, 1 east, 2 south, 3 west), see homeDoor. */
+  entry?: number;
   /** A port: the side made fast to the shore (see SHORES). */
   shore?: number;
   /** A mill, a bakery or a farm of any size (see WORK_ANCHOR): the side its door is on (0 north, 1 east, 2 south, 3 west). Others have theirs to the south. */
@@ -423,9 +425,55 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
       take({ ...base, kind: 'port', w, h, shore, planned: kind < PORT }, FARM_PART);
     }
   }
+  for (const b of buildings) if (b.kind === 'home') b.entry = homeDoor(grid, at, b);
   const layout = { buildings, at };
   layouts.set(grid, { sum, layout });
   return layout;
+}
+
+/**
+ * The side the builders put a home's door on (0 north, 1 east, 2 south, 3
+ * west): any side they like, each home its own way, but onto open ground
+ * rather than into a neighbour's wall. A road by it is best, then open
+ * ground, then a plot that may yet be built on; between sides as good, its
+ * own taste (from where it stands) decides. Read from the grid alone, so
+ * every player sees the same door.
+ */
+export function homeDoor(grid: ZoneGrid, at: Int16Array, b: { anchor: number; w: number; h: number }): number {
+  const x = b.anchor % ZONE_SIDE;
+  const y = (b.anchor - x) / ZONE_SIDE;
+  const worth = (cx: number, cy: number) => {
+    if (cx < 0 || cy < 0 || cx >= ZONE_SIDE || cy >= ZONE_SIDE) return 0;
+    const i = cy * ZONE_SIDE + cx;
+    if (at[i] >= 0) return 0;
+    const kind = grid[i];
+    if (isRoad(kind)) return 4;
+    if (kind === RESIDENTIAL) return 1;
+    if (isField(kind)) return 1;
+    return 2;
+  };
+  // Its taste: an order of the four sides of its own, from its place.
+  let hash = Math.imul(b.anchor ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35) >>> 0;
+  const first = hash % 4;
+  const turn = (hash >>> 4) & 1 ? 1 : 3;
+  let best = 2;
+  let bestWorth = -1;
+  for (let k = 0; k < 4; k++) {
+    const side = (first + k * turn) % 4;
+    // The cells just outside that side; the door opens onto the middle of it, so those nearest the middle count most.
+    let w = 0;
+    const len = side % 2 ? b.h : b.w;
+    for (let t = 0; t < len; t++) {
+      const [cx, cy] = side === 0 ? [x + t, y - 1] : side === 2 ? [x + t, y + b.h] : side === 1 ? [x + b.w, y + t] : [x - 1, y + t];
+      w = Math.max(w, worth(cx, cy));
+    }
+    if (w > bestWorth) {
+      bestWorth = w;
+      best = side;
+    }
+  }
+  return best;
 }
 
 /** People a home has room for: one a cell. */
