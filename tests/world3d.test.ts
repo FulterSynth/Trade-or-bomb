@@ -47,8 +47,8 @@ describe('wheat standing on its fields', () => {
 });
 
 describe('the view from close up', () => {
-  it('leans lightly, 55° above the ground, north up', () => {
-    expect((START_PITCH * 180) / Math.PI).toBeCloseTo(55, 5);
-    expect(START_YAW).toBe(0);
+  it('is isometric: tilted about 35° and turned a corner on', () => {
+    expect((START_PITCH * 180) / Math.PI).toBeCloseTo(35.26, 1);
+    expect((START_YAW * 180) / Math.PI).toBe(45);
   });
 });

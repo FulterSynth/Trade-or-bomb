@@ -20,6 +20,8 @@ if (useEmulator) {
   if (crowd > 0) setCrowd(crowd);
 }
 
+/** Whether to draw what stands on the map in 3D (world3d.ts): off, the user wants the flat map's own look. */
+const USE_3D = false;
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const canvas = byId<HTMLCanvasElement>('map');
@@ -149,9 +151,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  // What stands on the map, in 3D where the browser can (else the flat map draws it all, from straight above).
+  // What stands on the map: the flat map draws it all, from straight above. The 3D view (world3d.ts) is kept but off.
   let world: World3D | null = null;
-  if (canDraw3D()) {
+  if (USE_3D && canDraw3D()) {
     try {
       world = new World3D(solidCanvas);
       painter.solid = true;
@@ -699,8 +701,8 @@ async function main(): Promise<void> {
     if (firstLayout) {
       firstLayout = false;
       const shared = viewFromHash();
-      if (shared?.pitch !== undefined) camera.leanTo(shared.pitch);
-      if (shared?.yaw !== undefined) camera.yaw = shared.yaw;
+      if (shared?.pitch !== undefined && world) camera.leanTo(shared.pitch);
+      if (shared?.yaw !== undefined && world) camera.yaw = shared.yaw;
       if (shared) camera.set(shared.x, shared.y, shared.zoom);
       // Landscape screens start with the whole world; tall phone screens start with it filling the height.
       else camera.set(GRID_COLS / 2, GRID_ROWS / 2, height > width ? height / GRID_ROWS : camera.minZoom);
