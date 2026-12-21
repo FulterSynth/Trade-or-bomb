@@ -3,6 +3,7 @@ import { KNOWN_ITEMS, STORE_STACK } from './items';
 import { cellAt, cellIndex } from './routes';
 import { type Mod, MOD_RING, modOf, readMods, speedFrom } from './mods';
 import { readWindows } from './windows';
+import { readStoreys } from './storeys';
 import { MAX_SLOTS, WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Warehouses. The zones say which cells are warehouse ground; which
@@ -82,9 +83,15 @@ export interface StoreData {
    * see windows.ts). None: no windows, or a home's as its people chose.
    */
   windows?: Map<number, string>;
+  /**
+   * The storeys of each home with more than one, or more wanted (by its
+   * north-west cell): two digits, built then wanted (stores/.../e/a<cell>;
+   * see storeys.ts).
+   */
+  storeys?: Map<number, string>;
 }
 
-export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map(), doors: new Map(), fields: new Map(), outside: new Map(), mods: new Map(), windows: new Map() };
+export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map(), doors: new Map(), fields: new Map(), outside: new Map(), mods: new Map(), windows: new Map(), storeys: new Map() };
 
 /** The furthest a door can be along a side, in half cells (the middle of the third cell of a 3-cell side). */
 export const MAX_DOOR_POS = 5;
@@ -610,7 +617,7 @@ const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122
 /** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
 export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
-  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown; d?: unknown; f?: unknown; x?: unknown; v?: unknown; g?: unknown };
+  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown; d?: unknown; f?: unknown; x?: unknown; v?: unknown; g?: unknown; e?: unknown };
   let cells: Uint8Array | null = null;
   if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
     cells = new Uint8Array(ZONE_CELLS);
@@ -710,7 +717,16 @@ export function decodeStores(value: unknown): StoreData {
       windows.set(anchor, read);
     }
   }
-  return { cells, quotas, binds, yards, ovens, doors, fields, outside, mods, windows };
+  const storeys = new Map<number, string>();
+  if (v.e && typeof v.e === 'object') {
+    for (const [key, text] of Object.entries(v.e as Record<string, unknown>)) {
+      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
+      const read = readStoreys(text);
+      if (anchor < 0 || anchor >= ZONE_CELLS || !read) continue;
+      storeys.set(anchor, read);
+    }
+  }
+  return { cells, quotas, binds, yards, ovens, doors, fields, outside, mods, windows, storeys };
 }
 
 export function encodeStoreCells(ids: Uint8Array): string {

@@ -1,4 +1,5 @@
 import { BASE_PEOPLE, hashString, MAX_PEOPLE } from './work';
+import { builtStoreys } from './storeys';
 import { homeRoom, type Layout, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // People are born, grow up, grow old and die. A child is born in a home: two
@@ -430,10 +431,10 @@ export function reckonBirths(f: Folk, key: string, from: number, to: number, hom
 /** A country's happiness (Щастя): 1 for each person who lives in a home; those without one (in the town hall) give none. */
 export const happinessOf = (housed: number) => housed;
 
-/** Room for people in a country: cells of its finished homes, and those and the open residential plots (where homes go up as people need them). */
-export function housingOf(zones: ZoneGrid | null, layout: Layout, plot: (i: number) => boolean): { homes: number; room: number } {
+/** Room for people in a country: cells of its finished homes (on each of their storeys, see storeys.ts), and those and the open residential plots (where homes go up as people need them). */
+export function housingOf(zones: ZoneGrid | null, layout: Layout, plot: (i: number) => boolean, storeys: ReadonlyMap<number, string> | null = null): { homes: number; room: number } {
   let homes = 0;
-  for (const b of layout.buildings) if (b.kind === 'home') homes += homeRoom(b);
+  for (const b of layout.buildings) if (b.kind === 'home') homes += homeRoom(b) * builtStoreys(storeys, b.anchor);
   let plots = 0;
   if (zones) for (let i = 0; i < ZONE_CELLS; i++) if (zones[i] === RESIDENTIAL && plot(i)) plots++;
   return { homes, room: homes + plots };

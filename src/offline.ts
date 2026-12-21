@@ -49,6 +49,7 @@ import {
 } from './folk';
 import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
+import { encodeStoreys, storeysOf } from './storeys';
 import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, STORE_GROUND, type StoreNeed } from './stock';
 import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
@@ -177,7 +178,7 @@ export interface Away {
   wild?: Uint8Array;
   /** Per cell of the hall's reach: 1 where the wild plants are potatoes (see trees.ts wildPotato). */
   potato?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number>; outside?: Map<number, number>; mods?: Map<number, string> };
+  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number>; outside?: Map<number, number>; mods?: Map<number, string>; storeys?: Map<number, string> };
   gather?: Uint8Array | null;
   loot?: Loot | null;
   ways?: AwayWays | null;
@@ -225,6 +226,8 @@ export interface CaughtUp {
    * another device) is kept.
    */
   zoneEdits?: { index: number; from: number; to: number }[];
+  /** The storeys of homes, when builders put more on any while nobody watched (see storeys.ts): all of them, in the database's form, by home. */
+  storeys?: Map<number, string>;
   gather: GatherGrid | null;
   grove: Grove | null;
   dug: Uint8Array | null;
@@ -796,6 +799,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let layout = layoutOf(zones);
   placeDoors(layout.buildings, away.stores?.doors);
   let dirty = true;
+  // Storeys of homes, as builders put more on them.
+  const storeys = new Map(away.stores?.storeys ?? []);
+  let storeysChanged = false;
   let plannedFor = living;
 
   // Individual agents & event heap.
@@ -817,7 +823,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const going = sites
       .filter((s) => s.kind === 'home' && (built.has(siteKey(s.kind, s.anchor, s.w, s.h)) || s.need.some((kind, k) => kind > 0 && stock.amount(s.cells[k], kind) > 0)))
       .map((s) => ({ ...s, progress: (built.get(siteKey(s.kind, s.anchor, s.w, s.h)) ?? 0) / s.seconds }));
-    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, gather ? (i) => gather[i] === UNBUILD : null);
+    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, gather ? (i) => gather[i] === UNBUILD : null, storeys);
     stock.laySites(sites);
     sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door));
     siteByKey.clear();
@@ -855,7 +861,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (stock.ground[i] === STORE_GROUND) stores.push(i);
       else if (stock.count(i) > 0) loose.add(i);
     }
-    if (folk) housing = housingOf(zones, layout, away.flat);
+    if (folk) housing = housingOf(zones, layout, away.flat, storeys);
     buildingsByAnchor = new Map();
     sawReaches = new Map();
     farmFields = new Map();
@@ -1776,6 +1782,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           zones[c.index] = c.to;
           if (c.to === FIELD_SOWN) sownCells.add(c.index);
         }
+        if (site.kind === 'storey') {
+          const { built: was, wanted } = storeysOf(storeys, site.anchor);
+          const next = encodeStoreys({ built: was + 1, wanted });
+          if (next) storeys.set(site.anchor, next);
+          storeysChanged = true;
+        }
         if (site.kind === 'unbuild') {
           // Pulled down: what it was built of lies where it stood, and its marks go.
           site.gives?.forEach((kind, k) => {
@@ -2223,6 +2235,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     folk,
     fell,
     changed,
+    ...(storeysChanged ? { storeys } : {}),
     seconds: finalSeconds,
     away: total,
     report,

@@ -1,4 +1,5 @@
 import { planHomes } from './homes';
+import { storeysOf } from './storeys';
 import { ANY_STONE, WOOD, WOODS } from './items';
 import { MATERIAL_ITEMS, materialAt, type Looks } from './looks';
 import { cellAt } from './routes';
@@ -44,7 +45,8 @@ import {
 // (people.ts) and the reckoning of what they did while nobody watched
 // (offline.ts).
 
-export type SiteKind = 'home' | WorkKind | 'field' | 'sow' | 'road' | 'clear' | 'unbuild';
+/** 'storey': one more storey put on a home (see storeys.ts). */
+export type SiteKind = 'home' | 'storey' | WorkKind | 'field' | 'sow' | 'road' | 'clear' | 'unbuild';
 
 /** What a farm, a sawmill, a mill, a bakery and a port take to build: kinds of things (WOOD: logs of any wood) and how many. A home takes a log a cell (see costOf). */
 export const COSTS: Record<WorkKind, [number, number][]> = {
@@ -78,7 +80,7 @@ export const COSTS: Record<WorkKind, [number, number][]> = {
  * material (see looks.ts) it takes as many things, all of that material.
  */
 export function costOf(kind: SiteKind, w: number, h: number, material = 0): [number, number][] {
-  const cost: [number, number][] = kind === 'home' ? [[WOOD, w * h]] : kind === 'mill' || kind === 'bakery' || kind === 'farm' || kind === 'port' || kind === 'sawmill' ? workCost(kind, w * h) : isWorkplace(kind) ? COSTS[kind] : [];
+  const cost: [number, number][] = kind === 'home' || kind === 'storey' ? [[WOOD, w * h]] : kind === 'mill' || kind === 'bakery' || kind === 'farm' || kind === 'port' || kind === 'sawmill' ? workCost(kind, w * h) : isWorkplace(kind) ? COSTS[kind] : [];
   const item = MATERIAL_ITEMS[material] ?? 0;
   if (!item || !cost.length) return cost;
   return [[item, cost.reduce((n, [, k]) => n + k, 0)]];
@@ -164,12 +166,13 @@ export function planSites(
   looks: Looks | null = null,
   ties: FieldTies | null = null,
   doomed: ((i: number) => boolean) | null = null,
+  storeys: ReadonlyMap<number, string> | null = null,
 ): SitePlan[] {
   const out: SitePlan[] = [];
   const add = (kind: SiteKind, anchor: number, w: number, h: number, seconds: number, room: number, farm = -1) => {
     const [dc, dr] = cellAt(anchor);
     const cells = footprint(anchor, w, h) ?? [anchor];
-    const built = kind === 'home' || isWorkplace(kind);
+    const built = kind === 'home' || kind === 'storey' || isWorkplace(kind);
     const material = built ? materialAt(looks, anchor) : 0;
     const things = built ? materialsOf(kind, w, h, material) : [];
     out.push({ kind, anchor, dc, dr, w, h, seconds, room, farm, cells, need: things.length === cells.length ? things : [], ...(material ? { material } : {}) });
@@ -183,6 +186,14 @@ export function planSites(
       const item = MATERIAL_ITEMS[materialAt(looks, b.anchor)] || (b.wood ? WOODS[b.wood - 1] : 0);
       site.after = site.cells.map((i) => (doomed(i) ? 0 : RESIDENTIAL));
       site.gives = site.cells.map(() => item);
+      continue;
+    }
+    // A storey more wanted on a home: its builders bring what it is built of onto the home's cells and put it up.
+    if (b.kind === 'home' && !b.planned) {
+      const { built, wanted } = storeysOf(storeys, b.anchor);
+      if (wanted <= built) continue;
+      add('storey', b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
+      out[out.length - 1].keepThings = true;
     }
   }
   const free = new Uint8Array(ZONE_CELLS);
@@ -210,7 +221,7 @@ export function planSites(
   // Homes go up for whoever has none: those under way carry on while they
   // are still needed and their plots are still open, and the rest are
   // planned on the plots nearest the town hall.
-  let need = Math.max(0, people - layout.buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) : 0), 0));
+  let need = Math.max(0, people - layout.buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) * storeysOf(storeys, b.anchor).built : 0), 0));
   for (const s of [...going].sort((a, b) => b.progress - a.progress)) {
     const cells = footprint(s.anchor, s.w, s.h);
     if (!cells || s.w * s.h > need || cells.some((i) => !free[i])) continue;

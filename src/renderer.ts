@@ -15,6 +15,8 @@ import {
   plantSpots,
   drawHall,
   drawHomes,
+  drawStoreyMarks,
+  drawStoreyShadows,
   drawHomeSites,
   drawItems,
   drawJeep,
@@ -63,6 +65,7 @@ import {
   homeLook,
   TUNDRA,
 } from './art';
+import { builtStoreys } from './storeys';
 import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
 import { SITE_GROUND, WORK_GROUND } from './stock';
 import { baseMasks, hasInside, modsBuilt, outsideCells, outsideOf, pensOf, ringOf, spotPoints } from './stores';
@@ -166,6 +169,8 @@ export interface HallDraw {
   mods?: Map<number, string> | null;
   /** The windows its player set in its buildings, by north-west cell (see windows.ts). */
   windows?: Map<number, string> | null;
+  /** The storeys of its homes, by north-west cell (see storeys.ts). */
+  storeys?: Map<number, string> | null;
   /** Where along their walls the doors of its working buildings of any size are, by north-west cell (see StoreData.doors). */
   doors?: Map<number, number> | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
@@ -258,6 +263,8 @@ export interface Scene {
   logistics?: LogisticsOverlay | null;
   /** Roofs on the buildings; off, the insides show and who is in them. */
   roofs: boolean;
+  /** The storey of a home its window shows (see storeys.ts): its hall, its north-west cell, and the storey (1 the ground floor). */
+  floor?: { hall: string; anchor: number; floor: number } | null;
   /** Full-detail land tiles to load even out of view (under the player's own country, whose people work on). */
   keep: number[];
   /** The people, building sites and founding jeep of a country at `now` (milliseconds), stepped forward to then. */
@@ -459,6 +466,8 @@ export class MapRenderer {
   private base: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
   /** Buildings, trees and people stand on the map in 3D (see world3d.ts): the flat map leaves them out and lists them instead. */
   solid = false;
+  /** The storey of a home its window shows (see Scene.floor). */
+  private floor: { hall: string; anchor: number; floor: number } | null = null;
   /** What stands on the map, as last listed (see solid). */
   readonly solids: Solids = emptySolids();
   /** Set by the owner: asks for one more frame, for work spread over several frames. */
@@ -557,6 +566,7 @@ export class MapRenderer {
     const canvas = { width: this.vw, height: this.vh };
     const zoom = camera.zoom * scale; // device pixels per cell
     this.animating = false;
+    this.floor = scene.floor ?? null;
     const inView = tilesInView(camera, scale);
     this.land.want(scene.keep.length ? [...inView, ...scene.keep] : inView);
 
@@ -604,6 +614,9 @@ export class MapRenderer {
       palette,
       scene.halls,
       scene.roofs,
+      this.floor?.hall,
+      this.floor?.anchor,
+      this.floor?.floor,
       this.land.version,
       preview?.col ?? -1,
       preview?.row ?? -1,
@@ -1858,7 +1871,7 @@ export class MapRenderer {
       }
       if (ruin && decay >= RUINS) continue;
       if (!onScreen(x, y, b.w, b.h)) continue;
-      if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row) });
+      if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row), storeys: builtStoreys(hall.storeys, b.anchor), floor: this.floor?.hall === hall.key && this.floor.anchor === b.anchor ? this.floor.floor : undefined });
       else if (b.kind === 'farm') {
         // A farm of any size: its threshing floors and its animal pens.
         const spots = base ? base.inside : 0;
@@ -1893,7 +1906,9 @@ export class MapRenderer {
     drawItems(this.ctx, items, things, zoom, scale);
     drawGather(this.ctx, gather, zoom, scale);
     drawHomeSites(this.ctx, sites, zoom, scale);
+    drawStoreyShadows(this.ctx, homes, zoom, scale, open);
     drawHomes(this.ctx, homes, zoom, scale, open);
+    drawStoreyMarks(this.ctx, homes, zoom, scale, open);
     drawFarms(this.ctx, farms, zoom, scale, open);
     drawSawmills(this.ctx, mills, zoom, scale, open);
     // Living towns draw mill sails and bakery chimney smoke on the animated top layer (ruins keep static weathered sails).
