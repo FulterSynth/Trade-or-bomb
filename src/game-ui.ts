@@ -3329,7 +3329,7 @@ export class GameUi {
         )
       : [];
     const hasOutTarget = numbers.length > 0 || (downKind !== null && layout.buildings.some((x) => !x.planned && x.kind === downKind));
-    const what = b.kind === 'sawmill' ? 'колоди' : b.kind === 'farm' ? 'снопи' : b.kind === 'port' ? 'рибу' : b.kind === 'mill' ? 'борошно' : 'хліб';
+    const what = b.kind === 'sawmill' ? 'колоди' : b.kind === 'farm' ? 'снопи' : b.kind === 'port' ? 'рибу' : b.kind === 'mill' ? 'борошно' : 'спечене';
     const outLabels: string[] = [
       ...boundStores.map((id) => name(id)),
       ...downWorkshops.map((w) => (w.kind === 'mill' ? 'Млин' : 'Пекарня')),
@@ -3366,7 +3366,7 @@ export class GameUi {
       rows.push(`<div class="place-actions" role="group" aria-label="Склади й будівлі для виходу">${btns.join('')}</div>`);
     }
     if (b.kind === 'mill' || b.kind === 'bakery') {
-      const raw = b.kind === 'mill' ? 'снопи' : 'борошно';
+      const raw = b.kind === 'mill' ? 'снопи' : 'борошно, рибу, картоплю';
       const upstreamKind = b.kind === 'mill' ? 'farm' : 'mill';
       const upstreamWord = b.kind === 'mill' ? 'ферми' : 'млини';
       const rawInputs = inputBindsOf(b.anchor, binds, this.ownsSlotsAt(hall, b.anchor));
@@ -4324,7 +4324,7 @@ export class GameUi {
       for (let k = 0; k < most; k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : k < post.want ? 'waiting' : ''}"></span>`;
       const full = (post.kind === 'sawmill' || shop) && town?.yardFull(post.anchor);
       const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
-      const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'хліба' : shop === 'port' ? 'риби' : 'колод';
+      const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'спеченого' : shop === 'port' ? 'риби' : 'колод';
       work.push(
         `<button type="button" class="post" data-anchor="${post.anchor}" style="--job:${JOB_COLORS[WORKERS]}">` +
           `<span class="job-icon" aria-hidden="true">${icon}</span>` +
