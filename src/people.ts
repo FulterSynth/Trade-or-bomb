@@ -341,6 +341,8 @@ export interface Post {
   stalled: boolean;
   /** Whether a mill is actively grinding or a bakery is actively baking right now. */
   working?: boolean;
+  /** Which of its work places someone works at right now (bit k: the k-th, see spotPoints in stores.ts). */
+  busy?: number;
 }
 
 /** A country as it should be drawn at a moment. */
@@ -2130,6 +2132,16 @@ export class Town {
         }
       }
     }
+    // Who is at which work place: a miller or a baker with what they are making, anyone else there at all.
+    const busy = new Map<number, number>();
+    for (const p of this.people) {
+      if (p.doing.kind !== 'inside' || p.place < 0 || p.place === HALL || p.spot < 0 || p.spot > 30) continue;
+      const b = this.building(p.place);
+      if (!b || !isWorkplace(b.kind)) continue;
+      if ((b.kind === 'mill' || b.kind === 'bakery') && p.load !== WORKSHOP_OUTPUT[b.kind]) continue;
+      busy.set(b.anchor, (busy.get(b.anchor) ?? 0) | (1 << p.spot));
+      if (b.kind === 'mill' || b.kind === 'bakery') working.add(b.anchor);
+    }
     const staff = this.data.staff;
     const out: Post[] = [];
     for (const b of this.layout.buildings) {
@@ -2137,7 +2149,7 @@ export class Town {
       const want = Math.min(slotsOf(b, this.data.stores), staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = (b.kind === 'sawmill' || isWorkshop(b.kind)) && want > 0 && this.stalled(b);
-      out.push({ anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor) });
+      out.push({ anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor), busy: busy.get(b.anchor) ?? 0 });
     }
     return out;
   }
