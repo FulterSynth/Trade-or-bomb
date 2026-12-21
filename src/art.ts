@@ -3962,6 +3962,8 @@ export interface PersonSpot {
   pale: number;
   /** How hungry: 0 full, up to 1 as they starve (their ring broken into dashes, the more the hungrier). Left out: full. */
   hunger?: number;
+  /** Their country's two colours, shown as a little flag over them, so one's own are told from others'. */
+  flag?: [Rgb, Rgb];
 }
 
 /** `a` mixed toward `b` by `k` (0–1), as a CSS colour. */
@@ -4091,6 +4093,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   }
   ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
   ctx.fill(shadows);
+  drawFlags(ctx, people, r, time);
   ctx.lineWidth = Math.max(1, r * 0.42);
   // Rings under the bodies: whole for the full, broken into dashes for the hungry, the gaps wider the hungrier they are.
   const round = 2 * Math.PI * r;
@@ -4190,6 +4193,31 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     ctx.fillStyle = look.detail;
     ctx.fill(detail);
   }
+}
+
+/**
+ * Each one's country, quietly: two short bands in its colours, one over the
+ * other like its flag, a little above their head (and anything they carry),
+ * half see-through and only once they are big enough on screen to make out.
+ */
+function drawFlags(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: number, time: number): void {
+  if (r < 3) return;
+  const alpha = ctx.globalAlpha;
+  ctx.globalAlpha = alpha * Math.min(0.75, (r - 3) / 4);
+  for (const p of people) {
+    if (!p.flag) continue;
+    const s = r * p.size;
+    const lift = p.work ? Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * s : p.bob * 0.32 * s;
+    const w = 1.1 * s;
+    const h = Math.max(1, 0.2 * s);
+    const x = p.x - w / 2;
+    const y = p.y - lift - 2.05 * s;
+    ctx.fillStyle = css(p.flag[0]);
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = css(p.flag[1]);
+    ctx.fillRect(x, y + h, w, h);
+  }
+  ctx.globalAlpha = alpha;
 }
 
 /**

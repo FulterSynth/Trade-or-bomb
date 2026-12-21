@@ -1940,12 +1940,20 @@ export class MapRenderer {
           this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });
           continue;
         }
-        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger });
+        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, flag: [hall.color, hall.inner] });
       }
     }
     // The dead lie under the feet of the living.
     drawBodies(this.ctx, bodies, r, fade);
-    drawPeople(this.ctx, people, r, now / 1000, fade);
+    // On the tilted map people stay round, standing up off the ground rather than lying on it squashed: drawn in screen pixels at their places.
+    const m = this.ctx.getTransform();
+    if (Math.abs(m.d - m.a) > 1e-6 && Math.abs(m.b) < 1e-9 && Math.abs(m.c) < 1e-9) {
+      const upright = people.map((p) => ({ ...p, x: m.a * p.x + m.e, y: m.d * p.y + m.f }));
+      this.ctx.save();
+      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      drawPeople(this.ctx, upright, r * m.a, now / 1000, fade);
+      this.ctx.restore();
+    } else drawPeople(this.ctx, people, r, now / 1000, fade);
     for (const hall of halls) {
       const jeep = views.get(hall.key)?.jeep;
       if (!jeep) continue;
