@@ -23,9 +23,14 @@ import {
   drawSawmills,
   drawWorkshops,
   drawRound,
+  drawHomesteads,
+  drawHints,
+  type HomesteadSpot,
   roundCentres,
   type RoundSpot,
   drawWorkshopEffects,
+  drawSpotEffects,
+  type SpotEffect,
   drawGather,
   drawUnbuild,
   drawStores,
@@ -57,9 +62,10 @@ import {
 } from './art';
 import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
 import { SITE_GROUND, WORK_GROUND } from './stock';
-import { outsideOf, pensOf, ringOf, workSpotsOf } from './stores';
+import { hasInside, outsideCells, outsideOf, pensOf, ringOf, spotPoints, workSpotsOf } from './stores';
+import { homesteadAt } from './homestead';
 import type { Camera } from './camera';
-import { boxOf, doorAlong, HALL_BOX, placeDoors, type Point } from './buildings';
+import { boxOf, doorAlong, frontOf, HALL_BOX, placeDoors, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
 import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
 import {
@@ -80,7 +86,7 @@ import type { Cell } from './grid';
 import { LandMask } from './land';
 import { JEEP_SIZE, SEATS } from './jeep';
 import { PERSON_RADIUS, type TownView } from './people';
-import { doorSide, type Side } from './routes';
+import { cellAt, cellIndex, doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
 import { MAX_TREES, type Tree, treeCount, treesOn, woodCover } from './trees';
 import { type Rock, rockCount, rocksOn } from './rocks';
@@ -226,7 +232,16 @@ export interface Scene {
   fertility?: { col: number; row: number; sheaves: number; value: number }[] | null;
   /** Where a working building works (shown on request): its cells, its colour, and the building itself. */
   /** Where a building works, with `links`: a line from it to each patch of its cells (a farm to its fields). */
-  area: { cells: { col: number; row: number }[]; color: string; building: { col: number; row: number; w: number; h: number }; links?: boolean } | null;
+  area: {
+    cells: { col: number; row: number }[];
+    color: string;
+    building: { col: number; row: number; w: number; h: number };
+    links?: boolean;
+    /** While building in a working building: the cells where a tap builds something now. */
+    hints?: { col: number; row: number }[];
+    /** And what would stand round it after a tap on the cell under the pointer, drawn see-through (see RoundSpot). */
+    preview?: { kind: string; spots: number; pens: number; water: number; material: number; shore?: number };
+  } | null;
   /** Logistics links, warehouse badges, and building marks shown on selection, while binding, or in logistics mode. */
   logistics?: LogisticsOverlay | null;
   /** Roofs on the buildings; off, the insides show and who is in them. */
@@ -1556,8 +1571,86 @@ export class MapRenderer {
     const mills: SawmillSpot[] = [];
     const workshops: WorkshopSpot[] = [];
     const round: RoundSpot[] = [];
+    const homesteads: HomesteadSpot[] = [];
     const built = layoutOf(grid).buildings;
     placeDoors(built, hall.doors);
+    // Homesteads round working buildings (see homestead.ts): their ground, fence and path to the road.
+    if (!ruin && grid) {
+      const taken = new Set(outsideCells(built, { outside: hall.outside ?? undefined }));
+      // Open flat ground with no trees on it (wild ones left standing, or planted).
+      const flat = (i: number) => {
+        const [dc, dr] = cellAt(i);
+        const byte = this.land.byte(hall.col + dc, hall.row + dr);
+        const code = byte % CODES;
+        if (code < 1 || code > 3 || hall.grove?.wood[i]) return false;
+        return treeCount(hall.col + dc, hall.row + dr, byte) <= (hall.felled?.[i] ?? 0);
+      };
+      const px = (i: number): [number, number] => {
+        const [dc, dr] = cellAt(i);
+        return [x0 + dc * zoom, y0 + dr * zoom];
+      };
+      for (const b of built) {
+        if (b.planned || !hasInside(b) || b.kind === 'port' || !onScreen(x0 + (b.dc - 4) * zoom, y0 + (b.dr - 4) * zoom, b.w + 8, b.h + 8)) continue;
+        const h = homesteadAt(b, grid, { outside: hall.outside ?? undefined }, flat, taken);
+        if (!h.path.length && !h.level) continue;
+        const ground = h.cells.filter((i) => !h.own.has(i));
+        const [fx, fy] = frontOf(b);
+        const path: [number, number][] = [];
+        if (h.path.length) {
+          path.push([x0 + fx * zoom, y0 + fy * zoom]);
+          for (const i of h.path) path.push(px(i).map((v) => v + zoom / 2) as [number, number]);
+          const [lx, ly] = px(h.path[h.path.length - 1]);
+          const [rx, ry] = px(h.road);
+          path.push([(lx + rx) / 2 + zoom / 2, (ly + ry) / 2 + zoom / 2]);
+        }
+        // Flowers by the gate on a fine homestead, along the fence on the finest.
+        const gateCell = h.gate ? h.gate[0] : (h.path[0] ?? b.anchor);
+        const [gc, gr] = cellAt(gateCell);
+        const byGate = h.free.slice().sort((a, c) => {
+          const [ac, ar] = cellAt(a);
+          const [cc, cr] = cellAt(c);
+          return Math.hypot(ac - gc, ar - gr) - Math.hypot(cc - gc, cr - gr);
+        });
+        const flowers = h.level >= 3 ? byGate.slice(0, 5) : h.level >= 2 ? byGate.slice(0, 2) : [];
+        // Where nothing is free round it, flowers line the path's start instead.
+        const beds: [number, number][] = [];
+        const want = h.level >= 3 ? 5 : h.level >= 2 ? 2 : 0;
+        for (let k = 0; k + 1 < path.length && flowers.length + beds.length < want; k++) {
+          const [ax, ay] = path[k];
+          const [bx, by] = path[k + 1];
+          const len = Math.hypot(bx - ax, by - ay) || 1;
+          const [nx, ny] = [-(by - ay) / len, (bx - ax) / len];
+          for (const t of [0.35, 0.75]) {
+            for (const sgn of [1, -1]) {
+              if (flowers.length + beds.length >= want) break;
+              beds.push([ax + (bx - ax) * t + sgn * nx * 0.3 * zoom, ay + (by - ay) * t + sgn * ny * 0.3 * zoom]);
+            }
+          }
+        }
+        let bench: [number, number, number] | null = null;
+        if (h.level >= 3) {
+          const side = b.door ?? 2;
+          // Beside the path, clear of it.
+          const [pc, pr] = h.path.length ? cellAt(h.path[0]) : [fx - 0.5, fy - 0.5];
+          const out: [number, number] = [[0, -0.22], [0.22, 0], [0, 0.22], [-0.22, 0]][side] as [number, number];
+          const bx = (side % 2 ? fx : pc + 0.5 + 0.6) + out[0];
+          const by = (side % 2 ? pr + 0.5 + 0.6 : fy) + out[1];
+          const at = cellIndex(Math.floor(bx), Math.floor(by));
+          if (at >= 0 && !h.own.has(at) && (h.cells.includes(at) || (grid[at] === 0 && flat(at) && !taken.has(at)))) bench = [x0 + bx * zoom, y0 + by * zoom, side];
+        }
+        homesteads.push({
+          ground: ground.map(px),
+          fence: h.fence.map(([i, side]) => [...px(i), side] as [number, number, number]),
+          gate: h.gate ? ([...px(h.gate[0]), h.gate[1]] as [number, number, number]) : null,
+          path,
+          level: h.level,
+          flowers: flowers.map(px),
+          beds,
+          bench,
+          seed: cellHash(hall.col + b.dc, hall.row + b.dr) % 1000,
+        });
+      }
+    }
     for (const b of built) {
       const x = x0 + b.dc * zoom;
       const y = y0 + b.dr * zoom;
@@ -1603,6 +1696,7 @@ export class MapRenderer {
     }
     // The roads of a town in ruins wear away.
     drawRoads(this.ctx, roads, planned, zoom, scale, !ruin ? 1 : decay >= RUINS ? 0.4 : decay >= 4 ? 0.7 : 1);
+    drawHomesteads(this.ctx, homesteads, zoom, scale);
     drawZone(this.ctx, 1, plots[1], [], zoom, scale, open);
     drawZone(this.ctx, 2, plots[2], shops, zoom, scale, open);
     drawStores(this.ctx, stores, zoom, scale);
@@ -1721,6 +1815,12 @@ export class MapRenderer {
   private drawArea(area: NonNullable<Scene['area']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
     const cells = area.cells.map((c) => ({ x: near(c.col), y: Y(c.row), col: c.col, row: c.row }));
     const b = area.building;
+    if (area.hints?.length) drawHints(this.ctx, area.hints.map((c) => ({ x: near(c.col), y: Y(c.row) })), zoom, scale, area.color);
+    if (area.preview) {
+      this.ctx.globalAlpha = 0.6;
+      drawRound(this.ctx, [{ x: near(b.col), y: Y(b.row), w: b.w, h: b.h, ...area.preview }], zoom, scale, true, true);
+      this.ctx.globalAlpha = 1;
+    }
     drawArea(this.ctx, cells, { x: near(b.col), y: Y(b.row), w: b.w, h: b.h }, zoom, scale, area.color, area.links);
   }
 
@@ -1737,6 +1837,7 @@ export class MapRenderer {
   ): void {
     const { width, height } = this.canvas;
     const spots: WorkshopEffectSpot[] = [];
+    const effects: SpotEffect[] = [];
     for (const hall of halls) {
       if (!hall.zones) continue;
       const view = views.get(hall.key);
@@ -1747,10 +1848,25 @@ export class MapRenderer {
       const x0 = near(hall.col);
       const y0 = Y(hall.row);
       for (const b of layoutOf(hall.zones).buildings) {
-        if (b.planned || (b.kind !== 'mill' && b.kind !== 'bakery')) continue;
+        if (b.planned) continue;
         const x = x0 + b.dc * zoom;
         const y = y0 + b.dr * zoom;
-        if (x + b.w * zoom < 0 || y + b.h * zoom < 0 || x > width || y > height) continue;
+        if (x + (b.w + 2) * zoom < 0 || y + (b.h + 2) * zoom < 0 || x - zoom > width || y - zoom > height) continue;
+        const post = view?.posts.find((q) => q.anchor === b.anchor);
+        const busy = post?.busy ?? 0;
+        if (b.kind === 'farm' || b.kind === 'sawmill' || (b.kind === 'port' && b.door === undefined && hasInside(b))) {
+          // Flails, saws and floats at work places: still unless someone works there.
+          const stores = { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined, outside: hall.outside ?? undefined };
+          if (!hasInside(b)) continue;
+          spotPoints(b, stores).forEach((p, k) => {
+            const on = (busy >> k) & 1;
+            if (on) this.animating = true;
+            const water = b.kind === 'port' && p.outside && this.land.byte(hall.col + b.dc + Math.floor(p.x), hall.row + b.dr + Math.floor(p.y)) % CODES === 0;
+            effects.push({ x: x + p.x * zoom, y: y + p.y * zoom, kind: b.kind, water, shore: b.shore ?? 0, busy: !!on, phase: ((cellHash(hall.col + b.dc + k, hall.row + b.dr) % 1000) / 1000) * 7 });
+          });
+          continue;
+        }
+        if (b.kind !== 'mill' && b.kind !== 'bakery') continue;
         const working = active.has(b.anchor);
         if (working) this.animating = true;
         let yard = 0;
@@ -1762,11 +1878,12 @@ export class MapRenderer {
           kind: b.kind,
           working,
           phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * Math.PI * 2,
-          ...(b.door !== undefined ? { w: b.w, h: b.h, door: b.door, yard, ovens: hall.ovens?.get(b.anchor) ?? 0, round: roundCentres(x, y, b.w, b.h, outsideOf(b, { outside: hall.outside ?? undefined }).spots, zoom) } : {}),
+          ...(b.door !== undefined ? { w: b.w, h: b.h, door: b.door, yard, ovens: hall.ovens?.get(b.anchor) ?? 0, round: roundCentres(x, y, b.w, b.h, outsideOf(b, { outside: hall.outside ?? undefined }).spots, zoom), busy } : {}),
         });
       }
     }
     if (spots.length) drawWorkshopEffects(this.ctx, spots, zoom, scale, open, now / 1000);
+    drawSpotEffects(this.ctx, effects, zoom, scale, now / 1000);
   }
 
   /** Dashed logistics links, warehouse capacity badges, and building frames. */

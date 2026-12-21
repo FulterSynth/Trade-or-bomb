@@ -46,6 +46,7 @@ import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, GATHERED, isOut, REACH_CELLS, reachAt, reachOf, SAPLINGS_MARK, UNBUILD } from './gather';
 import { doorNear } from './buildings';
 import { cellCount, hasInside, inputBindsOf, type InputBind, newStoreId, outBindsOf, outsideCells, outsideOf, ownsInputSlots, ringCells, ringOf, spotCount, spotsInOvens, workSpotsOf, pensOf, quotaCells, sameInputBind, slotsOf, storeCells, storeIds, type StoreData } from './stores';
+import { homesteadOf, MAX_HOMESTEAD, toNextLevel } from './homestead';
 import { doorCells } from './stock';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, builtRoads, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
@@ -159,6 +160,13 @@ const BIND_IN_MODE = 15;
 const BIND_STORE_MODE = 16;
 /** Marking which cells of a mill or a bakery of any size hold what it makes: a tap on one of its cells marks it, or clears it. */
 const YARD_MODE = 17;
+/** What a homestead of each level has round it (see homesteadLevel in homestead.ts). */
+const HOMESTEAD_LOOK = ['', 'утоптане подвір\'я і тин', 'паркан і квіти біля хвіртки', 'квітники вздовж паркану й лавка біля дверей'];
+/** What the next level brings. */
+const HOMESTEAD_NEXT = ['з\'явиться подвір\'я з тином', 'тин стане парканом, біля хвіртки квіти', 'квітники вздовж паркану й лавка', ''];
+/** A little fence for the homestead row. */
+const FENCE_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 20V7l2-3 2 3v13M15 20V7l2-3 2 3v13M3 11h18M3 16h18"/></svg>';
 /** What is being built inside a working building (YARD_MODE): its work places (see SPOTS), a farm's animal pens, or where its door is. */
 type Inner = 'spots' | 'pens' | 'door';
 /**
@@ -1291,7 +1299,7 @@ export class GameUi {
       ghost: placing(mode) ? this.farmGhost(hover) : null,
       reach: (mode === FIELD_MODE || mode === SOW_MODE) && !this.game.fieldsReady ? this.fieldReach() : mode === SAWMILL_MODE ? this.sawGhostReach(hover) : null,
       fertility: mode === FIELD_MODE || mode === SOW_MODE ? this.fertilityCells(mode === SOW_MODE) : null,
-      area: mode === AREA_MODE ? this.areaCells() : mode === YARD_MODE ? this.yardArea() : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : null,
+      area: mode === AREA_MODE ? this.areaCells() : mode === YARD_MODE ? this.yardArea(hover) : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : null,
       logistics: this.logisticsOverlay(hover, selected),
       roofs: this.roofs,
       keep: this.keepTiles(),
@@ -2451,7 +2459,7 @@ export class GameUi {
   }
 
   /** What is being built, to show on the map: the cells it takes (for the door, the building alone). */
-  private yardArea(): Scene['area'] {
+  private yardArea(hover: Cell | null = null): Scene['area'] {
     const it = this.yardBuilding();
     if (!it) return null;
     const { hall, b, marking } = it;
@@ -2459,7 +2467,43 @@ export class GameUi {
     const round = marking === 'door' ? 0 : marking === 'pens' ? it.outside.pens : it.outside.spots;
     const cells = [...b.cells.filter((_, k) => mask & (1 << k)), ...ringCells(b, round)].map((i) => zoneCell(hall, i));
     const color = marking === 'pens' ? PEN_COLOR : marking === 'door' ? DOOR_COLOR : OVEN_COLOR;
-    return { cells, color, building: { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h } };
+    const building = { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h };
+    if (marking === 'door') return { cells, color, building };
+    // Where a tap builds something now: free cells inside (a farm keeps one for its barn) and free open ground right round it.
+    const hints: Cell[] = [];
+    const all = (1 << b.cells.length) - 1;
+    const inner = it.spots | it.pens;
+    const barn = b.kind === 'farm' && all > 1;
+    b.cells.forEach((i, k) => {
+      if (inner & (1 << k)) return;
+      if (barn && (inner | (1 << k)) === all) return;
+      hints.push(zoneCell(hall, i));
+    });
+    const taken = it.outside.spots | it.outside.pens;
+    let preview: NonNullable<Scene['area']>['preview'];
+    if (this.game.outsideReady && !(marking === 'pens' && b.kind !== 'farm')) {
+      const ring = ringOf(b.w, b.h);
+      ring.forEach(([c, r], k) => {
+        if (taken & (1 << k)) return;
+        const cell = { col: building.col + c, row: building.row + r };
+        const i = zoneIndex(hall, cell.col, cell.row);
+        if (this.roundProblem(hall, b, i, cell)) return;
+        hints.push(cell);
+        if (!hover || wrapDx(hover.col - cell.col) !== 0 || hover.row !== cell.row) return;
+        // What would stand there, see-through, under the pointer.
+        const water = b.kind === 'port' && this.lookup.code(cell.col, cell.row) === 0 ? 1 << k : 0;
+        const looks = this.game.looksOf(hall);
+        preview = {
+          kind: b.kind,
+          spots: marking === 'pens' ? 0 : 1 << k,
+          pens: marking === 'pens' ? 1 << k : 0,
+          water,
+          material: looks && b.anchor < looks.length ? looks[b.anchor] : 0,
+          shore: b.shore,
+        };
+      });
+    }
+    return { cells, color, building, hints, preview };
   }
 
   /** A tap while building inside: a cell of the building gets what is being built, or loses it; for the door, the wall tapped gets it. One cell at least stays for its workers. */
@@ -2649,7 +2693,21 @@ export class GameUi {
     const more = b.kind === 'farm' ? ` ${pens ? `Загонів для тварин: ${pens}.` : 'Загонів для тварин немає.'}` : '';
     return (
       `<div class="place-row"><span class="job-icon" style="--job:${OVEN_COLOR}" aria-hidden="true">${this.spotIcon(b)}</span>` +
-      `<div class="place-text"><strong>Робочі місця</strong><span>${text}${more}${door} ${b.kind === 'farm' ? 'Снопи' : 'Зроблене'} транспортувальники відносять на прив'язаний склад.</span></div></div>`
+      `<div class="place-text"><strong>Робочі місця</strong><span>${text}${more}${door} ${b.kind === 'farm' ? 'Снопи' : 'Зроблене'} транспортувальники відносять на прив'язаний склад.</span></div></div>` +
+      this.homesteadRow(hall, b)
+    );
+  }
+
+  /** How fine a working building's homestead is (see homestead.ts) and what makes it finer. */
+  private homesteadRow(hall: Hall, b: Building): string {
+    if (b.kind === 'port' || !this.game.outsideReady) return '';
+    const { built, level } = homesteadOf(b, this.game.storesOf(hall));
+    const more = toNextLevel(built);
+    const next = more ? ` Ще ${more} ${more === 1 ? 'споруда' : 'споруди'} поряд, і ${HOMESTEAD_NEXT[level]}.` : ' Найкраща садиба.';
+    const text = level ? `Рівень ${level} з ${MAX_HOMESTEAD}: ${HOMESTEAD_LOOK[level]}.${next}` : `Немає: усе збудовано всередині.${next}`;
+    return (
+      `<div class="place-row"><span class="job-icon" style="--job:#9b7a4a" aria-hidden="true">${FENCE_ICON}</span>` +
+      `<div class="place-text"><strong>Садиба</strong><span>${text} Стежка від дверей веде до найближчої дороги.</span></div></div>`
     );
   }
 
