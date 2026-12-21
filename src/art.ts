@@ -3125,6 +3125,25 @@ const WHEAT_STAGES = [
 ];
 
 /**
+ * Where the plants of a field stand, in cells from its north-west corner,
+ * and how far grown (0 shoots, 1 young, 2 tall, 3 ripe): one shoot on a
+ * field being sown; on a sown one a plant a seed, three rows of three; once
+ * ripe the sheaves are cut first, then a plant goes with each.
+ */
+export function plantSpots(f: FieldSpot): [number, number, number][] {
+  if (f.stage === TO_SOW) return f.progress > 0 ? [[0.18, 0.2, 0]] : [];
+  if (f.stage !== SOWN) return [];
+  const units = f.units ?? 0;
+  const n = Math.max(1, f.plants ?? 1);
+  const k = units > 0 ? 3 : Math.min(2, Math.floor((f.growth ?? 0) * 3));
+  const total = Math.min(9, units > 0 ? Math.min(n, units) : n);
+  return Array.from({ length: total }, (_, i) => {
+    const row = Math.floor(i / 3);
+    return [0.18 + (i % 3) * 0.3 + (row % 2) * 0.04, 0.2 + row * 0.3, k] as [number, number, number];
+  });
+}
+
+/**
  * Fields by the farms: marked ones are grass inside a dashed edge of soil
  * colour; tilled ones are brown soil in furrows; those marked to sow have a
  * dashed green edge round the soil; sown ones grow their plants in three
@@ -3132,7 +3151,7 @@ const WHEAT_STAGES = [
  * golden, thinning as the last of them are cut. A field being tilled turns
  * brown, one being sown sprouts, as the work goes on.
  */
-export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], cell: number, scale: number): void {
+export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], cell: number, scale: number, flatPlants = true): void {
   if (!fields.length) return;
   const u = cell;
   const inset = 0.04 * u;
@@ -3182,31 +3201,22 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
     ctx.fillStyle = '#946535';
     ctx.fill(furrows);
   }
-  // Wheat: shoots coming up on those being sown, growing on sown fields, golden once ripe.
+  // Wheat: shoots coming up on those being sown, growing on sown fields, golden once ripe (in 3D they stand up, see plantSpots).
   const r = Math.max(scale * 0.8, 0.035 * u);
   const plants = WHEAT_STAGES.map(() => new Path2D());
   const straw = new Path2D();
-  // A plant a seed, three rows of three: round shoots while the wheat grows; once ripe, heavy ears leaning over.
-  const shoots = (path: Path2D, f: FieldSpot, total: number, size: number, ears = false) => {
-    const pr = r * size * 1.25;
-    for (let n = 0; n < total && n < 9; n++) {
-      const k = Math.floor(n / 3);
-      const fy = f.y + (0.2 + k * 0.3) * u;
-      const sx = f.x + (0.18 + (n % 3) * 0.3 + (k % 2) * 0.04) * u;
-      path.moveTo(sx + pr, fy);
-      if (ears) path.ellipse(sx, fy, 0.72 * pr, 1.3 * pr, 0.45, 0, Math.PI * 2);
-      else path.arc(sx, fy, pr, 0, Math.PI * 2);
-    }
-  };
   for (const f of fields) {
-    if (f.stage === TO_SOW && f.progress > 0) shoots(plants[0], f, 1, WHEAT_STAGES[0].size);
-    if (f.stage !== SOWN) continue;
-    const units = f.units ?? 0;
-    const n = Math.max(1, f.plants ?? 1);
-    const k = units > 0 ? 3 : Math.min(2, Math.floor((f.growth ?? 0) * 3));
-    if (units > 0) straw.rect(f.x + inset, f.y + inset, u - 2 * inset, u - 2 * inset);
-    // Ripe: the sheaves are cut first, then a plant goes with each seed.
-    shoots(plants[k], f, units > 0 ? Math.min(n, units) : n, WHEAT_STAGES[k].size, units > 0);
+    if (f.stage === SOWN && (f.units ?? 0) > 0) straw.rect(f.x + inset, f.y + inset, u - 2 * inset, u - 2 * inset);
+    if (!flatPlants) continue;
+    // Round shoots while the wheat grows; once ripe, heavy ears leaning over.
+    for (const [px, py, k] of plantSpots(f)) {
+      const pr = r * WHEAT_STAGES[k].size * 1.25;
+      const sx = f.x + px * u;
+      const fy = f.y + py * u;
+      plants[k].moveTo(sx + pr, fy);
+      if (k === 3) plants[k].ellipse(sx, fy, 0.72 * pr, 1.3 * pr, 0.45, 0, Math.PI * 2);
+      else plants[k].arc(sx, fy, pr, 0, Math.PI * 2);
+    }
   }
   // Ripe fields go straw-coloured under the ears.
   ctx.fillStyle = 'rgba(214, 170, 72, 0.45)';
@@ -4527,7 +4537,7 @@ export interface HomesteadSpot {
  * pickets) with a gate where the path goes out, flowers, and a bench by the
  * door; and the dirt path from its door to the road.
  */
-export function drawHomesteads(ctx: CanvasRenderingContext2D, all: HomesteadSpot[], cell: number, scale: number): void {
+export function drawHomesteads(ctx: CanvasRenderingContext2D, all: HomesteadSpot[], cell: number, scale: number, flatParts = true): void {
   if (!all.length) return;
   const u = cell;
   const far = u < 10 * scale;
@@ -4562,7 +4572,8 @@ export function drawHomesteads(ctx: CanvasRenderingContext2D, all: HomesteadSpot
       ctx.lineCap = 'butt';
       ctx.lineJoin = 'miter';
     }
-    if (far) continue;
+    // In 3D the fence, gate, flowers and bench stand up (world3d.ts yardShape).
+    if (far || !flatParts) continue;
     // The fence: woven wattle round a plain homestead, white pickets round a fine one.
     const picket = h.level >= 2;
     const ends = (x: number, y: number, side: number): [number, number, number, number] =>

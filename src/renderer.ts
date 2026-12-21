@@ -12,6 +12,7 @@ import {
   drawFarms,
   drawFelling,
   drawFields,
+  plantSpots,
   drawHall,
   drawHomes,
   drawHomeSites,
@@ -69,7 +70,7 @@ import { drawMods, type ModSpot } from './mod-art';
 import { MOD_RING } from './mods';
 import { homesteadAt } from './homestead';
 import { Camera, type FlatView } from './camera';
-import { emptySolids, worldCell, type Solids, type SolidProp } from './world3d';
+import { CROP_KIND, emptySolids, worldCell, type Solids, type SolidProp } from './world3d';
 import { boxOf, doorAlong, frontOf, HALL_BOX, placeDoors, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
 import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
@@ -701,6 +702,7 @@ export class MapRenderer {
       sol.works = [];
       sol.things = [];
       sol.sites = [];
+      sol.yards = [];
       sol.busy = new Set();
       sol.clear = new Set();
       sol.open = !scene.roofs;
@@ -1616,7 +1618,10 @@ export class MapRenderer {
       } else if (isField(kind)) {
         const stage = kind === FIELD ? MARKED : kind === FIELD_TILLED ? TILLED : kind === FIELD_TO_SOW ? TO_SOW : kind === FIELD_SOWN ? SOWN : MARKED;
         const sown = kind === FIELD_SOWN && crops;
-        fields.push({ x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0, plants: sown ? crops.plants[i] : 0 });
+        const field = { x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0, plants: sown ? crops.plants[i] : 0 };
+        fields.push(field);
+        // In 3D the wheat stands up on its field.
+        if (solid) for (const [px, py, k] of plantSpots(field)) this.solids.things.push({ x: hall.col + dc + px, y: hall.row + dr + py, kind: CROP_KIND + k, angle: ((cellHash(hall.col + dc, hall.row + dr) + px * 97) % 7) * 0.9, pile: -1 });
       } else if (kind === WAREHOUSE) {
         stores.push({ x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) });
       }
@@ -1770,6 +1775,23 @@ export class MapRenderer {
           const at = cellIndex(Math.floor(bx), Math.floor(by));
           if (at >= 0 && !h.own.has(at) && (h.cells.includes(at) || (grid[at] === 0 && flat(at) && !taken.has(at)))) bench = [x0 + bx * zoom, y0 + by * zoom, side];
         }
+        if (solid) {
+          // Its fence, gate, flowers and bench stand up in 3D (cells from the hall's middle).
+          const at = (i: number) => cellAt(i);
+          const back = ([x, y]: [number, number]): [number, number] => [(x - x0) / zoom, (y - y0) / zoom];
+          this.solids.yards.push({
+            key: `${hall.key}/${b.anchor}`,
+            col: hall.col,
+            row: hall.row,
+            fence: h.fence.map(([i, side]) => [...at(i), side] as [number, number, number]),
+            gate: h.gate ? ([...at(h.gate[0]), h.gate[1]] as [number, number, number]) : null,
+            level: h.level,
+            flowers: flowers.map(at),
+            beds: beds.map(back),
+            bench: bench ? ([...back([bench[0], bench[1]]), bench[2]] as [number, number, number]) : null,
+            seed: cellHash(hall.col + b.dc, hall.row + b.dr) % 1000,
+          });
+        }
         homesteads.push({
           ground: ground.map(px),
           fence: h.fence.map(([i, side]) => [...px(i), side] as [number, number, number]),
@@ -1861,13 +1883,13 @@ export class MapRenderer {
     }
     // The roads of a town in ruins wear away.
     drawRoads(this.ctx, roads, planned, zoom, scale, !ruin ? 1 : decay >= RUINS ? 0.4 : decay >= 4 ? 0.7 : 1);
-    drawHomesteads(this.ctx, homesteads, zoom, scale);
+    drawHomesteads(this.ctx, homesteads, zoom, scale, !solid);
     drawZone(this.ctx, 1, plots[1], [], zoom, scale, open);
     const solidShops = solid && !ruin;
     if (solidShops) for (const c of shops) this.solids.shops.push({ col: c.col, row: c.row, seed: cellHash(c.col, c.row) });
     drawZone(this.ctx, 2, plots[2], solidShops ? [] : shops, zoom, scale, open);
     drawStores(this.ctx, stores, zoom, scale);
-    drawFields(this.ctx, fields, zoom, scale);
+    drawFields(this.ctx, fields, zoom, scale, !solid);
     drawItems(this.ctx, items, things, zoom, scale);
     drawGather(this.ctx, gather, zoom, scale);
     drawHomeSites(this.ctx, sites, zoom, scale);
@@ -1915,7 +1937,7 @@ export class MapRenderer {
         const alpha = roofs ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
         if (this.solid) {
-          this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale });
+          this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });
           continue;
         }
         people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger });

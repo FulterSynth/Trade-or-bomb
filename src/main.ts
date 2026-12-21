@@ -1,5 +1,5 @@
 import './style.css';
-import { Camera, START_PITCH, TOP_DOWN } from './camera';
+import { Camera, START_PITCH, START_YAW, TOP_DOWN, TURN_STEP } from './camera';
 import { CELL_DEG, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
 import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
 import { setupAuthUi } from './auth-ui';
@@ -165,7 +165,10 @@ async function main(): Promise<void> {
   const overlay = new Overlay(topCanvas);
   const camera = new Camera(GRID_COLS, GRID_ROWS);
   // In 3D the camera leans over the map close up (far out it looks straight down anyway).
-  if (world) camera.pitch = START_PITCH;
+  if (world) {
+    camera.pitch = START_PITCH;
+    camera.yaw = START_YAW;
+  }
   // Testing against the emulators: the camera, the flat map and the 3D scene, for scripts that tap on places and look at what stands.
   if (useEmulator) (window as unknown as { camera: Camera }).camera = camera;
   if (useEmulator) Object.assign(window, { painter, world });
@@ -581,12 +584,13 @@ async function main(): Promise<void> {
     if (!world) return;
     const from = turning ?? { yaw: camera.yaw, pitch: camera.pitch };
     const flat = from.pitch >= TOP_DOWN - 0.01;
-    turning = { yaw: flat ? from.yaw : 0, pitch: flat ? START_PITCH : TOP_DOWN };
+    // Back to the isometric view, or straight down with north up.
+    turning = { yaw: flat ? START_YAW : 0, pitch: flat ? START_PITCH : TOP_DOWN };
     hideHint();
     requestFrame();
   };
-  byId('turn-left').addEventListener('click', () => turnBy(-Math.PI / 4));
-  byId('turn-right').addEventListener('click', () => turnBy(Math.PI / 4));
+  byId('turn-left').addEventListener('click', () => turnBy(-TURN_STEP));
+  byId('turn-right').addEventListener('click', () => turnBy(TURN_STEP));
   byId('lean').addEventListener('click', toggleLean);
   for (const id of ['turn-left', 'turn-right', 'lean']) byId(id).hidden = !world;
 
@@ -612,7 +616,7 @@ async function main(): Promise<void> {
     // Q and E turn the map, T leans the camera over or looks straight down.
     if (e.code === 'KeyQ' || e.code === 'KeyE') {
       e.preventDefault();
-      turnBy(e.code === 'KeyQ' ? -Math.PI / 4 : Math.PI / 4);
+      turnBy(e.code === 'KeyQ' ? -TURN_STEP : TURN_STEP);
       return;
     }
     if (e.code === 'KeyT') {
