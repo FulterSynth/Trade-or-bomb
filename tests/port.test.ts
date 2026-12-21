@@ -20,6 +20,7 @@ import {
   type ZoneGrid,
   zoneIndex,
 } from '../src/zones';
+import { fitAway, fitGrid, fitStores } from './fit';
 
 // A port stands on the water, one end made fast to the shore: its pier is
 // walked on, and its workers catch fish there and lay it on the shore. Fish
@@ -149,12 +150,14 @@ describe('fishers', () => {
   function portTown(staff: Map<number, number>, work: number) {
     let kept: Items | null = null;
     const data = (): TownData => ({
-      zones: portZones(),
+      // A pier of any size on the old port's cells, with fishing places on it (see fit.ts).
+      zones: fitGrid(portZones()),
       jobs: { work },
       founded: OLD,
       staff,
       items: kept,
       mixed: true,
+      stores: fitStores(fitGrid(portZones())),
     });
     const town: Town = new Town(hall, true, code, () => {}, undefined, {
       onItems: (next) => {
@@ -190,10 +193,11 @@ describe('fishers', () => {
   it('fish on while nobody watches', () => {
     const after = catchUp(
       {
-        zones: portZones(),
+        zones: fitGrid(portZones()),
         felled: null,
         items: null,
         staff: new Map([[PORT_AT, 1]]),
+        stores: fitAway(fitGrid(portZones())),
         jobs: { work: 1 },
         people: 4,
         seed: 7,

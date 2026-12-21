@@ -95,6 +95,7 @@ import { reachAt, reachIndex, UNBUILD } from './gather';
 import { CHUNK_CELLS, chunkCorner, NO_ROAD, ROAD_BUILT, roadExtent, roadOn, WAY_CHUNK, WAY_R, WAY_ROAD, wayAtCell, type WayChunks } from './ways';
 import {
   type CellRect,
+  type Building,
   COMMERCIAL,
   FIELD,
   FIELD_SOWN,
@@ -102,6 +103,7 @@ import {
   FIELD_TO_SOW,
   isField,
   isHome,
+  isOldWork,
   isRoad,
   layoutOf,
   onQuay,
@@ -414,6 +416,14 @@ export function groundSums(views: Map<string, TownView>): { now: number; soon: n
   }
   return { now: h, soon };
 }
+
+/**
+ * The side a working building's door is drawn on: its own, or for a built
+ * mill, bakery or farm of the old fixed sizes the south, so that it is drawn
+ * as one of any size, empty until work places are built in it (see
+ * modernized in zones.ts).
+ */
+const doorOf = (b: Building): number | undefined => b.door ?? (!b.planned && isOldWork(b) && b.kind !== 'port' ? 2 : undefined);
 
 export class MapRenderer {
   /** Set by the owner: asks for one more frame, for work spread over several frames. */
@@ -1677,13 +1687,13 @@ export class MapRenderer {
         const inside = hall.yards || hall.ovens ? { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined } : null;
         const spots = !b.planned ? workSpotsOf(b, inside) : 0;
         const pens = !b.planned ? pensOf(b, hall.ovens) : 0;
-        farms.push({ x, y, w: b.w, h: b.h, progress, material, door: b.door, doorPos: b.doorPos, spots, pens });
+        farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos, spots, pens });
       } else if (b.kind === 'sawmill') mills.push({ x, y, progress, material, spots: !b.planned ? workSpotsOf(b, { yards: hall.yards ?? undefined }) : 0 });
       else {
         // A mill's millstones and a bakery's ovens, or a pier's fishing places.
-        const ovens = (b.kind === 'bakery' || b.kind === 'mill') && b.door !== undefined && !b.planned ? (hall.ovens?.get(b.anchor) ?? 0) : 0;
+        const ovens = (b.kind === 'bakery' || b.kind === 'mill') && doorOf(b) !== undefined && !b.planned ? (hall.ovens?.get(b.anchor) ?? 0) : 0;
         const pier = b.kind === 'port' && !b.planned ? workSpotsOf(b, { yards: hall.yards ?? undefined }) : 0;
-        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: b.door, doorPos: b.doorPos, yard: 0, ovens, spots: pier });
+        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos, yard: 0, ovens, spots: pier });
       }
     }
     const sites: HomeSiteSpot[] = [];
@@ -1871,14 +1881,15 @@ export class MapRenderer {
         if (working) this.animating = true;
         let yard = 0;
         const ground = view?.things.ground;
-        if (b.door !== undefined && ground) b.cells.forEach((i, k) => (yard |= ground[i] === WORK_GROUND ? 1 << k : 0));
+        const door = doorOf(b);
+        if (door !== undefined && ground) b.cells.forEach((i, k) => (yard |= ground[i] === WORK_GROUND ? 1 << k : 0));
         spots.push({
           x,
           y,
           kind: b.kind,
           working,
           phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * Math.PI * 2,
-          ...(b.door !== undefined ? { w: b.w, h: b.h, door: b.door, yard, ovens: hall.ovens?.get(b.anchor) ?? 0, round: roundCentres(x, y, b.w, b.h, outsideOf(b, { outside: hall.outside ?? undefined }).spots, zoom), busy } : {}),
+          ...(door !== undefined ? { w: b.w, h: b.h, door, yard, ovens: hall.ovens?.get(b.anchor) ?? 0, round: roundCentres(x, y, b.w, b.h, outsideOf(b, { outside: hall.outside ?? undefined }).spots, zoom), busy } : {}),
         });
       }
     }

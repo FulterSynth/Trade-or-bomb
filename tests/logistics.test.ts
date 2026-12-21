@@ -38,6 +38,7 @@ import {
   type ZoneGrid,
   zoneIndex,
 } from '../src/zones';
+import { fitAway, fitGrid, fitStores } from './fit';
 
 const hall = { key: '27_13', col: 1000, row: 500 };
 // Flat land with a sea east of column 1008.
@@ -64,7 +65,8 @@ function liveTown(
   over: { items?: Items; staff?: Map<number, number>; felled?: Uint8Array; crops?: Crops; gather?: GatherGrid; ways?: WayChunks } = {},
 ) {
   const state = {
-    zones,
+    // Its working buildings with work places built in them (see fit.ts).
+    zones: fitGrid(zones),
     felled: over.felled ?? new Uint8Array(ZONE_CELLS),
     items: over.items ?? noItems(),
     staff: over.staff ?? new Map<number, number>(),
@@ -87,6 +89,7 @@ function liveTown(
     crops: over.crops,
     gather: state.gather,
     ways: state.ways,
+    stores: fitStores(state.zones),
   });
   const town: Town = new Town(
     hall,
@@ -774,12 +777,14 @@ describe('time away', () => {
       const [dc, dr] = reachAt(i);
       grown[i] = isOut(i) || dc * dc + dr * dr <= TERRITORY_R2 ? woodsGrown(hall.col + dc, hall.row + dr) : 0;
     }
+    const fitted = fitGrid(zones);
     return catchUp(
       {
-        zones,
+        zones: fitted,
         felled: null,
         items: over.items ?? null,
         staff: over.staff ?? null,
+        stores: fitAway(fitted),
         jobs,
         people: over.people ?? 4,
         seed: 7,

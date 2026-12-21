@@ -9,6 +9,7 @@ import { cellIndex } from '../src/routes';
 import { planSteward } from '../src/steward';
 import { storeIds } from '../src/stores';
 import { BAKERY, FARM_PART, HOME, MILL, ROAD, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
+import { fitAway, fitGrid, fitStores } from './fit';
 
 const HOUR = 3600;
 const T0 = 1_800_000_000_000;
@@ -106,6 +107,8 @@ describe('discrete-event offline simulation with steward', () => {
     place2x2(zones, bakeryAt, BAKERY);
     zones[cellIndex(3, 6)] = WAREHOUSE;
     zones[cellIndex(4, 6)] = WAREHOUSE;
+    // The mill and the bakery made of any size, with millstones and ovens built in them (see fit.ts): nobody works in an empty one.
+    zones.set(fitGrid(zones));
 
     const items = noItems();
     // A meal every three hours and death three hours into hunger: enough wheat to feed everyone, the children born too, for the 36 hours.
@@ -115,7 +118,7 @@ describe('discrete-event offline simulation with steward', () => {
     const folk: Folk = feedFrom(founders(NOW), null, NOW + 2 * HOUR);
     const ids = storeIds(zones, null);
 
-    // Without steward (0 manual workers/staff): everyone starves over 36 hours.
+    // Without steward (0 manual workers/staff, though there are work places): everyone starves over 36 hours.
     const withoutSteward = catchUp(
       {
         zones,
@@ -128,7 +131,7 @@ describe('discrete-event offline simulation with steward', () => {
         grown: new Uint8Array(REACH_CELLS),
         flat: () => true,
         door: cellIndex(0, 2),
-        stores: { ids, quotas: new Map() },
+        stores: fitAway(zones, 3, { ids, quotas: new Map() }),
         mixed: true,
         folk,
         key: hall.key,
@@ -156,7 +159,7 @@ describe('discrete-event offline simulation with steward', () => {
         grown: new Uint8Array(REACH_CELLS),
         flat: () => true,
         door: cellIndex(0, 2),
-        stores: { ids, quotas: new Map() },
+        stores: fitAway(zones, 3, { ids, quotas: new Map() }),
         mixed: true,
         folk,
         key: hall.key,
@@ -184,6 +187,7 @@ describe('discrete-event offline simulation with steward', () => {
     const bakeryAt = cellIndex(6, 2);
     place2x2(zones, millAt, MILL);
     place2x2(zones, bakeryAt, BAKERY);
+    zones.set(fitGrid(zones));
     const items = noItems();
     setThings(items, cellIndex(-4, 4), WHEAT, 6);
 
@@ -206,6 +210,7 @@ describe('discrete-event offline simulation with steward', () => {
       woods: true,
       door: cellIndex(0, 2),
       mixed: true,
+      stores: { ids: new Uint8Array(ZONE_CELLS), quotas: [], ovens: [...(fitStores(zones).ovens ?? [])] },
     };
 
     const progress: number[] = [];

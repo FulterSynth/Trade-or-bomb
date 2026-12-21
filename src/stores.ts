@@ -1,7 +1,7 @@
 import { TERRITORY_R2 } from './config';
 import { KNOWN_ITEMS, STORE_STACK } from './items';
 import { cellAt, cellIndex } from './routes';
-import { MAX_SLOTS, SLOTS, WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { MAX_SLOTS, WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Warehouses. The zones say which cells are warehouse ground; which
 // warehouse each of them belongs to is stored apart (stores/<uid>/<hall
@@ -44,8 +44,8 @@ export interface StoreData {
    * The ovens of each bakery of any size, and the millstones of each mill of
    * any size (by its north-west cell): a mask of its cells as for yards
    * (stores/.../o/a<cell>). A worker bakes or grinds at each, so it takes as
-   * many workers as it has of them; one with none marked takes SLOTS, as
-   * before. A farm of any size keeps its animal pens in the same mask.
+   * many workers as it has of them; one with none takes nobody. A farm of
+   * any size keeps its animal pens in the same mask.
    */
   ovens?: Map<number, number>;
   /**
@@ -196,10 +196,13 @@ export function spotCount(b: Work, stores: Pick<StoreData, 'ovens' | 'yards' | '
   return cellCount(workSpotsOf(b, stores)) + cellCount(outsideOf(b, stores).spots);
 }
 
-/** Workers a working building takes at most: one at each of its work places, inside it or round it (see spotCount); with none built, SLOTS, as before. */
+/**
+ * Workers a working building takes at most: one at each of its work places,
+ * inside it or round it (see spotCount). A working building stands empty
+ * until its player builds work places in it, and nobody works in it till then.
+ */
 export function slotsOf(b: Work, stores: Pick<StoreData, 'ovens' | 'yards' | 'outside'> | null | undefined): number {
-  const n = spotCount(b, stores);
-  return n ? Math.min(MAX_SLOTS, n) : SLOTS;
+  return Math.min(MAX_SLOTS, spotCount(b, stores));
 }
 
 /**
@@ -413,6 +416,22 @@ export function setInputBindsInMap(binds: Map<number, number>, anchor: number, i
   else if (list.length > 1) extra.inp.set(anchor, list.slice(1));
   else extra.inp.delete(anchor);
   return writeExtraLinks(binds, extra);
+}
+
+/**
+ * The ties of an old 2 × 2 mill or bakery at `anchor` to where it fetches
+ * from, moved from its own cells next to the anchor into the corner slots,
+ * as one of any size keeps them (see modernized in zones.ts): the ties so,
+ * or null when it had none of its own there. Throws when the corner slots
+ * are full.
+ */
+export function movedInputBinds(binds: ReadonlyMap<number, number> | null | undefined, anchor: number): Map<number, number> | null {
+  if (!binds?.size || !inputBindOf(anchor, binds, true)) return null;
+  const inputs = inputBindsOf(anchor, binds, true);
+  const next = new Map(binds);
+  applyInputBind(next, anchor, null);
+  if (!setInputBindsInMap(next, anchor, inputs, false)) throw new Error('Too many logistics links');
+  return next;
 }
 
 /** Whether a mill's or a bakery's first input tie is kept on the cells next to its anchor (its own, in one of the old 2 × 2), or only in the corner slots (one of any size). */

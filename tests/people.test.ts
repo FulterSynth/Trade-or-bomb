@@ -51,6 +51,7 @@ import {
   type ZoneGrid,
   zoneIndex,
 } from '../src/zones';
+import { fitGrid, fitStores } from './fit';
 
 /** People homes have room for. */
 const homeRoomOf = (zones: ZoneGrid | null) => layoutOf(zones).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) : 0), 0);
@@ -102,8 +103,10 @@ function liveTown(
   land: (col: number, row: number) => number = code,
   items: Items | null = SUPPLIES,
 ) {
-  const state = { zones, done: 0 };
+  const state = { zones, done: 0, staff: null as Map<number, number> | null };
   let version = 0;
+  // Its working buildings with work places built in them (see fit.ts), and the workers wanted there.
+  const data = (): TownData => ({ zones: state.zones, jobs, founded, items, staff: state.staff, stores: state.zones ? fitStores(state.zones) : null });
   const town: Town = new Town(hall, true, land, (changes) => {
     const next = state.zones!.slice();
     for (const { index, from, to } of changes) {
@@ -112,10 +115,18 @@ function liveTown(
     }
     state.zones = next;
     state.done++;
-    town.sync({ zones: state.zones, jobs, founded, items }, version);
+    town.sync(data(), version);
   });
-  town.sync({ zones, jobs, founded, items }, version);
-  return { town, state, setJobs: (j: TownData['jobs']) => town.sync({ zones: state.zones, jobs: (jobs = j), founded, items }, ++version) };
+  town.sync(data(), version);
+  return {
+    town,
+    state,
+    setJobs: (j: TownData['jobs']) => {
+      jobs = j;
+      town.sync(data(), ++version);
+    },
+    resync: () => town.sync(data(), ++version),
+  };
 }
 
 /** People's moves between steps stay within walking pace: nobody jumps. */
@@ -599,18 +610,19 @@ describe('people', () => {
 
   it('build a farm, then its worker tills and sows the fields marked by it', () => {
     const anchor = zoneIndex(hall, 1002, 502);
-    const zones = applyFarm(null, hall, 1002, 502, false, code)!;
+    // Of any size, so that its threshing floors are built in it once it stands (see fit.ts).
+    const zones = fitGrid(applyFarm(null, hall, 1002, 502, false, code)!);
     const jobs = { transport: 0, build: 2, work: 1 };
-    const { town, state } = liveTown(zones, jobs);
+    const { town, state, resync } = liveTown(zones, jobs);
     let now = run(town, T0, 150);
     expect(layoutOf(state.zones).buildings[0]).toMatchObject({ kind: 'farm', planned: false, worked: false });
     expect(town.snapshot().every((p) => p.farm === -1)).toBe(true);
     // Six cells of field east of it, and the worker put on it.
     const next = applyFields(state.zones!, hall, { col0: 1004, row0: 502, col1: 1006, row1: 503 }, anchor, false, code);
     expect(fieldsOf(next, anchor)).toHaveLength(6);
-    next[anchor] = farmWorked(next[anchor], true);
     state.zones = next;
-    town.sync({ zones: next, jobs, founded: OLD, items: SUPPLIES }, 7);
+    state.staff = new Map([[anchor, 1]]);
+    resync();
     now = run(town, now, 40);
     const hands = town.snapshot().filter((p) => p.farm === anchor);
     expect(hands).toHaveLength(1);
@@ -876,7 +888,8 @@ const woodsGrown = (col: number, row: number) => (col >= 1003 && row <= 499 ? 3 
 function woodTown(zones: ZoneGrid, jobs: TownData['jobs'], staff: Map<number, number>) {
   const state = { zones, felled: new Uint8Array(ZONE_CELLS), staff, cut: [] as number[] };
   let version = 0;
-  const data = () => ({ zones: state.zones, jobs, founded: OLD, felled: state.felled, staff: state.staff, items: SUPPLIES });
+  // Its working buildings with work places built in them (see fit.ts).
+  const data = () => ({ zones: state.zones, jobs, founded: OLD, felled: state.felled, staff: state.staff, items: SUPPLIES, stores: fitStores(state.zones) });
   const town: Town = new Town(
     hall,
     true,
@@ -967,9 +980,10 @@ describe('sawmills and slots', () => {
     zones[farm] = farmWorked(zones[farm] + 2, true); // built, with its worker the old way
     expect(layoutOf(zones).buildings.find((b) => b.kind === 'farm')).toMatchObject({ planned: false, worked: true });
     const jobs = { transport: 0, build: 0, work: 3 };
-    const { town, state, resync } = woodTown(zones, jobs, new Map());
+    // Made of any size with work places built in it (see fit.ts), its worker wanted there.
+    const { town, state, resync } = woodTown(fitGrid(zones), jobs, new Map([[farm, 1]]));
     let now = run(town, T0, 5);
-    // The farm given its worker the old way has one; the sawmill none yet.
+    // The farm has its one; the sawmill none yet.
     expect(town.workersAt(farm)).toBe(1);
     expect(town.workersAt(mill)).toBe(0);
     state.staff = new Map([

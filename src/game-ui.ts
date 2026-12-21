@@ -97,7 +97,7 @@ import {
   SAWMILL_SIZE,
   sameZones,
   sawReach,
-  SLOTS,
+  isOldWork,
   treeMask,
   WAREHOUSE,
   withoutFarm,
@@ -181,6 +181,8 @@ const SPOTS: Record<string, { one: string; many: string; note: string; becomes: 
   port: { one: 'Місце рибалки', many: 'Місця рибалок', note: 'Лава з вудкою й відром на краю пірса чи човен поряд: на кожному рибалить один рибалка.', becomes: 'сяде рибалка', worker: 'рибалка', workers: 'рибалок' },
   sawmill: { one: 'Козли', many: 'Козли', note: 'Козли з колодою і пилкою: біля кожних один пильщик.', becomes: 'стануть козли', worker: 'пильщик', workers: 'пильщиків' },
 };
+/** Whether work places can be built in a working building: one with insides, or an old one of a fixed size that becomes one first (see modernized in zones.ts). */
+const fitsOut = (b: Building) => hasInside(b) || (!b.planned && isOldWork(b));
 /** The sides a door can be on, as the door button says them (in the order of DOORS). */
 const DOOR_SIDES = ['північ', 'схід', 'південь', 'захід'];
 const DOOR_ARROWS = ['↑', '→', '↓', '←'];
@@ -2689,7 +2691,7 @@ export class GameUi {
     const door = b.door !== undefined ? ` Вхід: ${DOOR_SIDES[b.door]}.` : '';
     const text = n
       ? `${spot.many}: ${n}. ${spot.note} Робітників тут стільки, скільки робочих місць.`
-      : `Робочих місць не збудовано: працюють до ${SLOTS} ${spot.workers}, як раніше. «Будувати» ставить їх усередині${this.game.outsideReady ? ' або поряд надворі' : ''}: ${spot.note.charAt(0).toLowerCase()}${spot.note.slice(1)}`;
+      : `Ще не збудовано, тож тут ніхто не працює. «Будувати» ставить їх усередині${this.game.outsideReady ? ' або поряд надворі' : ''}: ${spot.note.charAt(0).toLowerCase()}${spot.note.slice(1)} Скільки робочих місць, стільки ${spot.workers}.`;
     const more = b.kind === 'farm' ? ` ${pens ? `Загонів для тварин: ${pens}.` : 'Загонів для тварин немає.'}` : '';
     return (
       `<div class="place-row"><span class="job-icon" style="--job:${OVEN_COLOR}" aria-hidden="true">${this.spotIcon(b)}</span>` +
@@ -2825,11 +2827,11 @@ export class GameUi {
             : progress > 0
               ? `Будується: ${Math.floor(progress * 100)}%`
               : 'Чекає на будівельників';
-      const after = shop
-        ? `${SHOP_NAMES[shop].ready}, у ${SHOP_NAMES[shop].it} ячейки можна поставити робітників.`
-        : sawmill
-          ? 'Коли вона буде готова, у її ячейки можна поставити робітників.'
-          : 'Коли вона буде готова, у її ячейки можна поставити робітників і позначити поле.';
+      // It stands empty when built: work places are built in it, a worker at each.
+      const spot = SPOTS[b.kind];
+      const inside = `Тоді натисніть «Будувати» й поставте ${spot.many.toLowerCase()}: скільки робочих місць, стільки ${spot.workers}.`;
+      const she = !shop || SHOP_NAMES[shop].it === 'її';
+      const after = `${shop ? SHOP_NAMES[shop].ready : 'Коли вона буде готова'}, ${she ? 'вона стоятиме порожня' : 'він стоятиме порожній'}. ${inside}${!shop && !sawmill ? ' Тоді ж можна позначити поле.' : ''}`;
       rows.push(
         `<div class="place-row"><div class="place-text"><strong>${state}</strong>` +
           `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${shop ? SHOP_NAMES[shop].acc : sawmill ? 'лісопилку' : 'ферму'}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи.${shop === 'port' ? '' : ' Дерева з місця будівництва вони спершу зрубають.'} ${after}</span></div></div>`,
@@ -2840,12 +2842,12 @@ export class GameUi {
       // "Будувати": what can be built inside it.
       rows.push(...this.buildChooser(hall, b));
     } else {
-      // A working building with insides (see hasInside): "Будувати" on top, for what is built inside it.
-      if (mine && hasInside(b) && this.game.worksReady)
+      // A working building with insides (see hasInside), or an old one of a fixed size that becomes one (see modernized): "Будувати" on top, for what is built inside it.
+      if (mine && fitsOut(b) && this.game.worksReady)
         rows.push('<div class="place-actions"><button type="button" class="button primary place-action" data-act="build">Будувати</button></div>');
       rows.push(this.slotsRow(hall, b, town, mine), ...this.bindRows(hall, b, mine));
       const area = `<button type="button" class="button secondary place-action" data-act="area">${b.kind === 'farm' && this.game.fieldsReady ? 'Поля на мапі' : 'Межі роботи'}</button>`;
-      if (shop) rows.push(...this.workshopRows(b, shop, town), ...(hasInside(b) ? [this.spotsRow(hall, b)] : []));
+      if (shop) rows.push(...this.workshopRows(b, shop, town), ...(fitsOut(b) ? [this.spotsRow(hall, b)] : []));
       else if (sawmill) {
         const trees = this.treesAround(hall, grid, b.anchor);
         const yard = town?.yardCount(b.anchor) ?? 0;
@@ -2875,7 +2877,7 @@ export class GameUi {
             `<div class="place-text"><strong>Поле</strong><span>${fieldText} Робітники ферми спершу зрубують дерева на полі, тоді обробляють його (${TILL_FIELD} с на грядку), а позначене «Засіяти» засівають: по насінині, до ${PLANTS} рослин на грядку (${SOW_FIELD} с на насінину).</span></div></div>`,
           this.wheatRow(hall, grid, b, fields, town),
           this.seedRow(town),
-          ...(hasInside(b) ? [this.spotsRow(hall, b)] : []),
+          ...(fitsOut(b) ? [this.spotsRow(hall, b)] : []),
         );
         if (mine && shown.choose) rows.push(...this.seedChooser(town));
         else {
@@ -3281,7 +3283,9 @@ export class GameUi {
         ` aria-label="Ячейка ${k + 1}: ${what}${how}"${mine ? '' : ' disabled'}>${state === 'empty' ? SLOT_PLUS : SLOT_PERSON}</button>`;
     }
     let note: string;
-    if (want === 0) note = mine ? `Натисніть «+», щоб поставити робітника. Вільних робітників: ${free}.` : 'Робітників немає.';
+    const room = slotsOf(b, this.game.storesOf(hall));
+    if (!room) note = mine ? 'Будівля порожня: робочих місць ще немає, тож працювати тут ніде. Натисніть «Будувати» вгорі й поставте їх.' : 'Будівля порожня: робочих місць ще немає.';
+    else if (want === 0) note = mine ? `Натисніть «+», щоб поставити робітника. Вільних робітників: ${free}.` : 'Робітників немає.';
     else if (working < want)
       note = spare >= 0 || !mine ? `Працює ${working} з ${want}. Робітник іде.` : `Працює ${working} з ${want}. Вільних робітників не вистачає: дайте людям роботу «Робітники» в ратуші.`;
     else note = `Працює ${working} з ${want}.${mine ? ` Вільних робітників: ${free}.` : ''}`;
@@ -3419,6 +3423,20 @@ export class GameUi {
       return;
     }
     if (act === 'build' || act === 'build-back') {
+      if (act === 'build' && !hasInside(b) && isOldWork(b)) {
+        // An old one of a fixed size: made one of any size on the same cells first, then built in.
+        this.game.modernize(hall, b).then(
+          () => {
+            if (this.placeShown) this.placeShown.build = true;
+            this.showPlace();
+          },
+          (error) => {
+            console.error(error);
+            this.toast('Сервер не зберіг: правила бази ще не оновлено.', true);
+          },
+        );
+        return;
+      }
       if (this.placeShown) this.placeShown.build = act === 'build';
       this.showPlace();
       return;
@@ -4280,7 +4298,7 @@ export class GameUi {
       const name = `${shop ? SHOP_NAMES[shop].title : post.kind === 'farm' ? 'Ферма' : 'Лісопилка'} ${n}`;
       let dots = '';
       const pb = grid ? layoutOf(grid).buildings.find((x) => x.anchor === post.anchor) : undefined;
-      const most = pb ? slotsOf(pb, this.game.storesOf(hall)) : SLOTS;
+      const most = pb ? slotsOf(pb, this.game.storesOf(hall)) : 0;
       for (let k = 0; k < most; k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : k < post.want ? 'waiting' : ''}"></span>`;
       const full = (post.kind === 'sawmill' || shop) && town?.yardFull(post.anchor);
       const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
