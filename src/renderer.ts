@@ -24,6 +24,7 @@ import {
   drawWorkshops,
   drawWorkshopEffects,
   drawGather,
+  drawUnbuild,
   drawStores,
   drawZone,
   drawFertility,
@@ -53,6 +54,7 @@ import {
 } from './art';
 import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
 import { SITE_GROUND, WORK_GROUND } from './stock';
+import { pensOf, workSpotsOf } from './stores';
 import type { Camera } from './camera';
 import { boxOf, doorAlong, HALL_BOX, placeDoors, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
@@ -80,10 +82,9 @@ import { wrapDx } from './territory';
 import { MAX_TREES, type Tree, treeCount, treesOn, woodCover } from './trees';
 import { type Rock, rockCount, rocksOn } from './rocks';
 import { tilesInView } from './view-tiles';
-import { reachAt, reachIndex } from './gather';
+import { reachAt, reachIndex, UNBUILD } from './gather';
 import { CHUNK_CELLS, chunkCorner, NO_ROAD, ROAD_BUILT, roadExtent, roadOn, WAY_CHUNK, WAY_R, WAY_ROAD, wayAtCell, type WayChunks } from './ways';
 import {
-  type Building,
   type CellRect,
   COMMERCIAL,
   FIELD,
@@ -140,6 +141,8 @@ export interface HallDraw {
   stores?: Uint8Array | null;
   /** The ovens of its bakeries of any size, by north-west cell (see StoreData.ovens). */
   ovens?: Map<number, number> | null;
+  /** The work places of its farms, piers and sawmills (see workSpotsOf in stores.ts). */
+  yards?: Map<number, number> | null;
   /** Where along their walls the doors of its working buildings of any size are, by north-west cell (see StoreData.doors). */
   doors?: Map<number, number> | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
@@ -217,7 +220,8 @@ export interface Scene {
   /** How much wheat the land there would give, per cell, while fields are marked or sown: sheaves a cell, and fertility (1: ordinary). */
   fertility?: { col: number; row: number; sheaves: number; value: number }[] | null;
   /** Where a working building works (shown on request): its cells, its colour, and the building itself. */
-  area: { cells: { col: number; row: number }[]; color: string; building: { col: number; row: number; w: number; h: number } } | null;
+  /** Where a building works, with `links`: a line from it to each patch of its cells (a farm to its fields). */
+  area: { cells: { col: number; row: number }[]; color: string; building: { col: number; row: number; w: number; h: number }; links?: boolean } | null;
   /** Logistics links, warehouse badges, and building marks shown on selection, while binding, or in logistics mode. */
   logistics?: LogisticsOverlay | null;
   /** Roofs on the buildings; off, the insides show and who is in them. */
@@ -1473,15 +1477,27 @@ export class MapRenderer {
     }
     // Areas the player marked to gather from.
     const gather: GatherSpot[] = [];
+    // Road and homes marked to pull down, with how far along their builders are.
+    const doomed: { x: number; y: number; progress: number }[] = [];
     const marks = hall.gather;
     if (marks) {
       const markAt = (dc: number, dr: number) => {
         const g = reachIndex(dc, dr);
-        return g < 0 ? 0 : marks[g];
+        return g < 0 || marks[g] === UNBUILD ? 0 : marks[g];
       };
+      const built = layoutOf(grid);
       // One area round marked cells, whatever is to be gathered on each: within the territory and past the border.
       for (let i = 0; i < marks.length; i++) {
         if (!marks[i]) continue;
+        if (marks[i] === UNBUILD) {
+          const [dc, dr] = reachAt(i);
+          const x = x0 + dc * zoom;
+          const y = y0 + dr * zoom;
+          const k = i < ZONE_CELLS ? built.at[i] : -1;
+          const anchor = k >= 0 ? built.buildings[k].anchor : i;
+          if (onScreen(x, y, 1, 1)) doomed.push({ x, y, progress: anchor === i ? (view?.progress.get(i) ?? 0) : -1 });
+          continue;
+        }
         const [dc, dr] = reachAt(i);
         const x = x0 + dc * zoom;
         const y = y0 + dr * zoom;
@@ -1548,17 +1564,17 @@ export class MapRenderer {
       const material = hall.looks && b.anchor < hall.looks.length ? hall.looks[b.anchor] : 0;
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, seed: cellHash(col, row) });
       else if (b.kind === 'farm') {
-        // A farm of any size: its grain store cells (their ground shows as a warehouse's) and its animal pens.
-        const yard = b.door !== undefined && !b.planned && spots ? this.yardCellsOf(b, spots.ground, x, y, col, row, zoom, stores) : 0;
-        const pens = b.door !== undefined && !b.planned ? (hall.ovens?.get(b.anchor) ?? 0) : 0;
-        farms.push({ x, y, w: b.w, h: b.h, progress, material, door: b.door, doorPos: b.doorPos, yard, pens });
-      }
-      else if (b.kind === 'sawmill') mills.push({ x, y, progress, material });
+        // A farm of any size: its threshing floors and its animal pens.
+        const inside = hall.yards || hall.ovens ? { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined } : null;
+        const spots = !b.planned ? workSpotsOf(b, inside) : 0;
+        const pens = !b.planned ? pensOf(b, hall.ovens) : 0;
+        farms.push({ x, y, w: b.w, h: b.h, progress, material, door: b.door, doorPos: b.doorPos, spots, pens });
+      } else if (b.kind === 'sawmill') mills.push({ x, y, progress, material, spots: !b.planned ? workSpotsOf(b, { yards: hall.yards ?? undefined }) : 0 });
       else {
-        // A mill's or a bakery's cells that hold what it makes: their ground shows as a warehouse's, within its walls.
-        const yard = b.door !== undefined && !b.planned && spots ? this.yardCellsOf(b, spots.ground, x, y, col, row, zoom, stores) : 0;
+        // A mill's millstones and a bakery's ovens, or a pier's fishing places.
         const ovens = (b.kind === 'bakery' || b.kind === 'mill') && b.door !== undefined && !b.planned ? (hall.ovens?.get(b.anchor) ?? 0) : 0;
-        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: b.door, doorPos: b.doorPos, yard, ovens });
+        const pier = b.kind === 'port' && !b.planned ? workSpotsOf(b, { yards: hall.yards ?? undefined }) : 0;
+        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: b.door, doorPos: b.doorPos, yard: 0, ovens, spots: pier });
       }
     }
     const sites: HomeSiteSpot[] = [];
@@ -1583,6 +1599,7 @@ export class MapRenderer {
     drawSawmills(this.ctx, mills, zoom, scale, open);
     // Living towns draw mill sails and bakery chimney smoke on the animated top layer (ruins keep static weathered sails).
     drawWorkshops(this.ctx, workshops, zoom, scale, open, 0, ruin, !ruin);
+    drawUnbuild(this.ctx, doomed, zoom, scale);
   }
 
   /**
@@ -1687,7 +1704,7 @@ export class MapRenderer {
   private drawArea(area: NonNullable<Scene['area']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
     const cells = area.cells.map((c) => ({ x: near(c.col), y: Y(c.row), col: c.col, row: c.row }));
     const b = area.building;
-    drawArea(this.ctx, cells, { x: near(b.col), y: Y(b.row), w: b.w, h: b.h }, zoom, scale, area.color);
+    drawArea(this.ctx, cells, { x: near(b.col), y: Y(b.row), w: b.w, h: b.h }, zoom, scale, area.color, area.links);
   }
 
   /** Animated sails of mills and chimney smoke of bakeries (turning/smoking only while actively grinding or baking). */
@@ -1937,27 +1954,6 @@ export class MapRenderer {
   }
 
   /** A building being placed: its cells washed in green where it fits, red where it does not, with a frame. */
-  /**
-   * The cells of a working building of any size kept for what it makes
-   * (those whose ground holds it): their mask, bit r × w + c, each added to
-   * `stores` so their ground shows as a warehouse's within its walls.
-   */
-  private yardCellsOf(b: Building, ground: ArrayLike<number>, x: number, y: number, col: number, row: number, zoom: number, stores: RegionSpot[]): number {
-    let yard = 0;
-    b.cells.forEach((i, k) => {
-      if (ground[i] === WORK_GROUND) yard |= 1 << k;
-    });
-    const mine = (c: number, r: number) => c >= 0 && r >= 0 && c < b.w && r < b.h && (yard & (1 << (r * b.w + c))) !== 0;
-    b.cells.forEach((_, k) => {
-      if (!(yard & (1 << k))) return;
-      const c = k % b.w;
-      const r = Math.floor(k / b.w);
-      const edges = (!mine(c, r - 1) ? EDGE_N : 0) | (!mine(c + 1, r) ? EDGE_E : 0) | (!mine(c, r + 1) ? EDGE_S : 0) | (!mine(c - 1, r) ? EDGE_W : 0);
-      stores.push({ x: x + c * zoom, y: y + r * zoom, col: col + c, row: row + r, edges });
-    });
-    return yard;
-  }
-
   private drawGhost(g: NonNullable<Scene['ghost']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
     const { ctx } = this;
     const x = near(g.col);

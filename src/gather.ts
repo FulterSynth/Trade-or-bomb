@@ -63,6 +63,12 @@ export const SALVAGE = 5;
 export const SAPLINGS_MARK = 3;
 /** What can be gathered: the kinds of things, saplings, and things lying in ruins. */
 export const GATHERED = [LOG, SEED, SAPLINGS_MARK, STONE, SALVAGE];
+/**
+ * A mark (nothing to gather): road or a home built there to pull down. Its
+ * builders take it apart (see 'unbuild' in sites.ts), and the mark goes
+ * with it. Gatherers leave it alone, and so does the gathering tool.
+ */
+export const UNBUILD = 6;
 
 /** Per cell of a hall's square: the kind of thing to gather there (0: nothing). */
 export type GatherGrid = Uint8Array;
@@ -73,7 +79,7 @@ export function decodeGather(text: unknown): GatherGrid | null {
   const out = new Uint8Array(REACH_CELLS);
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i) - 48;
-    if (c !== 0 && !GATHERED.includes(c)) return null;
+    if (c !== 0 && c !== UNBUILD && !GATHERED.includes(c)) return null;
     out[i] = c;
   }
   return out;
@@ -120,7 +126,7 @@ export function applyGather(
       // Within the territory, an older neighbour's land is not this country's to mark.
       if (!erase && !isOut(i) && !inLand(hall, col, row)) continue;
       if (erase) {
-        if (out[i]) {
+        if (out[i] && out[i] !== UNBUILD) {
           out[i] = 0;
           changed = true;
         }
@@ -145,7 +151,7 @@ export function gatherKindOf(trees: number, rocks: number, wild: boolean, loot =
 export function gatherCount(grid: GatherGrid | null | undefined, kind?: number): number {
   if (!grid) return 0;
   let n = 0;
-  for (let i = 0; i < grid.length; i++) if (kind === undefined ? grid[i] : grid[i] === kind) n++;
+  for (let i = 0; i < grid.length; i++) if (kind === undefined ? grid[i] && grid[i] !== UNBUILD : grid[i] === kind) n++;
   return n;
 }
 

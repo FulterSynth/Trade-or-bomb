@@ -112,7 +112,7 @@ describe('a mill that keeps its flour inside', () => {
     return items;
   };
 
-  it('a miller lays the flour on the store cells inside the mill', () => {
+  it('a miller lays the flour round the mill even where store cells inside it were once marked', () => {
     let kept = lying(WHEAT, 4, -6, 4);
     const data = (): TownData => ({
       zones: millZones(),
@@ -139,8 +139,8 @@ describe('a mill that keeps its flour inside', () => {
     const store = [at(1004, 501), at(1005, 501)];
     let inside = 0;
     for (const i of store) for (let k = 0; k < 27; k++) if (kept[i * 27 + k] === FLOUR) inside++;
-    expect(inside).toBe(flour);
-    expect(town.view(now).things.ground[store[0]]).toBe(WORK_GROUND);
+    expect(inside).toBe(0);
+    expect(town.view(now).things.ground[store[0]]).not.toBe(WORK_GROUND);
   });
 
   it('and so while nobody watches', () => {
@@ -216,15 +216,20 @@ describe('ovens in a bakery of any size', () => {
     const [b] = layoutOf(zones).buildings;
     const ovens = new Map([[b.anchor, 0b100101]]);
     expect(ovensOf(b, ovens)).toBe(0b100101);
-    expect(slotsOf(b, ovens)).toBe(3);
-    expect(slotsOf(b, new Map([[b.anchor, 0b111111]]))).toBe(6);
+    expect(slotsOf(b, { ovens })).toBe(3);
+    expect(slotsOf(b, { ovens: new Map([[b.anchor, 0b111111]]) })).toBe(6);
     expect(cellCount(0b111111111)).toBe(9);
     // None marked: three bakers, as before.
-    expect(slotsOf(b, new Map())).toBe(3);
+    expect(slotsOf(b, { ovens: new Map() })).toBe(3);
     // A mill's millstones count as a bakery's ovens: a miller at each.
-    expect(slotsOf({ ...b, kind: 'mill' }, new Map([[b.anchor, 0b111111]]))).toBe(6);
+    expect(slotsOf({ ...b, kind: 'mill' }, { ovens: new Map([[b.anchor, 0b111111]]) })).toBe(6);
     // The old 2 × 2 keep three whatever is marked.
-    expect(slotsOf({ ...b, kind: 'mill', door: undefined }, new Map([[b.anchor, 0b111111]]))).toBe(3);
+    expect(slotsOf({ ...b, kind: 'mill', door: undefined, free: undefined }, { ovens: new Map([[b.anchor, 0b111111]]) })).toBe(3);
+    // A farm's threshing floors, a pier's fishing places and a sawmill's sawhorses are kept apart (w): a worker at each.
+    expect(slotsOf({ ...b, kind: 'farm' }, { yards: new Map([[b.anchor, 0b11]]) })).toBe(2);
+    expect(slotsOf({ ...b, kind: 'farm' }, { ovens: new Map([[b.anchor, 0b11]]) })).toBe(3);
+    expect(slotsOf({ kind: 'sawmill', anchor: 7, w: 2, h: 2 }, { yards: new Map([[7, 0b1111]]) })).toBe(4);
+    expect(slotsOf({ ...b, kind: 'port', door: undefined }, { yards: new Map([[b.anchor, 0b1]]) })).toBe(1);
   });
 
   it('let the steward put a baker at each oven, no more', async () => {

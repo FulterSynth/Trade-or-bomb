@@ -313,7 +313,8 @@ export function drawZone(
   open = false,
 ): void {
   if (!plots.length && !built.length) return;
-  if (plots.length) drawRegion(ctx, plots, cell, scale, ZONE_STYLE[kind], 0.8);
+  // Homes' ground is only a zone: see-through, the land shows under it; its edge stays solid.
+  if (plots.length) drawRegion(ctx, plots, cell, scale, ZONE_STYLE[kind], kind === 1 ? 0.4 : 0.8, kind === 1 ? 0.4 : 1);
   if (cell < 6 * scale || !built.length || kind !== 2) return;
   if (cell < 10 * scale) {
     // Middling distance: one block per shop.
@@ -1081,8 +1082,8 @@ export interface FarmSpot {
   door?: number;
   /** Where along that side the door is, in half cells (see doorAlong); none, in the middle. */
   doorPos?: number;
-  /** Its cells that keep its grain (their ground shows as a warehouse's), and its animal pens: bit r × w + c. */
-  yard?: number;
+  /** Its threshing floors (a farmer works at each) and its animal pens: bit r × w + c. */
+  spots?: number;
   pens?: number;
 }
 
@@ -1291,7 +1292,7 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
     // Where along its wall the door is (one of any size may have it off the middle).
     const along = f.door !== undefined ? doorAlong(f.w, f.h, side, f.doorPos) * u : (side % 2 ? f.h : f.w) * u * 0.5;
     const at = side % 2 ? f.y + along : f.x + along;
-    const cut = (f.yard ?? 0) | (f.pens ?? 0);
+    const cut = (f.spots ?? 0) | (f.pens ?? 0);
     // The barn door is drawn after, over any pen or store cell by its wall.
     let door: [string, string] | null = null;
     const barn = () => {
@@ -1398,6 +1399,7 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
     barn();
     ctx.restore();
     if (f.pens) drawPens(ctx, f.x, f.y, f.w, f.h, f.pens, u, far);
+    if (f.spots) drawWorkSpots(ctx, 'farm', f.x, f.y, f.w, f.h, f.spots, u, far);
     if (door) barnDoor(ctx, doorRect(x, y, w, d, side, u, undefined, undefined, at), side, door[0], door[1], u);
   }
 }
@@ -1496,6 +1498,8 @@ export interface SawmillSpot {
   progress: number;
   /** What it is built of (see looks.ts; 0 any: the old look). */
   material?: number;
+  /** Its cells with a sawhorse in the open (a sawyer works at each): bit r × 2 + c. */
+  spots?: number;
 }
 
 /**
@@ -1533,101 +1537,109 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
       }
       continue;
     }
-    // The dark south side.
-    const st = styleOfMaterial(m.material);
-    if (st) southWall(ctx, x, y, w, d, st, u);
-    else {
-      ctx.fillStyle = '#5c3b22';
-      ctx.fillRect(x, y + 0.1 * u, w, d);
-    }
-    if (far) {
-      ctx.fillStyle = st?.far ?? '#a5713f';
-      ctx.fillRect(x, y, w, d);
-      continue;
-    }
-    // The yard in front of the door: a saw horse, two crossed legs and a log on top.
-    const yardY = m.y + 1.42 * u;
-    ctx.strokeStyle = '#6e4a2a';
-    ctx.lineWidth = Math.max(1, 0.04 * u);
-    ctx.beginPath();
-    for (const hx of [m.x + 0.3 * u, m.x + 0.62 * u]) {
-      ctx.moveTo(hx - 0.07 * u, yardY + 0.02 * u);
-      ctx.lineTo(hx + 0.07 * u, yardY + 0.3 * u);
-      ctx.moveTo(hx + 0.07 * u, yardY + 0.02 * u);
-      ctx.lineTo(hx - 0.07 * u, yardY + 0.3 * u);
-    }
-    ctx.stroke();
-    ctx.fillStyle = '#9b6a3e';
-    ctx.beginPath();
-    roundRect(ctx, m.x + 0.16 * u, yardY + 0.1 * u, 0.62 * u, 0.11 * u, 0.05 * u);
-    ctx.fill();
-    ctx.lineWidth = Math.max(1, 0.025 * u);
-    ctx.strokeStyle = '#5c3b22';
-    ctx.stroke();
-    if (open) {
-      const wall = 0.06 * u;
-      ctx.fillStyle = st?.wall ?? '#7a5232';
-      ctx.fillRect(x, y, w, d);
-      ctx.fillStyle = st?.floor ?? '#e9d6b0';
-      ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
-      ctx.fillRect(x + w / 2 - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
-      // Sawdust, the bench along the back wall, its round blade and a log on it.
-      ctx.fillStyle = 'rgba(214, 176, 112, 0.55)';
+    const spots = m.spots ?? 0;
+    const shed = () => {
+      // The dark south side.
+      const st = styleOfMaterial(m.material);
+      if (st) southWall(ctx, x, y, w, d, st, u);
+      else {
+        ctx.fillStyle = '#5c3b22';
+        ctx.fillRect(x, y + 0.1 * u, w, d);
+      }
+      if (far) {
+        ctx.fillStyle = st?.far ?? '#a5713f';
+        ctx.fillRect(x, y, w, d);
+        return;
+      }
+      // The yard in front of the door: a saw horse, two crossed legs and a log on top.
+      const yardY = m.y + 1.42 * u;
+      ctx.strokeStyle = '#6e4a2a';
+      ctx.lineWidth = Math.max(1, 0.04 * u);
       ctx.beginPath();
-      ctx.ellipse(x + w * 0.5, y + d * 0.42, 0.42 * u, 0.2 * u, 0, 0, Math.PI * 2);
-      ctx.fill();
+      for (const hx of [m.x + 0.3 * u, m.x + 0.62 * u]) {
+        ctx.moveTo(hx - 0.07 * u, yardY + 0.02 * u);
+        ctx.lineTo(hx + 0.07 * u, yardY + 0.3 * u);
+        ctx.moveTo(hx + 0.07 * u, yardY + 0.02 * u);
+        ctx.lineTo(hx - 0.07 * u, yardY + 0.3 * u);
+      }
+      ctx.stroke();
       ctx.fillStyle = '#9b6a3e';
-      ctx.fillRect(x + 0.18 * u, y + wall + 0.12 * u, w - 0.36 * u, 0.24 * u);
-      ctx.fillStyle = '#c7a06a';
-      roundRectFill(ctx, x + 0.26 * u, y + wall + 0.17 * u, 0.7 * u, 0.14 * u, 0.06 * u);
-      ctx.fillStyle = '#b8c2cc';
+      ctx.beginPath();
+      roundRect(ctx, m.x + 0.16 * u, yardY + 0.1 * u, 0.62 * u, 0.11 * u, 0.05 * u);
+      ctx.fill();
+      ctx.lineWidth = Math.max(1, 0.025 * u);
+      ctx.strokeStyle = '#5c3b22';
+      ctx.stroke();
+      if (open) {
+        const wall = 0.06 * u;
+        ctx.fillStyle = st?.wall ?? '#7a5232';
+        ctx.fillRect(x, y, w, d);
+        ctx.fillStyle = st?.floor ?? '#e9d6b0';
+        ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
+        ctx.fillRect(x + w / 2 - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
+        // Sawdust, the bench along the back wall, its round blade and a log on it.
+        ctx.fillStyle = 'rgba(214, 176, 112, 0.55)';
+        ctx.beginPath();
+        ctx.ellipse(x + w * 0.5, y + d * 0.42, 0.42 * u, 0.2 * u, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#9b6a3e';
+        ctx.fillRect(x + 0.18 * u, y + wall + 0.12 * u, w - 0.36 * u, 0.24 * u);
+        ctx.fillStyle = '#c7a06a';
+        roundRectFill(ctx, x + 0.26 * u, y + wall + 0.17 * u, 0.7 * u, 0.14 * u, 0.06 * u);
+        ctx.fillStyle = '#b8c2cc';
+        ctx.strokeStyle = '#6b7782';
+        ctx.lineWidth = Math.max(1, 0.025 * u);
+        ctx.beginPath();
+        star(ctx, x + w * 0.68, y + wall + 0.24 * u, 0.15 * u, 0.12 * u, 12);
+        ctx.fill();
+        ctx.stroke();
+        return;
+      }
+      if (st) materialRoof(ctx, x, y, w, d, 'x', st, u);
+      else {
+      // The plank roof, gabled along its length, the sunny side lighter.
+      ctx.fillStyle = '#b8824e';
+      ctx.fillRect(x, y, w, d / 2);
+      ctx.fillStyle = '#986537';
+      ctx.fillRect(x, y + d / 2, w, d / 2);
+      ctx.strokeStyle = 'rgba(70, 40, 16, 0.3)';
+      ctx.lineWidth = Math.max(1, 0.025 * u);
+      ctx.beginPath();
+      for (let bx = x + 0.2 * u; bx < x + w - 0.05 * u; bx += 0.2 * u) ctx.moveTo(bx, y), ctx.lineTo(bx, y + d);
+      ctx.stroke();
+      ctx.strokeStyle = '#f4efe6';
+      ctx.lineWidth = Math.max(1, 0.05 * u);
+      ctx.strokeRect(x, y, w, d);
+      ctx.beginPath();
+      ctx.moveTo(x, y + d / 2);
+      ctx.lineTo(x + w, y + d / 2);
+      ctx.stroke();
+      }
+      // A round saw blade on the gable, the sawmill's sign.
+      ctx.fillStyle = '#d5dde4';
       ctx.strokeStyle = '#6b7782';
       ctx.lineWidth = Math.max(1, 0.025 * u);
       ctx.beginPath();
-      star(ctx, x + w * 0.68, y + wall + 0.24 * u, 0.15 * u, 0.12 * u, 12);
+      star(ctx, x + w / 2, y + d / 2, 0.2 * u, 0.16 * u, 12);
       ctx.fill();
       ctx.stroke();
-      continue;
-    }
-    if (st) materialRoof(ctx, x, y, w, d, 'x', st, u);
-    else {
-    // The plank roof, gabled along its length, the sunny side lighter.
-    ctx.fillStyle = '#b8824e';
-    ctx.fillRect(x, y, w, d / 2);
-    ctx.fillStyle = '#986537';
-    ctx.fillRect(x, y + d / 2, w, d / 2);
-    ctx.strokeStyle = 'rgba(70, 40, 16, 0.3)';
-    ctx.lineWidth = Math.max(1, 0.025 * u);
-    ctx.beginPath();
-    for (let bx = x + 0.2 * u; bx < x + w - 0.05 * u; bx += 0.2 * u) ctx.moveTo(bx, y), ctx.lineTo(bx, y + d);
-    ctx.stroke();
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = Math.max(1, 0.05 * u);
-    ctx.strokeRect(x, y, w, d);
-    ctx.beginPath();
-    ctx.moveTo(x, y + d / 2);
-    ctx.lineTo(x + w, y + d / 2);
-    ctx.stroke();
-    }
-    // A round saw blade on the gable, the sawmill's sign.
-    ctx.fillStyle = '#d5dde4';
-    ctx.strokeStyle = '#6b7782';
-    ctx.lineWidth = Math.max(1, 0.025 * u);
-    ctx.beginPath();
-    star(ctx, x + w / 2, y + d / 2, 0.2 * u, 0.16 * u, 12);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#6b7782';
-    ctx.beginPath();
-    ctx.arc(x + w / 2, y + d / 2, 0.05 * u, 0, Math.PI * 2);
-    ctx.fill();
-    // The door onto the yard.
-    const dx = x + w / 2 - 0.18 * u;
-    ctx.fillStyle = st ? st.wall : '#5c3b22';
-    ctx.fillRect(dx, y + d, 0.36 * u, 0.1 * u);
-    ctx.strokeStyle = st ? 'rgba(0, 0, 0, 0.45)' : '#f4efe6';
-    ctx.lineWidth = Math.max(1, 0.025 * u);
-    ctx.strokeRect(dx, y + d, 0.36 * u, 0.1 * u);
+      ctx.fillStyle = '#6b7782';
+      ctx.beginPath();
+      ctx.arc(x + w / 2, y + d / 2, 0.05 * u, 0, Math.PI * 2);
+      ctx.fill();
+      // The door onto the yard.
+      const dx = x + w / 2 - 0.18 * u;
+      ctx.fillStyle = st ? st.wall : '#5c3b22';
+      ctx.fillRect(dx, y + d, 0.36 * u, 0.1 * u);
+      ctx.strokeStyle = st ? 'rgba(0, 0, 0, 0.45)' : '#f4efe6';
+      ctx.lineWidth = Math.max(1, 0.025 * u);
+      ctx.strokeRect(dx, y + d, 0.36 * u, 0.1 * u);
+    };
+    ctx.save();
+    clipYard(ctx, m.x, m.y, SAWMILL_SIZE_CELLS, SAWMILL_SIZE_CELLS, spots, u);
+    shed();
+    ctx.restore();
+    if (spots) drawWorkSpots(ctx, 'sawmill', m.x, m.y, SAWMILL_SIZE_CELLS, SAWMILL_SIZE_CELLS, spots, u, far);
   }
 }
 
@@ -1650,6 +1662,148 @@ export interface WorkshopSpot {
   yard?: number;
   /** A bakery of any size: its cells with an oven (bit r × w + c), a chimney on the roof over each; a mill: its cells with millstones, a tower with sails over each. */
   ovens?: number;
+  /** A fishing pier of any size: its cells with a fishing place (a fisher sits at each), bit r × w + c. */
+  spots?: number;
+}
+
+/** Cells across and down of a sawmill. */
+const SAWMILL_SIZE_CELLS = 2;
+
+/**
+ * The work places of a farm, a sawmill or a fishing pier at (x, y), w × h
+ * cells, on its cells in `mask` (bit r × w + c), a worker at each: a
+ * farm's threshing floor (a round of trodden clay, sheaves by it and a
+ * flail), a sawmill's sawhorse in the open (a log across it, a bow saw and
+ * sawdust), a pier's fishing place (a bench at the edge of the deck, a rod
+ * out over the water and a bucket). `shore`: the pier's side made fast to
+ * the shore; the rods point away from it.
+ */
+function drawWorkSpots(ctx: CanvasRenderingContext2D, kind: 'farm' | 'sawmill' | 'port', x: number, y: number, w: number, h: number, mask: number, u: number, far: boolean, shore = 2): void {
+  const line = Math.max(1, 0.03 * u);
+  for (let k = 0; k < w * h; k++) {
+    if (!(mask & (1 << k))) continue;
+    const px = x + (k % w) * u;
+    const py = y + Math.floor(k / w) * u;
+    const cx = px + 0.5 * u;
+    const cy = py + 0.5 * u;
+    if (kind === 'farm') {
+      ctx.fillStyle = '#cdb07a';
+      ctx.fillRect(px + 0.06 * u, py + 0.06 * u, 0.88 * u, 0.88 * u);
+      ctx.fillStyle = '#b8955c';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 0.04 * u, 0.36 * u, 0.32 * u, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (far) continue;
+      ctx.strokeStyle = '#8f6d3d';
+      ctx.lineWidth = line;
+      ctx.stroke();
+      // Grain threshed out on the floor.
+      ctx.fillStyle = '#ecd27a';
+      for (let g = 0; g < 9; g++) {
+        const a = g * 2.4 + k;
+        const r = (0.08 + ((g * 37) % 20) / 100) * u;
+        ctx.fillRect(cx + Math.cos(a) * r, cy + 0.04 * u + Math.sin(a) * r * 0.85, Math.max(1, 0.035 * u), Math.max(1, 0.035 * u));
+      }
+      // Two sheaves by the floor: bundles bound round the middle.
+      for (const [sx, sy] of [
+        [px + 0.18 * u, py + 0.2 * u],
+        [px + 0.8 * u, py + 0.24 * u],
+      ]) {
+        ctx.fillStyle = '#e3bf4f';
+        ctx.beginPath();
+        ctx.ellipse(sx, sy, 0.08 * u, 0.12 * u, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#9b7a2c';
+        ctx.fillRect(sx - 0.08 * u, sy - 0.015 * u, 0.16 * u, 0.03 * u);
+      }
+      // The flail: a long handle and the short swingle on a strap.
+      ctx.strokeStyle = '#6e4a2a';
+      ctx.lineWidth = Math.max(1, 0.035 * u);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(px + 0.3 * u, py + 0.8 * u);
+      ctx.lineTo(px + 0.62 * u, py + 0.6 * u);
+      ctx.moveTo(px + 0.64 * u, py + 0.6 * u);
+      ctx.lineTo(px + 0.78 * u, py + 0.72 * u);
+      ctx.stroke();
+      ctx.lineCap = 'butt';
+    } else if (kind === 'sawmill') {
+      ctx.fillStyle = '#b9935d';
+      ctx.fillRect(px + 0.06 * u, py + 0.06 * u, 0.88 * u, 0.88 * u);
+      ctx.fillStyle = 'rgba(226, 192, 128, 0.85)';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 0.12 * u, 0.32 * u, 0.16 * u, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (far) continue;
+      // The sawhorse: two crossed pairs of legs, a log across them.
+      ctx.strokeStyle = '#6e4a2a';
+      ctx.lineWidth = Math.max(1, 0.04 * u);
+      ctx.beginPath();
+      for (const hx of [px + 0.3 * u, px + 0.7 * u]) {
+        ctx.moveTo(hx - 0.07 * u, cy - 0.12 * u);
+        ctx.lineTo(hx + 0.07 * u, cy + 0.16 * u);
+        ctx.moveTo(hx + 0.07 * u, cy - 0.12 * u);
+        ctx.lineTo(hx - 0.07 * u, cy + 0.16 * u);
+      }
+      ctx.stroke();
+      ctx.fillStyle = '#9b6a3e';
+      ctx.strokeStyle = '#5c3b22';
+      ctx.lineWidth = line;
+      ctx.beginPath();
+      roundRect(ctx, px + 0.12 * u, cy - 0.06 * u, 0.76 * u, 0.12 * u, 0.06 * u);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e2c08a';
+      ctx.beginPath();
+      ctx.ellipse(px + 0.12 * u, cy, 0.03 * u, 0.06 * u, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // A bow saw resting on the log.
+      ctx.strokeStyle = '#8a8f96';
+      ctx.lineWidth = Math.max(1, 0.025 * u);
+      ctx.beginPath();
+      ctx.moveTo(px + 0.42 * u, cy - 0.04 * u);
+      ctx.lineTo(px + 0.42 * u, cy - 0.3 * u);
+      ctx.lineTo(px + 0.66 * u, cy - 0.3 * u);
+      ctx.lineTo(px + 0.66 * u, cy - 0.04 * u);
+      ctx.stroke();
+    } else {
+      if (far) continue;
+      // Away from the shore: where the rod reaches out over the water.
+      const [ox, oy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][shore % 4];
+      const bx = cx + ox * 0.2 * u;
+      const by = cy + oy * 0.2 * u;
+      // The bench.
+      ctx.fillStyle = '#7a5230';
+      ctx.fillRect(bx - 0.14 * u, by - 0.06 * u, 0.28 * u, 0.12 * u);
+      // The bucket.
+      ctx.fillStyle = '#8a9aa6';
+      ctx.strokeStyle = '#55636e';
+      ctx.lineWidth = line;
+      ctx.beginPath();
+      ctx.arc(cx - oy * 0.24 * u - ox * 0.1 * u, cy + ox * 0.24 * u - oy * 0.1 * u, 0.07 * u, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // The rod out over the water, its line and float.
+      const tx = cx + ox * 0.9 * u + oy * 0.2 * u;
+      const ty = cy + oy * 0.9 * u - ox * 0.2 * u;
+      ctx.strokeStyle = '#5c3b22';
+      ctx.lineWidth = Math.max(1, 0.025 * u);
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(240, 240, 240, 0.8)';
+      ctx.lineWidth = Math.max(1, 0.012 * u);
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx + ox * 0.12 * u, ty + oy * 0.12 * u + 0.1 * u);
+      ctx.stroke();
+      ctx.fillStyle = '#d8402f';
+      ctx.beginPath();
+      ctx.arc(tx + ox * 0.12 * u, ty + oy * 0.12 * u + 0.1 * u, 0.03 * u, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
 }
 
 /** A tower over a millstone of a mill of any size: its radius in cells, and its sails' size (1: those of the old mill). */
@@ -1940,7 +2094,9 @@ export function drawWorkshops(
   skipEffects = false,
 ): void {
   if (!all.length) return;
-  drawPorts(ctx, all.filter((m) => m.kind === 'port'), cell, scale, open);
+  const ports = all.filter((m) => m.kind === 'port');
+  drawPorts(ctx, ports, cell, scale, open);
+  for (const m of ports) if (m.progress < 0 && m.spots) drawWorkSpots(ctx, 'port', m.x, m.y, m.w, m.h, m.spots, cell, cell < 10 * scale, m.shore ?? 2);
   const shops = all.filter((m) => m.kind !== 'port');
   const u = cell;
   const far = cell < 10 * scale;
@@ -2743,6 +2899,44 @@ export const GATHER_COLOR = '#6f4321';
  * one area whatever grows on its cells: a faint wash and a dashed edge
  * round it, over the trees and wheat so they still show.
  */
+/**
+ * Road and homes marked to pull down: each cell washed red and hatched
+ * across, with a red dashed edge; the cell its builders work from carries
+ * how far along they are (`progress` 0–1; -1 for the other cells).
+ */
+export function drawUnbuild(ctx: CanvasRenderingContext2D, cells: { x: number; y: number; progress: number }[], cell: number, scale: number): void {
+  if (!cells.length || cell < 3 * scale) return;
+  const u = cell;
+  const hatch = new Path2D();
+  const box = new Path2D();
+  for (const c of cells) {
+    box.rect(c.x + 1, c.y + 1, u - 2, u - 2);
+    for (let t = 0.25; t < 2; t += 0.25) {
+      const a = Math.min(t, 1);
+      const b = Math.max(0, t - 1);
+      hatch.moveTo(c.x + a * u, c.y + b * u);
+      hatch.lineTo(c.x + b * u, c.y + a * u);
+    }
+  }
+  ctx.fillStyle = 'rgba(214, 64, 52, 0.22)';
+  ctx.fill(box);
+  ctx.strokeStyle = 'rgba(190, 40, 32, 0.5)';
+  ctx.lineWidth = Math.max(1, 0.03 * u);
+  ctx.stroke(hatch);
+  ctx.strokeStyle = '#c8322a';
+  ctx.lineWidth = Math.max(1.2 * scale, 0.04 * u);
+  ctx.setLineDash([5 * scale, 4 * scale]);
+  ctx.stroke(box);
+  ctx.setLineDash([]);
+  for (const c of cells) {
+    if (c.progress <= 0) continue;
+    ctx.fillStyle = 'rgba(40, 50, 60, 0.35)';
+    ctx.fillRect(c.x + 0.1 * u, c.y + 0.06 * u, 0.8 * u, 0.08 * u);
+    ctx.fillStyle = '#d8402f';
+    ctx.fillRect(c.x + 0.1 * u, c.y + 0.06 * u, 0.8 * u * Math.min(1, c.progress), 0.08 * u);
+  }
+}
+
 export function drawGather(ctx: CanvasRenderingContext2D, cells: GatherSpot[], cell: number, scale: number): void {
   if (!cells.length || cell < 3 * scale) return;
   const line = Math.max(1.5 * scale, 0.05 * cell);
@@ -3207,8 +3401,10 @@ export function drawArea(
   cell: number,
   scale: number,
   color: string,
+  links = false,
 ): void {
   const u = cell;
+  if (links) drawLinks(ctx, cells, building, u, scale, color);
   const wash = new Path2D();
   const edge = new Path2D();
   const inside = new Set(cells.map((c) => `${c.col},${c.row}`));
@@ -3238,6 +3434,67 @@ export function drawArea(
   ctx.lineWidth = 3 * scale;
   ctx.strokeStyle = color;
   ctx.stroke();
+}
+
+/**
+ * Lines from a building to each patch of cells it works (a farm to its
+ * fields, wherever they are): dashed, from its middle to the patch's cell
+ * nearest it, as warehouse ties are drawn.
+ */
+function drawLinks(ctx: CanvasRenderingContext2D, cells: { x: number; y: number; col: number; row: number }[], b: { x: number; y: number; w: number; h: number }, u: number, scale: number, color: string): void {
+  if (!cells.length) return;
+  const bx = b.x + (b.w * u) / 2;
+  const by = b.y + (b.h * u) / 2;
+  const index = new Map(cells.map((c, k) => [`${c.col},${c.row}`, k]));
+  const seen = new Uint8Array(cells.length);
+  const ends: [number, number][] = [];
+  for (let k = 0; k < cells.length; k++) {
+    if (seen[k]) continue;
+    // One patch: the cells that touch, and the one nearest the building.
+    let best = k;
+    let bestD = Infinity;
+    const queue = [k];
+    seen[k] = 1;
+    while (queue.length) {
+      const j = queue.pop()!;
+      const c = cells[j];
+      const d = Math.hypot(c.x + u / 2 - bx, c.y + u / 2 - by);
+      if (d < bestD) {
+        bestD = d;
+        best = j;
+      }
+      for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const n = index.get(`${c.col + dc},${c.row + dr}`);
+        if (n !== undefined && !seen[n]) {
+          seen[n] = 1;
+          queue.push(n);
+        }
+      }
+    }
+    // A patch right by the building needs no line.
+    if (bestD > Math.max(b.w, b.h) * u * 0.75 + u) ends.push([cells[best].x + u / 2, cells[best].y + u / 2]);
+  }
+  if (!ends.length) return;
+  ctx.lineCap = 'round';
+  for (const [stroke, width, dash] of [
+    ['rgba(255, 255, 255, 0.85)', 4, false],
+    [color, 2.2, true],
+  ] as const) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = width * scale;
+    ctx.setLineDash(dash ? [7 * scale, 5 * scale] : []);
+    ctx.beginPath();
+    for (const [ex, ey] of ends) ctx.moveTo(bx, by), ctx.lineTo(ex, ey);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.fillStyle = color;
+  for (const [ex, ey] of ends) {
+    ctx.beginPath();
+    ctx.arc(ex, ey, 3.2 * scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.lineCap = 'butt';
 }
 
 /** Colours of people by job (unemployed, transport, building, workers, steward); the town hall window uses the same. */

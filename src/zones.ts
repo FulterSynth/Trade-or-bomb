@@ -316,6 +316,8 @@ export interface Building {
   shore?: number;
   /** A mill, a bakery or a farm of any size (see WORK_ANCHOR): the side its door is on (0 north, 1 east, 2 south, 3 west). Others have theirs to the south. */
   door?: number;
+  /** A mill, a bakery, a farm or a pier of any size (see WORK_ANCHOR), not one of the old fixed sizes. */
+  free?: boolean;
   /** One of any size: where along that side its door is, in half cells, once its hall's stores say (see placeDoors in buildings.ts); none, in the middle. */
   doorPos?: number;
   cells: number[];
@@ -406,7 +408,7 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
       const k = kind - WORK_ANCHOR;
       const what = FREE_WORKS[Math.floor(k / 8)];
       // A pier's "door" is the side made fast to the shore: it keeps that as a port does.
-      const b = { ...base, kind: what, planned: k % 8 < 4, ...(what === 'port' ? { shore: k % 4 } : { door: k % 4 }) };
+      const b = { ...base, kind: what, planned: k % 8 < 4, free: true, ...(what === 'port' ? { shore: k % 4 } : { door: k % 4 }) };
       // A row below the first that is not all the building's own makes it shorter.
       while (h > 1 && !takeWork({ ...b, w, h })) h--;
       if (h === 1) takeWork({ ...b, w, h });
@@ -448,8 +450,21 @@ export function gapTo(b: Building, index: number): number {
   return Math.max(0, b.dc - x, x - (b.dc + b.w - 1), b.dr - y, y - (b.dr + b.h - 1));
 }
 
-/** The farm a field cell belongs to: the nearest one within FIELD_REACH (the first, when two are as near), or -1. */
-export function farmOf(layout: Layout, index: number): number {
+/**
+ * Which farm each field cell is tied to (by the farm's north-west cell): a
+ * field is its farm's wherever it lies in the country, the farm it was
+ * marked from (see StoreData.fields). Fields marked before fields were tied
+ * go to the nearest farm within FIELD_REACH.
+ */
+export type FieldTies = ReadonlyMap<number, number>;
+
+/** The farm a field cell belongs to (its index in the layout): the farm it is tied to, else the nearest one within FIELD_REACH (the first, when two are as near), or -1. */
+export function farmOf(layout: Layout, index: number, ties?: FieldTies | null): number {
+  const tied = ties?.get(index);
+  if (tied !== undefined) {
+    const k = layout.at[tied];
+    if (k >= 0 && layout.buildings[k].kind === 'farm' && layout.buildings[k].anchor === tied) return k;
+  }
   let best = -1;
   let bestGap = FIELD_REACH + 1;
   layout.buildings.forEach((b, k) => {
@@ -464,13 +479,13 @@ export function farmOf(layout: Layout, index: number): number {
 }
 
 /** The field cells of the farm at `anchor`: marked and sown. */
-export function fieldsOf(grid: ZoneGrid | null | undefined, anchor: number): number[] {
+export function fieldsOf(grid: ZoneGrid | null | undefined, anchor: number, ties?: FieldTies | null): number[] {
   if (!grid) return [];
   const layout = layoutOf(grid);
   const farm = layout.at[anchor];
   if (farm < 0) return [];
   const out: number[] = [];
-  for (let i = 0; i < ZONE_CELLS; i++) if (isField(grid[i]) && farmOf(layout, i) === farm) out.push(i);
+  for (let i = 0; i < ZONE_CELLS; i++) if (isField(grid[i]) && farmOf(layout, i, ties) === farm) out.push(i);
   return out;
 }
 
@@ -494,7 +509,7 @@ export interface CellRect {
 }
 
 /** The cells of a rectangle, relative to the hall and cut to its square: each as its index and cell. */
-function rectCells(hall: { col: number; row: number }, rect: CellRect): { i: number; col: number; row: number }[] {
+export function rectCells(hall: { col: number; row: number }, rect: CellRect): { i: number; col: number; row: number }[] {
   // Corners relative to the hall, so a rectangle across the date line works too.
   const a = wrapDx(rect.col0 - hall.col);
   const b = wrapDx(rect.col1 - hall.col);
@@ -795,16 +810,32 @@ export function applyFields(
   anchor: number,
   erase: boolean,
   code: (col: number, row: number) => number,
+  ties?: FieldTies | null,
 ): ZoneGrid {
   const layout = layoutOf(grid);
   const farm = layout.at[anchor];
   const out = grid.slice();
   if (farm < 0 || layout.buildings[farm].kind !== 'farm') return out;
   for (const { i, col, row } of rectCells(hall, rect)) {
-    if (farmOf(layout, i) !== farm) continue;
     if (erase) {
-      if (isField(out[i])) out[i] = 0;
-    } else if (isFree(out[i]) && zoneable(hall, col, row, code)) out[i] = FIELD;
+      if (isField(out[i]) && farmOf(layout, i, ties) === farm) out[i] = 0;
+    } else if (isFree(out[i]) && zoneable(hall, col, row, code) && (ties || farmOf(layout, i) === farm)) out[i] = FIELD;
+  }
+  return out;
+}
+
+/**
+ * The ties of fields to farms after marking (`before` → `after`): each new
+ * field tied to the farm at `anchor`, each field gone untied. A change per
+ * cell: the farm's north-west cell, or null.
+ */
+export function fieldTieChanges(before: ZoneGrid, after: ZoneGrid, anchor: number, ties: FieldTies | null | undefined): Map<number, number | null> {
+  const out = new Map<number, number | null>();
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    const was = isField(before[i]);
+    const is = isField(after[i]);
+    if (is && !was) out.set(i, anchor);
+    else if (was && !is && ties?.has(i)) out.set(i, null);
   }
   return out;
 }
@@ -814,13 +845,13 @@ export function applyFields(
  * to be sown, or with `erase` after taking that mark (and what was sown)
  * off them again. The grid passed in is not changed.
  */
-export function applySow(grid: ZoneGrid, hall: { col: number; row: number }, rect: CellRect, anchor: number, erase: boolean): ZoneGrid {
+export function applySow(grid: ZoneGrid, hall: { col: number; row: number }, rect: CellRect, anchor: number, erase: boolean, ties?: FieldTies | null): ZoneGrid {
   const layout = layoutOf(grid);
   const farm = layout.at[anchor];
   const out = grid.slice();
   if (farm < 0 || layout.buildings[farm].kind !== 'farm') return out;
   for (const { i } of rectCells(hall, rect)) {
-    if (farmOf(layout, i) !== farm) continue;
+    if (farmOf(layout, i, ties) !== farm) continue;
     if (erase) {
       if (out[i] === FIELD_TO_SOW || out[i] === FIELD_SOWN) out[i] = FIELD_TILLED;
     } else if (out[i] === FIELD_TILLED) out[i] = FIELD_TO_SOW;
@@ -828,8 +859,13 @@ export function applySow(grid: ZoneGrid, hall: { col: number; row: number }, rec
   return out;
 }
 
-/** The cells a working building's people work on: a sawmill's trees within SAW_REACH, a farm's fields within FIELD_REACH. */
-export function workArea(grid: ZoneGrid | null | undefined, b: Building): number[] {
+/**
+ * The cells a working building's people work on: a sawmill's trees within
+ * SAW_REACH; a farm's fields within FIELD_REACH, or with fields tied to
+ * their farms (`ties` given), its own fields wherever they are.
+ */
+export function workArea(grid: ZoneGrid | null | undefined, b: Building, ties?: FieldTies | null): number[] {
+  if (b.kind === 'farm' && ties) return fieldsOf(grid, b.anchor, ties);
   const reach = b.kind === 'sawmill' ? SAW_REACH : b.kind === 'farm' ? FIELD_REACH : -1;
   if (reach < 0) return [];
   const out: number[] = [];

@@ -55,9 +55,15 @@ export interface StoreData {
    * 1 to MAX_DOOR_POS). None: in the middle of the side.
    */
   doors?: Map<number, number>;
+  /**
+   * The farm each field is tied to (field cell → the farm's north-west
+   * cell): the farm it was marked from, wherever it lies in the country
+   * (stores/.../f/a<cell> = the farm's cell + 1; see farmOf in zones.ts).
+   */
+  fields?: Map<number, number>;
 }
 
-export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map(), doors: new Map() };
+export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map(), doors: new Map(), fields: new Map() };
 
 /** The furthest a door can be along a side, in half cells (the middle of the third cell of a 3-cell side). */
 export const MAX_DOOR_POS = 5;
@@ -84,9 +90,38 @@ export const ovensOf = (b: { kind: string; anchor: number; door?: number; planne
 export const pensOf = (b: { kind: string; anchor: number; door?: number }, ovens: Map<number, number> | null | undefined) =>
   b.kind === 'farm' && b.door !== undefined ? (ovens?.get(b.anchor) ?? 0) : 0;
 
-/** Workers a working building takes at most: a bakery with ovens or a mill with millstones one at each, the rest SLOTS. */
-export function slotsOf(b: { kind: string; anchor: number; door?: number }, ovens: Map<number, number> | null | undefined): number {
-  const mask = ovensOf(b, ovens);
+/** A working building as these need it. */
+type Work = { kind: string; anchor: number; door?: number; free?: boolean; w?: number; h?: number };
+
+/**
+ * Whether the player builds things inside a working building: a mill, a
+ * bakery, a farm or a fishing pier of any size, and a sawmill. Each has its
+ * own work places inside (see workSpotsOf), a worker at each.
+ */
+export const hasInside = (b: Work) => b.kind === 'sawmill' || (b.door !== undefined && (b.kind === 'mill' || b.kind === 'bakery' || b.kind === 'farm')) || (b.kind === 'port' && b.free === true);
+
+/**
+ * Whether a building's work places are kept with the ovens (stores/.../o: a
+ * mill's millstones, a bakery's ovens) or apart (stores/.../w, once the
+ * store cells of mills and bakeries: a farm's threshing floors, a pier's
+ * fishing places, a sawmill's sawhorses).
+ */
+export const spotsInOvens = (b: Work) => b.kind === 'mill' || b.kind === 'bakery';
+
+/**
+ * Where a working building's workers work inside it, one at each: a mask of
+ * its cells (bit r × w + c), 0 with none built or none to build.
+ */
+export function workSpotsOf(b: Work, stores: Pick<StoreData, 'ovens' | 'yards'> | null | undefined): number {
+  if (!hasInside(b)) return 0;
+  if (spotsInOvens(b)) return ovensOf(b, stores?.ovens);
+  const all = b.w && b.h ? (1 << (b.w * b.h)) - 1 : MAX_YARD;
+  return (stores?.yards?.get(b.anchor) ?? 0) & all;
+}
+
+/** Workers a working building takes at most: one at each of its work places (see workSpotsOf); with none built, SLOTS, as before. */
+export function slotsOf(b: Work, stores: Pick<StoreData, 'ovens' | 'yards'> | null | undefined): number {
+  const mask = workSpotsOf(b, stores);
   return mask ? Math.min(MAX_SLOTS, cellCount(mask)) : SLOTS;
 }
 
@@ -393,7 +428,7 @@ const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122
 /** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
 export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
-  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown; d?: unknown };
+  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown; d?: unknown; f?: unknown };
   let cells: Uint8Array | null = null;
   if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
     cells = new Uint8Array(ZONE_CELLS);
@@ -459,7 +494,15 @@ export function decodeStores(value: unknown): StoreData {
       doors.set(anchor, pos);
     }
   }
-  return { cells, quotas, binds, yards, ovens, doors };
+  const fields = new Map<number, number>();
+  if (v.f && typeof v.f === 'object') {
+    for (const [key, farm] of Object.entries(v.f as Record<string, unknown>)) {
+      const cell = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
+      if (cell < 0 || cell >= ZONE_CELLS || typeof farm !== 'number' || !Number.isInteger(farm) || farm < 1 || farm > ZONE_CELLS) continue;
+      fields.set(cell, farm - 1);
+    }
+  }
+  return { cells, quotas, binds, yards, ovens, doors, fields };
 }
 
 export function encodeStoreCells(ids: Uint8Array): string {

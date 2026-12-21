@@ -90,10 +90,10 @@ import {
 } from './routes';
 import type { Looks } from './looks';
 import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan, woodOfLogs } from './sites';
-import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, SAPLINGS_MARK, WAY_TO_REACH } from './gather';
+import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stock';
-import { maskCells, NO_STORES, ovensOf, slotsOf, type StoreData, storeIds } from './stores';
+import { maskCells, NO_STORES, slotsOf, spotsInOvens, type StoreData, storeIds, workSpotsOf } from './stores';
 import { wrapDx } from './territory';
 import { rocksLeft, stoneOf } from './rocks';
 import { CLEARING, standing, treeKindOf, wildLeft, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
@@ -154,6 +154,7 @@ import {
   type WorkKind,
   type Workshop,
   FIELD_SOWN,
+  ROAD,
   FIELD_TO_SOW,
   keepsTrees,
   type Layout,
@@ -959,7 +960,10 @@ export class Town {
     }
     if (data.gather !== this.marksSeen) {
       this.marksSeen = data.gather;
+      const doomed = this.doomedKey();
       this.takeMarks(data.gather ?? null);
+      // Road or homes marked to pull down (or no longer): the builders' work changes.
+      if (this.doomedKey() !== doomed && this.data.zones) this.planWork();
     }
     if (data.ways !== this.waysSeen) {
       this.waysSeen = data.ways;
@@ -976,12 +980,14 @@ export class Town {
     const land = landVersion !== this.landVersion || (data.land ?? null) !== (before.land ?? null);
     // A door moved along its wall: people go in elsewhere and the cell kept clear before it changes, as when the zones change.
     const doorsMoved = data.stores !== this.storesSeen && !sameDoors(this.storesSeen?.doors, data.stores?.doors);
-    const zonesChanged = data.zones !== before.zones || land || doorsMoved;
+    // So do fields tied to another farm: whose workers till them changes.
+    const tiesMoved = data.stores !== this.storesSeen && !sameDoors(this.storesSeen?.fields, data.stores?.fields);
+    const zonesChanged = data.zones !== before.zones || land || doorsMoved || tiesMoved;
     if (zonesChanged || data.stores !== this.storesSeen) {
       this.storesSeen = data.stores;
       const stores = data.stores ?? NO_STORES;
       placeDoors(layoutOf(data.zones).buildings, stores.doors);
-      this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas, stores.binds, layoutOf(data.zones).buildings, stores.yards ?? null);
+      this.stock.layStores(storeIds(data.zones, stores.cells), stores.quotas, stores.binds, layoutOf(data.zones).buildings, null);
     }
     if ((data.mined ?? null) !== (before.mined ?? null)) this.takeMined();
     // A material picked for a building or for homes: what its builders bring changes.
@@ -1026,7 +1032,7 @@ export class Town {
         this.groveDirty = true;
       }
       if (kind === FIELD_SOWN) {
-        const k = farmOf(layout, i);
+        const k = farmOf(layout, i, data.stores?.fields);
         if (k >= 0) this.fields.get(layout.buildings[k].anchor)?.push(i);
       }
     }
@@ -1051,6 +1057,8 @@ export class Town {
       hashString(this.hall.key),
       going,
       this.data.looks ?? null,
+      this.data.stores?.fields,
+      (i) => this.marks?.[i] === UNBUILD,
     );
     const sites = new Map<string, Site>();
     for (const plan of plans) {
@@ -2124,7 +2132,7 @@ export class Town {
     const out: Post[] = [];
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned) continue;
-      const want = Math.min(slotsOf(b, this.data.stores?.ovens), staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+      const want = Math.min(slotsOf(b, this.data.stores), staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = (b.kind === 'sawmill' || isWorkshop(b.kind)) && want > 0 && this.stalled(b);
       out.push({ anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor) });
@@ -2425,7 +2433,7 @@ export class Town {
       crops: copyCrops(this.crops),
       fert: this.fert.slice(),
       wild: this.awayWild(),
-      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...this.stock.yardMasks.entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()], doors: [...(this.data.stores?.doors ?? new Map()).entries()] },
+      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], yards: [...(this.data.stores?.yards ?? new Map()).entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()], doors: [...(this.data.stores?.doors ?? new Map()).entries()], fields: [...(this.data.stores?.fields ?? new Map()).entries()] },
       gather: this.marks ? this.marks.slice() : null,
       loot: this.loot ? copyLoot(this.loot) : null,
       ways,
@@ -2493,7 +2501,7 @@ export class Town {
         crops: this.crops,
         fert: this.fert,
         wild: this.awayWild(),
-        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.stock.yardMasks, ovens: this.data.stores?.ovens, doors: this.data.stores?.doors },
+        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, yards: this.data.stores?.yards, ovens: this.data.stores?.ovens, doors: this.data.stores?.doors, fields: this.data.stores?.fields },
         gather: this.marks,
         loot: this.loot,
         ways,
@@ -3203,7 +3211,7 @@ export class Town {
     const out: { anchor: number; want: number }[] = [];
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned) continue;
-      const want = Math.min(slotsOf(b, this.data.stores?.ovens), staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+      const want = Math.min(slotsOf(b, this.data.stores), staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       if (want > 0) out.push({ anchor: b.anchor, want });
     }
     return out;
@@ -3720,6 +3728,16 @@ export class Town {
     if (used) this.itemsDirty = true;
     const zones = this.data.zones;
     if (!this.owner || !zones) return;
+    if (site.kind === 'unbuild') {
+      // Pulled down: what it was built of lies where it stood, for the carriers, and its marks go.
+      site.gives?.forEach((kind, k) => {
+        if (kind && this.stock.put(site.cells[k], kind)) this.moved(site.cells[k]);
+      });
+      if (this.marks) {
+        for (const i of site.cells) if (this.marks[i] === UNBUILD) this.marks[i] = 0;
+        this.marksDirty = true;
+      }
+    }
     // A home is of the wood most of its logs were (once the server keeps homes of woods).
     const changes = siteChanges(zones, site, this.data.woods ? woodOfLogs(logs) : 0);
     if (used && this.caught) {
@@ -4256,9 +4274,10 @@ export class Town {
     p.spot = k;
     const b = building === HALL ? null : this.building(building);
     if (!b) return hallSpot(k);
-    // A baker of a bakery with ovens stands at the k-th oven, in front of its mouth (on the south side of its cell).
-    const ovens = maskCells(ovensOf(b, this.data.stores?.ovens));
-    if (k < ovens.length) return [b.dc + (ovens[k] % b.w) + 0.5, b.dr + Math.floor(ovens[k] / b.w) + 0.74];
+    // A worker of a building with work places stands at the k-th: a baker in front of an oven's mouth (on the south side of its cell),
+    // a miller by the millstones, a farmer on the threshing floor, a fisher at the pier's edge, a sawyer by the sawhorse.
+    const spots = maskCells(workSpotsOf(b, this.data.stores));
+    if (k < spots.length) return [b.dc + (spots[k] % b.w) + 0.5, b.dr + Math.floor(spots[k] / b.w) + (spotsInOvens(b) ? 0.74 : 0.62)];
     return spotIn(b, k);
   }
 
@@ -4699,11 +4718,20 @@ export class Town {
     return false;
   }
 
-  /** Marks as the database has them (or as the time away left them). */
+  /** Marks as the database has them (or as the time away left them); marks to pull down are the builders', not the gatherers'. */
   private takeMarks(grid: GatherGrid | null): void {
     this.marks = grid ? grid.slice() : null;
     this.marked = [];
-    if (grid) for (let i = 0; i < grid.length; i++) if (grid[i]) this.marked.push(i);
+    if (grid) for (let i = 0; i < grid.length; i++) if (grid[i] && grid[i] !== UNBUILD) this.marked.push(i);
+  }
+
+  /** The cells marked to pull down, as a key to tell when they change. */
+  private doomedKey(): string {
+    const marks = this.marks;
+    if (!marks) return '';
+    let key = '';
+    for (let i = 0; i < ZONE_CELLS; i++) if (marks[i] === UNBUILD) key += `${i},`;
+    return key;
   }
 
   /**
@@ -5223,7 +5251,8 @@ export class Town {
     }
     const k = Math.max(0, site.by.indexOf(p.id));
     // Fields and road are worked standing on them; a building from along its edges.
-    const at: Point = site.kind === 'field' || site.kind === 'sow' || site.kind === 'road' ? jitter(middle(site.anchor), this.rand, 0.3) : workSpot(site, k);
+    const onIt = site.kind === 'field' || site.kind === 'sow' || site.kind === 'road' || (site.kind === 'unbuild' && site.w * site.h === 1 && this.data.zones?.[site.anchor] === ROAD);
+    const at: Point = onIt ? jitter(middle(site.anchor), this.rand, 0.3) : workSpot(site, k);
     if (this.go(p, cellOfPoint(at[0], at[1]), at, { kind: 'build', site: siteKey(site.kind, site.anchor, site.w, site.h) })) return true;
     return this.leaveSite(p, site);
   }
@@ -5561,6 +5590,7 @@ export class Sim {
 const homeRoomOf = (b: Building) => b.w * b.h;
 
 /** Whether two halls' doors (see StoreData.doors) stand in the same places. */
+/** Whether two maps of cells hold the same (doors along their walls, fields' farms). */
 function sameDoors(a: ReadonlyMap<number, number> | null | undefined, b: ReadonlyMap<number, number> | null | undefined): boolean {
   if ((a?.size ?? 0) !== (b?.size ?? 0)) return false;
   for (const [k, v] of a ?? []) if (b?.get(k) !== v) return false;
