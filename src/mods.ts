@@ -50,9 +50,9 @@ const mod = (id: string, name: string, note: string, place: ModPlace, workers: n
 export const MODS: Record<string, { inside: Mod; outside: Mod; more: Mod[] }> = {
   mill: {
     inside: mod(MOD_BASE, 'Жорна', 'Під дахом: мірошник крутить камінь.', 'in', 1),
-    outside: mod(MOD_BASE, 'Вітряк', 'Надворі: вітер крутить лопаті, мелe швидше.', 'out', 1, 1.5),
+    outside: mod(MOD_BASE, 'Вітряк', 'Надворі: вітер крутить лопаті, меле швидше.', 'out', 1, 1.5),
     more: [
-      mod('a', 'Водяне колесо', 'На воді поряд: мелe вдвічі швидше.', 'water', 1, 2),
+      mod('a', 'Водяне колесо', 'На воді поряд: меле вдвічі швидше.', 'water', 1, 2),
       mod('b', 'Великі жорна', 'Під дахом, на двох мірошників.', 'in', 2),
       mod('c', 'Засік', 'Скриня для зерна: увесь млин на чверть швидший.', 'any', 0, 1, 0.25),
     ],
