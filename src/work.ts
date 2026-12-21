@@ -37,6 +37,9 @@ export const BAKE_BREAD = 90;
 export const CATCH_FISH = 180;
 /** Seconds of one builder's work to lay a cell of road, once its ground is clear. */
 export const BUILD_ROAD = 60;
+/** Seconds of a builder's work to take up a cell of road, and to pull down a cell of a home (taking back what it was built of). */
+export const UNBUILD_ROAD = 30;
+export const UNBUILD_CELL = 15;
 /** Most builders on one building site. */
 export const MAX_CREW = 4;
 /** Walking pace out of doors, in cells a second. */

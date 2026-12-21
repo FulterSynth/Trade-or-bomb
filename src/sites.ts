@@ -2,9 +2,10 @@ import { planHomes } from './homes';
 import { ANY_STONE, WOOD, WOODS } from './items';
 import { MATERIAL_ITEMS, materialAt, type Looks } from './looks';
 import { cellAt } from './routes';
-import { BUILD_CELL, BUILD_ROAD, MAX_CREW, SOW_FIELD, TILL_FIELD } from './work';
+import { BUILD_CELL, BUILD_ROAD, MAX_CREW, SOW_FIELD, TILL_FIELD, UNBUILD_CELL, UNBUILD_ROAD } from './work';
 import {
   farmOf,
+  type FieldTies,
   FIELD,
   FIELD_SOWN,
   FIELD_TILLED,
@@ -43,7 +44,7 @@ import {
 // (people.ts) and the reckoning of what they did while nobody watched
 // (offline.ts).
 
-export type SiteKind = 'home' | WorkKind | 'field' | 'sow' | 'road' | 'clear';
+export type SiteKind = 'home' | WorkKind | 'field' | 'sow' | 'road' | 'clear' | 'unbuild';
 
 /** What a farm, a sawmill, a mill, a bakery and a port take to build: kinds of things (WOOD: logs of any wood) and how many. A home takes a log a cell (see costOf). */
 export const COSTS: Record<WorkKind, [number, number][]> = {
@@ -128,6 +129,10 @@ export interface SitePlan {
   material?: number;
   /** Things lying on its cells stay there: a warehouse's ground is cleared of its trees only, since things lie there to be kept. */
   keepThings?: boolean;
+  /** Road or a home to pull down ('unbuild'): per cell of `cells`, what the cell is after (0, or a home's plot kept where it was not marked). */
+  after?: number[];
+  /** Road or a home to pull down: per cell of `cells`, the thing its builders take back from there (a home's log or stone; 0 none). */
+  gives?: number[];
 }
 
 /** A change to a hall's grid: cell `index` turns from `from` to `to`. */
@@ -157,6 +162,8 @@ export function planSites(
   seed: number,
   going: { anchor: number; w: number; h: number; progress: number }[] = [],
   looks: Looks | null = null,
+  ties: FieldTies | null = null,
+  doomed: ((i: number) => boolean) | null = null,
 ): SitePlan[] {
   const out: SitePlan[] = [];
   const add = (kind: SiteKind, anchor: number, w: number, h: number, seconds: number, room: number, farm = -1) => {
@@ -169,18 +176,30 @@ export function planSites(
   };
   for (const b of layout.buildings) {
     if (isWorkplace(b.kind) && b.planned) add(b.kind, b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
+    // A home marked to pull down: its builders take it apart a cell at a time, and take back what it was built of.
+    if (doomed && b.kind === 'home' && b.cells.some(doomed)) {
+      add('unbuild', b.anchor, b.w, b.h, UNBUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
+      const site = out[out.length - 1];
+      const item = MATERIAL_ITEMS[materialAt(looks, b.anchor)] || (b.wood ? WOODS[b.wood - 1] : 0);
+      site.after = site.cells.map((i) => (doomed(i) ? 0 : RESIDENTIAL));
+      site.gives = site.cells.map(() => item);
+    }
   }
   const free = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const kind = zones ? zones[i] : 0;
     if (kind === ROAD_PLAN) add('road', i, 1, 1, BUILD_ROAD, 1);
+    else if (kind === ROAD && doomed?.(i)) {
+      add('unbuild', i, 1, 1, UNBUILD_ROAD, 1);
+      out[out.length - 1].after = [0];
+    }
     else if (kind === WAREHOUSE) {
       if (!trees(i)) continue;
       add('clear', i, 1, 1, 0, 2);
       out[out.length - 1].keepThings = true;
     } else if (kind === RESIDENTIAL && plot(i)) free[i] = 1;
     else if (kind === FIELD || kind === FIELD_TO_SOW) {
-      const k = farmOf(layout, i);
+      const k = farmOf(layout, i, ties);
       const farm = k >= 0 ? layout.buildings[k] : null;
       // The fields of a farm still to be built wait for it.
       if (!farm || farm.planned) continue;
@@ -244,6 +263,8 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
       return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + PORT - PORT_PLAN }];
     case 'road':
       return [{ index: site.anchor, from: ROAD_PLAN, to: ROAD }];
+    case 'unbuild':
+      return site.cells.map((i, k) => ({ index: i, from: zones[i], to: site.after?.[k] ?? 0 }));
     case 'home':
       return (footprint(site.anchor, site.w, site.h) ?? []).map((i) => ({
         index: i,

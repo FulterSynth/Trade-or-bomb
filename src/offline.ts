@@ -1,5 +1,5 @@
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
-import { GATHERED, gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, SALVAGE, SAPLINGS_MARK } from './gather';
+import { GATHERED, gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, SALVAGE, SAPLINGS_MARK, UNBUILD } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import {
   accepts,
@@ -168,7 +168,7 @@ export interface Away {
   crops?: Crops | null;
   fert?: Float32Array;
   wild?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number>; doors?: Map<number, number> };
+  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; yards?: Map<number, number>; ovens?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number> };
   gather?: Uint8Array | null;
   loot?: Loot | null;
   ways?: AwayWays | null;
@@ -806,7 +806,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const going = sites
       .filter((s) => s.kind === 'home' && (built.has(siteKey(s.kind, s.anchor, s.w, s.h)) || s.need.some((kind, k) => kind > 0 && stock.amount(s.cells[k], kind) > 0)))
       .map((s) => ({ ...s, progress: (built.get(siteKey(s.kind, s.anchor, s.w, s.h)) ?? 0) / s.seconds }));
-    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null);
+    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, gather ? (i) => gather[i] === UNBUILD : null);
     stock.laySites(sites);
     sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door));
     siteByKey.clear();
@@ -817,7 +817,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     wantStaff = new Map();
     for (const b of layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned) continue;
-      const w = Math.min(slotsOf(b, away.stores?.ovens), away.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+      const w = Math.min(slotsOf(b, away.stores), away.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       if (w > 0) wantStaff.set(b.anchor, w);
     }
   };
@@ -837,7 +837,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
     }
     stock.lay(zones, away.flat, doorCells(layout, away.door));
-    if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas, away.stores.binds, layout.buildings, away.stores.yards ?? null);
+    if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas, away.stores.binds, layout.buildings, null);
     stores = [];
     loose.clear();
     for (let i = 0; i < ZONE_CELLS; i++) {
@@ -860,7 +860,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
     for (let i = 0; i < ZONE_CELLS; i++) {
       if (zones[i] !== FIELD_SOWN && zones[i] !== FIELD_TO_SOW) continue;
-      const k = farmOf(layout, i);
+      const k = farmOf(layout, i, away.stores?.fields);
       if (k >= 0) farmFields.get(layout.buildings[k].anchor)?.push(i);
     }
     // Cache representative cells of warehouses as hubs so carrier lookups are O(1).
@@ -1043,17 +1043,17 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (!isWorkplace(b.kind) || b.planned) continue;
       if (b.kind === 'port') {
         const room = yardSpot(b, FISH) >= 0;
-        workplaces.push({ anchor: b.anchor, kind: 'port', active: room, yardFull: !room, urgency: 2 });
+        workplaces.push({ anchor: b.anchor, kind: 'port', active: room, yardFull: !room, urgency: 2, slots: slotsOf(b, away.stores) });
       } else if (b.kind === 'bakery') {
         const room = yardSpot(b, BREAD) >= 0;
         const hasFlour = counts[FLOUR] > 0 && stock.freeCount(FLOUR, (i) => !stock.fromInput(b, i)) > 0;
         const active = room && hasFlour;
-        workplaces.push({ anchor: b.anchor, kind: 'bakery', active, yardFull: !room, urgency: hasFlour ? 3 : 0, slots: slotsOf(b, away.stores?.ovens) });
+        workplaces.push({ anchor: b.anchor, kind: 'bakery', active, yardFull: !room, urgency: hasFlour ? 3 : 0, slots: slotsOf(b, away.stores) });
       } else if (b.kind === 'mill') {
         const room = yardSpot(b, FLOUR) >= 0;
         const hasWheat = counts[WHEAT] > 0 && stock.freeCount(WHEAT, (i) => !stock.fromInput(b, i)) > 0;
         const active = room && hasWheat;
-        workplaces.push({ anchor: b.anchor, kind: 'mill', active, yardFull: !room, urgency: hasWheat ? 2 : 0, slots: slotsOf(b, away.stores?.ovens) });
+        workplaces.push({ anchor: b.anchor, kind: 'mill', active, yardFull: !room, urgency: hasWheat ? 2 : 0, slots: slotsOf(b, away.stores) });
       } else if (b.kind === 'farm') {
         const fields = farmFields.get(b.anchor) ?? [];
         const hasRipe = fields.some((i) => crops.units[i] > (busyCrops.get(i) ?? 0) && zones[i] === FIELD_SOWN);
@@ -1062,13 +1062,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           (counts[SEED] > 0 || hasWild) &&
           fields.some((i) => zones[i] === FIELD_TO_SOW || (zones[i] === FIELD_SOWN && !crops.units[i] && crops.growth[i] < 1 && crops.plants[i] < PLANTS));
         const room = yardSpot(b, WHEAT) >= 0 || !hasRipe;
-        workplaces.push({ anchor: b.anchor, kind: 'farm', active: (hasRipe && room) || hasTill || hasSow, yardFull: hasRipe && !room, urgency: hasRipe ? 3 : hasSow ? 2 : 1 });
+        workplaces.push({ anchor: b.anchor, kind: 'farm', active: (hasRipe && room) || hasTill || hasSow, yardFull: hasRipe && !room, urgency: hasRipe ? 3 : hasSow ? 2 : 1, slots: slotsOf(b, away.stores) });
       } else if (b.kind === 'sawmill') {
         const reach = sawReaches.get(b.anchor) ?? [];
         const room = WOODS.some((w) => yardSpot(b, w) >= 0);
         const hasTrees = reach.some((i) => (trees(i) > 0 || ripe(i)) && (room || stock.inYard(b, i)));
         const hasPlant = !!grove && reach.some((i) => plantSpot(b, i));
-        workplaces.push({ anchor: b.anchor, kind: 'sawmill', active: hasTrees || hasPlant, yardFull: !room && !hasTrees, urgency: hasTrees ? 2 : 1 });
+        workplaces.push({ anchor: b.anchor, kind: 'sawmill', active: hasTrees || hasPlant, yardFull: !room && !hasTrees, urgency: hasTrees ? 2 : 1, slots: slotsOf(b, away.stores) });
       }
     }
 
@@ -1721,6 +1721,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const site = siteByKey.get(task.siteKey);
         if (!site) break;
         if (site.kind === 'road' && zones[site.anchor] !== ROAD_PLAN) break;
+        if (site.kind === 'unbuild' && !site.cells.some((c) => gather?.[c] === UNBUILD)) break;
         const done = (built.get(task.siteKey) ?? 0) + task.work;
         if (done < site.seconds - 1e-6) {
           built.set(task.siteKey, done);
@@ -1735,12 +1736,20 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           zones[c.index] = c.to;
           if (c.to === FIELD_SOWN) sownCells.add(c.index);
         }
+        if (site.kind === 'unbuild') {
+          // Pulled down: what it was built of lies where it stood, and its marks go.
+          site.gives?.forEach((kind, k) => {
+            if (kind) putItem(site.cells[k], kind);
+          });
+          for (const c of site.cells) if (gather?.[c] === UNBUILD) gather[c] = 0;
+          changed.gather = true;
+        }
         changed.zones = true;
         built.delete(task.siteKey);
         if (site.kind === 'home') report.homesBuilt++;
         else if (site.kind === 'road') report.roadsBuilt++;
         else if (isWorkplace(site.kind)) report.workplacesBuilt++;
-        if (site.kind === 'road') {
+        if (site.kind === 'road' || site.kind === 'unbuild') {
           walkNet.rebuild(zones, away.flat, trees, away.door);
           wake(now, BUILDING, undefined, 2);
         } else {

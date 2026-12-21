@@ -32,7 +32,7 @@ import { nickToEmail } from '../src/nick';
 import { MAX_PEOPLE } from '../src/people';
 import { CELL_CHARS, ITEM_KINDS, LOW, OLD_KINDS, RUN, STACK } from '../src/items';
 import { LIVE_CHARS } from '../src/live';
-import { GATHERED, REACH_CELLS } from '../src/gather';
+import { GATHERED, REACH_CELLS, UNBUILD } from '../src/gather';
 import { CHUNK_CELLS, WAY_ROAD } from '../src/ways';
 import { MAX_UNITS } from '../src/crops';
 import { MAX_STORES } from '../src/stores';
@@ -183,7 +183,7 @@ const cropChars = `0-9a-${String.fromCharCode(96 + MAX_UNITS)}`;
 /** Crops: a character a cell (as stored before beds took nine plants), or two (what grows, and how many plants). */
 const cropsValid = `newData.isString() && (newData.val().length === ${ZONE_CELLS} || newData.val().length === ${2 * ZONE_CELLS}) && newData.val().matches(/^[${cropChars}]+$/)`;
 /** What can be marked to gather: '0' nothing, or the kind of thing. */
-const gatherChars = `0${GATHERED.join('')}`;
+const gatherChars = `0${GATHERED.join('')}${UNBUILD}`;
 /** Warehouse numbers: '1'-'9', then letters. */
 const storeChars = `1-9a-${String.fromCharCode(87 + MAX_STORES)}`;
 
