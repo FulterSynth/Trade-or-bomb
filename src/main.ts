@@ -166,8 +166,9 @@ async function main(): Promise<void> {
   const camera = new Camera(GRID_COLS, GRID_ROWS);
   // In 3D the camera leans over the map close up (far out it looks straight down anyway).
   if (world) camera.pitch = START_PITCH;
-  // Testing against the emulators: the camera, for scripts that tap on places.
+  // Testing against the emulators: the camera, the flat map and the 3D scene, for scripts that tap on places and look at what stands.
   if (useEmulator) (window as unknown as { camera: Camera }).camera = camera;
+  if (useEmulator) Object.assign(window, { painter, world });
   // A full-detail tile arrived: redraw, and the cell under the pointer may have changed.
   land.onChange = () => {
     requestFrame();
