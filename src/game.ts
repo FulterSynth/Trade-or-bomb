@@ -150,6 +150,8 @@ export class Game {
   fieldsReady = false;
   /** Whether the server keeps marks to pull down road and homes (the rules have features/unbuild and take '6' in gather): until then they go at once. */
   unbuildReady = false;
+  /** Whether the server keeps marks to take up road past the border (the rules have features/unways and take '7' in ways): until then it goes at once. */
+  unwaysReady = false;
   /** Whether the server keeps sawmills of any size (the rules have features/mods and take zones up to EXTRA_CHARS' last): until then only 2 × 2. */
   anySawmillReady = false;
   /** The rules keep windows set in buildings (stores/.../g; probe: features/windows). */
@@ -1369,6 +1371,7 @@ export class Game {
     this.doorsReady = false;
     this.fieldsReady = false;
     this.unbuildReady = false;
+    this.unwaysReady = false;
     this.anySawmillReady = false;
     this.windowsReady = false;
     this.storeysReady = false;
@@ -1672,6 +1675,21 @@ export class Game {
           console.warn('features/unbuild is not available:', error);
           if (this.user === user) {
             this.unbuildReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep marks to take up road past the border ('7' in ways).
+        ref(db, 'features/unways'),
+        () => {
+          this.unwaysReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('features/unways is not available:', error);
+          if (this.user === user) {
+            this.unwaysReady = false;
             this.emit();
           }
         },

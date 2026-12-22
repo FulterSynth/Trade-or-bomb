@@ -21,6 +21,7 @@ import {
   inChunk,
   INSIDE,
   isWayPlan,
+  WAY_DOOMED,
   WALK_BEYOND,
   WAY_CELLS,
   WAY_CHUNK,
@@ -159,6 +160,30 @@ describe('road past the border', () => {
     expect(gone.changed.length).toBe(ways.size);
   });
 
+  it('laid road is marked for builders to take up, planned road goes at once, and drawing over marked road keeps it', () => {
+    const cells = north(1000, 480, 470);
+    const chunks = new Map(applyWays(null, hall, cells, false, code, trees, nowhere).chunks!);
+    for (const row of [480, 479, 478]) {
+      const id = chunkId(1000, row);
+      const chunk = chunks.get(id)!.slice();
+      chunk[inChunk(1000, row)] = WAY_ROAD;
+      chunks.set(id, chunk);
+    }
+    const marked = applyWays(chunks, hall, cells, true, code, trees, nowhere, nowhere, true);
+    expect(marked.doomed).toBe(3);
+    expect([...wayCells(marked.chunks)].map(([, row, v]) => [row, v]).sort()).toEqual([478, 479, 480].map((row) => [row, WAY_DOOMED]));
+    // Stored and read back; marked once.
+    for (const chunk of marked.chunks!.values()) expect(decodeChunk(encodeChunk(chunk))).toEqual(chunk);
+    expect(applyWays(marked.chunks, hall, cells, true, code, trees, nowhere, nowhere, true).changed).toEqual([]);
+    // Drawn over again it stays, and no cell of it is planned anew.
+    const kept = applyWays(marked.chunks, hall, [{ col: 1000, row: 479 }], false, code, trees, nowhere, nowhere, true);
+    expect(kept.added).toBe(0);
+    expect(wayAtCell(kept.chunks, 1000, 479)).toBe(WAY_ROAD);
+    expect(wayAtCell(kept.chunks, 1000, 478)).toBe(WAY_DOOMED);
+    // While the server keeps no such marks it goes at once.
+    expect(applyWays(chunks, hall, cells, true, code, trees, nowhere).chunks).toBeNull();
+  });
+
   it('counts the trees still standing on it, and is stored a character a cell', () => {
     expect(wayPlanned(0)).toBe(WAY_PLAN);
     expect(wayTrees(wayPlanned(3))).toBe(3);
@@ -178,7 +203,7 @@ describe('road past the border', () => {
     expect(text).toMatch(/^[0-6]+$/);
     expect(decodeChunk(text)).toEqual(chunk);
     expect(decodeChunk(text.slice(1))).toBeNull();
-    expect(decodeChunk(text.slice(0, -1) + '7')).toBeNull();
+    expect(decodeChunk(text.slice(0, -1) + '8')).toBeNull();
     expect(decodeChunk(42)).toBeNull();
     expect(anyWay(chunk)).toBe(true);
     expect(anyWay(new Uint8Array(CHUNK_CELLS))).toBe(false);
