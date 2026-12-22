@@ -25,9 +25,6 @@ import {
   drawRoads,
   drawSawmills,
   drawWorkshops,
-  drawWorkshopEffects,
-  drawSpotEffects,
-  type SpotEffect,
   drawGather,
   drawUnbuild,
   drawStores,
@@ -51,9 +48,7 @@ import {
   type RoadSpot,
   roundRect,
   type SawmillSpot,
-  type WorkshopEffectSpot,
   type WorkshopSpot,
-  workCell,
   SOWN,
   TILLED,
   TO_SOW,
@@ -639,7 +634,6 @@ export class MapRenderer {
     ctx.clearRect(0, 0, this.top.width, this.top.height);
     ctx.setTransform(...this.base);
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
-    if (halls.length && zoom >= 10 * scale) this.drawWorkshopEffects(halls, views, zoom, scale, near, Y, now, !scene.roofs);
     if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
     if (views.size && camera.zoom >= TREES_MIN_ZOOM) this.drawFelling(views, zoom, scale, near, Y);
     if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
@@ -1721,8 +1715,7 @@ export class MapRenderer {
     drawStoreyMarks(this.ctx, homes, zoom, scale, open);
     drawFarms(this.ctx, farms, zoom, scale, open);
     drawSawmills(this.ctx, mills, zoom, scale, open);
-    // Living towns draw mill sails and bakery chimney smoke on the animated top layer (ruins keep static weathered sails).
-    drawWorkshops(this.ctx, workshops, zoom, scale, open, 0, ruin, !ruin);
+    drawWorkshops(this.ctx, workshops, zoom, scale, open);
     drawUnbuild(this.ctx, doomed, zoom, scale);
   }
 
@@ -1834,62 +1827,6 @@ export class MapRenderer {
     const cells = area.cells.map((c) => ({ x: near(c.col), y: Y(c.row), col: c.col, row: c.row }));
     const b = area.building;
     drawArea(this.ctx, cells, { x: near(b.col), y: Y(b.row), w: b.w, h: b.h }, zoom, scale, area.color, area.links);
-  }
-
-  /** Animated sails of mills and chimney smoke of bakeries (turning/smoking only while actively grinding or baking). */
-  private drawWorkshopEffects(
-    halls: HallDraw[],
-    views: Map<string, TownView>,
-    zoom: number,
-    scale: number,
-    near: (c: number) => number,
-    Y: (r: number) => number,
-    now: number,
-    open: boolean,
-  ): void {
-    const { vw: width, vh: height } = this;
-    const spots: WorkshopEffectSpot[] = [];
-    const effects: SpotEffect[] = [];
-    for (const hall of halls) {
-      if (!hall.zones) continue;
-      const view = views.get(hall.key);
-      const active = new Set<number>();
-      if (view) {
-        for (const post of view.posts) if (post.working) active.add(post.anchor);
-      }
-      const x0 = near(hall.col);
-      const y0 = Y(hall.row);
-      for (const b of layoutOf(hall.zones).buildings) {
-        if (b.planned) continue;
-        const x = x0 + b.dc * zoom;
-        const y = y0 + b.dr * zoom;
-        if (x + (b.w + 2) * zoom < 0 || y + (b.h + 2) * zoom < 0 || x - zoom > width || y - zoom > height) continue;
-        if (b.kind === 'farm' || b.kind === 'sawmill' || b.kind === 'port') {
-          // The flail, the saw and the float at its work place: still unless someone works there. Under the roof nothing shows (a pier's deck is open to the sky).
-          if (!open && b.kind !== 'port') continue;
-          const busy = active.has(b.anchor);
-          if (busy) this.animating = true;
-          const [c, r] = workCell(b.w, b.h);
-          effects.push({ x: x + (c + 0.5) * zoom, y: y + (r + 0.5) * zoom, kind: b.kind, shore: b.shore ?? 2, busy, phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * 7 });
-          continue;
-        }
-        if (b.kind !== 'mill' && b.kind !== 'bakery') continue;
-        const working = active.has(b.anchor);
-        if (working) this.animating = true;
-        const door = doorOf(b);
-        spots.push({
-          x,
-          y,
-          kind: b.kind,
-          working,
-          phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * Math.PI * 2,
-          ...(door !== undefined ? { w: b.w, h: b.h, door } : {}),
-        });
-      }
-    }
-    // In 3D sails turn and smoke rises on the buildings themselves (see world3d.ts).
-    if (spots.length && !this.solid) drawWorkshopEffects(this.ctx, spots, zoom, scale, open, now / 1000);
-    drawSpotEffects(this.ctx, effects, zoom, scale, now / 1000);
   }
 
   /** Dashed logistics links, warehouse capacity badges, and building frames. */
