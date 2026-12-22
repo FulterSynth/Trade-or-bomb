@@ -3486,10 +3486,10 @@ const GRAIN_SPOTS: [number, number, number][] = [
 /**
  * Things on the ground, each where it lies: logs with a cut end showing,
  * seed as a few loose grains, sheaves of wheat bound in the middle with
- * their ears at one end, stones as blocks lit on top. They lie in piles of
- * three, upright, two side by side below and one on top of them, each pile
- * with a soft shadow under it: nine piles on a warehouse's cell, one on open
- * ground. Far away, a block per cell that grows with the stack, in the colour
+ * their ears at one end, stones as blocks lit on top. On a warehouse they
+ * lie in piles of three, upright, two side by side below and one on top of
+ * them, nine piles on a cell; on open ground each by itself, turned any way,
+ * all with a soft shadow under them. Far away, a block per cell that grows with the stack, in the colour
  * of what lies there (`cells`).
  */
 export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], things: ThingSpot[], cell: number, scale: number): void {

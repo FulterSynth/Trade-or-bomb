@@ -64,10 +64,11 @@ import {
   TO_SOW,
   homeLook,
   TUNDRA,
+  PILE_SIZE,
 } from './art';
 import { builtStoreys } from './storeys';
-import { GROUND_STACK, type Items, itemSpot, PILE, STACK, STORE_STACK } from './items';
-import { SITE_GROUND, WORK_GROUND } from './stock';
+import { GROUND_STACK, type Items, itemSpot, looseSpot, PILE, STACK, STORE_STACK } from './items';
+import { SITE_GROUND, STORE_GROUND, WORK_GROUND } from './stock';
 import { baseMasks, hasInside, modsBuilt, outsideCells, outsideOf, pensOf, ringOf, spotPoints } from './stores';
 import { drawMods, type ModSpot } from './mod-art';
 import { MOD_RING } from './mods';
@@ -758,7 +759,7 @@ export class MapRenderer {
       for (const hall of halls) this.drawZones(hall, views.get(hall.key) ?? null, zoom, scale, near, Y, !scene.roofs);
       for (const hall of halls) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, hall.color, hall.inner, hall.land);
       // What towns in ruins left lying about lies where it lay, on living countries' land too.
-      if (scene.ruinItems) for (const ruin of ruins) this.drawRuinItems(scene.ruinItems(ruin), near(ruin.col), Y(ruin.row), zoom, scale, ruin);
+      if (scene.ruinItems) for (const ruin of ruins) this.drawRuinItems(scene.ruinItems(ruin), near(ruin.col), Y(ruin.row), zoom, scale);
     }
     const preview = scene.preview;
     if (preview) {
@@ -790,7 +791,7 @@ export class MapRenderer {
   }
 
   /** The things a town in ruins left lying about, each where it lies close up, a block per cell from far away (as in a living town). */
-  private drawRuinItems(lying: Items | null | undefined, x0: number, y0: number, zoom: number, scale: number, ruin: { col: number; row: number }): void {
+  private drawRuinItems(lying: Items | null | undefined, x0: number, y0: number, zoom: number, scale: number): void {
     if (!lying || !lying.some((v) => v !== 0)) return;
     const canvas = { width: this.vw, height: this.vh };
     const items: ItemSpot[] = [];
@@ -815,12 +816,11 @@ export class MapRenderer {
         }
         continue;
       }
-      // In piles: one in the middle of the cell, or as on a warehouse's when there were more.
-      const seed = cellHash(ruin.col + dc, ruin.row + dr);
-      const turn = ((seed & 7) - 3.5) * 0.08;
+      // Each by itself, or in piles as on a warehouse's when there were more.
       for (let k = 0; k < n; k++) {
-        const [px, py] = n > PILE ? itemSpot(i, k) : [dc + 0.5, dr + 0.5];
-        things.push({ x: x0 + px * zoom, y: y0 + py * zoom, kind: lying[i * STACK + k], angle: n > PILE ? 0 : turn, pile: k % PILE });
+        const piled = n > GROUND_STACK;
+        const [px, py, turn] = piled ? [...itemSpot(i, k), 0] : looseSpot(i, k);
+        things.push({ x: x0 + px * zoom, y: y0 + py * zoom, kind: lying[i * STACK + k], angle: turn, size: PILE_SIZE, pile: piled ? k % PILE : undefined });
       }
     }
     drawItems(this.ctx, items, things, zoom, scale);
@@ -1696,8 +1696,9 @@ export class MapRenderer {
           }
           continue;
         }
-        // In piles of three on a warehouse's ground and on open ground; on a building site's cell, as it lies.
-        const piled = spots.ground[i] !== SITE_GROUND;
+        // In piles of three where they are kept (a warehouse, a workshop's store); each by itself on open ground and on a building site's cell.
+        const piled = spots.ground[i] === STORE_GROUND || spots.ground[i] === WORK_GROUND;
+        const loose = !piled && spots.ground[i] !== SITE_GROUND;
         for (let k = 0; k < n; k++) {
           const at = i * STACK + k;
           if (solid) {
@@ -1710,6 +1711,7 @@ export class MapRenderer {
             kind: lying[at],
             angle: spots.pa[at],
             pile: piled ? k % PILE : undefined,
+            size: loose ? PILE_SIZE : undefined,
           });
         }
       }

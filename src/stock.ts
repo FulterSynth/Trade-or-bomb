@@ -1,6 +1,6 @@
-import { frontOf } from './buildings';
+import { frontOf, type Point } from './buildings';
 import { TERRITORY_R2 } from './config';
-import { accepts, FOODS, GROUND_STACK, type Items, itemSpot, KINDS, noItems, STACK, STORE_STACK } from './items';
+import { accepts, FOODS, GROUND_STACK, type Items, itemSpot, KINDS, looseSpot, noItems, scatter, STACK, STORE_STACK } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import { inputBindsOf, type InputBind, outBindsOf, ownsInputSlots, quotaCells, type Quotas } from './stores';
 import { type Building, gapTo, isWorkplace, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -13,11 +13,14 @@ import { type Building, gapTo, isWorkplace, type Layout, WAREHOUSE, ZONE_CELLS, 
 // warehouse's ground they are kept in rows, three by three, a kind after
 // another, and (once the server keeps such cells, see mixing) a cell there
 // takes things of any kinds together; elsewhere a cell takes one kind. On
-// open ground they lie in one pile where they were put down, turned a little
-// any way, and the pile gets pushed about by whoever walks into it (see
-// shove), over into the next cell too. Every thing of a pile has the pile's
-// middle for where it lies: the picture lays them out in it, two side by
-// side below and one on top (see drawItems in art.ts). A building site's cells take only what its builders bring there
+// open ground each thing lies by itself where it was put down, turned any
+// way, and is solid there: things never lie on each other or against a
+// building, and whoever walks into one pushes it along (see shove), into
+// others, which it pushes on in turn (see settle), and over into the next
+// cell too. Only what is kept in piles (on a warehouse, in a mill's store)
+// has the pile's middle for where it lies: the picture lays those out, two
+// side by side below and one on top (see drawItems in art.ts). A building
+// site's cells take only what its builders bring there
 // to build with, a thing a cell, laid in the middle (see laySites): nobody
 // else puts anything there or takes it away.
 
@@ -59,12 +62,10 @@ export function yardCells(buildings: readonly Building[], yards: ReadonlyMap<num
 export const SITE_THINGS = 1;
 /** How deep a working building's yard is: the cells right around it where its workers lay down what they make. */
 export const YARD = 2;
-/** How big a pile lying on open ground is to bump into (cells). */
+/** How big a thing lying loose on open ground is to bump into (cells). */
 export const THING_RADIUS = 0.1;
-/** How far from its cell's edges the middle of a pile on open ground stays, so the whole pile lies on its cell. */
-const EDGE = 0.17;
-/** How far a pile put down on open ground is turned from lying straight, at most (radians). */
-const TURN = 0.35;
+/** Things moved less than this (cells) by others pushing them count as at rest. */
+const REST = 1e-3;
 
 /**
  * What a warehouse holds: its cells, and per kind of thing the cells it
@@ -81,15 +82,6 @@ export interface StoreUse {
 
 /** A cell takes a thing of a kind other than those lying there only this many cells nearer than one it would not share. */
 export const SHARE_COST = 4;
-
-/** A number from a cell, a place on it and a salt, 0–1: where things lie when nobody saw them put down. */
-function scatter(i: number, k: number, salt: number): number {
-  let h = Math.imul(i * 31 + k * 7919 + salt * 104729, 2654435761) >>> 0;
-  h ^= h >>> 15;
-  h = Math.imul(h, 2246822519) >>> 0;
-  h ^= h >>> 13;
-  return (h >>> 0) / 4294967296;
-}
 
 /** Warehouse filter for drop/carry destinations: 0 or null means any unbound warehouse; a number or Set restricts to those warehouse IDs. */
 export type StoreNeed = number | ReadonlySet<number> | null;
@@ -187,13 +179,11 @@ export class Stock {
       const ok = (zone === 0 || zone === WAREHOUSE) && dc * dc + dr * dr <= TERRITORY_R2 && !underHall(dc, dr) && flat(i);
       const was = this.ground[i];
       this.ground[i] = !ok ? NO_GROUND : zone === WAREHOUSE ? STORE_GROUND : OPEN_GROUND;
-      // Ground that became a warehouse's: what lies there is put in its piles; ground that stopped being one: one pile where the first was.
-      if (this.ground[i] === STORE_GROUND && was !== STORE_GROUND) {
-        this.sortCell(i);
-        for (let k = 0; k < this.counts[i]; k++) this.placeNew(i, k, NaN, NaN);
-      } else if (this.ground[i] === OPEN_GROUND && was === STORE_GROUND) {
-        for (let k = 1; k < this.counts[i]; k++) this.joinPile(i, k);
-      }
+      // Ground that became a warehouse's: what lies there is put in its piles; ground that stopped being one: each thing by itself.
+      if (this.ground[i] === STORE_GROUND && was !== STORE_GROUND) this.sortCell(i);
+      if ((this.ground[i] === STORE_GROUND) !== (was === STORE_GROUND)) for (let k = 0; k < this.counts[i]; k++) this.placeNew(i, k, NaN, NaN);
+      // What was built or cleared may be right beside things lying loose.
+      if (this.counts[i]) this.unsettled.add(i);
     }
     for (const i of doors) {
       if (i < 0) continue;
@@ -218,6 +208,7 @@ export class Stock {
       if (!this.want[i]) continue;
       this.want[i] = 0;
       this.ground[i] = this.bare[i];
+      if (this.counts[i]) this.unsettled.add(i);
     }
     for (const site of sites) {
       site.need.forEach((kind, k) => {
@@ -323,8 +314,8 @@ export class Stock {
 
   /**
    * Lays the k-th thing on cell `i` down: in its pile on a warehouse's ground;
-   * on open ground on the pile there, or the first of a new pile near (x, y)
-   * when given (where whoever put it down stood), else anywhere on the cell.
+   * on open ground by itself, as near (x, y) as there is room (where whoever
+   * put it down stood), or somewhere on the cell when that is not given.
    */
   private placeNew(i: number, k: number, x: number, y: number): void {
     const at = i * STACK + k;
@@ -344,41 +335,95 @@ export class Stock {
       this.pa[at] = 0;
       return;
     }
-    if (k > 0) {
-      this.joinPile(i, k);
-      return;
-    }
-    const [dc, dr] = cellAt(i);
     const near = Number.isFinite(x) && Number.isFinite(y);
-    // Where it was put down, else somewhere about the middle of the cell.
-    const cx = near ? x : dc + 0.5 + (scatter(i, k, 1) - 0.5) * 0.2;
-    const cy = near ? y : dr + 0.5 + (scatter(i, k, 2) - 0.5) * 0.2;
-    this.px[at] = Math.max(dc + EDGE, Math.min(dc + 1 - EDGE, cx));
-    this.py[at] = Math.max(dr + EDGE, Math.min(dr + 1 - EDGE, cy));
-    this.pa[at] = (scatter(i, k, 99) - 0.5) * 2 * TURN;
+    const [lx, ly, turn] = looseSpot(i, k);
+    const [cx, cy] = this.clearSpot(i, k, near ? x : lx, near ? y : ly);
+    this.px[at] = cx;
+    this.py[at] = cy;
+    this.pa[at] = near ? scatter(i, k, Math.round((x + y) * 1000)) * Math.PI * 2 : turn;
+    this.unsettled.add(i);
   }
 
-  /** Puts the k-th thing on open ground of cell `i` on the pile there: where the first lies, turned as it is. */
-  private joinPile(i: number, k: number): void {
-    const at = i * STACK;
-    this.px[at + k] = this.px[at];
-    this.py[at + k] = this.py[at];
-    this.pa[at + k] = this.pa[at];
+  /** Whether things on a cell lie loose, each by itself: anywhere but in a warehouse's or a workshop's piles and on building sites. */
+  loose(i: number): boolean {
+    const g = this.ground[i];
+    return g === OPEN_GROUND || g === NO_GROUND;
   }
 
-  /** Lays the pile on open ground of cell `i` at (x, y), turned `a`, as it lay before (kept within its cell), when its first thing (k 0) is given; the rest go on it. */
-  setSpot(i: number, k: number, x: number, y: number, a: number): void {
-    if (this.ground[i] === STORE_GROUND || this.ground[i] === SITE_GROUND || this.ground[i] === WORK_GROUND || k >= this.counts[i]) return;
-    if (k > 0) {
-      this.joinPile(i, k);
-      return;
+  /** The place on cell `i` nearest (x, y) where its k-th thing lies clear of what lies there before it and on the cells around; just (x, y), kept on the cell, when there is none. */
+  private clearSpot(i: number, k: number, x: number, y: number): Point {
+    const first = this.within(i, x, y);
+    if (this.clearAt(i, k, first[0], first[1])) return first;
+    for (let r = 0.05; r < 1; r += 0.05) {
+      for (let a = 0; a < 16; a++) {
+        const angle = ((a + scatter(i, k, 5)) * Math.PI) / 8;
+        const cx = first[0] + Math.cos(angle) * r;
+        const cy = first[1] + Math.sin(angle) * r;
+        const [wx, wy] = this.within(i, cx, cy);
+        if (wx === cx && wy === cy && this.clearAt(i, k, cx, cy)) return [cx, cy];
+      }
     }
+    return first;
+  }
+
+  /** Whether the k-th thing of cell `i` would touch nothing lying loose at (x, y): not those before it on its cell, nor any on the cells around. */
+  private clearAt(i: number, k: number, x: number, y: number): boolean {
     const [dc, dr] = cellAt(i);
-    const at = i * STACK;
-    this.px[at] = Math.max(dc + EDGE, Math.min(dc + 1 - EDGE, x));
-    this.py[at] = Math.max(dr + EDGE, Math.min(dr + 1 - EDGE, y));
+    for (let b = -1; b <= 1; b++) {
+      for (let a = -1; a <= 1; a++) {
+        const j = cellIndex(dc + a, dr + b);
+        if (j < 0 || !this.loose(j)) continue;
+        const n = j === i ? k : this.counts[j];
+        for (let m = 0; m < n; m++) {
+          const dx = this.px[j * STACK + m] - x;
+          const dy = this.py[j * STACK + m] - y;
+          if (dx * dx + dy * dy < 4 * THING_RADIUS * THING_RADIUS) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * (x, y) kept on cell `i` for the middle of a thing lying loose there: up
+   * to its edge where open ground goes on, and clear by the thing's own size
+   * of anything else (a building, a road, a warehouse), round corners too.
+   */
+  private within(i: number, x: number, y: number): Point {
+    const [dc, dr] = cellAt(i);
+    const open = (a: number, b: number) => {
+      const j = cellIndex(dc + a, dr + b);
+      return j >= 0 && this.ground[j] === OPEN_GROUND;
+    };
+    const R = THING_RADIUS;
+    // Just short of the far edges, so that it is still on this cell.
+    const W = open(-1, 0) ? 0 : R;
+    const E = open(1, 0) ? 1e-3 : R;
+    const N = open(0, -1) ? 0 : R;
+    const S = open(0, 1) ? 1e-3 : R;
+    let fx = Math.max(dc + W, Math.min(dc + 1 - E, x));
+    let fy = Math.max(dr + N, Math.min(dr + 1 - S, y));
+    const a = fx < dc + 0.5 ? -1 : 1;
+    const b = fy < dr + 0.5 ? -1 : 1;
+    if (open(a, 0) && open(0, b) && !open(a, b)) {
+      const kx = a < 0 ? dc : dc + 1;
+      const ky = b < 0 ? dr : dr + 1;
+      const d = Math.hypot(fx - kx, fy - ky);
+      if (d < R) {
+        fx = d > 1e-4 ? kx + ((fx - kx) / d) * R : kx - a * R * Math.SQRT1_2;
+        fy = d > 1e-4 ? ky + ((fy - ky) / d) * R : ky - b * R * Math.SQRT1_2;
+      }
+    }
+    return [fx, fy];
+  }
+
+  /** Lays the k-th thing on open ground of cell `i` at (x, y), turned `a`, as it lay before (kept within its cell). */
+  setSpot(i: number, k: number, x: number, y: number, a: number): void {
+    if (!this.loose(i) || k >= this.counts[i]) return;
+    const at = i * STACK + k;
+    [this.px[at], this.py[at]] = this.within(i, x, y);
     this.pa[at] = a;
-    for (let j = 1; j < this.counts[i]; j++) this.joinPile(i, j);
+    this.unsettled.add(i);
   }
 
   /** Moves the thing in place `from` of a cell into place `to` of the same or another cell (where it lies, and what it is). */
@@ -482,7 +527,10 @@ export class Stock {
       if (this.yardOwner[i] >= 0 && this.ground[i] !== WORK_GROUND) {
         this.ground[i] = this.bare[i] = WORK_GROUND;
         for (let k = 0; k < this.counts[i]; k++) this.placeNew(i, k, NaN, NaN);
-      } else if (this.yardOwner[i] < 0 && this.ground[i] === WORK_GROUND) this.ground[i] = this.bare[i] = NO_GROUND;
+      } else if (this.yardOwner[i] < 0 && this.ground[i] === WORK_GROUND) {
+        this.ground[i] = this.bare[i] = NO_GROUND;
+        for (let k = 0; k < this.counts[i]; k++) this.placeNew(i, k, NaN, NaN);
+      }
     }
     this.use = null;
   }
@@ -622,7 +670,7 @@ export class Stock {
     return own + Math.max(0, use.cells * STORE_STACK - taken);
   }
 
-  /** Maximum items cell `i` holds: STORE_STACK (nine piles of three) on a warehouse, GROUND_STACK (one pile) elsewhere. */
+  /** Maximum items cell `i` holds: STORE_STACK (nine piles of three) on a warehouse, GROUND_STACK (each by itself) elsewhere. */
   cap(i: number): number {
     return this.ground[i] === STORE_GROUND || this.ground[i] === WORK_GROUND ? STORE_STACK : GROUND_STACK;
   }
@@ -796,25 +844,26 @@ export class Stock {
   }
 
   /**
-   * Someone at (x, y), `r` cells round, walking (vx, vy) into the things lying loose on
-   * open ground: those they touch are pushed out of their way, turning a
-   * little as they go, and over into the next cell when pushed across its
-   * edge and it takes them (open ground with no trees, nothing else lying
-   * there or on its way, room left); else they stop at the edge. Things
-   * someone is coming for stay on their cell, and with `cross` false none
-   * leaves its cell (a country shown in another player's browser, whose
-   * things lie as its owner's browser says). True when a thing changed cell.
+   * Someone at (x, y), `r` cells round, walking (vx, vy) (0, 0: standing)
+   * among the things lying loose on open ground: those they touch are pushed
+   * out of their way, turning a little as they go, and over into the next
+   * cell when pushed across its edge and it takes them (open ground with no
+   * trees, nothing of another kind there or on its way, room left); else they
+   * stop at the edge. Things someone is coming for stay on their cell, and
+   * with `cross` false none leaves its cell (a country shown in another
+   * player's browser, whose things lie as its owner's browser says).
+   * `crossed` when a thing changed cell; (bx, by) is how far whoever walks
+   * there is held back by things that could not get out of the way.
    */
-  shove(x: number, y: number, r: number, vx: number, vy: number, trees: (i: number) => number, cross = true): boolean {
+  shove(x: number, y: number, r: number, vx: number, vy: number, trees: (i: number) => number, cross = true): { crossed: boolean; bx: number; by: number } {
     const reach = r + THING_RADIUS;
     const cx = Math.floor(x);
     const cy = Math.floor(y);
-    let crossed = false;
+    const out = { crossed: false, bx: 0, by: 0 };
     for (let b = -1; b <= 1; b++) {
       for (let a = -1; a <= 1; a++) {
         const i = cellIndex(cx + a, cy + b);
         if (i < 0 || this.ground[i] !== OPEN_GROUND || !this.counts[i]) continue;
-        const [dc, dr] = cellAt(i);
         for (let k = this.counts[i] - 1; k >= 0; k--) {
           const at = i * STACK + k;
           let dx = this.px[at] - x;
@@ -822,37 +871,113 @@ export class Stock {
           const d2 = dx * dx + dy * dy;
           if (d2 >= reach * reach) continue;
           let d = Math.sqrt(d2);
+          const gap = reach - d;
           if (d < 1e-4) {
-            // Right on it: the pile goes one way (all of it, as the cell says).
-            dx = Math.cos(i);
-            dy = Math.sin(i);
+            // Right on it: it goes a way of its own.
+            dx = Math.cos(at);
+            dy = Math.sin(at);
             d = 1;
           }
-          const nx = x + (dx / d) * reach;
-          const ny = y + (dy / d) * reach;
           // Pushed by someone going past it, not straight at it, it turns a little.
-          this.pa[at] += ((dx * vy - dy * vx) / d) * (reach - d) * 4;
-          const to = cellOfPoint(nx, ny);
-          const kind = this.lying[at];
-          if (cross && to !== i && to >= 0 && this.takesShoved(to, kind, trees) && this.free(i, kind) > 0) {
-            const n = this.counts[to];
-            // Onto the pile there, or the first of a pile, all of it on its new cell.
-            const [tc, tr] = cellAt(to);
-            this.px[at] = Math.max(tc + EDGE, Math.min(tc + 1 - EDGE, nx));
-            this.py[at] = Math.max(tr + EDGE, Math.min(tr + 1 - EDGE, ny));
-            this.moveSpot(at, to * STACK + n);
-            this.counts[to] = n + 1;
-            if (n) this.joinPile(to, n);
-            this.removeAt(i, k);
-            crossed = true;
-            continue;
+          this.pa[at] += ((dx * vy - dy * vx) / d) * gap * 4;
+          const to = this.slide(i, k, x + (dx / d) * reach, y + (dy / d) * reach, trees, cross);
+          if (to !== at) out.crossed = true;
+          // What is left of it in their way holds them back.
+          const lx = x - this.px[to];
+          const ly = y - this.py[to];
+          const l = Math.hypot(lx, ly);
+          if (l > 1e-4 && l < reach - REST) {
+            out.bx += (lx / l) * (reach - l);
+            out.by += (ly / l) * (reach - l);
           }
-          this.px[at] = Math.max(dc + EDGE, Math.min(dc + 1 - EDGE, nx));
-          this.py[at] = Math.max(dr + EDGE, Math.min(dr + 1 - EDGE, ny));
         }
       }
     }
+    return out;
+  }
+
+  /**
+   * Moves the k-th thing lying loose on cell `i` towards (x, y), as far as
+   * that is on its cell or one that takes it (see shove). Where it is then,
+   * by cell * STACK + its place there.
+   */
+  private slide(i: number, k: number, x: number, y: number, trees: (i: number) => number, cross: boolean): number {
+    const at = i * STACK + k;
+    const to = cellOfPoint(x, y);
+    const kind = this.lying[at];
+    if (cross && to !== i && to >= 0 && this.takesShoved(to, kind, trees) && this.free(i, kind) > 0) {
+      const n = this.counts[to];
+      [this.px[at], this.py[at]] = this.within(to, x, y);
+      this.moveSpot(at, to * STACK + n);
+      this.counts[to] = n + 1;
+      this.removeAt(i, k);
+      this.unsettled.add(to);
+      return to * STACK + n;
+    }
+    const [wx, wy] = this.within(i, x, y);
+    if (Math.abs(wx - this.px[at]) + Math.abs(wy - this.py[at]) > REST) this.unsettled.add(i);
+    this.px[at] = wx;
+    this.py[at] = wy;
+    return at;
+  }
+
+  /** Cells where something was put down or pushed about and may lie against something else (see settle). */
+  private readonly unsettled = new Set<number>();
+
+  /**
+   * Things lying loose push each other apart where they touch, and off
+   * buildings, a little at a time: called each step, until all of them are at
+   * rest. True when a thing changed cell (see shove for when they may).
+   */
+  settle(trees: (i: number) => number, cross = true): boolean {
+    if (!this.unsettled.size) return false;
+    const cells = [...this.unsettled];
+    this.unsettled.clear();
+    let crossed = false;
+    for (const i of cells) {
+      if (this.ground[i] !== OPEN_GROUND) continue;
+      const [dc, dr] = cellAt(i);
+      for (let k = this.counts[i] - 1; k >= 0; k--) {
+        // Off whatever was built beside it.
+        this.slide(i, k, this.px[i * STACK + k], this.py[i * STACK + k], trees, false);
+        crossed = this.part(i, k, dc, dr, trees, cross) || crossed;
+      }
+    }
     return crossed;
+  }
+
+  /** Pushes the k-th thing of cell `i` (at dc, dr) and those it touches apart, half the way each. True when one changed cell. */
+  private part(i: number, k: number, dc: number, dr: number, trees: (i: number) => number, cross: boolean): boolean {
+    const at = i * STACK + k;
+    for (let b = -1; b <= 1; b++) {
+      for (let a = -1; a <= 1; a++) {
+        const j = cellIndex(dc + a, dr + b);
+        if (j < 0 || this.ground[j] !== OPEN_GROUND) continue;
+        for (let m = this.counts[j] - 1; m >= 0; m--) {
+          const other = j * STACK + m;
+          if (other === at) continue;
+          let dx = this.px[other] - this.px[at];
+          let dy = this.py[other] - this.py[at];
+          let d = Math.hypot(dx, dy);
+          const gap = 2 * THING_RADIUS - d;
+          if (gap <= REST) continue;
+          if (d < 1e-4) {
+            dx = Math.cos(other);
+            dy = Math.sin(other);
+            d = 1;
+          }
+          const px = ((dx / d) * gap) / 2;
+          const py = ((dy / d) * gap) / 2;
+          // The other first; once either is on another cell, places have changed: the rest at the next step.
+          if (this.slide(j, m, this.px[other] + px, this.py[other] + py, trees, cross) !== other) {
+            this.unsettled.add(i);
+            return true;
+          }
+          if (this.slide(i, k, this.px[at] - px, this.py[at] - py, trees, cross) !== at) return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** Whether a thing of `kind` pushed over a cell's edge may go on into it. */
@@ -911,8 +1036,13 @@ export class Stock {
     return n;
   }
 
-  /** How much nearer than another a cell counts for one more thing of `kind`: `stacking` where its kind lies already, less SHARE_COST where only other kinds do. */
+  /**
+   * How much nearer than another a cell counts for one more thing of `kind`:
+   * `stacking` where its kind lies already, less SHARE_COST where only other
+   * kinds do. On open ground nothing is gathered in piles: the nearest will do.
+   */
   pullOf(i: number, kind: number, stacking: number): number {
+    if (this.ground[i] === OPEN_GROUND) return 0;
     const fit = this.suits(i, kind);
     return fit > 0 ? stacking : fit < 0 ? -SHARE_COST : 0;
   }

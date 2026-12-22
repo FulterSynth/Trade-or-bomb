@@ -19,9 +19,9 @@ import {
   WOOD,
 } from '../src/items';
 import { catchUp } from '../src/offline';
-import { Town, type TownData } from '../src/people';
+import { PERSON_RADIUS, Town, type TownData } from '../src/people';
 import { cellAt, cellIndex } from '../src/routes';
-import { SHARE_COST, Stock, STORE_GROUND } from '../src/stock';
+import { OPEN_GROUND, SHARE_COST, Stock, STORE_GROUND, THING_RADIUS } from '../src/stock';
 import { storeIds } from '../src/stores';
 import { applyFarm, applyZones, footprint, layoutOf, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 
@@ -172,34 +172,108 @@ describe('things of several kinds on a cell', () => {
     expect(stock.put(open, STONE)).toBe(false);
   });
 
-  it('lie on open ground in one pile, which is pushed about and over into the next cell all together', () => {
+  /** Every two things lying loose anywhere: how near the nearest two are. */
+  const nearest = (stock: { count(i: number): number; ground: Uint8Array; px: Float32Array; py: Float32Array }) => {
+    const all: [number, number][] = [];
+    for (let i = 0; i < ZONE_CELLS; i++) if (stock.ground[i] === OPEN_GROUND) for (let k = 0; k < stock.count(i); k++) all.push([stock.px[i * STACK + k], stock.py[i * STACK + k]]);
+    let min = Infinity;
+    all.forEach(([x, y], a) => all.slice(0, a).forEach(([u, v]) => (min = Math.min(min, Math.hypot(x - u, y - v)))));
+    return min;
+  };
+  const rest = (stock: Stock) => {
+    for (let n = 0; n < 200; n++) stock.settle(() => 0);
+  };
+
+  it('lie on open ground each by itself, clear of each other', () => {
     const stock = new Stock();
     stock.lay(null, () => true, []);
     const open = at(1000, 506);
     const [dc, dr] = cellAt(open);
-    // Put down near where whoever carried them stood: one pile there, all three at its middle, turned as one, its whole on the cell.
-    for (let k = 0; k < 3; k++) expect(stock.put(open, LOG, dc + 0.95, dr + 0.4 + 0.1 * k)).toBe(true);
+    // All put down at one spot: the first lies there, the others beside it.
+    for (let k = 0; k < 3; k++) expect(stock.put(open, LOG, dc + 0.5, dr + 0.4)).toBe(true);
     expect(stock.put(open, LOG)).toBe(false);
-    const spot = (i: number, k: number) => [stock.px[i * STACK + k], stock.py[i * STACK + k], stock.pa[i * STACK + k]];
-    const [x, y, a] = spot(open, 0);
-    expect(x).toBeLessThan(dc + 0.85);
-    expect(y).toBeCloseTo(dr + 0.4, 5);
-    expect(Math.abs(a)).toBeLessThanOrEqual(0.35);
-    for (const k of [1, 2]) expect(spot(open, k)).toEqual([x, y, a]);
-    // Someone walking into it from the west pushes the whole pile east, over into the next cell.
+    expect(stock.px[open * STACK]).toBeCloseTo(dc + 0.5, 5);
+    expect(stock.py[open * STACK]).toBeCloseTo(dr + 0.4, 5);
+    expect(nearest(stock)).toBeGreaterThanOrEqual(2 * THING_RADIUS - 1e-5);
+    // Nobody saw these put down: as clear of each other, three to a cell over a whole patch.
+    const items = noItems();
+    for (let c = 995; c < 1005; c++) for (let r = 504; r < 510; r++) setThings(items, at(c, r), LOG, 3);
+    stock.items = items;
+    expect(nearest(stock)).toBeGreaterThanOrEqual(2 * THING_RADIUS - 1e-5);
+    // Kept in one pile by a page from before: they push each other apart.
+    for (const k of [0, 1, 2]) stock.setSpot(open, k, dc + 0.5, dr + 0.5, 0);
+    expect(nearest(stock)).toBe(0);
+    rest(stock);
+    expect(nearest(stock)).toBeGreaterThan(2 * THING_RADIUS - 0.005);
+  });
+
+  it('are pushed along by people, into each other and over into the next cell', () => {
+    const stock = new Stock();
+    stock.lay(null, () => true, []);
+    const open = at(1000, 506);
+    const [dc, dr] = cellAt(open);
     const next = cellIndex(dc + 1, dr);
-    let moved = false;
-    for (let step = 0; step < 40 && !moved; step++) moved = stock.shove(dc + 0.5 + step * 0.02, y, 0.15, 1, 0, () => 0);
-    expect(moved).toBe(true);
+    stock.put(open, LOG, dc + 0.5, dr + 0.5);
+    stock.put(next, LOG, dc + 1.3, dr + 0.5);
+    let crossed = false;
+    for (let step = 0; step < 50; step++) {
+      const x = dc + step * 0.02;
+      crossed = stock.shove(x, dr + 0.5, PERSON_RADIUS, 1, 0, () => 0).crossed || crossed;
+      crossed = stock.settle(() => 0) || crossed;
+      for (const i of [open, next]) for (let k = 0; k < stock.count(i); k++) expect(stock.px[i * STACK + k] - x).toBeGreaterThan(PERSON_RADIUS + THING_RADIUS - 0.03);
+    }
+    rest(stock);
+    expect(crossed).toBe(true);
     expect(stock.count(open)).toBe(0);
-    expect(stock.count(next)).toBe(3);
-    const [nx, ny, na] = spot(next, 0);
-    expect(nx).toBeGreaterThanOrEqual(dc + 1 + 0.17 - 1e-6);
-    for (const k of [1, 2]) expect(spot(next, k)).toEqual([nx, ny, na]);
-    // Kept as it lay when the page closed: the pile where its first thing was, the rest on it.
-    stock.setSpot(next, 0, dc + 1.5, dr + 0.5, 0.2);
-    stock.setSpot(next, 1, dc + 1.1, dr + 0.9, -1);
-    for (const k of [0, 1, 2]) expect(spot(next, k)).toEqual([Math.fround(dc + 1.5), Math.fround(dr + 0.5), Math.fround(0.2)]);
+    expect(stock.count(next)).toBe(2);
+    // The one ahead was pushed on by the one behind it.
+    expect(Math.max(stock.px[next * STACK], stock.px[next * STACK + 1])).toBeGreaterThan(dc + 1.35);
+    expect(nearest(stock)).toBeGreaterThan(2 * THING_RADIUS - 0.005);
+  });
+
+  it('stop at a building, and hold back whoever walks into them there', () => {
+    const stock = new Stock();
+    const open = at(1000, 506);
+    const [dc, dr] = cellAt(open);
+    const wall = cellIndex(dc + 1, dr);
+    stock.lay(null, (i) => i !== wall, []);
+    stock.put(open, LOG, dc + 0.95, dr + 0.5);
+    expect(stock.px[open * STACK]).toBeCloseTo(dc + 1 - THING_RADIUS, 5);
+    const hit = stock.shove(dc + 0.8, dr + 0.5, PERSON_RADIUS, 1, 0, () => 0);
+    expect(hit.crossed).toBe(false);
+    expect(stock.px[open * STACK]).toBeCloseTo(dc + 1 - THING_RADIUS, 5);
+    expect(hit.bx).toBeCloseTo(-PERSON_RADIUS, 4);
+    // Built beside one lying at the very edge: it is pushed off the wall.
+    const south = cellIndex(dc, dr + 1);
+    stock.setSpot(open, 0, dc + 0.5, dr + 0.99, 0);
+    stock.lay(null, (i) => i !== wall && i !== south, []);
+    rest(stock);
+    expect(stock.py[open * STACK]).toBeCloseTo(dr + 1 - THING_RADIUS, 5);
+  });
+
+  it('stay clear of each other and of people while a town carries them about', () => {
+    const zones = store(994, 504, 995, 504);
+    const lots: [number, number, number, number][] = [];
+    for (let c = 998; c < 1003; c++) for (let r = 504; r < 508; r++) lots.push([LOG, 3, c, r]);
+    const { town } = liveTown(zones, { transport: 4 }, lying(...lots), true);
+    let seen = 0;
+    let deep = 0;
+    run(town, T0, 200, (now) => {
+      const { things, walkers, items } = town.view(now);
+      expect(nearest(things as Stock)).toBeGreaterThan(2 * THING_RADIUS - 0.08);
+      for (const w of walkers) {
+        if (w.inside || w.alpha < 0.05) continue;
+        for (let i = 0; i < ZONE_CELLS; i++) {
+          if (things.ground[i] !== OPEN_GROUND) continue;
+          for (let k = 0; items[i * STACK + k]; k++) {
+            seen++;
+            if (Math.hypot(things.px[i * STACK + k] - w.x, things.py[i * STACK + k] - w.y) < PERSON_RADIUS + THING_RADIUS - 0.08) deep++;
+          }
+        }
+      }
+    });
+    expect(seen).toBeGreaterThan(0);
+    expect(deep).toBe(0);
   });
 
   it('go where their kind lies, then to an empty cell, and share a cell only when that is much nearer', () => {
