@@ -383,10 +383,20 @@
 
     <div class="status" id="status" role="status">Завантаження мапи…</div>
 
+    <section class="update" id="update" role="status" hidden>
+      <span class="brand-mark update-mark" aria-hidden="true"></span>
+      <div class="update-body">
+        <h2 class="update-title">ОНОВЛЕННЯ</h2>
+        <p class="update-text" id="update-text"></p>
+      </div>
+      <button type="button" class="update-now" id="update-now">Оновити зараз</button>
+      <div class="update-track" id="update-track" aria-hidden="true"><div class="update-bar" id="update-bar"></div></div>
+    </section>
+
     <div class="loading" id="loading" role="status" aria-live="polite">
       <div class="loading-card">
         <span class="brand-mark loading-mark" aria-hidden="true"></span>
-        <p class="loading-title">Trade or Bomb</p>
+        <p class="loading-title" id="loading-title">Trade or Bomb</p>
         <div class="loading-track" aria-hidden="true"><div class="loading-bar" id="loading-bar"></div></div>
         <p class="loading-text" id="loading-text">Завантаження мапи світу…</p>
       </div>
