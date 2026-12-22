@@ -3632,29 +3632,73 @@ const PLAN_ALPHA = 0.2;
 const PLAN_FAR_ALPHA = 0.2;
 const PLAN_LINE = '#4d4233';
 
-/** A road cell on screen, with the sides (bits: 1 north, 2 east, 4 south, 8 west) that lead on to road or the hall's square. */
-export interface RoadSpot {
-  x: number;
-  y: number;
+/** How a road cell joins what is round it (see roadJoins). */
+export interface RoadJoins {
+  /** Sides that lead on to road or the hall's square (bits: 1 north, 2 east, 4 south, 8 west). */
   sides: number;
+  /** Corners with road or the square all round them, filled in whole (bits: 1 north-east, 2 south-east, 4 south-west, 8 north-west). */
+  corners: number;
+  /** Sides, as in `sides`, where the hall's square lies: the road runs on a little under it. */
+  square: number;
 }
 
-/** The shape of road over some cells, `width` across: a middle per cell and an arm to every side that leads on. */
+/** A road cell on screen, and how it joins what is round it. */
+export interface RoadSpot extends RoadJoins {
+  x: number;
+  y: number;
+}
+
+/** How far road runs on under the hall's square, in cells: past the square's rounded corners and the strip left round it. */
+export const ROAD_UNDER = 0.25;
+
+/**
+ * How the road on a cell joins what is round it: `leads` tells whether a cell
+ * so far east and south of it is road or the hall's square, `square` whether
+ * it is the hall's square.
+ */
+export function roadJoins(leads: (dx: number, dy: number) => boolean, square: (dx: number, dy: number) => boolean): RoadJoins {
+  const n = leads(0, -1);
+  const e = leads(1, 0);
+  const s = leads(0, 1);
+  const w = leads(-1, 0);
+  return {
+    sides: (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0),
+    corners: (n && e && leads(1, -1) ? 1 : 0) | (s && e && leads(1, 1) ? 2 : 0) | (s && w && leads(-1, 1) ? 4 : 0) | (n && w && leads(-1, -1) ? 8 : 0),
+    square: (square(0, -1) ? 1 : 0) | (square(1, 0) ? 2 : 0) | (square(0, 1) ? 4 : 0) | (square(-1, 0) ? 8 : 0),
+  };
+}
+
+/**
+ * The shape of road over some cells, `width` across: a middle per cell, an arm
+ * to every side that leads on, and the corners with road or the hall's square
+ * all round them, so that road lies against the square, and wide road is
+ * whole, with no ground showing between.
+ */
 function roadShape(cells: RoadSpot[], cell: number, width: number, rounded: boolean): Path2D {
   const path = new Path2D();
   const h = width / 2;
-  for (const { x, y, sides } of cells) {
+  const under = ROAD_UNDER * cell;
+  for (const { x, y, sides, corners, square } of cells) {
     const mx = x + cell / 2;
     const my = y + cell / 2;
     if (rounded && !sides) {
       roundRect(path, mx - h, my - h, width, width, h * 0.6);
       continue;
     }
+    // Where the arms end: the cell's sides, or a little under the square.
+    const north = y - (square & 1 ? under : 0);
+    const east = x + cell + (square & 2 ? under : 0);
+    const south = y + cell + (square & 4 ? under : 0);
+    const west = x - (square & 8 ? under : 0);
     path.rect(mx - h, my - h, width, width);
-    if (sides & 1) path.rect(mx - h, y, width, cell / 2);
-    if (sides & 2) path.rect(mx, my - h, cell / 2, width);
-    if (sides & 4) path.rect(mx - h, my, width, cell / 2);
-    if (sides & 8) path.rect(x, my - h, cell / 2, width);
+    if (sides & 1) path.rect(mx - h, north, width, my - north);
+    if (sides & 2) path.rect(mx, my - h, east - mx, width);
+    if (sides & 4) path.rect(mx - h, my, width, south - my);
+    if (sides & 8) path.rect(west, my - h, mx - west, width);
+    if (corners & 1) path.rect(mx, north, east - mx, my - north);
+    if (corners & 2) path.rect(mx, my, east - mx, south - my);
+    if (corners & 4) path.rect(west, my, mx - west, south - my);
+    if (corners & 8) path.rect(west, north, mx - west, my - north);
   }
   return path;
 }
@@ -3664,7 +3708,7 @@ function roadShape(cells: RoadSpot[], cell: number, width: number, rounded: bool
  * see-through plan (the road's shape barely tinted, a dashed line along its
  * middle) that fills in as it is laid (`progress`).
  * Each cell draws a middle and an arm to every side that leads on, so roads
- * join up as they are laid. Built road shows `alpha` strong.
+ * join up as they are laid (see roadShape). Built road shows `alpha` strong.
  */
 export function drawRoads(ctx: CanvasRenderingContext2D, built: RoadSpot[], planned: (RoadSpot & { progress: number })[], cell: number, scale: number, alpha = 1): void {
   const far = cell < 6 * scale;
