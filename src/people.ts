@@ -30,7 +30,7 @@ import {
   PLANTS,
   unitsOf,
 } from './crops';
-import { accepts, amountOn, decodeItems, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_POTATO } from './items';
+import { accepts, amountOn, decodeItems, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_POTATO } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -1686,23 +1686,36 @@ export class Town {
     return site.need.every((kind, k) => !kind || amountOn(items, site.cells[k], kind) >= SITE_THINGS);
   }
 
-  /** Things lying in a working building's yard (see Stock.yardCells). */
+  /** Whether the workers of a working building carry what they make straight to the warehouse it is tied to (see Stock.carries). */
+  carriesHome(anchor: number): boolean {
+    const b = this.building(anchor);
+    return !!b && this.stock.needFrom(b) !== null;
+  }
+
+  /** Things lying in a working building's yard (see Stock.yardCells); tied to warehouses, what it makes kept in those. */
   yardCount(anchor: number): number {
     const b = this.building(anchor);
     if (!b) return 0;
     let n = 0;
+    const need = this.stock.needFrom(b);
+    if (need) {
+      const kinds = b.kind === 'farm' ? [WHEAT] : isWorkshop(b.kind) ? outputsOf(b.kind) : WOODS;
+      for (const [i, id] of this.stock.storeId.entries()) if (id && need.has(id)) for (const kind of kinds) n += this.stock.amount(i, kind);
+      return n;
+    }
     for (const i of this.stock.yardCells(b)) if (this.layout.at[i] < 0) n += this.stock.count(i);
     return n;
   }
 
-  /** No room left round the sawmill at `anchor` for one more log, and no trees there to clear for some (with trees left to fell): its work waits for the carriers. */
+  /** No room left for what a working building makes, by it or in the warehouse it is tied to: its work waits. */
   yardFull(anchor: number): boolean {
     const b = this.building(anchor);
     return !!b && this.stalled(b);
   }
 
-  /** A sawmill's yard is full of logs while there are trees left to fell; a mill's or bakery's is full of what it makes while there is more to make it of. */
+  /** A sawmill's yard is full of logs while there are trees left to fell; a mill's or bakery's is full of what it makes while there is more to make it of. Of a building tied to a warehouse, that one is full (a farm's too, with wheat to cut). */
   private stalled(b: Building): boolean {
+    if (b.kind === 'farm') return this.stock.carries(b, WHEAT) && (this.fields.get(b.anchor) ?? []).some((i) => this.crops.units[i] > 0) && !this.harvestRoom(b);
     if (isWorkshop(b.kind)) {
       const recipes = WORKSHOP_RECIPES[b.kind];
       if (!recipes.length) return this.stock.yardOf(b, WORKSHOP_OUTPUT[b.kind], this.blockFn) < 0;
@@ -1723,7 +1736,7 @@ export class Town {
       trees = true;
       if (this.stock.inYard(b, i)) yardTrees = true;
     }
-    return trees && !yardTrees;
+    return trees && (!yardTrees || this.stock.needFrom(b) !== null);
   }
 
   /** People who carry things for a living now. */
@@ -2170,7 +2183,7 @@ export class Town {
       if (!isWorkplace(b.kind) || b.planned) continue;
       const want = isDoomed(b, this.doomedFn) ? 0 : (staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
-      const stalled = (b.kind === 'sawmill' || isWorkshop(b.kind)) && want > 0 && this.stalled(b);
+      const stalled = want > 0 && this.stalled(b);
       out.push({ anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor) });
     }
     return out;
@@ -4505,8 +4518,9 @@ export class Town {
 
   /**
    * Where a person puts down what they carry: a carrier on a warehouse's
-   * ground, a sawmill's worker by the sawmill (nowhere when that is full:
-   * the work waits), anyone else on the nearest open ground.
+   * ground, a workplace's worker by it or in the warehouse it is tied to
+   * (nowhere when that is full: the work waits), anyone else on the nearest
+   * open ground.
    */
   private placeFor(p: Person): number {
     const open = (i: number) => !this.skipping(i);
@@ -4523,8 +4537,10 @@ export class Town {
     const work = p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
     if (work && isWorkplace(work.kind)) {
       // By the workplace; a log from clearing a sawmill's yard of trees, or a sheaf when a farm's yard is full, goes wherever there is room.
-      const to = this.stock.yardOf(work, p.load, this.blockFn);
+      const to = this.stock.yardOf(work, p.load, this.blockFn, open);
       if (to >= 0) return to;
+      // Tied to a warehouse that is full, they wait with it rather than lay it on the ground (only one nobody can get to is no use waiting for).
+      if (this.stock.carries(work, p.load) && this.stock.yardOf(work, p.load, this.blockFn) < 0) return -1;
     }
     return this.stock.dropNear(p.x, p.y, p.load, this.blockFn, open, work ? this.stock.needFrom(work) : 0);
   }
@@ -5056,11 +5072,24 @@ export class Town {
       }
     }
     if (best < 0) return false;
+    // Tied to a warehouse, the place there for what is cut is held from now on; with none left the wheat stays standing.
+    const kind = cutKind(this.crops.units[best], Math.max(1, this.crops.plants[best]));
+    if (this.stock.carries(farm, kind)) {
+      const to = this.stock.yardOf(farm, kind, this.blockFn, (i) => !this.skipping(i));
+      if (to >= 0) this.holdFor(p, to, kind);
+      else if (this.stock.yardOf(farm, kind, this.blockFn) < 0) return false;
+    }
     this.harvests.set(best, p.id);
     if (this.go(p, best, jitter(middle(best), this.rand, 0.3), { kind: 'harvest', cell: best })) return true;
+    this.unholdFor(p);
     this.harvests.delete(best);
     this.skipCells.set(best, this.clock + SKIP_SECONDS);
     return false;
+  }
+
+  /** Whether a farm tied to a warehouse has room there for the next thing its workers cut. */
+  private harvestRoom(farm: Building): boolean {
+    return [WHEAT, SEED].some((kind) => this.stock.yardOf(farm, kind, this.blockFn) >= 0);
   }
 
   /**
@@ -5133,12 +5162,15 @@ export class Town {
    * first clear the sawmill's yard of trees (those logs go wherever there is
    * room), and once it is all logs they wait by the door for the carriers;
    * once no trees are left in reach, they work in the shed, with a rest at
-   * home now and then.
+   * home now and then. Tied to a warehouse, they carry each log there
+   * instead, and with no room left in it the trees stay standing.
    */
   private sawWork(p: Person, mill: Building): void {
     // Room by the sawmill for a log: an empty place, or one by a stack of its wood.
-    const room = WOODS.some((wood) => this.stock.yardOf(mill, wood, this.blockFn) >= 0);
-    const tree = this.pickTree(p, mill, !room);
+    const fits = WOODS.filter((wood) => this.stock.yardOf(mill, wood, this.blockFn) >= 0);
+    const room = fits.length > 0;
+    const tied = this.stock.needFrom(mill) !== null;
+    const tree = this.pickTree(p, mill, tied ? (i) => fits.includes(this.logAt(i)) : room ? undefined : (i) => this.stock.inYard(mill, i));
     if (tree >= 0) {
       this.chops.set(tree, p.id);
       // The place by the sawmill for this log is held from now on, so two workers never count on the same one.
@@ -5255,14 +5287,14 @@ export class Town {
     return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay, use: p.load, make });
   }
 
-  /** The cell of standing trees nearest a sawmill that nobody else has taken (with `yardOnly`, in its yard), or -1. */
-  private pickTree(p: Person, mill: Building, yardOnly = false): number {
+  /** The cell of standing trees nearest a sawmill that nobody else has taken (of those `ok` lets through), or -1. */
+  private pickTree(p: Person, mill: Building, ok: (i: number) => boolean = () => true): number {
     const cx = mill.dc + mill.w / 2;
     const cy = mill.dr + mill.h / 2;
     let best = -1;
     let bestD = Infinity;
     for (const i of sawReach(this.data.zones, mill, this.data.stores?.fields)) {
-      if (!this.fellable(i) || (yardOnly && !this.stock.inYard(mill, i))) continue;
+      if (!this.fellable(i) || !ok(i)) continue;
       const by = this.chops.get(i);
       if (by !== undefined && by !== p.id) continue;
       if (this.skipping(i)) continue;

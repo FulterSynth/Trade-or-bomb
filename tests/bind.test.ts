@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { FLOUR, LOG, type Items, noItems, setThings, STACK, STONE, STORE_STACK, thingsOn, totalOf, WHEAT } from '../src/items';
+import { noCrops } from '../src/crops';
+import { FLOUR, LOG, type Items, noItems, SEED, setThings, STACK, STONE, STORE_STACK, thingsOn, totalOf, WHEAT } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
@@ -18,7 +19,7 @@ import {
   setOutBindsInMap,
   storeIds,
 } from '../src/stores';
-import { applySawmill, applyWorkshop, applyZones, layoutOf, MILL, SAWMILL, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
+import { applySawmill, applyWork, applyWorkshop, applyZones, FIELD_SOWN, layoutOf, MILL, SAWMILL, WAREHOUSE, workAnchor, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 import { fitGrid } from './fit';
 
 // A working building tied to a warehouse: what lies in its yard is carried
@@ -374,5 +375,99 @@ describe('a working building tied to a warehouse', () => {
     for (let i = 0; i < ZONE_CELLS; i++) {
       expect(stock.count(i)).toBeLessThanOrEqual(stock.cap(i));
     }
+  });
+
+  describe('its workers carry what they make straight there', () => {
+    /** The town's sawmill tied to warehouse B, trees west of it, and nobody to carry for them. */
+    const tiedMill = (items: Items = noItems()) => {
+      const { zones, mill, far } = town0();
+      const ids = storeIds(zones, null);
+      const grown = new Uint8Array(ZONE_CELLS);
+      grown[at(988, 495)] = 2;
+      grown[at(988, 496)] = 2;
+      return { zones, far, grown, items, staff: new Map([[mill, 2]]), stores: { ids, cells: null, quotas: new Map(), binds: new Map([[mill, ids[far[0]]]]) } };
+    };
+    const away = (t: ReturnType<typeof tiedMill>, seconds: number) =>
+      catchUp({ zones: t.zones, felled: null, items: t.items, staff: t.staff, jobs: { work: 2 }, people: 2, seed: 1, grown: t.grown, flat: (i) => i >= 0, door: cellIndex(0, 2), stores: t.stores }, seconds);
+    const live = (t: ReturnType<typeof tiedMill>) => {
+      const state = { items: t.items, felled: new Uint8Array(ZONE_CELLS) };
+      const data = (): TownData => ({ zones: t.zones, jobs: { work: 4 }, staff: t.staff, founded: OLD, items: state.items, stores: t.stores });
+      const town: Town = new Town(hall, true, code, () => {}, { grown: (col, row) => t.grown[at(col, row)] ?? 0, felled: (i) => void state.felled[i]++ }, {
+        onItems: (next) => {
+          state.items = next;
+        },
+      });
+      town.sync(data(), 0);
+      return { town, state };
+    };
+
+    it('over time away', () => {
+      const t = tiedMill();
+      const after = away(t, 3600);
+      expect(totalOf(after.items, LOG)).toBe(4);
+      expect(onCells(after.items, t.far)).toBe(4);
+    });
+
+    it('live', () => {
+      const t = tiedMill();
+      const { town, state } = live(t);
+      let now = T0;
+      for (let k = 0; k < 12; k++) {
+        now = run(town, now, 100);
+        // Never a log anywhere but in the warehouse.
+        expect(totalOf(state.items, LOG)).toBe(onCells(state.items, t.far));
+      }
+      expect(onCells(state.items, t.far)).toBeGreaterThanOrEqual(4);
+    });
+
+    it('and with no room left there the work waits, nothing laid on the ground', () => {
+      const full = noItems();
+      const { far } = tiedMill();
+      for (const i of far) setThings(full, i, STONE, STORE_STACK);
+      const after = away(tiedMill(full.slice()), 3600);
+      expect(totalOf(after.items, LOG)).toBe(0);
+      expect(after.report.blockedStores).toHaveLength(1);
+      const t = tiedMill(full.slice());
+      const { town, state } = live(t);
+      run(town, T0, 500);
+      expect(totalOf(state.items, LOG)).toBe(0);
+      expect(state.felled.some((n) => n > 0)).toBe(false);
+      expect(town.yardFull([...t.staff.keys()][0])).toBe(true);
+    });
+
+    it('a farm’s sheaves and seed too, live and over time away', () => {
+      let zones = applyWork(null, hall, 990, 495, 2, 2, 2, code, 'farm')!;
+      const farm = at(990, 495);
+      zones[farm] = workAnchor('farm', true, 2);
+      zones = store(986, 500, 986, 501, zones);
+      const bed = at(990, 499);
+      const ids = storeIds(zones, null);
+      const barn = [at(986, 500), at(986, 501)];
+      const make = () => {
+        const z = zones.slice();
+        z[bed] = FIELD_SOWN;
+        const crops = noCrops();
+        crops.plants[bed] = 2;
+        crops.growth[bed] = 1;
+        crops.units[bed] = 4;
+        return { z, crops };
+      };
+      const stores = { ids, cells: null, quotas: new Map(), binds: new Map([[farm, ids[barn[0]]]]), fields: new Map([[bed, farm]]) };
+      const staff = new Map([[farm, 1]]);
+      const one = make();
+      const after = catchUp({ zones: one.z, felled: null, items: noItems(), crops: one.crops, staff, jobs: { work: 1 }, people: 1, seed: 1, grown: new Uint8Array(ZONE_CELLS), flat: (i) => i >= 0, door: cellIndex(0, 2), stores }, 400);
+      expect(onCells(after.items, barn)).toBe(totalOf(after.items, WHEAT) + totalOf(after.items, SEED));
+      expect(totalOf(after.items, WHEAT)).toBe(2);
+      const two = make();
+      const state = { items: noItems() };
+      const town = new Town(hall, true, code, () => {}, { grown: () => 0, felled: () => {} }, { onItems: (next) => void (state.items = next) });
+      town.sync({ zones: two.z, jobs: { work: 4 }, staff, founded: OLD, items: state.items, crops: two.crops, stores }, 0);
+      let now = T0;
+      for (let k = 0; k < 20; k++) {
+        now = run(town, now, 20);
+        expect(totalOf(state.items, WHEAT) + totalOf(state.items, SEED)).toBe(onCells(state.items, barn));
+      }
+      expect(onCells(state.items, barn)).toBeGreaterThanOrEqual(2);
+    });
   });
 });

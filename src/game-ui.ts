@@ -452,9 +452,6 @@ const SAWMILL_ART =
 
 /** Small icons for the rows of the place windows: a tree, logs, a field in furrows, a lorry. */
 const TREE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><circle cx="12" cy="9" r="6.5"/><rect x="10.8" y="14" width="2.4" height="7" rx="1"/></svg>';
-/** "Any": a log over a stone. */
-const MIXED_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="2.5" y="5" width="13" height="4.6" rx="2.3"/><path d="M11 20.5l-2.2-4.6 2.6-4.1h6.2l3.4 3.6-1.6 5.1z"/></svg>';
 const LOG_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="3" y="6" width="15" height="5" rx="2.5"/><rect x="6" y="13" width="15" height="5" rx="2.5"/></svg>';
 const FIELD_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
@@ -2051,9 +2048,19 @@ export class GameUi {
     this.view.refresh();
   }
 
-  /** The material things are built of now: the one picked, where the server keeps materials (any otherwise). */
+  /**
+   * The material things are built of now: the one picked, where the server
+   * keeps materials (any otherwise). Until one is picked it is the one the
+   * country has most of, oak when it has none.
+   */
   private get material(): number {
-    return this.game.looksReady ? this.materialPick : ANY_MATERIAL;
+    if (!this.game.looksReady) return ANY_MATERIAL;
+    if (this.materialPick) return this.materialPick;
+    const hall = this.game.myHall;
+    if (!hall || !this.sim.peek(hall.key)) return MATERIALS[0];
+    const have = this.haveOf();
+    this.materialPick = MATERIALS.reduce((best, m) => (have(MATERIAL_ITEMS[m]) > have(MATERIAL_ITEMS[best]) ? m : best));
+    return this.materialPick;
   }
 
   /** What the building being placed (or homes on the plots being marked) is, as costOf takes it. */
@@ -2115,22 +2122,22 @@ export class GameUi {
   private materialChips(into: HTMLElement): void {
     const have = this.haveOf();
     const what = this.placingKind();
-    const chips = [ANY_MATERIAL, ...MATERIALS].map((m) => {
+    const chips = MATERIALS.map((m) => {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'material-chip';
       chip.setAttribute('role', 'radio');
-      chip.setAttribute('aria-checked', String(m === this.materialPick));
+      chip.setAttribute('aria-checked', String(m === this.material));
       const item = MATERIAL_ITEMS[m];
       // What the building being placed takes of it, and how much of it there is: "9/6".
       const cost = what ? costOf(what[0], what[1], what[2], m) : [];
       const need = cost.reduce((n, [, k]) => n + k, 0);
-      const count = cost.length ? cost.reduce((n, [kind]) => n + have(kind), 0) : item ? have(item) : have(WOOD) + have(ANY_STONE);
+      const count = cost.length ? cost.reduce((n, [kind]) => n + have(kind), 0) : have(item);
       const short = cost.some(([kind, n]) => have(kind) < n);
       chip.classList.toggle('short', short);
-      const icon = item ? ITEM_LOOKS[item].icon : MIXED_ICON;
-      chip.style.setProperty('--item', item ? ITEM_LOOKS[item].color : '#8a5a34');
-      chip.title = m ? `Будувати ${MATERIAL_OF[m]}` : 'Будувати з будь-яких колод і каміння, як раніше';
+      const { icon, color } = ITEM_LOOKS[item];
+      chip.style.setProperty('--item', color);
+      chip.title = `Будувати ${MATERIAL_OF[m]}`;
       chip.innerHTML = `<span class="material-icon" aria-hidden="true">${icon}</span><span class="material-name">${MATERIAL_NAMES[m]}</span><span class="material-have" aria-label="Є ${count}${need ? ` з потрібних ${need}` : ''}">${count}${need ? `/${need}` : ''}</span>`;
       chip.addEventListener('click', () => {
         this.setMaterial(m);
@@ -2174,7 +2181,7 @@ export class GameUi {
     const cost = costOf(what[0], what[1], what[2], this.material);
     const hall = this.game.myHall;
     const short = hall ? this.shortOf(hall, cost) : '';
-    if (what[0] === 'home') return this.material ? ` Домівки будуть ${MATERIAL_OF[this.material]}: по ${itemsText(MATERIAL_ITEMS[this.material], 1)} на клітинку.` : '';
+    if (what[0] === 'home') return ` Домівки будуть ${MATERIAL_OF[this.material]}: по ${itemsText(MATERIAL_ITEMS[this.material], 1)} на клітинку.`;
     return ` Матеріал: ${MATERIAL_NAMES[this.material].toLowerCase()}, ${costText(cost)}.${short}`;
   }
 
@@ -2590,6 +2597,9 @@ export class GameUi {
     const { kept, loose } = town?.stores() ?? { kept: [], loose: [] };
     const yard = town?.yardCount(b.anchor) ?? 0;
     const full = town?.yardFull(b.anchor) ?? false;
+    // Tied to a warehouse, its workers carry what they make straight there: what is counted is what lies in it.
+    const tied = town?.carriesHome(b.anchor) ?? false;
+    const by = tied ? 'на складі' : 'біля';
     const shop = isWorkshop(b.kind) ? b.kind : null;
     let fieldsHere: number[] = [];
     let tilled = 0;
@@ -2603,18 +2613,18 @@ export class GameUi {
         all += have;
         if (have || input === inputs[0]) chips.push(chip(ITEM_LOOKS[input].color, ITEM_LOOKS[input].icon, `${ITEM_TITLES[input]} є`, have, !have && inputs.length === 1));
       }
-      chips.push(chip(ITEM_LOOKS[output].color, ITEM_LOOKS[output].icon, shop === 'mill' ? `${ITEM_TITLES[output]} біля` : 'Спечене біля', yard, full));
+      chips.push(chip(ITEM_LOOKS[output].color, ITEM_LOOKS[output].icon, shop === 'mill' ? `${ITEM_TITLES[output]} ${by}` : `Спечене ${by}`, yard, full));
       if (!all) {
         const first = ITEM_LOOKS[inputs[0]];
         alerts.push([first.color, first.icon, shop === 'mill' ? 'Немає пшениці: її жнуть на фермах.' : 'Печи нічого: борошно мелють у млині, рибу ловлять на пірсі, картоплю копають у дикій природі.']);
       }
     } else if (shop === 'port') {
-      chips.push(chip(ITEM_LOOKS[FISH].color, ITEM_LOOKS[FISH].icon, 'Риба біля', yard, full));
+      chips.push(chip(ITEM_LOOKS[FISH].color, ITEM_LOOKS[FISH].icon, `Риба ${by}`, yard, full));
     } else if (b.kind === 'sawmill') {
       const trees = this.treesAround(hall, grid, b.anchor);
       const { growing, grown } = town?.plantedAround(b.anchor) ?? { growing: 0, grown: 0 };
       chips.push(chip('#5b9e47', TREE_ICON, 'Дерев поруч', trees, !trees && !growing));
-      chips.push(chip('#8a5a34', LOG_ICON, 'Колод біля', yard, full));
+      chips.push(chip('#8a5a34', LOG_ICON, `Колод ${by}`, yard, full));
       if (growing + grown) chips.push(chip('#5f9e46', SAPLING_ICON, 'Посаджено', growing + grown));
     } else {
       fieldsHere = fieldsOf(grid, b.anchor, stores?.fields);
@@ -2627,10 +2637,11 @@ export class GameUi {
       chips.push(chip(FIELD_COLOR, FIELD_ICON, 'Грядок', fieldsHere.length, !fieldsHere.length));
       chips.push(chip(ITEM_LOOKS[WHEAT].color, WHEAT_ICON, 'Достигло', ripe));
       chips.push(chip(ITEM_LOOKS[SEED].color, SEED_ICON, 'Насіння', seed, !seed && !(town?.wildCount ?? 0)));
-      chips.push(chip(ITEM_LOOKS[WHEAT].color, WHEAT_ICON, 'Снопів біля', yard, full));
+      chips.push(chip(ITEM_LOOKS[WHEAT].color, WHEAT_ICON, `Снопів ${by}`, yard, full));
       if (!fieldsHere.length && mine) alerts.push([FIELD_COLOR, FIELD_ICON, 'Грядок немає: натисніть «Робоча зона» і позначте їх.']);
     }
-    if (full) alerts.push([JOB_COLORS[TRANSPORT], TRUCK_ICON, 'Робота стоїть: біля будівлі немає місця. Потрібні транспортувальники.']);
+    if (full && tied) alerts.push([STORE_COLOR, STORE_ICON, 'Робота стоїть: на прив\'язаному складі немає місця. Розширте його або прив\'яжіть ще один.']);
+    else if (full) alerts.push([JOB_COLORS[TRANSPORT], TRUCK_ICON, 'Робота стоїть: біля будівлі немає місця. Потрібні транспортувальники.']);
     rows.push(`<div class="store-head"><div class="store-goods">${chips.join('')}</div></div>`);
     rows.push(this.slotsRow(hall, b, town, mine));
     for (const [color, icon, text] of alerts)
@@ -4268,9 +4279,9 @@ export class GameUi {
       let dots = '';
       // A dot a worker, as far as they fit.
       for (let k = 0; k < Math.min(6, Math.max(post.want, post.workers)); k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : 'waiting'}"></span>`;
-      const full = (post.kind === 'sawmill' || shop) && town?.yardFull(post.anchor);
+      const full = town?.yardFull(post.anchor);
       const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
-      const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'спеченого' : shop === 'port' ? 'риби' : 'колод';
+      const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'спеченого' : shop === 'port' ? 'риби' : post.kind === 'farm' ? 'снопів' : 'колод';
       work.push(
         `<button type="button" class="post" data-anchor="${post.anchor}" style="--job:${JOB_COLORS[WORKERS]}">` +
           `<span class="job-icon" aria-hidden="true">${icon}</span>` +
@@ -5147,7 +5158,7 @@ export class GameUi {
             }
           }
           if (town?.yardFull(b.anchor)) {
-            buildings.push({ col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h, color: '#d93b3b', label: 'Двір повний' });
+            buildings.push({ col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h, color: '#d93b3b', label: town.carriesHome(b.anchor) ? 'Склад повний' : 'Двір повний' });
           }
         }
         if (links.length || stores.length || buildings.length) return { links, stores, buildings };
@@ -5429,7 +5440,7 @@ export class GameUi {
       options.setAttribute('role', 'radiogroup');
       options.setAttribute('aria-label', `З чого будувати: ${title}`);
       const have = this.haveOf();
-      for (const m of [ANY_MATERIAL, ...MATERIALS]) {
+      for (const m of MATERIALS) {
         const cost = costOf(kind, w, h, m);
         const short = cost.some(([item, n]) => have(item) < n);
         const option = document.createElement('button');
@@ -5437,9 +5448,9 @@ export class GameUi {
         option.className = 'material-option';
         option.classList.toggle('short', short);
         option.setAttribute('role', 'radio');
-        option.setAttribute('aria-checked', String(m === this.materialPick));
+        option.setAttribute('aria-checked', String(m === this.material));
         const item = MATERIAL_ITEMS[m];
-        option.style.setProperty('--item', item ? ITEM_LOOKS[item].color : '#8a5a34');
+        option.style.setProperty('--item', ITEM_LOOKS[item].color);
         const counts = cost
           .map(([kind2, n]) => {
             const got = have(kind2);
@@ -5447,8 +5458,8 @@ export class GameUi {
           })
           .join('');
         option.innerHTML =
-          `<span class="material-icon" aria-hidden="true">${item ? ITEM_LOOKS[item].icon : MIXED_ICON}</span>` +
-          `<span class="material-text"><span class="material-name">${MATERIAL_NAMES[m]}</span><span class="material-note">${m ? MATERIAL_OF[m] : 'колоди й каміння, як раніше'}</span></span>` +
+          `<span class="material-icon" aria-hidden="true">${ITEM_LOOKS[item].icon}</span>` +
+          `<span class="material-text"><span class="material-name">${MATERIAL_NAMES[m]}</span><span class="material-note">${MATERIAL_OF[m]}</span></span>` +
           `<span class="material-counts">${counts}</span>`;
         option.title = short ? 'Поки бракує: будівельники чекатимуть, доки назбирається' : 'Вистачає на будівництво';
         option.addEventListener('click', () => start(m));
