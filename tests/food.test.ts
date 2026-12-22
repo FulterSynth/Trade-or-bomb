@@ -6,7 +6,8 @@ import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { COSTS, materialsOf, planSites, siteChanges } from '../src/sites';
 import { BAKE_BREAD, GRIND_WHEAT } from '../src/work';
-import { fitAway, fitGrid, fitStores } from './fit';
+import { NO_STORES } from '../src/stores';
+import { awayStores, fitGrid } from './fit';
 import {
   applySawmill,
   applyWorkshop,
@@ -99,7 +100,7 @@ describe('mills and bakeries on the map', () => {
 describe('millers and bakers', () => {
   function shopTown(items: Items, staff: Map<number, number>, work: number) {
     let kept = items;
-    const data = (): TownData => ({ zones: shopZones(), jobs: { work }, founded: OLD, staff, items: kept, mixed: true, stores: fitStores(shopZones()) });
+    const data = (): TownData => ({ zones: shopZones(), jobs: { work }, founded: OLD, staff, items: kept, mixed: true, stores: NO_STORES });
     const town: Town = new Town(hall, true, FLAT, () => {}, undefined, {
       onItems: (next) => {
         kept = next.slice();
@@ -159,7 +160,7 @@ describe('millers and bakers', () => {
         flat: () => true,
         door: cellIndex(0, 2),
         mixed: true,
-        stores: fitAway(shopZones()),
+        stores: awayStores(),
       },
       2 * 3600,
     );
@@ -186,7 +187,7 @@ describe('millers and bakers', () => {
         flat: () => true,
         door: cellIndex(0, 2),
         mixed: true,
-        stores: fitAway(shopZones()),
+        stores: awayStores(),
       },
       3 * 3600,
     );

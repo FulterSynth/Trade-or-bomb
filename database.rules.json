@@ -220,6 +220,9 @@
       },
       "storeys": {
         ".read": "auth != null"
+      },
+      "crowd": {
+        ".read": "auth != null"
       }
     },
     "items": {
@@ -421,7 +424,7 @@
         "$hall": {
           ".write": "auth != null && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())",
           "$slot": {
-            ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= 9"
+            ".validate": "$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= 999"
           }
         }
       }

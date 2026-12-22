@@ -43,7 +43,7 @@ import {
   type ZoneGrid,
   zoneIndex,
 } from '../src/zones';
-import { fitAway } from './fit';
+import { awayStores } from './fit';
 
 // Logs of three woods: a tree gives the log of its kind (oak from broadleaf
 // trees, fir from firs, palm from palms), buildings take logs of any wood,
@@ -290,7 +290,7 @@ describe('time away', () => {
         items: null,
         staff: new Map([[at(1003, 505), 1]]),
         // Its sawhorses built (see fit.ts).
-        stores: fitAway(built),
+        stores: awayStores(),
         jobs: { work: 1 },
         people: 4,
         seed: 7,

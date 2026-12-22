@@ -22,7 +22,7 @@ export interface StewardWorkplace {
   yardFull: boolean;
   /** Higher means more urgent within its category (e.g. ripe crops on a farm). */
   urgency: number;
-  /** Workers it takes at most (SLOTS if not given; a bakery with ovens one at each). */
+  /** Workers it takes at most (SLOTS if not given). */
   slots?: number;
 }
 

@@ -9,7 +9,7 @@ import { cellIndex } from '../src/routes';
 import { planSteward } from '../src/steward';
 import { storeIds } from '../src/stores';
 import { BAKERY, FARM_PART, HOME, MILL, ROAD, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
-import { fitAway, fitGrid, fitStores } from './fit';
+import { fitGrid } from './fit';
 
 const HOUR = 3600;
 const T0 = 1_800_000_000_000;
@@ -131,7 +131,7 @@ describe('discrete-event offline simulation with steward', () => {
         grown: new Uint8Array(REACH_CELLS),
         flat: () => true,
         door: cellIndex(0, 2),
-        stores: fitAway(zones, 3, { ids, quotas: new Map() }),
+        stores: { ids, quotas: new Map() },
         mixed: true,
         folk,
         key: hall.key,
@@ -159,7 +159,7 @@ describe('discrete-event offline simulation with steward', () => {
         grown: new Uint8Array(REACH_CELLS),
         flat: () => true,
         door: cellIndex(0, 2),
-        stores: fitAway(zones, 3, { ids, quotas: new Map() }),
+        stores: { ids, quotas: new Map() },
         mixed: true,
         folk,
         key: hall.key,
@@ -210,7 +210,7 @@ describe('discrete-event offline simulation with steward', () => {
       woods: true,
       door: cellIndex(0, 2),
       mixed: true,
-      stores: { ids: new Uint8Array(ZONE_CELLS), quotas: [], ovens: [...(fitStores(zones).ovens ?? [])] },
+      stores: { ids: new Uint8Array(ZONE_CELLS), quotas: [] },
     };
 
     const progress: number[] = [];

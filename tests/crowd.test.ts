@@ -1,10 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { REACH_CELLS } from '../src/gather';
 import { FLOUR, type Items, noItems, setThings, totalOf, WHEAT } from '../src/items';
 import { catchUp } from '../src/offline';
-import { Town, type TownData } from '../src/people';
+import { setCrowd, Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
-import { inputBindsOf, movedInputBinds, NO_STORES, outBindsOf, setOutBindsInMap, slotsOf, applyInputBind } from '../src/stores';
+import { inputBindsOf, movedInputBinds, NO_STORES, outBindsOf, setOutBindsInMap, applyInputBind } from '../src/stores';
 import { GRIND_WHEAT } from '../src/work';
 import {
   applyFarm,
@@ -20,15 +20,13 @@ import {
   MILL,
   modernized,
   PORT,
-  SAWMILL,
   workAnchor,
   type ZoneGrid,
   zoneIndex,
 } from '../src/zones';
 
-// A working building stands empty until its player builds work places in
-// it: nobody works there till then, and as many work there as there are
-// work places. The old ones of a fixed size are made of any size first.
+// Any number of people work in a working building, whatever its size. The
+// old ones of a fixed size are made of any size to have their doors moved.
 
 const hall = { key: '27_13', col: 1000, row: 500 };
 const T0 = 1_800_000_000_000;
@@ -44,42 +42,21 @@ function lying(kind: number, n: number, dc: number, dr: number): Items {
   return items;
 }
 
-describe('an empty working building', () => {
-  it('takes no workers, whatever it is, until work places are built in it', () => {
-    const kinds = ['mill', 'bakery', 'farm', 'port'] as const;
-    for (const kind of kinds) {
-      const zones = applyWork(null, hall, kind === 'port' ? 997 : 1003, 501, 2, 2, kind === 'port' ? 1 : 2, kind === 'port' ? shore : FLAT, kind)!;
-      const [b] = layoutOf(zones).buildings;
-      expect(slotsOf({ ...b, planned: false }, NO_STORES)).toBe(0);
-    }
-    const saw = applySawmill(null, hall, 1003, 501, FLAT)!;
-    saw[at(1003, 501)] = SAWMILL;
-    const [sawmill] = layoutOf(saw).buildings;
-    expect(slotsOf(sawmill, NO_STORES)).toBe(0);
-    expect(slotsOf(sawmill, { yards: new Map([[sawmill.anchor, 0b11]]) })).toBe(2);
-    // The old ones of a fixed size have none built in them.
-    const old = applyWorkshop(null, hall, 1003, 501, FLAT, 'mill')!;
-    old[at(1003, 501)] = MILL;
-    const [mill] = layoutOf(old).buildings;
-    expect(isOldWork(mill)).toBe(true);
-    expect(slotsOf(mill, { ovens: new Map([[mill.anchor, 0b1111]]) })).toBe(0);
-  });
+describe('a working building', () => {
+  afterEach(() => setCrowd(null));
 
-  it('nobody grinds in a mill with no millstones, however many are wanted there; one miller at each once built', () => {
-    const zones = applyWork(null, hall, 1003, 501, 2, 2, 2, FLAT, 'mill')!;
-    zones[at(1003, 501)] = workAnchor('mill', true, 2);
-    const anchor = at(1003, 501);
-    const live = (ovens: number) => {
-      let kept = lying(WHEAT, 6, -6, 4);
-      const data = (): TownData => ({
-        zones,
-        jobs: { work: 3 },
-        founded: OLD,
-        staff: new Map([[anchor, 3]]),
-        items: kept,
-        mixed: true,
-        stores: { ...NO_STORES, ovens: new Map(ovens ? [[anchor, ovens]] : []) },
-      });
+  const zones = () => {
+    const out = applyWork(null, hall, 1003, 501, 2, 2, 2, FLAT, 'mill')!;
+    out[at(1003, 501)] = workAnchor('mill', true, 2);
+    return out;
+  };
+  const anchor = at(1003, 501);
+
+  it('takes as many workers as its player wants, with nothing built in it first', () => {
+    const live = (want: number, people: number) => {
+      setCrowd(people);
+      let kept = lying(WHEAT, 27, -6, 4);
+      const data = (): TownData => ({ zones: zones(), jobs: { work: people }, founded: OLD, staff: new Map([[anchor, want]]), items: kept, mixed: true, stores: NO_STORES });
       const town = new Town(hall, true, FLAT, () => {}, undefined, { onItems: (next) => (kept = next.slice()) });
       town.sync(data(), 0);
       let now = T0;
@@ -88,37 +65,40 @@ describe('an empty working building', () => {
         town.advance((now += 100));
         most = Math.max(most, town.workersAt(anchor));
       }
-      return { most, flour: totalOf(kept, FLOUR), post: town.view(now).posts.find((p) => p.anchor === anchor)! };
+      return { most, flour: totalOf(kept, FLOUR), want: town.view(now).posts.find((p) => p.anchor === anchor)!.want };
     };
-    const empty = live(0);
-    expect(empty.most).toBe(0);
-    expect(empty.flour).toBe(0);
-    expect(empty.post.want).toBe(0);
-    // Two millstones: two millers, no more, though three are wanted.
-    const two = live(0b11);
-    expect(two.most).toBe(2);
-    expect(two.post.want).toBe(2);
-    expect(two.flour).toBeGreaterThanOrEqual(2);
-    // And so while nobody watches.
-    const away = catchUp(
-      {
-        zones,
-        felled: null,
-        items: lying(WHEAT, 6, -6, 4),
-        staff: new Map([[anchor, 3]]),
-        jobs: { work: 3 },
-        people: 4,
-        seed: 7,
-        grown: new Uint8Array(REACH_CELLS),
-        flat: () => true,
-        door: cellIndex(0, 2),
-        mixed: true,
-        stores: { ids: new Uint8Array(1089), quotas: new Map() },
-      },
-      3600,
-    );
-    expect(totalOf(away.items, FLOUR)).toBe(0);
-    expect(totalOf(away.items, WHEAT)).toBe(6);
+    expect(live(0, 14)).toEqual({ most: 0, flour: 0, want: 0 });
+    const crowd = live(14, 14);
+    expect(crowd.want).toBe(14);
+    expect(crowd.most).toBe(14);
+    expect(crowd.flour).toBeGreaterThan(9);
+  });
+
+  it('so while nobody watches: more workers, more done', () => {
+    const away = (staff: number) =>
+      totalOf(
+        catchUp(
+          {
+            zones: zones(),
+            felled: null,
+            items: lying(WHEAT, 27, -6, 4),
+            staff: new Map([[anchor, staff]]),
+            jobs: { work: 14 },
+            people: 14,
+            seed: 7,
+            grown: new Uint8Array(REACH_CELLS),
+            flat: () => true,
+            door: cellIndex(0, 2),
+            mixed: true,
+            stores: { ids: new Uint8Array(1089), quotas: new Map() },
+          },
+          GRIND_WHEAT + 60,
+        ).items,
+        FLOUR,
+      );
+    expect(away(0)).toBe(0);
+    expect(away(1)).toBeLessThanOrEqual(2);
+    expect(away(14)).toBeGreaterThan(9);
   });
 });
 

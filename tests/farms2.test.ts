@@ -5,7 +5,7 @@ import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { planSites, siteChanges } from '../src/sites';
-import { decodeStores, slotsOf } from '../src/stores';
+import { decodeStores } from '../src/stores';
 import {
   applyFields,
   applyRoads,
@@ -26,8 +26,8 @@ import {
   zoneIndex,
 } from '../src/zones';
 
-// Fields tied to the farm they were marked from, work places inside every
-// working building, and road and homes pulled down by builders.
+// Fields tied to the farm they were marked from, and road and homes pulled
+// down by builders.
 
 const hall = { key: '27_13', col: 1000, row: 500 };
 const T0 = 1_800_000_000_000;
@@ -75,18 +75,6 @@ describe('fields tied to their farm', () => {
     const sites = planSites(after, layoutOf(after), 0, () => false, () => 0, 1, [], null, ties);
     expect(sites.filter((s) => s.kind === 'field').map((s) => [s.anchor, s.farm])).toEqual([[at(990, 510), farm.anchor]]);
     expect(planSites(after, layoutOf(after), 0, () => false, () => 0, 1).filter((s) => s.kind === 'field')).toEqual([]);
-  });
-});
-
-describe('work places inside every working building', () => {
-  it('set how many work there: threshing floors, fishing places and sawhorses', () => {
-    const zones = applyWork(null, hall, 1003, 501, 3, 2, 2, FLAT, 'farm')!;
-    zones[at(1003, 501)] += 4;
-    const [farm] = layoutOf(zones).buildings;
-    // Empty until work places are built in it: nobody works there.
-    expect(slotsOf(farm, {})).toBe(0);
-    expect(slotsOf(farm, { yards: new Map([[farm.anchor, 0b10101]]) })).toBe(3);
-    expect(slotsOf(farm, { yards: new Map([[farm.anchor, 0b111111]]) })).toBe(6);
   });
 });
 

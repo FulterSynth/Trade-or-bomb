@@ -25,12 +25,6 @@ import {
   drawRoads,
   drawSawmills,
   drawWorkshops,
-  drawRound,
-  drawHomesteads,
-  drawHints,
-  type HomesteadSpot,
-  roundCentres,
-  type RoundSpot,
   drawWorkshopEffects,
   drawSpotEffects,
   type SpotEffect,
@@ -59,6 +53,7 @@ import {
   type SawmillSpot,
   type WorkshopEffectSpot,
   type WorkshopSpot,
+  workCell,
   SOWN,
   TILLED,
   TO_SOW,
@@ -68,14 +63,10 @@ import {
 } from './art';
 import { builtStoreys } from './storeys';
 import { GROUND_STACK, type Items, itemSpot, looseSpot, PILE, STACK, STORE_STACK } from './items';
-import { SITE_GROUND, STORE_GROUND, WORK_GROUND } from './stock';
-import { baseMasks, hasInside, modsBuilt, outsideCells, outsideOf, pensOf, ringOf, spotPoints } from './stores';
-import { drawMods, type ModSpot } from './mod-art';
-import { MOD_RING } from './mods';
-import { homesteadAt } from './homestead';
+import { SITE_GROUND, STORE_GROUND } from './stock';
 import { Camera, type FlatView } from './camera';
-import { CROP_KIND, emptySolids, worldCell, type Solids, type SolidProp } from './world3d';
-import { boxOf, doorAlong, frontOf, HALL_BOX, placeDoors, type Point } from './buildings';
+import { CROP_KIND, emptySolids, type Solids } from './world3d';
+import { boxOf, doorAlong, HALL_BOX, placeDoors, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
 import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
 import {
@@ -96,7 +87,7 @@ import type { Cell } from './grid';
 import { LandMask } from './land';
 import { JEEP_SIZE, SEATS } from './jeep';
 import { PERSON_RADIUS, type TownView } from './people';
-import { cellAt, cellIndex, doorSide, type Side } from './routes';
+import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
 import { MAX_TREES, type Tree, treeCount, treesOn, woodCover } from './trees';
 import { type Rock, rockCount, rocksOn } from './rocks';
@@ -160,14 +151,6 @@ export interface HallDraw {
   cut?: Uint8Array | null;
   /** Which warehouse each cell of its warehouse ground belongs to (0: none), so warehouses side by side show apart. */
   stores?: Uint8Array | null;
-  /** The ovens of its bakeries of any size, by north-west cell (see StoreData.ovens). */
-  ovens?: Map<number, number> | null;
-  /** The work places of its farms, piers and sawmills (see workSpotsOf in stores.ts). */
-  yards?: Map<number, number> | null;
-  /** What its working buildings built right round them (see StoreData.outside). */
-  outside?: Map<number, number> | null;
-  /** What modification stands at each work place of its working buildings (see StoreData.mods). */
-  mods?: Map<number, string> | null;
   /** The windows its player set in its buildings, by north-west cell (see windows.ts). */
   windows?: Map<number, string> | null;
   /** The storeys of its homes, by north-west cell (see storeys.ts). */
@@ -248,17 +231,12 @@ export interface Scene {
   reach: CellRect | null;
   /** How much wheat the land there would give, per cell, while fields are marked or sown: sheaves a cell, and fertility (1: ordinary). */
   fertility?: { col: number; row: number; sheaves: number; value: number }[] | null;
-  /** Where a working building works (shown on request): its cells, its colour, and the building itself. */
-  /** Where a building works, with `links`: a line from it to each patch of its cells (a farm to its fields). */
+  /** Where a building works: its cells, its colour, and the building itself; with `links`: a line from it to each patch of its cells (a farm to its fields). */
   area: {
     cells: { col: number; row: number }[];
     color: string;
     building: { col: number; row: number; w: number; h: number };
     links?: boolean;
-    /** While building in a working building: the cells where a tap builds something now. */
-    hints?: { col: number; row: number }[];
-    /** And what would stand round it after a tap on the cell under the pointer, drawn see-through (see RoundSpot). */
-    preview?: { kind: string; spots: number; pens: number; water: number; material: number; shore?: number };
   } | null;
   /** Logistics links, warehouse badges, and building marks shown on selection, while binding, or in logistics mode. */
   logistics?: LogisticsOverlay | null;
@@ -716,7 +694,6 @@ export class MapRenderer {
       sol.works = [];
       sol.things = [];
       sol.sites = [];
-      sol.yards = [];
       sol.busy = new Set();
       sol.clear = new Set();
       sol.open = !scene.roofs;
@@ -1424,41 +1401,6 @@ export class MapRenderer {
     else overgrow(ground, boxes, stage, zoom, scale);
   }
 
-  /**
-   * What a working building built inside and round it (see mods.ts), as it
-   * stands in 3D: each place's character and cell, and (in Solids.busy)
-   * which of them someone works at now.
-   */
-  private propsOf(hall: HallDraw, view: TownView | null, b: Building, key: string, stores: Parameters<typeof modsBuilt>[1]): SolidProp[] {
-    if (b.planned || !hasInside(b)) return [];
-    const out: SolidProp[] = [];
-    const ring = ringOf(b.w, b.h);
-    const text = hall.mods?.get(b.anchor) ?? '';
-    const busy = view?.posts.find((q) => q.anchor === b.anchor)?.busy ?? 0;
-    let next = 0;
-    for (const m of modsBuilt(b, stores)) {
-      const id = text[m.outside ? MOD_RING + m.k : m.k];
-      const [c, r] = m.outside ? ring[m.k] : [m.k % b.w, Math.floor(m.k / b.w)];
-      const water = m.outside && this.land.byte(hall.col + b.dc + c, hall.row + b.dr + r) % CODES === 0;
-      let on = false;
-      for (let n = 0; n < m.mod.workers; n++) on = ((busy >> next++) & 1) === 1 || on;
-      if (on) this.solids.busy.add(`${key}#${out.length}`);
-      // Nor through what was built out of doors.
-      if (m.outside) this.solids.clear.add(worldCell(hall.col + b.dc + c, hall.row + b.dr + r));
-      out.push({ id: !id || id === '0' ? (m.outside ? 'out' : 'in') : id, c, r, outside: m.outside, water });
-    }
-    // A farm's animal pens round it.
-    if (b.kind === 'farm') {
-      const { pens } = outsideOf(b, { outside: hall.outside ?? undefined });
-      ring.forEach(([c, r], k) => {
-        if (!(pens & (1 << k))) return;
-        out.push({ id: 'pen', c, r, outside: true, water: false });
-        this.solids.clear.add(worldCell(hall.col + b.dc + c, hall.row + b.dr + r));
-      });
-    }
-    return out;
-  }
-
   /** What shows of a town in ruins: its zones and buildings but those on a living country's land, and whether its town hall does. */
   private ruinPartsOf(ruin: RuinDraw, living: HallDraw[]): RuinParts {
     const R = TERRITORY_RADIUS;
@@ -1631,7 +1573,7 @@ export class MapRenderer {
       } else if (isField(kind)) {
         const stage = kind === FIELD ? MARKED : kind === FIELD_TILLED ? TILLED : kind === FIELD_TO_SOW ? TO_SOW : kind === FIELD_SOWN ? SOWN : MARKED;
         const sown = kind === FIELD_SOWN && crops;
-        const field = { x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0, plants: sown ? crops.plants[i] : 0 };
+        const field = { x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0, plants: sown ? crops.plants[i] : 0, seed: cellHash(hall.col + dc, hall.row + dr) };
         fields.push(field);
         // In 3D the wheat stands up on its field.
         if (solid) for (const [px, py, k] of plantSpots(field)) this.solids.things.push({ x: hall.col + dc + px, y: hall.row + dr + py, kind: CROP_KIND + k, angle: ((cellHash(hall.col + dc, hall.row + dr) + px * 97) % 7) * 0.9, pile: -1 });
@@ -1684,7 +1626,7 @@ export class MapRenderer {
         if (!onScreen(x, y, 1, 1)) continue;
         let n = 0;
         while (n < STACK && lying[i * STACK + n]) n++;
-        const onStore = grid?.[i] === WAREHOUSE || spots.ground[i] === WORK_GROUND;
+        const onStore = grid?.[i] === WAREHOUSE;
         if (!near) {
           // A block per cell, a band of it per kind (things of a kind lie together).
           for (let k = 0; k < n; ) {
@@ -1696,8 +1638,8 @@ export class MapRenderer {
           }
           continue;
         }
-        // In piles of three where they are kept (a warehouse, a workshop's store); each by itself on open ground and on a building site's cell.
-        const piled = spots.ground[i] === STORE_GROUND || spots.ground[i] === WORK_GROUND;
+        // In piles of three where they are kept (a warehouse); each by itself on open ground and on a building site's cell.
+        const piled = spots.ground[i] === STORE_GROUND;
         const loose = !piled && spots.ground[i] !== SITE_GROUND;
         for (let k = 0; k < n; k++) {
           const at = i * STACK + k;
@@ -1720,134 +1662,11 @@ export class MapRenderer {
     const farms: FarmSpot[] = [];
     const mills: SawmillSpot[] = [];
     const workshops: WorkshopSpot[] = [];
-    const round: RoundSpot[] = [];
-    const homesteads: HomesteadSpot[] = [];
     const built = layoutOf(grid).buildings;
     placeDoors(built, hall.doors);
-    // Homesteads round working buildings (see homestead.ts): their ground, fence and path to the road.
-    if (!ruin && grid) {
-      const taken = new Set(outsideCells(built, { outside: hall.outside ?? undefined }));
-      // Open flat ground with no trees on it (wild ones left standing, or planted).
-      const flat = (i: number) => {
-        const [dc, dr] = cellAt(i);
-        const byte = this.land.byte(hall.col + dc, hall.row + dr);
-        const code = byte % CODES;
-        if (code < 1 || code > 3 || hall.grove?.wood[i]) return false;
-        return treeCount(hall.col + dc, hall.row + dr, byte) <= (hall.felled?.[i] ?? 0);
-      };
-      const px = (i: number): [number, number] => {
-        const [dc, dr] = cellAt(i);
-        return [x0 + dc * zoom, y0 + dr * zoom];
-      };
-      for (const b of built) {
-        if (b.planned || !hasInside(b) || b.kind === 'port' || !onScreen(x0 + (b.dc - 4) * zoom, y0 + (b.dr - 4) * zoom, b.w + 8, b.h + 8)) continue;
-        const h = homesteadAt(b, grid, { outside: hall.outside ?? undefined }, flat, taken);
-        if (!h.path.length && !h.level) continue;
-        const ground = h.cells.filter((i) => !h.own.has(i));
-        // In 3D no tree stands up through a homestead.
-        if (solid) for (const i of h.cells) this.solids.clear.add(worldCell(hall.col + cellAt(i)[0], hall.row + cellAt(i)[1]));
-        const [fx, fy] = frontOf(b);
-        const path: [number, number][] = [];
-        if (h.path.length) {
-          path.push([x0 + fx * zoom, y0 + fy * zoom]);
-          for (const i of h.path) path.push(px(i).map((v) => v + zoom / 2) as [number, number]);
-          const [lx, ly] = px(h.path[h.path.length - 1]);
-          const [rx, ry] = px(h.road);
-          path.push([(lx + rx) / 2 + zoom / 2, (ly + ry) / 2 + zoom / 2]);
-        }
-        // Flowers by the gate on a fine homestead, along the fence on the finest.
-        const gateCell = h.gate ? h.gate[0] : (h.path[0] ?? b.anchor);
-        const [gc, gr] = cellAt(gateCell);
-        const byGate = h.free.slice().sort((a, c) => {
-          const [ac, ar] = cellAt(a);
-          const [cc, cr] = cellAt(c);
-          return Math.hypot(ac - gc, ar - gr) - Math.hypot(cc - gc, cr - gr);
-        });
-        const flowers = h.level >= 3 ? byGate.slice(0, 5) : h.level >= 2 ? byGate.slice(0, 2) : [];
-        // Where nothing is free round it, flowers line the path's start instead.
-        const beds: [number, number][] = [];
-        const want = h.level >= 3 ? 5 : h.level >= 2 ? 2 : 0;
-        for (let k = 0; k + 1 < path.length && flowers.length + beds.length < want; k++) {
-          const [ax, ay] = path[k];
-          const [bx, by] = path[k + 1];
-          const len = Math.hypot(bx - ax, by - ay) || 1;
-          const [nx, ny] = [-(by - ay) / len, (bx - ax) / len];
-          for (const t of [0.35, 0.75]) {
-            for (const sgn of [1, -1]) {
-              if (flowers.length + beds.length >= want) break;
-              beds.push([ax + (bx - ax) * t + sgn * nx * 0.3 * zoom, ay + (by - ay) * t + sgn * ny * 0.3 * zoom]);
-            }
-          }
-        }
-        let bench: [number, number, number] | null = null;
-        if (h.level >= 3) {
-          const side = b.door ?? 2;
-          // Beside the path, clear of it.
-          const [pc, pr] = h.path.length ? cellAt(h.path[0]) : [fx - 0.5, fy - 0.5];
-          const out: [number, number] = [[0, -0.22], [0.22, 0], [0, 0.22], [-0.22, 0]][side] as [number, number];
-          const bx = (side % 2 ? fx : pc + 0.5 + 0.6) + out[0];
-          const by = (side % 2 ? pr + 0.5 + 0.6 : fy) + out[1];
-          const at = cellIndex(Math.floor(bx), Math.floor(by));
-          if (at >= 0 && !h.own.has(at) && (h.cells.includes(at) || (grid[at] === 0 && flat(at) && !taken.has(at)))) bench = [x0 + bx * zoom, y0 + by * zoom, side];
-        }
-        if (solid) {
-          // Its fence, gate, flowers and bench stand up in 3D (cells from the hall's middle).
-          const at = (i: number) => cellAt(i);
-          const back = ([x, y]: [number, number]): [number, number] => [(x - x0) / zoom, (y - y0) / zoom];
-          this.solids.yards.push({
-            key: `${hall.key}/${b.anchor}`,
-            col: hall.col,
-            row: hall.row,
-            fence: h.fence.map(([i, side]) => [...at(i), side] as [number, number, number]),
-            gate: h.gate ? ([...at(h.gate[0]), h.gate[1]] as [number, number, number]) : null,
-            level: h.level,
-            flowers: flowers.map(at),
-            beds: beds.map(back),
-            bench: bench ? ([...back([bench[0], bench[1]]), bench[2]] as [number, number, number]) : null,
-            seed: cellHash(hall.col + b.dc, hall.row + b.dr) % 1000,
-          });
-        }
-        homesteads.push({
-          ground: ground.map(px),
-          fence: h.fence.map(([i, side]) => [...px(i), side] as [number, number, number]),
-          gate: h.gate ? ([...px(h.gate[0]), h.gate[1]] as [number, number, number]) : null,
-          path,
-          level: h.level,
-          flowers: flowers.map(px),
-          beds,
-          bench,
-          seed: cellHash(hall.col + b.dc, hall.row + b.dr) % 1000,
-        });
-      }
-    }
-    const modSpots: ModSpot[] = [];
-    const modStores = { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined, outside: hall.outside ?? undefined, mods: hall.mods ?? undefined };
     for (const b of built) {
       const x = x0 + b.dc * zoom;
       const y = y0 + b.dr * zoom;
-      // Its work places of the first kind are drawn with it; the rest of its modifications (see mods.ts) apart.
-      const base = hasInside(b) && !b.planned && !(ruin && decay >= RUINS) ? baseMasks(b, modStores) : null;
-      if (base?.more.length && onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) {
-        const ring = ringOf(b.w, b.h);
-        for (const m of base.more) {
-          // Out of doors they stand in 3D.
-          if (solid && m.outside) continue;
-          const [c, r] = m.outside ? ring[m.k] : [m.k % b.w, Math.floor(m.k / b.w)];
-          const water = m.outside && this.land.byte(hall.col + b.dc + c, hall.row + b.dr + r) % CODES === 0;
-          modSpots.push({ x: x + (c + 0.5) * zoom, y: y + (r + 0.5) * zoom, kind: b.kind, id: (hall.mods?.get(b.anchor) ?? '')[m.outside ? MOD_RING + m.k : m.k], outside: m.outside, water });
-        }
-      }
-      // What it built round it, outside its walls (see outsideOf in stores.ts).
-      if (!solid && hall.outside?.size && !(ruin && decay >= RUINS) && onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) {
-        const { pens } = outsideOf(b, { outside: hall.outside });
-        const spots = base ? base.outside : 0;
-        if (spots | pens) {
-          let water = 0;
-          if (b.kind === 'port') ringOf(b.w, b.h).forEach(([c, r], k) => (water |= this.land.byte(hall.col + b.dc + c, hall.row + b.dr + r) % CODES === 0 ? 1 << k : 0));
-          const material = hall.looks && b.anchor < hall.looks.length ? hall.looks[b.anchor] : 0;
-          round.push({ x, y, w: b.w, h: b.h, kind: b.kind, spots, pens, water, material, shore: b.shore });
-        }
-      }
       if (b.kind === 'shop' || !onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) continue;
       // Of a town in ruins only what was built stands, and at last only its remains.
       if (ruin && b.planned) continue;
@@ -1863,10 +1682,9 @@ export class MapRenderer {
           const biome = this.land.byte(col, row) % CODES;
           this.solids.homes.push({ key, col, row, w: b.w, h: b.h, look: homeLook({ wood: b.wood ?? 0, material, biome }), snowy: biome === TUNDRA, door: b.entry ?? 2, seed: cellHash(col, row), windows, stage });
         } else {
-          const props = !ruin || decay < RUINS ? this.propsOf(hall, view, b, key, modStores) : [];
-          // An old mill's sails turn, an old bakery's chimney smokes, while someone works there.
-          if (!ruin && b.door === undefined && view?.posts.some((q) => q.anchor === b.anchor && q.working)) this.solids.busy.add(`${key}#old`);
-          this.solids.works.push({ key, kind: b.kind, col, row, w: b.w, h: b.h, progress, material, door: doorOf(b) ?? b.door ?? 2, shore: b.shore, old: b.door === undefined, windows, stage, props });
+          // A mill's sails turn, a bakery's chimney smokes, while someone works there.
+          if (!ruin && view?.posts.some((q) => q.anchor === b.anchor && q.working)) this.solids.busy.add(key);
+          this.solids.works.push({ key, kind: b.kind, col, row, w: b.w, h: b.h, progress, material, door: doorOf(b) ?? b.door ?? 2, shore: b.shore, old: b.door === undefined, windows, stage });
         }
         // Roofs off, the flat map shows the insides (beds, work places) between the 3D walls.
         if (!open || (ruin && decay >= RUINS)) continue;
@@ -1874,18 +1692,9 @@ export class MapRenderer {
       if (ruin && decay >= RUINS) continue;
       if (!onScreen(x, y, b.w, b.h)) continue;
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row), storeys: builtStoreys(hall.storeys, b.anchor), floor: this.floor?.hall === hall.key && this.floor.anchor === b.anchor ? this.floor.floor : undefined });
-      else if (b.kind === 'farm') {
-        // A farm of any size: its threshing floors and its animal pens.
-        const spots = base ? base.inside : 0;
-        const pens = !b.planned ? pensOf(b, hall.ovens) : 0;
-        farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos, spots, pens });
-      } else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material, spots: base ? base.inside : 0 });
-      else {
-        // A mill's millstones and a bakery's ovens, or a pier's fishing places.
-        const ovens = (b.kind === 'bakery' || b.kind === 'mill') && doorOf(b) !== undefined && base ? base.inside : 0;
-        const pier = b.kind === 'port' && base ? base.inside : 0;
-        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos, yard: 0, ovens, spots: pier });
-      }
+      else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos });
+      else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material });
+      else workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos });
     }
     const sites: HomeSiteSpot[] = [];
     for (const site of view?.homeSites ?? []) {
@@ -1898,7 +1707,6 @@ export class MapRenderer {
     }
     // The roads of a town in ruins wear away.
     drawRoads(this.ctx, roads, planned, zoom, scale, !ruin ? 1 : decay >= RUINS ? 0.4 : decay >= 4 ? 0.7 : 1);
-    drawHomesteads(this.ctx, homesteads, zoom, scale, !solid);
     drawZone(this.ctx, 1, plots[1], [], zoom, scale, open);
     const solidShops = solid && !ruin;
     if (solidShops) for (const c of shops) this.solids.shops.push({ col: c.col, row: c.row, seed: cellHash(c.col, c.row) });
@@ -1915,8 +1723,6 @@ export class MapRenderer {
     drawSawmills(this.ctx, mills, zoom, scale, open);
     // Living towns draw mill sails and bakery chimney smoke on the animated top layer (ruins keep static weathered sails).
     drawWorkshops(this.ctx, workshops, zoom, scale, open, 0, ruin, !ruin);
-    drawRound(this.ctx, round, zoom, scale, open, ruin);
-    drawMods(this.ctx, modSpots, zoom, scale, open);
     drawUnbuild(this.ctx, doomed, zoom, scale);
   }
 
@@ -2027,12 +1833,6 @@ export class MapRenderer {
   private drawArea(area: NonNullable<Scene['area']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
     const cells = area.cells.map((c) => ({ x: near(c.col), y: Y(c.row), col: c.col, row: c.row }));
     const b = area.building;
-    if (area.hints?.length) drawHints(this.ctx, area.hints.map((c) => ({ x: near(c.col), y: Y(c.row) })), zoom, scale, area.color);
-    if (area.preview) {
-      this.ctx.globalAlpha = 0.6;
-      drawRound(this.ctx, [{ x: near(b.col), y: Y(b.row), w: b.w, h: b.h, ...area.preview }], zoom, scale, true, true);
-      this.ctx.globalAlpha = 1;
-    }
     drawArea(this.ctx, cells, { x: near(b.col), y: Y(b.row), w: b.w, h: b.h }, zoom, scale, area.color, area.links);
   }
 
@@ -2064,50 +1864,26 @@ export class MapRenderer {
         const x = x0 + b.dc * zoom;
         const y = y0 + b.dr * zoom;
         if (x + (b.w + 2) * zoom < 0 || y + (b.h + 2) * zoom < 0 || x - zoom > width || y - zoom > height) continue;
-        const post = view?.posts.find((q) => q.anchor === b.anchor);
-        const busy = post?.busy ?? 0;
-        if (b.kind === 'farm' || b.kind === 'sawmill' || (b.kind === 'port' && b.door === undefined && hasInside(b))) {
-          // Flails, saws and floats at work places: still unless someone works there.
-          const stores = { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined, outside: hall.outside ?? undefined, mods: hall.mods ?? undefined };
-          if (!hasInside(b)) continue;
-          spotPoints(b, stores).forEach((p, k) => {
-            // Under the roof nobody's work shows (a pier's deck is open to the sky).
-            if (!p.outside && !open && b.kind !== 'port') return;
-            const on = (busy >> k) & 1;
-            if (on) this.animating = true;
-            const water = b.kind === 'port' && p.outside && this.land.byte(hall.col + b.dc + Math.floor(p.x), hall.row + b.dr + Math.floor(p.y)) % CODES === 0;
-            effects.push({ x: x + p.x * zoom, y: y + p.y * zoom, kind: b.kind, water, shore: b.shore ?? 0, busy: !!on, phase: ((cellHash(hall.col + b.dc + k, hall.row + b.dr) % 1000) / 1000) * 7 });
-          });
+        if (b.kind === 'farm' || b.kind === 'sawmill' || b.kind === 'port') {
+          // The flail, the saw and the float at its work place: still unless someone works there. Under the roof nothing shows (a pier's deck is open to the sky).
+          if (!open && b.kind !== 'port') continue;
+          const busy = active.has(b.anchor);
+          if (busy) this.animating = true;
+          const [c, r] = workCell(b.w, b.h);
+          effects.push({ x: x + (c + 0.5) * zoom, y: y + (r + 0.5) * zoom, kind: b.kind, shore: b.shore ?? 2, busy, phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * 7 });
           continue;
         }
         if (b.kind !== 'mill' && b.kind !== 'bakery') continue;
         const working = active.has(b.anchor);
         if (working) this.animating = true;
-        let yard = 0;
-        const ground = view?.things.ground;
         const door = doorOf(b);
-        if (door !== undefined && ground) b.cells.forEach((i, k) => (yard |= ground[i] === WORK_GROUND ? 1 << k : 0));
-        // Its millstones and ovens of the first kind (see baseMasks), and whether someone works at each: inside first, then round it.
-        const stores = { yards: hall.yards ?? undefined, ovens: hall.ovens ?? undefined, outside: hall.outside ?? undefined, mods: hall.mods ?? undefined };
-        const base = baseMasks(b, stores);
-        let next = 0;
-        let baseBusy = 0;
-        let bit = 0;
-        for (const m of modsBuilt(b, stores)) {
-          let on = false;
-          for (let n = 0; n < m.mod.workers; n++) on = on || ((busy >> next++) & 1) === 1;
-          const mine = m.outside ? base.outside & (1 << m.k) : base.inside & (1 << m.k);
-          if (!mine) continue;
-          if (on) baseBusy |= 1 << bit;
-          bit++;
-        }
         spots.push({
           x,
           y,
           kind: b.kind,
           working,
           phase: ((cellHash(hall.col + b.dc, hall.row + b.dr) % 1000) / 1000) * Math.PI * 2,
-          ...(door !== undefined ? { w: b.w, h: b.h, door, yard, ovens: base.inside, round: roundCentres(x, y, b.w, b.h, base.outside, zoom), busy: baseBusy } : {}),
+          ...(door !== undefined ? { w: b.w, h: b.h, door } : {}),
         });
       }
     }

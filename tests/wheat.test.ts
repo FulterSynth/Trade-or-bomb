@@ -5,10 +5,10 @@ import { kindOn, LOG, SEED, STORE_STACK, thingsOn, WHEAT } from '../src/items';
 import { Town, type TownData } from '../src/people';
 import { cellAt } from '../src/routes';
 import { Stock } from '../src/stock';
-import { decodeStores, encodeStoreCells, newStoreId, storeCells, storeIds } from '../src/stores';
+import { NO_STORES, decodeStores, encodeStoreCells, newStoreId, storeCells, storeIds } from '../src/stores';
 import { wildWheat } from '../src/trees';
 import { applyFarm, applyFields, applySow, farmWorked, FIELD_SOWN, FIELD_TILLED, FIELD_TO_SOW, WAREHOUSE, ZONE_CELLS, zoneCount, type ZoneGrid, zoneIndex } from '../src/zones';
-import { fitGrid, fitStores } from './fit';
+import { fitGrid } from './fit';
 
 const rowAt = (lat: number) => Math.floor((90 - lat) / CELL_DEG);
 const colAt = (lon: number) => Math.floor((lon + 180) / CELL_DEG);
@@ -128,7 +128,7 @@ describe('wheat', () => {
     expect(zoneCount(zones, FIELD_TO_SOW)).toBe(2);
     // Made of any size with threshing floors built in it (see fit.ts).
     const state = { zones: fitGrid(zones) };
-    const data = (): TownData => ({ zones: state.zones, jobs: { work: 2 }, founded: OLD, staff: new Map([[farm, 2]]), items: null, stores: fitStores(state.zones) });
+    const data = (): TownData => ({ zones: state.zones, jobs: { work: 2 }, founded: OLD, staff: new Map([[farm, 2]]), items: null, stores: NO_STORES });
     const town: Town = new Town(hall, true, code, (changes) => {
       const next = state.zones.slice();
       for (const { index, from, to } of changes) {

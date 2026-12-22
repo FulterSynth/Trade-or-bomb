@@ -8,7 +8,8 @@ import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { treeKindOf, woodOfTree } from '../src/trees';
 import { applySawmill, applyZones, RESIDENTIAL, SAWMILL, sawReach, layoutOf, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
-import { fitAway, fitStores } from './fit';
+import { NO_STORES } from '../src/stores';
+import { awayStores } from './fit';
 
 // Forestry: a sawmill's foresters dig saplings under wild trees (which stand
 // on), plant them on open ground round the sawmill, and once a planted tree
@@ -140,7 +141,7 @@ describe('foresters', () => {
       felled: state.felled,
       staff: new Map([[MILL, 1]]),
       // Its sawhorses built (see fit.ts).
-      stores: fitStores(state.zones),
+      stores: NO_STORES,
       items: noItems(),
       woods: true,
       grove,
@@ -236,7 +237,7 @@ describe('foresters while nobody watches', () => {
         felled: null,
         items: null,
         staff: new Map([[MILL, 1]]),
-        stores: fitAway(millZones()),
+        stores: awayStores(),
         jobs: { work: 1 },
         people: 4,
         seed: 7,
@@ -287,7 +288,7 @@ describe('foresters while nobody watches', () => {
         felled: null,
         items,
         staff: new Map([[MILL, 1]]),
-        stores: fitAway(millZones()),
+        stores: awayStores(),
         jobs: { work: 1 },
         people: 4,
         seed: 7,

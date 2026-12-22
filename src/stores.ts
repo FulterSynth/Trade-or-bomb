@@ -1,10 +1,9 @@
 import { TERRITORY_R2 } from './config';
 import { KNOWN_ITEMS, STORE_STACK } from './items';
 import { cellAt, cellIndex } from './routes';
-import { type Mod, MOD_RING, modOf, readMods, speedFrom } from './mods';
 import { readWindows } from './windows';
 import { readStoreys } from './storeys';
-import { MAX_SLOTS, WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Warehouses. The zones say which cells are warehouse ground; which
 // warehouse each of them belongs to is stored apart (stores/<uid>/<hall
@@ -38,20 +37,6 @@ export interface StoreData {
   /** Working buildings tied to warehouses: north-west cell → warehouse (plus encoded input ties and multi-link corner stream). */
   binds: Map<number, number>;
   /**
-   * The cells of each mill or bakery of any size (by its north-west cell)
-   * marked for what it makes: a mask, bit r × w + c for its cell c across
-   * and r down (stores/.../w/a<cell>; see yardCells in stock.ts).
-   */
-  yards?: Map<number, number>;
-  /**
-   * The ovens of each bakery of any size, and the millstones of each mill of
-   * any size (by its north-west cell): a mask of its cells as for yards
-   * (stores/.../o/a<cell>). A worker bakes or grinds at each, so it takes as
-   * many workers as it has of them; one with none takes nobody. A farm of
-   * any size keeps its animal pens in the same mask.
-   */
-  ovens?: Map<number, number>;
-  /**
    * Where along its side the door of a working building of any size is (by
    * its north-west cell): in half cells from the west or north end of that
    * side, odd in the middle of a cell, even between two (stores/.../d/a<cell>,
@@ -59,24 +44,13 @@ export interface StoreData {
    */
   doors?: Map<number, number>;
   /**
-   * The farm each field is tied to (field cell → the farm's north-west
-   * cell): the farm it was marked from, wherever it lies in the country
-   * (stores/.../f/a<cell> = the farm's cell + 1; see farmOf in zones.ts).
+   * The working building each cell is marked for (cell → the building's
+   * north-west cell): a field for the farm that works it, wherever it lies
+   * in the country, any other cell for the building whose work zone it is
+   * in (stores/.../f/a<cell> = the building's cell + 1; see farmOf and
+   * markedZone in zones.ts).
    */
   fields?: Map<number, number>;
-  /**
-   * What a working building has built right round it, outside its walls (by
-   * its north-west cell): a mask of the cells round it (see ringOf) for its
-   * work places, plus OUTSIDE_PENS times one for a farm's animal pens
-   * (stores/.../x/a<cell>; see outsideOf).
-   */
-  outside?: Map<number, number>;
-  /**
-   * Which modification stands at each work place of a working building (by
-   * its north-west cell): a character a cell, see mods.ts
-   * (stores/.../v/a<cell>). None: the first kind of each place.
-   */
-  mods?: Map<number, string>;
   /**
    * The windows its player set in a building (by its north-west cell): four
    * digits, on its north, east, south and west walls (stores/.../g/a<cell>;
@@ -89,217 +63,17 @@ export interface StoreData {
    * see storeys.ts).
    */
   storeys?: Map<number, string>;
+  /** Whether what players once built in and round working buildings (OLD_PARTS) is still stored: nothing reads it, and it goes with the next change. */
+  old?: boolean;
 }
 
-export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), yards: new Map(), ovens: new Map(), doors: new Map(), fields: new Map(), outside: new Map(), mods: new Map(), windows: new Map(), storeys: new Map() };
+/** Where stores/<uid>/<hall key>/ kept what was built in and round working buildings, before those had just workers. */
+export const OLD_PARTS = ['w', 'o', 'x', 'v'] as const;
+
+export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), doors: new Map(), fields: new Map(), windows: new Map(), storeys: new Map() };
 
 /** The furthest a door can be along a side, in half cells (the middle of the third cell of a 3-cell side). */
 export const MAX_DOOR_POS = 5;
-
-/** How many cells a mask of a building's cells marks. */
-export function cellCount(mask: number): number {
-  let n = 0;
-  for (let m = mask; m; m &= m - 1) n++;
-  return n;
-}
-
-/** The cells (indices into its cells, row by row) a mask of a building's cells marks. */
-export function maskCells(mask: number): number[] {
-  const out: number[] = [];
-  for (let k = 0; k < 30; k++) if (mask & (1 << k)) out.push(k);
-  return out;
-}
-
-/** Rings already worked out, by size. */
-const rings = new Map<number, [number, number][]>();
-
-/**
- * The cells right round a building of w × h cells, corners too: each as
- * (dc, dr) from its north-west cell, row by row from the north-west corner
- * outside it. Bit k of a mask of the cells round it (see outsideOf) is the
- * k-th of these: 16 at most, round one of 3 × 3.
- */
-export function ringOf(w: number, h: number): [number, number][] {
-  const key = w * 16 + h;
-  let ring = rings.get(key);
-  if (!ring) {
-    ring = [];
-    for (let r = -1; r <= h; r++) for (let c = -1; c <= w; c++) if (r < 0 || c < 0 || r >= h || c >= w) ring.push([c, r]);
-    rings.set(key, ring);
-  }
-  return ring;
-}
-
-/** The bit for one of a farm's animal pens in StoreData.outside: what it is stored times. */
-export const OUTSIDE_PENS = 65536;
-/** The largest value StoreData.outside keeps for one building: every cell round it with a work place and with a pen. */
-export const MAX_OUTSIDE = OUTSIDE_PENS * OUTSIDE_PENS - 1;
-
-/** The two masks of the cells round a building (see ringOf) kept as one value in StoreData.outside: its work places and its pens. */
-export const splitOutside = (value: number): { spots: number; pens: number } => ({ spots: value % OUTSIDE_PENS, pens: Math.floor(value / OUTSIDE_PENS) });
-
-/**
- * What a working building with insides (see hasInside) has built right
- * round it, outside its walls: masks of the cells round it (see ringOf) of
- * its work places, a worker at each, and of a farm's animal pens. Built
- * ones only; nothing for any other.
- */
-export function outsideOf(b: Work, stores: Pick<StoreData, 'outside'> | null | undefined): { spots: number; pens: number } {
-  const value = hasInside(b) && !b.planned ? (stores?.outside?.get(b.anchor) ?? 0) : 0;
-  if (!value) return { spots: 0, pens: 0 };
-  const all = b.w && b.h ? (1 << ringOf(b.w, b.h).length) - 1 : OUTSIDE_PENS - 1;
-  const { spots, pens } = splitOutside(value);
-  return { spots: spots & all, pens: b.kind === 'farm' ? pens & all : 0 };
-}
-
-/** The cells (grid indices) round a building a mask of them marks (see ringOf); off the grid ones left out. */
-export function ringCells(b: { dc: number; dr: number; w: number; h: number }, mask: number): number[] {
-  const out: number[] = [];
-  if (!mask) return out;
-  ringOf(b.w, b.h).forEach(([c, r], k) => {
-    if (!(mask & (1 << k))) return;
-    const i = cellIndex(b.dc + c, b.dr + r);
-    if (i >= 0) out.push(i);
-  });
-  return out;
-}
-
-/** The cells of a country taken by what its working buildings have built round them (see outsideOf): nothing else goes there. */
-export function outsideCells(buildings: readonly (Work & { dc: number; dr: number; w: number; h: number })[], stores: Pick<StoreData, 'outside'> | null | undefined): number[] {
-  const out: number[] = [];
-  if (!stores?.outside?.size) return out;
-  for (const b of buildings) {
-    const { spots, pens } = outsideOf(b, stores);
-    if (spots | pens) out.push(...ringCells(b, spots | pens));
-  }
-  return out;
-}
-
-/** The ovens of a building (a mill's millstones): a bakery or a mill of any size with them marked has its mask, anything else 0. */
-export const ovensOf = (b: { kind: string; anchor: number; door?: number; planned?: boolean }, ovens: Map<number, number> | null | undefined) =>
-  (b.kind === 'bakery' || b.kind === 'mill') && b.door !== undefined ? (ovens?.get(b.anchor) ?? 0) : 0;
-
-/** The animal pens of a farm of any size: its mask (kept with the ovens, see StoreData.ovens), anything else 0. */
-export const pensOf = (b: { kind: string; anchor: number; door?: number }, ovens: Map<number, number> | null | undefined) =>
-  b.kind === 'farm' && b.door !== undefined ? (ovens?.get(b.anchor) ?? 0) : 0;
-
-/** A working building as these need it. */
-type Work = { kind: string; anchor: number; door?: number; free?: boolean; w?: number; h?: number; planned?: boolean };
-
-/**
- * Whether the player builds things inside a working building: a mill, a
- * bakery, a farm or a fishing pier of any size, and a sawmill. Each has its
- * own work places inside (see workSpotsOf), a worker at each.
- */
-export const hasInside = (b: Work) => b.kind === 'sawmill' || (b.door !== undefined && (b.kind === 'mill' || b.kind === 'bakery' || b.kind === 'farm')) || (b.kind === 'port' && b.free === true);
-
-/**
- * Whether a building's work places are kept with the ovens (stores/.../o: a
- * mill's millstones, a bakery's ovens) or apart (stores/.../w, once the
- * store cells of mills and bakeries: a farm's threshing floors, a pier's
- * fishing places, a sawmill's sawhorses).
- */
-export const spotsInOvens = (b: Work) => b.kind === 'mill' || b.kind === 'bakery';
-
-/**
- * Where a working building's workers work inside it, one at each: a mask of
- * its cells (bit r × w + c), 0 with none built or none to build.
- */
-export function workSpotsOf(b: Work, stores: Pick<StoreData, 'ovens' | 'yards'> | null | undefined): number {
-  if (!hasInside(b)) return 0;
-  if (spotsInOvens(b)) return ovensOf(b, stores?.ovens);
-  const all = b.w && b.h ? (1 << (b.w * b.h)) - 1 : MAX_YARD;
-  return (stores?.yards?.get(b.anchor) ?? 0) & all;
-}
-
-type ModStores = Pick<StoreData, 'ovens' | 'yards' | 'outside' | 'mods'>;
-
-/** A modification built in or round a working building: what it is, and its cell (inside: r × w + c; round it: its place in ringOf). */
-export interface BuiltMod {
-  mod: Mod;
-  outside: boolean;
-  /** Its cell: inside, its bit in the building's masks; round it, its bit in the ring's. */
-  k: number;
-}
-
-/** Every modification built in a working building and right round it (see mods.ts): inside first. */
-export function modsBuilt(b: Work, stores: ModStores | null | undefined): BuiltMod[] {
-  const out: BuiltMod[] = [];
-  const text = stores?.mods?.get(b.anchor) ?? '';
-  for (const k of maskCells(workSpotsOf(b, stores))) {
-    const mod = modOf(b.kind, text[k], false);
-    if (mod) out.push({ mod, outside: false, k });
-  }
-  for (const k of maskCells(outsideOf(b, stores).spots)) {
-    const mod = modOf(b.kind, text[MOD_RING + k], true);
-    if (mod) out.push({ mod, outside: true, k });
-  }
-  return out;
-}
-
-/**
- * A working building's work places of the first kind of their place (see
- * MOD_BASE: millstones, ovens, threshing floors, sawhorses, fishing places;
- * out of doors windmills, clay ovens, boats), drawn with the building, and
- * the rest (`more`), drawn apart: masks of its cells and of those round it.
- */
-export function baseMasks(b: Work, stores: ModStores | null | undefined): { inside: number; outside: number; more: BuiltMod[] } {
-  let inside = 0;
-  let outside = 0;
-  const more: BuiltMod[] = [];
-  const text = stores?.mods?.get(b.anchor) ?? '';
-  for (const m of modsBuilt(b, stores)) {
-    const id = text[m.outside ? MOD_RING + m.k : m.k];
-    if (id && id !== '0') more.push(m);
-    else if (m.outside) outside |= 1 << m.k;
-    else inside |= 1 << m.k;
-  }
-  return { inside, outside, more };
-}
-
-/** How many workers a working building's modifications take, inside it (see workSpotsOf) and right round it (see outsideOf): helpers none, some two. */
-export function spotCount(b: Work, stores: ModStores | null | undefined): number {
-  let n = 0;
-  for (const m of modsBuilt(b, stores)) n += m.mod.workers;
-  return n;
-}
-
-/** How fast a working building works, as a share of the usual: from its modifications (see speedFrom in mods.ts); 1 with none. */
-export function speedOf(b: Work, stores: ModStores | null | undefined): number {
-  const built = modsBuilt(b, stores);
-  return built.length ? speedFrom(built.map((m) => m.mod)) : 1;
-}
-
-/**
- * Workers a working building takes at most: as many as its modifications
- * take, inside it or round it (see spotCount). A working building stands
- * empty until its player builds work places in it, and nobody works in it till then.
- */
-export function slotsOf(b: Work, stores: ModStores | null | undefined): number {
-  return Math.min(MAX_SLOTS, spotCount(b, stores));
-}
-
-/**
- * Where each worker of a working building works, in cells from its
- * north-west corner: at each modification inside it first (see
- * workSpotsOf), then at each round it (see outsideOf), `outside` for
- * those; one taking two workers has them either side of it, a helper none.
- */
-export function spotPoints(b: Work & { w: number; h: number }, stores: ModStores | null | undefined): { x: number; y: number; outside: boolean }[] {
-  const out: { x: number; y: number; outside: boolean }[] = [];
-  const ring = ringOf(b.w, b.h);
-  for (const { mod, outside, k } of modsBuilt(b, stores)) {
-    const [c, r] = outside ? ring[k] : [k % b.w, Math.floor(k / b.w)];
-    for (let n = 0; n < mod.workers; n++) {
-      const off = mod.workers > 1 ? (n ? 0.22 : -0.22) : 0;
-      out.push({ x: c + 0.5 + off, y: r + 0.5, outside });
-    }
-  }
-  return out;
-}
-
-/** The largest mask of a mill's or a bakery's cells (3 × 3, see WORK_MAX). */
-export const MAX_YARD = 511;
 
 /** The database key of the tie of a working building (by its north-west cell) to a warehouse. */
 export const bindKey = (anchor: number) => `a${anchor}`;
@@ -617,7 +391,7 @@ const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122
 /** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
 export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
-  const v = value as { cells?: unknown; q?: unknown; b?: unknown; w?: unknown; o?: unknown; d?: unknown; f?: unknown; x?: unknown; v?: unknown; g?: unknown; e?: unknown };
+  const v = value as { cells?: unknown; q?: unknown; b?: unknown; d?: unknown; f?: unknown; g?: unknown; e?: unknown };
   let cells: Uint8Array | null = null;
   if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
     cells = new Uint8Array(ZONE_CELLS);
@@ -659,22 +433,6 @@ export function decodeStores(value: unknown): StoreData {
       binds.set(anchor, id);
     }
   }
-  const yards = new Map<number, number>();
-  if (v.w && typeof v.w === 'object') {
-    for (const [key, mask] of Object.entries(v.w as Record<string, unknown>)) {
-      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
-      if (anchor < 0 || anchor >= ZONE_CELLS || typeof mask !== 'number' || !Number.isInteger(mask) || mask < 1 || mask > MAX_YARD) continue;
-      yards.set(anchor, mask);
-    }
-  }
-  const ovens = new Map<number, number>();
-  if (v.o && typeof v.o === 'object') {
-    for (const [key, mask] of Object.entries(v.o as Record<string, unknown>)) {
-      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
-      if (anchor < 0 || anchor >= ZONE_CELLS || typeof mask !== 'number' || !Number.isInteger(mask) || mask < 1 || mask > MAX_YARD) continue;
-      ovens.set(anchor, mask);
-    }
-  }
   const doors = new Map<number, number>();
   if (v.d && typeof v.d === 'object') {
     for (const [key, pos] of Object.entries(v.d as Record<string, unknown>)) {
@@ -689,23 +447,6 @@ export function decodeStores(value: unknown): StoreData {
       const cell = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
       if (cell < 0 || cell >= ZONE_CELLS || typeof farm !== 'number' || !Number.isInteger(farm) || farm < 1 || farm > ZONE_CELLS) continue;
       fields.set(cell, farm - 1);
-    }
-  }
-  const outside = new Map<number, number>();
-  if (v.x && typeof v.x === 'object') {
-    for (const [key, value] of Object.entries(v.x as Record<string, unknown>)) {
-      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
-      if (anchor < 0 || anchor >= ZONE_CELLS || typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_OUTSIDE) continue;
-      outside.set(anchor, value);
-    }
-  }
-  const mods = new Map<number, string>();
-  if (v.v && typeof v.v === 'object') {
-    for (const [key, text] of Object.entries(v.v as Record<string, unknown>)) {
-      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
-      const read = readMods(text);
-      if (anchor < 0 || anchor >= ZONE_CELLS || !read) continue;
-      mods.set(anchor, read);
     }
   }
   const windows = new Map<number, string>();
@@ -726,7 +467,8 @@ export function decodeStores(value: unknown): StoreData {
       storeys.set(anchor, read);
     }
   }
-  return { cells, quotas, binds, yards, ovens, doors, fields, outside, mods, windows, storeys };
+  const old = OLD_PARTS.some((k) => (value as Record<string, unknown>)[k] !== undefined);
+  return { cells, quotas, binds, doors, fields, windows, storeys, ...(old ? { old } : {}) };
 }
 
 export function encodeStoreCells(ids: Uint8Array): string {

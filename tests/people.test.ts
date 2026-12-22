@@ -51,7 +51,8 @@ import {
   type ZoneGrid,
   zoneIndex,
 } from '../src/zones';
-import { fitGrid, fitStores } from './fit';
+import { NO_STORES } from '../src/stores';
+import { fitGrid } from './fit';
 
 /** People homes have room for. */
 const homeRoomOf = (zones: ZoneGrid | null) => layoutOf(zones).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) : 0), 0);
@@ -106,7 +107,7 @@ function liveTown(
   const state = { zones, done: 0, staff: null as Map<number, number> | null };
   let version = 0;
   // Its working buildings with work places built in them (see fit.ts), and the workers wanted there.
-  const data = (): TownData => ({ zones: state.zones, jobs, founded, items, staff: state.staff, stores: state.zones ? fitStores(state.zones) : null });
+  const data = (): TownData => ({ zones: state.zones, jobs, founded, items, staff: state.staff, stores: state.zones ? NO_STORES : null });
   const town: Town = new Town(hall, true, land, (changes) => {
     const next = state.zones!.slice();
     for (const { index, from, to } of changes) {
@@ -889,7 +890,7 @@ function woodTown(zones: ZoneGrid, jobs: TownData['jobs'], staff: Map<number, nu
   const state = { zones, felled: new Uint8Array(ZONE_CELLS), staff, cut: [] as number[] };
   let version = 0;
   // Its working buildings with work places built in them (see fit.ts).
-  const data = () => ({ zones: state.zones, jobs, founded: OLD, felled: state.felled, staff: state.staff, items: SUPPLIES, stores: fitStores(state.zones) });
+  const data = () => ({ zones: state.zones, jobs, founded: OLD, felled: state.felled, staff: state.staff, items: SUPPLIES, stores: NO_STORES });
   const town: Town = new Town(
     hall,
     true,

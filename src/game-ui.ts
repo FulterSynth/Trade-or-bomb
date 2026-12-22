@@ -45,11 +45,7 @@ import { costOf, givesBack, isDoomed } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, GATHERED, isOut, REACH_CELLS, reachAt, reachOf, SAPLINGS_MARK, UNBUILD } from './gather';
 import { doorNear } from './buildings';
-import { cellCount, hasInside, inputBindsOf, type InputBind, modsBuilt, newStoreId, outBindsOf, outsideCells, outsideOf, ownsInputSlots, ringCells, ringOf, speedOf, spotsInOvens, workSpotsOf, pensOf, quotaCells, sameInputBind, slotsOf, storeCells, storeIds, type StoreData } from './stores';
-import { type Mod, MOD_RING, modFits, modOf, MODS, modsOf, withMod } from './mods';
-import { modPicture } from './mod-art';
-import { homesteadOf, MAX_HOMESTEAD } from './homestead';
-import { doorCells } from './stock';
+import { inputBindsOf, type InputBind, newStoreId, outBindsOf, ownsInputSlots, quotaCells, sameInputBind, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, builtRoads, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
 import { type Hall, type MapLookup, hallAt, inLand, landMask, ownerOf, placementProblem, wrapDx } from './territory';
@@ -103,6 +99,9 @@ import {
   treeMask,
   WAREHOUSE,
   withoutFarm,
+  withTies,
+  zoneTieChanges,
+  markedZone,
   workArea,
   type ZoneGrid,
   zoneAt,
@@ -145,7 +144,7 @@ const ZONE_NAMES = { [RESIDENTIAL]: 'Житлова', [COMMERCIAL]: 'Комер�
 /**
  * Tools besides the zones and road: placing a farm, marking a farm's fields,
  * placing a sawmill, marking warehouse ground, marking fields to sow, and
- * looking at where a working building works.
+ * marking where a working building works.
  */
 const FARM_MODE = 4;
 const FIELD_MODE = 5;
@@ -160,27 +159,8 @@ const PORT_MODE = 13;
 const BIND_OUT_MODE = 14;
 const BIND_IN_MODE = 15;
 const BIND_STORE_MODE = 16;
-/** Marking which cells of a mill or a bakery of any size hold what it makes: a tap on one of its cells marks it, or clears it. */
-const YARD_MODE = 17;
-/** A little fence for the homestead row. */
-const FENCE_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 20V7l2-3 2 3v13M15 20V7l2-3 2 3v13M3 11h18M3 16h18"/></svg>';
-/** What is being built inside a working building (YARD_MODE): its work places (see SPOTS), a farm's animal pens, or where its door is. */
-type Inner = 'spots' | 'pens' | 'door';
-/**
- * The work places of each kind of working building, a worker at each (see
- * workSpotsOf in stores.ts): one and several, what a worker does there, and
- * what a tapped cell becomes.
- */
-const SPOTS: Record<string, { one: string; many: string; note: string; becomes: string; worker: string; workers: string }> = {
-  mill: { one: 'Жорна', many: 'Жорна', note: 'Біля кожних мірошник, над ними вежа з лопатями.', becomes: 'стануть жорна', worker: 'мірошник', workers: 'мірошників' },
-  bakery: { one: 'Піч', many: 'Печі', note: 'Біля кожної пекар, над нею димар.', becomes: 'стане піч', worker: 'пекар', workers: 'пекарів' },
-  farm: { one: 'Тік', many: 'Токи', note: 'Утоптаний майданчик із ціпом: на кожному між роботою в полі молотить снопи один хлібороб.', becomes: 'буде тік', worker: 'хлібороб', workers: 'хліборобів' },
-  port: { one: 'Місце рибалки', many: 'Місця рибалок', note: 'Лава з вудкою й відром на краю пірса чи човен поряд: на кожному рибалить один рибалка.', becomes: 'сяде рибалка', worker: 'рибалка', workers: 'рибалок' },
-  sawmill: { one: 'Козли', many: 'Козли', note: 'Козли з колодою і пилкою: біля кожних один пильщик.', becomes: 'стануть козли', worker: 'пильщик', workers: 'пильщиків' },
-};
-/** Whether work places can be built in a working building: one with insides, or an old one of a fixed size that becomes one first (see modernized in zones.ts). */
-const fitsOut = (b: Building) => hasInside(b) || (!b.planned && isOldWork(b));
+/** Moving the door of a working building of any size: a tap by one of its walls puts it there. */
+const DOOR_MODE = 17;
 /** The sides a door can be on, as the door button says them (in the order of DOORS). */
 const DOOR_SIDES = ['північ', 'схід', 'південь', 'захід'];
 const DOOR_ARROWS = ['↑', '→', '↓', '←'];
@@ -205,15 +185,12 @@ const pickingBind = (mode: Mode) => mode === BIND_OUT_MODE || mode === BIND_IN_M
 const FIELD_COLOR = '#9a6b45';
 const SOW_COLOR = '#4f9e40';
 const STORE_COLOR = '#d9a514';
-/** Animal pens built in a farm, and a door being moved, on the map. */
-const PEN_COLOR = '#8a6a3a';
+/** A door being moved, on the map. */
 const DOOR_COLOR = '#3f7fbf';
 /** A working building of any size in the genitive: "клітинки самого …". */
 const WORK_OF: Partial<Record<string, string>> = { mill: 'млина', bakery: 'пекарні', farm: 'ферми', port: 'пірса', sawmill: 'лісопилки' };
-/** What is built inside a building (see Inner), to name it. */
-const innerName = (b: { kind: string }, marking: Inner) => (marking === 'pens' ? 'Загони для тварин' : marking === 'door' ? 'Вхід' : (SPOTS[b.kind]?.many ?? 'Робочі місця'));
-/** Ovens marked in a bakery, on the map. */
-const OVEN_COLOR = '#d8572a';
+/** Where working buildings work, on the map, by kind. */
+const AREA_COLORS: Partial<Record<Building['kind'], string>> = { farm: FIELD_COLOR, sawmill: '#3f8f3a', mill: '#a8842c', bakery: '#c2571f', port: '#2b6f95' };
 
 /** Jobs in the town hall window, in the order of JOB_COLORS; the first is whoever is left over. */
 const JOBS: { name: string; key: 'transport' | 'build' | 'work' | null; icon: string }[] = [
@@ -289,7 +266,7 @@ const CATEGORIES: { name: string; color: string; ink: string; ring: string; icon
       '<circle cx="7" cy="17.6" r="1.9" fill="currentColor"/><circle cx="17" cy="17.6" r="1.9" fill="currentColor"/>',
   },
   {
-    name: 'Дипломатія',
+    name: 'Політика',
     color: '#ffffff',
     ink: '#18324a',
     ring: '#9aa8b4',
@@ -485,9 +462,6 @@ const SEED_ICON =
   '<ellipse cx="6.8" cy="15.6" rx="3" ry="4.4" transform="rotate(-38 6.8 15.6)"/><ellipse cx="16.8" cy="16" rx="3" ry="4.4" transform="rotate(52 16.8 16)"/></svg>';
 const STONE_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3.5 17.6l2.2-6.4 4.6-4.6 5.6.9 3.9 4.6.7 5.2-3.2 2.4H6.2z"/></svg>';
-/** A fenced pen: rails between posts. */
-const PEN_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5v15M12 5v15M19 5v15M3 9.5h18M3 15h18"/></svg>';
 const WHEAT_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="11.1" y="9" width="1.8" height="13" rx="0.9"/><ellipse cx="12" cy="4.4" rx="1.8" ry="2.6"/>' +
   '<ellipse cx="9.4" cy="8.2" rx="1.6" ry="2.5" transform="rotate(-32 9.4 8.2)"/><ellipse cx="14.6" cy="8.2" rx="1.6" ry="2.5" transform="rotate(32 14.6 8.2)"/>' +
@@ -552,13 +526,8 @@ const TRUCK_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
   '<path d="M4 8h10v8H4z"/><path d="M14 11h3.5l2.5 2.8V16h-6"/><circle cx="7.5" cy="17.5" r="1.6" fill="currentColor"/><circle cx="16.5" cy="17.5" r="1.6" fill="currentColor"/></svg>';
 
-/** A worker in a slot, and an empty slot. */
-/** A small worker, for what a modification gives. */
-const SLOT_PERSON_SMALL = '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true" style="vertical-align:-2px"><circle cx="12" cy="7.5" r="3.6"/><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z"/></svg>';
-const BOLT_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M13.5 2 5 13.5h6l-1.5 8.5L19 10.5h-6z"/></svg>';
+/** A worker. */
 const SLOT_PERSON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="12" cy="7.5" r="3.6"/><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z"/></svg>';
-const SLOT_PLUS =
-  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
 /** What the game UI needs from the map view. */
 export interface MapView {
@@ -724,14 +693,14 @@ export class GameUi {
   private workDoor = 2;
   /** The turn button's own picture, put back once it no longer moves a door. */
   private rotateIcon: string | null = null;
-  /** The mill or bakery whose store cells are being marked (YARD_MODE), or with `ovens` the bakery whose ovens are. */
-  private yardOf: { key: string; anchor: number; marking: Inner; mod?: Mod } | null = null;
+  /** The working building whose door is being moved (DOOR_MODE): its hall and north-west cell. */
+  private doorOf: { key: string; anchor: number } | null = null;
   /** Where along its side the door of the mill, bakery or farm being placed goes, in half cells (see StoreData.doors); undefined, in the middle. */
   private workDoorPos: number | undefined = undefined;
   private farmAt: Cell | null = null;
   /** The farm (its north-west cell, around the player's hall) whose fields are being marked, or marked to sow. */
   private fieldFarm = -1;
-  /** The working building whose bounds are shown on the map: its hall and north-west cell. */
+  /** The working building whose work zone is being marked (AREA_MODE): its hall and north-west cell. */
   private areaOf: { key: string; anchor: number } | null = null;
   /** The warehouse the warehouse tool makes bigger (its number), or 0 when it marks a new one. */
   private storeTarget = 0;
@@ -739,7 +708,7 @@ export class GameUi {
   private storeIdCache = new Map<string, { zones: ZoneGrid | null; stores: StoreData | null; ids: Uint8Array }>();
   /** The home or farm whose window is open: its hall and north-west cell. */
   /** The building whose window is open (by its north-west cell), whether its seed chooser shows, and whether a warehouse's split of its room shows; or (`res`) a cell with trees or wild wheat. */
-  private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; build?: boolean; windows?: boolean; raze?: boolean } | null = null;
+  private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; windows?: boolean; raze?: boolean } | null = null;
   /** The storey of a home looked into with the roofs off (see Scene.floor), until the roofs go back on. */
   private floorPick: { hall: string; anchor: number; floor: number } | null = null;
   /** The place window is left as it is until then (performance.now()): a slider in it is being moved. */
@@ -915,14 +884,14 @@ export class GameUi {
       });
     }
     this.doneButton.addEventListener('click', () => {
-      // Done marking fields, looking at where a building works, or picking a logistics bind: back to its window.
+      // Done marking fields or where a building works, or picking a logistics bind: back to its window.
       const mode = this.zoneMode;
       const area = this.areaOf;
       const pick = this.bindPick;
-      const yard = this.yardOf;
+      const door = this.doorOf;
       const back =
-        mode === YARD_MODE && yard
-          ? yard.anchor
+        mode === DOOR_MODE && door
+          ? door.anchor
           : mode === FIELD_MODE || mode === SOW_MODE
           ? this.fieldFarm
           : mode === AREA_MODE && area
@@ -930,15 +899,10 @@ export class GameUi {
             : pickingBind(mode) && pick
               ? pick.returnAnchor
               : -1;
-      const key = mode === AREA_MODE ? area?.key : pickingBind(mode) ? pick?.key : mode === YARD_MODE ? yard?.key : this.game.myHall?.key;
+      const key = mode === AREA_MODE ? area?.key : pickingBind(mode) ? pick?.key : mode === DOOR_MODE ? door?.key : this.game.myHall?.key;
       this.setZoneMode(0);
       const hall = key ? this.game.halls.get(key) : undefined;
       if (back >= 0 && hall) this.openPlace(hall, back);
-      // Done building inside it: back to what else can be built there.
-      if (mode === YARD_MODE && this.placeShown && hall?.uid === this.game.user?.uid) {
-        this.placeShown.build = true;
-        this.showPlace();
-      }
     });
     this.rotateButton.addEventListener('click', () => {
       if (this.zoneMode === PORT_MODE) this.portShore = (this.portShore + 1) % 4;
@@ -1040,8 +1004,8 @@ export class GameUi {
       if (cell) this.handleBindTap(cell);
       return true;
     }
-    if (this.zoneMode === YARD_MODE) {
-      if (cell) this.yardTap(cell, x, y);
+    if (this.zoneMode === DOOR_MODE) {
+      if (cell) this.doorTap(x, y);
       return true;
     }
     if (placing(this.zoneMode)) {
@@ -1311,7 +1275,9 @@ export class GameUi {
               ? STORE_COLOR
               : mode === GATHER_MODE
                 ? GATHER_COLOR
-                : ZONE_STYLE[mode as 1 | 2].edge;
+                : mode === AREA_MODE
+                  ? this.areaColor()
+                  : ZONE_STYLE[mode as 1 | 2].edge;
       selection = { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row, color, erase: drag.erase };
     }
     return {
@@ -1328,7 +1294,7 @@ export class GameUi {
       ghost: placing(mode) ? this.farmGhost(hover) : null,
       reach: (mode === FIELD_MODE || mode === SOW_MODE) && !this.game.fieldsReady ? this.fieldReach() : mode === SAWMILL_MODE ? this.sawGhostReach(hover) : null,
       fertility: mode === FIELD_MODE || mode === SOW_MODE ? this.fertilityCells(mode === SOW_MODE) : null,
-      area: mode === AREA_MODE ? this.areaCells() : mode === YARD_MODE ? this.yardArea(hover) : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : null,
+      area: mode === AREA_MODE ? this.areaCells(this.areaOf, drag) : mode === DOOR_MODE ? this.doorArea() : mode === 0 ? this.areaCells(this.workplaceShown(selected)) : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : null,
       logistics: this.logisticsOverlay(hover, selected),
       roofs: this.roofs,
       floor: this.floorShown(),
@@ -1614,10 +1580,10 @@ export class GameUi {
 
   /** True while a drag on the map marks a zone instead of moving the map. */
   get zoning(): boolean {
-    // Placing a farm or sawmill takes taps (to put it down), and looking at a building's bounds or picking a bind target takes taps: drags move the map.
+    // Placing a farm or sawmill takes taps (to put it down), and moving a door or picking a bind target takes taps: drags move the map.
     // A mill or a bakery of any size is drawn out on the map, as a zone is.
     if (this.anySize()) return true;
-    return this.zoneMode !== 0 && !placing(this.zoneMode) && this.zoneMode !== AREA_MODE && this.zoneMode !== YARD_MODE && !pickingBind(this.zoneMode);
+    return this.zoneMode !== 0 && !placing(this.zoneMode) && this.zoneMode !== DOOR_MODE && !pickingBind(this.zoneMode);
   }
 
   /** A drag (or a tap) on the map starts marking a zone from a cell. */
@@ -1640,7 +1606,10 @@ export class GameUi {
     else if (mode === SOW_MODE) erase = here === FIELD_TO_SOW || here === FIELD_SOWN;
     else if (mode === STORE_MODE) erase = here === WAREHOUSE;
     else if (mode === GATHER_MODE) erase = GATHERED.includes(this.game.gatherOf(hall)?.[reachOf(hall, cell.col, cell.row)] ?? 0);
-    else erase = inZone(here, mode as 1 | 2);
+    else if (mode === AREA_MODE) {
+      const b = this.areaOf ? this.buildingOf(hall, this.areaOf.anchor) : null;
+      erase = !!b && markedZone(b, this.fieldTies(hall)).includes(zoneIndex(hall, cell.col, cell.row));
+    } else erase = inZone(here, mode as 1 | 2);
     this.dragZone = { start: cell, end: cell, erase, cells: [cell] };
     this.updateBanner();
     this.view.refresh();
@@ -1684,6 +1653,10 @@ export class GameUi {
     }
     if (this.zoneMode === GATHER_MODE) {
       this.gatherEnd(hall, drag);
+      return;
+    }
+    if (this.zoneMode === AREA_MODE) {
+      this.areaEnd(hall, drag);
       return;
     }
     const store = this.zoneMode === STORE_MODE;
@@ -2059,7 +2032,7 @@ export class GameUi {
     if (kind !== FIELD_MODE && kind !== SOW_MODE) this.fieldFarm = -1;
     if (kind !== AREA_MODE) this.areaOf = null;
     if (!pickingBind(kind)) this.bindPick = null;
-    if (kind !== YARD_MODE) this.yardOf = null;
+    if (kind !== DOOR_MODE) this.doorOf = null;
     for (const button of this.zoneButtons) button.setAttribute('aria-pressed', String(Number(button.dataset.zone) === kind));
     // Road, farms and fields have no button of their own in the dock (they come from windows), so every tool gets a way out.
     this.doneButton.hidden = kind === 0;
@@ -2097,7 +2070,7 @@ export class GameUi {
   private freeKind(): FreeWork | null {
     if (!this.game.worksReady) return null;
     const mode = this.zoneMode;
-    if (mode === SAWMILL_MODE) return this.game.modsReady ? 'sawmill' : null;
+    if (mode === SAWMILL_MODE) return this.game.anySawmillReady ? 'sawmill' : null;
     return mode === MILL_MODE ? 'mill' : mode === BAKERY_MODE ? 'bakery' : mode === FARM_MODE ? 'farm' : mode === PORT_MODE ? 'port' : null;
   }
 
@@ -2256,7 +2229,7 @@ export class GameUi {
     const town = this.townOf(hall);
     if (!mill || mill.kind !== 'sawmill' || !town) return 0;
     let n = 0;
-    for (const i of sawReach(grid, mill)) n += town.treesAt(i);
+    for (const i of sawReach(grid, mill, this.fieldTies(hall))) n += town.treesAt(i);
     return n;
   }
 
@@ -2438,7 +2411,7 @@ export class GameUi {
       () => {
         const b = this.buildingOf(hall, farm);
         if (drag.erase || !b || this.wantedAt(hall, b) > 0) return;
-        this.toast(`Поставте робітника в ячейку ферми, і він ${sow ? 'засіє' : 'обробить'} поле.`, false, 5000);
+        this.toast(`Додайте на ферму робітника, і він ${sow ? 'засіє' : 'обробить'} поле.`, false, 5000);
       },
       (error) => {
         console.error(error);
@@ -2447,242 +2420,127 @@ export class GameUi {
     );
   }
 
-  /** The cells where the building whose bounds are shown works, to draw: its farm's fields' reach or the sawmill's woods. */
-  private areaCells(): Scene['area'] {
-    const area = this.areaOf;
-    const hall = area && this.game.halls.get(area.key);
-    const b = hall ? this.buildingOf(hall, area.anchor) : null;
-    if (!hall || !b) return null;
-    const ties = this.fieldTies(hall);
-    const cells = workArea(this.game.zonesOf(hall), b, ties).map((i) => zoneCell(hall, i));
-    const sawmill = b.kind === 'sawmill';
-    return { cells, color: sawmill ? '#3f8f3a' : FIELD_COLOR, building: { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h }, links: !sawmill && !!ties };
+  /** The working building to show the work zone of: the one tapped, or the one whose window is open. */
+  private workplaceShown(selected: Cell | null): { key: string; anchor: number } | null {
+    const shown = this.placeShown;
+    const place = shown ? (shown.res ? null : shown) : null;
+    if (place) return place;
+    const at = selected && this.placeAt(selected);
+    return at ? { key: at.hall.key, anchor: at.anchor } : null;
   }
 
-  /**
-   * Builds inside a mill, a bakery or a farm of any size on the map: a tap on
-   * one of its cells puts there (or takes away) what `marking` names, or for
-   * the door puts it by the wall tapped. With a way back to its window.
-   */
-  private showYard(hall: Hall, b: Building, marking: Inner, mod?: Mod): void {
-    const ready = marking === 'pens' || (marking === 'spots' && spotsInOvens(b)) ? this.game.ovensReady : this.game.worksReady;
-    if (!ready) {
-      this.toast(`${innerName(b, marking)} поки не збудувати: сервер гри ще не оновлено.`, true);
+  /** Where a working building works, to draw: its marked zone, or the land round it, or a farm's fields; with `drag`, as they would be once it is let go. */
+  private areaCells(at: { key: string; anchor: number } | null, drag: { start: Cell; end: Cell; erase: boolean } | null = null): Scene['area'] {
+    const hall = at && this.game.halls.get(at.key);
+    const b = hall ? this.buildingOf(hall, at.anchor) : null;
+    if (!hall || !b || !isWorkplace(b.kind)) return null;
+    const ties = drag ? withTies(this.fieldTies(hall), this.areaAfterDrag(hall, b, drag)) : this.fieldTies(hall);
+    const cells = workArea(this.game.zonesOf(hall), b, ties)
+      .map((i) => zoneCell(hall, i))
+      // Not over the town hall, where nobody works.
+      .filter((c) => Math.max(Math.abs(c.col - hall.col), Math.abs(c.row - hall.row)) > 1);
+    return { cells, color: AREA_COLORS[b.kind] ?? FIELD_COLOR, building: { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h }, links: !!ties && (b.kind === 'farm' || markedZone(b, ties).length > 0) };
+  }
+
+  /** The colour of the work zone being marked. */
+  private areaColor(): string {
+    const hall = this.areaOf && this.game.halls.get(this.areaOf.key);
+    const b = hall && this.areaOf ? this.buildingOf(hall, this.areaOf.anchor) : null;
+    return (b && AREA_COLORS[b.kind]) ?? FIELD_COLOR;
+  }
+
+  /** What a drag of the work zone tool changes (see zoneTieChanges). */
+  private areaAfterDrag(hall: Hall, b: Building, drag: { start: Cell; end: Cell; erase: boolean }): Map<number, number | null> {
+    const grid = this.game.zonesOf(hall);
+    if (!grid) return new Map();
+    const rect = { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row };
+    return zoneTieChanges(grid, hall, rect, b, drag.erase, this.lookup.code, this.fieldTies(hall));
+  }
+
+  /** A drag of the work zone tool ended: the zone is stored. */
+  private areaEnd(hall: Hall, drag: { start: Cell; end: Cell; erase: boolean }): void {
+    const b = this.areaOf ? this.buildingOf(hall, this.areaOf.anchor) : null;
+    this.updateBanner();
+    this.view.refresh();
+    if (!b) return;
+    const changes = this.areaAfterDrag(hall, b, drag);
+    if (!changes.size) {
+      if (!drag.erase) this.toast('Робоча зона може бути лише на вільній рівній землі своєї країни, поза дорогами, будинками й полями.', true);
+      return;
+    }
+    this.game.saveWorkZone(hall, changes).then(
+      () => {
+        this.updateBanner();
+        this.view.refresh();
+      },
+      (error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг робочу зону. Спробуйте ще раз.', true);
+      },
+    );
+  }
+
+  /** The work zone tool, from a working building's window: a farm's zone is its fields, the others' is marked on the map. */
+  private markArea(hall: Hall, b: Building): void {
+    if (!this.game.fieldsReady) {
+      this.toast('Робоча зона поки не зберігається: сервер гри ще не оновлено.', true);
       return;
     }
     this.closePlace();
-    this.setZoneMode(YARD_MODE);
-    this.yardOf = { key: hall.key, anchor: b.anchor, marking, mod };
+    this.setZoneMode(AREA_MODE);
+    this.areaOf = { key: hall.key, anchor: b.anchor };
     this.updateBanner();
-    const zoom = Math.max(this.view.zoom(), Math.min(HALL_VIEW_ZOOM, 11));
-    this.view.flyTo(hall.col + b.dc + b.w / 2 - 0.5, hall.row + b.dr + b.h / 2 - 0.5, zoom, 500);
+    this.view.flyTo(hall.col + b.dc + b.w / 2 - 0.5, hall.row + b.dr + b.h / 2 - 0.5, Math.max(this.view.zoom(), Math.min(HALL_VIEW_ZOOM, 9)), 500);
     this.view.refresh();
   }
 
-  /** The building something is being built in, its work places (`spots`), a farm's pens, and what is being built. */
-  private yardBuilding(): { hall: Hall; b: Building; spots: number; pens: number; outside: { spots: number; pens: number }; marking: Inner; mod: Mod; mods: string } | null {
-    const pick = this.yardOf;
-    const hall = pick && this.game.halls.get(pick.key);
-    const b = hall ? this.buildingOf(hall, pick.anchor) : null;
-    if (!hall || !b || !hasInside(b) || b.planned) return null;
-    const stores = this.game.storesOf(hall);
-    const mod = pick.mod ?? MODS[b.kind]?.inside ?? modOf(b.kind, '0', false)!;
-    return { hall, b, spots: workSpotsOf(b, stores), pens: pensOf(b, stores?.ovens), outside: outsideOf(b, stores), marking: pick.marking, mod, mods: stores?.mods?.get(b.anchor) ?? '' };
+  /** Whether a working building has a door that can be moved: one of any size, or an old one of a fixed size, made one of any size first (see modernized in zones.ts). */
+  private doorMoves(b: Building): boolean {
+    if (b.planned || b.kind === 'port' || !this.game.worksReady || (b.kind === 'sawmill' && !this.game.anySawmillReady)) return false;
+    return b.door !== undefined || isOldWork(b);
   }
 
-  /** What is being built, to show on the map: the cells it takes (for the door, the building alone). */
-  private yardArea(hover: Cell | null = null): Scene['area'] {
-    const it = this.yardBuilding();
-    if (!it) return null;
-    const { hall, b, marking } = it;
-    const mask = marking === 'door' ? 0 : marking === 'pens' ? it.pens : it.spots;
-    const round = marking === 'door' ? 0 : marking === 'pens' ? it.outside.pens : it.outside.spots;
-    const cells = [...b.cells.filter((_, k) => mask & (1 << k)), ...ringCells(b, round)].map((i) => zoneCell(hall, i));
-    const color = marking === 'pens' ? PEN_COLOR : marking === 'door' ? DOOR_COLOR : OVEN_COLOR;
-    const building = { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h };
-    if (marking === 'door') return { cells, color, building };
-    // Where a tap builds something now: free cells inside (a farm keeps one for its barn) and free open ground right round it.
-    const hints: Cell[] = [];
-    const all = (1 << b.cells.length) - 1;
-    const inner = it.spots | it.pens;
-    const barn = b.kind === 'farm' && all > 1;
-    const spot = marking === 'spots';
-    b.cells.forEach((i, k) => {
-      if (spot ? !modFits(it.mod, false, false) || (it.spots & (1 << k) && modOf(b.kind, it.mods[k], false) === it.mod) : inner & (1 << k)) return;
-      if (barn && (inner | (1 << k)) === all) return;
-      hints.push(zoneCell(hall, i));
-    });
-    const taken = it.outside.spots | it.outside.pens;
-    let preview: NonNullable<Scene['area']>['preview'];
-    if (this.game.outsideReady && !(marking === 'pens' && b.kind !== 'farm')) {
-      const ring = ringOf(b.w, b.h);
-      ring.forEach(([c, r], k) => {
-        if (taken & (1 << k) && !(spot && it.outside.spots & (1 << k) && modOf(b.kind, it.mods[MOD_RING + k], true) !== it.mod)) return;
-        const cell = { col: building.col + c, row: building.row + r };
-        const i = zoneIndex(hall, cell.col, cell.row);
-        if (this.roundProblem(hall, b, i, cell, spot ? it.mod : undefined)) return;
-        hints.push(cell);
-        if (!hover || wrapDx(hover.col - cell.col) !== 0 || hover.row !== cell.row) return;
-        // What would stand there, see-through, under the pointer.
-        const water = b.kind === 'port' && this.lookup.code(cell.col, cell.row) === 0 ? 1 << k : 0;
-        const looks = this.game.looksOf(hall);
-        preview = {
-          kind: b.kind,
-          spots: marking === 'pens' ? 0 : 1 << k,
-          pens: marking === 'pens' ? 1 << k : 0,
-          water,
-          material: looks && b.anchor < looks.length ? looks[b.anchor] : 0,
-          shore: b.shore,
-        };
-      });
+  /** "Вхід": the door of a working building is moved with a tap on the map, with a way back to its window. */
+  private moveDoor(hall: Hall, b: Building): void {
+    if (b.door === undefined) {
+      this.game.modernize(hall, b).then(
+        (done) => {
+          const now = this.buildingOf(hall, b.anchor);
+          if (done && now?.door !== undefined) this.moveDoor(hall, now);
+        },
+        (error) => {
+          console.error(error);
+          this.toast('Сервер не зберіг вхід: правила бази ще не оновлено.', true);
+        },
+      );
+      return;
     }
-    return { cells, color, building, hints, preview };
+    this.closePlace();
+    this.setZoneMode(DOOR_MODE);
+    this.doorOf = { key: hall.key, anchor: b.anchor };
+    this.updateBanner();
+    this.view.flyTo(hall.col + b.dc + b.w / 2 - 0.5, hall.row + b.dr + b.h / 2 - 0.5, Math.max(this.view.zoom(), Math.min(HALL_VIEW_ZOOM, 11)), 500);
+    this.view.refresh();
   }
 
-  /** A tap while building inside: a cell of the building gets what is being built, or loses it; for the door, the wall tapped gets it. One cell at least stays for its workers. */
-  private yardTap(cell: Cell, x: number, y: number): void {
-    const it = this.yardBuilding();
-    if (!it) return;
-    const { hall, b, marking } = it;
-    if (marking === 'door') {
-      this.doorTap(hall, b, x, y);
-      return;
-    }
-    const k = b.cells.indexOf(zoneIndex(hall, cell.col, cell.row));
-    const name = WORK_OF[b.kind] ?? 'будівлі';
-    if (k < 0) {
-      // Right round it, outside its walls.
-      const dc = wrapDx(cell.col - (hall.col + b.dc));
-      const dr = cell.row - (hall.row + b.dr);
-      const ring = ringOf(b.w, b.h).findIndex(([c, r]) => c === dc && r === dr);
-      if (ring < 0) {
-        this.toast(`Натискайте на клітинки ${name} або на землю щільно поряд: там ${marking === 'pens' ? 'буде загін' : (SPOTS[b.kind]?.becomes ?? 'буде робоче місце')}.`, true);
-        return;
-      }
-      this.roundTap(it, ring, zoneIndex(hall, cell.col, cell.row), cell);
-      return;
-    }
-    const all = (1 << b.cells.length) - 1;
-    const bit = 1 << k;
-    let spots = it.spots;
-    let pens = it.pens;
-    let mods = it.mods;
-    // A work place and a pen do not share a cell: the one there gives way.
-    if (marking === 'pens') {
-      pens = (pens ^ bit) & all;
-      if (pens & bit) spots &= ~bit;
-      mods = withMod(mods, k, '0');
-    } else if (spots & bit && modOf(b.kind, mods[k], false) === it.mod) {
-      // The same again: it comes away.
-      spots &= ~bit;
-      mods = withMod(mods, k, '0');
-    } else {
-      if (!modFits(it.mod, false, false)) {
-        this.toast(`«${it.mod.name}» ставлять ${placeWords(it.mod, name)}.`, true);
-        return;
-      }
-      // Something else there gives way to it.
-      spots |= bit;
-      pens &= ~bit;
-      mods = withMod(mods, k, it.mod.id);
-    }
-    // A farm keeps a cell at least for its barn.
-    if (b.kind === 'farm' && (spots | pens) === all && all > 1) {
-      this.toast(`Хоч одна клітинка ${name} лишається для стайні.`, true);
-      return;
-    }
-    this.game.setInside(hall, b, spots, pens, it.outside, mods).then(
-      () => {
-        this.updateBanner();
-        this.view.refresh();
-      },
-      (error) => {
-        console.error(error);
-        this.toast(`Сервер не зберіг: ${innerName(b, marking).toLowerCase()}. Правила бази ще не оновлено.`, true);
-      },
-    );
+  /** The building whose door is being moved. */
+  private doorBuilding(): { hall: Hall; b: Building } | null {
+    const hall = this.doorOf && this.game.halls.get(this.doorOf.key);
+    const b = hall && this.doorOf ? this.buildingOf(hall, this.doorOf.anchor) : null;
+    return hall && b && !b.planned && b.door !== undefined ? { hall, b } : null;
   }
 
-  /**
-   * A tap on a cell right round a working building while building in it
-   * (see yardTap): what is being built goes there, outside its walls, or
-   * comes away. Only on open ground of the country with nothing on it
-   * (a pier's on open water too), not in front of a door and not where
-   * something of another building stands.
-   */
-  private roundTap(it: NonNullable<ReturnType<GameUi['yardBuilding']>>, ring: number, i: number, cell: Cell): void {
-    const { hall, b, marking } = it;
-    const name = WORK_OF[b.kind] ?? 'будівлі';
-    if (!this.game.outsideReady) {
-      this.toast(`Поряд із будівлею поки не збудувати: сервер гри ще не оновлено. Ставте всередині ${name}.`, true);
-      return;
-    }
-    const bit = 1 << ring;
-    let { spots, pens } = it.outside;
-    let mods = it.mods;
-    const pen = marking === 'pens';
-    const k = MOD_RING + ring;
-    // Tapped again on what is being built: it comes away.
-    const same = pen ? (pens & bit) !== 0 : (spots & bit) !== 0 && modOf(b.kind, mods[k], true) === it.mod;
-    if (!same) {
-      const problem = this.roundProblem(hall, b, i, cell, pen ? undefined : it.mod);
-      if (problem) {
-        this.toast(problem, true);
-        return;
-      }
-    }
-    // A work place and a pen do not share a cell: the one there gives way.
-    if (same) {
-      if (pen) pens &= ~bit;
-      else spots &= ~bit;
-      mods = withMod(mods, k, '0');
-    } else if (pen) {
-      pens |= bit;
-      spots &= ~bit;
-      mods = withMod(mods, k, '0');
-    } else {
-      spots |= bit;
-      pens &= ~bit;
-      mods = withMod(mods, k, it.mod.id);
-    }
-    this.game.setInside(hall, b, it.spots, it.pens, { spots, pens }, mods).then(
-      () => {
-        this.updateBanner();
-        this.view.refresh();
-      },
-      (error) => {
-        console.error(error);
-        this.toast(`Сервер не зберіг: ${innerName(b, marking).toLowerCase()}. Правила бази ще не оновлено.`, true);
-      },
-    );
-  }
-
-  /** Why nothing can be built on a cell right round a working building (see roundTap), or null when it can. */
-  private roundProblem(hall: Hall, b: Building, i: number, cell: Cell, mod?: Mod): string | null {
-    const grid = this.game.zonesOf(hall);
-    if (i < 0 || !grid) return 'Тут уже не ваша земля.';
-    if (grid[i] !== 0) return 'Тут уже щось є: ставте на вільну землю поряд.';
-    const water = this.lookup.code(cell.col, cell.row) === 0;
-    if (mod && !modFits(mod, true, water)) return `«${mod.name}» ставлять ${placeWords(mod, WORK_OF[b.kind])}.`;
-    if (mod?.place === 'water') {
-      if (!water || !inLand(hall, cell.col, cell.row)) return 'Тут не вода вашої країни.';
-    } else if (b.kind === 'port' && mod?.place !== 'in' ? !inLand(hall, cell.col, cell.row) || (!water && !zoneable(hall, cell.col, cell.row, this.lookup.code)) : !zoneable(hall, cell.col, cell.row, this.lookup.code))
-      return b.kind === 'port' ? 'Тут не ваша вода й не рівна земля.' : 'Тут не рівна земля вашої країни.';
-    const town = this.townOf(hall);
-    if (town && town.treesAt(i) > 0) return 'Тут ростуть дерева: спершу позначте їх для видобутку, хай зрубають.';
-    if (town && town.rocksAt(i) > 0) return 'Тут лежить каміння: спершу позначте його для видобутку.';
-    const layout = layoutOf(grid);
-    if (doorCells(layout, -1).includes(i)) return 'Тут вхід: перед дверима лишається вільно.';
-    const others = outsideCells(
-      layout.buildings.filter((o) => o.anchor !== b.anchor),
-      this.game.storesOf(hall),
-    );
-    if (others.includes(i)) return 'Тут уже стоїть те, що збудовано біля іншої будівлі.';
-    return null;
+  /** It framed on the map. */
+  private doorArea(): Scene['area'] {
+    const it = this.doorBuilding();
+    return it && { cells: [], color: DOOR_COLOR, building: { col: it.hall.col + it.b.dc, row: it.hall.row + it.b.dr, w: it.b.w, h: it.b.h } };
   }
 
   /** A tap while the door of a building of any size is being moved: it goes by the wall nearest the tap, at the cell tapped or between two. */
-  private doorTap(hall: Hall, b: Building, x: number, y: number): void {
+  private doorTap(x: number, y: number): void {
+    const it = this.doorBuilding();
+    if (!it) return;
+    const { hall, b } = it;
     const p = this.view.worldAt(x, y);
     const fx = wrapDx(p.x - (hall.col + b.dc));
     const fy = p.y - (hall.row + b.dr);
@@ -2696,7 +2554,7 @@ export class GameUi {
     let grid: ZoneGrid | null = null;
     if (door.side !== b.door) {
       const zones = this.game.zonesOf(hall);
-      if (!zones || (b.kind !== 'mill' && b.kind !== 'bakery' && b.kind !== 'farm')) return;
+      if (!zones || (b.kind !== 'mill' && b.kind !== 'bakery' && b.kind !== 'farm' && b.kind !== 'sawmill')) return;
       grid = zones.slice();
       grid[b.anchor] = workAnchor(b.kind, true, door.side);
     }
@@ -2712,45 +2570,11 @@ export class GameUi {
     );
   }
 
-  /** "Будувати" in the window of a working building with insides (see hasInside): what can be built inside it, each with how many there are now. */
-  private buildChooser(hall: Hall, b: Building): string[] {
-    const stores = this.game.storesOf(hall);
-    const choice = (act: string, color: string, icon: string, name: string, note: string, count: string) =>
-      `<button type="button" class="post seed-choice" data-act="${act}" style="--job:${color}">` +
-      `<span class="job-icon" aria-hidden="true">${icon}</span>` +
-      `<span class="post-name">${name}<small>${note}</small></span><span></span>` +
-      `<span class="post-count">${count}</span></button>`;
-    const where = this.game.outsideReady ? `на клітинки ${WORK_OF[b.kind] ?? 'будівлі'} або на вільну землю щільно поряд` : `на клітинки ${WORK_OF[b.kind] ?? 'будівлі'}`;
-    const rows = [`<div class="place-row"><div class="place-text"><strong>Що збудувати?</strong><span>Оберіть, тоді натискайте ${where} на мапі.</span></div></div>`];
-    const ready = spotsInOvens(b) ? this.game.ovensReady : this.game.worksReady;
-    const round = outsideOf(b, stores);
-    const built = modsBuilt(b, stores);
-    // Each modification of its kind: a picture, what it gives (workers, speed), and how many there are now.
-    const list = this.game.modsReady ? modsOf(b.kind) : [MODS[b.kind].inside, ...(this.game.outsideReady ? [MODS[b.kind].outside] : [])];
-    if (ready)
-      list.forEach((m, n) => {
-        const pic = modPicture(b.kind, m.id, m.place !== 'in');
-        const gives = m.workers ? `${SLOT_PERSON_SMALL}${m.workers}${m.speed !== 1 ? ` · ⚡×${decimal(m.speed)}` : ''}` : `⚡+${Math.round(m.boost * 100)}%`;
-        const count = built.filter((x) => x.mod === m).length;
-        rows.push(
-          `<button type="button" class="post seed-choice mod-choice" data-act="mark-mod-${n}" style="--job:${OVEN_COLOR}">` +
-            `<span class="mod-pic" aria-hidden="true">${pic ? `<img src="${pic}" alt="">` : this.spotIcon(b)}</span>` +
-            `<span class="post-name">${m.name}<small><b class="mod-gives">${gives}</b> ${m.note}</small></span><span></span>` +
-            `<span class="post-count">${count}</span></button>`,
-        );
-      });
-    if (b.kind === 'farm' && this.game.ovensReady) rows.push(choice('mark-pens', PEN_COLOR, PEN_ICON, 'Загін для тварин', 'Огороджене місце з коритом, по клітинці на загін.', String(cellCount(pensOf(b, stores?.ovens)) + cellCount(round.pens))));
-    if (b.door !== undefined) rows.push(choice('mark-door', DOOR_COLOR, DOOR_ARROWS[b.door], 'Вхід', `Зараз: ${DOOR_SIDES[b.door]}. Натисніть на клітинку біля стіни або між двома.`, DOOR_ARROWS[b.door]));
-    rows.push('<div class="place-actions"><button type="button" class="button secondary place-action" data-act="build-back">Назад</button></div>');
-    return rows;
-  }
-
   /**
    * A built working building's window, kept short as a warehouse's is:
-   * chips of a picture and a number for what it makes and of what, how fast
-   * it works, its workers' slots, what is built in it (each modification's
-   * picture and how many), where it carries to, and buttons. Words only
-   * where something is wrong and the player can put it right.
+   * chips of a picture and a number for what it makes and of what, its
+   * workers, where it carries to, and buttons. Words only where something is
+   * wrong and the player can put it right.
    */
   private workRows(hall: Hall, b: Building, town: Town | null, mine: boolean, grid: ZoneGrid): string[] {
     const stores = this.game.storesOf(hall);
@@ -2801,40 +2625,26 @@ export class GameUi {
       chips.push(chip(ITEM_LOOKS[WHEAT].color, WHEAT_ICON, 'Достигло', ripe));
       chips.push(chip(ITEM_LOOKS[SEED].color, SEED_ICON, 'Насіння', seed, !seed && !(town?.wildCount ?? 0)));
       chips.push(chip(ITEM_LOOKS[WHEAT].color, WHEAT_ICON, 'Снопів біля', yard, full));
-      if (!fieldsHere.length && mine) alerts.push([FIELD_COLOR, FIELD_ICON, 'Поля немає: натисніть «Поле» і позначте грядки.']);
+      if (!fieldsHere.length && mine) alerts.push([FIELD_COLOR, FIELD_ICON, 'Грядок немає: натисніть «Робоча зона» і позначте їх.']);
     }
     if (full) alerts.push([JOB_COLORS[TRANSPORT], TRUCK_ICON, 'Робота стоїть: біля будівлі немає місця. Потрібні транспортувальники.']);
-    const room = slotsOf(b, stores);
-    if (room) chips.push(chip('#e0a100', BOLT_ICON, 'Швидкість', `×${decimal(Math.round(speedOf(b, stores) * 100) / 100)}`));
-    if (b.kind !== 'port' && this.game.outsideReady) chips.push(chip('#9b7a4a', FENCE_ICON, 'Садиба', `${homesteadOf(b, stores).level}/${MAX_HOMESTEAD}`));
     rows.push(`<div class="store-head"><div class="store-goods">${chips.join('')}</div></div>`);
-    // What is built in it and round it: a picture of each kind and how many.
-    const built = modsBuilt(b, stores);
-    const kinds = new Map<Mod, { n: number; outside: boolean }>();
-    for (const m of built) kinds.set(m.mod, { n: (kinds.get(m.mod)?.n ?? 0) + 1, outside: m.outside });
-    const pens = cellCount(pensOf(b, stores?.ovens)) + cellCount(outsideOf(b, stores).pens);
-    const mods = [...kinds].map(([m, { n, outside }]) => {
-      const pic = modPicture(b.kind, m.id, outside);
-      return `<span class="store-good mod-good" title="${m.name}">${pic ? `<img src="${pic}" alt="" aria-hidden="true">` : ''}<span class="store-good-name">${m.name}</span><b>${n}</b></span>`;
-    });
-    if (pens) mods.push(chip(PEN_COLOR, PEN_ICON, 'Загони', pens));
-    rows.push(`<div class="store-goods mod-goods">${mods.join('') || `<span class="store-empty">Порожньо${mine ? ': натисніть «Будувати»' : ''}</span>`}</div>`);
-    if (room) rows.push(this.slotsRow(hall, b, town, mine));
+    rows.push(this.staffRow(hall, b, town, mine));
     for (const [color, icon, text] of alerts)
       rows.push(`<div class="place-row alert"><span class="job-icon" style="--job:${color}" aria-hidden="true">${icon}</span><div class="place-text"><span>${text}</span></div></div>`);
     rows.push(...this.bindChips(hall, b, mine));
     // The buttons, in one row.
     const buttons: string[] = [];
-    if (mine && this.game.worksReady && fitsOut(b)) buttons.push('<button type="button" class="button primary place-action" data-act="build">Будувати</button>');
+    if (mine && b.kind !== 'farm') buttons.push('<button type="button" class="button primary place-action" data-act="area">Робоча зона</button>');
     if (mine && this.game.bindReady) {
       buttons.push('<button type="button" class="button secondary place-action" data-act="bind-out">Куди нести</button>');
       if (b.kind === 'mill' || b.kind === 'bakery') buttons.push('<button type="button" class="button secondary place-action" data-act="bind-in">Звідки брати</button>');
     }
     if (b.kind === 'farm') {
-      if (mine) buttons.push('<button type="button" class="button secondary place-action" data-act="fields">Поле</button>');
+      if (mine) buttons.push('<button type="button" class="button primary place-action" data-act="fields">Робоча зона</button>');
       if (mine) buttons.push(`<button type="button" class="button secondary place-action" data-act="sow"${tilled ? '' : ' disabled'}>Засіяти</button>`);
     }
-    if (b.kind === 'farm' || b.kind === 'sawmill') buttons.push(`<button type="button" class="button secondary place-action" data-act="area">${b.kind === 'farm' ? 'На мапі' : 'Межі'}</button>`);
+    if (mine && this.doorMoves(b)) buttons.push('<button type="button" class="button secondary place-action" data-act="door">Вхід</button>');
     if (mine && this.game.windowsReady && b.kind !== 'port') buttons.push('<button type="button" class="button secondary place-action" data-act="windows">Вікна</button>');
     if (buttons.length) rows.push(`<div class="place-actions store-actions">${buttons.join('')}</div>`);
     return rows;
@@ -2906,25 +2716,6 @@ export class GameUi {
     if (out.length) rows.push(`<div class="store-tied"><span>Несуть у:</span>${out.map(chip).join('')}</div>`);
     if (inp.length) rows.push(`<div class="store-tied"><span>Беруть з:</span>${inp.map(chip).join('')}</div>`);
     return rows;
-  }
-
-  /** The icon of a building's work places. */
-  private spotIcon(b: Building): string {
-    return b.kind === 'mill' ? ITEM_LOOKS[FLOUR].icon : b.kind === 'bakery' ? ITEM_LOOKS[BREAD].icon : b.kind === 'farm' ? WHEAT_ICON : b.kind === 'port' ? ITEM_LOOKS[FISH].icon : LOG_ICON;
-  }
-
-
-
-  /** Shows on the map where a working building works, with a way back to its window. */
-  private showArea(hall: Hall, b: Building): void {
-    this.closePlace();
-    this.setZoneMode(AREA_MODE);
-    this.areaOf = { key: hall.key, anchor: b.anchor };
-    this.updateBanner();
-    const reach = b.kind === 'sawmill' ? SAW_REACH : FIELD_REACH;
-    const zoom = Math.max(this.view.zoom(), Math.min(HALL_VIEW_ZOOM, 9));
-    this.view.flyTo(hall.col + b.dc + b.w / 2 - 0.5, hall.row + b.dr + b.h / 2 - 0.5 + reach * 0.15, zoom, 500);
-    this.view.refresh();
   }
 
   /** The building whose north-west cell is `anchor` around a hall, if it stands there. */
@@ -3042,11 +2833,7 @@ export class GameUi {
             : progress > 0
               ? `Будується: ${Math.floor(progress * 100)}%`
               : 'Чекає на будівельників';
-      // It stands empty when built: work places are built in it, a worker at each.
-      const spot = SPOTS[b.kind];
-      const inside = `Тоді натисніть «Будувати» й поставте ${spot.many.toLowerCase()}: скільки робочих місць, стільки ${spot.workers}.`;
-      const she = !shop || SHOP_NAMES[shop].it === 'її';
-      const after = `${shop ? SHOP_NAMES[shop].ready : 'Коли вона буде готова'}, ${she ? 'вона стоятиме порожня' : 'він стоятиме порожній'}. ${inside}${!shop && !sawmill ? ' Тоді ж можна позначити поле.' : ''}`;
+      const after = `${shop ? SHOP_NAMES[shop].ready : 'Коли вона буде готова'}, наймайте скільки завгодно робітників і позначте, де вони працюватимуть.`;
       rows.push(
         `<div class="place-row"><div class="place-text"><strong>${state}</strong>` +
           `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${shop ? SHOP_NAMES[shop].acc : sawmill ? 'лісопилку' : 'ферму'}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи.${shop === 'port' ? '' : ' Дерева з місця будівництва вони спершу зрубають.'} ${after}</span></div></div>`,
@@ -3055,9 +2842,6 @@ export class GameUi {
       if (mine) rows.push('<button type="button" class="button secondary place-action" data-act="cancel">Скасувати будівництво</button>');
     } else if (this.razed(hall, b) || (mine && shown.raze)) {
       rows.push(...this.razeRows(hall, b, mine, town));
-    } else if (mine && shown.build && hasInside(b)) {
-      // "Будувати": what can be built inside it.
-      rows.push(...this.buildChooser(hall, b));
     } else if (mine && shown.choose && b.kind === 'farm') {
       rows.push(...this.seedChooser(town));
     } else if (shown.windows) {
@@ -3351,45 +3135,36 @@ export class GameUi {
 
 
 
-  /** Workers wanted in a working building's slots: as set, or one on a farm given its worker the old way. */
+  /** Workers wanted in a working building: as set, or one on a farm given its worker the old way. */
   private wantedAt(hall: Hall, b: Building): number {
     if (this.razed(hall, b)) return 0;
-    return Math.min(slotsOf(b, this.game.storesOf(hall)), this.game.staffOf(hall).get(b.anchor) ?? (b.worked ? 1 : 0));
+    return this.game.staffOf(hall).get(b.anchor) ?? (b.worked ? 1 : 0);
   }
 
-  /**
-   * A working building's slots: a worker in each filled one, a waiting one
-   * where a worker is wanted but none is free, and "+" in the empty ones.
-   * The owner taps "+" to want one more worker, and a taken slot to want one
-   * fewer.
-   */
-  private slotsRow(hall: Hall, b: Building, town: Town | null, mine: boolean): string {
+  /** A working building's workers: how many are wanted, buttons to hire more or let some go, and how many are at work. */
+  private staffRow(hall: Hall, b: Building, town: Town | null, mine: boolean): string {
     const want = this.wantedAt(hall, b);
     const working = Math.min(want, town?.workersAt(b.anchor) ?? 0);
     const spare = this.spareWorkers(hall);
-    const free = Math.max(0, spare);
-    let slots = '';
-    for (let k = 0; k < slotsOf(b, this.game.storesOf(hall)); k++) {
-      const state = k < working ? 'filled' : k < want ? 'waiting' : 'empty';
-      const what = state === 'filled' ? 'працює робітник' : state === 'waiting' ? 'чекає на робітника' : 'порожня';
-      const how = mine ? (k < want ? ', натисніть, щоб звільнити' : ', натисніть, щоб поставити робітника') : '';
-      slots +=
-        `<button type="button" class="slot ${state}" style="--job:${JOB_COLORS[WORKERS]}" data-act="${k < want ? 'slot-less' : 'slot-more'}"` +
-        ` aria-label="Ячейка ${k + 1}: ${what}${how}"${mine ? '' : ' disabled'}>${state === 'empty' ? SLOT_PLUS : SLOT_PERSON}</button>`;
-    }
-    let note: string;
-    const room = slotsOf(b, this.game.storesOf(hall));
-    if (!room) note = mine ? 'Будівля порожня: робочих місць ще немає, тож працювати тут ніде. Натисніть «Будувати» вгорі й поставте їх.' : 'Будівля порожня: робочих місць ще немає.';
-    else if (want === 0) note = mine ? `Натисніть «+», щоб поставити робітника. Вільних робітників: ${free}.` : 'Робітників немає.';
-    else if (working < want)
-      note = spare >= 0 || !mine ? `Працює ${working} з ${want}. Робітник іде.` : `Працює ${working} з ${want}. Вільних робітників не вистачає: дайте людям роботу «Робітники» в ратуші.`;
-    else note = `Працює ${working} з ${want}.${mine ? ` Вільних робітників: ${free}.` : ''}`;
+    const most = this.game.mostStaff;
+    const step = (by: number) =>
+      `<button type="button" class="button secondary window-step" data-act="staff-${by}"${(by < 0 ? want <= 0 : want >= most) ? ' disabled' : ''}` +
+      ` aria-label="${by < 0 ? 'Звільнити' : 'Найняти'} робітників: ${Math.abs(by)}">${by < 0 ? '−' : '+'}${Math.abs(by) > 1 ? Math.abs(by) : ''}</button>`;
+    const count = `<b class="staff-count" aria-label="Робітників: ${want}">${want}</b>`;
+    const note =
+      want === 0
+        ? mine
+          ? `Робітників ще немає. Вільних: ${Math.max(0, spare)}.`
+          : 'Робітників немає.'
+        : working < want && mine && spare < 0
+          ? `Працює ${working} з ${want}. Вільних не вистачає: дайте людям роботу «Робітники» в ратуші.`
+          : `Працює ${working} з ${want}.${mine ? ` Вільних: ${Math.max(0, spare)}.` : ''}`;
     return (
-      '<div class="place-row slots-row"><div class="place-text"><strong>Робітники</strong>' +
-      `<div class="slots" role="group" aria-label="Ячейки робітників">${slots}</div><span>${note}</span></div></div>`
+      `<div class="place-row staff-row"><span class="job-icon" style="--job:${JOB_COLORS[WORKERS]}" aria-hidden="true">${SLOT_PERSON}</span>` +
+      `<div class="place-text"><strong>Робітники</strong><span>${note}</span></div>` +
+      `<div class="staff-steps" role="group" aria-label="Скільки робітників">${mine ? step(-5) + step(-1) + count + step(1) + step(5) : count}</div></div>`
     );
   }
-
 
   /** The built working buildings tied to warehouse `id`, with anchor and display name. */
   private tiedBuildingsOf(hall: Hall, id: number): { anchor: number; name: string }[] {
@@ -3404,7 +3179,7 @@ export class GameUi {
     return out;
   }
 
-  /** A country's workers not wanted in any slot (fewer than none when slots want more than there are). */
+  /** A country's workers not wanted in any working building (fewer than none when they want more than there are). */
   private spareWorkers(hall: Hall): number {
     let left = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[WORKERS];
     for (const b of layoutOf(this.game.zonesOf(hall)).buildings) {
@@ -3645,36 +3420,11 @@ export class GameUi {
       return;
     }
     if (act === 'area') {
-      this.showArea(hall, b);
+      this.markArea(hall, b);
       return;
     }
-    if (act === 'build' || act === 'build-back') {
-      if (act === 'build' && !hasInside(b) && isOldWork(b)) {
-        // An old one of a fixed size: made one of any size on the same cells first, then built in.
-        this.game.modernize(hall, b).then(
-          () => {
-            if (this.placeShown) this.placeShown.build = true;
-            this.showPlace();
-          },
-          (error) => {
-            console.error(error);
-            this.toast('Сервер не зберіг: правила бази ще не оновлено.', true);
-          },
-        );
-        return;
-      }
-      if (this.placeShown) this.placeShown.build = act === 'build';
-      this.showPlace();
-      return;
-    }
-    if (act.startsWith('mark-mod-')) {
-      const list = this.game.modsReady ? modsOf(b.kind) : [MODS[b.kind].inside, MODS[b.kind].outside];
-      const mod = list[Number(act.slice(9))];
-      if (mod) this.showYard(hall, b, 'spots', mod);
-      return;
-    }
-    if (act === 'mark-spots' || act === 'mark-pens' || act === 'mark-door') {
-      this.showYard(hall, b, act.slice(5) as Inner);
+    if (act === 'door') {
+      this.moveDoor(hall, b);
       return;
     }
     const grid = this.game.zonesOf(hall);
@@ -3756,17 +3506,17 @@ export class GameUi {
     } else if (act === 'cancel') {
       this.closePlace();
       this.game.saveZones(hall, withoutFarm(grid, b.anchor)).catch(failed);
-    } else if (act === 'slot-more' || act === 'slot-less') {
+    } else if (act.startsWith('staff-')) {
       if (!this.game.staffReady) {
-        this.toast('Ячейки поки не зберігаються: сервер гри ще не оновлено.', true);
+        this.toast('Робітники поки не зберігаються: сервер гри ще не оновлено.', true);
         return;
       }
+      const by = Number(act.slice(6)) || 0;
       const want = this.wantedAt(hall, b);
-      const next = Math.max(0, Math.min(slotsOf(b, this.game.storesOf(hall)), want + (act === 'slot-more' ? 1 : -1)));
+      const next = Math.max(0, Math.min(this.game.mostStaff, want + by));
       if (next === want) return;
-      if (act === 'slot-more' && this.spareWorkers(hall) <= 0) {
-        this.toast('Вільних робітників немає: дайте людям роботу «Робітники» в ратуші. Ячейка чекатиме на робітника.', false, 5000);
-      }
+      if (by > 0 && this.spareWorkers(hall) < next - want)
+        this.toast('Вільних робітників стільки немає: дайте людям роботу «Робітники» в ратуші, і вони прийдуть сюди.', false, 5000);
       this.game
         .setStaff(hall, b.anchor, next)
         .then(() => this.showPlace())
@@ -4138,10 +3888,6 @@ export class GameUi {
         grove: game.groveOf(hall) ?? null,
         cut: game.dugOf(hall) ?? null,
         stores: this.storeIdsOf(hall),
-        ovens: game.storesOf(hall)?.ovens ?? null,
-        yards: game.storesOf(hall)?.yards ?? null,
-        outside: game.storesOf(hall)?.outside ?? null,
-        mods: game.storesOf(hall)?.mods ?? null,
         windows: game.storesOf(hall)?.windows ?? null,
         storeys: game.storesOf(hall)?.storeys ?? null,
         doors: game.storesOf(hall)?.doors ?? null,
@@ -4218,10 +3964,6 @@ export class GameUi {
       grove: game.groveOf(ruin) ?? null,
       cut: game.dugOf(ruin) ?? null,
       stores: this.storeIdsOf(ruin),
-      ovens: game.storesOf(ruin)?.ovens ?? null,
-      yards: game.storesOf(ruin)?.yards ?? null,
-      outside: game.storesOf(ruin)?.outside ?? null,
-      mods: game.storesOf(ruin)?.mods ?? null,
       doors: game.storesOf(ruin)?.doors ?? null,
       gather: null,
       ways: game.waysOf(ruin),
@@ -4290,20 +4032,9 @@ export class GameUi {
       text = `Засіяти пшеницею: проведіть по обробленому полю ферми. Робітники засіють кожну грядку, по насінині, до ${PLANTS} рослин. Число на грядці: скільки снопів вона дасть. Почніть на засіяному, щоб скасувати.`;
     } else if (this.zoneMode === AREA_MODE) {
       text = this.areaText();
-    } else if (this.zoneMode === YARD_MODE) {
-      const it = this.yardBuilding();
-      const name = (it && WORK_OF[it.b.kind]) ?? 'будівлі';
-      if (it?.marking === 'door') {
-        text = `Вхід: натисніть на клітинку ${name} біля стіни, де він буде, або між двома клітинками (зараз: ${DOOR_SIDES[it.b.door ?? 2]} ${DOOR_ARROWS[it.b.door ?? 2]}).`;
-      } else if (it?.marking === 'pens') {
-        const near = this.game.outsideReady ? ' або на вільну землю щільно поряд' : '';
-        text = `Загін для тварин: натискайте на клітинки ферми${near}, щоб огородити там загін (зараз ${cellCount(it.pens) + cellCount(it.outside.pens)}). Натисніть ще раз, щоб прибрати. Хоч одна клітинка ферми лишається для стайні.`;
-      } else if (it) {
-        const m = it.mod;
-        const count = modsBuilt(it.b, this.game.storesOf(it.hall)).filter((x) => x.mod === m).length;
-        const gives = m.workers ? `${m.workers === 1 ? 'один робітник' : `${m.workers} робітники`}${m.speed !== 1 ? `, швидкість ×${decimal(m.speed)}` : ''}` : `уся робота на ${Math.round(m.boost * 100)}% швидша`;
-        text = `${m.name} (${gives}): натискайте ${placeWords(m, name)}. Зараз: ${count}. Натисніть ще раз, щоб прибрати; на зайнятій клітинці стане замість того, що там є.`;
-      }
+    } else if (this.zoneMode === DOOR_MODE) {
+      const b = this.doorBuilding()?.b;
+      if (b) text = `Вхід: натисніть на клітинку ${WORK_OF[b.kind] ?? 'будівлі'} біля стіни, де він буде, або між двома клітинками (зараз: ${DOOR_SIDES[b.door ?? 2]} ${DOOR_ARROWS[b.door ?? 2]}).`;
     } else if (this.zoneMode === GATHER_MODE) {
       text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами, камінням, дикою пшеницею і речами, що лишилися у ваших руїнах. Кожну робітники без робочої будівлі добудуть повністю: спершу заберуть речі з руїн, тоді усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
     } else if (this.zoneMode === RESIDENTIAL) {
@@ -4355,7 +4086,7 @@ export class GameUi {
       else text = `Тут ${SHOP_NAMES[shop].acc} не вміститься: потрібна вільна рівна земля своєї країни, без доріг і будинків.`;
     } else if (this.zoneMode === FIELD_MODE) {
       text = this.game.fieldsReady
-        ? 'Поле ферми: проведіть по вільній рівній землі будь-де у своїй країні. Поле прив’язується до цієї ферми, лінія від ферми веде до нього. Почніть на полі, щоб стерти.'
+        ? 'Робоча зона ферми це її грядки: проведіть по вільній рівній землі будь-де у своїй країні. Поле прив’язується до цієї ферми, лінія від ферми веде до нього. Почніть на полі, щоб стерти.'
         : `Поле ферми: проведіть по вільній землі поруч із фермою (до ${FIELD_REACH} клітинок від неї). Почніть на полі, щоб стерти.`;
     } else if (this.zoneMode) {
       text = `${ZONE_NAMES[this.zoneMode as 1 | 2]} зона: проведіть по своїй землі, щоб позначити клітинки. Почніть на позначеній, щоб стерти.`;
@@ -4526,9 +4257,8 @@ export class GameUi {
       const shop = isWorkshop(post.kind) ? post.kind : null;
       const name = `${shop ? SHOP_NAMES[shop].title : post.kind === 'farm' ? 'Ферма' : 'Лісопилка'} ${n}`;
       let dots = '';
-      const pb = grid ? layoutOf(grid).buildings.find((x) => x.anchor === post.anchor) : undefined;
-      const most = pb ? slotsOf(pb, this.game.storesOf(hall)) : 0;
-      for (let k = 0; k < most; k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : k < post.want ? 'waiting' : ''}"></span>`;
+      // A dot a worker, as far as they fit.
+      for (let k = 0; k < Math.min(6, Math.max(post.want, post.workers)); k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : 'waiting'}"></span>`;
       const full = (post.kind === 'sawmill' || shop) && town?.yardFull(post.anchor);
       const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
       const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'спеченого' : shop === 'port' ? 'риби' : 'колод';
@@ -4537,7 +4267,7 @@ export class GameUi {
           `<span class="job-icon" aria-hidden="true">${icon}</span>` +
           `<span class="post-name">${name}${full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
           `<span class="post-dots" aria-hidden="true">${dots}</span>` +
-          `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers}</span></button>`,
+          `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers < post.want ? `${post.workers}/${post.want}` : post.workers}</span></button>`,
       );
     }
     const free = town ? town.freeWorkers() : 0;
@@ -4674,20 +4404,20 @@ export class GameUi {
     return Math.min(total, room);
   }
 
-  /** The banner while a working building's bounds show: what lies within them. */
+  /** The banner while a working building's work zone is being marked: how to, and what lies in it. */
   private areaText(): string {
     const area = this.areaOf;
     const hall = area && this.game.halls.get(area.key);
     const b = hall ? this.buildingOf(hall, area.anchor) : null;
     const grid = hall ? this.game.zonesOf(hall) : null;
     if (!hall || !b || !grid) return '';
-    if (b.kind === 'sawmill') {
-      const trees = this.treesAround(hall, grid, b.anchor);
-      return `Межі роботи лісопилки: до ${SAW_REACH} клітинок навколо. Дерев усередині: ${trees}. Робітники рубають найближчі, а на вільній землі тут садять нові.`;
-    }
-    const fields = fieldsOf(grid, b.anchor, this.game.storesOf(hall)?.fields).length;
-    if (this.game.fieldsReady) return `Поля ферми: ${fields} ${cellsWord(fields)}, лінії ведуть до кожного. Поле, позначене з вікна ферми, належить їй, хоч би де воно було у вашій країні.`;
-    return `Межі роботи ферми: поле можна позначити до ${FIELD_REACH} клітинок навколо. Поля зараз: ${fields} ${cellsWord(fields)}.`;
+    const n = markedZone(b, this.fieldTies(hall)).length;
+    const does =
+      b.kind === 'sawmill'
+        ? `тут рубають дерева (зараз ${this.treesAround(hall, grid, b.anchor)}) й садять нові`
+        : `сюди складають ${b.kind === 'mill' ? 'борошно' : b.kind === 'bakery' ? 'спечене' : 'рибу'}`;
+    const now = n ? `Зараз ${n} ${cellsWord(n)}. Почніть на позначеному, щоб стерти; зітрете все, і працюватимуть навколо будівлі.` : 'Поки не позначено, працюють навколо будівлі.';
+    return `Робоча зона ${WORK_OF[b.kind] ?? 'будівлі'}: ${does}. Проведіть по вільній землі, щоб позначити. ${now}`;
   }
 
   /** Stores what waits to be stored, before the page closes or loads again. */
@@ -5732,7 +5462,7 @@ export class GameUi {
       farm.innerHTML =
         `<span class="build-art">${FARM_ART}</span><span class="build-name">${any ? 'Ферма' : 'Ферма 2×3'}</span>` +
         priceHtml(cost) +
-        `<span class="build-note">${any ? `Оберіть область на мапі й бік, де буде вхід. Будівельники приносять по речі на клітинку (2×3: ${costText(cost)})` : `Будівельники приносять ${costText(cost)}`} і зводять її (${BUILD_CELL} с на клітинку). Потім поставте робітників у її ячейки й позначте поле поруч.</span>`;
+        `<span class="build-note">${any ? `Оберіть область на мапі й бік, де буде вхід. Будівельники приносять по речі на клітинку (2×3: ${costText(cost)})` : `Будівельники приносять ${costText(cost)}`} і зводять її (${BUILD_CELL} с на клітинку). Потім найміть скільки завгодно робітників і позначте робочу зону: грядки.</span>`;
       farm.addEventListener('click', () =>
         choose('farm', 2, 3, 'Ферма', () => {
           this.farmWide = false;
@@ -5751,7 +5481,7 @@ export class GameUi {
       port.innerHTML =
         `<span class="build-art">${PORT_ART}</span><span class="build-name">${this.game.worksReady ? 'Рибацький пірс' : 'Рибацький пірс 2×4'}</span>` +
         priceHtml(cost) +
-        `<span class="build-note">${this.game.worksReady ? 'Оберіть область на воді, одним боком до берега, туди можна підвести дорогу. Будівельники приносять по речі на клітинку (2×4: ' + costText(cost) + ') і зводять' : `Ставиться на воді й одним кінцем кріпиться до берега, туди можна підвести дорогу. Будівельники приносять ${costText(cost)} і зводять`} його з хатиною рибалок на краю помосту (${BUILD_CELL} с на клітинку). Робітники в його ячейках ловлять рибу: ${CATCH_FISH / 60} хв на рибину. Рибу печуть у пекарні, тоді її їдять.${this.game.portReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
+        `<span class="build-note">${this.game.worksReady ? 'Оберіть область на воді, одним боком до берега, туди можна підвести дорогу. Будівельники приносять по речі на клітинку (2×4: ' + costText(cost) + ') і зводять' : `Ставиться на воді й одним кінцем кріпиться до берега, туди можна підвести дорогу. Будівельники приносять ${costText(cost)} і зводять`} його з хатиною рибалок на краю помосту (${BUILD_CELL} с на клітинку). Робітники на ньому ловлять рибу: ${CATCH_FISH / 60} хв на рибину. Рибу печуть у пекарні, тоді її їдять.${this.game.portReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
       port.addEventListener('click', () => {
         if (!this.game.portReady) {
           this.closeModal(this.buildModal);
@@ -5772,7 +5502,7 @@ export class GameUi {
     sawmill.innerHTML =
       `<span class="build-art">${SAWMILL_ART}</span><span class="build-name">Лісопилка 2×2</span>` +
       priceHtml(cost) +
-      `<span class="build-note">Ставте біля лісу. Будівельники приносять ${costText(cost)} і зводять її. Робітники в її ячейках рубають дерева до ${SAW_REACH} клітинок навколо й носять колоди, а на вільній землі там садять нові дерева з саджанців, викопаних у дикому лісі.</span>`;
+      `<span class="build-note">Ставте біля лісу. Будівельники приносять ${costText(cost)} і зводять її. Робітники рубають дерева в її робочій зоні (до ${SAW_REACH} клітинок навколо, або де позначите) й носять колоди, а на вільній землі там садять нові дерева з саджанців, викопаних у дикому лісі.</span>`;
     sawmill.addEventListener('click', () => choose('sawmill', 2, 2, 'Лісопилка 2×2', () => this.setZoneMode(SAWMILL_MODE)));
     return sawmill;
     };
@@ -5800,8 +5530,8 @@ export class GameUi {
     };
     const industry = () => [
       sawmillItem(),
-      workshopItem('mill', MILL_ART, `Робітники в його ячейках носять снопи пшениці й мелють їх на борошно: ${GRIND_WHEAT} с на сніп, мішок борошна з кожного.`),
-      workshopItem('bakery', BAKERY_ART, `Робітники в її ячейках печуть хліб з борошна, а також рибу й картоплю: ${BAKE_BREAD} с на кожне.`),
+      workshopItem('mill', MILL_ART, `Робітники носять снопи пшениці й мелють їх на борошно: ${GRIND_WHEAT} с на сніп, мішок борошна з кожного.`),
+      workshopItem('bakery', BAKERY_ART, `Робітники печуть хліб з борошна, а також рибу й картоплю: ${BAKE_BREAD} с на кожне.`),
     ];
     let current = GROWTH;
     const select = (index: number) => {
@@ -5965,10 +5695,6 @@ function awayText(seconds: number): string {
   return h % 24 ? `${d} дн ${h % 24} год` : `${d} дн`;
 }
 
-/** Ukrainian word for "cells" after a number. */
-/** A number as Ukrainian writes it: "2,5". */
-const decimal = (n: number) => String(n).replace('.', ',');
-
 /** Ukrainian word for places (in a warehouse) after a number. */
 function placesWord(n: number): string {
   const d = n % 10;
@@ -6026,9 +5752,4 @@ function foundErrorText(error: unknown): string {
   }
   if (code.includes('network') || code.includes('disconnect')) return 'Немає зв’язку із сервером. Перевірте інтернет.';
   return 'Не вдалося заснувати країну. Спробуйте ще раз.';
-}
-
-/** Where a modification may stand, in words (see ModPlace). */
-function placeWords(m: Mod, of = 'будівлі'): string {
-  return m.place === 'in' ? `лише всередині ${of}` : m.place === 'out' ? `лише надворі, щільно біля ${of}` : m.place === 'water' ? `лише на воді, щільно біля ${of}` : `всередині ${of} або щільно біля ${of}`;
 }

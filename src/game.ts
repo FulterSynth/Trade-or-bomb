@@ -16,31 +16,25 @@ import { abandonedFall, isDoomed } from './ruins';
 import { refoundItems } from './salvage';
 import type { CaughtUp } from './offline';
 import {
-  spotCount,
   decodeStores,
   diffBindChanges,
   encodeStoreCells,
-  hasInside,
   type InputBind,
   movedInputBinds,
   kindKey,
+  OLD_PARTS,
   oldKindKey,
-  outsideOf,
-  OUTSIDE_PENS,
   ownsInputSlots,
   pruneBindsInMap,
-  ringOf,
   setInputBindsInMap,
   setOutBindsInMap,
-  spotsInOvens,
   type StoreData,
   storeKey,
   storeIds as storeIdsOn,
 } from './stores';
-import { cellIndex } from './routes';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { type Building, decodeZones, encodeZones, isField, kindChar, layoutOf, MAX_SLOTS, modernized, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, decodeZones, encodeZones, isField, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 30_000;
@@ -147,23 +141,16 @@ export class Game {
   portReady = false;
   /** Whether the server keeps mills and bakeries of any size with their door on any side, and their store cells (the rules have features/works, take zones up to 'Z' and '_~+=', and stores/.../w): until then they are planned 2 × 2 as before. */
   worksReady = false;
-  /** Whether the server keeps ovens in bakeries of any size (the rules have features/ovens, take stores/.../o and up to MAX_SLOTS workers in staff): until then none can be marked. */
-  ovensReady = false;
+  /** Whether the server keeps any number of workers in a working building (the rules have features/crowd): until then OLD_MAX_SLOTS at most. */
+  crowdReady = false;
   /** Whether the server keeps where along its wall the door of a working building of any size is (the rules have features/doors and take stores/.../d): until then doors stay in the middle of their side. */
   doorsReady = false;
   /** Whether the server keeps which farm each field is tied to (the rules have features/fields and take stores/.../f): until then fields go to the nearest farm within FIELD_REACH. */
   fieldsReady = false;
   /** Whether the server keeps marks to pull down road and homes (the rules have features/unbuild and take '6' in gather): until then they go at once. */
   unbuildReady = false;
-  /** Whether the server keeps what working buildings have built right round them (the rules have features/outside and take stores/.../x): until then only inside them. */
-  outsideReady = false;
-  /**
-   * Whether the server keeps which modification stands at each work place
-   * (the rules have features/mods and take stores/.../v), and sawmills of
-   * any size (zones up to EXTRA_CHARS' last): until then only the first
-   * kind of each place, and sawmills 2 × 2.
-   */
-  modsReady = false;
+  /** Whether the server keeps sawmills of any size (the rules have features/mods and take zones up to EXTRA_CHARS' last): until then only 2 × 2. */
+  anySawmillReady = false;
   /** The rules keep windows set in buildings (stores/.../g; probe: features/windows). */
   windowsReady = false;
   /** The rules keep the storeys of homes (stores/.../e; probe: features/storeys). */
@@ -814,11 +801,16 @@ export class Game {
     if (done.committed && edits.some((e) => e.to === 0)) await this.sweep(hall, done.snapshot.val());
   }
 
-  /** Sets how many workers one of the player's working buildings wants (0 to its slots, see slotsOf in stores.ts). */
+  /** The most workers a working building can want: as many as the player likes, once the server keeps that many. */
+  get mostStaff(): number {
+    return this.crowdReady ? MAX_SLOTS : OLD_MAX_SLOTS;
+  }
+
+  /** Sets how many workers one of the player's working buildings wants. */
   async setStaff(hall: Hall, anchor: number, count: number): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    await set(ref(db, `staff/${user.uid}/${hall.key}/${staffKey(anchor)}`), Math.max(0, Math.min(MAX_SLOTS, Math.floor(count))));
+    await set(ref(db, `staff/${user.uid}/${hall.key}/${staffKey(anchor)}`), Math.max(0, Math.min(this.mostStaff, Math.floor(count))));
   }
 
   /**
@@ -932,55 +924,17 @@ export class Game {
         Object.assign(changes, diffBindChanges(`${base}/b`, binds, next));
       }
     }
-    // Work places (see workSpotsOf) of buildings no longer there (or no longer built) go with them.
-    const yards = this.storesOf(hall)?.yards;
-    if (yards?.size) {
-      const built = new Set(layoutOf(grid).buildings.filter((b) => hasInside(b) && !b.planned).map((b) => b.anchor));
-      for (const anchor of yards.keys()) if (!built.has(anchor)) changes[`${base}/w/a${anchor}`] = null;
-    }
-    // What was built round working buildings goes with them, and from cells something else now takes (a road, a zone, another building).
-    const outside = this.storesOf(hall)?.outside;
-    if (outside?.size) {
-      const byAnchor = new Map(layoutOf(grid).buildings.filter((b) => hasInside(b) && !b.planned).map((b) => [b.anchor, b]));
-      for (const [anchor, value] of outside) {
-        const b = byAnchor.get(anchor);
-        if (!b) {
-          changes[`${base}/x/a${anchor}`] = null;
-          continue;
-        }
-        const { spots, pens } = outsideOf(b, { outside });
-        const free = (mask: number) => {
-          let kept = 0;
-          ringOf(b.w, b.h).forEach(([c, r], k) => {
-            const i = cellIndex(b.dc + c, b.dr + r);
-            if (mask & (1 << k) && i >= 0 && grid[i] === 0) kept |= 1 << k;
-          });
-          return kept;
-        };
-        const next = free(spots) + free(pens) * OUTSIDE_PENS;
-        if (next !== value) changes[`${base}/x/a${anchor}`] = next > 0 ? next : null;
-      }
-    }
-    // Ovens of bakeries, millstones of mills and pens of farms no longer there go with them too.
-    const ovens = this.storesOf(hall)?.ovens;
-    if (ovens?.size) {
-      const built = new Set(layoutOf(grid).buildings.filter((b) => (b.kind === 'bakery' || b.kind === 'mill' || b.kind === 'farm') && b.door !== undefined && !b.planned).map((b) => b.anchor));
-      for (const anchor of ovens.keys()) if (!built.has(anchor)) changes[`${base}/o/a${anchor}`] = null;
-    }
-    // Ties of fields no longer there, or to a farm no longer there, go too.
+    // What was once built in and round working buildings goes for good.
+    if (this.storesOf(hall)?.old) for (const part of OLD_PARTS) changes[`${base}/${part}`] = null;
+    // Ties of cells to a building no longer there go too, and of cells no longer a field to a farm (or a field to anything else).
     const ties = this.storesOf(hall)?.fields;
     if (ties?.size) {
       const layout = layoutOf(grid);
-      for (const [cell, farm] of ties) {
-        const k = layout.at[farm];
-        if (!isField(grid[cell]) || k < 0 || layout.buildings[k].kind !== 'farm' || layout.buildings[k].anchor !== farm) changes[`${base}/f/a${cell}`] = null;
+      for (const [cell, anchor] of ties) {
+        const k = layout.at[anchor];
+        const b = k >= 0 ? layout.buildings[k] : null;
+        if (!b || b.anchor !== anchor || !isWorkplace(b.kind) || isField(grid[cell]) !== (b.kind === 'farm')) changes[`${base}/f/a${cell}`] = null;
       }
-    }
-    // So do the modifications of one no longer there.
-    const mods = this.storesOf(hall)?.mods;
-    if (mods?.size) {
-      const built = new Set(layoutOf(grid).buildings.filter((b) => hasInside(b) && !b.planned).map((b) => b.anchor));
-      for (const anchor of mods.keys()) if (!built.has(anchor)) changes[`${base}/v/a${anchor}`] = null;
     }
     // And the windows set in one no longer there.
     const windows = this.storesOf(hall)?.windows;
@@ -1043,14 +997,6 @@ export class Game {
     await update(ref(db), changes);
   }
 
-  /**
-   * Builds inside one of the player's working buildings (see hasInside in
-   * stores.ts): `spots`, the cells where its workers work, a worker at each
-   * (see workSpotsOf), and for a farm `pens`, its animal pens; masks of its
-   * cells, 0 for none. A mill's and a bakery's work places are kept with
-   * the ovens, and the store cells they once had go. Fewer work places than
-   * workers wanted there brings the workers wanted down to match.
-   */
   /** Has one more storey put on one of the player's homes, or (`more` false) no longer: its builders put it up (see storeys.ts). */
   async wantStorey(hall: Hall, anchor: number, more: boolean): Promise<void> {
     const user = this.user;
@@ -1086,33 +1032,6 @@ export class Game {
     await set(ref(db, `stores/${user.uid}/${hall.key}/g/a${anchor}`), plan && /^[0-3]{4}$/.test(plan) ? plan : null);
   }
 
-  async setInside(hall: Hall, b: Building, spots: number, pens: number, outside: { spots: number; pens: number } = { spots: 0, pens: 0 }, mods?: string): Promise<void> {
-    const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    const base = `stores/${user.uid}/${hall.key}`;
-    const key = `a${b.anchor}`;
-    const changes: Record<string, number | string | null> = {};
-    // Which modification stands where (see mods.ts).
-    if (this.modsReady && mods !== undefined) changes[`${base}/v/${key}`] = /[1-9a-z]/.test(mods) ? mods : null;
-    if (spotsInOvens(b)) {
-      changes[`${base}/o/${key}`] = spots > 0 ? spots : null;
-      changes[`${base}/w/${key}`] = null;
-    } else {
-      changes[`${base}/w/${key}`] = spots > 0 ? spots : null;
-      if (b.kind === 'farm') changes[`${base}/o/${key}`] = pens > 0 ? pens : null;
-    }
-    // What is built round it, outside its walls (see outsideOf).
-    const around = outside.spots + (b.kind === 'farm' ? outside.pens : 0) * OUTSIDE_PENS;
-    if (this.outsideReady) changes[`${base}/x/${key}`] = around > 0 ? around : null;
-    // As many workers as work places at most: none without any.
-    const text = mods ?? this.storesOf(hall)?.mods?.get(b.anchor);
-    const n = spotCount(b, { yards: spotsInOvens(b) ? undefined : new Map([[b.anchor, spots]]), ovens: spotsInOvens(b) ? new Map([[b.anchor, spots]]) : undefined, outside: this.outsideReady ? new Map([[b.anchor, outside.spots]]) : undefined, mods: text ? new Map([[b.anchor, text]]) : undefined });
-    const most = Math.min(MAX_SLOTS, n);
-    const want = this.staffOf(hall).get(b.anchor);
-    if (want !== undefined && want > most) changes[`staff/${user.uid}/${hall.key}/${staffKey(b.anchor)}`] = most;
-    await update(ref(db), changes);
-  }
-
   /**
    * Saves the zones after fields were marked or taken off, with the farm
    * each new field is tied to and the ties of fields gone (see
@@ -1130,10 +1049,20 @@ export class Game {
     await update(ref(db), changes);
   }
 
+  /** Stores changes to the work zone marked for one of the player's working buildings (see zoneTieChanges in zones.ts). */
+  async saveWorkZone(hall: Hall, ties: ReadonlyMap<number, number | null>): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!this.fieldsReady) throw new Error('Work zones are not available yet');
+    const changes: Record<string, unknown> = {};
+    for (const [cell, anchor] of ties) changes[`stores/${user.uid}/${hall.key}/f/a${cell}`] = anchor === null ? null : anchor + 1;
+    if (ties.size) await update(ref(db), changes);
+  }
+
   /**
    * Makes one of the player's old working buildings of a fixed size one of
-   * any size on the same cells (see modernized in zones.ts), so that work
-   * places can be built in it. False if it is not one.
+   * any size on the same cells (see modernized in zones.ts), so that its
+   * door can be moved. False if it is not one.
    */
   async modernize(hall: Hall, b: Building): Promise<boolean> {
     const user = this.user;
@@ -1375,12 +1304,11 @@ export class Game {
     this.foodReady = false;
     this.portReady = false;
     this.worksReady = false;
-    this.ovensReady = false;
+    this.crowdReady = false;
     this.doorsReady = false;
     this.fieldsReady = false;
     this.unbuildReady = false;
-    this.outsideReady = false;
-    this.modsReady = false;
+    this.anySawmillReady = false;
     this.windowsReady = false;
     this.storeysReady = false;
     this.bindReady = false;
@@ -1642,16 +1570,16 @@ export class Game {
         },
       ),
       onValue(
-        // Nothing is kept there either: rules that let it be read keep ovens in bakeries of any size (stores/.../o) and up to MAX_SLOTS workers.
-        ref(db, 'features/ovens'),
+        // Nothing is kept there either: rules that let it be read keep up to MAX_SLOTS workers in a working building.
+        ref(db, 'features/crowd'),
         () => {
-          this.ovensReady = true;
+          this.crowdReady = true;
           this.emit();
         },
         (error) => {
-          console.warn('Ovens are not available:', error);
+          console.warn('Any number of workers is not available:', error);
           if (this.user === user) {
-            this.ovensReady = false;
+            this.crowdReady = false;
             this.emit();
           }
         },
@@ -1672,21 +1600,6 @@ export class Game {
         },
       ),
       onValue(
-        // Nothing is kept there either: rules that let it be read keep what working buildings built right round them (stores/.../x).
-        ref(db, 'features/outside'),
-        () => {
-          this.outsideReady = true;
-          this.emit();
-        },
-        (error) => {
-          console.warn('features/outside is not available:', error);
-          if (this.user === user) {
-            this.outsideReady = false;
-            this.emit();
-          }
-        },
-      ),
-      onValue(
         // Nothing is kept there either: rules that let it be read keep marks to pull down road and homes ('6' in gather).
         ref(db, 'features/unbuild'),
         () => {
@@ -1702,16 +1615,16 @@ export class Game {
         },
       ),
       onValue(
-        // Nothing is kept there either: rules that let it be read keep modifications (stores/.../v) and sawmills of any size.
+        // Nothing is kept there either: rules that let it be read keep sawmills of any size.
         ref(db, 'features/mods'),
         () => {
-          this.modsReady = true;
+          this.anySawmillReady = true;
           this.emit();
         },
         (error) => {
           console.warn('features/mods is not available:', error);
           if (this.user === user) {
-            this.modsReady = false;
+            this.anySawmillReady = false;
             this.emit();
           }
         },
