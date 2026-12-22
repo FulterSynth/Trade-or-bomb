@@ -9,7 +9,7 @@ import { cellIndex } from '../src/routes';
 import { treeKindOf, woodOfTree } from '../src/trees';
 import { applySawmill, applyZones, RESIDENTIAL, SAWMILL, sawReach, layoutOf, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 import { NO_STORES } from '../src/stores';
-import { awayStores } from './fit';
+import { awayStores, sawTies } from './fit';
 
 // Forestry: a sawmill's foresters dig saplings under wild trees (which stand
 // on), plant them on open ground round the sawmill, and once a planted tree
@@ -42,7 +42,7 @@ function millZones(): ZoneGrid {
   return zones;
 }
 const MILL = at(1003, 505);
-const millReach = (zones: ZoneGrid) => sawReach(zones, layoutOf(zones).buildings.find((b) => b.kind === 'sawmill')!);
+const millReach = (zones: ZoneGrid) => sawReach(zones, layoutOf(zones).buildings.find((b) => b.kind === 'sawmill')!, sawTies(zones));
 const planted = (g: Grove, cells: number[]) => cells.filter((i) => g.wood[i]);
 
 describe('saplings and the grove', () => {
@@ -140,8 +140,8 @@ describe('foresters', () => {
       founded: OLD,
       felled: state.felled,
       staff: new Map([[MILL, 1]]),
-      // Its sawhorses built (see fit.ts).
-      stores: NO_STORES,
+      // Its work zone marked (see fit.ts).
+      stores: { ...NO_STORES, fields: sawTies(state.zones) },
       items: noItems(),
       woods: true,
       grove,
@@ -237,7 +237,7 @@ describe('foresters while nobody watches', () => {
         felled: null,
         items: null,
         staff: new Map([[MILL, 1]]),
-        stores: awayStores(),
+        stores: awayStores(millZones()),
         jobs: { work: 1 },
         people: 4,
         seed: 7,
@@ -288,7 +288,7 @@ describe('foresters while nobody watches', () => {
         felled: null,
         items,
         staff: new Map([[MILL, 1]]),
-        stores: awayStores(),
+        stores: awayStores(millZones()),
         jobs: { work: 1 },
         people: 4,
         seed: 7,

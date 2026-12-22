@@ -114,8 +114,6 @@ const EXTRA_CHARS = "_~+=!#$%&()*,.:;<>?@{}|^`'[]";
 export const ZONE_KINDS = WORK_ANCHOR + 8 * FREE_WORKS.length;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
 export const FIELD_REACH = 3;
-/** How far from its sawmill (in cells beyond its own cells) its workers fell trees. */
-export const SAW_REACH = 4;
 /** Cells across and down of a sawmill, and of a mill or a bakery. */
 export const SAWMILL_SIZE = 2;
 export const SHOP_SIZE = 2;
@@ -843,32 +841,36 @@ const inDisc = (i: number) => {
   return dc * dc + dr * dr <= TERRITORY_R2;
 };
 
+/** Whether a player marks a work zone for a working building of `kind`: a farm's is its fields, a sawmill's where its trees are, a pier's where its fish go. A mill and a bakery have none. */
+export const hasWorkZone = (kind: Building['kind']) => kind === 'farm' || kind === 'sawmill' || kind === 'port';
+
 /**
- * The work zone a player marked for a working building other than a farm
- * (a farm's is its fields): the cells tied to it, in order. Empty when none
- * was marked, and the building works round itself (see defaultZone).
+ * The work zone a player marked for a sawmill or a pier (a farm's is its
+ * fields): the cells tied to it, in order. Empty when none was marked: a
+ * sawmill does no work then, a pier lays its fish round itself (see
+ * defaultZone).
  */
 export function markedZone(b: Pick<Building, 'kind' | 'anchor'>, ties: FieldTies | null | undefined): number[] {
   const out: number[] = [];
-  if (!ties?.size || b.kind === 'farm') return out;
+  if (!ties?.size || b.kind === 'farm' || !hasWorkZone(b.kind)) return out;
   for (const [cell, anchor] of ties) if (anchor === b.anchor && inDisc(cell)) out.push(cell);
   return out.sort((x, y) => x - y);
 }
 
-/** Where a working building works with no zone marked: the cells of the territory round it, SAW_REACH deep round a sawmill, YARD round the rest. */
+/** Where a pier works with no zone marked: the cells of the territory round it, YARD deep. Nothing for the rest: a sawmill works only where its player says. */
 export function defaultZone(b: Building): number[] {
-  const reach = b.kind === 'sawmill' ? SAW_REACH : YARD;
   const out: number[] = [];
+  if (b.kind !== 'port') return out;
   for (let i = 0; i < ZONE_CELLS; i++) {
     const gap = gapTo(b, i);
-    if (gap >= 1 && gap <= reach && inDisc(i)) out.push(i);
+    if (gap >= 1 && gap <= YARD && inDisc(i)) out.push(i);
   }
   return out;
 }
 
 /**
  * The ties after a drag marked the cells of `rect` as the work zone of the
- * building `b` (not a farm), or with `erase` took them off it: a change per
+ * building `b` (a sawmill or a pier), or with `erase` took them off it: a change per
  * cell, the building's north-west cell or null. The first cells marked take
  * the place of the zone it had by itself (see defaultZone); further ones
  * add to them. Only open flat land of the country can be marked; a cell
@@ -910,28 +912,13 @@ export function withTies(ties: FieldTies | null | undefined, changes: ReadonlyMa
 }
 
 /**
- * The cells whose trees a sawmill's workers fell and where they plant: its
- * work zone (see markedZone), or within SAW_REACH of it; in the territory,
- * with nothing built or marked on them.
+ * The cells whose trees a sawmill's workers fell and where they plant: the
+ * work zone its player marked (see markedZone), where nothing is built or
+ * marked. None until there is one.
  */
 export function sawReach(grid: ZoneGrid | null | undefined, b: Building, ties?: FieldTies | null): number[] {
   const marked = markedZone(b, ties);
-  if (marked.length) return grid ? marked.filter((i) => grid[i] === 0) : marked;
-  const out: number[] = [];
-  const x0 = Math.max(0, b.dc + TERRITORY_RADIUS - SAW_REACH);
-  const x1 = Math.min(ZONE_SIDE - 1, b.dc + TERRITORY_RADIUS + b.w - 1 + SAW_REACH);
-  const y0 = Math.max(0, b.dr + TERRITORY_RADIUS - SAW_REACH);
-  const y1 = Math.min(ZONE_SIDE - 1, b.dr + TERRITORY_RADIUS + b.h - 1 + SAW_REACH);
-  for (let y = y0; y <= y1; y++) {
-    for (let x = x0; x <= x1; x++) {
-      const dc = x - TERRITORY_RADIUS;
-      const dr = y - TERRITORY_RADIUS;
-      const i = y * ZONE_SIDE + x;
-      if (dc * dc + dr * dr > TERRITORY_R2 || (grid && grid[i] !== 0)) continue;
-      out.push(i);
-    }
-  }
-  return out;
+  return grid ? marked.filter((i) => grid[i] === 0) : marked;
 }
 
 /** The grid once the planned farm at `anchor` is built. */
@@ -1014,8 +1001,9 @@ export function applySow(grid: ZoneGrid, hall: { col: number; row: number }, rec
 /**
  * A working building's work zone, to show on the map: a farm's own fields
  * wherever they are (with fields not tied to farms, before `ties`, the cells
- * within FIELD_REACH its fields may take); any other's marked zone, or the
- * cells round it where none is marked.
+ * within FIELD_REACH its fields may take); a sawmill's or a pier's marked
+ * zone, or the cells round a pier where none is marked; none of a mill or a
+ * bakery.
  */
 export function workArea(grid: ZoneGrid | null | undefined, b: Building, ties?: FieldTies | null): number[] {
   if (b.kind !== 'farm') {

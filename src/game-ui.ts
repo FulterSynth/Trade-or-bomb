@@ -91,7 +91,6 @@ import {
   layoutOf,
   RESIDENTIAL,
   ROAD,
-  SAW_REACH,
   SAWMILL_SIZE,
   sameZones,
   sawReach,
@@ -101,6 +100,7 @@ import {
   withoutFarm,
   withTies,
   zoneTieChanges,
+  hasWorkZone,
   markedZone,
   workArea,
   SLOTS,
@@ -1292,7 +1292,7 @@ export class GameUi {
       },
       selection,
       ghost: placing(mode) ? this.farmGhost(hover) : null,
-      reach: (mode === FIELD_MODE || mode === SOW_MODE) && !this.game.fieldsReady ? this.fieldReach() : mode === SAWMILL_MODE ? this.sawGhostReach(hover) : null,
+      reach: (mode === FIELD_MODE || mode === SOW_MODE) && !this.game.fieldsReady ? this.fieldReach() : null,
       fertility: mode === FIELD_MODE || mode === SOW_MODE ? this.fertilityCells(mode === SOW_MODE) : null,
       area: mode === AREA_MODE ? this.areaCells(this.areaOf, drag) : mode === DOOR_MODE ? this.doorArea() : mode === 0 ? this.areaCells(this.workplaceShown(selected)) : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : null,
       logistics: this.logisticsOverlay(hover, selected),
@@ -2219,19 +2219,7 @@ export class GameUi {
     return applyFarm(this.game.zonesOf(hall), hall, col, row, this.farmWide, this.lookup.code);
   }
 
-  /** Where a sawmill being placed would fell trees: the cells within SAW_REACH of it. */
-  private sawGhostReach(hover: Cell | null): Scene['reach'] {
-    const at = this.farmAt ?? hover;
-    if (!at) return null;
-    const { col, row, w, h } = this.farmCells(at);
-    return { col0: col - SAW_REACH, row0: row - SAW_REACH, col1: col + w - 1 + SAW_REACH, row1: row + h - 1 + SAW_REACH };
-  }
-
-  /**
-   * Trees standing within reach of the sawmill with its north-west cell at
-   * `anchor` on `grid` (the hall's zones, or the zones with a sawmill being
-   * placed).
-   */
+  /** Trees standing in the work zone of the sawmill with its north-west cell at `anchor` on `grid` (the hall's zones). */
   private treesAround(hall: Hall, grid: ZoneGrid, anchor: number): number {
     const layout = layoutOf(grid);
     const k = layout.at[anchor];
@@ -2439,11 +2427,11 @@ export class GameUi {
     return at ? { key: at.hall.key, anchor: at.anchor } : null;
   }
 
-  /** Where a working building works, to draw: its marked zone, or the land round it, or a farm's fields; with `drag`, as they would be once it is let go. */
+  /** Where a working building works, to draw: its marked zone, or a farm's fields (nothing for a mill or a bakery); with `drag`, as they would be once it is let go. */
   private areaCells(at: { key: string; anchor: number } | null, drag: { start: Cell; end: Cell; erase: boolean } | null = null): Scene['area'] {
     const hall = at && this.game.halls.get(at.key);
     const b = hall ? this.buildingOf(hall, at.anchor) : null;
-    if (!hall || !b || !isWorkplace(b.kind)) return null;
+    if (!hall || !b || !hasWorkZone(b.kind)) return null;
     const ties = drag ? withTies(this.fieldTies(hall), this.areaAfterDrag(hall, b, drag)) : this.fieldTies(hall);
     const cells = workArea(this.game.zonesOf(hall), b, ties)
       .map((i) => zoneCell(hall, i))
@@ -2621,9 +2609,11 @@ export class GameUi {
     } else if (shop === 'port') {
       chips.push(chip(ITEM_LOOKS[FISH].color, ITEM_LOOKS[FISH].icon, `Риба ${by}`, yard, full));
     } else if (b.kind === 'sawmill') {
+      const zone = markedZone(b, stores?.fields).length;
+      if (!zone && mine) alerts.push(['#5b9e47', TREE_ICON, 'Робочої зони немає, тому робота стоїть: натисніть «Робоча зона» і позначте, де рубати й садити дерева.']);
       const trees = this.treesAround(hall, grid, b.anchor);
       const { growing, grown } = town?.plantedAround(b.anchor) ?? { growing: 0, grown: 0 };
-      chips.push(chip('#5b9e47', TREE_ICON, 'Дерев поруч', trees, !trees && !growing));
+      chips.push(chip('#5b9e47', TREE_ICON, 'Дерев у робочій зоні', trees, !trees && !growing));
       chips.push(chip('#8a5a34', LOG_ICON, `Колод ${by}`, yard, full));
       if (growing + grown) chips.push(chip('#5f9e46', SAPLING_ICON, 'Посаджено', growing + grown));
     } else {
@@ -2649,7 +2639,7 @@ export class GameUi {
     rows.push(...this.bindChips(hall, b, mine));
     // The buttons, in one row.
     const buttons: string[] = [];
-    if (mine && b.kind !== 'farm') buttons.push('<button type="button" class="button primary place-action" data-act="area">Робоча зона</button>');
+    if (mine && b.kind !== 'farm' && hasWorkZone(b.kind)) buttons.push('<button type="button" class="button primary place-action" data-act="area">Робоча зона</button>');
     if (mine && this.game.bindReady) {
       buttons.push('<button type="button" class="button secondary place-action" data-act="bind-out">Куди нести</button>');
       if (b.kind === 'mill' || b.kind === 'bakery') buttons.push('<button type="button" class="button secondary place-action" data-act="bind-in">Звідки брати</button>');
@@ -4073,7 +4063,7 @@ export class GameUi {
       } else {
         const door = `Вхід: ${DOOR_SIDES[this.workDoor]} ${DOOR_ARROWS[this.workDoor]}. Щоб перенести, натисніть на клітинку будівлі біля стіни або між двома клітинками (чи кнопку «Вхід»).`;
         if (!this.farmAt) text = `${title}: проведіть пальцем по вільній рівній землі, щоб обрати область до ${WORK_MAX}×${WORK_MAX}, або натисніть, щоб поставити ${w}×${h}. ${door}`;
-        else if (ok) text = `${title} ${w}×${h}: натисніть «Поставити», або оберіть іншу область. ${door}`;
+        else if (ok) text = `${title} ${w}×${h}: натисніть «Поставити», або оберіть іншу область. ${free === 'sawmill' ? 'Робочу зону позначите, коли її збудують. ' : ''}${door}`;
         else text = `Тут ${acc} ${w}×${h} не вміститься: потрібна вільна рівна земля своєї країни, без доріг і будинків.`;
       }
     } else if (this.zoneMode === FARM_MODE) {
@@ -4083,13 +4073,10 @@ export class GameUi {
       else if (ok) text = `Ферма ${w}×${h}: натисніть «Поставити», або оберіть інше місце. «Повернути» кладе її інакше.`;
       else text = 'Тут ферма не вміщається: потрібна вільна рівна земля своєї країни, без доріг і будинків.';
     } else if (this.zoneMode === SAWMILL_MODE) {
-      const hall = this.game.myHall;
       const grid = this.farmAt && this.farmGrid(this.farmAt);
-      if (!this.farmAt) text = `Лісопилка 2×2: натисніть на вільну рівну землю поруч із лісом. Робітники рубатимуть дерева до ${SAW_REACH} клітинок від неї.`;
-      else if (grid && hall) {
-        const { col, row } = this.farmCells(this.farmAt);
-        const trees = this.treesAround(hall, grid, zoneIndex(hall, col, row));
-        text = `Лісопилка 2×2: дерев поруч ${trees}. Натисніть «Поставити», або оберіть інше місце.`;
+      if (!this.farmAt) text = `Лісопилка 2×2: натисніть на вільну рівну землю поруч із лісом. Де рубати дерева, позначите робочою зоною, коли її збудують.`;
+      else if (grid) {
+        text = 'Лісопилка 2×2: натисніть «Поставити», або оберіть інше місце. Робочу зону позначите, коли її збудують.';
       } else text = 'Тут лісопилка не вміщається: потрібна вільна рівна земля своєї країни, без доріг і будинків.';
     } else if (this.zoneMode === PORT_MODE) {
       const [w, h] = portSize(this.portShore);
@@ -4280,12 +4267,13 @@ export class GameUi {
       // A dot a worker, as far as they fit.
       for (let k = 0; k < Math.min(6, Math.max(post.want, post.workers)); k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : 'waiting'}"></span>`;
       const full = town?.yardFull(post.anchor);
+      const idle = post.kind === 'sawmill' && !!hall && !markedZone(post, this.fieldTies(hall)).length;
       const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
       const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'спеченого' : shop === 'port' ? 'риби' : post.kind === 'farm' ? 'снопів' : 'колод';
       work.push(
         `<button type="button" class="post" data-anchor="${post.anchor}" style="--job:${JOB_COLORS[WORKERS]}">` +
           `<span class="job-icon" aria-hidden="true">${icon}</span>` +
-          `<span class="post-name">${name}${full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
+          `<span class="post-name">${name}${idle ? '<small>позначте робочу зону</small>' : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
           `<span class="post-dots" aria-hidden="true">${dots}</span>` +
           `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers < post.want ? `${post.workers}/${post.want}` : post.workers}</span></button>`,
       );
@@ -4435,8 +4423,9 @@ export class GameUi {
     const does =
       b.kind === 'sawmill'
         ? `тут рубають дерева (зараз ${this.treesAround(hall, grid, b.anchor)}) й садять нові`
-        : `сюди складають ${b.kind === 'mill' ? 'борошно' : b.kind === 'bakery' ? 'спечене' : 'рибу'}`;
-    const now = n ? `Зараз ${n} ${cellsWord(n)}. Почніть на позначеному, щоб стерти; зітрете все, і працюватимуть навколо будівлі.` : 'Поки не позначено, працюють навколо будівлі.';
+        : 'сюди складають рибу';
+    const without = b.kind === 'sawmill' ? 'Поки не позначено, робота стоїть.' : 'Поки не позначено, рибу складають біля берега.';
+    const now = n ? `Зараз ${n} ${cellsWord(n)}. Почніть на позначеному, щоб стерти.` : without;
     return `Робоча зона ${WORK_OF[b.kind] ?? 'будівлі'}: ${does}. Проведіть по вільній землі, щоб позначити. ${now}`;
   }
 
@@ -5522,7 +5511,7 @@ export class GameUi {
     sawmill.innerHTML =
       `<span class="build-art">${SAWMILL_ART}</span><span class="build-name">Лісопилка 2×2</span>` +
       priceHtml(cost) +
-      `<span class="build-note">Ставте біля лісу. Будівельники приносять ${costText(cost)} і зводять її. Робітники рубають дерева в її робочій зоні (до ${SAW_REACH} клітинок навколо, або де позначите) й носять колоди, а на вільній землі там садять нові дерева з саджанців, викопаних у дикому лісі.</span>`;
+      `<span class="build-note">Ставте біля лісу. Будівельники приносять ${costText(cost)} і зводять її. Робітники рубають дерева в робочій зоні, яку ви позначите після побудови, й носять колоди, а на вільній землі там садять нові дерева з саджанців, викопаних у дикому лісі.</span>`;
     sawmill.addEventListener('click', () => choose('sawmill', 2, 2, 'Лісопилка 2×2', () => this.setZoneMode(SAWMILL_MODE)));
     return sawmill;
     };

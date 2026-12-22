@@ -39,7 +39,7 @@ import {
   zoneIndex,
 } from '../src/zones';
 import { NO_STORES } from '../src/stores';
-import { awayStores, fitGrid } from './fit';
+import { awayStores, fitGrid, sawTies } from './fit';
 
 const hall = { key: '27_13', col: 1000, row: 500 };
 // Flat land with a sea east of column 1008.
@@ -90,7 +90,7 @@ function liveTown(
     crops: over.crops,
     gather: state.gather,
     ways: state.ways,
-    stores: NO_STORES,
+    stores: { ...NO_STORES, fields: sawTies(state.zones) },
   });
   const town: Town = new Town(
     hall,
@@ -785,7 +785,7 @@ describe('time away', () => {
         felled: null,
         items: over.items ?? null,
         staff: over.staff ?? null,
-        stores: awayStores(),
+        stores: awayStores(zones),
         jobs,
         people: over.people ?? 4,
         seed: 7,
