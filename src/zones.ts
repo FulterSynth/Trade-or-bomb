@@ -81,7 +81,7 @@ export const PORT = 44;
 export const SHORES = 4;
 /**
  * Mills, bakeries, farms and ports (fishing piers) of any size from 1 × 1
- * to 3 × 3 cells (WORK_MAX), with their door on any side (a pier: the side
+ * to 9 × 9 cells (WORK_MAX), with their door on any side (a pier: the side
  * made fast to the shore). The anchor (north-west cell) says what it is,
  * whether it is built, and which side its door is on: WORK_ANCHOR + 8 ×
  * (0 mill, 1 bakery, 2 farm, 3 port) + 4 × (0 planned, 1 built) + door
@@ -97,9 +97,7 @@ export const WORK_ANCHOR = 50;
 export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill'] as const;
 export type FreeWork = (typeof FREE_WORKS)[number];
 /** Cells across and down a working building of any size takes at most (and 1 at least). */
-export const WORK_MAX = 3;
-/** Cells a pier made of an old port (see modernized) takes along its length; it is 2 across then. */
-export const PORT_LONG = 4;
+export const WORK_MAX = 9;
 /** Doors: north, east, south, west. */
 export const DOORS = 4;
 /** The anchor's kind of a working building of any size. */
@@ -409,13 +407,10 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
       const k = kind - WORK_ANCHOR;
       const what = FREE_WORKS[Math.floor(k / 8)];
       // Its size: its top row runs east while the cells say its anchor is to the west, its first column south while they say it is to the north.
-      // A pier made of an old port (see modernized) may be PORT_LONG long one way, and then 2 across.
-      const pier = what === 'port';
       let w = 1;
-      while (w < (pier ? PORT_LONG : WORK_MAX) && x + w < ZONE_SIDE && grid[i + w] === WORK_PART_W && at[i + w] < 0) w++;
-      const most = pier ? (w > WORK_MAX ? 2 : w === WORK_MAX ? WORK_MAX : PORT_LONG) : WORK_MAX;
+      while (w < WORK_MAX && x + w < ZONE_SIDE && grid[i + w] === WORK_PART_W && at[i + w] < 0) w++;
       let h = 1;
-      while (h < most && i + h * ZONE_SIDE < ZONE_CELLS && grid[i + h * ZONE_SIDE] === WORK_PART_N && at[i + h * ZONE_SIDE] < 0) h++;
+      while (h < WORK_MAX && i + h * ZONE_SIDE < ZONE_CELLS && grid[i + h * ZONE_SIDE] === WORK_PART_N && at[i + h * ZONE_SIDE] < 0) h++;
       // A pier's "door" is the side made fast to the shore: it keeps that as a port does.
       const b = { ...base, kind: what, planned: k % 8 < 4, free: true, ...(what === 'port' ? { shore: k % 4 } : { door: k % 4 }) };
       // A row below the first that is not all the building's own makes it shorter.
@@ -730,6 +725,14 @@ export const applyWorkshop = (
   kind: Exclude<Workshop, 'port'>,
 ) => applySawmill(grid, hall, col, row, code, kind === 'mill' ? MILL_PLAN : BAKERY_PLAN);
 
+/** Whether a working building of `kind` can stand on a cell: a pier on open water of the territory, any other on open flat land of it. */
+export function workCell(grid: ZoneGrid | null | undefined, hall: { col: number; row: number }, col: number, row: number, code: (col: number, row: number) => number, kind: FreeWork): boolean {
+  const i = zoneIndex(hall, col, row);
+  if (i < 0) return false;
+  const here = grid ? grid[i] : 0;
+  return kind === 'port' ? here === 0 && inLand(hall, col, row) && code(col, row) === 0 : isFree(here) && zoneable(hall, col, row, code);
+}
+
 /**
  * A working building of `w` × `h` cells (1 to WORK_MAX each way), its door
  * on side `door` (0 north, 1 east, 2 south, 3 west), planned with its
@@ -761,14 +764,14 @@ export function applyWork(
     let fast = false;
     for (let k = 0; k < cells.length; k++) {
       const { col: c, row: r } = zoneCell(hall, cells[k]);
-      if (out[cells[k]] !== 0 || !inLand(hall, c, r) || code(c, r) !== 0) return null;
+      if (!workCell(out, hall, c, r, code, kind)) return null;
       if (onQuay(shore, k % w, Math.floor(k / w), w, h) && zoneable(hall, c + sx, r + sy, code)) fast = true;
     }
     if (!fast) return null;
   } else {
     for (const i of cells) {
       const { col: c, row: r } = zoneCell(hall, i);
-      if (!isFree(out[i]) || !zoneable(hall, c, r, code)) return null;
+      if (!workCell(out, hall, c, r, code, kind)) return null;
     }
   }
   cells.forEach((i, k) => (out[i] = i === anchor ? workAnchor(kind, false, door) : k < w ? WORK_PART_W : WORK_PART_N));

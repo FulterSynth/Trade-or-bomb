@@ -45,6 +45,7 @@ import { costOf, givesBack, isDoomed } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, GATHERED, isOut, REACH_CELLS, reachAt, reachOf, SAPLINGS_MARK, UNBUILD } from './gather';
 import { doorNear } from './buildings';
+import { stretch } from './stretch';
 import { inputBindsOf, type InputBind, newStoreId, outBindsOf, ownsInputSlots, quotaCells, sameInputBind, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, builtRoads, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
@@ -103,6 +104,7 @@ import {
   hasWorkZone,
   markedZone,
   workArea,
+  workCell,
   SLOTS,
   type ZoneGrid,
   zoneAt,
@@ -689,7 +691,7 @@ export class GameUi {
   /** The side of the shore a port being placed is fastened to (0 north, 1 east, 2 south, 3 west). */
   private portShore = 2;
   /** A mill or a bakery of any size being placed: its size in cells, as last drawn out (2 × 2 at first), and the side its door is on. */
-  private workSize: [number, number] = [2, 2];
+  private workSize: [number, number] = [1, 1];
   private workDoor = 2;
   /** The turn button's own picture, put back once it no longer moves a door. */
   private rotateIcon: string | null = null;
@@ -1618,17 +1620,11 @@ export class GameUi {
   zoneMove(cell: Cell | null): void {
     const drag = this.dragZone;
     if (!drag || !cell) return;
-    // A mill or a bakery takes WORK_MAX cells each way at most.
-    if (this.anySize()) {
-      const reach = WORK_MAX - 1;
-      const dc = Math.max(-reach, Math.min(reach, wrapDx(cell.col - drag.start.col)));
-      const dr = Math.max(-reach, Math.min(reach, cell.row - drag.start.row));
-      cell = { col: drag.start.col + dc, row: drag.start.row + dr };
-    }
     if (cell.col === drag.end.col && cell.row === drag.end.row) return;
     // A road goes over every cell the finger passed, side by side.
     const cells = this.zoneMode === ROAD ? [...drag.cells, ...cellsBetween(drag.end, cell)] : drag.cells;
     this.dragZone = { ...drag, end: cell, cells };
+    if (this.anySize()) this.updateMaterials();
     this.updateBanner();
     this.view.refresh();
   }
@@ -2029,6 +2025,9 @@ export class GameUi {
     this.zoneMode = kind;
     this.dragZone = null;
     if (!placing(kind)) this.farmAt = null;
+    // A working building starts as one cell, stretched out from there.
+    this.workSize = [1, 1];
+    this.workDoorPos = undefined;
     if (kind !== FIELD_MODE && kind !== SOW_MODE) this.fieldFarm = -1;
     if (kind !== AREA_MODE) this.areaOf = null;
     if (!pickingBind(kind)) this.bindPick = null;
@@ -2068,7 +2067,10 @@ export class GameUi {
     const mode = this.zoneMode;
     if (mode === RESIDENTIAL) return ['home', 1, 1];
     const free = this.freeKind();
-    if (free) return [free, this.workSize[0], this.workSize[1]];
+    if (free) {
+      const drawn = this.workDrawn();
+      return drawn ? [free, drawn.w, drawn.h] : [free, this.workSize[0], this.workSize[1]];
+    }
     if (mode === FARM_MODE) return ['farm', 2, 3];
     if (mode === SAWMILL_MODE) return ['sawmill', SAWMILL_SIZE, SAWMILL_SIZE];
     if (mode === PORT_MODE) return ['port', 2, 4];
@@ -2090,18 +2092,48 @@ export class GameUi {
   }
 
   /**
-   * A mill or a bakery drawn out on the map: the rectangle dragged out (up
-   * to WORK_MAX cells each way) is where it stands, and its size is kept for
-   * a tap, which puts one of that size round the cell tapped.
+   * The working building of any size as the drag going on stretches it: from
+   * the cell it began on, or, begun on the building put down already, from
+   * that (see stretch.ts), with the last cells the sides being pulled can go
+   * to. Null while nothing is dragged.
    */
-  private workEnd(drag: { start: Cell; end: Cell }): void {
+  private workDrawn(drag = this.dragZone): { col: number; row: number; w: number; h: number; limits: { side: number; at: number }[] } | null {
+    const kind = this.freeKind();
+    const hall = this.game.myHall;
+    if (!drag || !kind || !hall) return null;
+    const { col, row } = drag.start;
+    let from = { x0: 0, y0: 0, x1: 0, y1: 0 };
+    if (this.farmAt) {
+      const x0 = wrapDx(this.farmAt.col - col);
+      const y0 = this.farmAt.row - row;
+      const [w, h] = this.workSize;
+      if (x0 <= 0 && y0 <= 0 && x0 + w > 0 && y0 + h > 0) from = { x0, y0, x1: x0 + w - 1, y1: y0 + h - 1 };
+    }
+    const grid = this.game.zonesOf(hall);
+    const { span, limits } = stretch(from, wrapDx(drag.end.col - col), drag.end.row - row, (x, y) => workCell(grid, hall, col + x, row + y, this.lookup.code, kind));
+    return {
+      col: col + span.x0,
+      row: row + span.y0,
+      w: span.x1 - span.x0 + 1,
+      h: span.y1 - span.y0 + 1,
+      limits: limits.map(({ side, at }) => ({ side, at: at + (side % 2 ? col : row) })),
+    };
+  }
+
+  /**
+   * A working building of any size stretched out on the map: where the drag
+   * left it is where it stands. A tap puts it (of the size it has, one cell
+   * at first) round the cell tapped.
+   */
+  private workEnd(drag: { start: Cell; end: Cell; erase: boolean; cells: Cell[] }): void {
     const dc = wrapDx(drag.end.col - drag.start.col);
     const dr = drag.end.row - drag.start.row;
     // A tap on it once it was put somewhere (by its wall, or where two cells meet) moves its door there instead.
     if (!dc && !dr && Number.isFinite(this.dragFrom.x) && this.doorTapWhilePlacing(this.dragFrom.x, this.dragFrom.y)) return;
-    if (dc || dr) {
-      this.workSize = [Math.abs(dc) + 1, Math.abs(dr) + 1];
-      this.farmAt = { col: drag.start.col + Math.min(0, dc), row: drag.start.row + Math.min(0, dr) };
+    const drawn = dc || dr ? this.workDrawn(drag) : null;
+    if (drawn) {
+      this.workSize = [drawn.w, drawn.h];
+      this.farmAt = { col: drawn.col, row: drawn.row };
     } else {
       const [w, h] = this.workSize;
       this.farmAt = { col: drag.start.col - Math.floor((w - 1) / 2), row: drag.start.row - Math.floor((h - 1) / 2) };
@@ -2207,12 +2239,12 @@ export class GameUi {
     const hall = this.game.myHall;
     if (!hall) return null;
     const { col, row } = this.farmCells(centre);
-    if (this.zoneMode === SAWMILL_MODE) return applySawmill(this.game.zonesOf(hall), hall, col, row, this.lookup.code);
     const free = this.freeKind();
     if (free) {
       const [w, h] = this.workSize;
       return applyWork(this.game.zonesOf(hall), hall, col, row, w, h, this.workDoor, this.lookup.code, free);
     }
+    if (this.zoneMode === SAWMILL_MODE) return applySawmill(this.game.zonesOf(hall), hall, col, row, this.lookup.code);
     const shop = workshopOf(this.zoneMode);
     if (shop) return applyWorkshop(this.game.zonesOf(hall), hall, col, row, this.lookup.code, shop);
     if (this.zoneMode === PORT_MODE) return applyPort(this.game.zonesOf(hall), hall, col, row, this.portShore, this.lookup.code);
@@ -2234,19 +2266,18 @@ export class GameUi {
   /** The farm or sawmill being placed, to draw: where it was tapped, or under the mouse until then. */
   private farmGhost(hover: Cell | null): Scene['ghost'] {
     if (this.anySize()) {
-      const drag = this.dragZone;
-      const [w, h] = this.workSize;
-      // While it is drawn out, the rectangle so far; then where it was put, or round the cell under the mouse.
-      const at = drag
-        ? { col: drag.start.col + Math.min(0, wrapDx(drag.end.col - drag.start.col)), row: drag.start.row + Math.min(0, drag.end.row - drag.start.row) }
-        : (this.farmAt ?? (hover && { col: hover.col - Math.floor((w - 1) / 2), row: hover.row - Math.floor((h - 1) / 2) }));
-      if (!at) return null;
-      const size: [number, number] = drag ? [Math.abs(wrapDx(drag.end.col - drag.start.col)) + 1, Math.abs(drag.end.row - drag.start.row) + 1] : [w, h];
-      const kept = this.workSize;
-      this.workSize = size;
-      const valid = this.farmGrid(at) !== null;
-      this.workSize = kept;
-      return { col: at.col, row: at.row, w: size[0], h: size[1], valid, door: this.workDoor, doorPos: drag ? undefined : this.workDoorPos };
+      const drawn = this.workDrawn();
+      const [w, h] = drawn ? [drawn.w, drawn.h] : this.workSize;
+      // While it is stretched out, as it is so far; then where it was put, or round the cell under the mouse.
+      const at = drawn ?? this.farmAt ?? (hover && { col: hover.col - Math.floor((w - 1) / 2), row: hover.row - Math.floor((h - 1) / 2) });
+      const hall = this.game.myHall;
+      const kind = this.freeKind();
+      if (!at || !hall || !kind) return null;
+      const fits = (door: number) => applyWork(this.game.zonesOf(hall), hall, at.col, at.row, w, h, door, this.lookup.code, kind) !== null;
+      // A pier is turned to the shore by itself once it is let go (see workEnd).
+      let door = this.workDoor;
+      if (kind === 'port' && drawn) for (let k = 0; k < DOORS && !fits(door); k++) door = (door + 1) % DOORS;
+      return { col: at.col, row: at.row, w, h, valid: fits(door), door, doorPos: drawn ? undefined : this.workDoorPos, limits: drawn?.limits };
     }
     const at = this.farmAt ?? hover;
     if (!at) return null;
@@ -4051,19 +4082,21 @@ export class GameUi {
       text = 'Житлова зона: проведіть по своїй землі. Будівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину, і зведуть їх з колод, по колоді на клітинку: з якої деревини колоди, такий і дім. Почніть на зоні, щоб стерти.';
     } else if (this.anySize()) {
       const free = this.freeKind()!;
-      const [w, h] = this.workSize;
+      const drawn = this.workDrawn();
+      const [w, h] = drawn ? [drawn.w, drawn.h] : this.workSize;
       const ok = this.farmAt && this.farmGrid(this.farmAt);
       const title = free === 'farm' ? 'Ферма' : free === 'sawmill' ? 'Лісопилка' : SHOP_NAMES[free].title;
       const acc = free === 'farm' ? 'ферма' : free === 'sawmill' ? 'лісопилка' : SHOP_NAMES[free].acc;
-      if (free === 'port') {
+      if (drawn?.limits.length) text = `${title} ${w}×${h}. Зелений пунктир: докуди можна дотягнути.`;
+      else if (free === 'port') {
         const shore = `До берега: ${DOOR_SIDES[this.workDoor]} ${DOOR_ARROWS[this.workDoor]} (кнопка «Берег» кріпить його іншим боком).`;
-        if (!this.farmAt) text = `${title}: проведіть пальцем по воді біля берега своєї країни, щоб обрати область до ${WORK_MAX}×${WORK_MAX}, або натисніть, щоб поставити ${w}×${h}. Він стоїть на воді й одним боком кріпиться до берега, туди можна підвести дорогу.`;
-        else if (ok) text = `${title} ${w}×${h}: натисніть «Поставити», або оберіть іншу область. ${shore}`;
+        if (!this.farmAt) text = `${title}: натисніть на воду біля берега своєї країни (${w}×${h}) або потягніть, щоб розтягнути до ${WORK_MAX}×${WORK_MAX}. Зелений пунктир: докуди можна. Він стоїть на воді й одним боком кріпиться до берега, туди можна підвести дорогу.`;
+        else if (ok) text = `${title} ${w}×${h}: натисніть «Поставити», або потягніть за край, щоб змінити розмір. ${shore}`;
         else text = `Тут ${acc} ${w}×${h} не вміститься: усі його клітинки мають бути на воді своєї країни, а один бік біля берега. ${shore}`;
       } else {
         const door = `Вхід: ${DOOR_SIDES[this.workDoor]} ${DOOR_ARROWS[this.workDoor]}. Щоб перенести, натисніть на клітинку будівлі біля стіни або між двома клітинками (чи кнопку «Вхід»).`;
-        if (!this.farmAt) text = `${title}: проведіть пальцем по вільній рівній землі, щоб обрати область до ${WORK_MAX}×${WORK_MAX}, або натисніть, щоб поставити ${w}×${h}. ${door}`;
-        else if (ok) text = `${title} ${w}×${h}: натисніть «Поставити», або оберіть іншу область. ${free === 'sawmill' ? 'Робочу зону позначите, коли її збудують. ' : ''}${door}`;
+        if (!this.farmAt) text = `${title}: натисніть на вільну рівну землю (${w}×${h}) або потягніть, щоб розтягнути до ${WORK_MAX}×${WORK_MAX}. Зелений пунктир: докуди можна.`;
+        else if (ok) text = `${title} ${w}×${h}: натисніть «Поставити», або потягніть за край, щоб змінити розмір. ${free === 'sawmill' ? 'Робочу зону позначите, коли її збудують. ' : ''}${door}`;
         else text = `Тут ${acc} ${w}×${h} не вміститься: потрібна вільна рівна земля своєї країни, без доріг і будинків.`;
       }
     } else if (this.zoneMode === FARM_MODE) {
@@ -5422,7 +5455,7 @@ export class GameUi {
       name.textContent = `${title}: з чого будувати?`;
       const hint = document.createElement('p');
       hint.className = 'material-hint';
-      hint.textContent = 'Цифри: скільки є в країні / скільки треба на будівлю.';
+      hint.textContent = w * h > 1 ? 'Цифри: скільки є в країні / скільки треба на будівлю.' : 'Цифри: скільки є в країні / скільки треба на клітинку будівлі.';
       head.append(back, name);
       const options = document.createElement('div');
       options.className = 'material-options';
@@ -5466,14 +5499,15 @@ export class GameUi {
       farm.type = 'button';
       farm.className = 'build-item';
       farm.style.setProperty('--cat', CATEGORIES[GROWTH].color);
-      const cost = costOf('farm', 2, 3);
       const any = this.game.worksReady;
+      const [w, h] = any ? [1, 1] : [2, 3];
+      const cost = costOf('farm', w, h);
       farm.innerHTML =
         `<span class="build-art">${FARM_ART}</span><span class="build-name">${any ? 'Ферма' : 'Ферма 2×3'}</span>` +
         priceHtml(cost) +
-        `<span class="build-note">${any ? `Оберіть область на мапі й бік, де буде вхід. Будівельники приносять по речі на клітинку (2×3: ${costText(cost)})` : `Будівельники приносять ${costText(cost)}`} і зводять її (${BUILD_CELL} с на клітинку). Потім найміть скільки завгодно робітників і позначте робочу зону: грядки.</span>`;
+        `<span class="build-note">${any ? `Від 1×1 до ${WORK_MAX}×${WORK_MAX}: розтягніть на мапі й оберіть бік, де буде вхід. Будівельники приносять по речі на клітинку` : `Будівельники приносять ${costText(cost)}`} і зводять її (${BUILD_CELL} с на клітинку). Потім найміть скільки завгодно робітників і позначте робочу зону: грядки.</span>`;
       farm.addEventListener('click', () =>
-        choose('farm', 2, 3, 'Ферма', () => {
+        choose('farm', w, h, 'Ферма', () => {
           this.farmWide = false;
           this.setZoneMode(FARM_MODE);
         }),
@@ -5486,18 +5520,19 @@ export class GameUi {
       port.type = 'button';
       port.className = 'build-item';
       port.style.setProperty('--cat', CATEGORIES[GROWTH].color);
-      const cost = costOf('port', 2, 4);
+      const [w, h] = this.game.worksReady ? [1, 1] : [2, 4];
+      const cost = costOf('port', w, h);
       port.innerHTML =
         `<span class="build-art">${PORT_ART}</span><span class="build-name">${this.game.worksReady ? 'Рибацький пірс' : 'Рибацький пірс 2×4'}</span>` +
         priceHtml(cost) +
-        `<span class="build-note">${this.game.worksReady ? 'Оберіть область на воді, одним боком до берега, туди можна підвести дорогу. Будівельники приносять по речі на клітинку (2×4: ' + costText(cost) + ') і зводять' : `Ставиться на воді й одним кінцем кріпиться до берега, туди можна підвести дорогу. Будівельники приносять ${costText(cost)} і зводять`} його з хатиною рибалок на краю помосту (${BUILD_CELL} с на клітинку). Робітники на ньому ловлять рибу: ${CATCH_FISH / 60} хв на рибину. Рибу печуть у пекарні, тоді її їдять.${this.game.portReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
+        `<span class="build-note">${this.game.worksReady ? `Від 1×1 до ${WORK_MAX}×${WORK_MAX}: розтягніть на воді, одним боком до берега, туди можна підвести дорогу. Будівельники приносять по речі на клітинку і зводять` : `Ставиться на воді й одним кінцем кріпиться до берега, туди можна підвести дорогу. Будівельники приносять ${costText(cost)} і зводять`} його з хатиною рибалок на краю помосту (${BUILD_CELL} с на клітинку). Робітники на ньому ловлять рибу: ${CATCH_FISH / 60} хв на рибину. Рибу печуть у пекарні, тоді її їдять.${this.game.portReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
       port.addEventListener('click', () => {
         if (!this.game.portReady) {
           this.closeModal(this.buildModal);
           this.toast('Рибацький пірс поки не будується: сервер гри ще не оновлено.', true);
           return;
         }
-        choose('port', 2, 4, 'Рибацький пірс', () => this.setZoneMode(PORT_MODE));
+        choose('port', w, h, 'Рибацький пірс', () => this.setZoneMode(PORT_MODE));
       });
       return port;
     };
@@ -5507,12 +5542,15 @@ export class GameUi {
     sawmill.type = 'button';
     sawmill.className = 'build-item';
     sawmill.style.setProperty('--cat', CATEGORIES[INDUSTRY].color);
-    const cost = costOf('sawmill', 2, 2);
+    const any = this.game.worksReady && this.game.anySawmillReady;
+    const [w, h] = any ? [1, 1] : [2, 2];
+    const cost = costOf('sawmill', w, h);
+    const title = any ? 'Лісопилка' : 'Лісопилка 2×2';
     sawmill.innerHTML =
-      `<span class="build-art">${SAWMILL_ART}</span><span class="build-name">Лісопилка 2×2</span>` +
+      `<span class="build-art">${SAWMILL_ART}</span><span class="build-name">${title}</span>` +
       priceHtml(cost) +
-      `<span class="build-note">Ставте біля лісу. Будівельники приносять ${costText(cost)} і зводять її. Робітники рубають дерева в робочій зоні, яку ви позначите після побудови, й носять колоди, а на вільній землі там садять нові дерева з саджанців, викопаних у дикому лісі.</span>`;
-    sawmill.addEventListener('click', () => choose('sawmill', 2, 2, 'Лісопилка 2×2', () => this.setZoneMode(SAWMILL_MODE)));
+      `<span class="build-note">Ставте біля лісу${any ? `, від 1×1 до ${WORK_MAX}×${WORK_MAX}: розтягніть на мапі` : ''}. Будівельники приносять ${any ? 'по речі на клітинку' : costText(cost)} і зводять її. Робітники рубають дерева в робочій зоні, яку ви позначите після побудови, й носять колоди, а на вільній землі там садять нові дерева з саджанців, викопаних у дикому лісі.</span>`;
+    sawmill.addEventListener('click', () => choose('sawmill', w, h, title, () => this.setZoneMode(SAWMILL_MODE)));
     return sawmill;
     };
     // The mill and the bakery, under Промисловість too.
@@ -5521,19 +5559,20 @@ export class GameUi {
       item.type = 'button';
       item.className = 'build-item';
       item.style.setProperty('--cat', CATEGORIES[INDUSTRY].color);
-      const cost = costOf(shop, SHOP_SIZE, SHOP_SIZE);
       const any = this.game.worksReady;
+      const size = any ? 1 : SHOP_SIZE;
+      const cost = costOf(shop, size, size);
       item.innerHTML =
         `<span class="build-art">${art}</span><span class="build-name">${any ? SHOP_NAMES[shop].title : `${SHOP_NAMES[shop].title} ${SHOP_SIZE}×${SHOP_SIZE}`}</span>` +
         priceHtml(cost) +
-        `<span class="build-note">${any ? `Оберіть область на мапі й бік, де буде вхід. Будівельники приносять по речі на клітинку (${SHOP_SIZE}×${SHOP_SIZE}: ${costText(cost)})` : `Будівельники приносять ${costText(cost)}`} і зводять ${SHOP_NAMES[shop].it}. ${note}${this.game.foodReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
+        `<span class="build-note">${any ? `Від 1×1 до ${WORK_MAX}×${WORK_MAX}: розтягніть на мапі й оберіть бік, де буде вхід. Будівельники приносять по речі на клітинку` : `Будівельники приносять ${costText(cost)}`} і зводять ${SHOP_NAMES[shop].it}. ${note}${this.game.foodReady ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
       item.addEventListener('click', () => {
         if (!this.game.foodReady) {
           this.closeModal(this.buildModal);
           this.toast(`${SHOP_NAMES[shop].title} поки не будується: сервер гри ще не оновлено.`, true);
           return;
         }
-        choose(shop, SHOP_SIZE, SHOP_SIZE, any ? SHOP_NAMES[shop].title : `${SHOP_NAMES[shop].title} ${SHOP_SIZE}×${SHOP_SIZE}`, () => this.setZoneMode(shop === 'mill' ? MILL_MODE : BAKERY_MODE));
+        choose(shop, size, size, any ? SHOP_NAMES[shop].title : `${SHOP_NAMES[shop].title} ${SHOP_SIZE}×${SHOP_SIZE}`, () => this.setZoneMode(shop === 'mill' ? MILL_MODE : BAKERY_MODE));
       });
       return item;
     };

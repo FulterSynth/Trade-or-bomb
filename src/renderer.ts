@@ -221,7 +221,7 @@ export interface Scene {
   /** A rectangle of cells being marked as a zone or a field (or cleared of it), in the colour of what it marks. */
   selection: (CellRect & { color: string; erase: boolean }) | null;
   /** A building being placed: its north-west cell, size in cells, and whether it fits there. */
-  ghost: { col: number; row: number; w: number; h: number; valid: boolean; door?: number; doorPos?: number } | null;
+  ghost: { col: number; row: number; w: number; h: number; valid: boolean; door?: number; doorPos?: number; limits?: { side: number; at: number }[] } | null;
   /** Where fields may go while they are being marked: a rectangle of cells shown dashed. */
   reach: CellRect | null;
   /** How much wheat the land there would give, per cell, while fields are marked or sown: sheaves a cell, and fertility (1: ordinary). */
@@ -2048,6 +2048,31 @@ export class MapRenderer {
     ctx.strokeStyle = color;
     ctx.stroke();
     ctx.setLineDash([]);
+    // While it is stretched out: the line each side being pulled can go to, green and dashed.
+    if (g.limits?.length) {
+      const edge = new Path2D();
+      for (const { side, at } of g.limits) {
+        if (side % 2) {
+          const lx = near(at) + (side === 1 ? zoom : 0);
+          edge.moveTo(lx, y);
+          edge.lineTo(lx, y + g.h * zoom);
+        } else {
+          const ly = Y(at) + (side === 2 ? zoom : 0);
+          edge.moveTo(x, ly);
+          edge.lineTo(x + g.w * zoom, ly);
+        }
+      }
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 7 * scale;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.stroke(edge);
+      ctx.setLineDash([9 * scale, 8 * scale]);
+      ctx.lineWidth = 4 * scale;
+      ctx.strokeStyle = '#1f9d43';
+      ctx.stroke(edge);
+      ctx.setLineDash([]);
+      ctx.lineCap = 'butt';
+    }
     if (g.door !== undefined) {
       // The door: a gap marked on its side, an arrow going in through it.
       const w = g.w * zoom;

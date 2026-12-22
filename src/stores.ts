@@ -3,7 +3,7 @@ import { KNOWN_ITEMS, STORE_STACK } from './items';
 import { cellAt, cellIndex } from './routes';
 import { readWindows } from './windows';
 import { readStoreys } from './storeys';
-import { WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { WAREHOUSE, WORK_MAX, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Warehouses. The zones say which cells are warehouse ground; which
 // warehouse each of them belongs to is stored apart (stores/<uid>/<hall
@@ -73,7 +73,7 @@ export const OLD_PARTS = ['w', 'o', 'x', 'v'] as const;
 export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), doors: new Map(), fields: new Map(), windows: new Map(), storeys: new Map() };
 
 /** The furthest a door can be along a side, in half cells (the middle of the third cell of a 3-cell side). */
-export const MAX_DOOR_POS = 5;
+export const MAX_DOOR_POS = 2 * WORK_MAX - 1;
 
 /** The database key of the tie of a working building (by its north-west cell) to a warehouse. */
 export const bindKey = (anchor: number) => `a${anchor}`;
