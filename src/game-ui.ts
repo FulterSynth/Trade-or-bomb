@@ -103,6 +103,7 @@ import {
   zoneTieChanges,
   markedZone,
   workArea,
+  SLOTS,
   type ZoneGrid,
   zoneAt,
   zoneCell,
@@ -528,6 +529,8 @@ const TRUCK_ICON =
 
 /** A worker. */
 const SLOT_PERSON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="12" cy="7.5" r="3.6"/><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z"/></svg>';
+const SLOT_PLUS =
+  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
 /** What the game UI needs from the map view. */
 export interface MapView {
@@ -2629,7 +2632,7 @@ export class GameUi {
     }
     if (full) alerts.push([JOB_COLORS[TRANSPORT], TRUCK_ICON, 'Робота стоїть: біля будівлі немає місця. Потрібні транспортувальники.']);
     rows.push(`<div class="store-head"><div class="store-goods">${chips.join('')}</div></div>`);
-    rows.push(this.staffRow(hall, b, town, mine));
+    rows.push(this.slotsRow(hall, b, town, mine));
     for (const [color, icon, text] of alerts)
       rows.push(`<div class="place-row alert"><span class="job-icon" style="--job:${color}" aria-hidden="true">${icon}</span><div class="place-text"><span>${text}</span></div></div>`);
     rows.push(...this.bindChips(hall, b, mine));
@@ -3141,28 +3144,34 @@ export class GameUi {
     return this.game.staffOf(hall).get(b.anchor) ?? (b.worked ? 1 : 0);
   }
 
-  /** A working building's workers: how many are wanted, buttons to hire more or let some go, and how many are at work. */
-  private staffRow(hall: Hall, b: Building, town: Town | null, mine: boolean): string {
+  /**
+   * A working building's workers, a round cell each: a worker in each filled
+   * one, a waiting one where a worker is wanted but none is free, and "+" in
+   * the empty ones. There is always an empty one more, so any number fit. The
+   * owner taps "+" to want one more worker, and a taken cell to want one fewer.
+   */
+  private slotsRow(hall: Hall, b: Building, town: Town | null, mine: boolean): string {
     const want = this.wantedAt(hall, b);
     const working = Math.min(want, town?.workersAt(b.anchor) ?? 0);
     const spare = this.spareWorkers(hall);
-    const most = this.game.mostStaff;
-    const step = (by: number) =>
-      `<button type="button" class="button secondary window-step" data-act="staff-${by}"${(by < 0 ? want <= 0 : want >= most) ? ' disabled' : ''}` +
-      ` aria-label="${by < 0 ? 'Звільнити' : 'Найняти'} робітників: ${Math.abs(by)}">${by < 0 ? '−' : '+'}${Math.abs(by) > 1 ? Math.abs(by) : ''}</button>`;
-    const count = `<b class="staff-count" aria-label="Робітників: ${want}">${want}</b>`;
-    const note =
-      want === 0
-        ? mine
-          ? `Робітників ще немає. Вільних: ${Math.max(0, spare)}.`
-          : 'Робітників немає.'
-        : working < want && mine && spare < 0
-          ? `Працює ${working} з ${want}. Вільних не вистачає: дайте людям роботу «Робітники» в ратуші.`
-          : `Працює ${working} з ${want}.${mine ? ` Вільних: ${Math.max(0, spare)}.` : ''}`;
+    const free = Math.max(0, spare);
+    let slots = '';
+    for (let k = 0; k < Math.min(this.game.mostStaff, Math.max(SLOTS, want + 1)); k++) {
+      const state = k < working ? 'filled' : k < want ? 'waiting' : 'empty';
+      const what = state === 'filled' ? 'працює робітник' : state === 'waiting' ? 'чекає на робітника' : 'порожня';
+      const how = mine ? (k < want ? ', натисніть, щоб звільнити' : ', натисніть, щоб поставити робітника') : '';
+      slots +=
+        `<button type="button" class="slot ${state}" style="--job:${JOB_COLORS[WORKERS]}" data-act="${k < want ? 'slot-less' : 'slot-more'}"` +
+        ` aria-label="Ячейка ${k + 1}: ${what}${how}"${mine ? '' : ' disabled'}>${state === 'empty' ? SLOT_PLUS : SLOT_PERSON}</button>`;
+    }
+    let note: string;
+    if (want === 0) note = mine ? `Натисніть «+», щоб поставити робітника. Вільних робітників: ${free}.` : 'Робітників немає.';
+    else if (working < want)
+      note = spare >= 0 || !mine ? `Працює ${working} з ${want}. Робітник іде.` : `Працює ${working} з ${want}. Вільних робітників не вистачає: дайте людям роботу «Робітники» в ратуші.`;
+    else note = `Працює ${working} з ${want}.${mine ? ` Вільних робітників: ${free}.` : ''}`;
     return (
-      `<div class="place-row staff-row"><span class="job-icon" style="--job:${JOB_COLORS[WORKERS]}" aria-hidden="true">${SLOT_PERSON}</span>` +
-      `<div class="place-text"><strong>Робітники</strong><span>${note}</span></div>` +
-      `<div class="staff-steps" role="group" aria-label="Скільки робітників">${mine ? step(-5) + step(-1) + count + step(1) + step(5) : count}</div></div>`
+      '<div class="place-row slots-row"><div class="place-text"><strong>Робітники</strong>' +
+      `<div class="slots" role="group" aria-label="Ячейки робітників">${slots}</div><span>${note}</span></div></div>`
     );
   }
 
@@ -3506,17 +3515,17 @@ export class GameUi {
     } else if (act === 'cancel') {
       this.closePlace();
       this.game.saveZones(hall, withoutFarm(grid, b.anchor)).catch(failed);
-    } else if (act.startsWith('staff-')) {
+    } else if (act === 'slot-more' || act === 'slot-less') {
       if (!this.game.staffReady) {
-        this.toast('Робітники поки не зберігаються: сервер гри ще не оновлено.', true);
+        this.toast('Ячейки поки не зберігаються: сервер гри ще не оновлено.', true);
         return;
       }
-      const by = Number(act.slice(6)) || 0;
       const want = this.wantedAt(hall, b);
-      const next = Math.max(0, Math.min(this.game.mostStaff, want + by));
+      const next = Math.max(0, Math.min(this.game.mostStaff, want + (act === 'slot-more' ? 1 : -1)));
       if (next === want) return;
-      if (by > 0 && this.spareWorkers(hall) < next - want)
-        this.toast('Вільних робітників стільки немає: дайте людям роботу «Робітники» в ратуші, і вони прийдуть сюди.', false, 5000);
+      if (act === 'slot-more' && this.spareWorkers(hall) <= 0) {
+        this.toast('Вільних робітників немає: дайте людям роботу «Робітники» в ратуші. Ячейка чекатиме на робітника.', false, 5000);
+      }
       this.game
         .setStaff(hall, b.anchor, next)
         .then(() => this.showPlace())
