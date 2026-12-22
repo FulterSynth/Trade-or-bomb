@@ -82,6 +82,8 @@ import {
   TERRITORY_RADIUS,
 } from './config';
 import { Atlas } from './atlas';
+import { darkness, hourAt } from './daytime';
+import { drawNight, type Lamp, nightColor } from './night';
 import { TreeLayer, WOOD_SHADE, WOOD_TINTS } from './forest';
 import type { Cell } from './grid';
 import { LandMask } from './land';
@@ -267,6 +269,8 @@ export interface Palette {
 export const HALLS_MIN_ZOOM = 1.5;
 /** From this zoom (CSS pixels per cell) on, people walk the streets. */
 export const PEOPLE_MIN_ZOOM = 2.5;
+/** Hours either side of midnight when the lamps in homes are out: everyone sleeps (see daytime.ts). */
+const LAMPS_OUT = [23, 5];
 /** From this zoom (CSS pixels per cell) on, working buildings carry a tag with their workers. */
 const BADGES_MIN_ZOOM = 7;
 /** Trees show one by one from this zoom (CSS pixels per cell), fully from TREES_FULL_ZOOM. */
@@ -658,6 +662,7 @@ export class MapRenderer {
     // Under the people, so that the arrow does not hide the baker at his oven.
     if (scene.bakery) this.drawBakery(halls, zoom, scale, near, Y);
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
+    this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
     if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
     if (views.size && camera.zoom >= TREES_MIN_ZOOM) this.drawFelling(views, zoom, scale, near, Y);
     if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
@@ -1857,6 +1862,43 @@ export class MapRenderer {
       const seats = SEATS.map(([u, v], k) => ({ u, v, taken: jeep.seated[k] }));
       drawJeep(this.ctx, near(hall.col) + jeep.x * zoom, Y(hall.row) + jeep.y * zoom, jeep.dx, jeep.dy, zoom, JEEP_SIZE, seats, r, jeep.alpha * fade);
     }
+  }
+
+  /**
+   * The night over the map and the people, by the time of day of each column
+   * of it (see daytime.ts), with light round the town halls all night and
+   * round the homes people live in till they are asleep.
+   */
+  private drawNight(camera: Camera, t: number, halls: HallDraw[], views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const { vw: width, vh: height } = this;
+    const colAt = (x: number) => camera.x + (x - width / 2) / zoom;
+    // How dark along the screen: evenly near, and often enough far out for the dusk to go over smoothly.
+    const pieces = Math.max(1, Math.min(240, Math.ceil((width / zoom / GRID_COLS) * 96)));
+    const shades = Array.from({ length: pieces + 1 }, (_, k) => darkness(hourAt(colAt((k / pieces) * width), t)));
+    if (shades.every((v) => v <= 0)) return;
+    const lamps: Lamp[] = [];
+    if (camera.zoom >= HALLS_MIN_ZOOM) {
+      const fade = smoothstep(HALLS_MIN_ZOOM * scale, 2 * HALLS_MIN_ZOOM * scale, zoom);
+      for (const hall of halls) {
+        const hour = hourAt(hall.col, t);
+        const dark = darkness(hour) * fade;
+        if (dark <= 0) continue;
+        const add = (x: number, y: number, r: number) => {
+          if (x + r >= 0 && y + r >= 0 && x - r <= width && y - r <= height) lamps.push({ x, y, r, light: dark });
+        };
+        add(near(hall.col + 0.5), Y(hall.row + 0.5), 4.2 * zoom);
+        const lived = views.get(hall.key)?.lived;
+        for (const b of layoutOf(hall.zones).buildings) {
+          if (b.kind !== 'home' || (lived && !lived.has(b.anchor))) continue;
+          // Each household puts its light out in its own time.
+          const own = (cellHash(hall.col + b.dc, hall.row + b.dr) % 100) / 100;
+          if (hour > LAMPS_OUT[0] - own || hour < LAMPS_OUT[1] + own) continue;
+          add(near(hall.col + b.dc + b.w / 2), Y(hall.row + b.dr + b.h / 2), (1.1 + 0.4 * Math.max(b.w, b.h)) * zoom);
+        }
+      }
+    }
+    const top = Math.max(0, Y(0));
+    drawNight(this.ctx, { top, width, height: Math.min(height, Y(GRID_ROWS)) - top }, shades.map(nightColor), lamps);
   }
 
   /** A tap at (x, y) in CSS pixels: whoever stands there has their exact health shown over them, till the next tap. */

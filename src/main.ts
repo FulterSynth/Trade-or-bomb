@@ -3,6 +3,7 @@ import { Camera, START_PITCH, START_YAW, TOP_DOWN, TURN_STEP } from './camera';
 import { CELL_DEG, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
 import { type Cell, cellAtWorld, cellCenter, formatLatLon, sameCell } from './grid';
 import { setupAuthUi } from './auth-ui';
+import { clockText, hourAt } from './daytime';
 import { useEmulator } from './firebase';
 import { Game } from './game';
 import { GameUi, type MapView } from './game-ui';
@@ -319,7 +320,7 @@ async function main(): Promise<void> {
     const detail = about.what ? [about.detail, ground].filter(Boolean).join(' · ') : about.detail;
     infoDetail.hidden = !detail;
     infoDetail.textContent = detail ?? '';
-    infoCoords.textContent = formatLatLon(lat, lon);
+    infoCoords.textContent = `${formatLatLon(lat, lon)} · ${clockText(hourAt(cell.col, game.now() / 1000))}`;
     infoCell.textContent = `Клітинка ${cell.col} : ${cell.row}`;
     infoBadge.hidden = !sameCell(cell, selected);
     const owner = about.owner;
@@ -334,6 +335,11 @@ async function main(): Promise<void> {
       infoOwnerName.textContent = 'Нічия';
     }
   }
+
+  // Night goes round the map slowly: a still map is drawn again now and then for it.
+  setInterval(() => {
+    if (!document.hidden) requestFrame();
+  }, 2000);
 
   // What is on a cell changes as people work (trees felled, things put down, road laid): the panel keeps up.
   setInterval(() => {

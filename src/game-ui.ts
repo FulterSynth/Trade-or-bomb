@@ -1,3 +1,4 @@
+import { BED_HOUR, clockText, DAY, HOUR, hourAt, RISE_HOUR, upUntil } from './daytime';
 import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
 import { bakingOvens, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
 import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
@@ -139,6 +140,10 @@ const RUIN_NAMES: Record<'hall' | Building['kind'], [string, string]> = {
 // The database rules allow country names of 2 to 24 UTF-16 code units.
 const NAME_MIN = 2;
 const NAME_MAX = 24;
+/** What the founding cutscene says while the jeep is on its way. */
+const arriving = (city: string) => (city ? `Засновники прибувають до міста «${city}»` : 'Засновники прибувають до ратуші');
+/** A name as it is kept: no spaces round it, one between words. */
+const tidyName = (text: string) => text.trim().replace(/\s+/g, ' ');
 const TOAST_MS = 3600;
 /** The founding cutscene ends this long after the jeep drives off again, or at the latest after CUTSCENE_MAX_MS. */
 const AFTER_LEAVE_MS = 3200;
@@ -616,6 +621,8 @@ export class GameUi {
   private readonly popCount = byId('pop-count');
   private readonly housedButton = byId<HTMLButtonElement>('housed');
   private readonly housedCount = byId('housed-count');
+  private readonly clockButton = byId<HTMLButtonElement>('clock');
+  private readonly clockTime = byId('clock-time');
   private readonly happyButton = byId<HTMLButtonElement>('happy');
   private readonly happyCount = byId('happy-count');
   private readonly foodButton = byId<HTMLButtonElement>('food');
@@ -627,6 +634,9 @@ export class GameUi {
   private readonly targets = [...document.querySelectorAll<HTMLButtonElement>('[data-color-target]')];
   private readonly sample = byId('found-sample');
   private readonly nameInput = byId<HTMLInputElement>('found-name');
+  private readonly cityInput = byId<HTMLInputElement>('found-city');
+  private readonly hallCity = byId<HTMLInputElement>('hall-city');
+  private readonly hallCityError = byId('hall-city-error');
   private readonly foundError = byId('found-error');
   private readonly foundSubmit = byId<HTMLButtonElement>('found-submit');
   private readonly buildModal = byId('build');
@@ -667,7 +677,7 @@ export class GameUi {
   /** What lies in each hall's player's ruins where its people reach it, and what it was worked out from (see lootOf). */
   private readonly loots = new Map<string, { hall: { col: number; row: number }; from: { key: string; items: Items | null | undefined }[]; loot: Loot | null }>();
   /** The founding cutscene playing: for which hall and country, and when it ends at the latest (server milliseconds). */
-  private cutscene: { key: string; name: string; until: number } | null = null;
+  private cutscene: { key: string; name: string; city: string; until: number } | null = null;
   /** The hall whose window is open. */
   private hallShown: Hall | null = null;
   /** Jobs the player has set and not yet seen come back from the server. */
@@ -894,6 +904,12 @@ export class GameUi {
     });
     byId('found-cancel').addEventListener('click', () => this.closeSheet());
     this.nameInput.addEventListener('input', () => (this.foundError.hidden = true));
+    this.cityInput.addEventListener('input', () => (this.foundError.hidden = true));
+    this.hallCity.addEventListener('input', () => (this.hallCityError.hidden = true));
+    byId('hall-city-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.nameCity();
+    });
 
     byId('build-open').addEventListener('click', () => {
       this.setZoneMode(0);
@@ -963,7 +979,7 @@ export class GameUi {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.keepTown();
     });
-    for (const button of [this.popButton, this.housedButton, this.happyButton, this.foodButton]) {
+    for (const button of [this.popButton, this.clockButton, this.housedButton, this.happyButton, this.foodButton]) {
       button.addEventListener('click', () => {
         const hall = this.game.myHall;
         if (hall) this.openHall(hall);
@@ -1466,6 +1482,7 @@ export class GameUi {
       raid: this.raidOf(hall),
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
+      nights: true,
       others: this.othersOf(hall),
       land: hall.land ?? null,
       roads: this.roadsOf(hall),
@@ -3431,6 +3448,7 @@ export class GameUi {
     else if (working < want)
       note = spare >= 0 || !mine ? `Працює ${working} з ${want}. Робітник іде.` : `Працює ${working} з ${want}. Вільних робітників не вистачає: дайте людям роботу «Робітники» в ратуші.`;
     else note = `Працює ${working} з ${want}.${mine ? ` Вільних робітників: ${free}.` : ''}`;
+    if (want > 0 && this.nightIn(hall)) note += ` Зараз ніч: люди сплять до ${RISE_HOUR}:00.`;
     return (
       '<div class="place-row slots-row"><div class="place-text"><strong>Робітники</strong>' +
       `<div class="slots" role="group" aria-label="Ячейки робітників">${slots}</div><span>${note}</span></div></div>`
@@ -4049,6 +4067,7 @@ export class GameUi {
         else if (z === WAREHOUSE && stage <= 3) what = 'Покинутий склад';
         else if (isField(z) && stage <= 2) what = 'Покинуте поле';
         else if (z === ROAD) what = 'Стара дорога';
+        if (what && ruin.city) notes.push(`місто «${ruin.city}»`);
         if (what) notes.push(`${ruin.name ? `«${ruin.name}» вимерла` : 'Країна вимерла'} ${agoText(since)}: ${DECAY_NAMES[stage]}`);
         const dc = wrapDx(col - ruin.col);
         const dr = row - ruin.row;
@@ -4183,7 +4202,7 @@ export class GameUi {
         reach: wayReach(hall, game.waysOf(hall)),
       });
       if (country) {
-        this.markerList.push({ col: hall.col, row: hall.row, name: country.name, color: outer, inner, mine: hall.uid === uid });
+        this.markerList.push({ col: hall.col, row: hall.row, name: country.name, city: hall.city, color: outer, inner, mine: hall.uid === uid });
       }
     }
 
@@ -4192,6 +4211,7 @@ export class GameUi {
     this.popButton.hidden = mine === null;
     this.housedButton.hidden = mine === null;
     this.happyButton.hidden = mine === null;
+    this.clockButton.hidden = mine === null;
     this.foodButton.hidden = mine === null || !this.hungerOn(mine);
     this.showPopulation();
     this.dock.hidden = mine === null;
@@ -4487,7 +4507,8 @@ export class GameUi {
     const adults = people.adults;
     const housed = this.housedIn(hall, total);
     const born = this.folkOn(hall);
-    byId('hall-country').textContent = country ? `${country.name} (${country.nick})` : '';
+    byId('hall-country').textContent = `${hall.city ? `Місто ${hall.city} · ` : ''}${country ? `${country.name} (${country.nick})` : ''}`;
+    byId('hall-city-form').hidden = !mine || !this.game.citiesReady || !!hall.city;
     byId('hall-pop').textContent = String(total);
     byId('hall-pop-word').textContent = peopleWord(total);
     this.showWounded(hall);
@@ -4499,7 +4520,8 @@ export class GameUi {
         ? (people.hungry ? `Голодують: ${people.hungry}. ` : '') +
           `Кожен, і дитина теж, з'їдає хлібину чи рибину раз на ${FULL / 3600} год (з найближчого до ратуші складу чи звідки лежить). Коли їжі немає, людина голодує, її біла обводка стає пунктирною, і що голодніша, то більше. Голод забирає здоров'я: від ${HEALTH} до 0 за ${STARVE / 3600} год, а на нулі людина помирає. Ситі одужують: ${HEAL} здоров'я за годину, а хто має домівку, ${HEAL_HOME}. `
         : '') +
-      'У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ' +
+      'У домівці клітинка на людину. Спершу люди зводять великі домівки 2×2, а менші (1×2 і 1×1) лише там, де велика не стає. Решта живе в ратуші. ' +
+      `Година гри триває ${HOUR / 60} реальних хвилин, тож день і ніч минають за ${DAY / 3600} реальні години. З ${BED_HOUR}:00 до ${RISE_HOUR}:00 люди сплять у домівках, а хто не має домівки, у ратуші. У перший день нової країни ще не сплять. ` +
       (born
         ? `Двоє дорослих у домівках народжують дитину раз на ${BIRTH_EVERY / 3600} год, коли в житловій зоні є місце (старі його не забирають: як треба, доживають у ратуші). Люди живуть близько ${LIFE / 86400} діб і з віком біліють, а сиві старі вже не народжують. `
         : '') +
@@ -4622,10 +4644,32 @@ export class GameUi {
     }
   }
 
+  /** The time of day in the player's country, and whether its people sleep now (see daytime.ts). */
+  private showClock(hall: Hall): void {
+    const now = this.game.now() / 1000;
+    const text = clockText(hourAt(hall.col, now));
+    const night = this.nightIn(hall);
+    if (this.clockTime.textContent === text && this.clockButton.classList.contains('night') === night && this.clockButton.title) return;
+    this.clockTime.textContent = text;
+    this.clockButton.classList.toggle('night', night);
+    const label = `У вашій країні ${text}. Година гри триває ${HOUR / 60} хвилин. ${night ? `Люди сплять до ${RISE_HOUR}:00` : `О ${BED_HOUR}:00 люди йдуть спати`}`;
+    this.clockButton.title = label;
+    this.clockButton.setAttribute('aria-label', `${label}. Відкрити ратушу`);
+  }
+
+  /** Whether it is time to sleep in a country now: never on its first day. */
+  private nightIn(hall: Hall): boolean {
+    const now = this.game.now() / 1000;
+    const created = this.game.countryOf(hall)?.created;
+    const hour = hourAt(hall.col, now);
+    return now >= upUntil(typeof created === 'number' ? created : null) && (hour >= BED_HOUR || hour < RISE_HOUR);
+  }
+
   /** The counters at the top: how many people the player's country has, how many of them live in homes, and how happy they are. */
   private showPopulation(): void {
     const hall = this.game.myHall;
     const people = this.game.me && hall ? this.peopleOf(hall) : { living: 0, adults: 0, children: 0, old: 0, hungry: 0, hungryYoung: 0 };
+    if (hall) this.showClock(hall);
     const n = people.living;
     const text = String(n);
     if (this.popCount.textContent !== text) this.popCount.textContent = text;
@@ -4957,12 +5001,15 @@ export class GameUi {
       const old = this.game.me;
       if (old && !this.nameInput.value) {
         this.nameInput.value = old.name;
+        if (!this.cityInput.value) this.cityInput.value = this.game.ruins.get(old.capital)?.city ?? '';
         if (/^#[0-9a-f]{6}$/i.test(old.color)) {
           this.colors = { outer: old.color, inner: old.inner && /^#[0-9a-f]{6}$/i.test(old.inner) ? old.inner : old.color };
           this.editSide(this.editing);
         }
       }
       this.sheet.hidden = false;
+      // Until the server's rules keep city names there is nowhere to put one.
+      byId('found-city-field').hidden = !this.game.citiesReady;
       this.foundError.hidden = true;
       // On touch screens the keyboard would cover the map, so it waits for a tap on the field.
       if (matchMedia('(pointer: fine)').matches) this.nameInput.focus({ preventScroll: true });
@@ -4970,6 +5017,34 @@ export class GameUi {
     this.updateBanner();
     this.view.reveal(cell.col, cell.row, this.sheet.getBoundingClientRect());
     this.view.refresh();
+  }
+
+  /** Names the player's city from the town hall's window: one founded before cities had names. */
+  private async nameCity(): Promise<void> {
+    const hall = this.hallShown;
+    if (!hall) return;
+    const refuse = (text: string) => {
+      this.hallCityError.textContent = text;
+      this.hallCityError.hidden = false;
+      this.hallCity.focus();
+    };
+    const city = tidyName(this.hallCity.value);
+    if (city.length < NAME_MIN || city.length > NAME_MAX) {
+      refuse(`Назва міста має бути від ${NAME_MIN} до ${NAME_MAX} символів.`);
+      return;
+    }
+    const save = byId<HTMLButtonElement>('hall-city-save');
+    save.disabled = true;
+    try {
+      await this.game.nameCity(hall, city);
+      this.hallCity.value = '';
+      this.toast(`Тепер ваше місто зветься «${city}».`);
+    } catch (error) {
+      console.error(error);
+      refuse('Не вдалося зберегти назву. Спробуйте ще раз.');
+    } finally {
+      save.disabled = false;
+    }
   }
 
   private closeSheet(): void {
@@ -4988,10 +5063,17 @@ export class GameUi {
   private async found(): Promise<void> {
     const place = this.candidate;
     if (this.founding || !place) return;
-    const name = this.nameInput.value.trim().replace(/\s+/g, ' ');
+    const name = tidyName(this.nameInput.value);
     if (name.length < NAME_MIN || name.length > NAME_MAX) {
       this.showFoundError(`Назва країни має бути від ${NAME_MIN} до ${NAME_MAX} символів.`);
       this.nameInput.focus();
+      return;
+    }
+    const cities = this.game.citiesReady;
+    const city = tidyName(this.cityInput.value);
+    if (cities && (city.length < NAME_MIN || city.length > NAME_MAX)) {
+      this.showFoundError(`Назва першого міста має бути від ${NAME_MIN} до ${NAME_MAX} символів.`);
+      this.cityInput.focus();
       return;
     }
     const problem = this.problemAt(place);
@@ -5004,7 +5086,7 @@ export class GameUi {
     this.foundError.hidden = true;
     let founded = false;
     try {
-      await this.game.found(place.col, place.row, name, this.colors.outer, this.colors.inner, (col, row) => {
+      await this.game.found(place.col, place.row, name, city, this.colors.outer, this.colors.inner, (col, row) => {
         const c = this.lookup.code(wrapCol(col), row);
         return c >= 1 && c <= 3;
       });
@@ -5018,11 +5100,12 @@ export class GameUi {
     }
     if (founded) {
       this.nameInput.value = '';
+      this.cityInput.value = '';
       this.closeSheet();
       const hall = this.game.myHall;
-      if (hall) this.startCutscene(hall, name);
+      if (hall) this.startCutscene(hall, name, cities ? city : '');
       else {
-        this.toast(`Країну «${name}» засновано. Ратуша вже стоїть!`);
+        this.toast(`Країну «${name}»${cities ? ` і місто «${city}»` : ''} засновано. Ратуша вже стоїть!`);
         this.view.flyTo(place.col, place.row, Math.max(this.view.zoom(), HALL_VIEW_ZOOM), 900);
       }
     }
@@ -5567,11 +5650,11 @@ export class GameUi {
     return this.cutscene !== null;
   }
 
-  private startCutscene(hall: Hall, name: string): void {
+  private startCutscene(hall: Hall, name: string, city: string): void {
     this.setZoneMode(0);
-    this.cutscene = { key: hall.key, name, until: this.game.now() + CUTSCENE_MAX_MS };
+    this.cutscene = { key: hall.key, name, city, until: this.game.now() + CUTSCENE_MAX_MS };
     this.cutName.textContent = name;
-    this.cutCaption.textContent = 'Засновники прибувають до ратуші';
+    this.cutCaption.textContent = arriving(city);
     this.cutBox.classList.remove('leaving');
     this.cutBox.hidden = false;
     document.body.classList.add('cutscene');
@@ -5598,7 +5681,7 @@ export class GameUi {
       if (!this.cutscene) this.cutBox.hidden = true;
     }, 450);
     if (document.activeElement === this.cutSkip) this.cutSkip.blur();
-    this.toast(`Країну «${cut.name}» засновано! Натисніть на ратушу й дайте людям роботу.`, false, 6500);
+    this.toast(`Країну «${cut.name}»${cut.city ? ` і місто «${cut.city}»` : ''} засновано! Натисніть на ратушу й дайте людям роботу.`, false, 6500);
     this.updateBanner();
     this.view.refresh();
   }
@@ -5619,7 +5702,7 @@ export class GameUi {
       this.endCutscene();
       return null;
     }
-    const caption = now < times.stop ? 'Засновники прибувають до ратуші' : now < times.leave ? 'Засновники виходять до ратуші' : 'Водій їде далі';
+    const caption = now < times.stop ? arriving(cut.city) : now < times.leave ? 'Засновники виходять до ратуші' : 'Водій їде далі';
     if (this.cutCaption.textContent !== caption) this.cutCaption.textContent = caption;
     // Between the door and the jeep, nearer the door, and far enough out to see both.
     const doorX = hall.col + town.door.out[0];

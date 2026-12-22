@@ -205,6 +205,24 @@ body {
   font-size: 15px;
 }
 
+/* The time of day in the player's country: a sun by day, a moon while people sleep. */
+.clock .clock-back {
+  fill: #e8a33a;
+}
+
+.clock .clock-moon,
+.clock.night .clock-sun {
+  display: none;
+}
+
+.clock.night .clock-back {
+  fill: #35437a;
+}
+
+.clock.night .clock-moon {
+  display: inline;
+}
+
 /* Someone is hungry: the bread counter turns red and says how many. */
 .pop.food.hungry {
   background: var(--ui-error-bg);
@@ -1399,9 +1417,9 @@ body.has-banner .hint {
     bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px);
   }
 
-  /* Below the population counters (people, housed, happiness), which a country adds under the brand. */
+  /* Below the counters (people, the time, housed, happiness), which a country adds under the brand. */
   body.has-country .banner {
-    top: calc(max(16px, env(safe-area-inset-top)) + 180px);
+    top: calc(max(16px, env(safe-area-inset-top)) + 214px);
   }
 
   .build-card {
@@ -1609,6 +1627,21 @@ div.post.post-note:hover {
   color: var(--ui-muted);
   font-weight: 700;
   font-size: 14px;
+}
+
+.city-form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.city-form[hidden] {
+  display: none;
+}
+
+.city-form .auth-error {
+  grid-column: 1 / -1;
 }
 
 .hall-pop {

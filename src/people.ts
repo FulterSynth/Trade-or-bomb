@@ -66,6 +66,7 @@ import {
   reckonBirths,
   sizeAt,
 } from './folk';
+import { hourAt, sleepLeft, upUntil } from './daytime';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type Away, type CaughtUp, catchUp, MAX_AWAY, type OfflineAgent, type OfflineReport } from './offline';
 import type { WorkerAway } from './offline.worker';
@@ -218,7 +219,9 @@ export type { CellChange } from './sites';
 // see each other coming: they keep to the right of someone coming the other
 // way, go round whoever stands in their way or walks slower, let those
 // coming from their right go first, and wait for whoever is coming out of a
-// door before they go in.
+// door before they go in. At night, by their country's own time (see
+// daytime.ts), they leave their work as far along as it is, put down what they
+// carry and sleep in their homes till morning.
 //
 // Every player's browser runs its own copy, so people only look the same
 // for everyone in broad strokes; what lasts (a finished building, a laid
@@ -232,6 +235,8 @@ export const HALL = -1;
 const NOWHERE = -2;
 /** What people do standing at their work (they move about a little while at it). */
 const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'salvage', 'steal', 'plant', 'setTree', 'dig', 'fellWay', 'buildWay']);
+/** Work left for the night as far along as it is: whoever comes back to it carries on. */
+const LEFT_AT_NIGHT = new Set(['build', 'chop', 'mine', 'fellWay', 'buildWay', 'tend']);
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
 export const PERSON_RADIUS = 0.115;
 /** How close two people come before they step out of each other's way. */
@@ -384,6 +389,8 @@ export interface TownView {
   mining: Map<number, Mining>;
   /** The dead lying where they fell (cells, as `walkers`). */
   dead: Point[];
+  /** The homes somebody lives in, by north-west cell: a light burns there in the evening. */
+  lived: Set<number>;
 }
 
 /** A tree being felled: how far along (0–1), and how many trees stand on its cell (it is the last of them, see treesOn). */
@@ -583,6 +590,8 @@ export interface TownData {
   raid?: { cell: number; waiting: number } | null;
   /** Whether the server keeps ruins (see ruins.ts): a country left with nobody falls then, instead of getting four settlers. */
   ruins?: boolean;
+  /** Whether people sleep at night (see daytime.ts). */
+  nights?: boolean;
   /** What the owner's browser showed lately (see live.ts), oldest first: someone else's country is drawn from it while it keeps coming. */
   live?: readonly LiveFrame[] | null;
   /** The middle cells of other countries' town halls near enough for their land to matter: nobody walks or lays road there. Kept the same object while they stay the same. */
@@ -907,6 +916,7 @@ export class Town {
     wayProgress: new Map<number, number>(),
     felling: new Map<number, Felling>(),
     fells: [] as Felling[],
+    lived: new Set<number>(),
     mining: new Map<number, Mining>(),
     mines: [] as Mining[],
     dead: [] as Point[],
@@ -1990,6 +2000,7 @@ export class Town {
       progress,
       homeSites,
       dead,
+      lived: this.livedIn(),
       jeep: this.jeepView(nowMs),
       door: this.ground.door.side,
       items: this.stock.items,
@@ -2405,7 +2416,7 @@ export class Town {
             this.catchingUp = false;
             this.catchUpShare = 1;
             this.applyCatchUp(after, from, coarse, base);
-            this.placeAgents(after.agents);
+            this.placeAgents(after.agents, nowMs / 1000 - live);
             this.hooks.refresh?.();
             this.runLiveTail(live, nowMs, seconds, after.report);
             this.lastMs = nowMs;
@@ -2416,7 +2427,7 @@ export class Town {
             console.error('Async offline catch-up failed:', err);
             this.catchingUp = false;
             const after = this.catchUp(coarse, from);
-            this.placeAgents(after.agents);
+            this.placeAgents(after.agents, nowMs / 1000 - live);
             this.hooks.refresh?.();
             this.runLiveTail(live, nowMs, seconds, after.report);
             this.lastMs = nowMs;
@@ -2430,7 +2441,7 @@ export class Town {
     if (coarse > 1) {
       const after = this.catchUp(coarse, from);
       report = after.report;
-      this.placeAgents(after.agents);
+      this.placeAgents(after.agents, nowMs / 1000 - live);
       this.hooks.refresh?.();
     }
     this.runLiveTail(live, nowMs, seconds, report);
@@ -2573,17 +2584,27 @@ export class Town {
       key: this.hall.key,
       start: from,
       ruins: this.data.ruins === true,
+      night: this.awayNight(),
     };
   }
 
-  /** Moves live people onto the cells their offline agents ended up on, for seamless continuation. */
-  private placeAgents(agents: OfflineAgent[] | undefined): void {
+  /** When people sleep, for the time away reckoning (null: never). */
+  private awayNight(): Away['night'] {
+    return this.data.nights ? { col: this.hall.col, from: upUntil(this.data.founded) } : null;
+  }
+
+  /** Moves live people onto the cells their offline agents ended up on at `at` (server seconds), for seamless continuation: whoever sleeps then, into bed. */
+  private placeAgents(agents: OfflineAgent[] | undefined, at: number): void {
     if (!agents?.length) return;
     const byId = new Map<number, OfflineAgent>();
     for (const a of agents) byId.set(a.id, a);
     for (const p of this.people) {
       const a = byId.get(p.id);
       if (!a) continue;
+      if (this.asleep(p, at)) {
+        this.putToBed(p);
+        continue;
+      }
       if (p.job === STEWARD) {
         [p.x, p.y] = this.takeSpot(p, HALL);
         p.doing = { kind: 'inside', building: HALL, until: this.clock + 8 + this.rand() * 12 };
@@ -2647,6 +2668,7 @@ export class Town {
         key: this.hall.key,
         start: from,
         ruins: this.data.ruins === true,
+        night: this.awayNight(),
       },
       seconds,
     );
@@ -3308,6 +3330,10 @@ export class Town {
   private scatter(): void {
     for (const p of this.people) {
       if (p.doing.kind !== 'inside' || p.place !== HALL || p.load) continue;
+      if (this.asleep(p)) {
+        this.putToBed(p);
+        continue;
+      }
       const post = p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
       const home = p.job === UNEMPLOYED && p.home !== HALL && this.rand() < 0.5 ? this.building(p.home) : null;
       const inside = post ?? home;
@@ -3550,16 +3576,50 @@ export class Town {
     p.toKind = 0;
   }
 
+  /** The homes somebody lives in. */
+  private livedIn(): Set<number> {
+    const out = this.shown.lived;
+    out.clear();
+    for (const p of this.people) if (p.home !== HALL) out.add(p.home);
+    return out;
+  }
+
+  /** Whether it is time for a person to sleep at `t` (server seconds; see daytime.ts). */
+  private asleep(p: Person, t = this.nowSec): boolean {
+    return this.data.nights === true && t >= upUntil(this.data.founded) && sleepLeft(p.id, hourAt(this.hall.col, t)) > 0;
+  }
+
+  /** How many people are asleep in their beds now. */
+  get sleeping(): number {
+    return this.people.reduce((n, p) => n + (p.doing.kind === 'inside' && p.doing.building === p.home && this.asleep(p) ? 1 : 0), 0);
+  }
+
+  /** Puts a person to bed where they live, without walking there. */
+  private putToBed(p: Person): void {
+    [p.x, p.y] = this.takeSpot(p, this.building(p.home) ? p.home : HALL);
+    p.speed = 0;
+    p.doing = { kind: 'inside', building: p.place, until: this.clock };
+  }
+
   // What people do
 
   private step(p: Person, h: number): void {
     if (p.alpha < 1) p.alpha = Math.min(1, p.alpha + h * 1.5);
+    if (!p.load && LEFT_AT_NIGHT.has(p.doing.kind) && this.asleep(p)) {
+      // Off to bed: the work stays as far along as it is.
+      this.release(p);
+      this.think(p);
+    }
     const d = p.doing;
     let tx = 0;
     let ty = 0;
     switch (d.kind) {
       case 'inside':
-        if (this.clock >= d.until && !this.bakeNext(p, d)) this.leave(p, d.building);
+        if (this.clock < d.until) break;
+        // They sleep on where they live till morning, and a new job is theirs without getting up for it.
+        if (d.building === p.home && this.asleep(p)) {
+          if (p.want !== p.job) this.change(p);
+        } else if (!this.bakeNext(p, d)) this.leave(p, d.building);
         break;
       case 'idle':
       case 'tend':
@@ -4595,6 +4655,12 @@ export class Town {
     // Places held for a plan that came to nothing are let go.
     this.unclaimFor(p);
     this.unholdFor(p);
+    if (this.asleep(p)) {
+      // Home to bed, till morning (see step).
+      if (p.want !== p.job) this.change(p);
+      this.rest(p, 1);
+      return;
+    }
     if (p.want !== p.job) {
       // Off to the town hall to take on the new job; with no way in, they take it on where they are.
       if (this.enterHall(p, 1 + this.rand() * 1.2)) return;
@@ -4695,7 +4761,11 @@ export class Town {
       this.unholdFor(p);
       this.skipCells.set(to, this.clock + SKIP_SECONDS);
     }
-    // Nowhere to put it down for now: they wait with it, and try again.
+    // Nowhere to put it down for now: they wait with it, and try again (at night in bed).
+    if (this.asleep(p)) {
+      this.rest(p, 1);
+      return;
+    }
     this.idle(p, 1.5 + this.rand());
   }
 
@@ -5682,11 +5752,15 @@ export class Town {
    * (`farm` -1) a building site or ground to clear, for a farm's worker one
    * of that farm's fields to till or sow; null when there is none. Sites
    * others already work on come a little first, so homes get finished one by
-   * one.
+   * one. Of the homes a bigger one always comes before a smaller one, except
+   * that a builder finishes the home they are at once it is begun.
    */
   private claim(p: Person, farm: number, only?: SiteKind): Site | null {
     let best: Site | null = null;
     let bestD = Infinity;
+    let home: Site | null = null;
+    let homeSize = 0;
+    let homeD = Infinity;
     for (const site of this.sites.values()) {
       if (site.farm !== farm || (only && site.kind !== only)) continue;
       const mine = site.by.includes(p.id);
@@ -5701,11 +5775,20 @@ export class Town {
       // Planned road and what is to be pulled down a little before homes: the player waits for it.
       if (site.kind === 'road' || site.kind === 'clear' || site.kind === 'unbuild') d *= 0.7;
       if (site.by.length && !mine) d *= 0.6;
+      if (site.kind === 'home') {
+        const size = mine && (site.progress > 0 || this.brought(site)) ? Infinity : site.w * site.h;
+        if (size > homeSize || (size === homeSize && d < homeD)) {
+          home = site;
+          homeSize = size;
+          homeD = d;
+        }
+      }
       if (d < bestD) {
         bestD = d;
         best = site;
       }
     }
+    if (best?.kind === 'home') best = home;
     if (best && !best.by.includes(p.id)) {
       this.release(p);
       best.by.push(p.id);

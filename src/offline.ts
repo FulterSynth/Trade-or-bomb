@@ -1,3 +1,4 @@
+import { hourAt, sleepLeft } from './daytime';
 import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
 import { GATHERED, gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, SALVAGE, SAPLINGS_MARK, UNBUILD } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
@@ -52,7 +53,7 @@ import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
 import { BAKERS_AN_OVEN, bakingOvens, encodeOvens, ovensIn } from './ovens';
 import { encodeStoreys, storeysOf } from './storeys';
-import { isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
+import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
 import { CLEARING, standing, wildLeft } from './trees';
@@ -105,7 +106,9 @@ import {
 // task the moment the current one completes. Demographic events (births,
 // children growing up into new workers, ageing, eating, starvation, death),
 // crop ripening, planted tree growth, and periodic Steward re-evaluations
-// happen at their exact scheduled timestamps in one unified event loop.
+// happen at their exact scheduled timestamps in one unified event loop. At
+// night people sleep: whoever is done with a task then takes the next one on
+// in the morning (see daytime.ts).
 
 /** The longest time away that is caught up on: a week. */
 export const MAX_AWAY = 7 * 24 * 3600;
@@ -168,7 +171,7 @@ export interface Away {
   staff: Map<number, number> | null;
   jobs: Partial<Jobs> | null;
   people: number;
-  /** Decides how people pair up into households (see planHomes). */
+  /** Decides how the town lays its homes out (see planHomes). */
   seed: number;
   /** Trees growing on each cell of the hall's reach before any were felled or cleared away. */
   grown: Uint8Array;
@@ -201,6 +204,8 @@ export interface Away {
   key?: string;
   start?: number;
   ruins?: boolean;
+  /** When people sleep (see daytime.ts): by the time of day at column `col` of the map, from `from` (server seconds) on; null or left out for never. */
+  night?: { col: number; from: number } | null;
   /** Optional progress callback (0–1), called occasionally during long offline runs (e.g. from a Web Worker). */
   onProgress?: (share: number) => void;
 }
@@ -838,7 +843,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       .map((s) => ({ ...s, progress: (built.get(keyOfSite(s)) ?? 0) / s.seconds }));
     sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, doomed, storeys, ovens);
     stock.laySites(sites);
-    sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door));
+    sites = bigHomesFirst(sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door)));
     siteByKey.clear();
     for (const s of sites) siteByKey.set(keyOfSite(s), s);
   };
@@ -1769,6 +1774,17 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return false;
   };
 
+  /** Sends agent `a` to bed at `now` when it is night for them: they take nothing on till morning. Returns true if they sleep. */
+  const toBed = (a: Agent, now: number): boolean => {
+    const { night } = away;
+    if (!night || start + now < night.from) return false;
+    const left = sleepLeft(a.id, hourAt(night.col, start + now));
+    if (left <= 0) return false;
+    a.nextAt = now + left + 1;
+    heap.update(a);
+    return true;
+  };
+
   /** Applies the result of agent `a`'s finished task at `now`. */
   const finishTask = (a: Agent, now: number) => {
     const task = a.task;
@@ -2187,7 +2203,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     evaluateSteward(0);
     syncAgents(0);
     for (const a of agents) {
-      if (a.job !== UNEMPLOYED && a.job !== STEWARD && !assignTask(a, 0)) {
+      if (a.job !== UNEMPLOYED && a.job !== STEWARD && !toBed(a, 0) && !assignTask(a, 0)) {
         a.nextAt = Infinity;
         heap.update(a);
       }
@@ -2224,7 +2240,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (loose.size && stores.length) wake(t, TRANSPORT, undefined, Math.min(loose.size * 2, 16));
       }
       if (a.alive && a.job !== UNEMPLOYED && a.job !== STEWARD) {
-        if (!assignTask(a, t)) a.nextAt = Infinity;
+        if (!toBed(a, t) && !assignTask(a, t)) a.nextAt = Infinity;
       } else {
         a.nextAt = Infinity;
       }

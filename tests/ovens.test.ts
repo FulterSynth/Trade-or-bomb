@@ -4,6 +4,8 @@ import { ANY_STONE, BREAD, FLOUR, type Items, noItems, SANDSTONE, setThings, STO
 import { catchUp } from '../src/offline';
 import { bakerSpot, decodeOvens, encodeOvens, entryCells, frontCell, type Oven, ovenProblem, ovensIn, ovensStand, readOvens, roomForOven, sideFor, wayInside } from '../src/ovens';
 import { setCrowd, Town, type TownData } from '../src/people';
+import { GRID_COLS } from '../src/config';
+import { DAY, HOUR } from '../src/daytime';
 import { cellIndex } from '../src/routes';
 import { planSites } from '../src/sites';
 import { decodeStores, NO_STORES, type StoreData } from '../src/stores';
@@ -267,5 +269,45 @@ describe('baking', () => {
     const two = away([built(0, 2), built(1, 2)]);
     expect(two).toBeGreaterThan(one + 2);
     expect(two).toBeLessThanOrEqual((2 * SECONDS) / BAKE_BREAD);
+  });
+});
+
+describe('at night', () => {
+  it('nobody is left at an oven, and in the morning they bake again', () => {
+    // Midnight comes 6 hours of the game after the start; eight hours of sleep, then work.
+    const noon = Math.ceil(T0 / 1000 / DAY) * DAY - ((hall.col * DAY) / GRID_COLS) + 18 * HOUR;
+    const zones = bakery(2, 2);
+    const jobs = { work: 3, build: 1 };
+    const data: TownData = {
+      zones,
+      jobs,
+      founded: T0 - 3 * DAY * 1000,
+      staff: new Map([[ANCHOR, 3]]),
+      items: lying([FLOUR, 27, 1, 7], [FLOUR, 27, 2, 7], [FLOUR, 27, 3, 7], [STONE, 2, 4, 7]),
+      mixed: true,
+      nights: true,
+      stores: { ...NO_STORES, ovens: kept(2, 2, built(0, 2), { k: 1, side: 2, state: 'plan' }) },
+      gather: null,
+    };
+    let items = data.items!;
+    const town = new Town(hall, true, FLAT, () => {}, undefined, { onItems: (next) => void (items = next.slice()) });
+    town.sync(data, 0);
+    let now = noon * 1000;
+    const until = (hour: number, each = () => {}) => {
+      const end = (noon + (hour - 18) * HOUR) * 1000;
+      for (; now < end; now += 100) {
+        town.advance(now);
+        each();
+      }
+    };
+    until(23.5);
+    const evening = totalOf(items, BREAD);
+    expect(evening).toBeGreaterThan(5);
+    let baking = 0;
+    until(29, () => (baking += town.view(now).posts[0]?.baking?.length ?? 0));
+    expect(baking).toBe(0);
+    expect(totalOf(items, BREAD)).toBe(evening);
+    until(33);
+    expect(totalOf(items, BREAD)).toBeGreaterThan(evening + 3);
   });
 });
