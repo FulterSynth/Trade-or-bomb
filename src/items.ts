@@ -35,7 +35,7 @@ export const BREAD = 11;
 export const SANDSTONE = 12;
 /** Fish: what a port's fishers catch, raw; a bakery's oven bakes it (BAKED_FISH) before anybody eats it. */
 export const FISH = 13;
-/** Wild potatoes: dug where they grow wild (the Americas, see trees.ts wildPotato), raw; a bakery's oven bakes them (BAKED_POTATO). */
+/** Potatoes: dug where they grow wild (the Americas, see trees.ts wildPotato) or on a farm's beds, where one planted gives two (crops.ts), raw; a bakery's oven bakes them (BAKED_POTATO). */
 export const POTATO = 14;
 /** A fish baked in a bakery's oven: food. */
 export const BAKED_FISH = 15;
@@ -211,7 +211,7 @@ export const ITEM_TITLES: Record<number, string> = {
   [BREAD]: 'Хліб',
   [FISH]: 'Сира риба',
   [BAKED_FISH]: 'Печена риба',
-  [POTATO]: 'Дика картопля',
+  [POTATO]: 'Картопля',
   [BAKED_POTATO]: 'Печена картопля',
   [WOOD]: 'Колоди',
 };

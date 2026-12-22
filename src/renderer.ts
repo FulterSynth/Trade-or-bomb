@@ -413,9 +413,9 @@ export function groundSums(views: Map<string, TownView>): { now: number; soon: n
       mix(v);
     }
     for (let i = 0; i < crops.plants.length; i++) {
-      if (!crops.plants[i] && !crops.units[i]) continue;
+      if (!crops.plants[i] && !crops.units[i] && !crops.next[i]) continue;
       mix(i);
-      mix(crops.plants[i] * 256 + crops.units[i]);
+      mix(crops.plants[i] * 256 + crops.units[i] + 65536 * (crops.potato[i] + 2 * crops.next[i]));
       mix(Math.floor(crops.growth[i] * 3));
     }
     mix(-1);
@@ -1599,10 +1599,10 @@ export class MapRenderer {
       } else if (isField(kind)) {
         const stage = kind === FIELD ? MARKED : kind === FIELD_TILLED ? TILLED : kind === FIELD_TO_SOW ? TO_SOW : kind === FIELD_SOWN ? SOWN : MARKED;
         const sown = kind === FIELD_SOWN && crops;
-        const field = { x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0, plants: sown ? crops.plants[i] : 0 };
+        const field = { x, y, stage, progress: view?.progress.get(i) ?? 0, growth: sown ? crops.growth[i] : 0, units: sown ? crops.units[i] : 0, plants: sown ? crops.plants[i] : 0, potato: !!crops && (sown ? crops.potato : crops.next)[i] === 1 };
         fields.push(field);
-        // In 3D the wheat stands up on its field.
-        if (solid) for (const [px, py, k] of plantSpots(field)) this.solids.things.push({ x: hall.col + dc + px, y: hall.row + dr + py, kind: CROP_KIND + k, angle: ((cellHash(hall.col + dc, hall.row + dr) + px * 97) % 7) * 0.9, pile: -1 });
+        // In 3D what grows stands up on its field.
+        if (solid) for (const [px, py, k] of plantSpots(field)) this.solids.things.push({ x: hall.col + dc + px, y: hall.row + dr + py, kind: CROP_KIND + k + (field.potato ? 4 : 0), angle: ((cellHash(hall.col + dc, hall.row + dr) + px * 97) % 7) * 0.9, pile: -1 });
       } else if (kind === WAREHOUSE) {
         stores.push({ x, y, col: hall.col + dc, row: hall.row + dr, edges: edgesOf(dc, dr) });
       }

@@ -7,7 +7,7 @@ import { drawTrees } from './forest';
 import { ColorWheel } from './color-wheel';
 import { CHUNK_COLS, CLAIM_CHUNK, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
-import { fertility, GATHER_SEED, PLANTS, wheatOf } from './crops';
+import { type Crops, fertility, GATHER_SEED, growText, MAX_FERTILITY, PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import type { Country, Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
@@ -728,6 +728,8 @@ export class GameUi {
   /** Where along its side the door of the mill, bakery or farm being placed goes, in half cells (see StoreData.doors); undefined, in the middle. */
   private workDoorPos: number | undefined = undefined;
   private farmAt: Cell | null = null;
+  /** What is sown where fields are marked to sow: potatoes, or wheat. */
+  private sowPotato = false;
   /** The farm (its north-west cell, around the player's hall) whose fields are being marked, or marked to sow. */
   private fieldFarm = -1;
   /** The working building whose work zone is being marked (AREA_MODE): its hall and north-west cell. */
@@ -1663,7 +1665,7 @@ export class GameUi {
     let erase: boolean;
     if (mode === ROAD) erase = isRoad(here) || wayAtCell(this.game.waysOf(hall), cell.col, cell.row) > 0;
     else if (mode === FIELD_MODE) erase = isField(here);
-    else if (mode === SOW_MODE) erase = here === FIELD_TO_SOW || here === FIELD_SOWN;
+    else if (mode === SOW_MODE) erase = (here === FIELD_TO_SOW || here === FIELD_SOWN) && (this.cropsAt(hall)?.next[zoneIndex(hall, cell.col, cell.row)] === 1) === this.sowPotato;
     else if (mode === STORE_MODE) erase = here === WAREHOUSE;
     else if (mode === GATHER_MODE) erase = GATHERED.includes(this.game.gatherOf(hall)?.[reachOf(hall, cell.col, cell.row)] ?? 0);
     else if (mode === AREA_MODE) {
@@ -2072,7 +2074,8 @@ export class GameUi {
       const c = code(col, row);
       if (c < 1 || c > 3) continue;
       const value = fertility(col, row, code);
-      out.push({ col, row, sheaves: wheatOf(PLANTS, value), value });
+      // Potatoes give the same on any land.
+      out.push(sowing && this.sowPotato ? { col, row, sheaves: PLANTS * POTATO_YIELD, value: MAX_FERTILITY } : { col, row, sheaves: wheatOf(PLANTS, value), value });
     }
     return out;
   }
@@ -2489,6 +2492,11 @@ export class GameUi {
     const sow = this.zoneMode === SOW_MODE;
     const before = this.game.zonesOf(hall);
     const after = this.zonesAfterDrag(hall, drag);
+    if (sow && !drag.erase && before && this.pickCrop(hall, drag, after) && sameZones(before, after)) {
+      this.updateBanner();
+      this.view.refresh();
+      return;
+    }
     this.updateBanner();
     this.view.refresh();
     if (!before || sameZones(before, after)) {
@@ -2517,6 +2525,34 @@ export class GameUi {
         this.toast('Сервер не зберіг поле: правила бази ще не оновлено.', true);
       },
     );
+  }
+
+  /** What grows on a hall's fields as its people have it, or as stored. */
+  private cropsAt(hall: Hall): Crops | null {
+    return this.sim.peek(hall.key)?.cropState ?? this.game.cropsOf(hall) ?? null;
+  }
+
+  /**
+   * The farm's beds in the dragged rectangle marked to sow (with `after`
+   * the grid once they are) get the crop picked: true when that changed what
+   * is sown next on beds that had been marked before. Where something else
+   * grows, it ripens and is cut first.
+   */
+  private pickCrop(hall: Hall, drag: { start: Cell; end: Cell }, after: ZoneGrid): boolean {
+    const town = this.sim.peek(hall.key);
+    if (!town) return false;
+    const mine = new Set(fieldsOf(after, this.fieldFarm, this.game.storesOf(hall)?.fields));
+    const beds = rectCells(hall, { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row })
+      .map((c) => c.i)
+      .filter((i) => mine.has(i) && (after[i] === FIELD_TO_SOW || after[i] === FIELD_SOWN));
+    const { next, potato } = town.cropState;
+    const changed = beds.filter((i) => (next[i] === 1) !== this.sowPotato);
+    const before = this.game.zonesOf(hall);
+    const growing = changed.some((i) => before?.[i] === FIELD_SOWN && (potato[i] === 1) !== this.sowPotato);
+    const again = changed.some((i) => before?.[i] === FIELD_TO_SOW || before?.[i] === FIELD_SOWN);
+    town.sowNext(changed, this.sowPotato);
+    if (growing) this.toast(`Там уже росте ${this.sowPotato ? 'пшениця' : 'картопля'}: щойно вона достигне й її зберуть, грядку засадять ${this.sowPotato ? 'картоплею' : 'пшеницею'}.`, false, 5000);
+    return again;
   }
 
   /** The working building to show the work zone of: the one tapped, or the one whose window is open. */
@@ -2879,7 +2915,7 @@ export class GameUi {
       chips.push(chip(ITEM_LOOKS[output].color, ITEM_LOOKS[output].icon, shop === 'mill' ? `${ITEM_TITLES[output]} ${by}` : `Спечене ${by}`, yard, full));
       if (!all) {
         const first = ITEM_LOOKS[inputs[0]];
-        alerts.push([first.color, first.icon, shop === 'mill' ? 'Немає пшениці: її жнуть на фермах.' : 'Печи нічого: борошно мелють у млині, рибу ловлять на пірсі, картоплю копають у дикій природі.']);
+        alerts.push([first.color, first.icon, shop === 'mill' ? 'Немає пшениці: її жнуть на фермах.' : 'Печи нічого: борошно мелють у млині, рибу ловлять на пірсі, картоплю садять на фермах або копають у дикій природі.']);
       }
     } else if (shop === 'port') {
       chips.push(chip(ITEM_LOOKS[FISH].color, ITEM_LOOKS[FISH].icon, `Риба ${by}`, yard, full));
@@ -2896,13 +2932,25 @@ export class GameUi {
       const count = (kind: number) => fieldsHere.filter((i) => grid[i] === kind).length;
       tilled = count(FIELD_TILLED) + count(FIELD_TO_SOW) + count(FIELD_SOWN);
       const crops = town?.cropState;
+      // What its beds are for: wheat, potatoes or both.
+      const beds = fieldsHere.filter((i) => grid[i] === FIELD_TO_SOW || grid[i] === FIELD_SOWN);
+      const potatoes = beds.some((i) => crops?.next[i] || (grid[i] === FIELD_SOWN && crops?.potato[i]));
+      const wheat = !potatoes || beds.some((i) => !crops?.next[i] || (grid[i] === FIELD_SOWN && !crops?.potato[i]));
       let ripe = 0;
       for (const i of fieldsHere) if (grid[i] === FIELD_SOWN && crops && crops.units[i] > 0) ripe++;
       const seed = (kept[SEED] ?? 0) + (loose[SEED] ?? 0);
       chips.push(chip(FIELD_COLOR, FIELD_ICON, 'Грядок', fieldsHere.length, !fieldsHere.length));
-      chips.push(chip(ITEM_LOOKS[WHEAT].color, WHEAT_ICON, 'Достигло', ripe));
-      chips.push(chip(ITEM_LOOKS[SEED].color, SEED_ICON, 'Насіння', seed, !seed && !(town?.wildCount ?? 0)));
-      chips.push(chip(ITEM_LOOKS[WHEAT].color, WHEAT_ICON, `Снопів ${by}`, yard, full));
+      const crop = ITEM_LOOKS[wheat ? WHEAT : POTATO];
+      chips.push(chip(crop.color, crop.icon, 'Достигло', ripe));
+      if (wheat) chips.push(chip(ITEM_LOOKS[SEED].color, SEED_ICON, 'Насіння', seed, !seed && !(town?.wildCount ?? 0)));
+      if (potatoes) {
+        const have = (kept[POTATO] ?? 0) + (loose[POTATO] ?? 0);
+        const none = !have && !(town?.wildOf(POTATO) ?? 0);
+        chips.push(chip(ITEM_LOOKS[POTATO].color, POTATO_ICON, 'Картоплі є', have, none));
+        if (none && mine && beds.some((i) => grid[i] === FIELD_TO_SOW && crops?.next[i])) alerts.push([ITEM_LOOKS[POTATO].color, POTATO_ICON, 'Садити нічого: картоплі немає ні на складах, ні дикої у вашій країні.']);
+      }
+      const out = [...(wheat ? [WHEAT] : []), ...(potatoes ? [POTATO] : [])];
+      chips.push(chip(crop.color, crop.icon, `${!potatoes ? 'Снопів' : !wheat ? 'Картоплі' : 'Урожаю'} ${by}`, town?.yardCount(b.anchor, out) ?? 0, full));
       if (!fieldsHere.length && mine) alerts.push([FIELD_COLOR, FIELD_ICON, 'Грядок немає: натисніть «Робоча зона» і позначте їх.']);
     }
     if (full && tied) alerts.push([STORE_COLOR, STORE_ICON, 'Робота стоїть: на прив\'язаному складі немає місця. Розширте його або прив\'яжіть ще один.']);
@@ -3397,11 +3445,14 @@ export class GameUi {
 
 
 
-  /** "Засіяти": which seed to sow, each with how much of it there is in all the warehouses (only wheat for now). */
+  /** "Засіяти": which seed to sow, each with how much of it there is in all the warehouses. */
   private seedChooser(town: Town | null): string[] {
     const { kept, loose } = town?.stores() ?? { kept: [], loose: [] };
-    const rows = ['<div class="place-row"><div class="place-text"><strong>Чим засіяти?</strong><span>Оберіть насіння. Кількість рахується з усіх складів.</span></div></div>'];
-    for (const seed of [{ kind: SEED, crop: 'Пшениця', icon: WHEAT_ICON, color: ITEM_LOOKS[WHEAT].color }]) {
+    const rows = ['<div class="place-row"><div class="place-text"><strong>Чим засіяти?</strong><span>Оберіть, що садити. Кількість рахується з усіх складів.</span></div></div>'];
+    for (const seed of [
+      { kind: SEED, crop: 'Пшениця', icon: WHEAT_ICON, color: ITEM_LOOKS[WHEAT].color },
+      { kind: POTATO, crop: `Картопля: з 1 виростає ${POTATO_YIELD}`, icon: POTATO_ICON, color: ITEM_LOOKS[POTATO].color },
+    ]) {
       const stored = kept[seed.kind] ?? 0;
       const lying = loose[seed.kind] ?? 0;
       rows.push(
@@ -3746,6 +3797,7 @@ export class GameUi {
     }
     if (act === 'fields' || act.startsWith('sow-')) {
       this.closePlace();
+      this.sowPotato = act === `sow-${POTATO}`;
       this.setZoneMode(act === 'fields' ? FIELD_MODE : SOW_MODE);
       this.fieldFarm = b.anchor;
       this.updateBanner();
@@ -3897,7 +3949,7 @@ export class GameUi {
       rows.push(
         `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[POTATO].color}" aria-hidden="true">${ITEM_LOOKS[POTATO].icon}</span>` +
           `<div class="place-text"><strong>Дика картопля: ${res.tufts} ${bushWord(res.tufts)}</strong>` +
-          `<span>Кущ дає картоплину за ${GATHER_SEED} с і зникає. ${res.ready ? '' : 'Спершу зрубають дерево. '}Сиру не їдять: її печуть у печі пекарні.</span></div></div>`,
+          `<span>Кущ дає картоплину за ${GATHER_SEED} с і зникає. ${res.ready ? '' : 'Спершу зрубають дерево. '}Сиру не їдять: її печуть у печі пекарні або садять на грядках ферми, з однієї виростає дві.</span></div></div>`,
       );
     } else if (res.wild) {
       rows.push(
@@ -4008,7 +4060,7 @@ export class GameUi {
       const z = grid && i >= 0 ? grid[i] : 0;
       const town = this.sim.peek(hall.key);
       if (z === WAREHOUSE) what = 'Склад';
-      else if (isField(z)) what = z === FIELD_SOWN ? 'Поле з пшеницею' : z === FIELD_TO_SOW ? 'Поле, засіяти' : z === FIELD_TILLED ? 'Оброблене поле' : 'Поле';
+      else if (isField(z)) what = z === FIELD_SOWN ? (this.cropsAt(hall)?.potato[i] ? 'Поле з картоплею' : 'Поле з пшеницею') : z === FIELD_TO_SOW ? (this.cropsAt(hall)?.next[i] ? 'Поле, засадити картоплею' : 'Поле, засіяти') : z === FIELD_TILLED ? 'Оброблене поле' : 'Поле';
       else if (isRoad(z)) what = z === ROAD ? 'Дорога' : 'Креслення дороги';
       else if (grid && i >= 0) {
         const layout = layoutOf(grid);
@@ -4336,7 +4388,9 @@ export class GameUi {
           ? `Розширення складу (${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}): проведіть від його краю по вільній рівній землі. Почніть на складі, щоб стерти.`
           : 'Новий склад: проведіть по вільній рівній землі. Почніть на складі, щоб стерти.';
     } else if (this.zoneMode === SOW_MODE) {
-      text = `Засіяти пшеницею: проведіть по обробленому полю ферми. Робітники засіють кожну грядку, по насінині, до ${PLANTS} рослин. Число на грядці: скільки снопів вона дасть. Почніть на засіяному, щоб скасувати.`;
+      text = this.sowPotato
+        ? `Посадити картоплю: проведіть по обробленому полю ферми. Робітники посадять до ${PLANTS} картоплин на грядку, за ${growText()} з кожної виросте ${POTATO_YIELD}. Число на грядці: скільки картоплі вона дасть. Почніть на засадженому, щоб скасувати.`
+        : `Засіяти пшеницею: проведіть по обробленому полю ферми. Робітники засіють кожну грядку, по насінині, до ${PLANTS} рослин. Число на грядці: скільки снопів вона дасть. Почніть на засіяному, щоб скасувати.`;
     } else if (this.zoneMode === AREA_MODE) {
       text = this.areaText();
     } else if (this.zoneMode === DOOR_MODE) {
@@ -4853,6 +4907,7 @@ export class GameUi {
       report.logs +
       report.stone +
       report.wheat +
+      report.potato +
       report.flour +
       report.bread +
       report.bakedFish +
@@ -4936,6 +4991,7 @@ export class GameUi {
     if (report.bakedPotato) prod.push(`<span class="away-pill good">${itemsText(BAKED_POTATO, report.bakedPotato)}</span>`);
     if (report.fish) prod.push(`<span class="away-pill">${itemsText(FISH, report.fish)}</span>`);
     if (report.flour) prod.push(`<span class="away-pill">${itemsText(FLOUR, report.flour)}</span>`);
+    if (report.potato) prod.push(`<span class="away-pill">${itemsText(POTATO, report.potato)}</span>`);
     if (report.wheat) prod.push(`<span class="away-pill">${itemsText(WHEAT, report.wheat)}</span>`);
     if (report.logs) prod.push(`<span class="away-pill">${itemsText(WOOD, report.logs)}</span>`);
     if (report.stone) prod.push(`<span class="away-pill">${itemsText(ANY_STONE, report.stone)}</span>`);

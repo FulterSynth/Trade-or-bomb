@@ -40,7 +40,7 @@ describe('wheat', () => {
     expect(back.growth[12]).toBe(0);
     expect(back.plants[12]).toBe(0);
     expect(decodeCrops('00'.repeat(ZONE_CELLS - 1) + 'A9')).toBeNull();
-    expect(decodeCrops('00'.repeat(ZONE_CELLS - 1) + '5a')).toBeNull();
+    expect(decodeCrops('00'.repeat(ZONE_CELLS - 1) + '05')).toBeNull();
     expect(decodeCrops(5)).toBeNull();
     // The older form, a character a cell, reads as one plant a bed.
     const old = decodeCrops('0'.repeat(10) + '5c' + '0'.repeat(ZONE_CELLS - 12))!;

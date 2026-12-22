@@ -2026,6 +2026,8 @@ export interface FieldSpot {
   units?: number;
   /** Plants on a sown bed (up to nine). */
   plants?: number;
+  /** Potatoes grow there, or are to be planted there; wheat otherwise. */
+  potato?: boolean;
 }
 
 /** Wheat, cut or standing: fill, edge, and the detail on it. */
@@ -2043,6 +2045,19 @@ const WHEAT_STAGES = [
   { color: '#bfca62', edge: '#66762a', stem: '#a5c35a', tall: 0.28 },
   { color: WHEAT_LOOK.fill, edge: WHEAT_LOOK.edge, stem: '#e2bd5e', tall: 0.31 },
 ];
+/**
+ * Potatoes as they grow, in the look of the wild bushes (see forest.ts): a
+ * sprout, a small bush, a full one in flower, and a ripe one turning yellow
+ * with the potatoes showing at its foot. `wide`: from its middle to its leaf
+ * tips, in cells.
+ */
+const BUSH_STAGES = [
+  { color: '#7db45a', edge: '#3f6f2b', wide: 0.07 },
+  { color: '#5f9a42', edge: '#355f24', wide: 0.11 },
+  { color: '#4f7f35', edge: '#2f5220', wide: 0.145 },
+  { color: '#a3a548', edge: '#636423', wide: 0.14 },
+];
+const BUSH_FLOWERS = '#efe4fb';
 /** The shade plants cast, as the trees' (see forest.ts). */
 const PLANT_SHADE = 'rgba(28, 20, 12, 0.24)';
 
@@ -2114,6 +2129,31 @@ function wheat(blades: Path2D, stems: Path2D, ears: Path2D, whiskers: Path2D, x:
   grain(bx + ux * 0.95 * ear, by + uy * 0.95 * ear, lean);
 }
 
+/** One potato bush with its middle at (x, y): rounded leaves round about, flowers on a full-grown one, potatoes at the foot of a ripe one. */
+function bush(leaves: Path2D, flowers: Path2D, tubers: Path2D, eyes: Path2D, x: number, y: number, u: number, k: number, turn: number): void {
+  const r = BUSH_STAGES[k].wide * u;
+  const n = k ? 6 : 3;
+  if (k) {
+    leaves.moveTo(x + 0.45 * r, y);
+    leaves.arc(x, y, 0.45 * r, 0, Math.PI * 2);
+  }
+  for (let i = 0; i < n; i++) {
+    const a = turn + (i * 2 * Math.PI) / n;
+    const [c, s] = [Math.cos(a), Math.sin(a)];
+    leaves.moveTo(x + c * r, y + s * r);
+    leaves.ellipse(x + c * 0.6 * r, y + s * 0.6 * r, 0.4 * r, 0.25 * r, a, 0, Math.PI * 2);
+  }
+  if (k === 2) {
+    for (let i = 0; i < 3; i++) {
+      const a = turn * 1.7 + (i * 2 * Math.PI) / 3;
+      const [fx, fy] = [x + Math.cos(a) * 0.32 * r, y + Math.sin(a) * 0.32 * r];
+      flowers.moveTo(fx + 0.17 * r, fy);
+      flowers.arc(fx, fy, 0.17 * r, 0, Math.PI * 2);
+    }
+  }
+  if (k === 3) for (const side of [-1, 1]) potato(tubers, eyes, x + side * 0.065 * u, y + (side < 0 ? 0.1 : 0.115) * u, 1, side * 0.35, 0.8 * u, false);
+}
+
 /** The outline of cells side by side taken as one patch, `inset` in from its outer sides, its outer corners rounded by `r`: added to `fill` as areas and to `edge` as lines. */
 function patch(fill: Path2D, edge: Path2D, cells: FieldSpot[], u: number, inset: number, r: number): void {
   if (!cells.length) return;
@@ -2162,9 +2202,9 @@ function patch(fill: Path2D, edge: Path2D, cells: FieldSpot[], u: number, inset:
  * the buildings. Marked ones are a dashed frame, as anything planned. Tilled
  * ones are a plain block of soil, darker along its south side, with thin
  * furrows that run on through the beds beside; those marked to sow have a
- * pale seed in each place; sown ones grow a plant a seed,
+ * pale seed (or a potato) in each place; sown ones grow a plant a seed,
  * blades and then stalks with ears, golden once ripe, stubble left where
- * they were cut. A field being tilled is dug over from west to east, one being sown
+ * they were cut; potatoes grow as bushes, gone once dug. A field being tilled is dug over from west to east, one being sown
  * sprouts, as the work goes on.
  */
 export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], cell: number, scale: number, flatPlants = true): void {
@@ -2184,10 +2224,11 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
     ctx.globalAlpha = 0.45;
     ctx.fill(marked);
     ctx.globalAlpha = 1;
-    // From afar a sown bed takes the colour of its wheat.
-    WHEAT_STAGES.forEach((stage, k) => {
+    // From afar a sown bed takes the colour of its wheat, or of its potato bushes.
+    [...WHEAT_STAGES, ...BUSH_STAGES].forEach((stage, at) => {
+      const k = at % 4;
       const crop = new Path2D();
-      for (const f of beds) if (plantSpots(f)[0]?.[2] === k && f.stage === SOWN) crop.rect(f.x + 0.14 * u, f.y + 0.14 * u, 0.72 * u, 0.72 * u);
+      for (const f of beds) if (plantSpots(f)[0]?.[2] === k && f.stage === SOWN && !!f.potato === at >= 4) crop.rect(f.x + 0.14 * u, f.y + 0.14 * u, 0.72 * u, 0.72 * u);
       ctx.fillStyle = stage.color;
       ctx.globalAlpha = k === 3 ? 0.95 : 0.3 + 0.2 * k;
       ctx.fill(crop);
@@ -2248,7 +2289,7 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   ctx.lineWidth = Math.max(0.8 * scale, 0.03 * u);
   ctx.strokeStyle = 'rgba(70, 40, 16, 0.3)';
   ctx.stroke(furrows);
-  // To sow: a pale seed in each place.
+  // To sow: a pale seed, or a potato, in each place.
   const seeds = new Path2D();
   const stubble = new Path2D();
   const toSow = beds.filter((f) => f.stage === TO_SOW);
@@ -2256,21 +2297,41 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   const blades = WHEAT_STAGES.map(() => new Path2D());
   const stems = WHEAT_STAGES.map(() => new Path2D());
   const whiskers = WHEAT_STAGES.map(() => new Path2D());
+  const bushes = BUSH_STAGES.map(() => new Path2D());
+  const flowers = new Path2D();
+  const tubers = new Path2D();
+  const eyes = new Path2D();
   const shades = new Path2D();
   for (const f of toSow) for (const px of ROWS) for (const py of ROWS) {
     const [x, y] = [f.x + px * u, f.y + py * u];
+    if (f.potato) {
+      potato(tubers, eyes, x, y, 1, 0.3, 0.8 * u, false);
+      continue;
+    }
     seeds.moveTo(x + 0.045 * u, y);
     seeds.arc(x, y, 0.045 * u, 0, Math.PI * 2);
   }
   ctx.fillStyle = '#ecd9a6';
   ctx.fill(seeds);
-  // The wheat (in 3D it stands up, see plantSpots).
+  // What grows there (in 3D it stands up, see plantSpots).
   if (flatPlants) {
     for (const f of beds) {
       const spots = plantSpots(f);
       spots.forEach(([px, py, k], n) => {
         const x = f.x + px * u;
         const y = f.y + py * u;
+        if (f.potato) {
+          const r = BUSH_STAGES[k].wide * u;
+          if (!close) {
+            bushes[k].moveTo(x + r, y);
+            bushes[k].arc(x, y, r, 0, Math.PI * 2);
+            return;
+          }
+          shades.moveTo(x + 0.03 * u + r, y + 0.03 * u);
+          shades.arc(x + 0.03 * u, y + 0.03 * u, r, 0, Math.PI * 2);
+          bush(bushes[k], flowers, tubers, eyes, x, y, u, k, n * 1.3);
+          return;
+        }
         const tall = WHEAT_STAGES[k].tall * u;
         if (!close) {
           bodies[k].rect(x - 0.07 * u, y - tall / 2, 0.14 * u, tall);
@@ -2282,7 +2343,7 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
         wheat(blades[k], stems[k], bodies[k], whiskers[k], x, y, u, k, [0.14, -0.1, 0.05, -0.16, 0.1][(n * 3 + Math.floor(n / 3)) % 5]);
       });
       // Stubble where ripe wheat was cut.
-      if (close && f.stage === SOWN && (f.units ?? 0) > 0) {
+      if (close && f.stage === SOWN && !f.potato && (f.units ?? 0) > 0) {
         for (let i = spots.length; i < Math.min(9, Math.max(1, f.plants ?? 1)); i++) {
           const [x, y] = [f.x + ROWS[i % 3] * u, f.y + ROWS[Math.floor(i / 3)] * u];
           for (const [dx, dy] of [[-0.05, 0.02], [0.05, 0.02], [0, -0.05]]) {
@@ -2299,6 +2360,24 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   ctx.fill(shades);
   ctx.save();
   ctx.lineCap = 'round';
+  BUSH_STAGES.forEach((stage, k) => {
+    if (close) {
+      ctx.strokeStyle = stage.edge;
+      ctx.lineWidth = Math.max(1, 0.018 * u);
+      ctx.stroke(bushes[k]);
+    }
+    ctx.fillStyle = stage.color;
+    ctx.fill(bushes[k]);
+  });
+  ctx.fillStyle = BUSH_FLOWERS;
+  ctx.fill(flowers);
+  ctx.strokeStyle = POTATO_LOOK.edge;
+  ctx.lineWidth = Math.max(0.8, 0.016 * u);
+  ctx.stroke(tubers);
+  ctx.fillStyle = POTATO_LOOK.fill;
+  ctx.fill(tubers);
+  ctx.fillStyle = POTATO_LOOK.edge;
+  if (close) ctx.fill(eyes);
   WHEAT_STAGES.forEach((stage, k) => {
     if (close) {
       const line = Math.max(0.5, 0.009 * u);

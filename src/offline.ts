@@ -1,5 +1,5 @@
 import { hourAt, sleepLeft } from './daytime';
-import { copyCrops, type Crops, cutKind, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, PLANTS, unitsOf } from './crops';
+import { clearBed, copyCrops, type Crops, cutAt, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, plantBed, PLANTS, seedOf, yieldAt } from './crops';
 import { GATHERED, gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, SALVAGE, SAPLINGS_MARK, UNBUILD } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import {
@@ -138,6 +138,8 @@ export interface OfflineReport {
   logs: number;
   stone: number;
   wheat: number;
+  /** Potatoes dug on farms' beds. */
+  potato: number;
   flour: number;
   bread: number;
   fish: number;
@@ -427,7 +429,7 @@ type AgentTask =
   | { kind: 'way_tree'; index: number; to: number; wood: number }
   | { kind: 'way_road'; index: number }
   | { kind: 'farm_harvest'; farm: number; field: number; to: number; item: number }
-  | { kind: 'farm_sow'; farm: number; field: number; source: number; wild: boolean }
+  | { kind: 'farm_sow'; farm: number; field: number; source: number; wild: boolean; potato: boolean }
   | { kind: 'saw_chop'; mill: number; tree: number; to: number; wood: number; wild: boolean }
   | { kind: 'saw_plant'; mill: number; spot: number; source: number; dig: boolean; sapling: number }
   | { kind: 'workshop'; shop: number; shopKind: Workshop; to: number; input: number; output: number; bake?: { oven: number; from: number; until: number } }
@@ -558,6 +560,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     logs: 0,
     stone: 0,
     wheat: 0,
+    potato: 0,
     flour: 0,
     bread: 0,
     fish: 0,
@@ -914,13 +917,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     stewardDirty = true;
   };
 
-  /** Wild wheat cells that still have tufts and no trees standing on them. */
-  const wildNear = (cell: number): number => {
+  /** The nearest wild wheat (or, for `seed` POTATO, wild potatoes) with tufts left and no trees standing there. */
+  const wildNear = (cell: number, seed: number = SEED): number => {
     if (!away.wild) return -1;
     let best = -1;
     let bestD = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!away.wild[i] || away.potato?.[i] || zones[i] !== 0 || !wildReady(i)) continue;
+      if (!away.wild[i] || seedOf(away.potato?.[i] ?? 0) !== seed || zones[i] !== 0 || !wildReady(i)) continue;
       if (tufts(i) <= (busyWild.get(i) ?? 0)) continue;
       const d = dist(i, cell);
       if (d < bestD) {
@@ -1063,6 +1066,25 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
   };
 
+  /** More plants a bed takes: marked to sow, or growing and short of them. */
+  const plantsShort = (i: number): number =>
+    zones[i] === FIELD_TO_SOW
+      ? PLANTS - (busySow.get(i) ?? 0)
+      : zones[i] === FIELD_SOWN && !crops.units[i] && crops.growth[i] < 1
+        ? PLANTS - crops.plants[i] - (busySow.get(i) ?? 0)
+        : 0;
+  /** What is planted on a bed that takes more plants (see plantsShort): a seed, or a potato. */
+  const bedSeed = (i: number) => seedOf(zones[i] === FIELD_TO_SOW ? crops.next[i] : crops.potato[i]);
+  /** Whether there are potatoes for a bakery's oven, more than farms with workers have yet to plant. */
+  const potatoesSpare = (): boolean => {
+    let kept = 0;
+    for (const [farm, fields] of farmFields) {
+      if (!agents.some((q) => q.post === farm && q.job === WORKERS)) continue;
+      for (const i of fields) if (bedSeed(i) === POTATO) kept += Math.max(0, plantsShort(i));
+    }
+    return stock.freeCount(POTATO) > kept;
+  };
+
   /** Evaluates town state for the Steward and updates `wantJobs` / `wantStaff` dynamically. */
   const evaluateSteward = (now: number) => {
     stewardDirty = false;
@@ -1079,7 +1101,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const totalFood = counts[BREAD] + counts[BAKED_FISH] + counts[BAKED_POTATO];
     const totalLogs = counts[LOG] + counts[5] + counts[6];
     const totalStone = counts[STONE] + counts[12];
-    const hasWild = away.wild ? wildNear(away.door) >= 0 : false;
+    const hasSeed = (seed: number) => counts[seed] > 0 || wildNear(away.door, seed) >= 0;
     const workplaces: StewardWorkplace[] = [];
 
     for (const b of layout.buildings) {
@@ -1093,7 +1115,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         let hasFlour = false;
         const baking = bakingOvens(ovensIn(b, ovens)).length;
         for (const [input, output] of WORKSHOP_RECIPES.bakery) {
-          if (!(counts[input] > 0 && stock.freeCount(input, (i) => !stock.fromInput(b, i)) > 0)) continue;
+          if (!(counts[input] > 0 && stock.freeCount(input, (i) => !stock.fromInput(b, i)) > 0) || (input === POTATO && !potatoesSpare())) continue;
           hasFlour = true;
           if (yardSpot(b, output) >= 0) room = true;
         }
@@ -1109,9 +1131,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const fields = farmFields.get(b.anchor) ?? [];
         const hasRipe = fields.some((i) => crops.units[i] > (busyCrops.get(i) ?? 0) && zones[i] === FIELD_SOWN);
         const hasTill = sites.some((s) => s.kind === 'field' && s.farm === b.anchor);
-        const hasSow =
-          (counts[SEED] > 0 || hasWild) &&
-          fields.some((i) => zones[i] === FIELD_TO_SOW || (zones[i] === FIELD_SOWN && !crops.units[i] && crops.growth[i] < 1 && crops.plants[i] < PLANTS));
+        const hasSow = [SEED, POTATO].some((seed) => fields.some((i) => bedSeed(i) === seed && plantsShort(i) + (busySow.get(i) ?? 0) > 0) && hasSeed(seed));
         const room = yardSpot(b, WHEAT) >= 0 || !hasRipe;
         workplaces.push({ anchor: b.anchor, kind: 'farm', active: (hasRipe && room) || hasTill || hasSow, yardFull: hasRipe && !room, urgency: hasRipe ? 3 : hasSow ? 2 : 1, slots: MAX_SLOTS });
       } else if (b.kind === 'sawmill') {
@@ -1494,7 +1514,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           let take = 0;
           for (const [inKind, outKind] of WORKSHOP_RECIPES[b.kind]) {
             const room = yardSpot(b, outKind);
-            if (room < 0) continue;
+            if (room < 0 || (inKind === POTATO && !potatoesSpare())) continue;
             const [tx, ty] = middle(room);
             const cell = stock.freeNear(tx, ty, inKind, (i) => !stock.fromInput(b, i));
             if (cell < 0) continue;
@@ -1546,7 +1566,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         for (const i of fields) {
           const remUnits = crops.units[i] - (busyCrops.get(i) ?? 0);
           if (remUnits <= 0 || zones[i] !== FIELD_SOWN) continue;
-          const kind = cutKind(remUnits, Math.max(1, crops.plants[i]));
+          const kind = cutAt(crops, i, remUnits);
           const to = farmDrop(b, kind, i);
           if (to < 0) continue;
           inc(busyCrops, i);
@@ -1598,21 +1618,24 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           return true;
         }
         // 3. Sow beds marked to sow, or growing beds with fewer than PLANTS plants.
-        const short = (i: number) =>
-          zones[i] === FIELD_SOWN && !crops.units[i] && crops.growth[i] < 1 && crops.plants[i] + (busySow.get(i) ?? 0) < PLANTS;
-        const beds = [
-          ...fields.filter((i) => zones[i] === FIELD_TO_SOW && (busySow.get(i) ?? 0) < PLANTS),
-          ...fields.filter(short),
-        ];
+        const short = fields.filter((i) => plantsShort(i) > 0);
+        const beds = [...short.filter((i) => zones[i] === FIELD_TO_SOW), ...short.filter((i) => zones[i] === FIELD_SOWN)];
+        // Seeds, and potatoes, there are none of.
+        const none = new Set<number>();
         for (const i of beds) {
+          const seed = bedSeed(i);
+          if (none.has(seed)) continue;
           const [mx, my] = middle(i);
-          const seedCell = stock.freeNear(mx, my, SEED);
-          const wildCell = seedCell < 0 ? wildNear(i) : -1;
-          if (seedCell < 0 && wildCell < 0) break;
+          const seedCell = stock.freeNear(mx, my, seed);
+          const wildCell = seedCell < 0 ? wildNear(i, seed) : -1;
+          if (seedCell < 0 && wildCell < 0) {
+            none.add(seed);
+            continue;
+          }
           let source = seedCell;
           let wild = false;
           if (seedCell >= 0) {
-            const taken = takeItem(seedCell, SEED);
+            const taken = takeItem(seedCell, seed);
             if (!taken) continue;
             a.load = taken;
             a.loadFrom = seedCell;
@@ -1622,7 +1645,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
             inc(busyWild, source);
           }
           inc(busySow, i);
-          a.task = { kind: 'farm_sow', farm: b.anchor, field: i, source, wild };
+          a.task = { kind: 'farm_sow', farm: b.anchor, field: i, source, wild, potato: seed === POTATO };
           a.nextAt = now + walk(a.cell, source) + (wild ? GATHER_SEED : HANDLE) + walk(source, i) + SOW_FIELD;
           heap.update(a);
           return true;
@@ -1921,12 +1944,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         putItem(task.to, task.item);
         a.cell = task.to;
         if (task.item === WHEAT) report.wheat++;
+        else if (task.item === POTATO) report.potato++;
         if (crops.units[task.field] > 0) {
           crops.units[task.field]--;
           changed.crops = true;
           if (!crops.units[task.field]) {
-            crops.growth[task.field] = 0;
-            crops.plants[task.field] = 0;
+            clearBed(crops, task.field);
             zones[task.field] = FIELD_TO_SOW;
             changed.zones = true;
           }
@@ -1943,9 +1966,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         }
         if (zones[task.field] === FIELD_TO_SOW) {
           zones[task.field] = FIELD_SOWN;
-          crops.growth[task.field] = 0;
-          crops.units[task.field] = 0;
-          crops.plants[task.field] = 1;
+          plantBed(crops, task.field, task.potato);
           sownCells.add(task.field);
           changed.zones = true;
         } else if (zones[task.field] === FIELD_SOWN && crops.plants[task.field] < PLANTS) {
@@ -2168,7 +2189,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         changed.crops = true;
         if (crops.growth[i] >= 1 - 1e-9) {
           crops.growth[i] = 1;
-          crops.units[i] = unitsOf(crops.plants[i], away.fert?.[i] || 1);
+          crops.units[i] = yieldAt(crops, i, away.fert?.[i] || 1);
           sownCells.delete(i);
           ripened = true;
         }

@@ -17,18 +17,22 @@ import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
 import { encodeLive, framesAt, type LiveFrame, type LivePerson, LIVE_DELAY, LIVE_STALE } from './live';
 import {
+  clearBed,
   copyCrops,
   type Crops,
-  cutKind,
+  cutAt,
   decodeCrops,
   encodeCrops,
   fertility,
   GATHER_SEED,
   GROW_SECONDS,
   HARVEST_UNIT,
+  isSeed,
   noCrops,
+  plantBed,
   PLANTS,
-  unitsOf,
+  seedOf,
+  yieldAt,
 } from './crops';
 import { accepts, amountOn, decodeItems, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_POTATO } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
@@ -156,6 +160,7 @@ import {
 import {
   type Building,
   farmOf,
+  isField,
   isWorkplace,
   isWorkshop,
   type WorkKind,
@@ -1066,10 +1071,10 @@ export class Town {
       if (kind === FIELD_SOWN) this.sown.push(i);
       else if (this.crops.growth[i] || this.crops.units[i] || this.crops.plants[i]) {
         // Cut, or no longer a field: nothing grows there.
-        this.crops.growth[i] = 0;
-        this.crops.units[i] = 0;
-        this.crops.plants[i] = 0;
+        clearBed(this.crops, i);
       }
+      // What is sown there next goes with the field.
+      if (this.crops.next[i] && !isField(kind)) this.crops.next[i] = 0;
       if (kind !== 0 && this.grove.wood[i]) {
         // Built over, or marked for something: the tree planted there is gone.
         this.grove.wood[i] = 0;
@@ -1756,14 +1761,14 @@ export class Town {
     return !!b && this.stock.needFrom(b) !== null;
   }
 
-  /** Things lying in a working building's yard (see Stock.yardCells); tied to warehouses, what it makes kept in those. */
-  yardCount(anchor: number): number {
+  /** Things lying in a working building's yard (see Stock.yardCells); tied to warehouses, what it makes kept in those (`crops`: what a farm grows). */
+  yardCount(anchor: number, crops: readonly number[] = [WHEAT]): number {
     const b = this.building(anchor);
     if (!b) return 0;
     let n = 0;
     const need = this.stock.needFrom(b);
     if (need) {
-      const kinds = b.kind === 'farm' ? [WHEAT] : isWorkshop(b.kind) ? outputsOf(b.kind) : WOODS;
+      const kinds = b.kind === 'farm' ? crops : isWorkshop(b.kind) ? outputsOf(b.kind) : WOODS;
       for (const [i, id] of this.stock.storeId.entries()) if (id && need.has(id)) for (const kind of kinds) n += this.stock.amount(i, kind);
       return n;
     }
@@ -2750,8 +2755,11 @@ export class Town {
       this.planWays();
     }
     this.stock.items = after.items;
+    // What the player picked to sow while the time away was being worked out stands.
+    const picked = this.crops.next;
     this.crops = after.crops;
-    this.cropsDirty = false;
+    this.cropsDirty = picked.some((v, i) => v !== after.crops.next[i]);
+    this.crops.next = picked;
     this.harvests.clear();
     this.gathers.clear();
     this.salvages.clear();
@@ -3276,12 +3284,20 @@ export class Town {
     const crops = saved.crops ? decodeCrops(saved.crops) : null;
     if (crops) for (const [i, g] of saved.growth ?? []) if (!crops.units[i]) crops.growth[i] = Math.max(crops.growth[i], Math.min(g, 0.999));
     if (crops) {
+      // The page may have been left before what the player picked to sow was stored.
+      const zones = this.data.zones;
+      for (let i = 0; zones && i < ZONE_CELLS; i++) {
+        if (!crops.next[i] || this.crops.next[i] || !isField(zones[i])) continue;
+        this.crops.next[i] = 1;
+        this.cropsDirty = true;
+      }
       for (const i of this.sown) {
         // As far along as either the page or the database had it, with as many plants.
         if (crops.units[i] > this.crops.units[i] || (!this.crops.units[i] && crops.growth[i] > this.crops.growth[i])) {
           this.crops.growth[i] = crops.growth[i];
           this.crops.units[i] = crops.units[i];
           this.crops.plants[i] = Math.max(this.crops.plants[i], crops.plants[i]);
+          this.crops.potato[i] = crops.potato[i];
           this.cropsDirty = true;
         } else if (!this.crops.units[i] && !crops.units[i] && crops.plants[i] > this.crops.plants[i]) {
           this.crops.plants[i] = crops.plants[i];
@@ -3723,7 +3739,7 @@ export class Town {
         } else if (this.clock >= d.until) this.pickUpLoot(p, d.cell);
         break;
       case 'plant':
-        if (this.plantings.get(d.cell) !== p.id || p.load !== SEED || !this.plantable(d.cell)) {
+        if (this.plantings.get(d.cell) !== p.id || !this.plantable(d.cell) || p.load !== seedOf(this.crops.potato[d.cell])) {
           if (this.plantings.get(d.cell) === p.id) this.plantings.delete(d.cell);
           this.think(p);
         } else if (this.clock >= d.until) {
@@ -3782,11 +3798,9 @@ export class Town {
         site.progress = Math.min(1, site.progress + h / site.seconds);
         if (site.progress >= 1) {
           if (site.kind === 'sow') {
-            // The first seed goes into the bed, and the wheat starts to grow.
-            if (p.load === SEED) p.load = 0;
-            this.crops.growth[site.anchor] = 0;
-            this.crops.units[site.anchor] = 0;
-            this.crops.plants[site.anchor] = 1;
+            // The first seed (or potato) goes into the bed, and starts to grow.
+            plantBed(this.crops, site.anchor, isSeed(p.load) ? p.load === POTATO : this.crops.next[site.anchor] === 1);
+            if (isSeed(p.load)) p.load = 0;
             this.cropsDirty = true;
           }
           this.finish(site);
@@ -4395,7 +4409,7 @@ export class Town {
         break;
       case 'plant':
         p.speed = 0;
-        if (this.plantable(then.cell) && this.plantings.get(then.cell) === p.id && p.load === SEED)
+        if (this.plantable(then.cell) && this.plantings.get(then.cell) === p.id && p.load === seedOf(this.crops.potato[then.cell]))
           p.doing = {
             kind: 'plant',
             cell: then.cell,
@@ -4642,9 +4656,9 @@ export class Town {
       this.leave(p, within.anchor);
       return;
     }
-    // Whatever they carry, they put down first (a farm's worker sows the seed they carry).
+    // Whatever they carry, they put down first (a farm's worker sows the seed they carry, or plants the potato).
     if (p.load) {
-      if (p.load === SEED && p.job === WORKERS && this.data.ready !== false && this.sowWith(p)) return;
+      if (isSeed(p.load) && p.job === WORKERS && this.data.ready !== false && this.sowWith(p)) return;
       // A forester plants the sapling they carry.
       if (isSapling(p.load) && p.job === WORKERS && this.data.ready !== false && this.plantWith(p)) return;
       // A miller takes the sheaf they carry into the mill, a baker the flour into the bakery.
@@ -4881,8 +4895,8 @@ export class Town {
       if (!this.goWork(p, field)) this.idle(p, 1);
       return true;
     }
-    // Ground to sow: seed from wherever it lies (a warehouse first, being nearer most of the time), or from wild wheat.
-    if (this.seedWanted(farm) && (this.fetchSeed(p) || this.gatherSeed(p))) return true;
+    // Ground to sow: seed (or potatoes, on the beds they are for) from wherever it lies (a warehouse first, being nearer most of the time), or from where it grows wild.
+    for (const seed of [SEED, POTATO]) if (this.seedShort(farm, seed) > 0 && (this.fetchSeed(p, seed) || this.gatherSeed(p, seed))) return true;
     if (p.worked) {
       p.worked = false;
       this.rest(p, 8 + this.rand() * 5);
@@ -4899,14 +4913,15 @@ export class Town {
   }
 
   /**
-   * A farm's worker carrying seed sows it: on the nearest of the farm's beds
-   * marked to sow, or else in the nearest bed still short of plants while
-   * its wheat grows; false when there is none.
+   * A farm's worker carrying seed (or a potato) sows it: on the nearest of
+   * the farm's beds marked to sow with it, or else in the nearest bed still
+   * short of such plants while they grow; false when there is none.
    */
   private sowWith(p: Person): boolean {
     const farm = p.farm >= 0 ? this.building(p.farm) : null;
     if (!farm || farm.kind !== 'farm') return false;
-    const site = this.claim(p, farm.anchor, 'sow');
+    const seed = p.load;
+    const site = this.claim(p, farm.anchor, 'sow', (s) => seedOf(this.crops.next[s.anchor]) === seed);
     if (site) {
       if (!this.goWork(p, site)) this.idle(p, 1);
       return true;
@@ -4914,7 +4929,7 @@ export class Town {
     let best = -1;
     let bestD = Infinity;
     for (const i of this.fields.get(farm.anchor) ?? []) {
-      if (!this.plantable(i) || this.plantings.has(i) || this.skipping(i)) continue;
+      if (!this.plantable(i) || seedOf(this.crops.potato[i]) !== seed || this.plantings.has(i) || this.skipping(i)) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - p.x, my - p.y);
       if (d < bestD) {
@@ -4942,26 +4957,38 @@ export class Town {
   }
 
   /**
-   * Whether a farm needs more seed than its workers already have or are
-   * getting: beds marked to sow that nobody is sowing yet, and room for more
-   * plants in the beds growing.
+   * How much more seed (or, for `seed` POTATO, potatoes) a farm needs than
+   * its workers already have or are getting: beds marked to sow with it that
+   * nobody is sowing yet (`bed` for each), and room for more such plants in
+   * the beds growing.
    */
-  private seedWanted(farm: Building): boolean {
+  private seedShort(farm: Building, seed: number, bed = 1): number {
     let open = 0;
-    for (const site of this.sites.values()) if (site.farm === farm.anchor && site.kind === 'sow' && !site.by.length && !site.doneAt) open++;
-    for (const i of this.fields.get(farm.anchor) ?? []) if (this.plantable(i)) open += PLANTS - this.crops.plants[i] - (this.plantings.has(i) ? 1 : 0);
-    if (open <= 0) return false;
+    for (const site of this.sites.values()) if (site.farm === farm.anchor && site.kind === 'sow' && !site.by.length && !site.doneAt && seedOf(this.crops.next[site.anchor]) === seed) open += bed;
+    for (const i of this.fields.get(farm.anchor) ?? []) if (this.plantable(i) && seedOf(this.crops.potato[i]) === seed) open += PLANTS - this.crops.plants[i] - (this.plantings.has(i) ? 1 : 0);
+    if (open <= 0) return 0;
     let coming = 0;
     for (const q of this.people) {
       if (q.farm !== farm.anchor || q.job !== WORKERS) continue;
       const d = q.doing;
-      const fetching = q.from >= 0 && q.fetch === SEED;
-      const gathering = d.kind === 'gather' || (d.kind === 'walk' && d.then.kind === 'gather');
+      const fetching = q.from >= 0 && q.fetch === seed;
+      const at = d.kind === 'gather' ? d.cell : d.kind === 'walk' && d.then.kind === 'gather' ? d.then.cell : -1;
+      const gathering = at >= 0 && seedOf(this.potato[at]) === seed;
       // Those on their way to sow are counted where they go.
       const sowing = d.kind === 'plant' || d.kind === 'build' || (d.kind === 'walk' && (d.then.kind === 'plant' || d.then.kind === 'build'));
-      if ((q.load === SEED && !sowing) || fetching || gathering) coming++;
+      if ((q.load === seed && !sowing) || fetching || gathering) coming++;
     }
-    return coming < open;
+    return Math.max(0, open - coming);
+  }
+
+  /** Potatoes kept from the bakeries' ovens: as many as farms with workers have yet to plant. */
+  private potatoesKept(): number {
+    let n = 0;
+    for (const farm of this.layout.buildings) {
+      if (farm.kind !== 'farm' || farm.planned || !this.people.some((q) => q.farm === farm.anchor && q.job === WORKERS)) continue;
+      n += this.seedShort(farm, POTATO, PLANTS);
+    }
+    return n;
   }
 
   /** The open spot round a sawmill nearest it (and a little nearer the forester) that nobody else is to plant on; -1 when there is none. */
@@ -5053,10 +5080,10 @@ export class Town {
     return false;
   }
 
-  /** Off to the nearest seed lying anywhere (a warehouse or not) to take it; false when there is none. */
-  private fetchSeed(p: Person): boolean {
-    const from = this.stock.freeNear(p.x, p.y, SEED, (i) => this.skipping(i));
-    if (from < 0 || !this.claimFor(p, from, SEED)) return false;
+  /** Off to the nearest seed (or potato) lying anywhere (a warehouse or not) to take it; false when there is none. */
+  private fetchSeed(p: Person, seed: number): boolean {
+    const from = this.stock.freeNear(p.x, p.y, seed, (i) => this.skipping(i));
+    if (from < 0 || !this.claimFor(p, from, seed)) return false;
     if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
     this.release(p);
     this.skipCells.set(from, this.clock + SKIP_SECONDS);
@@ -5288,12 +5315,12 @@ export class Town {
     return !underHall(dc, dr);
   }
 
-  /** Off to the nearest wild wheat nobody is at, to gather a sack of seed; false when there is none. */
-  private gatherSeed(p: Person): boolean {
+  /** Off to the nearest wild wheat (or, for `seed` POTATO, wild potatoes) nobody is at, to gather one; false when there is none. */
+  private gatherSeed(p: Person, seed: number): boolean {
     let best = -1;
     let bestD = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!this.wild[i] || this.potato[i] || this.gathers.has(i) || this.skipping(i) || !this.wildAt(i)) continue;
+      if (!this.wild[i] || seedOf(this.potato[i]) !== seed || this.gathers.has(i) || this.skipping(i) || !this.wildAt(i)) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - p.x, my - p.y);
       if (d < bestD) {
@@ -5326,7 +5353,7 @@ export class Town {
     }
     if (best < 0) return false;
     // Tied to a warehouse, the place there for what is cut is held from now on; with none left the wheat stays standing.
-    const kind = cutKind(this.crops.units[best], Math.max(1, this.crops.plants[best]));
+    const kind = cutAt(this.crops, best);
     if (this.stock.carries(farm, kind)) {
       const to = this.stock.yardOf(farm, kind, this.blockFn, (i) => !this.skipping(i));
       if (to >= 0) this.holdFor(p, to, kind);
@@ -5342,24 +5369,25 @@ export class Town {
 
   /** Whether a farm tied to a warehouse has room there for the next thing its workers cut. */
   private harvestRoom(farm: Building): boolean {
-    return [WHEAT, SEED].some((kind) => this.stock.yardOf(farm, kind, this.blockFn) >= 0);
+    const kinds = new Set((this.fields.get(farm.anchor) ?? []).filter((i) => this.crops.units[i] > 0).map((i) => cutAt(this.crops, i)));
+    return [...kinds].some((kind) => this.stock.yardOf(farm, kind, this.blockFn) >= 0);
   }
 
   /**
    * One thing cut off a ripe bed: a sheaf, and once the sheaves are cut, a
-   * seed from each plant to sow it again; once it is all cut the bed is to be
+   * seed from each plant to sow it again (off a bed of potatoes, a potato);
+   * once it is all cut the bed is to be
    * sown again (the owner's browser stores that).
    */
   private cut(p: Person, cell: number): void {
     this.harvests.delete(cell);
     const units = this.crops.units[cell];
-    p.load = cutKind(units, Math.max(1, this.crops.plants[cell]));
+    p.load = cutAt(this.crops, cell);
     const left = Math.max(0, units - 1);
     this.crops.units[cell] = left;
     this.cropsDirty = true;
     if (!left) {
-      this.crops.growth[cell] = 0;
-      this.crops.plants[cell] = 0;
+      clearBed(this.crops, cell);
       const zones = this.data.zones;
       if (this.owner && zones && zones[cell] === FIELD_SOWN) this.onComplete([{ index: cell, from: FIELD_SOWN, to: FIELD_TO_SOW }]);
     }
@@ -5376,7 +5404,7 @@ export class Town {
       const g = Math.min(1, this.crops.growth[i] + h / GROW_SECONDS);
       this.crops.growth[i] = g;
       if (g >= 1) {
-        this.crops.units[i] = unitsOf(this.crops.plants[i], this.fert[i] || 1);
+        this.crops.units[i] = yieldAt(this.crops, i, this.fert[i] || 1);
         this.cropsDirty = true;
       } else if (Math.floor(g * 9) !== before) this.cropsDirty = true;
     }
@@ -5387,6 +5415,16 @@ export class Town {
     return this.crops;
   }
 
+  /** What the player picked to sow next on beds: potatoes or wheat. What grows there now ripens and is cut first. */
+  sowNext(cells: Iterable<number>, potato: boolean): void {
+    for (const i of cells) {
+      if (this.crops.next[i] === (potato ? 1 : 0)) continue;
+      this.crops.next[i] = potato ? 1 : 0;
+      this.cropsDirty = true;
+      this.cropsReported = -Infinity;
+    }
+  }
+
   /** How good a cell of the territory is for wheat (see crops.ts fertility), by index. */
   fertilityAt(i: number): number {
     return this.fert[i];
@@ -5394,8 +5432,13 @@ export class Town {
 
   /** Tufts of wild wheat in the territory that give seed now. */
   get wildCount(): number {
+    return this.wildOf(SEED);
+  }
+
+  /** Wild plants in the territory that give `seed` now: tufts of wheat (SEED), or bushes of potatoes (POTATO). */
+  wildOf(seed: number): number {
     let n = 0;
-    for (let i = 0; i < ZONE_CELLS; i++) if (this.wild[i] && !this.potato[i] && this.wildAt(i)) n += wildLeft(this.wild[i], this.rawGrown[i], this.taken(i));
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.wild[i] && seedOf(this.potato[i]) === seed && this.wildAt(i)) n += wildLeft(this.wild[i], this.rawGrown[i], this.taken(i));
     return n;
   }
 
@@ -5495,6 +5538,8 @@ export class Town {
       let bestD = Infinity;
       let waiting = false;
       for (const [inKind, outKind] of WORKSHOP_RECIPES[kind]) {
+        // Potatoes the farms have yet to plant are not baked.
+        if (inKind === POTATO && this.stock.freeCount(POTATO) <= this.potatoesKept()) continue;
         const cell = this.stock.freeNear(p.x, p.y, inKind, (i) => this.skipping(i) || !this.stock.fromInput(shop, i));
         if (cell < 0) continue;
         const room = this.stock.yardOf(shop, outKind, this.blockFn);
@@ -5755,14 +5800,14 @@ export class Town {
    * one. Of the homes a bigger one always comes before a smaller one, except
    * that a builder finishes the home they are at once it is begun.
    */
-  private claim(p: Person, farm: number, only?: SiteKind): Site | null {
+  private claim(p: Person, farm: number, only?: SiteKind, ok: (site: Site) => boolean = () => true): Site | null {
     let best: Site | null = null;
     let bestD = Infinity;
     let home: Site | null = null;
     let homeSize = 0;
     let homeD = Infinity;
     for (const site of this.sites.values()) {
-      if (site.farm !== farm || (only && site.kind !== only)) continue;
+      if (site.farm !== farm || (only && site.kind !== only) || !ok(site)) continue;
       const mine = site.by.includes(p.id);
       if (!mine && site.by.length >= site.room) continue;
       if (site.doneAt && this.lastMs - site.doneAt < CONFIRM_MS) continue;
