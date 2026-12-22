@@ -1,4 +1,5 @@
 import { planHomes } from './homes';
+import { OVEN_STONES, ovensIn } from './ovens';
 import { storeysOf } from './storeys';
 import { ANY_STONE, LOG, STONE, WOOD, WOODS } from './items';
 import { MATERIAL_ITEMS, materialAt, type Looks } from './looks';
@@ -46,8 +47,8 @@ import {
 // (people.ts) and the reckoning of what they did while nobody watched
 // (offline.ts).
 
-/** 'storey': one more storey put on a home (see storeys.ts). */
-export type SiteKind = 'home' | 'storey' | WorkKind | 'field' | 'sow' | 'road' | 'clear' | 'unbuild';
+/** 'storey': one more storey put on a home (see storeys.ts); 'oven' and 'unoven': an oven built in a bakery, and one taken apart (see ovens.ts). */
+export type SiteKind = 'home' | 'storey' | 'oven' | 'unoven' | WorkKind | 'field' | 'sow' | 'road' | 'clear' | 'unbuild';
 
 /** What a farm, a sawmill, a mill, a bakery and a port take to build: kinds of things (WOOD: logs of any wood) and how many. A home takes a log a cell (see costOf). */
 export const COSTS: Record<WorkKind, [number, number][]> = {
@@ -128,6 +129,12 @@ export interface SitePlan {
   cells: number[];
   /** Per cell of `cells`, what its builders bring there before they build (0: nothing; empty for work that takes nothing). */
   need: number[];
+  /** How many of that each cell takes (1, unless given). */
+  each?: number;
+  /** An oven: the bakery it is in (its north-west cell), whose builders work on it from inside. */
+  shop?: number;
+  /** Things its builders take back besides `gives`, put down by it: the stones of ovens. */
+  extra?: number[];
   /** A home or a working building: the material it is built of (see looks.ts; 0 any). */
   material?: number;
   /** Things lying on its cells stay there: a warehouse's ground is cleared of its trees only, since things lie there to be kept. */
@@ -191,6 +198,7 @@ export function planSites(
   ties: FieldTies | null = null,
   doomed: ((i: number) => boolean) | null = null,
   storeys: ReadonlyMap<number, string> | null = null,
+  ovens: ReadonlyMap<number, string> | null = null,
 ): SitePlan[] {
   const out: SitePlan[] = [];
   const add = (kind: SiteKind, anchor: number, w: number, h: number, seconds: number, room: number, farm = -1) => {
@@ -213,7 +221,21 @@ export function planSites(
         site.floor = floor;
         site.keepThings = true;
       } else site.after = site.cells.map((i) => (b.kind !== 'home' || doomed(i) ? 0 : RESIDENTIAL));
+      const built = ovensIn(b, ovens).filter((o) => o.state !== 'plan').length;
+      if (built) site.extra = new Array(built * OVEN_STONES).fill(STONE);
       continue;
+    }
+    // Ovens to build in a bakery, or to take apart: a builder at each, in front of it.
+    for (const o of ovensIn(b, ovens)) {
+      if (o.state === 'built') continue;
+      add(o.state === 'plan' ? 'oven' : 'unoven', b.cells[o.k], 1, 1, o.state === 'plan' ? BUILD_CELL : UNBUILD_CELL, 1);
+      const site = out[out.length - 1];
+      site.shop = b.anchor;
+      site.keepThings = true;
+      if (o.state === 'plan') {
+        site.need = [ANY_STONE];
+        site.each = OVEN_STONES;
+      } else site.extra = new Array(OVEN_STONES).fill(STONE);
     }
     // A storey more wanted on a home: its builders bring what it is built of onto the home's cells and put it up.
     if (b.kind === 'home' && !b.planned) {

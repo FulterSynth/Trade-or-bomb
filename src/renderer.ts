@@ -59,6 +59,8 @@ import {
   TUNDRA,
   PILE_SIZE,
 } from './art';
+import { drawOvenArrow, drawOvenFire, drawOvens } from './oven-art';
+import { ovensIn } from './ovens';
 import { builtStoreys } from './storeys';
 import { GROUND_STACK, type Items, itemSpot, looseSpot, PILE, STACK, STORE_STACK } from './items';
 import { SITE_GROUND, STORE_GROUND } from './stock';
@@ -155,6 +157,8 @@ export interface HallDraw {
   windows?: Map<number, string> | null;
   /** The storeys of its homes, by north-west cell (see storeys.ts). */
   storeys?: Map<number, string> | null;
+  /** The ovens of its bakeries, by north-west cell (see ovens.ts). */
+  ovens?: Map<number, string> | null;
   /** Where along their walls the doors of its working buildings of any size are, by north-west cell (see StoreData.doors). */
   doors?: Map<number, number> | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
@@ -244,6 +248,8 @@ export interface Scene {
   roofs: boolean;
   /** The storey of a home its window shows (see storeys.ts): its hall, its north-west cell, and the storey (1 the ground floor). */
   floor?: { hall: string; anchor: number; floor: number } | null;
+  /** The bakery picked, or whose ovens are being placed: its roof is off and an arrow shows each oven's working side; `ghost`: the oven being placed. */
+  bakery?: { hall: string; anchor: number; ghost?: { k: number; side: number; valid: boolean } | null } | null;
   /** Full-detail land tiles to load even out of view (under the player's own country, whose people work on). */
   keep: number[];
   /** The people, building sites and founding jeep of a country at `now` (milliseconds), stepped forward to then. */
@@ -447,6 +453,8 @@ export class MapRenderer {
   private base: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
   /** Buildings, trees and people stand on the map in 3D (see world3d.ts): the flat map leaves them out and lists them instead. */
   solid = false;
+  /** The bakery shown with its roof off (see Scene.bakery). */
+  private bakery: Scene['bakery'] = null;
   /** The storey of a home its window shows (see Scene.floor). */
   private floor: { hall: string; anchor: number; floor: number } | null = null;
   /** The people as last drawn, big enough to tap on: where (CSS pixels), and the one tapped on (see tapPerson). */
@@ -553,6 +561,7 @@ export class MapRenderer {
     const zoom = camera.zoom * scale; // device pixels per cell
     this.animating = false;
     this.floor = scene.floor ?? null;
+    this.bakery = scene.bakery ?? null;
     const inView = tilesInView(camera, scale);
     this.land.want(scene.keep.length ? [...inView, ...scene.keep] : inView);
 
@@ -603,6 +612,8 @@ export class MapRenderer {
       this.floor?.hall,
       this.floor?.anchor,
       this.floor?.floor,
+      this.bakery?.hall,
+      this.bakery?.anchor,
       this.land.version,
       preview?.col ?? -1,
       preview?.row ?? -1,
@@ -647,6 +658,9 @@ export class MapRenderer {
     ctx.setTransform(...this.base);
     this.tappable.length = 0;
     this.tag = null;
+    if (views.size) this.drawFires(halls, views, zoom, scale, near, Y, now, scene.roofs);
+    // Under the people, so that the arrow does not hide the baker at his oven.
+    if (scene.bakery) this.drawBakery(halls, zoom, scale, near, Y);
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
     if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
@@ -1706,7 +1720,15 @@ export class MapRenderer {
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row), storeys: builtStoreys(hall.storeys, b.anchor), floor: this.floor?.hall === hall.key && this.floor.anchor === b.anchor ? this.floor.floor : undefined });
       else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos });
       else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material });
-      else workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos });
+      else {
+        const lying = (i: number) => {
+          let n = 0;
+          while (n < STACK && view?.items[i * STACK + n]) n++;
+          return n;
+        };
+        const ovens = ruin ? [] : ovensIn(b, hall.ovens).map((oven) => ({ x, y, bakery: b, oven, progress: view?.progress.get(b.cells[oven.k]) ?? 0, stones: lying(b.cells[oven.k]) }));
+        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos, ovens, open: this.shownBakery(hall.key, b.anchor) });
+      }
     }
     const sites: HomeSiteSpot[] = [];
     for (const site of view?.homeSites ?? []) {
@@ -1735,6 +1757,53 @@ export class MapRenderer {
     drawSawmills(this.ctx, mills, zoom, scale, open);
     drawWorkshops(this.ctx, workshops, zoom, scale, open);
     drawUnbuild(this.ctx, doomed, zoom, scale);
+  }
+
+  /** Whether a building is the bakery shown with its roof off. */
+  private shownBakery(hall: string, anchor: number): boolean {
+    return this.bakery?.hall === hall && this.bakery.anchor === anchor;
+  }
+
+  /** The fires in the ovens people bake at, where their roofs are off: under those people. */
+  private drawFires(halls: HallDraw[], views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number, now: number, roofs: boolean): void {
+    if (zoom < 10 * scale) return;
+    for (const hall of halls) {
+      for (const post of views.get(hall.key)?.posts ?? []) {
+        if (!post.baking?.length || (roofs && !this.shownBakery(hall.key, post.anchor))) continue;
+        const b = layoutOf(hall.zones).buildings.find((x) => x.anchor === post.anchor);
+        if (!b) continue;
+        const at = { x: near(hall.col) + b.dc * zoom, y: Y(hall.row) + b.dr * zoom, bakery: b };
+        for (const oven of ovensIn(b, hall.ovens)) if (post.baking.includes(oven.k)) drawOvenFire(this.ctx, at, oven, zoom, now / 1000);
+      }
+    }
+  }
+
+  /** The bakery shown: an arrow out of the working side of each of its ovens, and the oven being placed in it, on a grid of its cells. */
+  private drawBakery(halls: HallDraw[], zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const shown = this.bakery;
+    const hall = shown && halls.find((h) => h.key === shown.hall);
+    const b = hall ? layoutOf(hall.zones).buildings.find((x) => x.anchor === shown?.anchor) : null;
+    if (!shown || !hall || !b || b.planned) return;
+    const { ctx } = this;
+    const at = { x: near(hall.col) + b.dc * zoom, y: Y(hall.row) + b.dr * zoom, bakery: b };
+    if (shown.ghost !== undefined) {
+      const grid = new Path2D();
+      for (let c = 1; c < b.w; c++) grid.moveTo(at.x + c * zoom, at.y + 0.16 * zoom), grid.lineTo(at.x + c * zoom, at.y + (b.h - 0.16) * zoom);
+      for (let r = 1; r < b.h; r++) grid.moveTo(at.x + 0.16 * zoom, at.y + r * zoom), grid.lineTo(at.x + (b.w - 0.16) * zoom, at.y + r * zoom);
+      ctx.lineWidth = Math.max(1, scale);
+      ctx.strokeStyle = 'rgba(90, 70, 50, 0.45)';
+      ctx.setLineDash([4 * scale, 4 * scale]);
+      ctx.stroke(grid);
+      ctx.setLineDash([]);
+    }
+    for (const oven of ovensIn(b, hall.ovens)) if (oven.state !== 'down') drawOvenArrow(ctx, at, oven.k, oven.side, zoom, scale);
+    const ghost = shown.ghost;
+    if (!ghost) return;
+    ctx.globalAlpha = 0.85;
+    drawOvens(ctx, [{ ...at, oven: { k: ghost.k, side: ghost.side, state: 'built' }, progress: 0, stones: 0 }], zoom, scale);
+    ctx.globalAlpha = 1;
+    this.drawGhost({ col: hall.col + b.dc + (ghost.k % b.w), row: hall.row + b.dr + Math.floor(ghost.k / b.w), w: 1, h: 1, valid: ghost.valid }, zoom, scale, near, Y);
+    drawOvenArrow(ctx, at, ghost.k, ghost.side, zoom, scale, ghost.valid);
   }
 
   /**
@@ -1766,9 +1835,11 @@ export class MapRenderer {
       if (!view) continue;
       const x0 = near(hall.col);
       const y0 = Y(hall.row);
+      // The bakery with its roof off shows who is in it.
+      const bare = this.bakery?.hall === hall.key ? layoutOf(hall.zones).buildings.find((b) => this.shownBakery(hall.key, b.anchor)) : undefined;
       for (const [x, y] of view.dead) bodies.push([x0 + x * zoom, y0 + y * zoom]);
       for (const w of view.walkers) {
-        const alpha = roofs ? w.alpha * (1 - w.inside) : w.alpha;
+        const alpha = roofs && !(bare && w.x >= bare.dc && w.y >= bare.dr && w.x <= bare.dc + bare.w && w.y <= bare.dr + bare.h) ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
         if (this.solid) {
           this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });

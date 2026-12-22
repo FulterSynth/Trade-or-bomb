@@ -1,3 +1,4 @@
+import { drawOvens, type OvenSpot } from './oven-art';
 import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, TABLE_RADIUS, workBox } from './buildings';
 import { hexToRgb } from './colors';
 import { HEALTH, shownHealth } from './folk';
@@ -1660,6 +1661,10 @@ export interface WorkshopSpot {
   door?: number;
   /** Where along that side the door is, in half cells (see doorAlong); none, in the middle. */
   doorPos?: number;
+  /** Its roof is off whatever the others' are. */
+  open?: boolean;
+  /** A bakery's ovens, shown with its roof off (see oven-art.ts). */
+  ovens?: OvenSpot[];
 }
 
 /** Cells across and down of a sawmill. */
@@ -1690,7 +1695,11 @@ export function drawWorkshops(
     const y = m.y + box.y * u;
     const w = box.w * u;
     const d = box.h * u;
-    if (m.progress < 0) drawAnyWorkshop(ctx, m, u, scale, open);
+    if (m.progress < 0) {
+      const bare = open || m.open === true;
+      drawAnyWorkshop(ctx, m, u, scale, bare);
+      if (bare && !far && m.ovens?.length) drawOvens(ctx, m.ovens, u, scale);
+    }
     else {
       if (m.progress > 0) {
         ctx.fillStyle = styleOfMaterial(m.material)?.far ?? (mill ? 'rgba(150, 150, 140, 0.6)' : 'rgba(184, 92, 64, 0.55)');

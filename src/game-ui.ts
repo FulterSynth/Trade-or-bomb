@@ -1,5 +1,6 @@
 import { BED_HOUR, clockText, DAY, HOUR, hourAt, RISE_HOUR, upUntil } from './daytime';
 import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
+import { bakingOvens, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
 import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
 import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
@@ -169,6 +170,8 @@ const BIND_IN_MODE = 15;
 const BIND_STORE_MODE = 16;
 /** Moving the door of a working building of any size: a tap by one of its walls puts it there. */
 const DOOR_MODE = 17;
+/** Placing an oven in a bakery, picked with a tap on one of its cells. */
+const OVEN_MODE = 18;
 /** The sides a door can be on, as the door button says them (in the order of DOORS). */
 const DOOR_SIDES = ['північ', 'схід', 'південь', 'захід'];
 const DOOR_ARROWS = ['↑', '→', '↓', '←'];
@@ -184,7 +187,7 @@ const SHOP_NAMES: Record<Workshop, { title: string; acc: string; it: string; rea
 const CHOP_MINUTES = `${CHOP_TREE / 60} хв`;
 const MINE_MINUTES = `${MINE_STONE / 60} хв`;
 const ROAD_MINUTES = `${BUILD_ROAD / 60} хв`;
-type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17;
+type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18;
 /** Tools where a tap puts a building down (and drags move the map). */
 const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE || mode === MILL_MODE || mode === BAKERY_MODE || mode === PORT_MODE;
 /** Tools where a tap picks a warehouse or building on the map to bind logistics. */
@@ -471,6 +474,17 @@ const WHEAT_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="11.1" y="9" width="1.8" height="13" rx="0.9"/><ellipse cx="12" cy="4.4" rx="1.8" ry="2.6"/>' +
   '<ellipse cx="9.4" cy="8.2" rx="1.6" ry="2.5" transform="rotate(-32 9.4 8.2)"/><ellipse cx="14.6" cy="8.2" rx="1.6" ry="2.5" transform="rotate(32 14.6 8.2)"/>' +
   '<ellipse cx="9.4" cy="12.6" rx="1.6" ry="2.5" transform="rotate(-32 9.4 12.6)"/><ellipse cx="14.6" cy="12.6" rx="1.6" ry="2.5" transform="rotate(32 14.6 12.6)"/></svg>';
+const OVEN_ICON =
+  '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20v-8a8 8 0 0 1 16 0v8z" /><path d="M9 20v-3.5a3 3 0 0 1 6 0V20" /></svg>';
+const HAMMER_ICON =
+  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 9.5L5 18a1.8 1.8 0 0 0 2.6 2.6l8.4-8.6" /><path d="M11 6.5l3-3 6.5 6.5-3 3z" /></svg>';
+/** Why an oven cannot stand where it is being placed. */
+const OVEN_PROBLEMS: Record<OvenProblem, string> = {
+  taken: 'Тут уже стоїть піч.',
+  front: 'З робочого боку немає місця для пекаря: поверніть піч.',
+  baker: 'Тут має стояти пекар іншої печі: оберіть іншу клітинку або поверніть піч.',
+  door: 'Так піч закриє прохід від входу: оберіть іншу клітинку або поверніть піч.',
+};
 const STORE_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M4 9.5l8-5 8 5V20H4z"/><path d="M8 20v-6.5h8V20"/></svg>';
 /** The arrow of a section that opens and closes. */
@@ -703,6 +717,10 @@ export class GameUi {
   /** A mill or a bakery of any size being placed: its size in cells, as last drawn out (2 × 2 at first), and the side its door is on. */
   private workSize: [number, number] = [1, 1];
   private workDoor = 2;
+  /** The bakery an oven is being placed in (OVEN_MODE): its hall and north-west cell; the cell of it picked (-1: none yet); and the oven's working side. */
+  private ovenOf: { key: string; anchor: number } | null = null;
+  private ovenAt = -1;
+  private ovenSide = 2;
   /** The turn button's own picture, put back once it no longer moves a door. */
   private rotateIcon: string | null = null;
   /** The working building whose door is being moved (DOOR_MODE): its hall and north-west cell. */
@@ -720,7 +738,7 @@ export class GameUi {
   private storeIdCache = new Map<string, { zones: ZoneGrid | null; stores: StoreData | null; ids: Uint8Array }>();
   /** The home or farm whose window is open: its hall and north-west cell. */
   /** The building whose window is open (by its north-west cell), whether its seed chooser shows, and whether a warehouse's split of its room shows; or (`res`) a cell with trees or wild wheat. */
-  private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; windows?: boolean; raze?: boolean } | null = null;
+  private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; windows?: boolean; raze?: boolean; build?: boolean } | null = null;
   /** The storey of a home looked into with the roofs off (see Scene.floor), until the roofs go back on. */
   private floorPick: { hall: string; anchor: number; floor: number } | null = null;
   /** The place window is left as it is until then (performance.now()): a slider in it is being moved. */
@@ -769,6 +787,12 @@ export class GameUi {
         // What the storey took up was handed over just before: stored first, so nothing is built for free.
         this.game.flushItems();
         if (hall) this.game.storeyBuilt(hall, anchor, by).catch((error) => console.error(error));
+      },
+      oven: (key, anchor, k, built) => {
+        const hall = hallOf(key);
+        // The stones it took up (or gave back) were handed over just before: stored first, so nothing is built for free.
+        this.game.flushItems();
+        if (hall) this.game.ovenBuilt(hall, anchor, k, built).catch((error) => console.error(error));
       },
       // Trees and boulders as the map shows them: none until the land there has loaded in full.
       grown: (col, row) => (land.isDetailed(col, row) ? treeCount(wrapCol(col), row, land.byte(col, row)) : 0),
@@ -907,9 +931,12 @@ export class GameUi {
       const area = this.areaOf;
       const pick = this.bindPick;
       const door = this.doorOf;
+      const oven = this.ovenOf;
       const back =
         mode === DOOR_MODE && door
           ? door.anchor
+          : mode === OVEN_MODE && oven
+          ? oven.anchor
           : mode === FIELD_MODE || mode === SOW_MODE
           ? this.fieldFarm
           : mode === AREA_MODE && area
@@ -917,13 +944,14 @@ export class GameUi {
             : pickingBind(mode) && pick
               ? pick.returnAnchor
               : -1;
-      const key = mode === AREA_MODE ? area?.key : pickingBind(mode) ? pick?.key : mode === DOOR_MODE ? door?.key : this.game.myHall?.key;
+      const key = mode === AREA_MODE ? area?.key : pickingBind(mode) ? pick?.key : mode === DOOR_MODE ? door?.key : mode === OVEN_MODE ? oven?.key : this.game.myHall?.key;
       this.setZoneMode(0);
       const hall = key ? this.game.halls.get(key) : undefined;
       if (back >= 0 && hall) this.openPlace(hall, back);
     });
     this.rotateButton.addEventListener('click', () => {
-      if (this.zoneMode === PORT_MODE) this.portShore = (this.portShore + 1) % 4;
+      if (this.zoneMode === OVEN_MODE) this.ovenSide = (this.ovenSide + 1) % 4;
+      else if (this.zoneMode === PORT_MODE) this.portShore = (this.portShore + 1) % 4;
       else if (this.anySize()) {
         this.workDoor = (this.workDoor + 1) % DOORS;
         this.workDoorPos = undefined;
@@ -933,7 +961,7 @@ export class GameUi {
       this.updateBanner();
       this.view.refresh();
     });
-    this.placeButton.addEventListener('click', () => this.placeBuilding());
+    this.placeButton.addEventListener('click', () => (this.zoneMode === OVEN_MODE ? this.placeOven() : this.placeBuilding()));
     byId('place-close').addEventListener('click', () => this.closePlace());
     this.logisticsButton.addEventListener('click', () => this.toggleLogistics());
     this.showLogistics();
@@ -1013,6 +1041,11 @@ export class GameUi {
     return this.game.canFound;
   }
 
+  /** An oven is being placed in a bakery: its cell and arrow are drawn there. */
+  get placingOven(): boolean {
+    return this.zoneMode === OVEN_MODE;
+  }
+
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
     return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden;
@@ -1027,6 +1060,10 @@ export class GameUi {
     }
     if (this.zoneMode === DOOR_MODE) {
       if (cell) this.doorTap(x, y);
+      return true;
+    }
+    if (this.zoneMode === OVEN_MODE) {
+      if (cell) this.ovenTap(cell);
       return true;
     }
     if (placing(this.zoneMode)) {
@@ -1315,10 +1352,11 @@ export class GameUi {
       ghost: placing(mode) ? this.farmGhost(hover) : null,
       reach: (mode === FIELD_MODE || mode === SOW_MODE) && !this.game.fieldsReady ? this.fieldReach() : null,
       fertility: mode === FIELD_MODE || mode === SOW_MODE ? this.fertilityCells(mode === SOW_MODE) : null,
-      area: mode === AREA_MODE ? this.areaCells(this.areaOf, drag) : mode === DOOR_MODE ? this.doorArea() : mode === 0 ? this.areaCells(this.workplaceShown(selected)) : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : null,
+      area: mode === AREA_MODE ? this.areaCells(this.areaOf, drag) : mode === DOOR_MODE ? this.doorArea() : mode === OVEN_MODE ? this.ovenArea() : mode === 0 ? this.areaCells(this.workplaceShown(selected)) : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : null,
       logistics: this.logisticsOverlay(hover, selected),
       roofs: this.roofs,
       floor: this.floorShown(),
+      bakery: this.bakeryShown(selected),
       keep: this.keepTiles(),
       town: (draw) => {
         const hall = this.game.halls.get(draw.key);
@@ -1605,7 +1643,7 @@ export class GameUi {
     // Placing a farm or sawmill takes taps (to put it down), and moving a door or picking a bind target takes taps: drags move the map.
     // A mill or a bakery of any size is drawn out on the map, as a zone is.
     if (this.anySize()) return true;
-    return this.zoneMode !== 0 && !placing(this.zoneMode) && this.zoneMode !== DOOR_MODE && !pickingBind(this.zoneMode);
+    return this.zoneMode !== 0 && !placing(this.zoneMode) && this.zoneMode !== DOOR_MODE && this.zoneMode !== OVEN_MODE && !pickingBind(this.zoneMode);
   }
 
   /** A drag (or a tap) on the map starts marking a zone from a cell. */
@@ -2052,14 +2090,15 @@ export class GameUi {
     if (kind !== AREA_MODE) this.areaOf = null;
     if (!pickingBind(kind)) this.bindPick = null;
     if (kind !== DOOR_MODE) this.doorOf = null;
+    if (kind !== OVEN_MODE) this.ovenOf = null;
     for (const button of this.zoneButtons) button.setAttribute('aria-pressed', String(Number(button.dataset.zone) === kind));
     // Road, farms and fields have no button of their own in the dock (they come from windows), so every tool gets a way out.
     this.doneButton.hidden = kind === 0;
-    const cancel = placing(kind);
+    const cancel = placing(kind) || kind === OVEN_MODE;
     this.doneButton.lastChild!.textContent = cancel ? ' Скасувати' : ' Готово';
     this.doneButton.classList.toggle('cancel', cancel);
     document.body.classList.toggle('laying-road', kind === ROAD);
-    document.body.classList.toggle('placing-farm', placing(kind));
+    document.body.classList.toggle('placing-farm', placing(kind) || kind === OVEN_MODE);
     document.body.classList.toggle('zoning', kind !== 0);
     this.updateFarmTools();
     this.updateMaterials();
@@ -2306,6 +2345,17 @@ export class GameUi {
 
   /** Shows the tools in the dock while a farm or sawmill is being placed (only a farm turns). */
   private updateFarmTools(): void {
+    if (this.zoneMode === OVEN_MODE) {
+      this.rotateIcon ??= this.rotateButton.innerHTML;
+      if (this.rotateButton.innerHTML !== this.rotateIcon) this.rotateButton.innerHTML = this.rotateIcon;
+      this.rotateButton.classList.remove('door-button');
+      this.rotateButton.hidden = false;
+      this.rotateButton.title = `Повернути піч (робоча сторона: ${DOOR_SIDES[this.ovenSide]})`;
+      this.rotateButton.setAttribute('aria-label', this.rotateButton.title);
+      this.placeButton.hidden = false;
+      this.placeButton.disabled = this.ovenAt < 0 || this.ovenTrouble() !== null;
+      return;
+    }
     const on = placing(this.zoneMode);
     const port = this.zoneMode === PORT_MODE;
     const work = this.anySize();
@@ -2572,6 +2622,170 @@ export class GameUi {
     this.view.refresh();
   }
 
+  // Ovens
+
+  /** The ovens of a building, built and to be built (none but in a bakery). */
+  private ovensOf(hall: Hall, b: Building): Oven[] {
+    return ovensIn(b, this.game.storesOf(hall)?.ovens);
+  }
+
+  /** «Піч» in the bakery's «Будувати»: placed on the map, with a tap on a cell of it. */
+  private startOven(hall: Hall, b: Building): void {
+    this.closePlace();
+    this.setZoneMode(OVEN_MODE);
+    this.ovenOf = { key: hall.key, anchor: b.anchor };
+    this.ovenAt = -1;
+    this.ovenSide = b.door ?? 2;
+    // Where there is a place for it, to look at first: the furthest from the door that will do.
+    const ovens = this.ovensOf(hall, b);
+    const far = Array.from({ length: b.w * b.h }, (_, k) => k).sort((x, y) => this.fromDoor(b, y) - this.fromDoor(b, x));
+    for (const k of far) {
+      const side = sideFor(b, ovens, k, this.ovenSide);
+      if (side < 0) continue;
+      this.ovenAt = k;
+      this.ovenSide = side;
+      break;
+    }
+    this.updateFarmTools();
+    this.updateBanner();
+    this.view.flyTo(hall.col + b.dc + b.w / 2 - 0.5, hall.row + b.dr + b.h / 2 - 0.5, Math.max(this.view.zoom(), 40), 500);
+    this.view.refresh();
+  }
+
+  /** How many cells in from its door's wall a cell of a building is. */
+  private fromDoor(b: Building, k: number): number {
+    const [c, r] = [k % b.w, Math.floor(k / b.w)];
+    return [r, b.w - 1 - c, b.h - 1 - r, c][b.door ?? 2];
+  }
+
+  /** The bakery an oven is being placed in. */
+  private ovenBakery(): { hall: Hall; b: Building } | null {
+    const hall = this.ovenOf && this.game.halls.get(this.ovenOf.key);
+    const b = hall && this.ovenOf ? this.buildingOf(hall, this.ovenOf.anchor) : null;
+    return hall && b && !b.planned && b.kind === 'bakery' ? { hall, b } : null;
+  }
+
+  /** It framed on the map. */
+  private ovenArea(): Scene['area'] {
+    const it = this.ovenBakery();
+    return it && { cells: [], color: AREA_COLORS.bakery!, building: { col: it.hall.col + it.b.dc, row: it.hall.row + it.b.dr, w: it.b.w, h: it.b.h } };
+  }
+
+  /** The bakery to show with its roof off and arrows by its ovens: the one an oven is being placed in, the one tapped, or the one whose window is open. */
+  private bakeryShown(selected: Cell | null): Scene['bakery'] {
+    if (this.zoneMode === OVEN_MODE) {
+      const it = this.ovenBakery();
+      return it && { hall: it.hall.key, anchor: it.b.anchor, ghost: this.ovenAt < 0 ? null : { k: this.ovenAt, side: this.ovenSide, valid: this.ovenTrouble() === null } };
+    }
+    const at = this.zoneMode === 0 ? this.workplaceShown(selected) : null;
+    const hall = at && this.game.halls.get(at.key);
+    const b = hall ? this.buildingOf(hall, at.anchor) : null;
+    return hall && b?.kind === 'bakery' && !b.planned ? { hall: hall.key, anchor: b.anchor } : null;
+  }
+
+  /** Why the oven being placed cannot stand as it is; null when it can. */
+  private ovenTrouble(): OvenProblem | null {
+    const it = this.ovenBakery();
+    return it && this.ovenAt >= 0 ? ovenProblem(it.b, this.ovensOf(it.hall, it.b), this.ovenAt, this.ovenSide) : null;
+  }
+
+  /** A tap while an oven is being placed: it goes on that cell of the bakery, turned so that it can stand there if it can. */
+  private ovenTap(cell: Cell): void {
+    const it = this.ovenBakery();
+    if (!it) return;
+    const { hall, b } = it;
+    const k = b.cells.indexOf(zoneIndex(hall, cell.col, cell.row));
+    if (k < 0) {
+      this.toast('Натисніть на клітинку пекарні, де стоятиме піч.', true);
+      return;
+    }
+    this.ovenAt = k;
+    const side = sideFor(b, this.ovensOf(hall, b), k, this.ovenSide);
+    if (side >= 0) this.ovenSide = side;
+    this.updateFarmTools();
+    this.updateBanner();
+    this.view.refresh();
+  }
+
+  /** «Поставити»: the builders are to build the oven there. */
+  private placeOven(): void {
+    const it = this.ovenBakery();
+    if (!it || this.ovenAt < 0 || this.ovenTrouble()) return;
+    const { hall, b } = it;
+    const oven: Oven = { k: this.ovenAt, side: this.ovenSide, state: 'plan' };
+    this.setZoneMode(0);
+    this.game.changeOvens(hall, b, (ovens) => (ovenProblem(b, ovens, oven.k, oven.side) ? null : [...ovens, oven])).then(
+      () => {
+        const idle = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
+        this.toast(idle ? 'Піч чекає на будівельників: дайте людям роботу «Будівництво» в ратуші.' : `Будівельники принесуть ${costText([[ANY_STONE, OVEN_STONES]])} і складуть піч.`, idle, 5000);
+        this.view.refresh();
+      },
+      (error) => this.ovenFailed(error),
+    );
+  }
+
+  private ovenFailed(error: unknown): void {
+    console.error(error);
+    this.toast('Сервер не зберіг піч. Спробуйте ще раз.', true);
+  }
+
+  /** An oven's button in the list: one not built yet is called off, a built one is to be taken apart, or kept after all. */
+  private toggleOven(hall: Hall, b: Building, k: number): void {
+    this.game
+      .changeOvens(hall, b, (ovens) => {
+        const oven = ovens.find((o) => o.k === k);
+        if (!oven) return null;
+        if (oven.state === 'plan') return ovens.filter((o) => o !== oven);
+        return ovens.map((o) => (o === oven ? { ...o, state: o.state === 'built' ? 'down' : 'built' } : o));
+      })
+      .then(
+        () => this.showPlace(),
+        (error) => this.ovenFailed(error),
+      );
+  }
+
+  /** «Будувати» in a working building's window: what can be built in it, and what is there already. So far only a bakery has something: ovens. */
+  private buildRows(hall: Hall, b: Building, town: Town | null): string[] {
+    const back = '<div class="place-actions store-actions"><button type="button" class="button secondary place-action" data-act="build-back">Назад</button></div>';
+    if (b.kind !== 'bakery') {
+      return [`<div class="place-row"><span class="job-icon" style="--job:${AREA_COLORS[b.kind] ?? FIELD_COLOR}" aria-hidden="true">${HAMMER_ICON}</span><div class="place-text"><strong>Поки нічого будувати</strong><span>Для ${WORK_OF[b.kind] ?? 'цієї будівлі'} ще немає що ставити всередині.</span></div></div>`, back];
+    }
+    const ovens = this.ovensOf(hall, b);
+    const room = roomForOven(b, ovens);
+    const ready = this.game.ovensReady;
+    const note = !ready
+      ? 'Сервер гри ще не оновлено.'
+      : room
+        ? `Займає клітинку. Коштує ${costText([[ANY_STONE, OVEN_STONES]])}. Біля неї пече один пекар.`
+        : 'Місця більше немає: кожній печі потрібна вільна клітинка для пекаря.';
+    const rows = [
+      `<button type="button" class="build-pick" data-act="oven-add"${room && ready ? '' : ' disabled'}><span class="job-icon" style="--job:${AREA_COLORS.bakery}" aria-hidden="true">${OVEN_ICON}</span>` +
+        `<span class="place-text"><strong>Піч</strong><span>${note}</span></span></button>`,
+    ];
+    const work = town?.ovenWork(b.anchor);
+    ovens.forEach((o, n) => {
+      const at = work?.get(o.k);
+      const share = Math.floor((at?.progress ?? 0) * 100);
+      const state =
+        o.state === 'built'
+          ? 'Готова'
+          : o.state === 'down'
+            ? share ? `Розбирають: ${share}%` : 'Чекає, поки будівельники розберуть'
+            : share
+              ? `Будується: ${share}%`
+              : (at?.brought ?? 0) >= OVEN_STONES
+                ? 'Чекає на будівельників'
+                : `Каменю: ${at?.brought ?? 0} з ${OVEN_STONES}`;
+      const label = o.state === 'plan' ? 'Скасувати' : o.state === 'built' ? 'Розібрати' : 'Залишити';
+      rows.push(
+        `<div class="place-row oven-row"><div class="place-text"><strong>Піч ${n + 1} <span class="oven-side" title="Робоча сторона: ${DOOR_SIDES[o.side]}">${DOOR_ARROWS[o.side]}</span></strong><span>${state}</span></div>` +
+          `<button type="button" class="button secondary" data-act="oven-${o.k}"${ready ? '' : ' disabled'}>${label}</button></div>`,
+      );
+    });
+    rows.push(back);
+    return rows;
+  }
+
   /** The building whose door is being moved. */
   private doorBuilding(): { hall: Hall; b: Building } | null {
     const hall = this.doorOf && this.game.halls.get(this.doorOf.key);
@@ -2600,6 +2814,10 @@ export class GameUi {
     const door = doorNear(b.w, b.h, fx, fy);
     const pos = this.game.doorsReady ? door.pos : undefined;
     if (door.side === b.door && pos === b.doorPos) return;
+    if (!ovensStand({ ...b, door: door.side, doorPos: pos }, this.ovensOf(hall, b))) {
+      this.toast('Тут вхід загородить піч. Оберіть інше місце або спершу розберіть піч.', true);
+      return;
+    }
     let grid: ZoneGrid | null = null;
     if (door.side !== b.door) {
       const zones = this.game.zonesOf(hall);
@@ -2652,6 +2870,12 @@ export class GameUi {
         all += have;
         if (have || input === inputs[0]) chips.push(chip(ITEM_LOOKS[input].color, ITEM_LOOKS[input].icon, `${ITEM_TITLES[input]} є`, have, !have && inputs.length === 1));
       }
+      if (shop === 'bakery') {
+        const ovens = this.ovensOf(hall, b);
+        const built = bakingOvens(ovens).length;
+        chips.push(chip(AREA_COLORS.bakery!, OVEN_ICON, 'Печей', built, !built));
+        if (!built) alerts.push([AREA_COLORS.bakery!, OVEN_ICON, ovens.some((o) => o.state === 'plan') ? 'Піч ще будується: без неї пекарі не печуть.' : mine ? 'Печі немає, тому робота стоїть: натисніть «Будувати» і поставте піч.' : 'Печі немає, тому робота стоїть.']);
+      }
       chips.push(chip(ITEM_LOOKS[output].color, ITEM_LOOKS[output].icon, shop === 'mill' ? `${ITEM_TITLES[output]} ${by}` : `Спечене ${by}`, yard, full));
       if (!all) {
         const first = ITEM_LOOKS[inputs[0]];
@@ -2688,7 +2912,8 @@ export class GameUi {
     for (const [color, icon, text] of alerts)
       rows.push(`<div class="place-row alert"><span class="job-icon" style="--job:${color}" aria-hidden="true">${icon}</span><div class="place-text"><span>${text}</span></div></div>`);
     rows.push(...this.bindChips(hall, b, mine));
-    // The buttons, in one row.
+    if (mine) rows.push(`<button type="button" class="button primary build-button" data-act="build"><span aria-hidden="true">${HAMMER_ICON}</span>Будувати</button>`);
+    // The other buttons, in one row.
     const buttons: string[] = [];
     if (mine && b.kind !== 'farm' && hasWorkZone(b.kind)) buttons.push('<button type="button" class="button primary place-action" data-act="area">Робоча зона</button>');
     if (mine && this.game.bindReady) {
@@ -2888,7 +3113,7 @@ export class GameUi {
             : progress > 0
               ? `Будується: ${Math.floor(progress * 100)}%`
               : 'Чекає на будівельників';
-      const after = `${shop ? SHOP_NAMES[shop].ready : 'Коли вона буде готова'}, наймайте скільки завгодно робітників і позначте, де вони працюватимуть.`;
+      const after = `${shop ? SHOP_NAMES[shop].ready : 'Коли вона буде готова'}, ${shop === 'bakery' ? 'поставте в ній піч і наймайте робітників' : 'наймайте скільки завгодно робітників і позначте, де вони працюватимуть'}.`;
       rows.push(
         `<div class="place-row"><div class="place-text"><strong>${state}</strong>` +
           `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${shop ? SHOP_NAMES[shop].acc : sawmill ? 'лісопилку' : 'ферму'}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи.${shop === 'port' ? '' : ' Дерева з місця будівництва вони спершу зрубають.'} ${after}</span></div></div>`,
@@ -2901,6 +3126,8 @@ export class GameUi {
       rows.push(...this.seedChooser(town));
     } else if (shown.windows) {
       rows.push(...this.windowRows(hall, b, mine));
+    } else if (mine && shown.build) {
+      rows.push(...this.buildRows(hall, b, town));
     } else {
       // A working building: what it makes and of what, its workers and what is built in it, as pictures and numbers, a word only where something is wrong.
       rows.push(...this.workRows(hall, b, town, mine, grid), ...this.razeRows(hall, b, mine, town));
@@ -3318,6 +3545,8 @@ export class GameUi {
     const looks = this.game.looksOf(hall) ?? null;
     const back = new Map<number, number>();
     for (let floor = floors; floor >= 1; floor--) for (const kind of givesBack(b, looks, floor)) if (kind) back.set(kind, (back.get(kind) ?? 0) + 1);
+    const ovens = this.ovensOf(hall, b).filter((o) => o.state !== 'plan').length;
+    if (ovens) back.set(STONE, (back.get(STONE) ?? 0) + ovens * OVEN_STONES);
     const things = back.size ? ` На землю поруч ляжуть усі матеріали: ${costText([...back])}. Транспортувальники віднесуть їх на склад.` : '';
     if (this.razed(hall, b)) {
       const done = town?.razing(b.anchor) ?? 0;
@@ -3453,6 +3682,19 @@ export class GameUi {
     }
     if (act === 'raze-stop') {
       this.keep(hall, b.cells);
+      return;
+    }
+    if (act === 'build' || act === 'build-back') {
+      if (this.placeShown) this.placeShown.build = act === 'build';
+      this.showPlace();
+      return;
+    }
+    if (act === 'oven-add') {
+      this.startOven(hall, b);
+      return;
+    }
+    if (act.startsWith('oven-')) {
+      this.toggleOven(hall, b, Number(act.slice(5)));
       return;
     }
     if (act === 'windows' || act === 'win-back') {
@@ -3953,6 +4195,7 @@ export class GameUi {
         stores: this.storeIdsOf(hall),
         windows: game.storesOf(hall)?.windows ?? null,
         storeys: game.storesOf(hall)?.storeys ?? null,
+        ovens: game.storesOf(hall)?.ovens ?? null,
         doors: game.storesOf(hall)?.doors ?? null,
         gather: hall.uid === uid ? game.gatherOf(hall) : null,
         ways: game.waysOf(hall),
@@ -4099,6 +4342,12 @@ export class GameUi {
     } else if (this.zoneMode === DOOR_MODE) {
       const b = this.doorBuilding()?.b;
       if (b) text = `Вхід: натисніть на клітинку ${WORK_OF[b.kind] ?? 'будівлі'} біля стіни, де він буде, або між двома клітинками (зараз: ${DOOR_SIDES[b.door ?? 2]} ${DOOR_ARROWS[b.door ?? 2]}).`;
+    } else if (this.zoneMode === OVEN_MODE) {
+      const trouble = this.ovenTrouble();
+      warning = trouble !== null;
+      if (this.ovenAt < 0) text = 'Піч: натисніть на клітинку пекарні, де вона стоятиме.';
+      else if (trouble) text = OVEN_PROBLEMS[trouble];
+      else text = `Піч: зелена стрілка показує робочу сторону (${DOOR_SIDES[this.ovenSide]}), там стоятиме пекар. Оберіть клітинку, поверніть піч і натисніть «Поставити».`;
     } else if (this.zoneMode === GATHER_MODE) {
       text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами, камінням, дикою пшеницею і речами, що лишилися у ваших руїнах. Кожну робітники без робочої будівлі добудуть повністю: спершу заберуть речі з руїн, тоді усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
     } else if (this.zoneMode === RESIDENTIAL) {
@@ -4326,13 +4575,14 @@ export class GameUi {
       // A dot a worker, as far as they fit.
       for (let k = 0; k < Math.min(6, Math.max(post.want, post.workers)); k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : 'waiting'}"></span>`;
       const full = town?.yardFull(post.anchor);
-      const idle = post.kind === 'sawmill' && !!hall && !markedZone(post, this.fieldTies(hall)).length;
+      const b = post.kind === 'bakery' ? this.buildingOf(hall, post.anchor) : null;
+      const idle = post.kind === 'sawmill' ? !!hall && !markedZone(post, this.fieldTies(hall)).length : !!b && !bakingOvens(this.ovensOf(hall, b)).length;
       const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
       const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'спеченого' : shop === 'port' ? 'риби' : post.kind === 'farm' ? 'снопів' : 'колод';
       work.push(
         `<button type="button" class="post" data-anchor="${post.anchor}" style="--job:${JOB_COLORS[WORKERS]}">` +
           `<span class="job-icon" aria-hidden="true">${icon}</span>` +
-          `<span class="post-name">${name}${idle ? '<small>позначте робочу зону</small>' : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
+          `<span class="post-name">${name}${idle ? `<small>${post.kind === 'bakery' ? 'поставте піч' : 'позначте робочу зону'}</small>` : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
           `<span class="post-dots" aria-hidden="true">${dots}</span>` +
           `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers < post.want ? `${post.workers}/${post.want}` : post.workers}</span></button>`,
       );
@@ -5680,7 +5930,7 @@ export class GameUi {
     const industry = () => [
       sawmillItem(),
       workshopItem('mill', MILL_ART, `Робітники носять снопи пшениці й мелють їх на борошно: ${GRIND_WHEAT} с на сніп, мішок борошна з кожного.`),
-      workshopItem('bakery', BAKERY_ART, `Робітники печуть хліб з борошна, а також рибу й картоплю: ${BAKE_BREAD} с на кожне.`),
+      workshopItem('bakery', BAKERY_ART, `Робітники печуть хліб з борошна, а також рибу й картоплю: ${BAKE_BREAD} с на кожне. Усередині треба поставити піч.`),
     ];
     let current = GROWTH;
     const select = (index: number) => {

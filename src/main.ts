@@ -446,7 +446,8 @@ async function main(): Promise<void> {
   }
 
   function draw(): void {
-    painter.render(camera, hover, selected, palette, ui.scene(hover, selected));
+    // While an oven is being placed its own cell is what is picked.
+    painter.render(camera, hover, ui.placingOven ? null : selected, palette, ui.scene(hover, selected));
     if (world?.render(camera, painter.solids, performance.now() / 1000)) painter.onRedraw();
     overlay.draw(camera, ui.markers());
     placeBar();
