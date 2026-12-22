@@ -50,6 +50,7 @@ export interface WorkerAway {
   key?: string;
   start?: number;
   ruins?: boolean;
+  night?: Away['night'];
 }
 
 export type WorkerRequest = { id: number; away: WorkerAway; seconds: number };
@@ -130,6 +131,7 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
     key: w.key,
     start: w.start,
     ruins: w.ruins,
+    night: w.night,
     onProgress,
   };
 }

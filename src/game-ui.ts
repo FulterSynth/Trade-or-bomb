@@ -1,3 +1,4 @@
+import { BED_HOUR, clockText, DAY, HOUR, hourAt, RISE_HOUR, upUntil } from './daytime';
 import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
 import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
 import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
@@ -602,6 +603,8 @@ export class GameUi {
   private readonly popCount = byId('pop-count');
   private readonly housedButton = byId<HTMLButtonElement>('housed');
   private readonly housedCount = byId('housed-count');
+  private readonly clockButton = byId<HTMLButtonElement>('clock');
+  private readonly clockTime = byId('clock-time');
   private readonly happyButton = byId<HTMLButtonElement>('happy');
   private readonly happyCount = byId('happy-count');
   private readonly foodButton = byId<HTMLButtonElement>('food');
@@ -935,7 +938,7 @@ export class GameUi {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.keepTown();
     });
-    for (const button of [this.popButton, this.housedButton, this.happyButton, this.foodButton]) {
+    for (const button of [this.popButton, this.clockButton, this.housedButton, this.happyButton, this.foodButton]) {
       button.addEventListener('click', () => {
         const hall = this.game.myHall;
         if (hall) this.openHall(hall);
@@ -1428,6 +1431,7 @@ export class GameUi {
       raid: this.raidOf(hall),
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
+      nights: true,
       others: this.othersOf(hall),
       land: hall.land ?? null,
       roads: this.roadsOf(hall),
@@ -3204,6 +3208,7 @@ export class GameUi {
     else if (working < want)
       note = spare >= 0 || !mine ? `Працює ${working} з ${want}. Робітник іде.` : `Працює ${working} з ${want}. Вільних робітників не вистачає: дайте людям роботу «Робітники» в ратуші.`;
     else note = `Працює ${working} з ${want}.${mine ? ` Вільних робітників: ${free}.` : ''}`;
+    if (want > 0 && this.nightIn(hall)) note += ` Зараз ніч: люди сплять до ${RISE_HOUR}:00.`;
     return (
       '<div class="place-row slots-row"><div class="place-text"><strong>Робітники</strong>' +
       `<div class="slots" role="group" aria-label="Ячейки робітників">${slots}</div><span>${note}</span></div></div>`
@@ -3949,6 +3954,7 @@ export class GameUi {
     this.popButton.hidden = mine === null;
     this.housedButton.hidden = mine === null;
     this.happyButton.hidden = mine === null;
+    this.clockButton.hidden = mine === null;
     this.foodButton.hidden = mine === null || !this.hungerOn(mine);
     this.showPopulation();
     this.dock.hidden = mine === null;
@@ -4251,6 +4257,7 @@ export class GameUi {
           `Кожен, і дитина теж, з'їдає хлібину чи рибину раз на ${FULL / 3600} год (з найближчого до ратуші складу чи звідки лежить). Коли їжі немає, людина голодує, її біла обводка стає пунктирною, і що голодніша, то більше. Голод забирає здоров'я: від ${HEALTH} до 0 за ${STARVE / 3600} год, а на нулі людина помирає. Ситі одужують: ${HEAL} здоров'я за годину, а хто має домівку, ${HEAL_HOME}. `
         : '') +
       'У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ' +
+      `Година гри триває ${HOUR / 60} реальних хвилин, тож день і ніч минають за ${DAY / 3600} реальні години. З ${BED_HOUR}:00 до ${RISE_HOUR}:00 люди сплять у домівках, а хто не має домівки, у ратуші. У перший день нової країни ще не сплять. ` +
       (born
         ? `Двоє дорослих у домівках народжують дитину раз на ${BIRTH_EVERY / 3600} год, коли в житловій зоні є місце (старі його не забирають: як треба, доживають у ратуші). Люди живуть близько ${LIFE / 86400} діб і з віком біліють, а сиві старі вже не народжують. `
         : '') +
@@ -4372,10 +4379,32 @@ export class GameUi {
     }
   }
 
+  /** The time of day in the player's country, and whether its people sleep now (see daytime.ts). */
+  private showClock(hall: Hall): void {
+    const now = this.game.now() / 1000;
+    const text = clockText(hourAt(hall.col, now));
+    const night = this.nightIn(hall);
+    if (this.clockTime.textContent === text && this.clockButton.classList.contains('night') === night && this.clockButton.title) return;
+    this.clockTime.textContent = text;
+    this.clockButton.classList.toggle('night', night);
+    const label = `У вашій країні ${text}. Година гри триває ${HOUR / 60} хвилин. ${night ? `Люди сплять до ${RISE_HOUR}:00` : `О ${BED_HOUR}:00 люди йдуть спати`}`;
+    this.clockButton.title = label;
+    this.clockButton.setAttribute('aria-label', `${label}. Відкрити ратушу`);
+  }
+
+  /** Whether it is time to sleep in a country now: never on its first day. */
+  private nightIn(hall: Hall): boolean {
+    const now = this.game.now() / 1000;
+    const created = this.game.countryOf(hall)?.created;
+    const hour = hourAt(hall.col, now);
+    return now >= upUntil(typeof created === 'number' ? created : null) && (hour >= BED_HOUR || hour < RISE_HOUR);
+  }
+
   /** The counters at the top: how many people the player's country has, how many of them live in homes, and how happy they are. */
   private showPopulation(): void {
     const hall = this.game.myHall;
     const people = this.game.me && hall ? this.peopleOf(hall) : { living: 0, adults: 0, children: 0, old: 0, hungry: 0, hungryYoung: 0 };
+    if (hall) this.showClock(hall);
     const n = people.living;
     const text = String(n);
     if (this.popCount.textContent !== text) this.popCount.textContent = text;
