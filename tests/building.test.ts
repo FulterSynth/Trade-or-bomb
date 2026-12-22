@@ -243,25 +243,46 @@ describe('builders', () => {
   });
 });
 
-describe('time away', () => {
-  function away(zones: ZoneGrid, jobs: TownData['jobs'], seconds: number, items: Items | null) {
-    return catchUp(
-      {
-        zones,
-        felled: null,
-        items,
-        staff: null,
-        jobs,
-        people: 4,
-        seed: 7,
-        grown: new Uint8Array(REACH_CELLS),
-        flat: (i) => code(hall.col + cellAt(i)[0]) === 1,
-        door: cellIndex(0, 2),
-      },
-      seconds,
-    );
-  }
+/** The town after `seconds` without anyone watching. */
+function away(zones: ZoneGrid, jobs: TownData['jobs'], seconds: number, items: Items | null) {
+  return catchUp(
+    {
+      zones,
+      felled: null,
+      items,
+      staff: null,
+      jobs,
+      people: 4,
+      seed: 7,
+      grown: new Uint8Array(REACH_CELLS),
+      flat: (i) => code(hall.col + cellAt(i)[0]) === 1,
+      door: cellIndex(0, 2),
+    },
+    seconds,
+  );
+}
 
+/** Two single plots by the town hall and the pair further out: the founders get a home of 2 × 1 and two of one cell. */
+const MIXED = [998, 1001].reduce((z, col) => applyZones(z, hall, { col0: col, row0: 504, col1: col, row1: 504 }, RESIDENTIAL, false, code), PAIR as ZoneGrid);
+
+describe('big homes first', () => {
+  it('go up before smaller ones nearer by, at home and while away', () => {
+    const items = () => lying([LOG, 9, 995, 503]);
+    const { town, state } = liveTown(MIXED, { build: 2 }, items());
+    let first: number[] = [];
+    run(town, T0, 600, () => {
+      if (!first.length) first = homesOf(state.zones).map((b) => b.w * b.h);
+    });
+    expect(first).toEqual([2]);
+    expect(homesOf(state.zones).map((b) => b.w * b.h).sort()).toEqual([1, 1, 2]);
+    let seconds = 0;
+    let built: number[] = [];
+    while (!built.length && seconds < 600) built = homesOf(away(MIXED, { build: 1 }, (seconds += 5), items()).zones).map((b) => b.w * b.h);
+    expect(built).toEqual([2]);
+  });
+});
+
+describe('time away', () => {
   it('builds nothing without the things it takes', () => {
     const after = away(PAIR, { build: 2 }, 3600, null);
     expect(homesOf(after.zones)).toHaveLength(0);

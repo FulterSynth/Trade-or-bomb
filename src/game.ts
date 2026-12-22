@@ -155,6 +155,8 @@ export class Game {
   windowsReady = false;
   /** The rules keep the storeys of homes (stores/.../e; probe: features/storeys). */
   storeysReady = false;
+  /** Whether the server keeps the names of cities (halls/<key>/city). */
+  citiesReady = false;
   /** Whether the server keeps working buildings tied to a warehouse (the rules have features/bind, and take stores/.../b): until then none can be tied. */
   bindReady = false;
   /** Whether the server keeps the town hall steward in countries/.../jobs (the rules have features/steward). */
@@ -1197,12 +1199,19 @@ export class Game {
     await set(ref(db, `countries/${user.uid}/jobs`), payload);
   }
 
+  /** Names the city of one of the player's halls that has no name yet; it stays. */
+  async nameCity(hall: Hall, city: string): Promise<void> {
+    if (!this.user || hall.uid !== this.user.uid || !this.citiesReady || hall.city) throw new Error('This city cannot be named');
+    await set(ref(db, `halls/${hall.key}/city`), city);
+  }
+
   /**
-   * Founds the player's country with its town hall centred on a cell (a new
+   * Founds the player's country, called `name`, and its first city, called
+   * `city`, with its town hall centred on a cell (a new
    * one in place of a country that died out too). Rejects if the database
    * says no.
    */
-  async found(col: number, row: number, name: string, color: string, inner: string, flat?: (col: number, row: number) => boolean): Promise<void> {
+  async found(col: number, row: number, name: string, city: string, color: string, inner: string, flat?: (col: number, row: number) => boolean): Promise<void> {
     const user = this.user;
     if (!user) throw new Error('Not signed in');
     const { cx, cy, key } = claimChunk(col, row);
@@ -1226,7 +1235,7 @@ export class Game {
     }
     await update(ref(db), {
       ...changes,
-      [`halls/${key}`]: { uid: user.uid, col, row, cx, cy, at: serverTimestamp() },
+      [`halls/${key}`]: { uid: user.uid, col, row, cx, cy, at: serverTimestamp(), ...(this.citiesReady ? { city } : {}) },
       [`countries/${user.uid}`]: {
         name,
         color,
@@ -1311,6 +1320,7 @@ export class Game {
     this.anySawmillReady = false;
     this.windowsReady = false;
     this.storeysReady = false;
+    this.citiesReady = false;
     this.bindReady = false;
     this.stewardReady = false;
     this.saplingsReady = false;
@@ -1625,6 +1635,21 @@ export class Game {
           console.warn('features/mods is not available:', error);
           if (this.user === user) {
             this.anySawmillReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep the names of cities (halls/<key>/city).
+        ref(db, 'features/cities'),
+        () => {
+          this.citiesReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('features/cities is not available:', error);
+          if (this.user === user) {
+            this.citiesReady = false;
             this.emit();
           }
         },

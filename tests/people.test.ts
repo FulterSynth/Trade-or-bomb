@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { avoidBuildings, type Box, boxOf, depthIn, HALL_BOX, roomOf, SHOP_BOX, doorwayOf } from '../src/buildings';
 import { TERRITORY_R2 } from '../src/config';
-import { households, planHomes, random } from '../src/homes';
+import { planHomes } from '../src/homes';
 import { jeepAt, planJeep } from '../src/jeep';
 import {
   BASE_PEOPLE,
@@ -545,44 +545,41 @@ describe('people', () => {
     expect(doors.entries).toBeGreaterThan(0);
   });
 
-  it('plan homes for households of one, two and four: a cell a person, every shape, nearest the town hall', () => {
-    const free = new Uint8Array(ZONE_CELLS);
-    for (let dr = 2; dr <= 4; dr++) for (let dc = 3; dc <= 6; dc++) free[cellIndex(dc, dr)] = 1;
-    const shapes = new Set<string>();
-    for (let seed = 0; seed < 60; seed++) {
-      const plans = planHomes(free, 4, seed);
+  it('plan the big homes first, and smaller ones only where no bigger one fits', () => {
+    const plots = (w: number, h: number, dc: number, dr: number) => {
+      const free = new Uint8Array(ZONE_CELLS);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) free[cellIndex(dc + x, dr + y)] = 1;
+      return free;
+    };
+    const sizes = (free: Uint8Array, need: number, seed: number) => {
       const used = new Set<number>();
-      let room = 0;
-      for (const p of plans) {
+      return planHomes(free, need, seed).map((p) => {
         for (const i of footprint(p.anchor, p.w, p.h)!) {
           expect(free[i]).toBe(1);
           expect(used.has(i)).toBe(false);
           used.add(i);
         }
-        expect([1, 2, 4]).toContain(p.w * p.h);
-        room += p.w * p.h;
-        shapes.add(`${p.w}x${p.h}`);
-      }
-      expect(room).toBe(4);
-      // The plots nearest the hall go first: nothing on the far column while the near one has room.
-      expect([...used].some((i) => i % 33 === 16 + 6) && [...used].filter((i) => i % 33 === 16 + 3).length < 3).toBe(false);
-    }
-    expect(shapes).toEqual(new Set(['1x1', '2x1', '1x2', '2x2']));
-    expect(planHomes(free, 4, 7)).toEqual(planHomes(free, 4, 7));
-    // A strip one cell wide has no room for a 2 × 2 home or one standing up: households split up to fit.
-    const strip = new Uint8Array(ZONE_CELLS);
-    for (let dc = 3; dc <= 8; dc++) strip[cellIndex(dc, 4)] = 1;
+        return p.w * p.h;
+      });
+    };
     for (let seed = 0; seed < 20; seed++) {
-      const plans = planHomes(strip, 4, seed);
-      expect(plans.reduce((n, p) => n + p.w * p.h, 0)).toBe(4);
-      expect(plans.every((p) => p.h === 1)).toBe(true);
+      // Even one person gets a 2 × 2 where it fits, with beds to spare.
+      expect(sizes(plots(4, 3, 3, 2), 1, seed)).toEqual([4]);
+      // As many big ones as the ground holds, wherever it lies to the hall, then 2, then 1.
+      expect(sizes(plots(4, 4, -2, 2), 16, seed)).toEqual([4, 4, 4, 4]);
+      expect(sizes(plots(6, 4, -3, 3), 24, seed)).toEqual([4, 4, 4, 4, 4, 4]);
+      expect(sizes(plots(5, 3, 3, 2), 15, seed).filter((n) => n === 4)).toHaveLength(2);
+      expect(sizes(plots(5, 3, 3, 2), 15, seed).reduce((a, b) => a + b, 0)).toBe(15);
+      // A strip one cell wide has no room for a 2 × 2.
+      expect(sizes(plots(5, 1, 3, 4), 5, seed)).toEqual([2, 2, 1]);
     }
+    // Near the town hall.
+    expect(planHomes(plots(12, 10, -6, 2), 4, 7).every((p) => Math.floor(p.anchor / 33) - 16 <= 3)).toBe(true);
+    expect(planHomes(plots(4, 3, 3, 2), 4, 7)).toEqual(planHomes(plots(4, 3, 3, 2), 4, 7));
     // Room for two only: as many as fit.
-    const two = new Uint8Array(ZONE_CELLS);
-    two[cellIndex(3, 3)] = 1;
+    const two = plots(1, 1, 3, 3);
     two[cellIndex(9, 9)] = 1;
-    expect(planHomes(two, 4, 1).reduce((n, p) => n + p.w * p.h, 0)).toBe(2);
-    for (let seed = 0; seed < 20; seed++) expect(households(4, random(seed)).reduce((a, b) => a + b, 0)).toBe(4);
+    expect(sizes(two, 4, 1)).toEqual([1, 1]);
   });
 
   it('build at 15 seconds a cell of one builder’s work', () => {

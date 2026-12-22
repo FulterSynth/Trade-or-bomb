@@ -83,11 +83,12 @@ const admin = await signUp(ADMIN_EMAIL).then(async (u) =>
 );
 
 check('A founds a country', (await write(a, founding(a, 1000, 400))).status === 200);
+check('Nobody founds a city with a name too short', (await write(b, founding(b, 1018, 400, { hall: { city: 'К' } }))).status !== 200);
 check('A cannot found a second country', (await write(a, founding(a, 5000, 2000))).status !== 200);
 check('B cannot take the same chunk', (await write(b, founding(b, 1001, 401))).status !== 200);
 check('B cannot put a town hall on A’s land', (await write(b, founding(b, 1000 + 17, 400))).status !== 200);
 check('B cannot put it diagonally on A’s land', (await write(b, founding(b, 1000 + 12, 400 + 12))).status !== 200);
-check('B can settle right up against A, the territories touching', (await write(b, founding(b, 1000 + 18, 400))).status === 200);
+check('B can settle right up against A, the territories touching', (await write(b, founding(b, 1000 + 18, 400, { hall: { city: 'Берегове' } }))).status === 200 && (await read(b, 'halls/28_11/city')).body === 'Берегове');
 check('C cannot lie about the chunk key', (await write(c, founding(c, 3000, 900, { key: '90_20' }))).status !== 200);
 check('C cannot claim a fractional cell', (await write(c, founding(c, 3000.5, 900))).status !== 200);
 check('C cannot found with gold, which left the game', (await write(c, founding(c, 3000, 900, { country: { gold: 1000 } }))).status !== 200);
@@ -101,6 +102,11 @@ check('C cannot found far east past the last chunk column', (await write(c, foun
 check('C founds a country near the old grid edge', (await write(c, founding(c, 57600 + 100, 900))).status === 200);
 await fetch(`${DB}/.json?${NS}`, { method: 'PATCH', headers: { Authorization: 'Bearer owner' }, body: JSON.stringify({ [`halls/${Math.floor((57600 + 100) / CHUNK)}_25`]: null, [`countries/${c.uid}`]: null }) });
 check('C founds a country without an inner colour, as older clients do', (await write(c, founding(c, 3000, 900, { country: { inner: undefined } }))).status === 200);
+check('C names their city, founded before cities had names', (await write(c, { 'halls/83_25/city': 'Стародуб' })).status === 200);
+check('C cannot rename a city afterwards', (await write(c, { 'halls/83_25/city': 'Новодуб' })).status !== 200);
+check('C cannot name A’s city', (await write(c, { 'halls/27_11/city': 'Чуже' })).status !== 200);
+check('A cannot give a city a name too short or too long', (await write(a, { 'halls/27_11/city': 'К' })).status !== 200 && (await write(a, { 'halls/27_11/city': 'К'.repeat(25) })).status !== 200);
+check('Players see that city names are kept', (await read(a, 'features/cities')).status === 200);
 check('C cannot rename a country afterwards', (await write(c, { [`countries/${c.uid}/name`]: 'Інша' })).status !== 200);
 check('C cannot add gold afterwards', (await write(c, { [`countries/${c.uid}/gold`]: 5000 })).status !== 200);
 check('C cannot delete A’s hall', (await write(c, { 'halls/27_11': null })).status !== 200);
