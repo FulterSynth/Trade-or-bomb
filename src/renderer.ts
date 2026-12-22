@@ -1722,9 +1722,9 @@ export class MapRenderer {
       else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material });
       else {
         const lying = (i: number) => {
-          let n = 0;
-          while (n < STACK && view?.items[i * STACK + n]) n++;
-          return n;
+          const kinds: number[] = [];
+          for (let n = 0; n < STACK && view?.items[i * STACK + n]; n++) kinds.push(view.items[i * STACK + n]);
+          return kinds;
         };
         const ovens = ruin ? [] : ovensIn(b, hall.ovens).map((oven) => ({ x, y, bakery: b, oven, progress: view?.progress.get(b.cells[oven.k]) ?? 0, stones: lying(b.cells[oven.k]) }));
         workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos, ovens, open: this.shownBakery(hall.key, b.anchor) });
@@ -1800,7 +1800,7 @@ export class MapRenderer {
     const ghost = shown.ghost;
     if (!ghost) return;
     ctx.globalAlpha = 0.85;
-    drawOvens(ctx, [{ ...at, oven: { k: ghost.k, side: ghost.side, state: 'built' }, progress: 0, stones: 0 }], zoom, scale);
+    drawOvens(ctx, [{ ...at, oven: { k: ghost.k, side: ghost.side, state: 'built' }, progress: 0, stones: [] }], zoom, scale);
     ctx.globalAlpha = 1;
     this.drawGhost({ col: hall.col + b.dc + (ghost.k % b.w), row: hall.row + b.dr + Math.floor(ghost.k / b.w), w: 1, h: 1, valid: ghost.valid }, zoom, scale, near, Y);
     drawOvenArrow(ctx, at, ghost.k, ghost.side, zoom, scale, ghost.valid);
