@@ -1596,7 +1596,8 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
         ctx.fillRect(x, y, w, d);
         ctx.fillStyle = st?.floor ?? '#e9d6b0';
         ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
-        ctx.fillRect(x + w / 2 - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
+        // The way in, where its door is.
+        ctx.fillRect(...doorRect(x, y, w, d, side, u, wall + 2, -wall - 1, at));
         return;
       }
       if (st) materialRoof(ctx, x, y, w, d, 'x', st, u);
@@ -1725,7 +1726,6 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   const w = box.w * u;
   const d = box.h * u;
   const st = styleOfMaterial(m.material);
-  const line = Math.max(1, 0.025 * u);
   // The south side in shadow, under the roof.
   if (st) southWall(ctx, x, y, w, d, st, u);
   else {
@@ -1738,7 +1738,7 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
     return;
   }
   if (open) {
-    const wall = 0.07 * u;
+    const wall = 0.06 * u;
     ctx.fillStyle = st?.wall ?? (mill ? '#8f8c83' : '#a84a30');
     ctx.fillRect(x, y, w, d);
     ctx.fillStyle = st?.floor ?? (mill ? '#e9e1cf' : '#efe2c8');
@@ -1760,28 +1760,25 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
     ctx.stroke();
   }
   // The door, where it was put along its wall (the middle unless moved), kept off the corners.
-  const dw = 0.34 * u;
-  const dt = 0.1 * u;
-  const along = doorAlong(m.w, m.h, door, m.doorPos) * u;
-  const ax = Math.max(x + dw / 2, Math.min(x + w - dw / 2, m.x + along));
-  const ay = Math.max(y + dw / 2, Math.min(y + d - dw / 2, m.y + along));
-  const [dx, dy, ww, hh] =
-    door === 0
-      ? [ax - dw / 2, y - dt, dw, dt]
-      : door === 2
-        ? [ax - dw / 2, y + d, dw, dt]
-        : door === 1
-          ? [x + w, ay - dw / 2, dt, dw]
-          : [x - dt, ay - dw / 2, dt, dw];
-  ctx.fillStyle = mill ? '#4f3a2b' : '#5c3b22';
+  const at = (door % 2 ? m.y : m.x) + doorAlong(m.w, m.h, door, m.doorPos) * u;
+  if (open) {
+    // The roof off: a way in through the wall, as in a farm, a sawmill or a home.
+    const wall = 0.06 * u;
+    ctx.fillStyle = st?.floor ?? (mill ? '#e9e1cf' : '#efe2c8');
+    ctx.fillRect(...doorRect(x, y, w, d, door, u, wall + 2, -wall - 1, at));
+    return;
+  }
+  const [dx, dy, ww, hh] = doorRect(x, y, w, d, door, u, undefined, undefined, at);
+  ctx.fillStyle = st ? st.wall : mill ? '#4f3a2b' : '#5c3b22';
   ctx.fillRect(dx, dy, ww, hh);
-  ctx.strokeStyle = '#f4efe6';
-  ctx.lineWidth = line;
+  ctx.strokeStyle = st ? 'rgba(0, 0, 0, 0.45)' : '#f4efe6';
+  ctx.lineWidth = Math.max(1, 0.025 * u);
   ctx.strokeRect(dx, dy, ww, hh);
-  if (!mill && !open) {
+  if (!mill) {
     // A loaf hung over the door.
     const crust = new Path2D();
     const cuts = new Path2D();
+    const [ax, ay] = [dx + ww / 2, dy + hh / 2];
     const lx = door === 1 ? x + w - 0.2 * u : door === 3 ? x + 0.2 * u : ax;
     const ly = door === 0 ? y + 0.2 * u : door === 2 ? y + d - 0.2 * u : ay;
     loaf(crust, cuts, lx, ly, door % 2 ? 0 : 1, door % 2 ? 1 : 0, 1.2 * u);
@@ -2020,16 +2017,21 @@ export interface FieldSpot {
   units?: number;
   /** Plants on a sown bed (up to nine). */
   plants?: number;
-  /** What makes it look a little different from the beds beside it (see cellHash). */
-  seed?: number;
 }
 
-/** Wheat as it grows: shoots, young green, tall and yellowing; and ripe, golden: its colour, the lighter blob on top, and its size. In the colours of the trees and the wild wheat (see forest.ts). */
+/** Wheat, cut or standing: fill, edge, and the detail on it. */
+const WHEAT_LOOK = { fill: '#e8c35a', edge: '#a8842c', detail: '#9a6f1e' };
+
+/**
+ * Wheat as it grows, each stage nearer to the sheaf it is cut into (see
+ * drawItems): a green sprout, green stalks, tall and yellowing with its ears
+ * out, and ripe, in the sheaf's own colours. `tall` is its height in cells.
+ */
 const WHEAT_STAGES = [
-  { color: '#86c467', light: '#a9d98a', size: 0.5 },
-  { color: '#5b9e47', light: '#86c467', size: 0.86 },
-  { color: '#93b852', light: '#bcd577', size: 1 },
-  { color: '#e0b440', light: '#f6dc85', size: 1 },
+  { color: '#86c467', edge: '#4a7f38', detail: '#4a7f38', tall: 0.12 },
+  { color: '#7fb850', edge: '#4a7a30', detail: '#4a7a30', tall: 0.18 },
+  { color: '#c3c25a', edge: '#7f8a34', detail: '#7f8a34', tall: 0.24 },
+  { color: WHEAT_LOOK.fill, edge: WHEAT_LOOK.edge, detail: WHEAT_LOOK.detail, tall: 0.265 },
 ];
 /** The shade plants cast, as the trees' (see forest.ts). */
 const PLANT_SHADE = 'rgba(28, 20, 12, 0.24)';
@@ -2057,39 +2059,31 @@ export function plantSpots(f: FieldSpot): [number, number, number][] {
   return Array.from({ length: total }, (_, i) => [ROWS[i % 3], ROWS[Math.floor(i / 3)], k] as [number, number, number]);
 }
 
-/** One wheat plant seen from above, `r` across half: a round shoot, then a little round crown like the trees', then a pointed golden tuft of ears. */
-function wheat(body: Path2D, light: Path2D, x: number, y: number, r: number, k: number, seed: number): void {
-  const dot = (path: Path2D, cx: number, cy: number, cr: number) => {
-    path.moveTo(cx + cr, cy);
-    path.arc(cx, cy, cr, 0, Math.PI * 2);
-  };
-  const turn = ((seed % 13) / 13) * Math.PI * 2;
-  if (!k) {
-    dot(body, x, y, r);
-    dot(light, x - 0.25 * r, y - 0.28 * r, 0.45 * r);
-    return;
+/**
+ * One wheat plant standing on its bed, its middle at (x, y): the sheaf it
+ * will be cut into (see drawItems), upright, not yet bound, and still
+ * growing out of two green leaves. A sprout is those leaves alone; the ears
+ * come out once it is tall.
+ */
+function wheat(body: Path2D, detail: Path2D, leaves: Path2D, x: number, y: number, u: number, k: number): void {
+  const tall = WHEAT_STAGES[k].tall * u;
+  const foot = y + tall / 2;
+  const blade = (k ? 0.11 : 0.13) * u;
+  for (const lean of k ? [-0.95, 0.95] : [-0.6, 0.6]) {
+    const [ux, uy] = [Math.sin(lean), -Math.cos(lean)];
+    capsule(leaves, x + (ux * blade) / 2, foot + (uy * blade) / 2 - 0.01 * u, ux, uy, blade, 0.05 * u);
   }
-  if (k < 3) {
-    dot(body, x, y, 0.72 * r);
-    for (let i = 0; i < 6; i++) {
-      const a = turn + (i / 6) * Math.PI * 2;
-      dot(body, x + Math.cos(a) * 0.6 * r, y + Math.sin(a) * 0.6 * r, 0.4 * r);
-    }
-    dot(light, x - 0.2 * r, y - 0.24 * r, 0.42 * r);
-    return;
+  if (!k) return;
+  const wide = 0.13 * u;
+  capsule(body, x, y, 0, -1, tall, wide);
+  // Loose stalks, where the cut sheaf has its band.
+  for (const side of [-0.18, 0.18]) detail.rect(x + side * wide - 0.007 * u, foot - 0.55 * tall, 0.014 * u, 0.4 * tall);
+  if (k < 2) return;
+  for (const side of [-0.32, 0, 0.32]) {
+    const [ex, ey] = [x + side * wide, foot - tall + (side ? 0.05 : 0.036) * u];
+    detail.moveTo(ex + 0.019 * u, ey);
+    detail.arc(ex, ey, 0.019 * u, 0, Math.PI * 2);
   }
-  // A tuft of ears, pointed all round as a fir is, with a lighter one on top.
-  const tuft = (path: Path2D, cx: number, cy: number, out: number, at: number) => {
-    for (let i = 0; i < 16; i++) {
-      const a = at + (i / 16) * Math.PI * 2;
-      const d = i % 2 ? 0.55 * out : out;
-      if (i) path.lineTo(cx + Math.cos(a) * d, cy + Math.sin(a) * d);
-      else path.moveTo(cx + Math.cos(a) * d, cy + Math.sin(a) * d);
-    }
-    path.closePath();
-  };
-  tuft(body, x, y, 1.08 * r, turn);
-  tuft(light, x - 0.08 * r, y - 0.1 * r, 0.6 * r, turn + 0.2);
 }
 
 /** The outline of cells side by side taken as one patch, `inset` in from its outer sides, its outer corners rounded by `r`: added to `fill` as areas and to `edge` as lines. */
@@ -2140,9 +2134,9 @@ function patch(fill: Path2D, edge: Path2D, cells: FieldSpot[], u: number, inset:
  * the buildings. Marked ones are a dashed frame, as anything planned. Tilled
  * ones are a plain block of soil, darker along its south side, with thin
  * furrows that run on through the beds beside; those marked to sow have a
- * pale seed in each place; sown ones grow a plant a seed, little round
- * crowns like the trees', golden once ripe, stubble left where they were
- * cut. A field being tilled is dug over from west to east, one being sown
+ * pale seed in each place; sown ones grow a plant a seed, the
+ * sheaf it will give standing uncut, golden once ripe, stubble left where
+ * they were cut. A field being tilled is dug over from west to east, one being sown
  * sprouts, as the work goes on.
  */
 export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], cell: number, scale: number, flatPlants = true): void {
@@ -2231,7 +2225,8 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   const stubble = new Path2D();
   const toSow = beds.filter((f) => f.stage === TO_SOW);
   const bodies = WHEAT_STAGES.map(() => new Path2D());
-  const lights = WHEAT_STAGES.map(() => new Path2D());
+  const ears = WHEAT_STAGES.map(() => new Path2D());
+  const leaves = new Path2D();
   const shades = new Path2D();
   for (const f of toSow) for (const px of ROWS) for (const py of ROWS) {
     const [x, y] = [f.x + px * u, f.y + py * u];
@@ -2244,20 +2239,19 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   if (flatPlants) {
     for (const f of beds) {
       const spots = plantSpots(f);
-      const seed = f.seed ?? 0;
-      spots.forEach(([px, py, k], i) => {
-        const r = Math.max(1.1 * scale, 0.155 * u) * WHEAT_STAGES[k].size;
+      for (const [px, py, k] of spots) {
         const x = f.x + px * u;
         const y = f.y + py * u;
+        const tall = WHEAT_STAGES[k].tall * u;
         if (!close) {
-          bodies[k].moveTo(x + 0.8 * r, y);
-          bodies[k].arc(x, y, 0.8 * r, 0, Math.PI * 2);
-          return;
+          bodies[k].rect(x - 0.07 * u, y - tall / 2, 0.14 * u, tall);
+          continue;
         }
-        shades.moveTo(x + 0.14 * r + 0.95 * r, y + 0.2 * r);
-        shades.arc(x + 0.14 * r, y + 0.2 * r, 0.95 * r, 0, Math.PI * 2);
-        wheat(bodies[k], lights[k], x, y, r, k, (seed >>> i) % 97);
-      });
+        const wide = 0.09 * u;
+        shades.moveTo(x + 0.02 * u + wide, y + tall / 2);
+        shades.ellipse(x + 0.02 * u, y + tall / 2, wide, 0.035 * u, 0, 0, Math.PI * 2);
+        wheat(bodies[k], ears[k], leaves, x, y, u, k);
+      }
       // Stubble where ripe wheat was cut.
       if (close && f.stage === SOWN && (f.units ?? 0) > 0) {
         for (let i = spots.length; i < Math.min(9, Math.max(1, f.plants ?? 1)); i++) {
@@ -2274,11 +2268,21 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   ctx.fill(stubble);
   ctx.fillStyle = PLANT_SHADE;
   ctx.fill(shades);
+  // The outlines go under, so that they run round a plant and not through it.
+  ctx.lineWidth = 2 * Math.max(0.6, 0.014 * u);
+  ctx.strokeStyle = WHEAT_STAGES[0].edge;
+  ctx.stroke(leaves);
+  ctx.fillStyle = WHEAT_STAGES[0].color;
+  ctx.fill(leaves);
   WHEAT_STAGES.forEach((stage, k) => {
+    if (close) {
+      ctx.strokeStyle = stage.edge;
+      ctx.stroke(bodies[k]);
+    }
     ctx.fillStyle = stage.color;
     ctx.fill(bodies[k]);
-    ctx.fillStyle = stage.light;
-    ctx.fill(lights[k]);
+    ctx.fillStyle = stage.detail;
+    ctx.fill(ears[k]);
   });
 }
 
@@ -2471,7 +2475,6 @@ export const PILE_SIZE = 0.74;
 /** Colours of things: oak logs, seed, sheaves of wheat, stone, fir logs, palm logs (fill, edge, and the detail on them). */
 const LOG_LOOK = { fill: '#8a5a34', edge: '#5c3b22', detail: '#e7c48d' };
 const SEED_LOOK = { fill: '#d8b765', edge: '#8a6526', detail: '#f3e2a6' };
-const WHEAT_LOOK = { fill: '#e8c35a', edge: '#a8842c', detail: '#9a6f1e' };
 const STONE_LOOK = { fill: '#b3aea6', edge: '#625d57', detail: '#dcd7ce' };
 /** A block of sandstone: yellowish, as the desert's boulders. */
 const SANDSTONE_LOOK = { fill: '#d4b27c', edge: '#7c5d34', detail: '#ecd6a8' };
