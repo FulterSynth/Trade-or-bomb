@@ -131,6 +131,8 @@ export class Stock {
   readonly kept = new Uint8Array(ZONE_CELLS);
   /** Per cell of a building site: the kind of thing its builders bring there, WOOD for a log of any wood (0: not a site's cell). */
   readonly want = new Uint8Array(ZONE_CELLS);
+  /** How many of those the cell takes (SITE_THINGS, but for a site that says otherwise: see SitePlan.each). */
+  private readonly wants = new Uint8Array(ZONE_CELLS).fill(SITE_THINGS);
   /** The ground as the zones make it, building sites aside. */
   private bare = new Uint8Array(ZONE_CELLS);
 
@@ -168,7 +170,7 @@ export class Stock {
    * builders; cells that were a site's and are no more go back to what the
    * zones make of them.
    */
-  laySites(sites: Iterable<{ cells: number[]; need: number[] }>): void {
+  laySites(sites: Iterable<{ cells: number[]; need: number[]; each?: number }>): void {
     for (let i = 0; i < ZONE_CELLS; i++) {
       if (!this.want[i]) continue;
       this.want[i] = 0;
@@ -181,6 +183,7 @@ export class Stock {
         if (!kind || i === undefined || i < 0) return;
         const was = this.ground[i];
         this.want[i] = kind;
+        this.wants[i] = site.each ?? SITE_THINGS;
         this.ground[i] = SITE_GROUND;
         // What lies there already is laid out in the middle.
         if (was !== SITE_GROUND) for (let n = 0; n < this.counts[i]; n++) this.placeNew(i, n, NaN, NaN);
@@ -191,31 +194,31 @@ export class Stock {
 
   /** Whether a building site's cell has the thing its builders bring there (true for any other cell). */
   stocked(i: number): boolean {
-    return !this.want[i] || this.amount(i, this.want[i]) >= SITE_THINGS;
+    return !this.want[i] || this.amount(i, this.want[i]) >= this.wants[i];
   }
 
   /** Whether a building site's cell still waits for its thing with nobody bringing it, and nothing else lying in its way. */
   waiting(i: number): boolean {
-    return !!this.want[i] && !this.incoming[i] && !this.counts[i];
+    return !!this.want[i] && this.counts[i] + this.incoming[i] < this.wants[i] && this.amount(i, this.want[i]) === this.counts[i];
   }
 
   /** Things on a cell that do not belong there: all of them, but on a building site's cell the one brought for it. */
   extra(i: number): number {
     const has = this.counts[i];
-    if (has && this.ground[i] === SITE_GROUND && this.amount(i, this.want[i]) > 0) return Math.max(0, has - SITE_THINGS);
+    if (has && this.ground[i] === SITE_GROUND && this.amount(i, this.want[i]) > 0) return has - Math.min(this.wants[i], this.amount(i, this.want[i]));
     return has;
   }
 
   /** The kind of a thing on a cell that does not belong there and nobody has come for (see extra), the last put there first; 0 when there is none. */
   extraKind(i: number): number {
     const has = this.counts[i];
-    // On a building site's cell, the first thing it takes stays.
-    let keep = -1;
-    if (this.ground[i] === SITE_GROUND) for (let k = 0; k < has && keep < 0; k++) if (accepts(this.want[i], this.lying[i * STACK + k])) keep = k;
+    // On a building site's cell, the first things it takes stay.
+    const keep: number[] = [];
+    if (this.ground[i] === SITE_GROUND) for (let k = 0; k < has && keep.length < this.wants[i]; k++) if (accepts(this.want[i], this.lying[i * STACK + k])) keep.push(k);
     for (let k = has - 1; k >= 0; k--) {
-      if (k === keep) continue;
+      if (keep.includes(k)) continue;
       const kind = this.lying[i * STACK + k];
-      const kept = keep >= 0 && this.lying[i * STACK + keep] === kind ? 1 : 0;
+      const kept = keep.filter((n) => this.lying[i * STACK + n] === kind).length;
       if (this.amount(i, kind) - kept - this.outBy[i * KINDS + kind] > 0) return kind;
     }
     return 0;
@@ -243,6 +246,12 @@ export class Stock {
   /** Whether things of different kinds may lie together on a cell: a warehouse's, once the server keeps such cells. */
   private shares(i: number): boolean {
     return this.mixing && this.ground[i] === STORE_GROUND;
+  }
+
+  /** Whether one more thing of `kind` can lie with what is on a cell that does not share: all of it of that kind or, on a building site's, all of it what is built of (stone with sandstone). */
+  private mixes(i: number, kind: number): boolean {
+    const want = this.ground[i] === SITE_GROUND && accepts(this.want[i], kind) ? this.want[i] : kind;
+    return this.amount(i, want) === this.counts[i];
   }
 
   /** Whether everything on a cell (and on its way there) is of `kind`, so one more of it would not make it a cell of several kinds. */
@@ -703,8 +712,8 @@ export class Stock {
     const has = this.counts[i];
     const left = this.cap(i) - has - this.incoming[i];
     if (this.shares(i)) return left > 0 ? Math.min(left, this.moreOf(this.storeId[i], kind)) : 0;
+    if (this.ground[i] === SITE_GROUND) return accepts(this.want[i], kind) && this.mixes(i, kind) ? Math.max(0, this.wants[i] - has - this.incoming[i]) : 0;
     if (!this.onlyOf(i, kind)) return 0;
-    if (this.ground[i] === SITE_GROUND) return accepts(this.want[i], kind) ? Math.max(0, SITE_THINGS - has - this.incoming[i]) : 0;
     if (!has && !this.incoming[i] && this.ground[i] === STORE_GROUND && !this.opens(i, kind)) return 0;
     return Math.max(0, left);
   }
@@ -713,9 +722,9 @@ export class Stock {
   fits(i: number, kind: number, held: boolean): boolean {
     if (!this.ground[i]) return false;
     const has = this.counts[i];
-    if (has && !this.shares(i) && this.amount(i, kind) !== has) return false;
-    // A building site's cell takes only the one thing it waits for.
-    const room = this.ground[i] !== SITE_GROUND ? this.cap(i) : accepts(this.want[i], kind) ? SITE_THINGS : 0;
+    if (has && !this.shares(i) && !this.mixes(i, kind)) return false;
+    // A building site's cell takes only what it waits for.
+    const room = this.ground[i] !== SITE_GROUND ? this.cap(i) : accepts(this.want[i], kind) ? this.wants[i] : 0;
     return has + this.incoming[i] - (held ? 1 : 0) < room;
   }
 
@@ -750,7 +759,7 @@ export class Stock {
   /** Puts one thing of `kind` down on a cell, near (x, y) if given; false when it does not fit there. */
   put(i: number, kind: number, x = NaN, y = NaN): boolean {
     const has = this.counts[i];
-    if (has >= this.cap(i) || kind <= 0 || (has && !this.shares(i) && this.amount(i, kind) !== has)) return false;
+    if (has >= this.cap(i) || kind <= 0 || (has && !this.shares(i) && !this.mixes(i, kind))) return false;
     const at = i * STACK;
     if (this.ground[i] === STORE_GROUND) {
       // In its row, with the others of its kind.

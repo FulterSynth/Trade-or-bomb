@@ -2,6 +2,7 @@ import { TERRITORY_R2 } from './config';
 import { KNOWN_ITEMS, STORE_STACK } from './items';
 import { cellAt, cellIndex } from './routes';
 import { readWindows } from './windows';
+import { readOvens } from './ovens';
 import { readStoreys } from './storeys';
 import { WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
@@ -63,14 +64,18 @@ export interface StoreData {
    * see storeys.ts).
    */
   storeys?: Map<number, string>;
+  /** The ovens of each bakery with any, built or to be (by its north-west cell; stores/.../v/a<cell>, see ovens.ts). */
+  ovens?: Map<number, string>;
   /** Whether what players once built in and round working buildings (OLD_PARTS) is still stored: nothing reads it, and it goes with the next change. */
   old?: boolean;
+  /** The entries of that kept where ovens are now (stores/.../v), by their keys: they go with it. */
+  oldMods?: string[];
 }
 
-/** Where stores/<uid>/<hall key>/ kept what was built in and round working buildings, before those had just workers. */
-export const OLD_PARTS = ['w', 'o', 'x', 'v'] as const;
+/** Where stores/<uid>/<hall key>/ kept what was built in and round working buildings, before those had just workers (and, among the ovens, StoreData.oldMods). */
+export const OLD_PARTS = ['w', 'o', 'x'] as const;
 
-export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), doors: new Map(), fields: new Map(), windows: new Map(), storeys: new Map() };
+export const NO_STORES: StoreData = { cells: null, quotas: new Map(), binds: new Map(), doors: new Map(), fields: new Map(), windows: new Map(), storeys: new Map(), ovens: new Map() };
 
 /** The furthest a door can be along a side, in half cells (the middle of the third cell of a 3-cell side). */
 export const MAX_DOOR_POS = 5;
@@ -391,7 +396,7 @@ const charId = (c: number) => (c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 122
 /** What the database holds for a hall's warehouses, read; anything not of the right form reads as nothing. */
 export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
-  const v = value as { cells?: unknown; q?: unknown; b?: unknown; d?: unknown; f?: unknown; g?: unknown; e?: unknown };
+  const v = value as { cells?: unknown; q?: unknown; b?: unknown; d?: unknown; f?: unknown; g?: unknown; e?: unknown; v?: unknown };
   let cells: Uint8Array | null = null;
   if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
     cells = new Uint8Array(ZONE_CELLS);
@@ -467,8 +472,18 @@ export function decodeStores(value: unknown): StoreData {
       storeys.set(anchor, read);
     }
   }
-  const old = OLD_PARTS.some((k) => (value as Record<string, unknown>)[k] !== undefined);
-  return { cells, quotas, binds, doors, fields, windows, storeys, ...(old ? { old } : {}) };
+  const ovens = new Map<number, string>();
+  const oldMods: string[] = [];
+  if (v.v && typeof v.v === 'object') {
+    for (const [key, text] of Object.entries(v.v as Record<string, unknown>)) {
+      const anchor = /^a(0|[1-9][0-9]*)$/.test(key) ? Number(key.slice(1)) : -1;
+      const read = readOvens(text);
+      if (!read) oldMods.push(key);
+      else if (anchor >= 0 && anchor < ZONE_CELLS) ovens.set(anchor, read);
+    }
+  }
+  const old = oldMods.length > 0 || OLD_PARTS.some((k) => (value as Record<string, unknown>)[k] !== undefined);
+  return { cells, quotas, binds, doors, fields, windows, storeys, ovens, ...(old ? { old } : {}), ...(oldMods.length ? { oldMods } : {}) };
 }
 
 export function encodeStoreCells(ids: Uint8Array): string {

@@ -1861,6 +1861,62 @@ div.post.post-note:hover {
   gap: 8px;
 }
 
+/* «Будувати» in a working building's window: the main thing to do there. */
+.build-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  font-size: 17px;
+}
+
+.build-button span {
+  display: inline-flex;
+}
+
+/* Something to build in it: a picture, its name and what it takes. */
+.build-pick {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ui-solid);
+  box-shadow: inset 0 0 0 2px var(--ui-border);
+  color: var(--ui-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.build-pick:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 2px #1f9d43;
+}
+
+.build-pick:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.oven-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.oven-row .place-text {
+  flex: 1;
+}
+
+.oven-side {
+  color: #1f9d43;
+  font-weight: 900;
+}
+
 /* Bound workplaces listed inside a warehouse window, each with a quick unlink button. */
 .bound-chips {
   display: flex;

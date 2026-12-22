@@ -50,6 +50,7 @@ import {
 } from './folk';
 import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
+import { BAKERS_AN_OVEN, bakingOvens, encodeOvens, ovensIn } from './ovens';
 import { encodeStoreys, storeysOf } from './storeys';
 import { isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
@@ -180,7 +181,7 @@ export interface Away {
   wild?: Uint8Array;
   /** Per cell of the hall's reach: 1 where the wild plants are potatoes (see trees.ts wildPotato). */
   potato?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number>; storeys?: Map<number, string> };
+  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number>; storeys?: Map<number, string>; ovens?: Map<number, string> };
   gather?: Uint8Array | null;
   loot?: Loot | null;
   ways?: AwayWays | null;
@@ -230,6 +231,8 @@ export interface CaughtUp {
   zoneEdits?: { index: number; from: number; to: number }[];
   /** The storeys of homes, when builders put more on any or took some off while nobody watched (see storeys.ts): all of them, in the database's form, by home. */
   storeys?: Map<number, string>;
+  /** The ovens builders built or took apart while nobody watched (see ovens.ts), in order: their bakery, and their cell in it. */
+  ovens?: { anchor: number; k: number; built: boolean }[];
   gather: GatherGrid | null;
   grove: Grove | null;
   dug: Uint8Array | null;
@@ -422,7 +425,7 @@ type AgentTask =
   | { kind: 'farm_sow'; farm: number; field: number; source: number; wild: boolean }
   | { kind: 'saw_chop'; mill: number; tree: number; to: number; wood: number; wild: boolean }
   | { kind: 'saw_plant'; mill: number; spot: number; source: number; dig: boolean; sapling: number }
-  | { kind: 'workshop'; shop: number; shopKind: Workshop; to: number; input: number; output: number }
+  | { kind: 'workshop'; shop: number; shopKind: Workshop; to: number; input: number; output: number; bake?: { oven: number; from: number; until: number } }
   | { kind: 'gather'; cell: number; gatherKind: number; to: number; thing: number };
 
 interface Agent {
@@ -805,6 +808,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   // Storeys of homes, as builders put more on them.
   const storeys = new Map(away.stores?.storeys ?? []);
   let storeysChanged = false;
+  // Ovens of bakeries, as builders build them, and until when each is baked in (by bakery, then by its cell in it).
+  const ovens = new Map(away.stores?.ovens ?? []);
+  const ovensDone: NonNullable<CaughtUp['ovens']> = [];
+  const ovenBusy = new Map<number, Map<number, number>>();
   let plannedFor = living;
 
   // Individual agents & event heap.
@@ -829,7 +836,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const going = sites
       .filter((s) => s.kind === 'home' && (built.has(keyOfSite(s)) || s.need.some((kind, k) => kind > 0 && stock.amount(s.cells[k], kind) > 0)))
       .map((s) => ({ ...s, progress: (built.get(keyOfSite(s)) ?? 0) / s.seconds }));
-    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, doomed, storeys);
+    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, doomed, storeys, ovens);
     stock.laySites(sites);
     sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door));
     siteByKey.clear();
@@ -977,6 +984,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         case 'site_tree':
           dec(busyTrees, task.cell);
           break;
+        case 'workshop': {
+          // The oven they were to bake in is free again, unless another waits for it after them.
+          const busy = task.bake && ovenBusy.get(task.shop);
+          if (busy && busy.get(task.bake!.oven) === task.bake!.until) busy.set(task.bake!.oven, task.bake!.from);
+          break;
+        }
         case 'site_bring':
           busySiteNeed.delete(task.cell);
           break;
@@ -1073,14 +1086,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         // Flour, raw fish and potatoes all go into the oven.
         let room = false;
         let hasFlour = false;
+        const baking = bakingOvens(ovensIn(b, ovens)).length;
         for (const [input, output] of WORKSHOP_RECIPES.bakery) {
           if (!(counts[input] > 0 && stock.freeCount(input, (i) => !stock.fromInput(b, i)) > 0)) continue;
           hasFlour = true;
           if (yardSpot(b, output) >= 0) room = true;
         }
         if (!hasFlour) room = yardSpot(b, BREAD) >= 0;
-        const active = room && hasFlour;
-        workplaces.push({ anchor: b.anchor, kind: 'bakery', active, yardFull: !room, urgency: hasFlour ? 3 : 0, slots: MAX_SLOTS });
+        const active = room && hasFlour && baking > 0;
+        workplaces.push({ anchor: b.anchor, kind: 'bakery', active, yardFull: !room && baking > 0, urgency: hasFlour ? 3 : 0, slots: Math.min(MAX_SLOTS, baking * BAKERS_AN_OVEN) });
       } else if (b.kind === 'mill') {
         const room = yardSpot(b, FLOUR) >= 0;
         const hasWheat = counts[WHEAT] > 0 && stock.freeCount(WHEAT, (i) => !stock.fromInput(b, i)) > 0;
@@ -1125,7 +1139,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         }
       }
       if (!hasTreeOrExtra && missing) continue;
-      if (s.kind === 'farm' || s.kind === 'mill' || s.kind === 'bakery' || s.kind === 'port') foodSites++;
+      if (s.kind === 'farm' || s.kind === 'mill' || s.kind === 'bakery' || s.kind === 'port' || s.kind === 'oven') foodSites++;
       else if (s.kind === 'home') homeSites++;
       else otherSites++;
     }
@@ -1462,6 +1476,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       const b = a.post >= 0 ? buildingsByAnchor.get(a.post) : undefined;
       if (b && isWorkshop(b.kind)) {
         const input = WORKSHOP_INPUT[b.kind];
+        // A bakery bakes in its ovens, a thing in each at a time.
+        const baking = b.kind === 'bakery' ? bakingOvens(ovensIn(b, ovens)) : null;
+        if (baking && agents.filter((q) => q.task?.kind === 'workshop' && q.task.shop === b.anchor).length >= baking.length * BAKERS_AN_OVEN) return false;
         let output: number = WORKSHOP_OUTPUT[b.kind];
         let to = -1;
         let from = -1;
@@ -1502,6 +1519,18 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           ? walk(a.cell, from) + HANDLE + walk(from, b.anchor) + walk(b.anchor, to) + HANDLE
           : walk(a.cell, b.anchor) + walk(b.anchor, to) + HANDLE;
         a.nextAt = now + work + travel;
+        if (baking && a.task.kind === 'workshop') {
+          // Baked once they are there and the oven free soonest is.
+          let busy = ovenBusy.get(b.anchor);
+          if (!busy) ovenBusy.set(b.anchor, (busy = new Map()));
+          const free = (k: number) => busy.get(k) ?? 0;
+          const oven = baking.reduce((best, o) => (free(o.k) < free(best.k) ? o : best)).k;
+          const back = walk(b.anchor, to) + HANDLE;
+          const from = Math.max(a.nextAt - work - back, free(oven));
+          a.task.bake = { oven, from, until: from + work };
+          busy.set(oven, from + work);
+          a.nextAt = from + work + back;
+        }
         heap.update(a);
         return true;
       }
@@ -1791,8 +1820,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         }
         const logs: number[] = [];
         site.need.forEach((kind, k) => {
-          const has = kind ? takeItem(site.cells[k], kind) : 0;
-          if (has) logs.push(has);
+          for (let n = 0; n < (site.each ?? 1); n++) {
+            const has = kind ? takeItem(site.cells[k], kind) : 0;
+            if (has) logs.push(has);
+          }
         });
         for (const c of siteChanges(zones, site, away.woodAt ? woodOfLogs(logs) : 0)) {
           zones[c.index] = c.to;
@@ -1821,7 +1852,23 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
             storeys.delete(site.anchor);
           }
         }
-        if (!site.floor) changed.zones = true;
+        // The stones of ovens taken apart, or pulled down with their bakery.
+        for (const kind of site.extra ?? []) {
+          const [x, y] = middle(site.anchor);
+          const to = dropSpot(x, y, kind);
+          if (to >= 0) putItem(to, kind);
+        }
+        if (site.kind === 'unbuild') ovens.delete(site.anchor);
+        const shop = site.shop === undefined ? undefined : buildingsByAnchor.get(site.shop);
+        if (shop) {
+          const k = shop.cells.indexOf(site.anchor);
+          const now = ovensIn(shop, ovens).flatMap((o) => (o.k !== k ? [o] : site.kind === 'oven' ? [{ ...o, state: 'built' as const }] : []));
+          const text = encodeOvens(now, shop.cells.length);
+          if (text) ovens.set(shop.anchor, text);
+          else ovens.delete(shop.anchor);
+          ovensDone.push({ anchor: shop.anchor, k, built: site.kind === 'oven' });
+        }
+        if (!site.floor && !shop) changed.zones = true;
         built.delete(task.siteKey);
         if (site.kind === 'home') report.homesBuilt++;
         else if (site.kind === 'road') report.roadsBuilt++;
@@ -2264,6 +2311,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     fell,
     changed,
     ...(storeysChanged ? { storeys } : {}),
+    ...(ovensDone.length ? { ovens: ovensDone } : {}),
     seconds: finalSeconds,
     away: total,
     report,

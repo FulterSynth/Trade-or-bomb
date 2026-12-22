@@ -1,0 +1,189 @@
+import { doorAlong, doorwayOf, type Footprint, type Point } from './buildings';
+
+// Ovens of a bakery. A bakery is built empty and bakes nothing until its
+// player has an oven built in it («Будувати» in its window): one takes a
+// cell of the bakery and is built by the builders of OVEN_STONES stones.
+// One of its four sides is its working side, where a single baker stands on
+// the cell in front of it; so a bakery bakes as many things at once as it
+// has ovens, however many work there, and that cell stays free, as does the
+// way to it from the door. In a bakery of a single cell the oven stands at
+// the back, facing the door, and its baker just inside that.
+//
+// Kept in stores/<uid>/<hall>/v/a<anchor>: 'p', then a character for each
+// cell of the bakery, row by row: '0' none, '1'-'4' one to be built facing
+// north, east, south or west, '5'-'8' one built, '9'-'c' one to be taken
+// apart. (What was built in working buildings before is still kept there
+// for some, in texts that never start with 'p'.)
+
+/** The stones an oven is built of. */
+export const OVEN_STONES = 2;
+/** Bakers with work in hand per oven: one at it, and one bringing the next thing to bake. */
+export const BAKERS_AN_OVEN = 2;
+
+/** 'plan': to be built; 'down': built, to be taken apart (nobody bakes at it any more). */
+export type OvenState = 'plan' | 'built' | 'down';
+
+/** An oven: the cell of its bakery it stands on (row × width + column), its working side (0 north, 1 east, 2 south, 3 west), and how it stands. */
+export interface Oven {
+  k: number;
+  side: number;
+  state: OvenState;
+}
+
+/** A bakery as these need it. */
+export type Bakery = Pick<Footprint, 'dc' | 'dr' | 'w' | 'h' | 'door' | 'doorPos'>;
+
+const STATES: OvenState[] = ['plan', 'built', 'down'];
+const STEP: readonly Point[] = [
+  [0, -1],
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+];
+
+/** The ovens as the database keeps them, or null when the text is not that. */
+export function readOvens(text: unknown): string | null {
+  return typeof text === 'string' && /^p[0-9a-c]{1,9}$/.test(text) ? text : null;
+}
+
+/** The ovens a kept text tells of, for a bakery of `cells` cells. */
+export function decodeOvens(text: string | null | undefined, cells: number): Oven[] {
+  const out: Oven[] = [];
+  if (!text) return out;
+  for (let k = 0; k < cells && k + 1 < text.length; k++) {
+    const v = parseInt(text[k + 1], 13);
+    if (v > 0) out.push({ k, side: (v - 1) % 4, state: STATES[Math.floor((v - 1) / 4)] });
+  }
+  return out;
+}
+
+/** The text kept for the ovens of a bakery of `cells` cells, null for none. */
+export function encodeOvens(ovens: readonly Oven[], cells: number): string | null {
+  if (!ovens.length) return null;
+  const chars = new Array<string>(cells).fill('0');
+  for (const o of ovens) chars[o.k] = (1 + o.side + 4 * STATES.indexOf(o.state)).toString(13);
+  return `p${chars.join('')}`;
+}
+
+/** The ovens of a building: those of a bakery that stands, none of any other. */
+export function ovensIn(b: { kind: string; anchor: number; w: number; h: number; planned?: boolean }, kept: ReadonlyMap<number, string> | null | undefined): Oven[] {
+  return b.kind === 'bakery' && !b.planned ? decodeOvens(kept?.get(b.anchor), b.w * b.h) : [];
+}
+
+/** The ovens bread can be baked in. */
+export const bakingOvens = (ovens: readonly Oven[]): Oven[] => ovens.filter((o) => o.state === 'built');
+
+/** The cell of its bakery in front of an oven's working side, where its baker stands; -1 when that is outside. */
+export function frontCell(b: Bakery, k: number, side: number): number {
+  const c = (k % b.w) + STEP[side][0];
+  const r = Math.floor(k / b.w) + STEP[side][1];
+  return c < 0 || r < 0 || c >= b.w || r >= b.h ? -1 : r * b.w + c;
+}
+
+/** The cells of a building right inside its door: one, or two where the door is between them. */
+export function entryCells(b: Bakery): number[] {
+  const door = b.door ?? 2;
+  const at = doorAlong(b.w, b.h, door, b.doorPos);
+  const along = Number.isInteger(at) ? [at - 1, at] : [Math.floor(at)];
+  return along.map((t) => (door === 0 ? t : door === 2 ? (b.h - 1) * b.w + t : door === 1 ? t * b.w + b.w - 1 : t * b.w));
+}
+
+/** Steps over the free cells of a bakery from some of them: the cell each is reached from (itself, for a first one; -1 where nobody gets). */
+function reach(b: Bakery, taken: ReadonlySet<number>, from: readonly number[]): number[] {
+  const back = new Array<number>(b.w * b.h).fill(-1);
+  const todo = from.filter((k) => !taken.has(k));
+  for (const k of todo) back[k] = k;
+  for (let n = 0; n < todo.length; n++) {
+    for (let side = 0; side < 4; side++) {
+      const to = frontCell(b, todo[n], side);
+      if (to < 0 || taken.has(to) || back[to] >= 0) continue;
+      back[to] = todo[n];
+      todo.push(to);
+    }
+  }
+  return back;
+}
+
+/** Why an oven cannot stand somewhere: another is on that cell, its baker would have no room, it would stand where another's baker does, or it would shut the way from the door. */
+export type OvenProblem = 'taken' | 'front' | 'baker' | 'door';
+
+/** What is wrong with an oven on cell `k` of a bakery facing `side`, among its other ovens (those on other cells of `ovens`); null when it can stand there. */
+export function ovenProblem(b: Bakery, ovens: readonly Oven[], k: number, side: number): OvenProblem | null {
+  if (ovens.some((o) => o.k === k)) return 'taken';
+  if (b.w * b.h === 1) return side === (b.door ?? 2) ? null : 'front';
+  const front = frontCell(b, k, side);
+  if (front < 0 || ovens.some((o) => o.k === front)) return 'front';
+  const fronts = ovens.map((o) => frontCell(b, o.k, o.side));
+  if (fronts.includes(k) || fronts.includes(front)) return 'baker';
+  const back = reach(b, new Set([k, ...ovens.map((o) => o.k)]), entryCells(b));
+  return [front, ...fronts].every((f) => f < 0 || back[f] >= 0) ? null : 'door';
+}
+
+/** Whether every oven of a bakery can stand where it does (after its door was moved, say). */
+export const ovensStand = (b: Bakery, ovens: readonly Oven[]): boolean => ovens.every((o) => ovenProblem(b, ovens.filter((q) => q !== o), o.k, o.side) === null);
+
+/** The working side an oven on cell `k` can have, `side` first and then clockwise from it; -1 when none will do. */
+export function sideFor(b: Bakery, ovens: readonly Oven[], k: number, side: number): number {
+  for (let n = 0; n < 4; n++) if (ovenProblem(b, ovens, k, (side + n) % 4) === null) return (side + n) % 4;
+  return -1;
+}
+
+/** Whether one more oven has a place in a bakery. */
+export function roomForOven(b: Bakery, ovens: readonly Oven[]): boolean {
+  for (let k = 0; k < b.w * b.h; k++) if (sideFor(b, ovens, k, 0) >= 0) return true;
+  return false;
+}
+
+/** The ground an oven takes: x, y, width and height in cells from the north-west corner of its bakery. */
+export function ovenBox(b: Bakery, k: number, side: number): [number, number, number, number] {
+  const x = k % b.w;
+  const y = Math.floor(k / b.w);
+  const keep = 0.17;
+  const size = 1 - 2 * keep;
+  if (b.w * b.h > 1) return [x + keep, y + keep, size, size];
+  // Alone in a single cell: against the back wall, its baker between it and the door.
+  const deep = 0.42;
+  if (side === 0) return [keep, 1 - keep - deep, size, deep];
+  if (side === 1) return [keep, keep, deep, size];
+  if (side === 2) return [keep, keep, size, deep];
+  return [1 - keep - deep, keep, deep, size];
+}
+
+/** Where the baker of an oven stands. */
+export function bakerSpot(b: Footprint, o: Pick<Oven, 'k' | 'side'>): Point {
+  if (b.w * b.h === 1) return doorwayOf(b);
+  const [dx, dy] = STEP[o.side];
+  return [b.dc + (o.k % b.w) + 0.5 + dx * 0.72, b.dr + Math.floor(o.k / b.w) + 0.5 + dy * 0.72];
+}
+
+/** The n-th place to stand in a bakery besides those of its bakers: on its free cells, out of the bakers' way. */
+export function besideSpot(b: Footprint, ovens: readonly Oven[], n: number): Point {
+  const back = reach(b, new Set(ovens.map((o) => o.k)), entryCells(b));
+  const spots: Point[] = [];
+  for (let k = 0; k < back.length; k++) {
+    if (back[k] < 0) continue;
+    const at = ovens.find((o) => frontCell(b, o.k, o.side) === k);
+    const [dx, dy] = at ? STEP[at.side] : [0, 0];
+    spots.push([b.dc + (k % b.w) + 0.5 + dx * 0.22, b.dr + Math.floor(k / b.w) + 0.5 + dy * 0.22]);
+  }
+  if (!spots.length) spots.push(doorwayOf(b));
+  const [x, y] = spots[n % spots.length];
+  const round = Math.floor(n / spots.length);
+  return round ? [x + (((n * 37) % 7) - 3) * 0.03, y + (((n * 53) % 5) - 2) * 0.03] : [x, y];
+}
+
+/** The way through a bakery between two points in it (its door to an oven, say), round its ovens: the points to pass between them. */
+export function wayInside(b: Footprint, ovens: readonly Oven[], from: Point, to: Point): Point[] {
+  const cellOf = ([x, y]: Point) => Math.max(0, Math.min(b.h - 1, Math.floor(y - b.dr))) * b.w + Math.max(0, Math.min(b.w - 1, Math.floor(x - b.dc)));
+  const [start, end] = [cellOf(from), cellOf(to)];
+  if (start === end) return [];
+  // From where they are going back to where they are; those standing where an oven has just gone up get out all the same.
+  const taken = new Set(ovens.map((o) => o.k));
+  taken.delete(start);
+  taken.delete(end);
+  const back = reach(b, taken, [end]);
+  if (back[start] < 0) return [];
+  const out: Point[] = [];
+  for (let k = back[start]; k !== end; k = back[k]) out.push([b.dc + (k % b.w) + 0.5, b.dr + Math.floor(k / b.w) + 0.5]);
+  return out;
+}
