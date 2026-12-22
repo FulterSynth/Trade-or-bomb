@@ -6,7 +6,7 @@ import { BROADLEAF, FIR, hash, PALM, SIZES, SNOWY_FIR, type Tree, standing, tree
 import { cutMask, type Grove, sizeOf, thirdsCut, treeOfWood } from './grove';
 import { reachIndex } from './gather';
 import { type Rock, ROCK_CORNERS, rockCount, rocksLeft, rocksOn } from './rocks';
-import { chunkId, WAY_R, wayAtCell, type WayChunks, wayTrees } from './ways';
+import { chunkId, WAY_R, isWayRoad, wayAtCell, type WayChunks, wayTrees } from './ways';
 import { keepsTrees, treeMask, ZONE_SIDE } from './zones';
 
 // The trees (and wild wheat and boulders), drawn close up. Painting thousands of little trees every frame
@@ -33,6 +33,8 @@ export interface ForestHall {
   col: number;
   row: number;
   zones: Uint8Array | null;
+  /** When its country died out, for a town in ruins: nobody's land any more (see ruins.ts). */
+  fell?: number;
   felled: Uint8Array | null;
   mined?: Uint8Array | null;
   /** Road past its border (see ways.ts), chunk by chunk: the trees on it felled. */
@@ -638,7 +640,8 @@ export class TreeLayer {
             plantedWood = hall.grove.wood[i];
             plantedGrowth = hall.grove.growth[i];
           }
-          inside = true;
+          // The ground of a town in ruins is nobody's: other countries lay road over it and gather there.
+          inside = hall.fell === undefined;
           break;
         }
         // Past every border: road laid there by any country, with the trees on it felled (and no boulders), and trees felled and boulders mined there by any country's gatherers.
@@ -649,6 +652,8 @@ export class TreeLayer {
             count = Math.min(count, wayTrees(v));
             zoned = true;
             stones = 0;
+            // A tree planted by foresters of a country that died out goes as the road is laid.
+            if (isWayRoad(v)) plantedWood = 0;
             continue;
           }
           if (!hall.felled && !hall.mined && !hall.cut) continue;

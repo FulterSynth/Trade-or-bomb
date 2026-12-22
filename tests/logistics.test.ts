@@ -4,11 +4,12 @@ import { GRID_COLS, TERRITORY_R2 } from '../src/config';
 import { GROUND_STACK, type Items, kindOn, LOG, noItems, SEED, setThings, STACK, STONE, thingsOn, totalOf, WHEAT } from '../src/items';
 import { type Crops, decodeCrops, GROW_SECONDS, noCrops } from '../src/crops';
 import { type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
-import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
+import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_DOOMED, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
 import type { Point } from '../src/buildings';
 import { type CaughtUp, catchUp } from '../src/offline';
 import { runOfflineAsync } from '../src/offline-runner';
 import { BUILD_ROAD, CHOP_TREE, setCrowd, Town, type TownData } from '../src/people';
+import { UNBUILD_ROAD } from '../src/work';
 import { cellAt, cellIndex, COST_ITEMS, groundOf, route, underHall } from '../src/routes';
 import { STORE_GROUND } from '../src/stock';
 import { CLEARING } from '../src/trees';
@@ -733,6 +734,39 @@ describe('things on the ground', () => {
     expect(lying + carried).toBe(6);
   });
 
+  it('road past the border marked to take up stands till builders have taken it apart, from its far end home', () => {
+    const road: { col: number; row: number; laid: boolean }[] = [];
+    for (let dr = 17; dr <= 50; dr++) road.push({ col: 1000, row: 500 - dr, laid: true });
+    const ways = planWays(road);
+    for (const chunk of ways.values()) chunk.forEach((v, k) => v === WAY_ROAD && (chunk[k] = WAY_DOOMED));
+    // A piece nobody can get to goes at once.
+    const lone = planWays([{ col: 1000, row: 420, laid: true }]);
+    for (const [id, chunk] of lone) {
+      const into = (ways as Map<number, Uint8Array>).get(id) ?? new Uint8Array(CHUNK_CELLS);
+      into[chunk.findIndex((v) => v !== 0)] = WAY_DOOMED;
+      (ways as Map<number, Uint8Array>).set(id, into);
+    }
+    const { town, state } = liveTown(new Uint8Array(ZONE_CELLS), { build: 2 }, { ways });
+    const left = () => road.filter(({ col, row }) => wayAtCell(state.ways, col, row) !== 0);
+    let now = run(town, T0, UNBUILD_ROAD / 2);
+    expect(left()).toHaveLength(road.length);
+    let working = 0;
+    for (let k = 0; k < 3000 && left().length; k++) {
+      now = run(town, now, 1);
+      working = Math.max(working, town.view(now).wayProgress.size);
+      // What is left still joins on to home (a cell the second builder is at may stand past a gap).
+      const rows = left().map(({ row }) => 500 - row);
+      if (rows.length > 2) expect(Math.max(...rows) - 16 - rows.length).toBeLessThanOrEqual(1);
+    }
+    expect(left()).toHaveLength(0);
+    expect(wayAtCell(state.ways, 1000, 420)).toBe(0);
+    expect(working).toBeGreaterThan(0);
+    // Two builders, half a minute a cell, and the walks.
+    expect(now - T0).toBeGreaterThan((road.length / 2) * UNBUILD_ROAD * 1000);
+    now = run(town, now, 60);
+    for (const p of town.snapshot()) expect(Math.hypot(p.x, p.y)).toBeLessThan(Math.sqrt(TERRITORY_R2) + 17);
+  });
+
   it('people out on road that is taken away come home', () => {
     // Laid as far as 50 cells out, and planned on from there.
     const road: { col: number; row: number; laid: boolean }[] = [];
@@ -942,6 +976,17 @@ describe('time away', () => {
     expect(laid).toBeLessThanOrEqual(4);
     const all = away(zones, { build: 1 }, 3600);
     expect(zoneCount(all.zones, ROAD)).toBe(7);
+  });
+
+  it('builders take up road past the border marked so over the time away, half a minute a cell', () => {
+    const cells: Point[] = [20, 19, 18, 17].map((n) => [0, -n]);
+    const ways = { cells, values: Uint8Array.from(cells, () => WAY_DOOMED), home: new Uint8Array(4).fill(1) };
+    const run = (seconds: number) =>
+      catchUp({ zones: new Uint8Array(ZONE_CELLS), felled: null, items: null, staff: null, jobs: { build: 1 }, people: 2, seed: 7, grown: new Uint8Array(ZONE_CELLS), flat: () => true, door: cellIndex(0, 2), ways }, seconds);
+    expect([...run(2.5 * UNBUILD_ROAD).ways!.values].filter((v) => v === WAY_DOOMED).length).toBeGreaterThan(0);
+    const after = run(1200);
+    expect([...after.ways!.values]).toEqual([0, 0, 0, 0]);
+    expect(after.report?.roadsBuilt ?? 0).toBe(0);
   });
 
   it('builders fell the trees on road past the border, carrying the logs home from near it, and lay it', () => {

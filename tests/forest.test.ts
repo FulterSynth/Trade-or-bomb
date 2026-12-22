@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest';
+import { type ForestHall, type ForestSink, TreeLayer } from '../src/forest';
+import { treeCount, wildSeeds, wildWheat } from '../src/trees';
+import { CHUNK_CELLS, chunkId, inChunk, WAY_DOOMED, WAY_PLAN, WAY_ROAD, wayPlanned } from '../src/ways';
+import { ZONE_CELLS } from '../src/zones';
+
+// Grassland everywhere, loaded in full.
+const land = { byte: () => 1, isDetailed: () => true } as unknown as ConstructorParameters<typeof TreeLayer>[0];
+
+/** A cell in the middle of Ukraine that grows what `ok` asks for. */
+function find(ok: (grown: number, wheat: boolean) => boolean): [number, number] {
+  for (let row = 13600; row < 13760; row++) {
+    for (let col = 67700; col < 67860; col++) {
+      const grown = treeCount(col, row, 1);
+      if (ok(grown, wildWheat(col, row, 1, grown))) return [col, row];
+    }
+  }
+  throw new Error('no such cell');
+}
+
+/** What is drawn on a cell. */
+function drawn(col: number, row: number, halls: ForestHall[]) {
+  const n = { trees: 0, wheat: 0 };
+  const sink = { add: () => n.trees++, wheat: () => n.wheat++, potato: () => n.wheat++, rock: () => {} } as unknown as ForestSink;
+  const layer = new TreeLayer(land);
+  layer.list(col, row, 1, layer.square(col, row, 1, halls)!, halls, sink);
+  return n;
+}
+
+const wayOn = (col: number, row: number, v: number) => {
+  const chunk = new Uint8Array(CHUNK_CELLS);
+  chunk[inChunk(col, row)] = v;
+  return new Map([[chunkId(col, row), chunk]]);
+};
+
+describe('road past the border over the ground of a town in ruins', () => {
+  /** A country 40 cells west of the cell, with road on it, and a town in ruins right by it. */
+  const halls = (col: number, row: number, v: number): ForestHall[] => [
+    { key: 'home', col: col - 40, row, zones: null, felled: null, ways: v ? wayOn(col, row, v) : null },
+    { key: 'ruin', col: col + 5, row, zones: new Uint8Array(ZONE_CELLS), felled: null, fell: 1 },
+  ];
+
+  it('no wild wheat shows on it', () => {
+    const [col, row] = find((grown, wheat) => wheat && !grown);
+    expect(drawn(col, row, halls(col, row, 0)).wheat).toBe(wildSeeds(col, row, 0));
+    for (const v of [WAY_PLAN, WAY_ROAD, WAY_DOOMED]) expect(drawn(col, row, halls(col, row, v)).wheat).toBe(0);
+  });
+
+  it('its trees go as they are felled, and none stands on laid road', () => {
+    const [col, row] = find((grown) => grown >= 2);
+    const grown = treeCount(col, row, 1);
+    expect(drawn(col, row, halls(col, row, 0)).trees).toBe(grown);
+    expect(drawn(col, row, halls(col, row, wayPlanned(grown))).trees).toBe(grown);
+    expect(drawn(col, row, halls(col, row, wayPlanned(1))).trees).toBe(1);
+    expect(drawn(col, row, halls(col, row, WAY_ROAD)).trees).toBe(0);
+  });
+});
