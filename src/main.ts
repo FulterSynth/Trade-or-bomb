@@ -547,6 +547,7 @@ async function main(): Promise<void> {
     tap(x, y) {
       const cell = cellUnder(x, y);
       if (ui.tap(cell, x, y)) return;
+      painter.tapPerson(x, y);
       selected = cell && !sameCell(cell, selected) ? cell : null;
       updateInfo();
       requestFrame();

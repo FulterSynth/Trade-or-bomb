@@ -1,6 +1,7 @@
 import { bedOf, doorAlong, farmBox, HALL_TABLE, homeBox, type Point, portBox, SAWMILL_BOX, TABLE_RADIUS, workBox } from './buildings';
 import { drawMillstone } from './mod-art';
 import { hexToRgb } from './colors';
+import { HEALTH, shownHealth } from './folk';
 import { BAKED_FISH, BAKED_POTATO, BREAD, FISH, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
@@ -3837,6 +3838,8 @@ export interface PersonSpot {
   hunger?: number;
   /** Their country's two colours, shown as a little flag over them, so one's own are told from others'. */
   flag?: [Rgb, Rgb];
+  /** Their hit points, 0 to HEALTH. Left out: whole. */
+  health?: number;
 }
 
 /** `a` mixed toward `b` by `k` (0–1), as a CSS colour. */
@@ -4091,6 +4094,67 @@ function drawFlags(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: numbe
     ctx.fillRect(x, y + h, w, h);
   }
   ctx.globalAlpha = alpha;
+}
+
+/** From this size on (their radius, CSS pixels) people are big enough for a bar of health over them, and to be tapped on. */
+export const HEALTH_BAR_FROM = 3;
+/** Fewer hit points than this: a yellow bar, and a red one. */
+const HEALTH_FAIR = 60;
+const HEALTH_LOW = 30;
+
+/**
+ * The health of those not whole, `r` as in drawPeople: a thin bar over each,
+ * just under their flag, as long as the health they have left (green, yellow
+ * when hurt, red when near death). Where people are too small for that, only
+ * a red dot over those near death.
+ */
+export function drawHealth(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: number, scale: number, fade = 1): void {
+  const near = r >= HEALTH_BAR_FROM * scale;
+  for (const p of people) {
+    const hp = p.health === undefined ? HEALTH : shownHealth(p.health);
+    if (hp >= HEALTH || (!near && hp >= HEALTH_LOW)) continue;
+    const s = r * p.size;
+    // Still over them while they hop: a bar that jumps can't be read.
+    const y = p.y - 1.4 * s;
+    ctx.globalAlpha = fade * p.alpha;
+    if (!near) {
+      ctx.beginPath();
+      ctx.arc(p.x, y - scale, 1.6 * scale, 0, Math.PI * 2);
+      ctx.fillStyle = '#e5383b';
+      ctx.fill();
+      ctx.lineWidth = 0.7 * scale;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      continue;
+    }
+    const h = Math.max(1.75 * scale, 0.26 * r);
+    const w = Math.max(9 * scale, 2.2 * r);
+    const edge = 0.5 * scale;
+    ctx.fillStyle = 'rgba(24, 28, 34, 0.85)';
+    ctx.fillRect(p.x - w / 2 - edge, y - h / 2 - edge, w + 2 * edge, h + 2 * edge);
+    ctx.fillStyle = hp < HEALTH_LOW ? '#e5383b' : hp < HEALTH_FAIR ? '#f5c518' : '#43b649';
+    ctx.fillRect(p.x - w / 2, y - h / 2, (w * hp) / HEALTH, h);
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** The exact health of the one tapped on, on a tag over them. */
+export function drawHealthTag(ctx: CanvasRenderingContext2D, p: PersonSpot, r: number, scale: number): void {
+  const text = `${p.health === undefined ? HEALTH : shownHealth(p.health)}/${HEALTH}`;
+  ctx.font = `800 ${12 * scale}px Nunito, system-ui, sans-serif`;
+  const w = ctx.measureText(text).width + 12 * scale;
+  const h = 18 * scale;
+  const y = p.y - 2.2 * r * p.size - 4 * scale - h;
+  const tag = new Path2D();
+  roundRect(tag, p.x - w / 2, y, w, h, h / 2);
+  ctx.fillStyle = 'rgba(24, 28, 34, 0.9)';
+  ctx.fill(tag);
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, p.x, y + h / 2 + 0.5 * scale);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
 }
 
 /**
