@@ -50,7 +50,7 @@ import { doorNear } from './buildings';
 import { stretch } from './stretch';
 import { inputBindsOf, type InputBind, newStoreId, outBindsOf, ownsInputSlots, quotaCells, sameInputBind, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
-import { applyWays, builtRoads, chunkCorner, WALK_BEYOND, WAY_R, WAY_ROAD, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
+import { applyWays, builtRoads, chunkCorner, isWayRoad, WALK_BEYOND, WAY_DOOMED, WAY_R, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
 import { type Hall, type MapLookup, hallAt, inLand, landMask, ownerOf, placementProblem, wrapDx } from './territory';
 import {
   applyFarm,
@@ -1663,7 +1663,13 @@ export class GameUi {
     // Starting on what the tool makes clears it instead (a home counts as residential, any field of the farm as its field).
     const here = zoneAt(this.game.zonesOf(hall), hall, cell.col, cell.row);
     let erase: boolean;
-    if (mode === ROAD) erase = isRoad(here) || wayAtCell(this.game.waysOf(hall), cell.col, cell.row) > 0;
+    if (mode === ROAD) {
+      // Road marked to take up is drawn again instead: it stays.
+      const way = wayAtCell(this.game.waysOf(hall), cell.col, cell.row);
+      const at = zoneIndex(hall, cell.col, cell.row);
+      const marked = isRoad(here) ? this.game.gatherOf(hall)?.[at] === UNBUILD : way === WAY_DOOMED;
+      erase = !marked && (isRoad(here) || way > 0);
+    }
     else if (mode === FIELD_MODE) erase = isField(here);
     else if (mode === SOW_MODE) erase = (here === FIELD_TO_SOW || here === FIELD_SOWN) && (this.cropsAt(hall)?.next[zoneIndex(hall, cell.col, cell.row)] === 1) === this.sowPotato;
     else if (mode === STORE_MODE) erase = here === WAREHOUSE;
@@ -1861,7 +1867,7 @@ export class GameUi {
     if (unbuild) {
       this.game.saveGather(hall, unbuild.marks).then(
         () => {
-          if (unbuild.doomed) this.toast(`Будівельники розберуть дорогу: ${UNBUILD_ROAD} с на клітинку. Почніть кресленням дороги по ній, щоб скасувати.`, false, 5000);
+          if (unbuild.doomed) this.toast(TAKING_UP, false, 5000);
           this.view.refresh();
         },
         (error) => {
@@ -1887,6 +1893,7 @@ export class GameUi {
     if (waysChanged && this.game.waysReady) saves.push(this.game.saveWays(hall, edit));
     Promise.all(saves).then(
       () => {
+        if (edit.doomed > 0) this.toast(TAKING_UP, false, 5000);
         if (added <= 0) return;
         const out =
           beyond > 0
@@ -1960,7 +1967,7 @@ export class GameUi {
       const g = reachOf(hall, col, row);
       return Math.max(0, treeCount(wrapCol(col), row, this.land.byte(col, row)) - (g >= 0 && isOut(g) ? (felled?.[g] ?? 0) : 0));
     };
-    const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, trees, (col, row) => this.foreignLand(hall, col, row), this.sharedRoad(hall));
+    const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, trees, (col, row) => this.foreignLand(hall, col, row), this.sharedRoad(hall), this.game.unwaysReady);
     return { grid: inner.grid, edit: outer, added: inner.added + outer.added };
   }
 
@@ -4147,8 +4154,9 @@ export class GameUi {
         trees = Math.min(trees, wayTrees(v));
         rocks = 0;
         const country = this.game.countryOf(other);
-        what = v === WAY_ROAD ? 'Дорога' : 'Креслення дороги';
-        if (country) notes.push(`${v === WAY_ROAD ? 'проклала' : 'креслення'} ${country.name}`);
+        what = isWayRoad(v) ? 'Дорога' : 'Креслення дороги';
+        if (country) notes.push(`${isWayRoad(v) ? 'проклала' : 'креслення'} ${country.name}`);
+        if (v === WAY_DOOMED) notes.push('позначено: знести');
       }
       wild = !what && tufts > 0;
     }
@@ -6180,6 +6188,8 @@ function buildingsWord(n: number): string {
 
 
 
+/** Laid road was marked for builders to take up. */
+const TAKING_UP = `Будівельники розберуть дорогу: ${UNBUILD_ROAD} с на клітинку. Проведіть дорогу по ній ще раз, щоб скасувати.`;
 /** Where road may go, for a drag that marked none. */
 const ROAD_WHERE =
   'Дорогу прокладають по суші: у своїй країні поза ратушею й будинками, а за кордоном будь-куди від своєї землі чи дороги, оминаючи воду й інші країни.';

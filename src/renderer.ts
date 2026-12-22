@@ -95,7 +95,7 @@ import { MAX_TREES, type Tree, treeCount, treesOn, woodCover } from './trees';
 import { type Rock, rockCount, rocksOn } from './rocks';
 import { tilesInView } from './view-tiles';
 import { reachAt, reachIndex, UNBUILD } from './gather';
-import { CHUNK_CELLS, chunkCorner, NO_ROAD, ROAD_BUILT, roadExtent, roadOn, WAY_CHUNK, WAY_R, WAY_ROAD, wayAtCell, type WayChunks } from './ways';
+import { CHUNK_CELLS, chunkCorner, isWayRoad, NO_ROAD, ROAD_BUILT, roadExtent, roadOn, WAY_CHUNK, WAY_DOOMED, WAY_R, wayAtCell, type WayChunks } from './ways';
 import {
   type CellRect,
   type Building,
@@ -1549,6 +1549,8 @@ export class MapRenderer {
       for (const o of ruinMates) if (roadOn(o, col, row) === ROAD_BUILT) return true;
       return false;
     };
+    // Road and buildings marked to pull down, with how far along their builders are.
+    const doomed: { x: number; y: number; progress: number }[] = [];
     // Road past the border, chunk by chunk, on screen.
     for (const [id, chunk] of ways ?? []) {
       const [c0, r0] = chunkCorner(id);
@@ -1567,10 +1569,12 @@ export class MapRenderer {
         // Within the territory road is a zone, whatever a chunk says.
         if (!onScreen(x, y, 1, 1) || dc * dc + dr * dr <= TERRITORY_R2) continue;
         // Road only planned is forgotten with the country that planned it.
-        if (ruin && v !== WAY_ROAD) continue;
+        if (ruin && !isWayRoad(v)) continue;
         const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
-        if (v === WAY_ROAD) roads.push({ x, y, sides });
-        else planned.push({ x, y, sides, progress: view?.wayProgress.get((r0 + kr) * GRID_COLS + c0 + kc) ?? 0 });
+        const progress = view?.wayProgress.get((r0 + kr) * GRID_COLS + c0 + kc) ?? 0;
+        if (isWayRoad(v)) roads.push({ x, y, sides });
+        else planned.push({ x, y, sides, progress });
+        if (v === WAY_DOOMED && !ruin) doomed.push({ x, y, progress });
       }
     }
     for (let i = 0; grid && i < ZONE_CELLS; i++) {
@@ -1609,8 +1613,6 @@ export class MapRenderer {
     }
     // Areas the player marked to gather from.
     const gather: GatherSpot[] = [];
-    // Road and homes marked to pull down, with how far along their builders are.
-    const doomed: { x: number; y: number; progress: number }[] = [];
     const marks = hall.gather;
     if (marks) {
       const markAt = (dc: number, dr: number) => {

@@ -62,6 +62,7 @@ import {
   allJobCounts,
   BAKE_BREAD,
   BUILD_ROAD,
+  UNBUILD_ROAD,
   BUILDING,
   CATCH_FISH,
   CHOP_TREE,
@@ -76,7 +77,7 @@ import {
   UNEMPLOYED,
   WORKERS,
 } from './work';
-import { WAY_ROAD, wayFell, wayTrees } from './ways';
+import { isWayWork, WAY_DOOMED, WAY_ROAD, wayFell, wayTrees } from './ways';
 import {
   type Building,
   farmOf,
@@ -1168,7 +1169,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       else if (s.kind === 'home') homeSites++;
       else otherSites++;
     }
-    if (ways && wayPlan.some((k) => ways.values[k] !== WAY_ROAD)) otherSites++;
+    if (ways && wayPlan.some((k) => isWayWork(ways.values[k]))) otherSites++;
 
     let gatherCells = 0;
     let salvageCells = 0;
@@ -1467,7 +1468,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       // 5. Road past the border (ways).
       if (ways && wayPlan.length) {
         for (const k of wayPlan) {
-          if (ways.values[k] === WAY_ROAD || busyWay.has(k)) continue;
+          if (!isWayWork(ways.values[k]) || busyWay.has(k)) continue;
           const wt = wayTrees(ways.values[k]);
           if (wt > 0) {
             const [wx, wy] = ways.cells[k];
@@ -1489,7 +1490,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           }
           busyWay.add(k);
           a.task = { kind: 'way_road', index: k };
-          a.nextAt = now + BUILD_ROAD + wayDist(k) / (5 * PACE);
+          a.nextAt = now + (ways.values[k] === WAY_DOOMED ? UNBUILD_ROAD : BUILD_ROAD) + wayDist(k) / (5 * PACE);
           heap.update(a);
           return true;
         }
@@ -1934,9 +1935,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         break;
       case 'way_road':
         busyWay.delete(task.index);
-        ways!.values[task.index] = WAY_ROAD;
         changed.ways = true;
-        report.roadsBuilt++;
+        // Taken up, or laid.
+        if (ways!.values[task.index] === WAY_DOOMED) ways!.values[task.index] = 0;
+        else {
+          ways!.values[task.index] = WAY_ROAD;
+          report.roadsBuilt++;
+        }
         wake(now, BUILDING, undefined, 1);
         break;
       case 'farm_harvest':

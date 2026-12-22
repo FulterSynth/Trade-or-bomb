@@ -121,9 +121,12 @@ import {
   INSIDE,
   INSIDE_CELLS,
   isWayPlan,
+  isWayRoad,
+  isWayWork,
   WAY_CELLS,
   WAY_R,
   WAY_REGION,
+  WAY_DOOMED,
   WAY_ROAD,
   WAY_SIDE,
   WAY_TO_ZONE,
@@ -142,6 +145,7 @@ import {
   BASE_PEOPLE,
   CATCH_FISH,
   BUILD_ROAD,
+  UNBUILD_ROAD,
   BUILDING,
   CHOP_TREE,
   crowdSize,
@@ -858,7 +862,7 @@ export class Town {
    * Road past the border as this browser has it now (its people's work in it
    * at once), by cell of the bigger square and then of road further out; the
    * same by chunk of the map, as it is stored; the database's as last taken
-   * up; and its planned cells.
+   * up; and its cells to lay or to take up.
    */
   private ways = new Uint8Array(WAY_CELLS);
   private wayChunks = new Map<number, Uint8Array>();
@@ -1182,12 +1186,12 @@ export class Town {
       const land = this.outCode[w];
       const flat = land >= 1 && land <= 3;
       const v = this.ways[w];
-      if (v === WAY_ROAD) cost[w] = land ? COST_ROAD : 0;
+      if (isWayRoad(v)) cost[w] = land ? COST_ROAD : 0;
       else if (v) cost[w] = !land ? 0 : !flat ? COST_SLOPE : wayTrees(v) ? COST_WOOD : COST_PLAN;
       else cost[w] = !flat ? 0 : this.outGrown[w] ? COST_OUT_WOOD : COST_OUT;
     }
     // Further from the border people go only by road: laid over land, where nobody else's country was.
-    const road = (v: number) => (v === WAY_ROAD ? COST_ROAD : v ? (wayTrees(v) ? COST_WOOD : COST_PLAN) : 0);
+    const road = (v: number) => (isWayRoad(v) ? COST_ROAD : v ? (wayTrees(v) ? COST_WOOD : COST_PLAN) : 0);
     for (const w of CORNER_CELLS) cost[w] = this.outForeign[w] ? (raiding && this.outCode[w] >= 1 && this.outCode[w] <= 3 ? COST_OUT : 0) : road(this.ways[w]);
     const end = WAY_CELLS + this.farAt.length;
     for (let w = WAY_CELLS; w < end; w++) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
@@ -1278,14 +1282,14 @@ export class Town {
     return w >= 0 ? w : (this.farIndex.get(farKey(dc, dr)) ?? -1);
   }
 
-  /** The planned cells of road past the border listed again, after it changed; walks are planned again on it. */
+  /** The cells of road past the border to lay or to take up listed again, after it changed; walks are planned again on it. */
   private planWays(): void {
     this.wayPlanned = [];
     const end = WAY_CELLS + this.farAt.length;
-    for (let w = 0; w < end; w++) if (isWayPlan(this.ways[w])) this.wayPlanned.push(w);
-    for (const [w] of this.wayChops) if (!isWayPlan(this.ways[w])) this.wayChops.delete(w);
-    for (const [w] of this.wayChopDone) if (!isWayPlan(this.ways[w])) this.wayChopDone.delete(w);
-    for (const [w] of this.wayLaid) if (!isWayPlan(this.ways[w])) this.wayLaid.delete(w);
+    for (let w = 0; w < end; w++) if (isWayWork(this.ways[w])) this.wayPlanned.push(w);
+    for (const [w] of this.wayChops) if (!isWayWork(this.ways[w])) this.wayChops.delete(w);
+    for (const [w] of this.wayChopDone) if (!isWayWork(this.ways[w])) this.wayChopDone.delete(w);
+    for (const [w] of this.wayLaid) if (!isWayWork(this.ways[w])) this.wayLaid.delete(w);
     this.walkStale = true;
     this.version++;
   }
@@ -1332,6 +1336,11 @@ export class Town {
     if (!chunk) this.wayChunks.set(id, (chunk = new Uint8Array(CHUNK_CELLS)));
     chunk[inChunk(col, row)] = v;
     return id;
+  }
+
+  /** How long the work on a cell of road past the border takes: laying it, or taking it up. */
+  private wayWorkTime(w: number): number {
+    return this.ways[w] === WAY_DOOMED ? UNBUILD_ROAD : BUILD_ROAD;
   }
 
   /** Trees standing on a cell of the bigger square round the hall, or of road further out, now. */
@@ -1961,7 +1970,7 @@ export class Town {
     const mapCell = (dc: number, dr: number) => (this.hall.row + dr) * GRID_COLS + wrapCol(this.hall.col + dc);
     for (const [w, done] of this.wayLaid) {
       const [dc, dr] = this.wayCell(w);
-      wayProgress.set(mapCell(dc, dr), Math.min(1, done / BUILD_ROAD));
+      wayProgress.set(mapCell(dc, dr), Math.min(1, done / this.wayWorkTime(w)));
     }
     // A tree shows how far it is felled from the first stroke of the axe.
     // A planted tree too (no wild trees standing there: the bar goes over it, in the middle of the cell).
@@ -2471,7 +2480,7 @@ export class Town {
   }
 
   /**
-   * The planned road past the border for the time away reckoning: the cells
+   * The road past the border to lay or take up for the time away reckoning: the cells
    * people can get to from the town hall, nearest by way first, with what is
    * on them, and which of them the logs are carried home from (all of them).
    */
@@ -2480,7 +2489,9 @@ export class Town {
     if (this.walkStale) this.buildWalk();
     const door = wayOf(this.ground.door.cell);
     const { dist } = spread(this.walkCost, door, -1, this.space);
-    const cells = this.wayPlanned.filter((w) => dist[w] < Infinity).sort((a, b) => dist[a] - dist[b]);
+    // Road to take up comes after, the furthest first: the road to the rest of it stands meanwhile.
+    const doomed = (w: number) => this.ways[w] === WAY_DOOMED;
+    const cells = this.wayPlanned.filter((w) => dist[w] < Infinity).sort((a, b) => Number(doomed(a)) - Number(doomed(b)) || (doomed(a) ? dist[b] - dist[a] : dist[a] - dist[b]));
     if (!cells.length) return null;
     return {
       cells: cells.map((w) => this.wayCell(w)),
@@ -3279,7 +3290,7 @@ export class Town {
     }
     for (const [dc, dr, done] of saved.outLaid ?? []) {
       const w = outCell(dc, dr);
-      if (w >= 0 && isWayPlan(this.ways[w]) && this.treesAtWay(w) <= 0) this.wayLaid.set(w, Math.max(this.wayLaid.get(w) ?? 0, below(done, BUILD_ROAD)));
+      if (w >= 0 && isWayWork(this.ways[w]) && this.treesAtWay(w) <= 0) this.wayLaid.set(w, Math.max(this.wayLaid.get(w) ?? 0, below(done, this.wayWorkTime(w))));
     }
     const crops = saved.crops ? decodeCrops(saved.crops) : null;
     if (crops) for (const [i, g] of saved.growth ?? []) if (!crops.units[i]) crops.growth[i] = Math.max(crops.growth[i], Math.min(g, 0.999));
@@ -3691,20 +3702,21 @@ export class Town {
         break;
       }
       case 'buildWay': {
-        if (!isWayPlan(this.ways[d.cell]) || this.treesAtWay(d.cell) > 0 || this.wayChops.get(d.cell) !== p.id) {
+        if (!isWayWork(this.ways[d.cell]) || this.treesAtWay(d.cell) > 0 || this.wayChops.get(d.cell) !== p.id) {
           // Laid already, taken away, or let go: on to the next.
           if (this.wayChops.get(d.cell) === p.id) this.wayChops.delete(d.cell);
           this.think(p);
           break;
         }
         const done = (this.wayLaid.get(d.cell) ?? 0) + h;
-        if (done < BUILD_ROAD - 1e-6) {
+        if (done < this.wayWorkTime(d.cell) - 1e-6) {
           this.wayLaid.set(d.cell, done);
           break;
         }
         this.wayLaid.delete(d.cell);
         this.wayChops.delete(d.cell);
-        this.setWay(d.cell, WAY_ROAD);
+        // Laid, or taken up.
+        this.setWay(d.cell, this.ways[d.cell] === WAY_DOOMED ? 0 : WAY_ROAD);
         this.think(p);
         break;
       }
@@ -4392,7 +4404,7 @@ export class Town {
       case 'fellWay':
       case 'buildWay':
         p.speed = 0;
-        if (this.wayChops.get(then.cell) === p.id && (then.kind === 'fellWay' ? this.treesAtWay(then.cell) > 0 : isWayPlan(this.ways[then.cell])))
+        if (this.wayChops.get(then.cell) === p.id && (then.kind === 'fellWay' ? this.treesAtWay(then.cell) > 0 : isWayWork(this.ways[then.cell])))
           p.doing = { kind: then.kind, cell: then.cell };
         else {
           if (this.wayChops.get(then.cell) === p.id) this.wayChops.delete(then.cell);
@@ -4847,15 +4859,16 @@ export class Town {
 
   /**
    * A builder off to road planned past the border, to the nearest cell of it
-   * nobody else is at: to fell the trees on it, then to lay it. False when
-   * there is none.
+   * nobody else is at: to fell the trees on it, then to lay it. With none to
+   * lay, to road there marked to take up (see takeUpWay). False when there is
+   * neither.
    */
   private wayWork(p: Person): boolean {
     if (!this.wayPlanned.length) return false;
     let best = -1;
     let bestD = Infinity;
     for (const w of this.wayPlanned) {
-      if (this.skipping(SKIP_WAY + w)) continue;
+      if (!isWayPlan(this.ways[w]) || this.skipping(SKIP_WAY + w)) continue;
       const by = this.wayChops.get(w);
       if (by !== undefined && by !== p.id) continue;
       const [x, y] = this.wayMid(w);
@@ -4867,6 +4880,7 @@ export class Town {
         best = w;
       }
     }
+    if (best < 0) best = this.takeUpWay(p);
     if (best < 0) return false;
     this.wayChops.set(best, p.id);
     const then: Then = this.treesAtWay(best) > 0 ? { kind: 'fellWay', cell: best } : { kind: 'buildWay', cell: best };
@@ -4876,6 +4890,30 @@ export class Town {
     this.skipCells.set(SKIP_WAY + best, this.clock + SKIP_SECONDS);
     this.idle(p, 0.5);
     return true;
+  }
+
+  /**
+   * The cell of road past the border marked to take up that is next: the
+   * furthest by way from the town hall nobody else is at, so that the road to
+   * the rest still stands; -1 when there is none. Marked road nobody can get
+   * to (cut off from home) goes at once.
+   */
+  private takeUpWay(p: Person): number {
+    const marked = this.wayPlanned.filter((w) => this.ways[w] === WAY_DOOMED);
+    if (!marked.length) return -1;
+    if (this.walkStale) this.buildWalk();
+    const { dist } = spread(this.walkCost, wayOf(this.ground.door.cell), -1, this.space);
+    let best = -1;
+    for (const w of marked) {
+      if (dist[w] === Infinity) {
+        this.setWay(w, 0);
+        continue;
+      }
+      const by = this.wayChops.get(w);
+      if ((by !== undefined && by !== p.id) || this.skipping(SKIP_WAY + w)) continue;
+      if (best < 0 || dist[w] > dist[best]) best = w;
+    }
+    return best;
   }
 
   /**
