@@ -2205,9 +2205,10 @@ function patch(fill: Path2D, edge: Path2D, cells: FieldSpot[], u: number, inset:
  * pale seed (or a potato) in each place; sown ones grow a plant a seed,
  * blades and then stalks with ears, golden once ripe, stubble left where
  * they were cut; potatoes grow as bushes, gone once dug. A field being tilled is dug over from west to east, one being sown
- * sprouts, as the work goes on.
+ * sprouts, as the work goes on. The plants are drawn with them (`here`), or
+ * `apart` (see drawPlants), or stand on them in 3D (`solid`).
  */
-export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], cell: number, scale: number, flatPlants = true): void {
+export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], cell: number, scale: number, plants: 'here' | 'apart' | 'solid' = 'here'): void {
   if (!fields.length) return;
   const u = cell;
   const inset = 0.05 * u;
@@ -2293,19 +2294,13 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   const seeds = new Path2D();
   const stubble = new Path2D();
   const toSow = beds.filter((f) => f.stage === TO_SOW);
-  const bodies = WHEAT_STAGES.map(() => new Path2D());
-  const blades = WHEAT_STAGES.map(() => new Path2D());
-  const stems = WHEAT_STAGES.map(() => new Path2D());
-  const whiskers = WHEAT_STAGES.map(() => new Path2D());
-  const bushes = BUSH_STAGES.map(() => new Path2D());
-  const flowers = new Path2D();
-  const tubers = new Path2D();
-  const eyes = new Path2D();
-  const shades = new Path2D();
+  /** Potatoes laid out to be planted. */
+  const laid: [number, number][] = [];
+  const standing: PlantSpot[] = [];
   for (const f of toSow) for (const px of ROWS) for (const py of ROWS) {
     const [x, y] = [f.x + px * u, f.y + py * u];
     if (f.potato) {
-      potato(tubers, eyes, x, y, 1, 0.3, 0.8 * u, false);
+      laid.push([x, y]);
       continue;
     }
     seeds.moveTo(x + 0.045 * u, y);
@@ -2314,34 +2309,10 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   ctx.fillStyle = '#ecd9a6';
   ctx.fill(seeds);
   // What grows there (in 3D it stands up, see plantSpots).
-  if (flatPlants) {
+  if (plants !== 'solid') {
     for (const f of beds) {
       const spots = plantSpots(f);
-      spots.forEach(([px, py, k], n) => {
-        const x = f.x + px * u;
-        const y = f.y + py * u;
-        if (f.potato) {
-          const r = BUSH_STAGES[k].wide * u;
-          if (!close) {
-            bushes[k].moveTo(x + r, y);
-            bushes[k].arc(x, y, r, 0, Math.PI * 2);
-            return;
-          }
-          shades.moveTo(x + 0.03 * u + r, y + 0.03 * u);
-          shades.arc(x + 0.03 * u, y + 0.03 * u, r, 0, Math.PI * 2);
-          bush(bushes[k], flowers, tubers, eyes, x, y, u, k, n * 1.3);
-          return;
-        }
-        const tall = WHEAT_STAGES[k].tall * u;
-        if (!close) {
-          bodies[k].rect(x - 0.07 * u, y - tall / 2, 0.14 * u, tall);
-          return;
-        }
-        const wide = 0.09 * u;
-        shades.moveTo(x + 0.02 * u + wide, y + tall / 2);
-        shades.ellipse(x + 0.02 * u, y + tall / 2, wide, 0.035 * u, 0, 0, Math.PI * 2);
-        wheat(blades[k], stems[k], bodies[k], whiskers[k], x, y, u, k, [0.14, -0.1, 0.05, -0.16, 0.1][(n * 3 + Math.floor(n / 3)) % 5]);
-      });
+      if (plants === 'here') spots.forEach(([px, py, k], n) => standing.push({ x: f.x + px * u, y: f.y + py * u, k, n, potato: f.potato === true }));
       // Stubble where ripe wheat was cut.
       if (close && f.stage === SOWN && !f.potato && (f.units ?? 0) > 0) {
         for (let i = spots.length; i < Math.min(9, Math.max(1, f.plants ?? 1)); i++) {
@@ -2356,6 +2327,58 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   }
   ctx.fillStyle = '#d9b765';
   ctx.fill(stubble);
+  drawPlants(ctx, standing, u, scale, laid);
+}
+
+/** A plant on its bed, on screen: its middle, how far grown (see plantSpots), its place on the bed (each leans or turns its own way), and whether it is a potato bush, not wheat. */
+export interface PlantSpot {
+  x: number;
+  y: number;
+  k: number;
+  n: number;
+  potato: boolean;
+}
+
+/** Which way a plant leans, of the five wheat does, by its place on the bed. */
+export const plantLean = (n: number) => (n * 3 + Math.floor(n / 3)) % 5;
+const LEANS = [0.14, -0.1, 0.05, -0.16, 0.1];
+
+/** Plants standing on their beds, `u` device pixels a cell, and potatoes `laid` out there to be planted. */
+export function drawPlants(ctx: CanvasRenderingContext2D, plants: readonly PlantSpot[], u: number, scale: number, laid: readonly [number, number][] = []): void {
+  const close = u >= 14 * scale;
+  const bodies = WHEAT_STAGES.map(() => new Path2D());
+  const blades = WHEAT_STAGES.map(() => new Path2D());
+  const stems = WHEAT_STAGES.map(() => new Path2D());
+  const whiskers = WHEAT_STAGES.map(() => new Path2D());
+  const bushes = BUSH_STAGES.map(() => new Path2D());
+  const flowers = new Path2D();
+  const tubers = new Path2D();
+  const eyes = new Path2D();
+  const shades = new Path2D();
+  for (const [x, y] of laid) potato(tubers, eyes, x, y, 1, 0.3, 0.8 * u, false);
+  for (const { x, y, k, n, potato: bushy } of plants) {
+    if (bushy) {
+      const r = BUSH_STAGES[k].wide * u;
+      if (!close) {
+        bushes[k].moveTo(x + r, y);
+        bushes[k].arc(x, y, r, 0, Math.PI * 2);
+        continue;
+      }
+      shades.moveTo(x + 0.03 * u + r, y + 0.03 * u);
+      shades.arc(x + 0.03 * u, y + 0.03 * u, r, 0, Math.PI * 2);
+      bush(bushes[k], flowers, tubers, eyes, x, y, u, k, n * 1.3);
+      continue;
+    }
+    const tall = WHEAT_STAGES[k].tall * u;
+    if (!close) {
+      bodies[k].rect(x - 0.07 * u, y - tall / 2, 0.14 * u, tall);
+      continue;
+    }
+    const wide = 0.09 * u;
+    shades.moveTo(x + 0.02 * u + wide, y + tall / 2);
+    shades.ellipse(x + 0.02 * u, y + tall / 2, wide, 0.035 * u, 0, 0, Math.PI * 2);
+    wheat(blades[k], stems[k], bodies[k], whiskers[k], x, y, u, k, LEANS[plantLean(n)]);
+  }
   ctx.fillStyle = PLANT_SHADE;
   ctx.fill(shades);
   ctx.save();
@@ -2384,7 +2407,10 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
       // Blades and stalks, dark round them and light inside; the whiskers behind the ears.
       ctx.strokeStyle = stage.edge;
       ctx.lineWidth = 2 * line;
+      // Small, the points of the blades are cut off: painted finer than shown (see sprites.ts) they would stick out far.
+      ctx.lineJoin = u < 64 ? 'bevel' : 'miter';
       ctx.stroke(blades[k]);
+      ctx.lineJoin = 'miter';
       ctx.fillStyle = k < 2 ? stage.color : WHEAT_STAGES[k - 1].color;
       ctx.fill(blades[k]);
       ctx.lineWidth = 0.022 * u + 2 * line;
@@ -2848,14 +2874,7 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
   if (cells.length) {
     for (const look of LOOKS) {
       const blocks = new Path2D();
-      for (const it of cells) {
-        if (lookOf(it.kind) !== look) continue;
-        const total = it.total ?? it.count;
-        const cap = it.cap ?? STORE_STACK;
-        const h = (0.2 + 0.5 * Math.min(1, total / cap)) * u;
-        const bottom = it.y + 0.8 * u - (h * (it.below ?? 0)) / total;
-        blocks.rect(it.x + 0.2 * u, bottom - (h * it.count) / total, 0.6 * u, (h * it.count) / total);
-      }
+      for (const it of cells) if (lookOf(it.kind) === look) blocks.rect(...thingBlock(it, u));
       ctx.fillStyle = look.fill;
       ctx.fill(blocks);
     }
@@ -2892,87 +2911,113 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     shade.moveTo(x + rx * Math.cos(it.angle - fit.upright), y + rx * Math.sin(it.angle - fit.upright));
     shade.ellipse(x, y, rx, ry, it.angle - fit.upright, 0, Math.PI * 2);
   }
-  ctx.fillStyle = 'rgba(40, 52, 22, 0.2)';
+  ctx.fillStyle = THING_SHADE;
   ctx.fill(shade);
-  const drawLayer = (list: ThingSpot[], shadow: boolean) => {
-    if (!list.length) return;
-    if (shadow) {
-      // The one on top casts a shadow down onto the two it rests on.
-      ctx.fillStyle = 'rgba(28, 20, 12, 0.26)';
-      const fall = new Path2D();
-      for (const it of list) {
-        const sz = (it.size ?? 1) * u;
-        const fit = PILE_FITS[lookIndex(it.kind)];
-        const turn = it.angle - fit.upright;
-        const rx = (fit.across / 2 + 0.015) * sz;
-        const ry = (fit.length / 2) * sz;
-        const x = it.x + 0.02 * sz;
-        const y = it.y + 0.045 * sz;
-        fall.moveTo(x + rx * Math.cos(turn), y + rx * Math.sin(turn));
-        fall.ellipse(x, y, rx, ry, turn, 0, Math.PI * 2);
-      }
-      ctx.fill(fall);
-    }
-    const bodies = LOOKS.map(() => new Path2D());
-    const details = LOOKS.map(() => new Path2D());
+  drawThings(ctx, layers[0], u, false);
+  drawThings(ctx, layers[1], u, false);
+  drawThings(ctx, layers[2], u, true);
+}
+
+/** The block things of a kind on a cell are from far away: x, y, width and height. */
+export function thingBlock(it: ItemSpot, u: number): [number, number, number, number] {
+  const total = it.total ?? it.count;
+  const h = (0.2 + 0.5 * Math.min(1, total / (it.cap ?? STORE_STACK))) * u;
+  const bottom = it.y + 0.8 * u - (h * (it.below ?? 0)) / total;
+  return [it.x + 0.2 * u, bottom - (h * it.count) / total, 0.6 * u, (h * it.count) / total];
+}
+
+/** The shade under a thing on the ground (size 1): how far across and along it reaches, how far off the thing's middle it is, and how it is turned from the thing, all in cells. */
+export function thingShade(kind: number): { rx: number; ry: number; dx: number; dy: number; turn: number } {
+  const fit = PILE_FITS[lookIndex(kind)];
+  return { rx: fit.across / 2 + 0.03, ry: fit.length / 2 + 0.02, dx: 0.025, dy: 0.035, turn: -fit.upright };
+}
+
+/** The colour of the shade under things on the ground. */
+export const THING_SHADE = 'rgba(40, 52, 22, 0.2)';
+/** The colour a kind of thing shows from afar. */
+export const thingColor = (kind: number): string => lookOf(kind).fill;
+
+/**
+ * Things each where it lies, `u` device pixels a cell, all of a layer of
+ * piles at once; with `shadow` they cast one down onto what is under them.
+ * `part`: only them without the light on top of a block of stone, or that
+ * alone (it stays on the same side however the block is turned).
+ */
+export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSpot[], u: number, shadow: boolean, part: 'all' | 'unlit' | 'light' = 'all'): void {
+  if (!list.length) return;
+  if (shadow) {
+    // The one on top casts a shadow down onto the two it rests on.
+    ctx.fillStyle = 'rgba(28, 20, 12, 0.26)';
+    const fall = new Path2D();
     for (const it of list) {
       const sz = (it.size ?? 1) * u;
-      const len = 0.25 * sz;
-      const wide = 0.12 * sz;
-      const ux = Math.cos(it.angle);
-      const uy = Math.sin(it.angle);
-      if (it.kind === SEED) grains(bodies[1], it.x, it.y, it.angle, sz);
-      else if (it.kind === FLOUR) sack(bodies[9], details[9], it.x, it.y, it.angle, sz);
-      else if (it.kind === BREAD) loaf(bodies[10], details[10], it.x, it.y, ux, uy, sz);
-      else if (it.kind === FISH) fish(bodies[12], details[12], it.x, it.y, ux, uy, sz);
-      else if (it.kind === BAKED_FISH) fish(bodies[13], details[13], it.x, it.y, ux, uy, sz);
-      else if (it.kind === POTATO) potato(bodies[14], details[14], it.x, it.y, ux, uy, sz, false);
-      else if (it.kind === BAKED_POTATO) potato(bodies[15], details[15], it.x, it.y, ux, uy, sz, true);
-      else if (isStone(it.kind)) {
-        // A block of stone (or sandstone), its top lit whichever way it lies.
-        const k = lookIndex(it.kind);
-        block(bodies[k], it.x, it.y, it.angle, 0.22 * sz, 0.15 * sz);
-        block(details[k], it.x - 0.012 * sz, it.y - 0.016 * sz, it.angle, 0.13 * sz, 0.07 * sz);
-      } else if (isSapling(it.kind)) {
-        // A sapling lying down: a tuft of leaves and the ball of earth round its roots.
-        const k = lookIndex(it.kind);
-        sapling(bodies[k], details[k], it.x, it.y, ux, uy, it.angle, sz);
-      } else if (it.kind === WHEAT) {
-        sheaf(bodies[2], details[2], it.x, it.y, -ux, -uy, sz, sz >= FINE_SHEAF);
-      } else {
-        // A log, in the colours of its wood: its cut end showing.
-        const k = lookIndex(it.kind);
-        capsule(bodies[k], it.x, it.y, ux, uy, len, wide);
-        const ex = it.x + ux * (len / 2 - wide / 2);
-        const ey = it.y + uy * (len / 2 - wide / 2);
-        details[k].moveTo(ex + wide * 0.36, ey);
-        details[k].arc(ex, ey, wide * 0.36, 0, Math.PI * 2);
-      }
+      const fit = PILE_FITS[lookIndex(it.kind)];
+      const turn = it.angle - fit.upright;
+      const rx = (fit.across / 2 + 0.015) * sz;
+      const ry = (fit.length / 2) * sz;
+      const x = it.x + 0.02 * sz;
+      const y = it.y + 0.045 * sz;
+      fall.moveTo(x + rx * Math.cos(turn), y + rx * Math.sin(turn));
+      fall.ellipse(x, y, rx, ry, turn, 0, Math.PI * 2);
     }
-    ctx.lineWidth = Math.max(1, 0.022 * u);
-    LOOKS.forEach((look, k) => {
-      ctx.strokeStyle = look.edge;
-      ctx.fillStyle = look.fill;
-      if (k === 2) fillSheaves(ctx, bodies[k]);
-      else {
-        ctx.fill(bodies[k]);
-        ctx.stroke(bodies[k]);
-      }
-      if (k === 1) return;
-      if (k === 10) {
-        // The cuts in a loaf's crust are lines.
-        ctx.strokeStyle = look.detail;
-        ctx.stroke(details[k]);
-        return;
-      }
-      ctx.fillStyle = look.detail;
-      ctx.fill(details[k]);
-      if (k === 9 || k === 12 || k === 13) ctx.stroke(details[k]);
-    });
-  };
-  drawLayer(layers[0], false);
-  drawLayer(layers[1], false);
-  drawLayer(layers[2], true);
+    ctx.fill(fall);
+  }
+  const bodies = LOOKS.map(() => new Path2D());
+  const details = LOOKS.map(() => new Path2D());
+  for (const it of list) {
+    const sz = (it.size ?? 1) * u;
+    const len = 0.25 * sz;
+    const wide = 0.12 * sz;
+    const ux = Math.cos(it.angle);
+    const uy = Math.sin(it.angle);
+    if (it.kind === SEED) grains(bodies[1], it.x, it.y, it.angle, sz);
+    else if (it.kind === FLOUR) sack(bodies[9], details[9], it.x, it.y, it.angle, sz);
+    else if (it.kind === BREAD) loaf(bodies[10], details[10], it.x, it.y, ux, uy, sz);
+    else if (it.kind === FISH) fish(bodies[12], details[12], it.x, it.y, ux, uy, sz);
+    else if (it.kind === BAKED_FISH) fish(bodies[13], details[13], it.x, it.y, ux, uy, sz);
+    else if (it.kind === POTATO) potato(bodies[14], details[14], it.x, it.y, ux, uy, sz, false);
+    else if (it.kind === BAKED_POTATO) potato(bodies[15], details[15], it.x, it.y, ux, uy, sz, true);
+    else if (isStone(it.kind)) {
+      // A block of stone (or sandstone), its top lit whichever way it lies.
+      const k = lookIndex(it.kind);
+      if (part !== 'light') block(bodies[k], it.x, it.y, it.angle, 0.22 * sz, 0.15 * sz);
+      if (part !== 'unlit') block(details[k], it.x - 0.012 * sz, it.y - 0.016 * sz, it.angle, 0.13 * sz, 0.07 * sz);
+    } else if (isSapling(it.kind)) {
+      // A sapling lying down: a tuft of leaves and the ball of earth round its roots.
+      const k = lookIndex(it.kind);
+      sapling(bodies[k], details[k], it.x, it.y, ux, uy, it.angle, sz);
+    } else if (it.kind === WHEAT) {
+      sheaf(bodies[2], details[2], it.x, it.y, -ux, -uy, sz, sz >= FINE_SHEAF);
+    } else {
+      // A log, in the colours of its wood: its cut end showing.
+      const k = lookIndex(it.kind);
+      capsule(bodies[k], it.x, it.y, ux, uy, len, wide);
+      const ex = it.x + ux * (len / 2 - wide / 2);
+      const ey = it.y + uy * (len / 2 - wide / 2);
+      details[k].moveTo(ex + wide * 0.36, ey);
+      details[k].arc(ex, ey, wide * 0.36, 0, Math.PI * 2);
+    }
+  }
+  ctx.lineWidth = Math.max(1, 0.022 * u);
+  LOOKS.forEach((look, k) => {
+    ctx.strokeStyle = look.edge;
+    ctx.fillStyle = look.fill;
+    if (k === 2) fillSheaves(ctx, bodies[k]);
+    else {
+      ctx.fill(bodies[k]);
+      ctx.stroke(bodies[k]);
+    }
+    if (k === 1) return;
+    if (k === 10) {
+      // The cuts in a loaf's crust are lines.
+      ctx.strokeStyle = look.detail;
+      ctx.stroke(details[k]);
+      return;
+    }
+    ctx.fillStyle = look.detail;
+    ctx.fill(details[k]);
+    if (k === 9 || k === 12 || k === 13) ctx.stroke(details[k]);
+  });
 }
 
 /** How the one on top of a pile sits above the two below, by how wide they are across. */
@@ -3237,6 +3282,75 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   // The rings, by step of hunger (0: full, a whole ring) and then shade of white.
   const rings = Array.from({ length: HUNGER_STEPS }, () => Array.from({ length: PALE_STEPS }, () => new Path2D()));
   const hungers = new Set<number>();
+  for (const p of people) {
+    const s = r * p.size;
+    const lift = liftOf(p, s, time);
+    const y = p.y - lift;
+    // The shadow stays on the ground, a touch smaller while they are up.
+    const sr = personShade(s, lift);
+    shadows.moveTo(p.x + sr, p.y + 0.35 * s);
+    shadows.arc(p.x, p.y + 0.35 * s, sr, 0, Math.PI * 2);
+    const job = byJob[p.job] ? p.job : 0;
+    const shade = Math.min(PALE_STEPS - 1, Math.max(0, Math.round(p.pale * (PALE_STEPS - 1))));
+    shades.add(job * PALE_STEPS + shade);
+    const dots = byJob[job][shade];
+    dots.moveTo(p.x + s, y);
+    dots.arc(p.x, y, s, 0, Math.PI * 2);
+    const hunger = hungerStep(p.hunger);
+    hungers.add(hunger * PALE_STEPS + shade);
+    const ring = rings[hunger][shade];
+    ring.moveTo(p.x + s, y);
+    ring.arc(p.x, y, s, 0, Math.PI * 2);
+  }
+  ctx.fillStyle = PERSON_SHADE;
+  ctx.fill(shadows);
+  drawFlags(ctx, people, r, time);
+  ctx.lineWidth = ringWidth(r);
+  // Rings under the bodies: whole for the full, broken into dashes for the hungry.
+  for (const k of [...hungers].sort((a, b) => a - b)) {
+    const step = Math.floor(k / PALE_STEPS);
+    const { dash, gap } = ringDashes(step, r);
+    ctx.setLineDash(step ? [dash, gap] : []);
+    ctx.strokeStyle = PALE_RINGS[k % PALE_STEPS];
+    ctx.stroke(rings[step][k % PALE_STEPS]);
+  }
+  ctx.setLineDash([]);
+  for (const k of [...shades].sort((a, b) => a - b)) {
+    const job = Math.floor(k / PALE_STEPS);
+    const shade = k % PALE_STEPS;
+    const dots = byJob[job][shade];
+    ctx.fillStyle = PALE_BODIES[job][shade];
+    ctx.fill(dots);
+  }
+  drawLoads(ctx, people, r, time);
+}
+
+/** The shade people cast on the ground, and how far across it is, `s` their radius and `lift` how far off it they are (see liftOf); it lies 0.35 of `s` to the south. */
+export const PERSON_SHADE = 'rgba(30, 36, 44, 0.28)';
+export const personShade = (s: number, lift: number) => s * (1.15 - 0.12 * (lift / s));
+
+/** How someone looks: the colours of their body and of the ring round it, and that ring's dashes and gaps when hungry (0 and 0: whole), `r` as in drawPeople. */
+export function personLook(p: Pick<PersonSpot, 'job' | 'pale' | 'hunger'>, r: number): { body: string; ring: string; dash: number; gap: number } {
+  const shade = Math.min(PALE_STEPS - 1, Math.max(0, Math.round(p.pale * (PALE_STEPS - 1))));
+  return { body: (PALE_BODIES[p.job] ?? PALE_BODIES[0])[shade], ring: PALE_RINGS[shade], ...ringDashes(hungerStep(p.hunger), r) };
+}
+
+/** The dashes of a ring by step of hunger: whole for the full, the gaps wider the hungrier they are. */
+function ringDashes(step: number, r: number): { dash: number; gap: number } {
+  if (!step) return { dash: 0, gap: 0 };
+  const each = (2 * Math.PI * r) / HUNGER_DASHES;
+  const gap = each * (0.2 + (0.55 * (step - 1)) / (HUNGER_STEPS - 2));
+  return { dash: each - gap, gap };
+}
+
+/** How wide the ring round a person is. */
+export const ringWidth = (r: number) => Math.max(1, r * 0.42);
+
+/** How far off the ground someone is, `s` their radius: a hop with every step; builders hammer away with a quicker one. */
+export const liftOf = (p: Pick<PersonSpot, 'x' | 'work' | 'bob'>, s: number, time: number) => (p.work ? Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * s : p.bob * 0.32 * s);
+
+/** What people carry, each in front of or over whoever carries it; `r` and `time` as in drawPeople. */
+export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly PersonSpot[], r: number, time: number): void {
   const crates = new Path2D();
   // Logs carried, by wood: oak, fir, palm.
   const woods = [LOG_LOOK, FIR_LOOK, PALM_LOOK];
@@ -3267,24 +3381,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   const potatoSplits = new Path2D();
   for (const p of people) {
     const s = r * p.size;
-    // A hop with every step; builders hammer away with a quicker one.
-    const lift = p.work ? Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * s : p.bob * 0.32 * s;
-    const y = p.y - lift;
-    // The shadow stays on the ground, a touch smaller while they are up.
-    const sr = s * (1.15 - 0.12 * (lift / s));
-    shadows.moveTo(p.x + sr, p.y + 0.35 * s);
-    shadows.arc(p.x, p.y + 0.35 * s, sr, 0, Math.PI * 2);
-    const job = byJob[p.job] ? p.job : 0;
-    const shade = Math.min(PALE_STEPS - 1, Math.max(0, Math.round(p.pale * (PALE_STEPS - 1))));
-    shades.add(job * PALE_STEPS + shade);
-    const dots = byJob[job][shade];
-    dots.moveTo(p.x + s, y);
-    dots.arc(p.x, y, s, 0, Math.PI * 2);
-    const hunger = hungerStep(p.hunger);
-    hungers.add(hunger * PALE_STEPS + shade);
-    const ring = rings[hunger][shade];
-    ring.moveTo(p.x + s, y);
-    ring.arc(p.x, y, s, 0, Math.PI * 2);
+    const y = p.y - liftOf(p, s, time);
     if (p.load === SEED) grains(seeds, p.x + 0.8 * s, y - 0.9 * s, 0.4, 9 * s);
     else if (p.load === WHEAT) {
       sheaf(sheaves, bands, p.x, y - 0.9 * s, 1, 0, 9 * s, 9 * s >= FINE_SHEAF);
@@ -3309,27 +3406,6 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     else if (p.load === POTATO) potato(potatoes, potatoEyes, p.x + 0.4 * s, y - 1.0 * s, 1, 0.1, 13 * s, false);
     else if (p.load === BAKED_POTATO) potato(bakedPotatoes, potatoSplits, p.x + 0.4 * s, y - 1.0 * s, 1, 0.1, 13 * s, true);
     else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
-  }
-  ctx.fillStyle = 'rgba(30, 36, 44, 0.28)';
-  ctx.fill(shadows);
-  drawFlags(ctx, people, r, time);
-  ctx.lineWidth = Math.max(1, r * 0.42);
-  // Rings under the bodies: whole for the full, broken into dashes for the hungry, the gaps wider the hungrier they are.
-  const round = 2 * Math.PI * r;
-  for (const k of [...hungers].sort((a, b) => a - b)) {
-    const step = Math.floor(k / PALE_STEPS);
-    const gap = step ? (round / HUNGER_DASHES) * (0.2 + (0.55 * (step - 1)) / (HUNGER_STEPS - 2)) : 0;
-    ctx.setLineDash(step ? [round / HUNGER_DASHES - gap, gap] : []);
-    ctx.strokeStyle = PALE_RINGS[k % PALE_STEPS];
-    ctx.stroke(rings[step][k % PALE_STEPS]);
-  }
-  ctx.setLineDash([]);
-  for (const k of [...shades].sort((a, b) => a - b)) {
-    const job = Math.floor(k / PALE_STEPS);
-    const shade = k % PALE_STEPS;
-    const dots = byJob[job][shade];
-    ctx.fillStyle = PALE_BODIES[job][shade];
-    ctx.fill(dots);
   }
   ctx.lineWidth = Math.max(1, r * 0.25);
   ctx.strokeStyle = '#7a5a2e';
@@ -3419,23 +3495,45 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
  * half see-through and only once they are big enough on screen to make out.
  */
 function drawFlags(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: number, time: number): void {
-  if (r < 3) return;
   const alpha = ctx.globalAlpha;
-  ctx.globalAlpha = alpha * Math.min(0.75, (r - 3) / 4);
-  for (const p of people) {
-    if (!p.flag) continue;
-    const s = r * p.size;
-    const lift = p.work ? Math.abs(Math.sin(time * 9 + p.x)) * 0.45 * s : p.bob * 0.32 * s;
-    const w = 1.1 * s;
-    const h = Math.max(1, 0.2 * s);
-    const x = p.x - w / 2;
-    const y = p.y - lift - 2.05 * s;
-    ctx.fillStyle = css(p.flag[0]);
-    ctx.fillRect(x, y, w, h);
-    ctx.fillStyle = css(p.flag[1]);
-    ctx.fillRect(x, y + h, w, h);
-  }
+  const marks = marksOn(ctx);
+  for (const p of people) flagMarks(marks, p, r, time, alpha);
   ctx.globalAlpha = alpha;
+}
+
+/** Plain marks: rectangles and discs in a CSS colour, drawn by the plain canvas or by the graphics chip (see gpu-art.ts). */
+export interface Marks {
+  rect(x: number, y: number, w: number, h: number, color: string, alpha: number): void;
+  disc(x: number, y: number, r: number, color: string, alpha: number): void;
+}
+
+/** Marks on the plain canvas. */
+const marksOn = (ctx: CanvasRenderingContext2D): Marks => ({
+  rect(x, y, w, h, color, alpha) {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, w, h);
+  },
+  disc(x, y, r, color, alpha) {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  },
+});
+
+/** The flag over one of them (see drawFlags), faded by `alpha`. */
+export function flagMarks(marks: Marks, p: PersonSpot, r: number, time: number, alpha: number): void {
+  if (r < 3 || !p.flag) return;
+  const s = r * p.size;
+  const w = 1.1 * s;
+  const h = Math.max(1, 0.2 * s);
+  const x = p.x - w / 2;
+  const y = p.y - liftOf(p, s, time) - 2.05 * s;
+  const strong = alpha * Math.min(0.75, (r - 3) / 4);
+  marks.rect(x, y, w, h, css(p.flag[0]), strong);
+  marks.rect(x, y + h, w, h, css(p.flag[1]), strong);
 }
 
 /** From this size on (their radius, CSS pixels) people are big enough for a bar of health over them, and to be tapped on. */
@@ -3451,33 +3549,31 @@ const HEALTH_LOW = 30;
  * a red dot over those near death.
  */
 export function drawHealth(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: number, scale: number, fade = 1): void {
-  const near = r >= HEALTH_BAR_FROM * scale;
-  for (const p of people) {
-    const hp = p.health === undefined ? HEALTH : shownHealth(p.health);
-    if (hp >= HEALTH || (!near && hp >= HEALTH_LOW)) continue;
-    const s = r * p.size;
-    // Still over them while they hop: a bar that jumps can't be read.
-    const y = p.y - 1.4 * s;
-    ctx.globalAlpha = fade * p.alpha;
-    if (!near) {
-      ctx.beginPath();
-      ctx.arc(p.x, y - scale, 1.6 * scale, 0, Math.PI * 2);
-      ctx.fillStyle = '#e5383b';
-      ctx.fill();
-      ctx.lineWidth = 0.7 * scale;
-      ctx.strokeStyle = '#ffffff';
-      ctx.stroke();
-      continue;
-    }
-    const h = Math.max(1.75 * scale, 0.26 * r);
-    const w = Math.max(9 * scale, 2.2 * r);
-    const edge = 0.5 * scale;
-    ctx.fillStyle = 'rgba(24, 28, 34, 0.85)';
-    ctx.fillRect(p.x - w / 2 - edge, y - h / 2 - edge, w + 2 * edge, h + 2 * edge);
-    ctx.fillStyle = hp < HEALTH_LOW ? '#e5383b' : hp < HEALTH_FAIR ? '#f5c518' : '#43b649';
-    ctx.fillRect(p.x - w / 2, y - h / 2, (w * hp) / HEALTH, h);
-  }
+  const marks = marksOn(ctx);
+  for (const p of people) healthMarks(marks, p, r, scale, fade);
   ctx.globalAlpha = 1;
+}
+
+/** The health of one of them (see drawHealth). */
+export function healthMarks(marks: Marks, p: PersonSpot, r: number, scale: number, fade: number): void {
+  const near = r >= HEALTH_BAR_FROM * scale;
+  const hp = p.health === undefined ? HEALTH : shownHealth(p.health);
+  if (hp >= HEALTH || (!near && hp >= HEALTH_LOW)) return;
+  const s = r * p.size;
+  // Still over them while they hop: a bar that jumps can't be read.
+  const y = p.y - 1.4 * s;
+  const alpha = fade * p.alpha;
+  if (!near) {
+    // A red dot with a thin white edge.
+    marks.disc(p.x, y - scale, 1.95 * scale, '#ffffff', alpha);
+    marks.disc(p.x, y - scale, 1.25 * scale, '#e5383b', alpha);
+    return;
+  }
+  const h = Math.max(1.75 * scale, 0.26 * r);
+  const w = Math.max(9 * scale, 2.2 * r);
+  const edge = 0.5 * scale;
+  marks.rect(p.x - w / 2 - edge, y - h / 2 - edge, w + 2 * edge, h + 2 * edge, 'rgba(24, 28, 34, 0.85)', alpha);
+  marks.rect(p.x - w / 2, y - h / 2, (w * hp) / HEALTH, h, hp < HEALTH_LOW ? '#e5383b' : hp < HEALTH_FAIR ? '#f5c518' : '#43b649', alpha);
 }
 
 /** The exact health of the one tapped on, on a tag over them. */

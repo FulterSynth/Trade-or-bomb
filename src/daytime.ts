@@ -24,8 +24,8 @@ export const RISE_HOUR = 6;
 /** Hours before or after that at most, for each person their own. */
 const SPREAD = 0.5;
 /** The hours it begins to get dark and is dark, and those it begins to get light and is light. */
-const DUSK = [19.5, 22];
-const DAWN = [5, 7.5];
+export const DUSK = [19.5, 22];
+export const DAWN = [5, 7.5];
 
 const mod = (v: number, m: number) => ((v % m) + m) % m;
 

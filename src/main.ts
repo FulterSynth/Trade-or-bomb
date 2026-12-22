@@ -6,12 +6,13 @@ import { setupAuthUi } from './auth-ui';
 import { clockText, hourAt } from './daytime';
 import { useEmulator } from './firebase';
 import { Game } from './game';
+import { Gpu } from './gpu';
 import { GameUi, type MapView } from './game-ui';
 import { attachMapInput } from './input';
 import { type LandMask, loadLandMask } from './land';
 import { Overlay } from './overlay';
 import { MapRenderer, type Palette, type Rgb } from './renderer';
-import { canDraw3D, World3D } from './world3d';
+import type { World3D } from './world3d';
 import { wrapDx } from './territory';
 import { watchUpdates } from './update';
 import { setCrowd } from './work';
@@ -27,6 +28,8 @@ const USE_3D = false;
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const canvas = byId<HTMLCanvasElement>('map');
+/** The map again, drawn by the graphics chip (see gpu.ts); hidden where there is none, and the canvas under it shows. */
+const gpuCanvas = byId<HTMLCanvasElement>('map-gpu');
 /** Laid over the map: the people and whatever follows the pointer, drawn every frame (the map under them only when it changes). */
 const topCanvas = byId<HTMLCanvasElement>('map-top');
 /** Between them: buildings, trees and people standing in 3D (see world3d.ts). */
@@ -155,16 +158,43 @@ async function main(): Promise<void> {
 
   // What stands on the map: the flat map draws it all, from straight above. The 3D view (world3d.ts) is kept but off.
   let world: World3D | null = null;
-  if (USE_3D && canDraw3D()) {
+  // Its code, and three.js, are loaded only when it is on.
+  if (USE_3D) {
     try {
-      world = new World3D(solidCanvas);
-      painter.solid = true;
+      const { canDraw3D, World3D } = await import('./world3d');
+      if (canDraw3D()) {
+        world = new World3D(solidCanvas);
+        painter.solid = true;
+      }
     } catch (error) {
       console.warn('No 3D:', error);
       world = null;
     }
   }
   if (!world) solidCanvas.hidden = true;
+
+  // The graphics chip draws the flat map where there is one. `?gl=0` leaves it to the plain canvas, to compare;
+  // `?gl=1` draws with WebGL even where the processor stands in for the chip (tests).
+  const wantsGl = new URLSearchParams(location.search).get('gl');
+  const gpu = world || wantsGl === '0' ? null : Gpu.on(gpuCanvas, wantsGl === '1');
+  const drawByGpu = (on: boolean) => {
+    painter.useGpu(on ? gpu : null);
+    gpuCanvas.hidden = !on;
+    // Still there for taps, but never to be seen past the edges of what lies over it.
+    canvas.style.opacity = on ? '0' : '';
+  };
+  if (gpu) {
+    drawByGpu(true);
+    // While the system has the chip for something else the plain canvas draws.
+    gpu.onLost = () => {
+      drawByGpu(false);
+      requestFrame();
+    };
+    gpu.onBack = () => {
+      drawByGpu(true);
+      requestFrame();
+    };
+  }
 
   const overlay = new Overlay(topCanvas);
   const camera = new Camera(GRID_COLS, GRID_ROWS);
@@ -447,9 +477,11 @@ async function main(): Promise<void> {
 
   function draw(): void {
     // While an oven is being placed its own cell is what is picked.
+    const markers = ui.markers();
+    painter.labels = markers;
     painter.render(camera, hover, ui.placingOven ? null : selected, palette, ui.scene(hover, selected));
     if (world?.render(camera, painter.solids, performance.now() / 1000)) painter.onRedraw();
-    overlay.draw(camera, ui.markers());
+    if (painter.drewTop) overlay.draw(camera, markers);
     placeBar();
   }
 
@@ -689,6 +721,12 @@ async function main(): Promise<void> {
   });
   canvas.addEventListener('contextrestored', redrawAll);
   topCanvas.addEventListener('contextrestored', redrawAll);
+
+  // Names and numbers on the map are written anew once their letters have loaded.
+  document.fonts?.addEventListener('loadingdone', () => {
+    painter.lettersLoaded();
+    requestFrame();
+  });
 
   const refreshPalette = () => {
     palette = readPalette();

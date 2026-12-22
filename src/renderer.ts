@@ -59,13 +59,13 @@ import {
   TUNDRA,
   PILE_SIZE,
 } from './art';
-import { drawOvenArrow, drawOvenFire, drawOvens } from './oven-art';
+import { drawOvenArrow, drawOvenFire, drawOvens, fireBeat } from './oven-art';
 import { ovensIn } from './ovens';
 import { builtStoreys } from './storeys';
 import { GROUND_STACK, type Items, itemSpot, looseSpot, PILE, STACK, STORE_STACK } from './items';
 import { SITE_GROUND, STORE_GROUND } from './stock';
 import { Camera, type FlatView } from './camera';
-import { CROP_KIND, emptySolids, type Solids } from './world3d';
+import { CROP_KIND, emptySolids, type Solids } from './solids';
 import { boxOf, doorAlong, HALL_BOX, placeDoors, type Point } from './buildings';
 import { decayOf, RUINS } from './ruins';
 import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
@@ -81,9 +81,13 @@ import {
   TERRITORY_R2,
   TERRITORY_RADIUS,
 } from './config';
-import { Atlas } from './atlas';
+import { Atlas, GpuAtlas } from './atlas';
 import { darkness, hourAt } from './daytime';
-import { drawNight, type Lamp, nightColor } from './night';
+import { type Gpu, packed, type Surface, type Tex } from './gpu';
+import { gpuBodies, gpuPeople, gpuPlants, gpuThings } from './gpu-art';
+import { drawNight, gpuNight, type Lamp, nightColor } from './night';
+import { around, Sprites } from './sprites';
+import { nearCol, TOWN_TILE, type TownLayer, type TownPainter, TownTiles } from './town-tiles';
 import { TreeLayer, WOOD_SHADE, WOOD_TINTS } from './forest';
 import type { Cell } from './grid';
 import { LandMask } from './land';
@@ -329,8 +333,46 @@ interface Piece {
   /** Land changed under it since it was painted: repaint it soon, show it meanwhile. */
   stale: boolean;
   used: number;
+  /** One cell per sample, drawn by the graphics chip: the corners rounded off in it (see edgeCorners), and what version of the land they were worked out from. */
+  corners?: { from: string; list: Corner[] };
   /** One cell per sample: the slot of the shade of the woods over it, drawn while zoomed out (-1 where no tree grows). */
   wood: number;
+}
+
+/** A cell's corner to round off in the colour of the cells beside it: where it is, which way the cell lies from it, and the colour (RGBA pixel). */
+interface Corner {
+  col: number;
+  row: number;
+  sx: number;
+  sy: number;
+  color: number;
+}
+
+/** What the graphics chip draws the map from. */
+interface Chip {
+  gpu: Gpu;
+  /** Small things drawn many times over. */
+  sprites: Sprites;
+  towns: TownTiles;
+  /** The ground as it was last drawn, for as long as nothing on it changes. */
+  kept: Surface | null;
+  /** The ground there is the one to show. */
+  fresh: boolean;
+  /** Where the night is put together. */
+  night: Surface | null;
+  /** Pictures of a part of the screen, painted whole when they change. */
+  patches: Map<string, { picture: Tex; key: string; used: number }>;
+  easel: CanvasRenderingContext2D;
+}
+
+/** Which part of a town drawZones draws: all of it on the plain canvas; for the graphics chip a layer of its pictures, or the plants and things between them. */
+type ZonePart = TownLayer | 'all' | 'things';
+
+/** What work under way and crops look like now on each cell of a town, by layer, and on road past its border (see townSums): 0 where nothing does. */
+interface TownSums {
+  floor: Int32Array;
+  roofs: Int32Array;
+  ways: Map<number, number>;
 }
 
 /** What shows of a town in ruins (see MapRenderer.ruinPartsOf). */
@@ -431,6 +473,47 @@ export function groundSums(views: Map<string, TownView>): { now: number; soon: n
  */
 const doorOf = (b: Building): number | undefined => b.door ?? (!b.planned && isOldWork(b) && b.kind !== 'port' ? 2 : undefined);
 
+/**
+ * What of a town changes by itself, as its pictures show it (see
+ * town-tiles.ts): a number a cell for its roads and beds (`floor`), and for
+ * buildings and work on them (`roofs`), in the same steps as groundSums.
+ */
+function townSums(hall: HallDraw, view: TownView): TownSums {
+  const floor = new Int32Array(ZONE_CELLS);
+  const roofs = new Int32Array(ZONE_CELLS);
+  const ways = new Map<number, number>();
+  const { zones: grid, gather } = hall;
+  const { crops, items } = view;
+  const add = (to: Int32Array, i: number, v: number) => (to[i] = Math.imul(to[i] ^ (v + 0x9e37), 0x01000193) || 1);
+  for (const [i, share] of view.progress) {
+    const kind = grid?.[i] ?? 0;
+    add((isRoad(kind) || isField(kind)) && gather?.[i] !== UNBUILD ? floor : roofs, i, Math.floor(share * 64));
+  }
+  for (const site of view.homeSites) add(roofs, site.anchor, (site.w * 8 + site.h) * 128 + Math.floor(site.progress * 64));
+  for (const [i, share] of view.wayProgress) ways.set(i, Math.floor(share * 64) + 1);
+  if (grid) {
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (!isField(grid[i]) || (!crops.plants[i] && !crops.units[i] && !crops.next[i])) continue;
+      add(floor, i, crops.plants[i] * 256 + crops.units[i] + 65536 * (crops.potato[i] + 2 * crops.next[i] + 4 * Math.floor(crops.growth[i] * 3)));
+    }
+    // The stones brought for ovens to be built.
+    if (hall.ovens?.size) {
+      for (const b of layoutOf(grid).buildings) {
+        for (const oven of ovensIn(b, hall.ovens)) {
+          if (oven.state !== 'plan') continue;
+          const i = b.cells[oven.k];
+          for (let n = 0; n < STACK && items[i * STACK + n]; n++) add(roofs, b.anchor, items[i * STACK + n] * 16 + n);
+        }
+      }
+    }
+  }
+  return { floor, roofs, ways };
+}
+
+/** How far a building reaches past its north-west cell, and what is drawn past its cell, at most (cells): pictures show what is that near them. */
+const BUILDING_REACH = 5;
+const DRAWN_PAST = 1;
+
 /** Cells drawn past the edges of the screen when the camera leans: what stands there may rise into view. */
 const SOLID_MARGIN = 3;
 const IDENTITY: readonly number[] = [1, 0, 0, 1, 0, 0];
@@ -485,12 +568,31 @@ export class MapRenderer {
   /** Land or trees were left half painted, or the canvas was cleared: draw the ground again next frame. */
   private dirty = true;
   private readonly pieces = new Map<string, Piece>();
-  private readonly atlas = new Atlas(PIECE, ATLAS_ACROSS);
+  private atlas: Atlas | GpuAtlas = new Atlas(PIECE, ATLAS_ACROSS);
   private readonly image = new ImageData(PIECE, PIECE);
   private readonly pixels = new Uint32Array(this.image.data.buffer);
   private readonly woodImage = new ImageData(PIECE, PIECE);
   private readonly woodPixels = new Uint32Array(this.woodImage.data.buffer);
-  private readonly trees: TreeLayer;
+  private trees: TreeLayer;
+  /** The graphics chip, when it draws the map (see useGpu). */
+  private chip: Chip | null = null;
+  /** Device pixels per cell the ground was last drawn at. */
+  private lastZoom = 0;
+  /** The people and work of the countries on screen this frame, and what changes in them (see townSums). */
+  private views: Map<string, TownView> = new Map();
+  private readonly sums = new Map<string, TownSums>();
+  private sumsFrom: HallDraw[] | null = null;
+  /** Device pixels per CSS pixel this frame. */
+  private scaleNow = 1;
+  /** The countries of this frame's scene, for the pictures of their towns. */
+  private scene: Scene | null = null;
+  private stages: number[] = [];
+  /** What the marks over the map were last drawn from, when only that decides them; null when they have to be drawn every frame. */
+  private topKey: unknown[] | null = null;
+  /** Set by the owner: the labels it draws over the map after `render` (see drewTop). */
+  labels: unknown = null;
+  /** Whether the last frame drew the marks over the map again, so that the labels have to be too. */
+  drewTop = true;
   private readonly rows = Array.from({ length: 7 }, () => new Uint8Array(PIECE + 6));
   private readonly colors = new Uint32Array(256);
   /** Colours of mountain cells on the edge of their range. */
@@ -522,14 +624,32 @@ export class MapRenderer {
     this.trees = new TreeLayer(land);
   }
 
+  /** Has the graphics chip draw the map, on its own canvas over the plain one, or (null) the plain canvas again. */
+  useGpu(gpu: Gpu | null): void {
+    const { width, height } = this.top;
+    this.pieces.clear();
+    this.atlas = gpu ? new GpuAtlas(gpu, PIECE, ATLAS_ACROSS) : new Atlas(PIECE, ATLAS_ACROSS);
+    this.trees = new TreeLayer(this.land, gpu);
+    const easel = gpu && document.createElement('canvas').getContext('2d');
+    this.chip = gpu && easel ? { gpu, sprites: new Sprites(gpu), towns: new TownTiles(gpu, this.townPainter), kept: null, fresh: false, night: null, patches: new Map(), easel } : null;
+    // The canvas not in use holds no memory.
+    this.canvas.width = this.canvas.height = 1;
+    this.sizeTo(width, height);
+    this.dirty = true;
+    this.topKey = null;
+  }
+
   resize(cssWidth: number, cssHeight: number, pixelRatio: number): void {
-    const width = Math.max(1, Math.round(cssWidth * pixelRatio));
-    const height = Math.max(1, Math.round(cssHeight * pixelRatio));
-    for (const c of [this.canvas, this.top]) {
+    this.sizeTo(Math.max(1, Math.round(cssWidth * pixelRatio)), Math.max(1, Math.round(cssHeight * pixelRatio)));
+  }
+
+  private sizeTo(width: number, height: number): void {
+    for (const c of [this.chip?.gpu.canvas ?? this.canvas, this.top]) {
       if (c.width === width && c.height === height) continue;
       c.width = width;
       c.height = height;
       this.dirty = true;
+      this.topKey = null;
     }
   }
 
@@ -541,13 +661,23 @@ export class MapRenderer {
   /** Draw the ground again next frame, whatever changed (its canvas may have been lost). */
   invalidate(): void {
     this.dirty = true;
+    this.topKey = null;
+    // What the graphics chip holds it either keeps or loses whole, and says so.
+    if (this.chip) return;
     // The pages of the land's pictures may have lost theirs too.
     for (const piece of this.pieces.values()) piece.stale = true;
   }
 
+  /** The letters the map is written in have loaded: paints again what holds some. */
+  lettersLoaded(): void {
+    this.dirty = true;
+    this.topKey = null;
+    this.chip?.towns.repaint();
+  }
+
   render(eye: Camera, hover: Cell | null, selected: Cell | null, palette: Palette, scene: Scene, now = Date.now()): void {
     const started = performance.now();
-    const scale = this.canvas.width / eye.width; // device pixels per CSS pixel
+    const scale = this.top.width / eye.width; // device pixels per CSS pixel
     // The map is drawn as seen straight from above, over all the ground the
     // screen shows (and a little more, for what stands tall at its edges),
     // then laid on the screen as the camera leans and turns.
@@ -559,6 +689,13 @@ export class MapRenderer {
     this.base = [a, b, c, d, e * scale, f * scale];
     const canvas = { width: this.vw, height: this.vh };
     const zoom = camera.zoom * scale; // device pixels per cell
+    this.scaleNow = scale;
+    const { chip } = this;
+    // Whole device pixels at a time, so that pictures painted once fit the screen exactly wherever it is.
+    if (chip) {
+      camera.x = (Math.round(camera.x * zoom - this.vw / 2) + this.vw / 2) / zoom;
+      camera.y = (Math.round(camera.y * zoom - this.vh / 2) + this.vh / 2) / zoom;
+    }
     this.animating = false;
     this.floor = scene.floor ?? null;
     this.bakery = scene.bakery ?? null;
@@ -625,10 +762,14 @@ export class MapRenderer {
       ...ruins.map((ruin) => thingCount(scene.ruinItems?.(ruin))),
     ];
     const sums = groundSums(views);
+    const moved = sums.now !== this.groundNow || (sums.soon !== this.groundSoon && started - this.groundAt >= SLOW_MS);
+    this.views = views;
+    this.scene = scene;
+    this.stages = stages;
+    let drawn = false;
     if (
       this.dirty ||
-      sums.now !== this.groundNow ||
-      (sums.soon !== this.groundSoon && started - this.groundAt >= SLOW_MS) ||
+      moved ||
       key.length !== this.groundKey.length ||
       key.some((v, i) => v !== this.groundKey[i])
     ) {
@@ -638,8 +779,20 @@ export class MapRenderer {
       this.groundSoon = sums.soon;
       this.groundAt = started;
       this.ctx = this.ground;
-      this.drawGround(camera, palette, scene, halls, views, started, scale, zoom, X, Y, near, ruins, stages);
+      if (chip) {
+        if (moved || this.sumsFrom !== scene.halls || halls.some((h) => views.has(h.key) && !this.sums.has(h.key))) {
+          this.sums.clear();
+          this.sumsFrom = scene.halls;
+          for (const hall of halls) {
+            const view = views.get(hall.key);
+            if (view) this.sums.set(hall.key, townSums(hall, view));
+          }
+        }
+        this.showGround(chip, () => this.gpuGround(chip, camera, palette, scene, halls, views, started, scale, zoom, X, Y, near, ruins), false);
+        drawn = true;
+      } else this.drawGround(camera, palette, scene, halls, views, started, scale, zoom, X, Y, near, ruins, stages);
     }
+    if (chip && !drawn) this.showGround(chip, () => this.gpuGround(chip, camera, palette, scene, halls, views, started, scale, zoom, X, Y, near, ruins), true);
     // The last people of a town just fallen, where they lie.
     const bodies: Point[] = [];
     if (camera.zoom >= PEOPLE_MIN_ZOOM && scene.ruinBodies) {
@@ -653,18 +806,37 @@ export class MapRenderer {
     // Over it, everyone where they are now, and what follows the pointer.
     this.ctx = this.over;
     const { ctx } = this;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, this.top.width, this.top.height);
-    ctx.setTransform(...this.base);
+    const clear = () => {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this.top.width, this.top.height);
+      ctx.setTransform(...this.base);
+    };
+    if (!chip) clear();
     this.tappable.length = 0;
     this.tag = null;
     if (views.size) this.drawFires(halls, views, zoom, scale, near, Y, now, scene.roofs);
     // Under the people, so that the arrow does not hide the baker at his oven.
-    if (scene.bakery) this.drawBakery(halls, zoom, scale, near, Y);
+    if (scene.bakery) this.showBakery(halls, zoom, scale, near, Y);
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
-    if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
-    if (views.size && camera.zoom >= TREES_MIN_ZOOM) this.drawFelling(views, zoom, scale, near, Y);
+    const badges = views.size && camera.zoom >= BADGES_MIN_ZOOM ? this.badgeSpots(halls, views, zoom, scale, near, Y) : [];
+    const felling = views.size && camera.zoom >= TREES_MIN_ZOOM ? this.fellingSpots(views, zoom, near, Y) : [];
+    if (chip) {
+      chip.gpu.setAlpha(1);
+      this.dropPatches(chip);
+      // Tags and marks, on the plain canvas over it, only when they change.
+      const still = !scene.area && !scene.logistics && !scene.reach && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag;
+      const top: unknown[] | null = still
+        ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.workers, b.want, b.stalled]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
+        : null;
+      const known = this.topKey;
+      this.drewTop = !top || !known || top.length !== known.length || top.some((v, i) => v !== known[i]);
+      this.topKey = top;
+      if (!this.drewTop) return;
+      clear();
+    }
+    drawBadges(ctx, badges, scale);
+    for (const f of felling) drawFelling(ctx, f.x, f.y, zoom, scale, f.share, f.stone);
     if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
     if (scene.logistics) {
       this.drawLogistics(scene.logistics, zoom, scale, near, Y, now);
@@ -680,6 +852,281 @@ export class MapRenderer {
     // Set as the people are drawn (which the compiler cannot see).
     const tag = this.tag as { spot: PersonSpot; r: number } | null;
     if (tag) drawHealthTag(ctx, tag.spot, tag.r, scale);
+  }
+
+  /** Shows the ground: drawn straight on the screen while it changes, and once it stays the same (`still`) from a picture of it. */
+  private showGround(chip: Chip, draw: () => void, still: boolean): void {
+    const { gpu } = chip;
+    const { width, height } = gpu.canvas;
+    if (!still) {
+      chip.fresh = false;
+      gpu.drawOn(null);
+      draw();
+      return;
+    }
+    if (chip.kept && (chip.kept.width !== width || chip.kept.height !== height)) {
+      gpu.freeSurface(chip.kept);
+      chip.kept = null;
+      chip.fresh = false;
+    }
+    if (!chip.fresh) {
+      chip.kept ??= gpu.surface(width, height);
+      gpu.drawOn(chip.kept);
+      draw();
+      chip.fresh = !this.dirty;
+    }
+    gpu.drawOn(null);
+    gpu.clear(0, 0, 0, 0);
+    gpu.image(chip.kept!, 0, 0, width, height, width / 2, height / 2, width, height);
+  }
+
+  /** The map under the people, by the graphics chip: as drawGround draws it. */
+  private gpuGround(
+    chip: Chip,
+    camera: Camera,
+    palette: Palette,
+    scene: Scene,
+    halls: HallDraw[],
+    views: Map<string, TownView>,
+    started: number,
+    scale: number,
+    zoom: number,
+    X: (c: number) => number,
+    Y: (r: number) => number,
+    near: (c: number) => number,
+    ruins: RuinDraw[],
+  ): void {
+    const { gpu, sprites, towns } = chip;
+    const { vw: width, vh: height } = this;
+    this.frame++;
+    this.updateColors(palette);
+    this.markStale();
+    // While the map zooms pictures are stretched; at rest they are painted at just its size.
+    const rests = zoom === this.lastZoom;
+    this.lastZoom = zoom;
+    let waits = !rests;
+    // See-through nowhere: the alpha is where shades are noted down (see Gpu.shadeDone).
+    gpu.clear(...palette.space, 0);
+    this.drawLand(camera, zoom, X, Y, 1 - smoothstep(WOOD_SHADE_FROM * scale, WOOD_SHADE_TO * scale, zoom));
+    this.gpuCorners(gpu, camera, zoom, scale, X, Y);
+    const lines = smoothstep(4 * scale, 10 * scale, zoom);
+    if (lines > 0) {
+      // Only over the map, not past the poles.
+      const top = Math.max(0, Y(0));
+      const col = Math.floor(camera.x);
+      const row = Math.floor(camera.y);
+      gpu.grid(0, top, width, Math.min(height, Y(GRID_ROWS)) - top, X(col), Y(row), zoom, scale, 0.11 * lines);
+    }
+    const treeAlpha = smoothstep(TREES_MIN_ZOOM * scale, TREES_FULL_ZOOM * scale, zoom);
+    if (treeAlpha > 0) {
+      const until = Math.max(performance.now() + 3, started + 9);
+      const forest = ruins.length ? [...halls, ...ruins] : halls;
+      if (this.trees.draw(this.over, camera, width, height, zoom, treeAlpha, forest, X, Y, this.frame, until)) waits = true;
+    }
+    if (TERRITORY_RADIUS * camera.zoom >= 4) {
+      if (towns.update(camera, width, height, zoom, rests, Math.max(performance.now() + 3, started + 12))) waits = true;
+      sprites.at(zoom, rests);
+      towns.draw('floor', X, Y);
+      for (const hall of halls) this.drawZones(hall, views.get(hall.key) ?? null, zoom, scale, near, Y, !scene.roofs, -1, 'square', 'things');
+      towns.draw('roofs', X, Y);
+      if (scene.ruinItems) for (const ruin of ruins) this.drawRuinItems(scene.ruinItems(ruin), near(ruin.col), Y(ruin.row), zoom, scale);
+      towns.draw('halls', X, Y);
+    }
+    const { preview } = scene;
+    if (preview) {
+      const border = Math.min(3.5 * scale, Math.max(2, 0.14 * zoom));
+      const key = JSON.stringify([preview.col, preview.row, preview.valid, preview.color, preview.inner, camera.x, camera.y, zoom, width, height, this.land.version]);
+      this.onPatch('preview', key, near(preview.col + 0.5), Y(preview.row + 0.5), (RADIUS + 2) * zoom, () => {
+        this.drawPreview(preview, camera.zoom, zoom, border, near, Y);
+        this.drawPreviewHall(preview, camera.zoom, zoom, near, Y);
+      });
+    }
+    gpu.flush();
+    if (waits) this.later();
+  }
+
+  /** The rounded edges of areas of one colour (see smoothEdges), by the graphics chip. */
+  private gpuCorners(gpu: Gpu, camera: Camera, zoom: number, scale: number, X: (c: number) => number, Y: (r: number) => number): void {
+    const alpha = smoothstep(2.5 * scale, 3.5 * scale, zoom);
+    if (alpha <= 0) return;
+    const halfW = this.vw / 2 / zoom;
+    const halfH = this.vh / 2 / zoom;
+    const across = GRID_COLS / PIECE;
+    const from = `${this.land.version}/${this.colorsKey}`;
+    const round = zoom * 0.35;
+    for (let ty = Math.max(0, Math.floor((camera.y - halfH) / PIECE)); ty * PIECE < Math.min(GRID_ROWS, camera.y + halfH); ty++) {
+      for (let tx = Math.floor((camera.x - halfW) / PIECE); tx * PIECE < camera.x + halfW; tx++) {
+        const wrapped = ((tx % across) + across) % across;
+        const piece = this.pieces.get(`1/${wrapped}/${ty}`);
+        if (!piece) continue;
+        if (piece.corners?.from !== from) piece.corners = { from, list: this.edgeCorners(wrapped * PIECE, ty * PIECE, piece.w, piece.h) };
+        const shift = (tx - wrapped) * PIECE;
+        for (const c of piece.corners.list) {
+          const x = X(c.col + shift);
+          const y = Y(c.row);
+          if (x < -zoom || y < -zoom || x > this.vw + zoom || y > this.vh + zoom) continue;
+          gpu.corner(x, y, c.sx, c.sy, round, packed(c.color & 255, (c.color >>> 8) & 255, (c.color >>> 16) & 255, alpha));
+        }
+      }
+    }
+  }
+
+  /**
+   * Has `draw` paint something with the plain canvas on the square `reach`
+   * round (x, y) of the screen, and the graphics chip lay it there: a picture
+   * called `name`, painted again only when `key` changes (null: every time).
+   * Without the chip it is painted straight on the map.
+   */
+  private onPatch(name: string, key: string | null, x: number, y: number, reach: number, draw: () => void): void {
+    const { chip } = this;
+    if (!chip) {
+      draw();
+      return;
+    }
+    const x0 = Math.max(0, Math.floor(x - reach));
+    const y0 = Math.max(0, Math.floor(y - reach));
+    const w = Math.min(this.vw, Math.ceil(x + reach)) - x0;
+    const h = Math.min(this.vh, Math.ceil(y + reach)) - y0;
+    if (w <= 0 || h <= 0) return;
+    let patch = chip.patches.get(name);
+    if (patch && (patch.picture.width !== w || patch.picture.height !== h)) {
+      chip.gpu.free(patch.picture);
+      patch = undefined;
+    }
+    if (!patch || key === null || patch.key !== key) {
+      const ctx = chip.easel;
+      if (ctx.canvas.width < w || ctx.canvas.height < h) {
+        ctx.canvas.width = Math.max(ctx.canvas.width, w);
+        ctx.canvas.height = Math.max(ctx.canvas.height, h);
+      }
+      const was = this.ctx;
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.translate(-x0, -y0);
+      this.ctx = ctx;
+      draw();
+      this.ctx = was;
+      ctx.restore();
+      const picture = patch?.picture ?? chip.gpu.texture(w, h);
+      chip.gpu.put(picture, ctx.canvas, 0, 0, w, h);
+      patch = { picture, key: key ?? '', used: 0 };
+      chip.patches.set(name, patch);
+    }
+    patch.used = this.frame;
+    chip.gpu.image(patch.picture, 0, 0, w, h, x0 + w / 2, y0 + h / 2, w, h);
+  }
+
+  /** Lets go of the pictures of parts of the screen no longer shown. */
+  private dropPatches(chip: Chip): void {
+    for (const [name, patch] of chip.patches) {
+      if (patch.used >= this.frame - 2) continue;
+      chip.gpu.free(patch.picture);
+      chip.patches.delete(name);
+    }
+  }
+
+  /** Paints the pictures of the towns the graphics chip draws (see town-tiles.ts), as drawGround does on the plain canvas. */
+  private readonly townPainter: TownPainter = {
+    deps: (layer, zoom, col0, row0, col1, row1) => {
+      const { scene } = this;
+      if (!scene) return null;
+      const mid = (col0 + col1) / 2;
+      const deps: unknown[] = [scene.roofs];
+      const reaches = (hall: HallDraw, far: number) => {
+        const col = nearCol(hall.col, mid);
+        return col + far >= col0 && col - far <= col1 && hall.row + far >= row0 && hall.row - far <= row1;
+      };
+      let any = false;
+      if (layer === 'halls') {
+        if (zoom < HALLS_MIN_ZOOM * this.scaleNow) return null;
+        for (const hall of this.roadHalls) {
+          if (!reaches(hall, HALF + 1)) continue;
+          any = true;
+          deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, this.views.get(hall.key)?.door ?? this.doorOf(hall));
+        }
+        return any ? deps : null;
+      }
+      const looks = (hall: HallDraw) => deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, hall.zones, hall.land, hall.ways, hall.looks, hall.storeys, hall.ovens, hall.doors);
+      for (const hall of this.roadHalls) {
+        const own = reaches(hall, RADIUS + 1 + DRAWN_PAST);
+        if (!own && !(hall.ways?.size && reaches(hall, (hall.reach ?? 0) + 1 + DRAWN_PAST)) && !(layer === 'roofs' && hall.gather && reaches(hall, WAY_R + 1))) continue;
+        any = true;
+        looks(hall);
+        if (layer === 'floor') deps.push(hall.stores);
+        else {
+          deps.push(hall.gather, this.floor?.hall === hall.key ? `${this.floor.anchor}/${this.floor.floor}` : '', this.bakery?.hall === hall.key ? this.bakery.anchor : -1);
+          // Homes go by the land under them, known in full once it has loaded.
+          for (const dc of [-RADIUS, RADIUS]) for (const dr of [-RADIUS, RADIUS]) deps.push(this.land.isDetailed(hall.col + dc, Math.min(GRID_ROWS - 1, Math.max(0, hall.row + dr))));
+        }
+        const sums = this.sums.get(hall.key);
+        if (sums) deps.push(this.sumOver(sums, layer, hall, nearCol(hall.col, mid), col0, row0, col1, row1));
+      }
+      if (layer === 'floor') {
+        this.roadRuins.forEach((ruin, k) => {
+          if (!reaches(ruin, Math.max(RADIUS, ruin.reach ?? 0) + 1 + DRAWN_PAST)) return;
+          any = true;
+          looks(ruin);
+          deps.push(this.stages[k], this.ruinPartsOf(ruin as RuinDraw, scene.halls));
+        });
+      }
+      return any ? deps : null;
+    },
+    paint: (ctx, layer, zoom, left, top) => {
+      const { scene } = this;
+      if (!scene) return;
+      const scale = this.scaleNow;
+      // As if the screen were the picture and some cells round it, for what stands there and reaches into it.
+      const margin = Math.ceil(2.5 * zoom + 12 * scale);
+      const before = [this.ctx, this.vw, this.vh] as const;
+      this.ctx = ctx;
+      this.vw = this.vh = TOWN_TILE + 2 * margin;
+      ctx.translate(-margin, -margin);
+      const mid = (left + TOWN_TILE / 2) / zoom;
+      const near = (col: number) => nearCol(col, mid) * zoom - left + margin;
+      const Y = (row: number) => row * zoom - top + margin;
+      const halls = this.roadHalls;
+      const far = Math.ceil((RADIUS + 2) * zoom);
+      const shows = (hall: HallDraw) => near(hall.col) + far >= 0 && near(hall.col) - far <= this.vw && Y(hall.row) + far >= 0 && Y(hall.row) - far <= this.vh;
+      const withHalls = zoom >= HALLS_MIN_ZOOM * scale;
+      if (layer === 'floor') {
+        for (const hall of halls) if (shows(hall)) this.fillTerritory(near(hall.col), Y(hall.row), zoom, hall.inner, TERRITORY_FILL, hall.land);
+        this.roadRuins.forEach((ruin, k) => this.drawRuin(ruin as RuinDraw, this.stages[k], scene.halls, zoom, scale, near, Y, !scene.roofs, withHalls));
+      }
+      if (layer !== 'halls') for (const hall of halls) if (shows(hall) || hall.ways || hall.gather) this.drawZones(hall, this.views.get(hall.key) ?? null, zoom, scale, near, Y, !scene.roofs, -1, 'all', layer);
+      if (layer === 'roofs') {
+        const border = Math.min(3.5 * scale, Math.max(2, 0.14 * zoom));
+        for (const hall of halls) if (shows(hall)) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, hall.color, hall.inner, hall.land);
+      }
+      if (layer === 'halls') {
+        for (const hall of halls) if (shows(hall)) drawHall(ctx, near(hall.col) - HALF * zoom, Y(hall.row) - HALF * zoom, zoom, hall.color, hall.inner, 1, this.views.get(hall.key)?.door ?? this.doorOf(hall), !scene.roofs);
+      }
+      [this.ctx, this.vw, this.vh] = before;
+    },
+  };
+
+  /** What changes by itself in a town (see townSums) on the cells a picture shows, as one number; `at`: the hall's column as the picture counts them. */
+  private sumOver(sums: TownSums, layer: 'floor' | 'roofs', hall: HallDraw, at: number, col0: number, row0: number, col1: number, row1: number): number {
+    const back = layer === 'roofs' ? BUILDING_REACH : DRAWN_PAST;
+    const list = sums[layer];
+    let sum = 0;
+    const c0 = Math.max(-TERRITORY_RADIUS, Math.floor(col0 - at) - back);
+    const c1 = Math.min(TERRITORY_RADIUS, Math.ceil(col1 - at) + DRAWN_PAST);
+    const r0 = Math.max(-TERRITORY_RADIUS, Math.floor(row0 - hall.row) - back);
+    const r1 = Math.min(TERRITORY_RADIUS, Math.ceil(row1 - hall.row) + DRAWN_PAST);
+    for (let dr = r0; dr <= r1; dr++) {
+      for (let dc = c0; dc <= c1; dc++) {
+        const i = (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
+        if (list[i]) sum = Math.imul(sum ^ list[i] ^ i, 0x01000193);
+      }
+    }
+    // Road past the border: being laid it shows on the ground, being taken up over it.
+    for (const [cell, v] of sums.ways) {
+      const dc = wrapDx((cell % GRID_COLS) - hall.col) + at;
+      const row = Math.floor(cell / GRID_COLS);
+      if (dc >= col0 - 2 && dc <= col1 + 1 && row >= row0 - 2 && row <= row1 + 1) sum = Math.imul(sum ^ v ^ cell, 0x01000193);
+    }
+    return sum;
   }
 
   /** The map under the people: land, grid, trees, countries, their zones and buildings, borders and town halls. */
@@ -764,20 +1211,7 @@ export class MapRenderer {
       // What towns in ruins left lying about lies where it lay, on living countries' land too.
       if (scene.ruinItems) for (const ruin of ruins) this.drawRuinItems(scene.ruinItems(ruin), near(ruin.col), Y(ruin.row), zoom, scale);
     }
-    const preview = scene.preview;
-    if (preview) {
-      const taken = !preview.valid;
-      const outer: Rgb = taken ? [0.88, 0.22, 0.24] : preview.color;
-      const inner: Rgb = taken ? [1, 0.62, 0.62] : preview.inner;
-      const x = near(preview.col);
-      const y = Y(preview.row);
-      this.fillTerritory(x, y, zoom, inner, 2 * TERRITORY_FILL, preview.land);
-      this.drawBorder(x, y, zoom, border, outer, inner, preview.land);
-      if (taken || camera.zoom < HALLS_MIN_ZOOM) {
-        ctx.fillStyle = css(outer, 0.5);
-        ctx.fillRect(x - HALF * zoom, y - HALF * zoom, HALL_SIZE * zoom, HALL_SIZE * zoom);
-      }
-    }
+    this.drawPreview(scene.preview, camera.zoom, zoom, border, near, Y);
     if (camera.zoom >= HALLS_MIN_ZOOM) {
       for (const hall of halls) {
         const door = views.get(hall.key)?.door ?? this.doorOf(hall);
@@ -785,12 +1219,33 @@ export class MapRenderer {
         // Roofs off, the flat map shows the inside between the 3D walls.
         if (!this.solid || !scene.roofs) drawHall(ctx, near(hall.col) - HALF * zoom, Y(hall.row) - HALF * zoom, zoom, hall.color, hall.inner, 1, door, !scene.roofs);
       }
-      if (preview?.valid) {
-        const door = doorSide(preview, (col, row) => this.land.byte(col, row) % CODES);
-        if (this.solid) this.solids.halls.push({ key: 'preview', col: preview.col - HALF, row: preview.row - HALF, color: preview.color, inner: preview.inner, door, alpha: 0.6 });
-        else drawHall(ctx, near(preview.col) - HALF * zoom, Y(preview.row) - HALF * zoom, zoom, preview.color, preview.inner, 0.6, door);
-      }
     }
+    this.drawPreviewHall(scene.preview, camera.zoom, zoom, near, Y);
+  }
+
+  /** Where the player is about to found a country: its land and border. */
+  private drawPreview(preview: Scene['preview'], cssZoom: number, zoom: number, border: number, near: (c: number) => number, Y: (r: number) => number): void {
+    if (!preview) return;
+    const { ctx } = this;
+    const taken = !preview.valid;
+    const outer: Rgb = taken ? [0.88, 0.22, 0.24] : preview.color;
+    const inner: Rgb = taken ? [1, 0.62, 0.62] : preview.inner;
+    const x = near(preview.col);
+    const y = Y(preview.row);
+    this.fillTerritory(x, y, zoom, inner, 2 * TERRITORY_FILL, preview.land);
+    this.drawBorder(x, y, zoom, border, outer, inner, preview.land);
+    if (taken || cssZoom < HALLS_MIN_ZOOM) {
+      ctx.fillStyle = css(outer, 0.5);
+      ctx.fillRect(x - HALF * zoom, y - HALF * zoom, HALL_SIZE * zoom, HALL_SIZE * zoom);
+    }
+  }
+
+  /** And its town hall, faint. */
+  private drawPreviewHall(preview: Scene['preview'], cssZoom: number, zoom: number, near: (c: number) => number, Y: (r: number) => number): void {
+    if (!preview?.valid || cssZoom < HALLS_MIN_ZOOM) return;
+    const door = doorSide(preview, (col, row) => this.land.byte(col, row) % CODES);
+    if (this.solid) this.solids.halls.push({ key: 'preview', col: preview.col - HALF, row: preview.row - HALF, color: preview.color, inner: preview.inner, door, alpha: 0.6 });
+    else drawHall(this.ctx, near(preview.col) - HALF * zoom, Y(preview.row) - HALF * zoom, zoom, preview.color, preview.inner, 0.6, door);
   }
 
   /** The things a town in ruins left lying about, each where it lies close up, a block per cell from far away (as in a living town). */
@@ -826,7 +1281,8 @@ export class MapRenderer {
         things.push({ x: x0 + px * zoom, y: y0 + py * zoom, kind: lying[i * STACK + k], angle: turn, size: PILE_SIZE, pile: piled ? k % PILE : undefined });
       }
     }
-    drawItems(this.ctx, items, things, zoom, scale);
+    if (this.chip) gpuThings(this.chip.gpu, this.chip.sprites, items, things, zoom, scale);
+    else drawItems(this.ctx, items, things, zoom, scale);
   }
 
   /** Some of the ground waits for the next frame (pictures still to paint): draw it again then. */
@@ -975,9 +1431,7 @@ export class MapRenderer {
       const row = ty * PIECE * step;
       this.blit(atlas.page(piece.slot), atlas.x(piece.slot), atlas.y(piece.slot), piece.w, piece.h, col, row, step, X, Y);
       if (piece.wood >= 0 && woods > 0) {
-        this.ctx.globalAlpha = woods;
-        this.blit(atlas.page(piece.wood), atlas.x(piece.wood), atlas.y(piece.wood), piece.w, piece.h, col, row, step, X, Y);
-        this.ctx.globalAlpha = 1;
+        this.blit(atlas.page(piece.wood), atlas.x(piece.wood), atlas.y(piece.wood), piece.w, piece.h, col, row, step, X, Y, woods);
       }
     }
     this.evict();
@@ -1028,14 +1482,20 @@ export class MapRenderer {
   }
 
   /** Draws w × h samples of a picture from (sx, sy) of its canvas, the first landing on the cell (col, row); a sample is `step` cells. */
-  private blit(canvas: HTMLCanvasElement, sx: number, sy: number, w: number, h: number, col: number, row: number, step: number, X: (c: number) => number, Y: (r: number) => number): void {
+  private blit(canvas: HTMLCanvasElement | Tex, sx: number, sy: number, w: number, h: number, col: number, row: number, step: number, X: (c: number) => number, Y: (r: number) => number, alpha = 1): void {
     // Whole device pixels at both edges, so neighbouring pictures meet without seams.
     const x0 = Math.round(X(col));
     const y0 = Math.round(Y(row));
     const x1 = Math.round(X(col + w * step));
     const y1 = Math.round(Y(row + h * step));
     if (x1 <= 0 || y1 <= 0 || x0 >= this.vw || y0 >= this.vh) return;
+    if ('tex' in canvas) {
+      this.chip?.gpu.image(canvas, sx, sy, w, h, (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, alpha);
+      return;
+    }
+    this.ctx.globalAlpha = alpha;
     this.ctx.drawImage(canvas, sx, sy, w, h, x0, y0, x1 - x0, y1 - y0);
+    this.ctx.globalAlpha = 1;
   }
 
   /** Paints one picture of the land: w × h samples, each the cell `step` apart (or the cell itself at step 1). */
@@ -1164,44 +1624,18 @@ export class MapRenderer {
     const count = Math.floor(camera.x + halfW) + 1 - c0 + 1;
     const rows = r1 - r0 + 1;
     if (rows < 3 || count < 3) return;
-    // Bytes with RIM_WIDTH extra cells all round, then the colour each cell shows.
-    const P = RIM_WIDTH;
-    const lines = Array.from({ length: rows + 2 * P }, (_, i) => {
-      const line = new Uint8Array(count + 2 * P);
-      this.land.readRow(Math.min(GRID_ROWS - 1, Math.max(0, r0 - P + i)), c0 - P, count + 2 * P, line);
-      return line;
-    });
-    const shown = new Uint32Array(rows * count);
-    for (let r = 0; r < rows; r++) for (let k = 0; k < count; k++) shown[r * count + k] = this.colorAt(lines, r + P, k + P);
     const paths = new Map<number, Path2D>();
     const round = zoom * 0.35;
-    for (let r = 1; r < rows - 1; r++) {
-      const y = Y(r0 + r);
-      for (let k = 1; k < count - 1; k++) {
-        const i = r * count + k;
-        const own = shown[i];
-        const west = shown[i - 1];
-        const east = shown[i + 1];
-        const north = shown[i - count];
-        const south = shown[i + count];
-        if (west === own && east === own && north === own && south === own) continue;
-        const x = X(c0 + k);
-        for (const [side, vert, cx, cy, sx, sy] of [
-          [west, north, x, y, 1, 1],
-          [east, north, x + zoom, y, -1, 1],
-          [west, south, x, y + zoom, 1, -1],
-          [east, south, x + zoom, y + zoom, -1, -1],
-        ] as const) {
-          if (side === own || side !== vert) continue;
-          let path = paths.get(side);
-          if (!path) paths.set(side, (path = new Path2D()));
-          // A small rounded corner: the corner square outside a quarter circle.
-          path.moveTo(cx, cy);
-          path.lineTo(cx + sx * round, cy);
-          path.arcTo(cx, cy, cx, cy + sy * round, round);
-          path.closePath();
-        }
-      }
+    for (const { col, row, sx, sy, color } of this.edgeCorners(c0 + 1, r0 + 1, count - 2, rows - 2)) {
+      let path = paths.get(color);
+      if (!path) paths.set(color, (path = new Path2D()));
+      // A small rounded corner: the corner square outside a quarter circle.
+      const cx = X(col);
+      const cy = Y(row);
+      path.moveTo(cx, cy);
+      path.lineTo(cx + sx * round, cy);
+      path.arcTo(cx, cy, cx, cy + sy * round, round);
+      path.closePath();
     }
     const { ctx } = this;
     ctx.globalAlpha = alpha;
@@ -1210,6 +1644,39 @@ export class MapRenderer {
       ctx.fill(path);
     }
     ctx.globalAlpha = 1;
+  }
+
+  /** The corners to round off (see smoothEdges) of the cells of a rectangle, `count` across and `rows` down from (c0, r0). */
+  private edgeCorners(c0: number, r0: number, count: number, rows: number): Corner[] {
+    // Bytes with RIM_WIDTH extra cells and one more all round, then the colour each cell shows.
+    const P = RIM_WIDTH;
+    const wide = count + 2;
+    const lines = Array.from({ length: rows + 2 + 2 * P }, (_, i) => {
+      const line = new Uint8Array(wide + 2 * P);
+      this.land.readRow(Math.min(GRID_ROWS - 1, Math.max(0, r0 - 1 - P + i)), c0 - 1 - P, wide + 2 * P, line);
+      return line;
+    });
+    const shown = new Uint32Array((rows + 2) * wide);
+    for (let r = 0; r < rows + 2; r++) for (let k = 0; k < wide; k++) shown[r * wide + k] = this.colorAt(lines, r + P, k + P);
+    const out: Corner[] = [];
+    for (let r = 0; r < rows; r++) {
+      for (let k = 0; k < count; k++) {
+        const i = (r + 1) * wide + k + 1;
+        const own = shown[i];
+        const west = shown[i - 1];
+        const east = shown[i + 1];
+        const north = shown[i - wide];
+        const south = shown[i + wide];
+        if (west === own && east === own && north === own && south === own) continue;
+        const col = c0 + k;
+        const row = r0 + r;
+        if (west !== own && west === north) out.push({ col, row, sx: 1, sy: 1, color: west });
+        if (east !== own && east === north) out.push({ col: col + 1, row, sx: -1, sy: 1, color: east });
+        if (west !== own && west === south) out.push({ col, row: row + 1, sx: 1, sy: -1, color: west });
+        if (east !== own && east === south) out.push({ col: col + 1, row: row + 1, sx: -1, sy: -1, color: east });
+      }
+    }
+    return out;
   }
 
   /**
@@ -1466,7 +1933,7 @@ export class MapRenderer {
    * for a living country): its zones, plans and work under way are gone,
    * its fields go back to grass, its roads fade and at last its buildings
    * give way to their remains (drawn apart, see drawRuin). `part`: only its
-   * road past the border, or only what is on its square.
+   * road past the border, or only what is on its square. `layer`: see ZonePart.
    */
   private drawZones(
     hall: HallDraw,
@@ -1478,7 +1945,11 @@ export class MapRenderer {
     open: boolean,
     decay = -1,
     part: 'all' | 'ways' | 'square' = 'all',
+    layer: ZonePart = 'all',
   ): void {
+    const floor = layer === 'all' || layer === 'floor';
+    const between = layer === 'all' || layer === 'things';
+    const over = layer === 'all' || layer === 'roofs';
     const ruin = decay >= 0;
     /** Its buildings stand in 3D (see world3d.ts), those of a town in ruins too, falling apart. */
     const solid = this.solid;
@@ -1552,7 +2023,7 @@ export class MapRenderer {
     // Road and buildings marked to pull down, with how far along their builders are.
     const doomed: { x: number; y: number; progress: number }[] = [];
     // Road past the border, chunk by chunk, on screen.
-    for (const [id, chunk] of ways ?? []) {
+    for (const [id, chunk] of ((floor || over) && ways) || []) {
       const [c0, r0] = chunkCorner(id);
       const dc0 = wrapDx(c0 - hall.col);
       const dr0 = r0 - hall.row;
@@ -1570,16 +2041,17 @@ export class MapRenderer {
         if (!onScreen(x, y, 1, 1) || dc * dc + dr * dr <= TERRITORY_R2) continue;
         // Road only planned is forgotten with the country that planned it.
         if (ruin && !isWayRoad(v)) continue;
-        const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
         const progress = view?.wayProgress.get((r0 + kr) * GRID_COLS + c0 + kc) ?? 0;
+        if (v === WAY_DOOMED && !ruin) doomed.push({ x, y, progress });
+        if (!floor) continue;
+        const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
         if (isWayRoad(v)) roads.push({ x, y, sides });
         else planned.push({ x, y, sides, progress });
-        if (v === WAY_DOOMED && !ruin) doomed.push({ x, y, progress });
       }
     }
-    for (let i = 0; grid && i < ZONE_CELLS; i++) {
+    for (let i = 0; grid && (floor || between) && i < ZONE_CELLS; i++) {
       const kind = grid[i];
-      if (!kind) continue;
+      if (!kind || (!floor && !isField(kind))) continue;
       const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
       const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
       const x = x0 + dc * zoom;
@@ -1613,7 +2085,7 @@ export class MapRenderer {
     }
     // Areas the player marked to gather from.
     const gather: GatherSpot[] = [];
-    const marks = hall.gather;
+    const marks = over ? hall.gather : null;
     if (marks) {
       const markAt = (dc: number, dr: number) => {
         const g = reachIndex(dc, dr);
@@ -1643,7 +2115,7 @@ export class MapRenderer {
     // Things on the ground, as the people there have them: each where it lies close up, a block per cell from far away.
     const items: ItemSpot[] = [];
     const things: ThingSpot[] = [];
-    const lying = view?.items;
+    const lying = between ? view?.items : null;
     const spots = view?.things;
     if (lying && spots) {
       const near = zoom >= 8 * scale;
@@ -1692,7 +2164,7 @@ export class MapRenderer {
     const workshops: WorkshopSpot[] = [];
     const built = layoutOf(grid).buildings;
     placeDoors(built, hall.doors);
-    for (const b of built) {
+    for (const b of over ? built : []) {
       const x = x0 + b.dc * zoom;
       const y = y0 + b.dr * zoom;
       if (b.kind === 'shop' || !onScreen(x - zoom, y - zoom, b.w + 2, b.h + 2)) continue;
@@ -1733,7 +2205,7 @@ export class MapRenderer {
       }
     }
     const sites: HomeSiteSpot[] = [];
-    for (const site of view?.homeSites ?? []) {
+    for (const site of (over && view?.homeSites) || []) {
       const dc = (site.anchor % ZONE_SIDE) - TERRITORY_RADIUS;
       const dr = Math.floor(site.anchor / ZONE_SIDE) - TERRITORY_RADIUS;
       const x = x0 + dc * zoom;
@@ -1741,15 +2213,22 @@ export class MapRenderer {
       if (solid) this.solids.sites.push({ key: `${hall.key}:${site.anchor}`, col: hall.col + dc, row: hall.row + dr, w: site.w, h: site.h, progress: site.progress });
       else if (onScreen(x, y, site.w, site.h)) sites.push({ x, y, w: site.w, h: site.h, progress: site.progress });
     }
-    // The roads of a town in ruins wear away.
-    drawRoads(this.ctx, roads, planned, zoom, scale, !ruin ? 1 : decay >= RUINS ? 0.4 : decay >= 4 ? 0.7 : 1);
-    drawZone(this.ctx, 1, plots[1], [], zoom, scale, open);
-    const solidShops = solid && !ruin;
-    if (solidShops) for (const c of shops) this.solids.shops.push({ col: c.col, row: c.row, seed: cellHash(c.col, c.row) });
-    drawZone(this.ctx, 2, plots[2], solidShops ? [] : shops, zoom, scale, open);
-    drawStores(this.ctx, stores, zoom, scale);
-    drawFields(this.ctx, fields, zoom, scale, !solid);
-    drawItems(this.ctx, items, things, zoom, scale);
+    if (floor) {
+      // The roads of a town in ruins wear away.
+      drawRoads(this.ctx, roads, planned, zoom, scale, !ruin ? 1 : decay >= RUINS ? 0.4 : decay >= 4 ? 0.7 : 1);
+      drawZone(this.ctx, 1, plots[1], [], zoom, scale, open);
+      const solidShops = solid && !ruin;
+      if (solidShops) for (const c of shops) this.solids.shops.push({ col: c.col, row: c.row, seed: cellHash(c.col, c.row) });
+      drawZone(this.ctx, 2, plots[2], solidShops ? [] : shops, zoom, scale, open);
+      drawStores(this.ctx, stores, zoom, scale);
+      drawFields(this.ctx, fields, zoom, scale, solid ? 'solid' : layer === 'floor' ? 'apart' : 'here');
+    }
+    if (layer === 'things' && this.chip) {
+      const { gpu, sprites } = this.chip;
+      gpuPlants(sprites, fields, zoom, scale);
+      gpuThings(gpu, sprites, items, things, zoom, scale);
+    } else if (between) drawItems(this.ctx, items, things, zoom, scale);
+    if (!over) return;
     drawGather(this.ctx, gather, zoom, scale);
     drawHomeSites(this.ctx, sites, zoom, scale);
     drawStoreyShadows(this.ctx, homes, zoom, scale, open);
@@ -1775,9 +2254,31 @@ export class MapRenderer {
         const b = layoutOf(hall.zones).buildings.find((x) => x.anchor === post.anchor);
         if (!b) continue;
         const at = { x: near(hall.col) + b.dc * zoom, y: Y(hall.row) + b.dr * zoom, bakery: b };
-        for (const oven of ovensIn(b, hall.ovens)) if (post.baking.includes(oven.k)) drawOvenFire(this.ctx, at, oven, zoom, now / 1000);
+        for (const oven of ovensIn(b, hall.ovens)) {
+          if (!post.baking.includes(oven.k)) continue;
+          const beat = fireBeat(oven.k, now / 1000);
+          if (!this.chip) {
+            drawOvenFire(this.ctx, at, oven, zoom, beat);
+            continue;
+          }
+          // The flame in a few heights, each a picture placed by the middle of the oven's cell.
+          const high = Math.round(beat * 32) / 32;
+          const [mx, my] = [((oven.k % b.w) + 0.5) * zoom, (Math.floor(oven.k / b.w) + 0.5) * zoom];
+          this.chip.sprites.draw(`fire/${b.w}x${b.h}/${b.door}/${b.doorPos}/${oven.k}/${oven.side}/${high}`, at.x + mx, at.y + my, zoom, () => around(0.75 * zoom), (ctx) => drawOvenFire(ctx, { x: -mx, y: -my, bakery: b }, oven, zoom, high));
+        }
       }
     }
+  }
+
+  /** The marks on the bakery shown (see drawBakery), by the graphics chip as a picture of the ground round it. */
+  private showBakery(halls: HallDraw[], zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const shown = this.bakery;
+    const hall = shown && halls.find((h) => h.key === shown.hall);
+    const b = hall ? layoutOf(hall.zones).buildings.find((x) => x.anchor === shown?.anchor) : null;
+    if (!shown || !hall || !b) return;
+    const [x, y] = [near(hall.col) + (b.dc + b.w / 2) * zoom, Y(hall.row) + (b.dr + b.h / 2) * zoom];
+    const key = JSON.stringify([shown, x, y, zoom, hall.ovens?.get(b.anchor), b.planned]);
+    this.onPatch('bakery', key, x, y, (Math.max(b.w, b.h) / 2 + 1.2) * zoom + 8 * scale, () => this.drawBakery(halls, zoom, scale, near, Y));
   }
 
   /** The bakery shown: an arrow out of the working side of each of its ovens, and the oven being placed in it, on a grid of its cells. */
@@ -1855,14 +2356,21 @@ export class MapRenderer {
       }
     }
     // The dead lie under the feet of the living.
-    drawBodies(this.ctx, bodies, r, fade);
-    drawPeople(this.ctx, people, r, now / 1000, fade);
-    drawHealth(this.ctx, people, r, scale, fade);
+    const { chip } = this;
+    if (chip) {
+      gpuBodies(chip.sprites, bodies, r, fade);
+      gpuPeople(chip.gpu, chip.sprites, people, r, now / 1000, scale, fade);
+    } else {
+      drawBodies(this.ctx, bodies, r, fade);
+      drawPeople(this.ctx, people, r, now / 1000, fade);
+      drawHealth(this.ctx, people, r, scale, fade);
+    }
     for (const hall of halls) {
       const jeep = views.get(hall.key)?.jeep;
       if (!jeep) continue;
       const seats = SEATS.map(([u, v], k) => ({ u, v, taken: jeep.seated[k] }));
-      drawJeep(this.ctx, near(hall.col) + jeep.x * zoom, Y(hall.row) + jeep.y * zoom, jeep.dx, jeep.dy, zoom, JEEP_SIZE, seats, r, jeep.alpha * fade);
+      const [x, y] = [near(hall.col) + jeep.x * zoom, Y(hall.row) + jeep.y * zoom];
+      this.onPatch(`jeep/${hall.key}`, null, x, y, 1.2 * JEEP_SIZE * zoom + 2 * r + 8, () => drawJeep(this.ctx, x, y, jeep.dx, jeep.dy, zoom, JEEP_SIZE, seats, r, jeep.alpha * fade));
     }
   }
 
@@ -1900,7 +2408,10 @@ export class MapRenderer {
       }
     }
     const top = Math.max(0, Y(0));
-    drawNight(this.ctx, { top, width, height: Math.min(height, Y(GRID_ROWS)) - top }, shades.map(nightColor), lamps);
+    const area = { top, width, height: Math.min(height, Y(GRID_ROWS)) - top };
+    const { chip } = this;
+    if (chip) chip.night = gpuNight(chip.gpu, chip.night, area, [hourAt(colAt(0), t), (width / zoom / GRID_COLS) * 24], lamps);
+    else drawNight(this.ctx, area, shades.map(nightColor), lamps);
   }
 
   /** A tap at (x, y) in CSS pixels: whoever stands there has their exact health shown over them, till the next tap. */
@@ -1917,7 +2428,7 @@ export class MapRenderer {
   }
 
   /** A tag over each working building in view: its workers now and those wanted. */
-  private drawBadges(halls: HallDraw[], views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+  private badgeSpots(halls: HallDraw[], views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): BadgeSpot[] {
     const badges: BadgeSpot[] = [];
     const { vw: width, vh: height } = this;
     for (const hall of halls) {
@@ -1932,12 +2443,13 @@ export class MapRenderer {
         badges.push({ x, y, workers: Math.min(post.workers, post.want), want: post.want, stalled: post.stalled });
       }
     }
-    drawBadges(this.ctx, badges, scale);
+    return badges;
   }
 
   /** Over each tree being felled, how far along it is: a little bar over its crown; and over each boulder being mined. */
-  private drawFelling(views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+  private fellingSpots(views: Map<string, TownView>, zoom: number, near: (c: number) => number, Y: (r: number) => number): { x: number; y: number; share: number; stone: boolean }[] {
     const { vw: width, vh: height } = this;
+    const spots: { x: number; y: number; share: number; stone: boolean }[] = [];
     const trees = this.fellTrees;
     for (const view of views.values()) {
       for (const [cell, { share, trees: standing }] of view.felling) {
@@ -1950,7 +2462,7 @@ export class MapRenderer {
         const n = treesOn(col, row, byte, treeCount(col, row, byte), standing, trees);
         // The last of the trees standing there goes first (see treesOn); with none standing, it is a planted tree, grown, in the middle of the cell.
         const t = n > 0 ? trees[n - 1] : null;
-        drawFelling(this.ctx, x0 + (t ? t.x : 0.5) * zoom, y0 + (t ? t.y - t.r : 0.13) * zoom, zoom, scale, share);
+        spots.push({ x: x0 + (t ? t.x : 0.5) * zoom, y: y0 + (t ? t.y - t.r : 0.13) * zoom, share, stone: false });
       }
       for (const [cell, { share, rocks: lying }] of view.mining) {
         const col = cell % GRID_COLS;
@@ -1963,9 +2475,10 @@ export class MapRenderer {
         const n = rocksOn(col, row, byte, rockCount(col, row, byte, grown), grown, lying, this.mineRocks);
         // The last of the boulders lying there goes first (see rocksOn).
         const b = n > 0 ? this.mineRocks[n - 1] : null;
-        drawFelling(this.ctx, x0 + (b ? b.x : 0.5) * zoom, y0 + (b ? b.y - b.r : 0.2) * zoom, zoom, scale, share, true);
+        spots.push({ x: x0 + (b ? b.x : 0.5) * zoom, y: y0 + (b ? b.y - b.r : 0.2) * zoom, share, stone: true });
       }
     }
+    return spots;
   }
 
   /** Where a working building works: its cells and the building, outlined. */

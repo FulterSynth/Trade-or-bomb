@@ -56,7 +56,8 @@ body {
   cursor: grabbing;
 }
 
-/* Buildings, trees and people standing on the map in 3D, then people and pointer marks over it; taps go through to the map under them. */
+/* The map drawn by the graphics chip, buildings, trees and people standing on it in 3D, then people and pointer marks over it; taps go through to the map under them. */
+#map-gpu,
 #map-3d,
 #map-top {
   position: fixed;
@@ -479,6 +480,11 @@ body {
 .zone-button:focus-visible {
   outline: 3px solid var(--map-sea);
   outline-offset: 2px;
+}
+
+#map-gpu[hidden],
+#map-3d[hidden] {
+  display: none;
 }
 
 body.zoning #map {

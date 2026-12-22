@@ -1,5 +1,6 @@
 import type { Camera } from './camera';
 import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './config';
+import type { Gpu, Tex } from './gpu';
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
 import { BROADLEAF, FIR, hash, PALM, SIZES, SNOWY_FIR, type Tree, standing, treeCount, treesOn, unit, wheatTufts, wildLeft, wildPotato, wildSeeds, wildWheat } from './trees';
@@ -45,9 +46,12 @@ export interface ForestHall {
   cut?: Uint8Array | null;
 }
 
+/** A picture of trees: a canvas, or one on the graphics chip (see gpu.ts). */
+type Picture = HTMLCanvasElement | Tex;
+
 interface TreeTile {
   /** Null when no tree stands in it. */
-  canvas: HTMLCanvasElement | null;
+  canvas: Picture | null;
   /** What it was painted from: [key, col, row, zones, felled, mined] of each hall reaching into it. */
   deps: unknown[];
   used: number;
@@ -411,7 +415,9 @@ function frond(path: Path2D, x: number, y: number, length: number, width: number
 
 export class TreeLayer {
   private readonly tiles = new Map<string, TreeTile>();
-  private readonly spare: HTMLCanvasElement[] = [];
+  private readonly spare: Picture[] = [];
+  /** Where pictures for the graphics chip are painted, one after another. */
+  private easel: HTMLCanvasElement | null = null;
   private readonly trees: Tree[] = [];
   private readonly plantedTree: Tree = { x: 0, y: 0, r: 0, kind: BROADLEAF, shade: 0, turn: 0 };
 
@@ -428,7 +434,17 @@ export class TreeLayer {
   }
   private readonly rocks: Rock[] = [];
 
-  constructor(private readonly land: LandMask) {}
+  /** With `gpu` the pictures are kept on the graphics chip and drawn by it. */
+  constructor(
+    private readonly land: LandMask,
+    private readonly gpu: Gpu | null = null,
+  ) {}
+
+  /** Draws part of a picture (from (sx, sy), `side` pixels square) on a square of the map. */
+  private show(ctx: CanvasRenderingContext2D, picture: Picture, sx: number, sy: number, side: number, x: number, y: number, size: number, alpha: number): void {
+    if ('tex' in picture) this.gpu!.image(picture, sx, sy, side, side, x + size / 2, y + size / 2, size, size, alpha);
+    else ctx.drawImage(picture, sx, sy, side, side, x, y, size, size);
+  }
 
   /**
    * Draws the trees over the screen, `zoom` device pixels per cell, faded by
@@ -488,7 +504,7 @@ export class TreeLayer {
           // The land here is still loading: no trees yet (they would move once it arrives).
           if (tile?.canvas) {
             tile.used = frame;
-            ctx.drawImage(tile.canvas, x, y, size, size);
+            this.show(ctx, tile.canvas, 0, 0, TILE, x, y, size, alpha);
           }
           continue;
         }
@@ -500,13 +516,13 @@ export class TreeLayer {
         } else {
           waiting = true;
           if (!tile) {
-            this.standIn(ctx, scale, wtx, ty, x, y, size, frame);
+            this.standIn(ctx, scale, wtx, ty, x, y, size, frame, alpha);
             continue;
           }
         }
       }
       tile.used = frame;
-      if (tile.canvas) ctx.drawImage(tile.canvas, x, y, size, size);
+      if (tile.canvas) this.show(ctx, tile.canvas, 0, 0, TILE, x, y, size, alpha);
     }
     ctx.restore();
     this.evict(frame);
@@ -566,14 +582,16 @@ export class TreeLayer {
       if (canvas) this.drop(canvas);
       canvas = null;
     } else {
-      if (!canvas) {
-        canvas = this.spare.pop() ?? document.createElement('canvas');
-        canvas.width = TILE;
-        canvas.height = TILE;
+      canvas ??= this.spare.pop() ?? (this.gpu ? this.gpu.texture(TILE, TILE) : document.createElement('canvas'));
+      const on = 'tex' in canvas ? (this.easel ??= document.createElement('canvas')) : canvas;
+      if (on.width !== TILE || on.height !== TILE) {
+        on.width = TILE;
+        on.height = TILE;
       }
-      const ctx = canvas.getContext('2d')!;
+      const ctx = on.getContext('2d')!;
       ctx.clearRect(0, 0, TILE, TILE);
       painter.fill(ctx);
+      if ('tex' in canvas) this.gpu!.put(canvas, on, 0, 0, TILE, TILE);
     }
     return { canvas, deps, used: 0 };
   }
@@ -708,7 +726,7 @@ export class TreeLayer {
   }
 
   /** While a picture is being painted, one at the next scale up or down stands in for it, if there is one. */
-  private standIn(ctx: CanvasRenderingContext2D, scale: number, wtx: number, ty: number, x: number, y: number, size: number, frame: number): void {
+  private standIn(ctx: CanvasRenderingContext2D, scale: number, wtx: number, ty: number, x: number, y: number, size: number, frame: number, alpha: number): void {
     // Finer pictures: four of them cover this one.
     if (scale < MAX_SCALE) {
       const half = size / 2;
@@ -717,7 +735,7 @@ export class TreeLayer {
           const tile = this.tiles.get(`${scale * 2}/${wtx * 2 + i}/${ty * 2 + j}`);
           if (!tile) continue;
           tile.used = frame;
-          if (tile.canvas) ctx.drawImage(tile.canvas, x + i * half, y + j * half, half, half);
+          if (tile.canvas) this.show(ctx, tile.canvas, 0, 0, TILE, x + i * half, y + j * half, half, alpha);
         }
       }
     }
@@ -727,7 +745,7 @@ export class TreeLayer {
       if (tile) {
         tile.used = frame;
         const q = TILE / 2;
-        if (tile.canvas) ctx.drawImage(tile.canvas, (wtx % 2) * q, (ty % 2) * q, q, q, x, y, size, size);
+        if (tile.canvas) this.show(ctx, tile.canvas, (wtx % 2) * q, (ty % 2) * q, q, x, y, size, alpha);
       }
     }
   }
@@ -737,9 +755,13 @@ export class TreeLayer {
    * memory go at once: Safari on iPhone frees a dropped canvas's memory only
    * much later and, past its limit, freezes or stops drawing.
    */
-  private drop(canvas: HTMLCanvasElement): void {
+  private drop(canvas: Picture): void {
     if (this.spare.length < 16) {
       this.spare.push(canvas);
+      return;
+    }
+    if ('tex' in canvas) {
+      this.gpu!.free(canvas);
       return;
     }
     canvas.width = 0;
