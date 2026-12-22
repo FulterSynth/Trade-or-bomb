@@ -31,7 +31,6 @@ import {
   ROAD,
   ROAD_PLAN,
   roadCount,
-  SAW_REACH,
   SAWMILL,
   MILL,
   BAKERY_PLAN,
@@ -48,6 +47,7 @@ import {
   zoneIndex,
   zoneable,
 } from '../src/zones';
+import { sawTies } from './fit';
 
 const hall = { col: 1000, row: 500 };
 // Flat land everywhere, except a lake to the east and mountains to the south.
@@ -155,13 +155,15 @@ describe('zones', () => {
     expect(b).toMatchObject({ kind: 'sawmill', planned: false });
     expect(zoneCount(withoutFarm(mill, anchor), FARM_PART)).toBe(0);
     expect(withoutFarm(built, anchor)).toEqual(built);
-    // Its workers fell trees up to SAW_REACH cells from it, in the territory, not on its own cells or anything marked.
-    const near = sawReach(built, b);
-    const side = 2 + 2 * SAW_REACH;
+    // Its workers fell trees where its player marked, not on anything built or marked since; nowhere until then.
+    expect(sawReach(built, b)).toEqual([]);
+    const ties = sawTies(built, 4);
+    const near = sawReach(built, b, ties);
+    const side = 2 + 2 * 4;
     expect(near).toHaveLength(side * side - 4);
     expect(near).not.toContain(anchor);
     const zoned = applyZones(built, hall, { col0: 999, row0: 492, col1: 1000, row1: 492 }, RESIDENTIAL, false, code);
-    expect(sawReach(zoned, b)).toHaveLength(side * side - 6);
+    expect(sawReach(zoned, b, ties)).toHaveLength(side * side - 6);
   });
 
   it('marks fields only near their farm, nearer to it than to any other', () => {

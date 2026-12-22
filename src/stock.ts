@@ -465,7 +465,7 @@ export class Stock {
     }
   }
 
-  /** Takes up the work zones marked for mills, bakeries and piers (a sawmill's is where its trees are, a farm's its fields: those lay things round them as ever). */
+  /** Takes up the work zones marked for piers (a sawmill's is where its trees are, a farm's its fields, mills and bakeries have none: those lay things round them). */
   private layYards(buildings: readonly Building[], ties: ReadonlyMap<number, number> | null): void {
     this.yards.clear();
     if (!ties?.size) return;

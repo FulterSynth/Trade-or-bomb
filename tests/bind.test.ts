@@ -20,7 +20,7 @@ import {
   storeIds,
 } from '../src/stores';
 import { applySawmill, applyWork, applyWorkshop, applyZones, FIELD_SOWN, layoutOf, MILL, SAWMILL, WAREHOUSE, workAnchor, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
-import { fitGrid } from './fit';
+import { fitGrid, sawTies } from './fit';
 
 // A working building tied to a warehouse: what lies in its yard is carried
 // only there, and that warehouse takes nothing else.
@@ -385,7 +385,7 @@ describe('a working building tied to a warehouse', () => {
       const grown = new Uint8Array(ZONE_CELLS);
       grown[at(988, 495)] = 2;
       grown[at(988, 496)] = 2;
-      return { zones, far, grown, items, staff: new Map([[mill, 2]]), stores: { ids, cells: null, quotas: new Map(), binds: new Map([[mill, ids[far[0]]]]) } };
+      return { zones, far, grown, items, staff: new Map([[mill, 2]]), stores: { ids, cells: null, quotas: new Map(), binds: new Map([[mill, ids[far[0]]]]), fields: sawTies(zones) } };
     };
     const away = (t: ReturnType<typeof tiedMill>, seconds: number) =>
       catchUp({ zones: t.zones, felled: null, items: t.items, staff: t.staff, jobs: { work: 2 }, people: 2, seed: 1, grown: t.grown, flat: (i) => i >= 0, door: cellIndex(0, 2), stores: t.stores }, seconds);

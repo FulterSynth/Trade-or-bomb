@@ -289,8 +289,8 @@ describe('time away', () => {
         felled: null,
         items: null,
         staff: new Map([[at(1003, 505), 1]]),
-        // Its sawhorses built (see fit.ts).
-        stores: awayStores(),
+        // Its work zone marked (see fit.ts).
+        stores: awayStores(built),
         jobs: { work: 1 },
         people: 4,
         seed: 7,

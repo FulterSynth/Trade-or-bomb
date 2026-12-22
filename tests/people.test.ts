@@ -43,7 +43,6 @@ import {
   RESIDENTIAL,
   ROAD,
   ROAD_PLAN,
-  SAW_REACH,
   SAWMILL,
   sawReach,
   ZONE_CELLS,
@@ -52,7 +51,7 @@ import {
   zoneIndex,
 } from '../src/zones';
 import { NO_STORES } from '../src/stores';
-import { fitGrid } from './fit';
+import { fitGrid, sawTies } from './fit';
 
 /** People homes have room for. */
 const homeRoomOf = (zones: ZoneGrid | null) => layoutOf(zones).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) : 0), 0);
@@ -890,7 +889,7 @@ function woodTown(zones: ZoneGrid, jobs: TownData['jobs'], staff: Map<number, nu
   const state = { zones, felled: new Uint8Array(ZONE_CELLS), staff, cut: [] as number[] };
   let version = 0;
   // Its working buildings with work places built in them (see fit.ts).
-  const data = () => ({ zones: state.zones, jobs, founded: OLD, felled: state.felled, staff: state.staff, items: SUPPLIES, stores: NO_STORES });
+  const data = () => ({ zones: state.zones, jobs, founded: OLD, felled: state.felled, staff: state.staff, items: SUPPLIES, stores: { ...NO_STORES, fields: sawTies(state.zones) } });
   const town: Town = new Town(
     hall,
     true,
@@ -938,7 +937,7 @@ describe('sawmills and slots', () => {
     let chopping = 0;
     let logs = 0;
     const mill = layoutOf(state.zones).buildings.find((b) => b.kind === 'sawmill')!;
-    const reach = new Set(sawReach(state.zones, mill));
+    const reach = new Set(sawReach(state.zones, mill, sawTies(state.zones)));
     run(town, now, 12 * CHOP_TREE, () => {
       for (const p of town.snapshot()) {
         if (p.chop >= 0) {
@@ -968,7 +967,7 @@ describe('sawmills and slots', () => {
     });
     expect(gaps[0]).toBe(Math.min(...gaps));
     expect(gaps.slice(0, 4).every((g) => g <= gaps[0] + 1)).toBe(true);
-    expect(Math.max(...gaps)).toBeLessThanOrEqual(SAW_REACH);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(4);
   });
 
   it('fill each building’s slots with the workers there are, and let them go when a slot is emptied', () => {
