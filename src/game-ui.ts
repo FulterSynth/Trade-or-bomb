@@ -3982,8 +3982,8 @@ export class GameUi {
         if (tree && !what) {
           const name = treeWord(logOf(tree.wood), 1);
           what = tree.growth >= 1 ? 'Посаджене дерево' : 'Саджанець';
-          const left = Math.max(1, Math.ceil(((1 - tree.growth) * GROW_TREE) / 60));
-          notes.push(tree.growth >= 1 ? `${name}, виросло: його зрубають лісники` : `${name}, виросте за ${left} хв`);
+          const left = awayText((1 - tree.growth) * GROW_TREE);
+          notes.push(tree.growth >= 1 ? `${name}, виросло: його зрубають лісники` : `${name}, виросте за ${left}`);
         }
         const saplings = trees > 0 ? town.saplingsAt(i) : 0;
         if (saplings > 0) notes.push(`можна зібрати ${itemsText(OAK_SAPLING, saplings).replace(/ дуба$/, '')}`);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { REACH_CELLS } from '../src/gather';
 import { GRID_COLS } from '../src/config';
-import { cutMask, cutTree, decodeDug, decodeGrove, encodeDug, encodeGrove, GROWN, type Grove, noGrove, OLD_MAX_CUT, saplingsLeft, stageOf, thirdsCut } from '../src/grove';
+import { cutMask, cutTree, decodeDug, decodeGrove, encodeDug, encodeGrove, GROW_TREE, GROWN, type Grove, noGrove, OLD_MAX_CUT, saplingsLeft, stageOf, thirdsCut } from '../src/grove';
 import { accepts, amountOf, FIR_LOG, FIR_SAPLING, isSapling, type Items, noItems, OAK_SAPLING, PALM_SAPLING, SAPLING, setThings, totalOf, woodIndex } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
@@ -258,21 +258,21 @@ describe('foresters while nobody watches', () => {
   };
 
   it('dig saplings, plant them, and fell the trees once grown, planting again', () => {
-    const after = away(firs(), noGrove(), new Uint8Array(REACH_CELLS), 2 * 3600);
+    const after = away(firs(), noGrove(), new Uint8Array(REACH_CELLS), GROW_TREE + 3600);
     // Saplings from both firs, a third of a crown each: their trunks stand on.
     expect(after.dug![at(1010, 505)]).toBe(6);
     expect(after.felled[at(1010, 505)]).toBe(0);
     const trees = planted(after.grove!, millReach(after.zones));
     expect(trees.length).toBe(6);
     expect(trees.every((i) => after.grove!.wood[i] === 2)).toBe(true);
-    // Grown within the first hour, felled, and planted again: growing anew.
+    // Grown in time, felled, and planted again: growing anew.
     expect(total(after.items, FIR_LOG)).toBe(6);
     expect(trees.every((i) => after.grove!.growth[i] < 1)).toBe(true);
     expect(after.changed.grove && after.changed.dug).toBe(true);
   });
 
   it('plant nothing where the server keeps no grove', () => {
-    const after = away(firs(), undefined, undefined, 2 * 3600);
+    const after = away(firs(), undefined, undefined, GROW_TREE + 3600);
     expect(after.grove).toBeNull();
     expect(after.dug).toBeNull();
     expect(total(after.items, FIR_LOG)).toBe(0);
