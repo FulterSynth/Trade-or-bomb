@@ -2023,15 +2023,16 @@ export interface FieldSpot {
 const WHEAT_LOOK = { fill: '#e8c35a', edge: '#a8842c', detail: '#9a6f1e' };
 
 /**
- * Wheat as it grows, each stage nearer to the sheaf it is cut into (see
- * drawItems): a green sprout, green stalks, tall and yellowing with its ears
- * out, and ripe, in the sheaf's own colours. `tall` is its height in cells.
+ * Wheat as it grows: a sprout, green blades, tall with its ears out and
+ * yellowing, and ripe, in the colours of the sheaf it is cut into. `color`
+ * and `edge` are its ears' (from afar, the bed's), `stem` its stalks',
+ * `tall` its height in cells.
  */
 const WHEAT_STAGES = [
-  { color: '#86c467', edge: '#4a7f38', detail: '#4a7f38', tall: 0.12 },
-  { color: '#7fb850', edge: '#4a7a30', detail: '#4a7a30', tall: 0.18 },
-  { color: '#c3c25a', edge: '#7f8a34', detail: '#7f8a34', tall: 0.24 },
-  { color: WHEAT_LOOK.fill, edge: WHEAT_LOOK.edge, detail: WHEAT_LOOK.detail, tall: 0.265 },
+  { color: '#86c467', edge: '#4a7f38', stem: '#a3d683', tall: 0.12 },
+  { color: '#6fae49', edge: '#3f6f2b', stem: '#8fcb66', tall: 0.22 },
+  { color: '#bfca62', edge: '#66762a', stem: '#a5c35a', tall: 0.28 },
+  { color: '#f2cb58', edge: '#94691a', stem: '#e2bd5e', tall: 0.31 },
 ];
 /** The shade plants cast, as the trees' (see forest.ts). */
 const PLANT_SHADE = 'rgba(28, 20, 12, 0.24)';
@@ -2059,31 +2060,49 @@ export function plantSpots(f: FieldSpot): [number, number, number][] {
   return Array.from({ length: total }, (_, i) => [ROWS[i % 3], ROWS[Math.floor(i / 3)], k] as [number, number, number]);
 }
 
+/** A blade of grass from (x, y), broad at its foot and drawn out to a point at (tx, ty), bent as it goes up. */
+function blade(path: Path2D, x: number, y: number, tx: number, ty: number, wide: number): void {
+  const my = y + 0.6 * (ty - y);
+  const mx = x + 0.2 * (tx - x);
+  path.moveTo(x - wide / 2, y);
+  path.quadraticCurveTo(mx - wide / 2, my, tx, ty);
+  path.quadraticCurveTo(mx + wide / 2, my, x + wide / 2, y);
+  path.closePath();
+}
+
 /**
- * One wheat plant standing on its bed, its middle at (x, y): the sheaf it
- * will be cut into (see drawItems), upright, not yet bound, and still
- * growing out of two green leaves. A sprout is those leaves alone; the ears
- * come out once it is tall.
+ * One wheat plant standing on its bed, its middle at (x, y). A sprout and a
+ * young plant are pointed blades; from then on it is a thin stalk with a
+ * long ear on it, grains in slanted pairs like a plait, a whisker from each,
+ * leaning to one side (`lean`, radians), and two blades at its foot.
  */
-function wheat(body: Path2D, detail: Path2D, leaves: Path2D, x: number, y: number, u: number, k: number): void {
+function wheat(blades: Path2D, stems: Path2D, ears: Path2D, whiskers: Path2D, x: number, y: number, u: number, k: number, lean: number): void {
   const tall = WHEAT_STAGES[k].tall * u;
   const foot = y + tall / 2;
-  const blade = (k ? 0.11 : 0.13) * u;
-  for (const lean of k ? [-0.95, 0.95] : [-0.6, 0.6]) {
-    const [ux, uy] = [Math.sin(lean), -Math.cos(lean)];
-    capsule(leaves, x + (ux * blade) / 2, foot + (uy * blade) / 2 - 0.01 * u, ux, uy, blade, 0.05 * u);
+  if (k < 2) {
+    for (const side of k ? [-1, 1, -0.45, 0.5, 0.05] : [-1, 1, 0]) {
+      blade(blades, x + side * 0.02 * u, foot, x + side * (k ? 0.12 : 0.06) * u, foot - tall * (1 - 0.35 * side * side), 0.04 * u);
+    }
+    return;
   }
-  if (!k) return;
-  const wide = 0.13 * u;
-  capsule(body, x, y, 0, -1, tall, wide);
-  // Loose stalks, where the cut sheaf has its band.
-  for (const side of [-0.18, 0.18]) detail.rect(x + side * wide - 0.007 * u, foot - 0.55 * tall, 0.014 * u, 0.4 * tall);
-  if (k < 2) return;
-  for (const side of [-0.32, 0, 0.32]) {
-    const [ex, ey] = [x + side * wide, foot - tall + (side ? 0.05 : 0.036) * u];
-    detail.moveTo(ex + 0.019 * u, ey);
-    detail.arc(ex, ey, 0.019 * u, 0, Math.PI * 2);
+  for (const side of [-1, 1]) blade(blades, x, foot, x + side * 0.1 * u, foot - (side < 0 ? 0.1 : 0.13) * u, 0.035 * u);
+  const [ux, uy] = [Math.sin(lean), -Math.cos(lean)];
+  const ear = 0.62 * tall;
+  const [bx, by] = [x + lean * 0.05 * u, foot - tall + ear];
+  stems.moveTo(x, foot);
+  stems.lineTo(bx + ux * 0.8 * ear, by + uy * 0.8 * ear);
+  const long = 0.034 * u;
+  const grain = (gx: number, gy: number, a: number) => {
+    ears.moveTo(gx + Math.sin(a) * long, gy - Math.cos(a) * long);
+    ears.ellipse(gx, gy, long, 0.0165 * u, a - Math.PI / 2, 0, Math.PI * 2);
+    whiskers.moveTo(gx, gy);
+    whiskers.lineTo(gx + Math.sin(a) * 0.085 * u, gy - Math.cos(a) * 0.085 * u);
+  };
+  for (let i = 0; i < 4; i++) {
+    const up = ear * (0.06 + 0.22 * i);
+    for (const out of [-1, 1]) grain(bx + ux * up - uy * out * 0.03 * u, by + uy * up + ux * out * 0.03 * u, lean + out * 0.5);
   }
+  grain(bx + ux * 0.95 * ear, by + uy * 0.95 * ear, lean);
 }
 
 /** The outline of cells side by side taken as one patch, `inset` in from its outer sides, its outer corners rounded by `r`: added to `fill` as areas and to `edge` as lines. */
@@ -2134,8 +2153,8 @@ function patch(fill: Path2D, edge: Path2D, cells: FieldSpot[], u: number, inset:
  * the buildings. Marked ones are a dashed frame, as anything planned. Tilled
  * ones are a plain block of soil, darker along its south side, with thin
  * furrows that run on through the beds beside; those marked to sow have a
- * pale seed in each place; sown ones grow a plant a seed, the
- * sheaf it will give standing uncut, golden once ripe, stubble left where
+ * pale seed in each place; sown ones grow a plant a seed,
+ * blades and then stalks with ears, golden once ripe, stubble left where
  * they were cut. A field being tilled is dug over from west to east, one being sown
  * sprouts, as the work goes on.
  */
@@ -2225,8 +2244,9 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   const stubble = new Path2D();
   const toSow = beds.filter((f) => f.stage === TO_SOW);
   const bodies = WHEAT_STAGES.map(() => new Path2D());
-  const ears = WHEAT_STAGES.map(() => new Path2D());
-  const leaves = new Path2D();
+  const blades = WHEAT_STAGES.map(() => new Path2D());
+  const stems = WHEAT_STAGES.map(() => new Path2D());
+  const whiskers = WHEAT_STAGES.map(() => new Path2D());
   const shades = new Path2D();
   for (const f of toSow) for (const px of ROWS) for (const py of ROWS) {
     const [x, y] = [f.x + px * u, f.y + py * u];
@@ -2239,19 +2259,19 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   if (flatPlants) {
     for (const f of beds) {
       const spots = plantSpots(f);
-      for (const [px, py, k] of spots) {
+      spots.forEach(([px, py, k], n) => {
         const x = f.x + px * u;
         const y = f.y + py * u;
         const tall = WHEAT_STAGES[k].tall * u;
         if (!close) {
           bodies[k].rect(x - 0.07 * u, y - tall / 2, 0.14 * u, tall);
-          continue;
+          return;
         }
         const wide = 0.09 * u;
         shades.moveTo(x + 0.02 * u + wide, y + tall / 2);
         shades.ellipse(x + 0.02 * u, y + tall / 2, wide, 0.035 * u, 0, 0, Math.PI * 2);
-        wheat(bodies[k], ears[k], leaves, x, y, u, k);
-      }
+        wheat(blades[k], stems[k], bodies[k], whiskers[k], x, y, u, k, [0.14, -0.1, 0.05, -0.16, 0.1][(n * 3 + Math.floor(n / 3)) % 5]);
+      });
       // Stubble where ripe wheat was cut.
       if (close && f.stage === SOWN && (f.units ?? 0) > 0) {
         for (let i = spots.length; i < Math.min(9, Math.max(1, f.plants ?? 1)); i++) {
@@ -2268,22 +2288,32 @@ export function drawFields(ctx: CanvasRenderingContext2D, fields: FieldSpot[], c
   ctx.fill(stubble);
   ctx.fillStyle = PLANT_SHADE;
   ctx.fill(shades);
-  // The outlines go under, so that they run round a plant and not through it.
-  ctx.lineWidth = 2 * Math.max(0.6, 0.014 * u);
-  ctx.strokeStyle = WHEAT_STAGES[0].edge;
-  ctx.stroke(leaves);
-  ctx.fillStyle = WHEAT_STAGES[0].color;
-  ctx.fill(leaves);
+  ctx.save();
+  ctx.lineCap = 'round';
   WHEAT_STAGES.forEach((stage, k) => {
     if (close) {
+      const line = Math.max(0.5, 0.009 * u);
+      // Blades and stalks, dark round them and light inside; the whiskers behind the ears.
       ctx.strokeStyle = stage.edge;
+      ctx.lineWidth = 2 * line;
+      ctx.stroke(blades[k]);
+      ctx.fillStyle = k < 2 ? stage.color : WHEAT_STAGES[k - 1].color;
+      ctx.fill(blades[k]);
+      ctx.lineWidth = 0.022 * u + 2 * line;
+      ctx.stroke(stems[k]);
+      ctx.strokeStyle = stage.stem;
+      ctx.lineWidth = 0.022 * u;
+      ctx.stroke(stems[k]);
+      ctx.strokeStyle = stage.edge;
+      ctx.lineWidth = Math.max(0.6, 0.008 * u);
+      ctx.stroke(whiskers[k]);
+      ctx.lineWidth = 2 * line;
       ctx.stroke(bodies[k]);
     }
     ctx.fillStyle = stage.color;
     ctx.fill(bodies[k]);
-    ctx.fillStyle = stage.detail;
-    ctx.fill(ears[k]);
   });
+  ctx.restore();
 }
 
 /** A cell's yield on screen while fields are marked or sown: its north-west corner, the sheaves it would give, and its fertility (1: ordinary). */
