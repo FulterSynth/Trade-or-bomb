@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GRID_COLS } from '../src/config';
-import { emptySolids, worldCell } from '../src/world3d';
+import { emptySolids, worldCell } from '../src/solids';
 import { plantSpots, SOWN, TILLED, TO_SOW } from '../src/art';
 import { START_PITCH, START_YAW } from '../src/camera';
 

@@ -3,6 +3,9 @@
 // up round them. It is soft all over, so it is put together on a small canvas
 // and laid over the map enlarged.
 
+import { DAWN, DUSK } from './daytime';
+import type { Gpu, Surface, Tex } from './gpu';
+
 /** A light: where (device pixels), how far it reaches, and how bright it is (0 to 1). */
 export interface Lamp {
   x: number;
@@ -24,10 +27,14 @@ const GLOW = 64;
 let layer: CanvasRenderingContext2D | null = null;
 let glow: HTMLCanvasElement | null = null;
 
-/** The colour of the shade where it is `dark` (0 to 1): violet at dusk, deep blue at night. */
+/** The shade: violet at dusk, deep blue at night. */
+const AT_DUSK = [74, 48, 110] as const;
+const AT_NIGHT = [14, 24, 66] as const;
+
+/** The colour of the shade where it is `dark` (0 to 1). */
 export function nightColor(dark: number): string {
-  const mix = (a: number, b: number) => Math.round(a + (b - a) * dark);
-  return `rgba(${mix(74, 14)}, ${mix(48, 24)}, ${mix(110, 66)}, ${(DEEPEST * dark).toFixed(3)})`;
+  const mix = (k: number) => Math.round(AT_DUSK[k] + (AT_NIGHT[k] - AT_DUSK[k]) * dark);
+  return `rgba(${mix(0)}, ${mix(1)}, ${mix(2)}, ${(DEEPEST * dark).toFixed(3)})`;
 }
 
 function glowPicture(): HTMLCanvasElement {
@@ -82,4 +89,47 @@ export function drawNight(ctx: CanvasRenderingContext2D, area: { top: number; wi
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(layer.canvas, 0, top, width, height);
   ctx.restore();
+}
+
+const part = ([r, g, b]: readonly [number, number, number]): [number, number, number] => [r / 255, g / 255, b / 255];
+/** The picture of a lamp's light on each graphics chip that has drawn one. */
+const lights = new WeakMap<Gpu, { picture: Tex; since: number }>();
+
+/**
+ * The same by the graphics chip, on `layer` (made anew when it does not fit;
+ * the one to go on with is returned): it works out the dark of every column
+ * itself, from the hour at the left edge and how many more there are on to
+ * the right one (`hours`).
+ */
+export function gpuNight(gpu: Gpu, layer: Surface | null, area: { top: number; width: number; height: number }, hours: [number, number], lamps: Lamp[]): Surface | null {
+  const { top, width, height } = area;
+  if (height <= 0) return layer;
+  const w = Math.max(1, Math.ceil(width / SHRINK));
+  const h = Math.max(1, Math.ceil(height / SHRINK));
+  if (!layer || layer.width !== w || layer.height !== h) {
+    if (layer) gpu.freeSurface(layer);
+    layer = gpu.surface(w, h, true);
+  }
+  gpu.drawOn(layer);
+  gpu.clear(0, 0, 0, 0);
+  gpu.setBlend('layer');
+  gpu.night(0, 0, w, h, { hours, dusk: [DAWN[0], DAWN[1], DUSK[0], DUSK[1]], from: part(AT_DUSK), to: part(AT_NIGHT), deepest: DEEPEST });
+  if (lamps.length) {
+    let light = lights.get(gpu);
+    if (!light || light.since !== gpu.born) lights.set(gpu, (light = { picture: gpu.texture(GLOW, GLOW, true, glowPicture()), since: gpu.born }));
+    const { picture } = light;
+    const kx = w / width;
+    const ky = h / height;
+    const shine = (strength: number) => {
+      for (const l of lamps) gpu.image(picture, 0, 0, GLOW, GLOW, l.x * kx, (l.y - top) * ky, 2 * l.r * kx, 2 * l.r * ky, strength * l.light);
+    };
+    gpu.setBlend('erase');
+    shine(CLEARS);
+    gpu.setBlend('layer');
+    shine(GLOWS);
+  }
+  gpu.setBlend('over');
+  gpu.drawOn(null);
+  gpu.image(layer, 0, 0, w, h, width / 2, top + height / 2, width, height);
+  return layer;
 }

@@ -1,3 +1,5 @@
+import type { Gpu, Tex } from './gpu';
+
 /**
  * Many small square pictures kept as slots of a few big canvases, instead of
  * a canvas each. Zoomed out the map is drawn from hundreds of small pictures
@@ -8,9 +10,8 @@
  * zooming out. Slots are taken and given back, and the pages they live on
  * stay for good.
  */
-export class Atlas {
-  private readonly pages: HTMLCanvasElement[] = [];
-  private readonly contexts: CanvasRenderingContext2D[] = [];
+abstract class Slots<Page> {
+  protected readonly pages: Page[] = [];
   private readonly free: number[] = [];
   private readonly perPage: number;
 
@@ -33,8 +34,8 @@ export class Atlas {
     this.free.push(id);
   }
 
-  /** The canvas a slot is on. */
-  page(id: number): HTMLCanvasElement {
+  /** The page a slot is on. */
+  page(id: number): Page {
     return this.pages[(id / this.perPage) | 0];
   }
 
@@ -49,19 +50,52 @@ export class Atlas {
   }
 
   /** Puts a picture (slot × slot pixels) into a slot. */
-  put(id: number, image: ImageData): void {
-    this.contexts[(id / this.perPage) | 0].putImageData(image, this.x(id), this.y(id));
-  }
+  abstract put(id: number, image: ImageData): void;
+  /** A new page, `side` pixels square. */
+  protected abstract newPage(side: number): Page;
 
   private addPage(): void {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = this.slot * this.across;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas 2D is not available');
+    const page = this.newPage(this.slot * this.across);
     const base = this.pages.length * this.perPage;
-    this.pages.push(canvas);
-    this.contexts.push(ctx);
+    this.pages.push(page);
     // Popped from the end: the slots of a page are taken from its first one on.
     for (let i = this.perPage - 1; i >= 0; i--) this.free.push(base + i);
+  }
+}
+
+/** Pages on canvases, for the plain canvas to draw from. */
+export class Atlas extends Slots<HTMLCanvasElement> {
+  private readonly contexts: CanvasRenderingContext2D[] = [];
+
+  put(id: number, image: ImageData): void {
+    this.contexts[this.pages.indexOf(this.page(id))].putImageData(image, this.x(id), this.y(id));
+  }
+
+  protected newPage(side: number): HTMLCanvasElement {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = side;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D is not available');
+    this.contexts.push(ctx);
+    return canvas;
+  }
+}
+
+/** Pages on the graphics chip (see gpu.ts). */
+export class GpuAtlas extends Slots<Tex> {
+  constructor(
+    private readonly gpu: Gpu,
+    slot: number,
+    across: number,
+  ) {
+    super(slot, across);
+  }
+
+  put(id: number, image: ImageData): void {
+    this.gpu.put(this.page(id), image, this.x(id), this.y(id), this.slot, this.slot);
+  }
+
+  protected newPage(side: number): Tex {
+    return this.gpu.texture(side, side, false);
   }
 }

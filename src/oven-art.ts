@@ -106,10 +106,12 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
   }
 }
 
-/** The fire in an oven's mouth, flickering (`t` in seconds). */
-export function drawOvenFire(ctx: CanvasRenderingContext2D, s: Pick<OvenSpot, 'x' | 'y' | 'bakery'>, oven: Oven, u: number, t: number): void {
+/** How high the fire of the oven on cell `k` burns at `t` (seconds), flickering: 0.7 to 1. */
+export const fireBeat = (k: number, t: number) => 0.85 + 0.1 * Math.sin(t * 7 + k) + 0.05 * Math.sin(t * 17);
+
+/** The fire in an oven's mouth, as high as `beat` (see fireBeat). */
+export function drawOvenFire(ctx: CanvasRenderingContext2D, s: Pick<OvenSpot, 'x' | 'y' | 'bakery'>, oven: Pick<Oven, 'k' | 'side'>, u: number, beat: number): void {
   const m = mouthOf(s, oven.k, oven.side, u);
-  const beat = 0.85 + 0.1 * Math.sin(t * 7 + oven.k) + 0.05 * Math.sin(t * 17);
   ctx.fillStyle = '#e8762c';
   ctx.fill(mouthPath(m, oven.side, m.half * 0.85 * beat));
   ctx.fillStyle = '#ffd35c';
