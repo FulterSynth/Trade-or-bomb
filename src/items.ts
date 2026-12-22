@@ -101,7 +101,7 @@ export const PILE = 3;
 export const PILES = 9;
 /** Things one warehouse cell holds: nine piles of three. */
 export const STORE_STACK = PILE * PILES;
-/** Things one open-ground cell holds: one pile. */
+/** Things one open-ground cell holds, each lying by itself. */
 export const GROUND_STACK = PILE;
 /** The most things on any cell (and the array stride per cell). */
 export const STACK = STORE_STACK;
@@ -319,4 +319,27 @@ export function itemSpot(i: number, k: number): Point {
   const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
   const pile = Math.floor(k / PILE) % PILES;
   return [dc + PILE_X[pile % 3], dr + PILE_Y[Math.floor(pile / 3)]];
+}
+
+/** A number from a cell, a place on it and a salt, 0–1: where things lie when nobody saw them put down. */
+export function scatter(i: number, k: number, salt: number): number {
+  let h = Math.imul(i * 31 + k * 7919 + salt * 104729, 2654435761) >>> 0;
+  h ^= h >>> 15;
+  h = Math.imul(h, 2246822519) >>> 0;
+  h ^= h >>> 13;
+  return (h >>> 0) / 4294967296;
+}
+
+/**
+ * Where the k-th thing lying loose on cell `i` lies when nobody saw it put
+ * down, and the way it lies (x, y as itemSpot, radians): the up to
+ * GROUND_STACK of a cell well apart round its middle, clear of each other
+ * and of the cells around.
+ */
+export function looseSpot(i: number, k: number): [number, number, number] {
+  const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
+  const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+  const angle = (scatter(i, 0, 1) + k / GROUND_STACK) * Math.PI * 2 + (scatter(i, k, 2) - 0.5) * 0.6;
+  const r = 0.2 + scatter(i, k, 3) * 0.1;
+  return [dc + 0.5 + Math.cos(angle) * r, dr + 0.5 + Math.sin(angle) * r, scatter(i, k, 99) * Math.PI * 2];
 }

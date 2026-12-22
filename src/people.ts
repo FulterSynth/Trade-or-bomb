@@ -93,7 +93,7 @@ import { builtStoreys } from './storeys';
 import { type CellChange, isDoomed, keyOfSite, planSites, siteChanges, type SiteKind, type SitePlan, woodOfLogs } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
-import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stock';
+import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND, THING_RADIUS } from './stock';
 import { NO_STORES, outsideCells, slotsOf, speedOf, spotPoints, spotsInOvens, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
 import { rocksLeft, stoneOf } from './rocks';
@@ -4068,7 +4068,7 @@ export class Town {
    */
   private makeRoom(h: number): void {
     const n = this.people.length;
-    if (n < 2) return;
+    if (!n) return;
     const inside = this.depths;
     const touching = new Uint8Array(n);
     const k = Math.min(1, h * 12);
@@ -4295,7 +4295,7 @@ export class Town {
         p.speed = 0;
         const cell = then.cell;
         const held = p.to === cell && p.toKind === p.load;
-        const put = p.load > 0 && this.blockFn(cell) <= 0 && this.stock.fits(cell, p.load, held) && this.stock.put(cell, p.load, p.x, p.y);
+        const put = p.load > 0 && this.blockFn(cell) <= 0 && this.stock.fits(cell, p.load, held) && this.stock.put(cell, p.load, ...this.before(p, cell));
         if (p.to === cell) this.unholdFor(p);
         if (put) {
           p.load = 0;
@@ -4315,16 +4315,43 @@ export class Town {
     if (this.stock.ground[cell] === STORE_GROUND && this.stock.count(cell) <= 1) this.groundStale = true;
   }
 
-  /** People walking out of doors push aside the things lying loose in their way (see Stock.shove). */
+  /**
+   * Things lying loose are solid: people out of doors push them aside (see
+   * Stock.shove) and go round those that cannot give way, and the things push
+   * each other along (see Stock.settle).
+   */
   private shoveThings(): void {
     const people = this.people;
     let crossed = false;
     for (let i = 0; i < people.length; i++) {
       const p = people[i];
-      if (p.doing.kind !== 'walk' || p.speed < 0.05 || p.alpha < 0.05 || this.depths[i] > 0) continue;
-      if (this.stock.shove(p.x + p.ox + p.cx, p.y + p.oy + p.cy, PERSON_RADIUS, p.dx, p.dy, this.blockFn, this.owner)) crossed = true;
+      if (p.alpha < 0.05 || this.depths[i] > 0) continue;
+      const moving = p.doing.kind === 'walk' && p.speed >= 0.05;
+      const hit = this.stock.shove(p.x + p.ox + p.cx, p.y + p.oy + p.cy, PERSON_RADIUS, moving ? p.dx : 0, moving ? p.dy : 0, this.blockFn, this.owner);
+      if (hit.crossed) crossed = true;
+      if (!hit.bx && !hit.by) continue;
+      // A little to one side as well, so they get round it (makeRoom eases them back onto their way).
+      const turn = p.id % 2 ? 0.5 : -0.5;
+      p.cx += hit.bx - hit.by * turn;
+      p.cy += hit.by + hit.bx * turn;
+      const len = Math.hypot(p.cx, p.cy);
+      if (len > SIDE_ROOM) {
+        p.cx *= SIDE_ROOM / len;
+        p.cy *= SIDE_ROOM / len;
+      }
     }
+    if (this.stock.settle(this.blockFn, this.owner)) crossed = true;
     if (crossed) this.itemsDirty = true;
+  }
+
+  /** Where someone puts down what they carry on a cell: just in front of them, towards its middle. */
+  private before(p: Person, cell: number): Point {
+    const x = p.x + p.ox + p.cx;
+    const y = p.y + p.oy + p.cy;
+    const [mx, my] = middle(cell);
+    const d = Math.hypot(mx - x, my - y);
+    const reach = PERSON_RADIUS + THING_RADIUS + 0.02;
+    return d > 1e-3 ? [x + ((mx - x) / d) * reach, y + ((my - y) / d) * reach] : [x + reach, y];
   }
 
   /** Out of a building through its door, to stand in front of it. */
