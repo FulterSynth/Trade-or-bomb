@@ -36,16 +36,17 @@ import {
   deathOf,
   extinctAt,
   type Folk,
-  FULL,
   GROW_UP,
   housingOf,
+  haveMeal,
+  housedAt,
   hungryAt,
   lifeOf,
   newSettlers,
   parentsOf,
   prune,
   roomForChild,
-  STARVE,
+  starvesAt,
 } from './folk';
 import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
@@ -1189,7 +1190,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       for (let k = 0; k < folk.born.length; k++) {
         const id = folk.first + k;
         const born = folk.born[k];
-        const death = deathOf(born, lifeCached(id), folk.fed?.[k]);
+        const death = deathOf(born, lifeCached(id), folk.fed?.[k], folk.wounds?.get(id));
         if (born + GROW_UP <= start + now && start + now < death) aliveIds.add(id);
       }
     } else {
@@ -1995,7 +1996,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (g > bornAt && g <= now) report.grownUp++;
         const oldDeath = b + lifeCached(id);
         const fed = folk.fed?.[k];
-        const hungerDeath = fed !== undefined ? fed + STARVE : Infinity;
+        const hungerDeath = fed !== undefined ? starvesAt(fed, folk.wounds?.get(id)) : Infinity;
         const d = Math.min(oldDeath, hungerDeath);
         if (d > bornAt && d <= now) {
           if (hungerDeath < oldDeath) report.diedHunger++;
@@ -2007,10 +2008,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
     if (hungry && folk.fed) {
       let ate = 0;
+      const housed = housedAt(folk, key, now, housing.homes);
       for (const k of hungryAt(folk, key, now)) {
         const food = stock.foodNear(doorAt[0], doorAt[1]);
         if (!food || !takeItem(food.cell, food.kind)) break;
-        folk.fed[k] = Math.floor(now) + FULL;
+        haveMeal(folk, k, now, housed(k));
         ate++;
       }
       if (ate) {

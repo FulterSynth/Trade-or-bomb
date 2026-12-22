@@ -45,15 +45,19 @@ import {
   feedFrom,
   type Folk,
   founders,
-  FULL,
   GROW_UP,
   housingOf,
+  haveMeal,
+  HEALTH,
+  healthAt,
   hungerAt,
   hungryAt,
   LIE,
   lifeOf,
+  moveWounded,
   nextHunger,
   type Meals,
+  type Wound,
   newSettlers,
   nextId,
   palenessAt,
@@ -294,6 +298,8 @@ const CLOCK_EVERY = 30;
 const AWAY_AFTER = 5 * 60;
 /** Seconds before the owner's browser looks again for bread for those who went hungry. */
 const FEED_AGAIN = 5;
+/** Seconds between two looks at which of the wounded live in homes. */
+const NURSE_EVERY = 60;
 /** Food (loaves of bread and fish) among the things stored. */
 const breadIn = (items: Items | null | undefined) => (items ? FOODS.reduce((n, kind) => n + totalOf(items, kind), 0) : 0);
 /** Seconds between reports of how the wheat grows (only when something changed). */
@@ -321,6 +327,9 @@ export interface Walker {
   pale: number;
   /** How hungry (0 full, up to 1 as they starve, see hungerAt): their ring is drawn broken, the more the hungrier. */
   hunger: number;
+  /** Their number (see folk.ts), and how many hit points they have (0 to HEALTH, see healthAt): those not whole have a bar over them. */
+  id: number;
+  health: number;
 }
 
 /** A home being built, or waiting for builders: where, how big, how far along. */
@@ -497,6 +506,8 @@ interface Person {
   /** Until when they are full (server seconds; Infinity where nobody needs food), and when they die (of old age or hunger). */
   fed: number;
   death: number;
+  /** Not whole when they last ate: how they heal (see folk.ts). */
+  wound?: Wound;
   /** Their place in the list of people this step. */
   k: number;
 }
@@ -686,6 +697,8 @@ export class Town {
   /** The meals as last taken up from the database; the owner's browser: when to look for the hungry again (server seconds). */
   private mealsSeen: Meals | null | undefined = undefined;
   private feedDue = -Infinity;
+  /** The owner's browser: when to look again at which of the wounded live in homes (server seconds). */
+  private nurseDue = -Infinity;
   private bornAt = -Infinity;
   /** Someone else's country: the things stored as last taken up, and the bread its people have to eat while its player is away (see othersBirths). */
   private breadSeen: Items | null | undefined = undefined;
@@ -1846,12 +1859,14 @@ export class Town {
     for (let k = 0; k < n; k++) {
       const p = this.people[k];
       const moving = p.doing.kind === 'walk' && p.speed > 0.05;
-      const w = (walkers[k] ??= { x: 0, y: 0, job: p.job, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0 });
+      const w = (walkers[k] ??= { x: 0, y: 0, job: p.job, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0, id: -1, health: HEALTH });
       // Children are smaller, and everyone whitens with age.
       const age = now - p.born;
       w.size = age < GROW_UP ? sizeAt(age) : 1;
       w.pale = p.born > -Infinity ? palenessAt(age, p.life) : 0;
       w.hunger = hungerAt(p.fed, now);
+      w.id = p.id;
+      w.health = healthAt(p.fed, p.wound, now);
       w.x = p.x + p.ox + p.cx;
       w.y = p.y + p.oy + p.cy;
       w.job = p.job;
@@ -1976,7 +1991,7 @@ export class Town {
       alpha.set(from.id, fade);
       const p = byId.get(from.id);
       const age = p ? now - p.born : Infinity;
-      const w = (out[n++] ??= { x: 0, y: 0, job: 0, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0 });
+      const w = (out[n++] ??= { x: 0, y: 0, job: 0, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0, id: -1, health: HEALTH });
       w.x = x;
       w.y = y;
       w.job = (s < 0.5 ? from.job : to.job) as Job;
@@ -1987,6 +2002,8 @@ export class Town {
       w.size = p && age < GROW_UP ? sizeAt(age) : 1;
       w.pale = p && p.born > -Infinity ? palenessAt(age, p.life) : 0;
       w.hunger = p ? hungerAt(p.fed, now) : 0;
+      w.id = from.id;
+      w.health = p ? healthAt(p.fed, p.wound, now) : HEALTH;
       w.bob = speed > 0.1 ? Math.abs(Math.sin(nowMs / 1000 * Math.PI * 2.4 * PACE)) * Math.min(1, speed / PACE) : 0;
     }
     out.length = n;
@@ -2102,6 +2119,7 @@ export class Town {
     if (!this.folk) return;
     if (!this.hungerOn) {
       delete this.folk.fed;
+      delete this.folk.wounds;
       delete this.folk.floor;
       return;
     }
@@ -2821,6 +2839,7 @@ export class Town {
     }
     if (this.owner && this.caught && this.folk && now - this.bornAt >= 1) this.births(now);
     if (this.owner && this.caught && this.folk?.fed && now >= this.feedDue) this.feed(now);
+    if (this.owner && this.caught && this.folk?.wounds?.size && now >= this.nurseDue) this.nurse(now);
     if (now < this.folkDue) return false;
     return this.reconcile(now, t);
   }
@@ -2894,11 +2913,13 @@ export class Town {
     let ate = 0;
     if (hungry.length) {
       const [x, y] = this.ground.door.out;
+      const housed = new Set<number>();
+      for (const p of this.people) if (p.home !== HALL) housed.add(p.id);
       for (const k of hungry) {
         const food = this.stock.foodNear(x, y);
         if (!food || !this.stock.take(food.cell, food.kind)) break;
         this.moved(food.cell);
-        f.fed![k] = Math.floor(now) + FULL;
+        haveMeal(f, k, now, housed.has(f.first + k));
         ate++;
       }
     }
@@ -2908,6 +2929,17 @@ export class Town {
     }
     if (hungry.length > ate) this.feedDue = now + FEED_AGAIN;
     else this.feedDue = nextHunger(f, now);
+  }
+
+  /** The owner's browser: the wounded who moved into a home, or out of one, heal at the other pace from `now` (server seconds) on. Stored at once. */
+  private nurse(now: number): void {
+    this.nurseDue = now + NURSE_EVERY;
+    const f = this.folk!;
+    let moved = false;
+    for (const p of this.people) if (p.wound && moveWounded(f, p.id, now, p.home !== HALL)) moved = true;
+    if (!moved) return;
+    this.hooks.onMeals?.(encodeMeals(f));
+    this.folkDue = -Infinity;
   }
 
   /** Room for people in the country as it is now (see housingOf). */
@@ -2957,7 +2989,8 @@ export class Town {
       const born = f.born[k];
       const life = lifeOf(key, id);
       const fed = f.fed ? f.fed[k] : Infinity;
-      const death = deathOf(born, life, f.fed?.[k]);
+      const wound = f.wounds?.get(id);
+      const death = deathOf(born, life, f.fed?.[k], wound);
       if (born > now) {
         // Not born yet here (the owner's clock is a little ahead).
         if (p) {
@@ -2979,6 +3012,7 @@ export class Town {
         p.born = born;
         p.life = life;
         p.fed = fed;
+        p.wound = wound;
         p.death = death;
         out.push(p);
         continue;
@@ -2992,6 +3026,7 @@ export class Town {
       q.born = born;
       q.life = life;
       q.fed = fed;
+      q.wound = wound;
       q.death = death;
       out.push(q);
       changed = true;

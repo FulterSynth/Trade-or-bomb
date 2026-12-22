@@ -39,7 +39,7 @@ import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
 import { amountOf, BAKED_FISH, BAKED_POTATO, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES } from './items';
 import { GROW_TREE, logOf } from './grove';
-import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, STARVE } from './folk';
+import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, HEAL, HEAL_HOME, HEALTH, STARVE, woundedAt } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf, givesBack, isDoomed } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
@@ -966,7 +966,10 @@ export class GameUi {
       if (this.placeShown && !this.placeModal.hidden) this.showPlace();
       if (this.hallShown && !this.hallModal.hidden) {
         if (count) this.showHall(this.hallShown);
-        else this.showPosts(this.hallShown);
+        else {
+          this.showPosts(this.hallShown);
+          this.showWounded(this.hallShown);
+        }
       }
     }, 250);
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
@@ -4238,13 +4241,14 @@ export class GameUi {
     byId('hall-country').textContent = country ? `${country.name} (${country.nick})` : '';
     byId('hall-pop').textContent = String(total);
     byId('hall-pop-word').textContent = peopleWord(total);
+    this.showWounded(hall);
     byId('hall-pop-note').textContent =
       `Мають домівку: ${housed} з ${total}, щастя ${happinessOf(housed)}: кожен, хто живе в домі, дає 1, а без домівки нічого. ` +
       (people.children ? `Дітей: ${people.children}. Дитина росте ${GROW_UP / 3600} год і лише тоді бере роботу. ` : '') +
       (people.old ? `Старих: ${people.old}. ` : '') +
       (this.hungerOn(hall)
         ? (people.hungry ? `Голодують: ${people.hungry}. ` : '') +
-          `Кожен, і дитина теж, з'їдає хлібину чи рибину раз на ${FULL / 3600} год (з найближчого до ратуші складу чи звідки лежить). Коли їжі немає, людина голодує, її біла обводка стає пунктирною, і що голодніша, то більше, а після ${STARVE / 3600} год голоду вона помирає. `
+          `Кожен, і дитина теж, з'їдає хлібину чи рибину раз на ${FULL / 3600} год (з найближчого до ратуші складу чи звідки лежить). Коли їжі немає, людина голодує, її біла обводка стає пунктирною, і що голодніша, то більше. Голод забирає здоров'я: від ${HEALTH} до 0 за ${STARVE / 3600} год, а на нулі людина помирає. Ситі одужують: ${HEAL} здоров'я за годину, а хто має домівку, ${HEAL_HOME}. `
         : '') +
       'У домівці клітинка на людину (1×1, 1×2 або 2×2), решта живе в ратуші. ' +
       (born
@@ -4432,6 +4436,20 @@ export class GameUi {
     if (folk) return censusOf(folk, hall.key, this.game.now() / 1000);
     const n = population();
     return { living: n, adults: n, children: 0, old: 0, hungry: 0, hungryYoung: 0 };
+  }
+
+  /** The line of the hall's window with how many are wounded (none while everyone is whole). */
+  private showWounded(hall: Hall): void {
+    const wounded = this.woundedIn(hall);
+    const hurt = byId('hall-wounded');
+    hurt.hidden = !wounded;
+    hurt.textContent = `Поранені: ${wounded}`;
+  }
+
+  /** How many people of a country are not whole now (see folk.ts). */
+  private woundedIn(hall: Hall): number {
+    const folk = this.sim.peek(hall.key)?.folkState;
+    return folk ? woundedAt(folk, hall.key, this.game.now() / 1000) : 0;
   }
 
   /** Whether a country's people are born, grow old and die (the server keeps who was born when, and the game is not tried out with a fixed crowd). */

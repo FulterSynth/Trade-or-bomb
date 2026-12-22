@@ -25,6 +25,12 @@ import { homeRoom, type Layout, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from '.
 // who eats (live, or reckoned for the time away); everyone's browser counts
 // hunger and deaths from the same times.
 //
+// Everyone has HEALTH (100) hit points. Hunger takes them, all of them over
+// STARVE, and at 0 a person dies. Those who eat heal while they are full, HEAL
+// an hour, or HEAL_HOME if they live in a home. Someone not whole when they
+// ate has a Wound kept beside their meal: when they will be whole again. So
+// health too is counted from kept times alone, the same everywhere (healthAt).
+//
 // Stored per hall (folk/<uid>/<hall key>) as numbers in base 36 joined by
 // '.': the number of the first person listed, then when they were born
 // (seconds since 2025 began), then for each one after them the seconds
@@ -50,6 +56,13 @@ export const FOUNDER_AGES = [GROW_UP + 18 * 3600, GROW_UP + 12 * 3600, GROW_UP +
 export const FULL = 3 * 3600;
 /** Seconds someone lives on hungry, with nothing to eat, before they starve: three real hours (the player's choice, 2026-12-19; was 12). */
 export const STARVE = 3 * 3600;
+/** Hit points of someone whole. */
+export const HEALTH = 100;
+/** Hit points someone full gets back an hour: living in the town hall, and living in a home. */
+export const HEAL = 10;
+export const HEAL_HOME = 20;
+/** Hunger that took fewer hit points than this leaves no wound: someone who ate a moment late is whole. */
+const SCRATCH = 1;
 /** When people began to need food (server seconds). */
 export const HUNGER_FROM = Date.UTC(2026, 11, 10, 6) / 1000;
 /** Seconds the founders of a country, and everyone alive when people began to need food, are full at first: time to bake bread. */
@@ -74,6 +87,14 @@ export interface Folk {
   born: number[];
   fed?: number[];
   floor?: number;
+  /** Those not whole when they last ate, by their number (only where meals are kept). */
+  wounds?: Map<number, Wound>;
+}
+
+/** Someone healing: when they are whole again if they stay full (server seconds), and whether they live in a home (they heal faster). */
+export interface Wound {
+  whole: number;
+  home: boolean;
 }
 
 export function copyFolk(f: Folk): Folk {
@@ -82,6 +103,7 @@ export function copyFolk(f: Folk): Folk {
     c.fed = f.fed.slice();
     c.floor = f.floor;
   }
+  if (f.wounds) c.wounds = new Map([...f.wounds].map(([id, w]) => [id, { ...w }]));
   return c;
 }
 
@@ -140,54 +162,149 @@ export function decodeFolk(text: unknown): Folk | null {
 export interface Meals {
   first: number;
   fed: number[];
+  wounds?: Map<number, Wound>;
 }
+
+/** Between the meals and the wounds in their stored form: no number is ever written so. */
+const WOUNDS_MARK = '00';
 
 /**
  * Until when those listed are full, in the database's form: numbers in base
  * 36 joined by '.', the number of the first one listed, the earliest of the
  * times (seconds since 2025 began), then for each one listed how many
- * seconds after that.
+ * seconds after that. With anyone wounded, then WOUNDS_MARK and for each of
+ * them two numbers more: their place in the list, and when they are whole
+ * again (seconds since 2025 began), doubled, plus 1 if they live in a home.
  */
 export function encodeMeals(f: Folk): string {
   const fed = f.fed ?? [];
   const secs = fed.map((t) => Math.max(0, Math.floor(t) - EPOCH));
   const base = secs.length ? Math.min(...secs) : 0;
-  return [f.first, base, ...secs.map((s) => s - base)].map((n) => n.toString(36)).join('.');
+  let out = [f.first, base, ...secs.map((s) => s - base)].map((n) => n.toString(36)).join('.');
+  let mark = `.${WOUNDS_MARK}`;
+  for (const [id, w] of f.wounds ?? []) {
+    const k = id - f.first;
+    if (k < 0 || k >= fed.length) continue;
+    const more = `${mark}.${k.toString(36)}.${(Math.max(0, Math.ceil(w.whole) - EPOCH) * 2 + (w.home ? 1 : 0)).toString(36)}`;
+    // Never longer than the server takes: the meals matter more.
+    if (out.length + more.length > FOLK_CHARS) break;
+    out += more;
+    mark = '';
+  }
+  return out;
 }
 
 /** Until when people are full from its stored form; null when it is not one. */
 export function decodeMeals(text: unknown): Meals | null {
   if (typeof text !== 'string' || text.length > FOLK_CHARS || !/^[0-9a-z]{1,8}(\.[0-9a-z]{1,8})+$/.test(text)) return null;
-  const parts = text.split('.').map((p) => parseInt(p, 36));
+  const words = text.split('.');
+  const mark = words.indexOf(WOUNDS_MARK);
+  if (mark >= 0 && mark < 2) return null;
+  const parts = (mark < 0 ? words : words.slice(0, mark)).map((p) => parseInt(p, 36));
   if (parts.length - 2 > MOST_LISTED) return null;
   const base = EPOCH + parts[1];
-  return { first: parts[0], fed: parts.slice(2).map((d) => base + d) };
+  const meals: Meals = { first: parts[0], fed: parts.slice(2).map((d) => base + d) };
+  if (mark < 0) return meals;
+  const hurt = words.slice(mark + 1).map((p) => parseInt(p, 36));
+  meals.wounds = new Map();
+  for (let j = 0; j + 1 < hurt.length; j += 2) meals.wounds.set(meals.first + hurt[j], { whole: EPOCH + Math.floor(hurt[j + 1] / 2), home: hurt[j + 1] % 2 === 1 });
+  return meals;
 }
 
 /**
  * Gives those listed in `f` until when they are full: as `meals` keeps it
  * (or, where it keeps nothing of someone, FULL after they were born, and at
  * least until `floor`), and never less than `own` has it (meals eaten here
- * and not stored yet).
+ * and not stored yet). Their wounds come from wherever the later meal does.
  */
 export function feedFrom(f: Folk, meals: Meals | null, floor: number, own?: Folk | null): Folk {
   f.floor = floor;
+  const wounds = new Map<number, Wound>();
   f.fed = f.born.map((born, k) => {
     const id = f.first + k;
     const j = meals ? id - meals.first : -1;
     let fed = meals && j >= 0 && j < meals.fed.length ? meals.fed[j] : Math.max(born + FULL, floor);
     const o = own?.fed ? id - own.first : -1;
-    if (own?.fed && o >= 0 && o < own.fed.length) fed = Math.max(fed, own.fed[o]);
+    let wound = meals?.wounds?.get(id);
+    if (own?.fed && o >= 0 && o < own.fed.length && own.fed[o] > fed) {
+      fed = own.fed[o];
+      wound = own.wounds?.get(id);
+    }
+    if (wound) wounds.set(id, { ...wound });
     return fed;
   });
+  if (wounds.size) f.wounds = wounds;
+  else delete f.wounds;
   return f;
 }
 
 /** How hungry someone full until `fed` is at `t` (server seconds): 0 while full, then up to 1 as they starve. */
 export const hungerAt = (fed: number, t: number) => (t <= fed ? 0 : Math.min(1, (t - fed) / STARVE));
 
+/** Hit points a second someone with this wound gets back while full. */
+const healing = (w: Wound) => (w.home ? HEAL_HOME : HEAL) / 3600;
+
+/**
+ * The hit points (0 to HEALTH) of someone full until `fed` (undefined: nobody
+ * needs food) at `t` (server seconds): they heal while full, and hunger takes
+ * all HEALTH over STARVE.
+ */
+export function healthAt(fed: number | undefined, wound: Wound | undefined, t: number): number {
+  const full = fed === undefined ? t : Math.min(t, fed);
+  let hp = HEALTH;
+  if (wound && wound.whole > full) hp -= (wound.whole - full) * healing(wound);
+  if (t > full) hp -= (HEALTH * (t - full)) / STARVE;
+  return Math.max(0, hp);
+}
+
+/** Health as it is shown, in whole hit points: never 0 for someone still alive. */
+export const shownHealth = (hp: number) => Math.ceil(hp - 1e-6);
+
+/** When someone full until `fed` starves if they eat no more: STARVE after that, or sooner if they are not whole by then. */
+export const starvesAt = (fed: number, wound?: Wound) => (wound ? fed + (STARVE * healthAt(fed, wound, fed)) / HEALTH : fed + STARVE);
+
 /** When someone born at `born`, with a life of `life` seconds and full until `fed`, dies: of old age, or of hunger. */
-export const deathOf = (born: number, life: number, fed: number | undefined) => (fed === undefined ? born + life : Math.min(born + life, fed + STARVE));
+export const deathOf = (born: number, life: number, fed: number | undefined, wound?: Wound) =>
+  fed === undefined ? born + life : Math.min(born + life, starvesAt(fed, wound));
+
+/** The one at place `k` of the record eats at `t` (server seconds): full for FULL from then, and healing from the health they have left (faster if they live in a home). */
+export function haveMeal(f: Folk, k: number, t: number, home: boolean): void {
+  if (!f.fed) return;
+  const id = f.first + k;
+  const hurt = HEALTH - healthAt(f.fed[k], f.wounds?.get(id), t);
+  f.fed[k] = Math.floor(t) + FULL;
+  if (hurt >= SCRATCH) {
+    const w: Wound = { whole: 0, home };
+    w.whole = Math.ceil(t + hurt / healing(w));
+    (f.wounds ??= new Map()).set(id, w);
+  } else f.wounds?.delete(id);
+}
+
+/** Person `id`, wounded, lives in a home from `t` (server seconds) on, or no longer does: as healthy as they were, they heal at the other pace. True when that was news. */
+export function moveWounded(f: Folk, id: number, t: number, home: boolean): boolean {
+  const w = f.wounds?.get(id);
+  const fed = f.fed?.[id - f.first];
+  if (!w || fed === undefined || w.home === home || w.whole <= t) return false;
+  const full = Math.min(t, fed);
+  const left = Math.max(0, w.whole - full) * healing(w);
+  w.home = home;
+  w.whole = Math.ceil(full + left / healing(w));
+  return true;
+}
+
+/** How many of a country are alive at `t` (server seconds) and not whole. */
+export function woundedAt(f: Folk, key: string, t: number): number {
+  const fed = f.fed;
+  if (!fed) return 0;
+  const { lives } = livesOf(f, key);
+  let n = 0;
+  for (let k = 0; k < f.born.length; k++) {
+    const wound = f.wounds?.get(f.first + k);
+    if (f.born[k] > t || t >= deathOf(f.born[k], lives[k], fed[k], wound)) continue;
+    if (shownHealth(healthAt(fed[k], wound, t)) < HEALTH) n++;
+  }
+  return n;
+}
 
 /** How long person `id` of the country of hall `key` lives (seconds): LIFE, give or take LIFE_SPREAD, the same in every browser. */
 export function lifeOf(key: string, id: number): number {
@@ -271,7 +388,7 @@ export function censusUntil(f: Folk, key: string, t: number): Census & { until: 
   for (let k = 0; k < f.born.length; k++) {
     const born = f.born[k];
     const full = fed ? fed[k] : Infinity;
-    const death = Math.min(born + lives[k], full + STARVE);
+    const death = Math.min(born + lives[k], starvesAt(full, f.wounds?.get(f.first + k)));
     const greys = born + olds[k];
     const at =
       born > t ? born : born + GROW_UP > t ? born + GROW_UP : greys > t ? greys : death > t ? death : death + LIE > t ? death + LIE : Infinity;
@@ -300,7 +417,7 @@ export function hungryAt(f: Folk, key: string, t: number): number[] {
   const out: number[] = [];
   for (let k = 0; k < f.born.length; k++) {
     const born = f.born[k];
-    if (born > t || fed[k] > t || t >= Math.min(born + lives[k], fed[k] + STARVE)) continue;
+    if (born > t || fed[k] > t || t >= deathOf(born, lives[k], fed[k], f.wounds?.get(f.first + k))) continue;
     out.push(k);
   }
   return out.sort((a, b) => fed[a] - fed[b] || a - b);
@@ -315,13 +432,24 @@ export function nextHunger(f: Folk, t: number): number {
   return next;
 }
 
-/** Those hungry at `t` (server seconds) eat, the hungriest first, as long as there is bread (`bread` loaves): full for FULL from then. How many loaves were eaten. */
-export function eat(f: Folk, key: string, t: number, bread: number): number {
+/** Whether the one at a place in the record lives in a home at `t` (server seconds), where nobody keeps who lives where: the first `homes` of the living do. */
+export function housedAt(f: Folk, key: string, t: number, homes: number): (k: number) => boolean {
+  const { lives } = livesOf(f, key);
+  let end = 0;
+  for (let left = homes; end < f.born.length && left > 0; end++) {
+    if (f.born[end] <= t && t < deathOf(f.born[end], lives[end], f.fed?.[end], f.wounds?.get(f.first + end))) left--;
+  }
+  return (k) => k < end;
+}
+
+/** Those hungry at `t` (server seconds) eat, the hungriest first, as long as there is bread (`bread` loaves): full for FULL from then. How many loaves were eaten. The first `homes` of the living count as living in homes (a cell of home each). */
+export function eat(f: Folk, key: string, t: number, bread: number, homes = 0): number {
   if (!f.fed || bread <= 0) return 0;
   let n = 0;
+  const housed = housedAt(f, key, t, homes);
   for (const k of hungryAt(f, key, t)) {
     if (n >= bread) break;
-    f.fed[k] = Math.floor(t) + FULL;
+    haveMeal(f, k, t, housed(k));
     n++;
   }
   return n;
@@ -336,7 +464,7 @@ export function extinctAt(f: Folk, key: string, t: number): number | null {
   const { lives } = livesOf(f, key);
   let last = -Infinity;
   for (let k = 0; k < f.born.length; k++) {
-    const death = deathOf(f.born[k], lives[k], f.fed?.[k]);
+    const death = deathOf(f.born[k], lives[k], f.fed?.[k], f.wounds?.get(f.first + k));
     if (death > t) return null;
     if (death > last) last = death;
   }
@@ -347,11 +475,12 @@ export function extinctAt(f: Folk, key: string, t: number): number | null {
 export function prune(f: Folk, key: string, t: number): boolean {
   const { lives } = livesOf(f, key);
   let n = 0;
-  while (n < f.born.length - 1 && deathOf(f.born[n], lives[n], f.fed?.[n]) + LIE <= t) n++;
+  while (n < f.born.length - 1 && deathOf(f.born[n], lives[n], f.fed?.[n], f.wounds?.get(f.first + n)) + LIE <= t) n++;
   if (!n) return false;
   f.born.splice(0, n);
   f.fed?.splice(0, n);
   f.first += n;
+  if (f.wounds) for (const id of [...f.wounds.keys()]) if (id < f.first) f.wounds.delete(id);
   return true;
 }
 
@@ -413,7 +542,7 @@ export function reckonBirths(f: Folk, key: string, from: number, to: number, hom
   let t = from;
   while (t < to) {
     if (food && f.fed && food.bread > 0) {
-      const ate = eat(f, key, t, food.bread);
+      const ate = eat(f, key, t, food.bread, homes);
       food.bread -= ate;
       food.ate += ate;
     }

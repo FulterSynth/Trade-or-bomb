@@ -21,7 +21,10 @@ import {
   drawItems,
   drawJeep,
   drawBodies,
+  drawHealth,
+  drawHealthTag,
   drawPeople,
+  HEALTH_BAR_FROM,
   drawRoads,
   drawSawmills,
   drawWorkshops,
@@ -442,6 +445,11 @@ export class MapRenderer {
   solid = false;
   /** The storey of a home its window shows (see Scene.floor). */
   private floor: { hall: string; anchor: number; floor: number } | null = null;
+  /** The people as last drawn, big enough to tap on: where (CSS pixels), and the one tapped on (see tapPerson). */
+  private tappable: { hall: string; id: number; x: number; y: number; r: number }[] = [];
+  private tapped: { hall: string; id: number } | null = null;
+  /** The one tapped on, where they were just drawn: their health is written over everything else. */
+  private tag: { spot: PersonSpot; r: number } | null = null;
   /** What stands on the map, as last listed (see solid). */
   readonly solids: Solids = emptySolids();
   /** Set by the owner: asks for one more frame, for work spread over several frames. */
@@ -633,6 +641,8 @@ export class MapRenderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.top.width, this.top.height);
     ctx.setTransform(...this.base);
+    this.tappable.length = 0;
+    this.tag = null;
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     if (views.size && camera.zoom >= BADGES_MIN_ZOOM) this.drawBadges(halls, views, zoom, scale, near, Y);
     if (views.size && camera.zoom >= TREES_MIN_ZOOM) this.drawFelling(views, zoom, scale, near, Y);
@@ -648,6 +658,9 @@ export class MapRenderer {
     // The cell tapped (its card shows below) keeps a light frame, as the cell under the pointer has.
     if (selected) this.outline(near(selected.col), Y(selected.row), zoom, scale, 2.5, css(palette.hover, 0.95));
     if (hover) this.outline(near(hover.col), Y(hover.row), zoom, scale, 2, css(palette.hover, 0.85));
+    // Set as the people are drawn (which the compiler cannot see).
+    const tag = this.tag as { spot: PersonSpot; r: number } | null;
+    if (tag) drawHealthTag(ctx, tag.spot, tag.r, scale);
   }
 
   /** The map under the people: land, grid, trees, countries, their zones and buildings, borders and town halls. */
@@ -1756,17 +1769,35 @@ export class MapRenderer {
           this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });
           continue;
         }
-        people.push({ x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, flag: [hall.color, hall.inner] });
+        const spot: PersonSpot = { x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, flag: [hall.color, hall.inner], health: w.health };
+        people.push(spot);
+        if (r < HEALTH_BAR_FROM * scale || alpha < 0.5) continue;
+        this.tappable.push({ hall: hall.key, id: w.id, x: spot.x / scale, y: spot.y / scale, r: (r * w.size) / scale });
+        if (this.tapped?.id === w.id && this.tapped.hall === hall.key) this.tag = { spot, r };
       }
     }
     // The dead lie under the feet of the living.
     drawBodies(this.ctx, bodies, r, fade);
     drawPeople(this.ctx, people, r, now / 1000, fade);
+    drawHealth(this.ctx, people, r, scale, fade);
     for (const hall of halls) {
       const jeep = views.get(hall.key)?.jeep;
       if (!jeep) continue;
       const seats = SEATS.map(([u, v], k) => ({ u, v, taken: jeep.seated[k] }));
       drawJeep(this.ctx, near(hall.col) + jeep.x * zoom, Y(hall.row) + jeep.y * zoom, jeep.dx, jeep.dy, zoom, JEEP_SIZE, seats, r, jeep.alpha * fade);
+    }
+  }
+
+  /** A tap at (x, y) in CSS pixels: whoever stands there has their exact health shown over them, till the next tap. */
+  tapPerson(x: number, y: number): void {
+    let best = Infinity;
+    this.tapped = null;
+    for (const p of this.tappable) {
+      const d = Math.hypot(p.x - x, p.y - y);
+      // A little round them too: people are small for a finger.
+      if (d > Math.max(p.r + 3, 11) || d >= best) continue;
+      best = d;
+      this.tapped = { hall: p.hall, id: p.id };
     }
   }
 
