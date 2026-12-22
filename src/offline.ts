@@ -50,8 +50,8 @@ import {
 import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
 import { encodeStoreys, storeysOf } from './storeys';
-import { planSites, siteChanges, siteKey, type SitePlan, woodOfLogs } from './sites';
-import { doorCells, Stock, STORE_GROUND, type StoreNeed } from './stock';
+import { isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
+import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
 import { CLEARING, standing, wildLeft } from './trees';
 import { outsideCells, type Quotas, slotsOf, speedOf } from './stores';
@@ -226,7 +226,7 @@ export interface CaughtUp {
    * another device) is kept.
    */
   zoneEdits?: { index: number; from: number; to: number }[];
-  /** The storeys of homes, when builders put more on any while nobody watched (see storeys.ts): all of them, in the database's form, by home. */
+  /** The storeys of homes, when builders put more on any or took some off while nobody watched (see storeys.ts): all of them, in the database's form, by home. */
   storeys?: Map<number, string>;
   gather: GatherGrid | null;
   grove: Grove | null;
@@ -818,22 +818,26 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let wantJobs: [number, number, number, number, number] = allJobCounts(adults, away.jobs);
   let wantStaff = new Map<number, number>();
 
+  /** Whether a cell is marked to pull down what stands on it. */
+  const doomed = gather ? (i: number) => gather[i] === UNBUILD : null;
+
   const replan = (people: number) => {
     plannedFor = people;
     const going = sites
-      .filter((s) => s.kind === 'home' && (built.has(siteKey(s.kind, s.anchor, s.w, s.h)) || s.need.some((kind, k) => kind > 0 && stock.amount(s.cells[k], kind) > 0)))
-      .map((s) => ({ ...s, progress: (built.get(siteKey(s.kind, s.anchor, s.w, s.h)) ?? 0) / s.seconds }));
-    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, gather ? (i) => gather[i] === UNBUILD : null, storeys);
+      .filter((s) => s.kind === 'home' && (built.has(keyOfSite(s)) || s.need.some((kind, k) => kind > 0 && stock.amount(s.cells[k], kind) > 0)))
+      .map((s) => ({ ...s, progress: (built.get(keyOfSite(s)) ?? 0) / s.seconds }));
+    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, doomed, storeys);
     stock.laySites(sites);
     sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door));
     siteByKey.clear();
-    for (const s of sites) siteByKey.set(siteKey(s.kind, s.anchor, s.w, s.h), s);
+    for (const s of sites) siteByKey.set(keyOfSite(s), s);
   };
 
   const buildStaffFromPlayer = () => {
     wantStaff = new Map();
     for (const b of layout.buildings) {
-      if (!isWorkplace(b.kind) || b.planned) continue;
+      // Nobody works in one being pulled down.
+      if (!isWorkplace(b.kind) || b.planned || isDoomed(b, doomed)) continue;
       const w = Math.min(slotsOf(b, away.stores), away.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       if (w > 0) wantStaff.set(b.anchor, w);
     }
@@ -1058,7 +1062,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const workplaces: StewardWorkplace[] = [];
 
     for (const b of layout.buildings) {
-      if (!isWorkplace(b.kind) || b.planned) continue;
+      if (!isWorkplace(b.kind) || b.planned || isDoomed(b, doomed)) continue;
       if (b.kind === 'port') {
         const room = yardSpot(b, FISH) >= 0;
         workplaces.push({ anchor: b.anchor, kind: 'port', active: room, yardFull: !room, urgency: 2, slots: slotsOf(b, away.stores) });
@@ -1312,6 +1316,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           loose.delete(i);
           continue;
         }
+        // What was brought to build with stays there for the builders.
+        if (stock.ground[i] === SITE_GROUND) continue;
         const need = stock.needOf(i);
         const leg1 = walk(a.cell, i);
         for (const k of stock.kindsAt(i)) {
@@ -1343,7 +1349,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       for (const site of sites) {
         if (site.kind === 'field' || site.kind === 'sow') continue;
         if (site.kind === 'road' && zones[site.anchor] !== ROAD_PLAN) continue;
-        const sk = siteKey(site.kind, site.anchor, site.w, site.h);
+        // Pulled down already: its marks are gone.
+        if (site.kind === 'unbuild' && doomed && !site.cells.some(doomed)) continue;
+        const sk = keyOfSite(site);
         // 1. Clear standing trees on the site first.
         const treeCell = site.cells.find((c) => trees(c) > (busyTrees.get(c) ?? 0));
         if (treeCell !== undefined) {
@@ -1513,7 +1521,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         // 2. Clear & till marked fields belonging to this farm.
         for (const site of sites) {
           if (site.kind !== 'field' || site.farm !== b.anchor) continue;
-          const sk = siteKey(site.kind, site.anchor, site.w, site.h);
+          const sk = keyOfSite(site);
           const treeCell = site.cells.find((c) => trees(c) > (busyTrees.get(c) ?? 0));
           if (treeCell !== undefined) {
             const wood = woodAt(treeCell, busyTrees.get(treeCell) ?? 0);
@@ -1793,15 +1801,24 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           site.gives?.forEach((kind, k) => {
             if (kind) putItem(site.cells[k], kind);
           });
-          for (const c of site.cells) if (gather?.[c] === UNBUILD) gather[c] = 0;
-          changed.gather = true;
+          if (site.floor) {
+            // The top storey of a home: the rest stands on, and comes down next.
+            const next = encodeStoreys({ built: site.floor - 1, wanted: site.floor - 1 });
+            if (next) storeys.set(site.anchor, next);
+            else storeys.delete(site.anchor);
+            storeysChanged = true;
+          } else {
+            for (const c of site.cells) if (gather?.[c] === UNBUILD) gather[c] = 0;
+            changed.gather = true;
+            storeys.delete(site.anchor);
+          }
         }
-        changed.zones = true;
+        if (!site.floor) changed.zones = true;
         built.delete(task.siteKey);
         if (site.kind === 'home') report.homesBuilt++;
         else if (site.kind === 'road') report.roadsBuilt++;
         else if (isWorkplace(site.kind)) report.workplacesBuilt++;
-        if (site.kind === 'road' || site.kind === 'unbuild') {
+        if (site.kind === 'road' || (site.kind === 'unbuild' && layout.at[site.anchor] < 0)) {
           walkNet.rebuild(zones, away.flat, trees, away.door);
           wake(now, BUILDING, undefined, 2);
         } else {
@@ -2155,6 +2172,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       } else {
         a.nextAt = Infinity;
       }
+      // Queued again meanwhile (see syncAgents) with nothing to do: off the queue, or it would hold up everyone behind it.
+      if (!Number.isFinite(a.nextAt)) heap.update(a);
       events++;
       if (events >= MAX_EVENTS) break;
     }

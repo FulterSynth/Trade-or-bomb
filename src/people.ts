@@ -90,7 +90,7 @@ import {
 } from './routes';
 import type { Looks } from './looks';
 import { builtStoreys } from './storeys';
-import { type CellChange, planSites, siteChanges, siteKey, type SiteKind, type SitePlan, woodOfLogs } from './sites';
+import { type CellChange, isDoomed, keyOfSite, planSites, siteChanges, type SiteKind, type SitePlan, woodOfLogs } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND } from './stock';
@@ -612,8 +612,8 @@ export interface TownHooks {
   onLoot?: (ruinKey: string, items: Items) => void;
   /** A thief of the player's picked up one of the things set out for them on the cell they rob (see raids.ts): its kind, or 0 when none is left. */
   onSteal?: () => number;
-  /** Builders put one more storey on the home at `anchor` (see storeys.ts). */
-  onStorey?: (anchor: number) => void;
+  /** Builders put one more storey on the home at `anchor` (`by` 1), or took its top one off (-1; see storeys.ts). */
+  onStorey?: (anchor: number, by: 1 | -1) => void;
 }
 
 /**
@@ -897,6 +897,8 @@ export class Town {
   private next = new Int32Array(0);
   private readonly treesFn = (i: number) => this.treesAt(i);
   /** What keeps things from being put down on a cell: trees standing or boulders lying there. */
+  /** Whether a cell is marked to pull down what stands on it. */
+  private readonly doomedFn = (i: number) => this.marks?.[i] === UNBUILD;
   private readonly blockFn = (i: number) => this.treesAt(i) + this.rocksAt(i) + (i < ZONE_CELLS && this.grove.wood[i] ? 1 : 0);
 
   constructor(
@@ -969,8 +971,11 @@ export class Town {
       this.marksSeen = data.gather;
       const doomed = this.doomedKey();
       this.takeMarks(data.gather ?? null);
-      // Road or homes marked to pull down (or no longer): the builders' work changes.
-      if (this.doomedKey() !== doomed && this.data.zones) this.planWork();
+      // Road or buildings marked to pull down (or no longer): the builders' work changes, and the workers there leave (or come back).
+      if (this.doomedKey() !== doomed && this.data.zones) {
+        this.planWork();
+        this.unsettled = true;
+      }
     }
     if (data.ways !== this.waysSeen) {
       this.waysSeen = data.ways;
@@ -1067,12 +1072,12 @@ export class Town {
       going,
       this.data.looks ?? null,
       this.data.stores?.fields,
-      (i) => this.marks?.[i] === UNBUILD,
+      this.doomedFn,
       this.data.stores?.storeys ?? null,
     );
     const sites = new Map<string, Site>();
     for (const plan of plans) {
-      const key = siteKey(plan.kind, plan.anchor, plan.w, plan.h);
+      const key = keyOfSite(plan);
       let old = this.sites.get(key);
       // Its material picked anew before any work on it: its builders bring what it is now to be built of.
       if (old && (old.material ?? 0) !== (plan.material ?? 0) && old.progress <= 0) old = undefined;
@@ -1659,6 +1664,12 @@ export class Town {
     return null;
   }
 
+  /** How far the builders are pulling down the building at `anchor` (0–1, of a home its top storey); null when it is not being pulled down. */
+  razing(anchor: number): number | null {
+    for (const site of this.sites.values()) if (site.kind === 'unbuild' && site.anchor === anchor) return site.progress;
+    return null;
+  }
+
   /** Whether anything was brought for a building site: a thing it takes lies on one of its cells. */
   private brought(site: SitePlan): boolean {
     return site.need.some((kind, k) => kind > 0 && this.stock.amount(site.cells[k], kind) > 0);
@@ -2179,7 +2190,7 @@ export class Town {
     const out: Post[] = [];
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned) continue;
-      const want = Math.min(slotsOf(b, this.data.stores), staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+      const want = isDoomed(b, this.doomedFn) ? 0 : Math.min(slotsOf(b, this.data.stores), staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = (b.kind === 'sawmill' || isWorkshop(b.kind)) && want > 0 && this.stalled(b);
       out.push({ anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor), busy: busy.get(b.anchor) ?? 0 });
@@ -3265,7 +3276,7 @@ export class Town {
     const staff = this.data.staff;
     const out: { anchor: number; want: number }[] = [];
     for (const b of this.layout.buildings) {
-      if (!isWorkplace(b.kind) || b.planned) continue;
+      if (!isWorkplace(b.kind) || b.planned || isDoomed(b, this.doomedFn)) continue;
       const want = Math.min(slotsOf(b, this.data.stores), staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       if (want > 0) out.push({ anchor: b.anchor, want });
     }
@@ -3784,11 +3795,19 @@ export class Town {
     const zones = this.data.zones;
     if (!this.owner || !zones) return;
     if (site.kind === 'unbuild') {
-      // Pulled down: what it was built of lies where it stood, for the carriers, and its marks go.
+      // Pulled down: what it was built of lies where it stood, for the carriers (by it, while the home stands on or off the water a pier stood on), and its marks go.
+      const upper = (site.floor ?? 1) > 1;
       site.gives?.forEach((kind, k) => {
-        if (kind && this.stock.put(site.cells[k], kind)) this.moved(site.cells[k]);
+        if (!kind) return;
+        const at = site.cells[k];
+        if (!upper && this.flat[at] === 1 && this.stock.put(at, kind)) this.moved(at);
+        else {
+          const to = this.stock.dropNear(...middle(at), kind, this.blockFn);
+          if (to >= 0 && this.stock.put(to, kind)) this.moved(to);
+        }
+        used = true;
       });
-      if (this.marks) {
+      if (this.marks && !upper) {
         for (const i of site.cells) if (this.marks[i] === UNBUILD) this.marks[i] = 0;
         this.marksDirty = true;
       }
@@ -3801,7 +3820,13 @@ export class Town {
       this.hooks.onItems?.(this.stock.items.slice());
     }
     if (changes.length) this.onComplete(changes);
-    if (site.kind === 'storey') this.hooks.onStorey?.(site.anchor);
+    if (site.kind === 'storey') this.hooks.onStorey?.(site.anchor, 1);
+    else if (site.floor) this.hooks.onStorey?.(site.anchor, -1);
+    // The marks are stored with it, so nothing put up there later is pulled down by them.
+    if (site.kind === 'unbuild' && this.marksDirty && this.marks && this.caught) {
+      this.marksDirty = false;
+      this.hooks.onGather?.(this.marks.slice());
+    }
   }
 
   private move(p: Person, walk: Walk, h: number): void {
@@ -5339,7 +5364,7 @@ export class Town {
     // Fields and road are worked standing on them; a building from along its edges.
     const onIt = site.kind === 'field' || site.kind === 'sow' || site.kind === 'road' || (site.kind === 'unbuild' && site.w * site.h === 1 && this.data.zones?.[site.anchor] === ROAD);
     const at: Point = onIt ? jitter(middle(site.anchor), this.rand, 0.3) : workSpot(site, k);
-    if (this.go(p, cellOfPoint(at[0], at[1]), at, { kind: 'build', site: siteKey(site.kind, site.anchor, site.w, site.h) })) return true;
+    if (this.go(p, cellOfPoint(at[0], at[1]), at, { kind: 'build', site: keyOfSite(site) })) return true;
     return this.leaveSite(p, site);
   }
 
@@ -5447,8 +5472,8 @@ export class Town {
       const x = site.dc + site.w / 2;
       const y = site.dr + site.h / 2;
       let d = (x - p.x) ** 2 + (y - p.y) ** 2;
-      // Planned road a little before homes: the player drew it to be used.
-      if (site.kind === 'road' || site.kind === 'clear') d *= 0.7;
+      // Planned road and what is to be pulled down a little before homes: the player waits for it.
+      if (site.kind === 'road' || site.kind === 'clear' || site.kind === 'unbuild') d *= 0.7;
       if (site.by.length && !mine) d *= 0.6;
       if (d < bestD) {
         bestD = d;
@@ -5542,8 +5567,10 @@ export class Town {
     let bestD = Infinity;
     const cx = Math.floor(p.x);
     const cy = Math.floor(p.y);
-    for (let dr = -2; dr <= 2; dr++) {
-      for (let dc = -2; dc <= 2; dc++) {
+    // Two cells round them, or further when a pier they stood on far out is gone.
+    for (const reach of [2, 5]) {
+      if (best >= 0) break;
+      for (let dr = -reach; dr <= reach; dr++) for (let dc = -reach; dc <= reach; dc++) {
         const i = this.wayOfPoint(cx + dc, cy + dr);
         if (i < 0 || !this.walkCost[i]) continue;
         const [x, y] = this.wayMid(i);
@@ -5563,7 +5590,7 @@ export interface SimHooks {
   /** A building site, field or road was finished. */
   complete: (hallKey: string, changes: CellChange[]) => void;
   /** Builders put one more storey on the home at `anchor` in a hall's country. */
-  storey?: (hallKey: string, anchor: number) => void;
+  storey?: (hallKey: string, anchor: number, by: 1 | -1) => void;
   /** Trees growing on a cell of the map. */
   grown?: (col: number, row: number) => number;
   /** A tree was felled on a cell (which grows `grown`). */
@@ -5655,7 +5682,7 @@ export class Sim {
           onGather: (marks) => hooks.gather?.(hall.key, marks),
           onLoot: (ruinKey, items) => hooks.loot?.(hall.key, ruinKey, items),
           onSteal: () => hooks.steal?.(hall.key) ?? 0,
-          onStorey: (anchor) => hooks.storey?.(hall.key, anchor),
+          onStorey: (anchor, by) => hooks.storey?.(hall.key, anchor, by),
         },
       );
       town = made;

@@ -1,6 +1,6 @@
 import { planHomes } from './homes';
 import { storeysOf } from './storeys';
-import { ANY_STONE, WOOD, WOODS } from './items';
+import { ANY_STONE, LOG, STONE, WOOD, WOODS } from './items';
 import { MATERIAL_ITEMS, materialAt, type Looks } from './looks';
 import { cellAt } from './routes';
 import { BUILD_CELL, BUILD_ROAD, MAX_CREW, SOW_FIELD, TILL_FIELD, UNBUILD_CELL, UNBUILD_ROAD } from './work';
@@ -15,6 +15,7 @@ import {
   HOME_PART,
   homeKind,
   homeRoom,
+  type Building,
   type Layout,
   RESIDENTIAL,
   ROAD,
@@ -131,10 +132,12 @@ export interface SitePlan {
   material?: number;
   /** Things lying on its cells stay there: a warehouse's ground is cleared of its trees only, since things lie there to be kept. */
   keepThings?: boolean;
-  /** Road or a home to pull down ('unbuild'): per cell of `cells`, what the cell is after (0, or a home's plot kept where it was not marked). */
+  /** Road or a building to pull down ('unbuild'): per cell of `cells`, what the cell is after (0, or a home's plot kept where it was not marked). */
   after?: number[];
-  /** Road or a home to pull down: per cell of `cells`, the thing its builders take back from there (a home's log or stone; 0 none). */
+  /** Road or a building to pull down: per cell of `cells`, the thing its builders take back from there (a log or a stone; 0 none). */
   gives?: number[];
+  /** A home of several storeys to pull down: the storey its builders take off now, the top one (2 or more; none for the ground floor or anything else). */
+  floor?: number;
 }
 
 /** A change to a hall's grid: cell `index` turns from `from` to `to`. */
@@ -144,7 +147,28 @@ export interface CellChange {
   to: number;
 }
 
-export const siteKey = (kind: SiteKind, anchor: number, w = 1, h = 1) => `${kind}:${anchor}:${w}x${h}`;
+/** What a site is known by: each storey of a home taken off is a site of its own. */
+export const siteKey = (kind: SiteKind, anchor: number, w = 1, h = 1, floor = 1) => `${kind}:${anchor}:${w}x${h}${floor > 1 ? `:${floor}` : ''}`;
+export const keyOfSite = (s: Pick<SitePlan, 'kind' | 'anchor' | 'w' | 'h' | 'floor'>) => siteKey(s.kind, s.anchor, s.w, s.h, s.floor);
+
+/**
+ * What a building gives back when it is pulled down, a thing a cell (0:
+ * none): as many logs and stones as it (or one storey of a home) took. What
+ * wood or stone it was where nothing says so: oak, plain stone. A home from
+ * before homes took logs gives nothing for its ground floor.
+ */
+export function givesBack(b: Building, looks: Looks | null, floor = 1): number[] {
+  const material = materialAt(looks, b.anchor);
+  if (b.kind === 'home') {
+    const item = MATERIAL_ITEMS[material] || (b.wood ? WOODS[b.wood - 1] : floor > 1 ? LOG : 0);
+    return b.cells.map(() => item);
+  }
+  if (!isWorkplace(b.kind)) return b.cells.map(() => 0);
+  return materialsOf(b.kind, b.w, b.h, material).map((kind) => (kind === WOOD ? LOG : kind === ANY_STONE ? STONE : kind));
+}
+
+/** Whether a building is marked to pull down (any of its cells is). */
+export const isDoomed = (b: Building, doomed: ((i: number) => boolean) | null) => doomed !== null && !b.planned && b.cells.some(doomed);
 
 /**
  * The work on a hall's ground: planned farms and sawmills to build; homes
@@ -179,13 +203,16 @@ export function planSites(
   };
   for (const b of layout.buildings) {
     if (isWorkplace(b.kind) && b.planned) add(b.kind, b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
-    // A home marked to pull down: its builders take it apart a cell at a time, and take back what it was built of.
-    if (doomed && b.kind === 'home' && b.cells.some(doomed)) {
+    // A building marked to pull down: its builders take it apart, a home storey by storey from the top, and take back what it was built of.
+    if (doomed && (b.kind === 'home' || isWorkplace(b.kind)) && isDoomed(b, doomed)) {
       add('unbuild', b.anchor, b.w, b.h, UNBUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
       const site = out[out.length - 1];
-      const item = MATERIAL_ITEMS[materialAt(looks, b.anchor)] || (b.wood ? WOODS[b.wood - 1] : 0);
-      site.after = site.cells.map((i) => (doomed(i) ? 0 : RESIDENTIAL));
-      site.gives = site.cells.map(() => item);
+      const floor = b.kind === 'home' ? storeysOf(storeys, b.anchor).built : 1;
+      site.gives = givesBack(b, looks, floor);
+      if (floor > 1) {
+        site.floor = floor;
+        site.keepThings = true;
+      } else site.after = site.cells.map((i) => (b.kind !== 'home' || doomed(i) ? 0 : RESIDENTIAL));
       continue;
     }
     // A storey more wanted on a home: its builders bring what it is built of onto the home's cells and put it up.
@@ -276,6 +303,8 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
     case 'road':
       return [{ index: site.anchor, from: ROAD_PLAN, to: ROAD }];
     case 'unbuild':
+      // A storey off a home: the home stands on (see storeys.ts).
+      if ((site.floor ?? 1) > 1) return [];
       return site.cells.map((i, k) => ({ index: i, from: zones[i], to: site.after?.[k] ?? 0 }));
     case 'home':
       return (footprint(site.anchor, site.w, site.h) ?? []).map((i) => ({
