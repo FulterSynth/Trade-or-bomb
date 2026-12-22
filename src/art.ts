@@ -1489,9 +1489,7 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
       // The barn door (on the dark south side, or the side it was put on): white frame and cross.
       door = ['#8f3a2e', '#f4efe6'];
     };
-    // The threshing floor is under the barn roof: it shows only with the roofs off.
     barn();
-    if (open) drawWorkPlace(ctx, 'farm', f.x, f.y, f.w, f.h, u, far);
     if (door) barnDoor(ctx, doorRect(x, y, w, d, side, u, undefined, undefined, at), side, door[0], door[1], u);
   }
 }
@@ -1640,9 +1638,7 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
       ctx.lineWidth = Math.max(1, 0.025 * u);
       ctx.strokeRect(dx, dy, dw, dh);
     };
-    // Its sawhorse stands under its roof: it shows only with the roofs off.
     shed();
-    if (open) drawWorkPlace(ctx, 'sawmill', m.x, m.y, cw, ch, u, far);
   }
 }
 
@@ -1667,348 +1663,10 @@ export interface WorkshopSpot {
 /** Cells across and down of a sawmill. */
 const SAWMILL_SIZE_CELLS = 2;
 
-/** The cell of a building of w × h cells where its work place stands: the middle one, or one of the middle ones. */
-export const workCell = (w: number, h: number): [number, number] => [Math.floor((w - 1) / 2), Math.floor((h - 1) / 2)];
-
 /**
- * The work place of a farm, a sawmill or a fishing pier at (x, y), w × h
- * cells: a farm's threshing floor (a round of trodden clay, sheaves by it
- * and a flail), a sawmill's sawhorse (a log across it, a bow saw and
- * sawdust), a pier's fishing place (a bench at the edge of the deck, a rod
- * out over the water and a bucket). `shore`: the pier's side made fast to
- * the shore; the rod points away from it.
- */
-function drawWorkPlace(ctx: CanvasRenderingContext2D, kind: 'farm' | 'sawmill' | 'port', x: number, y: number, w: number, h: number, u: number, far: boolean, shore = 2): void {
-  const line = Math.max(1, 0.03 * u);
-  const [c, r] = workCell(w, h);
-  const px = x + c * u;
-  const py = y + r * u;
-  const cx = px + 0.5 * u;
-  const cy = py + 0.5 * u;
-  if (kind === 'farm') {
-    ctx.fillStyle = '#cdb07a';
-    ctx.fillRect(px + 0.06 * u, py + 0.06 * u, 0.88 * u, 0.88 * u);
-    ctx.fillStyle = '#b8955c';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy + 0.04 * u, 0.36 * u, 0.32 * u, 0, 0, Math.PI * 2);
-    ctx.fill();
-    if (far) return;
-    ctx.strokeStyle = '#8f6d3d';
-    ctx.lineWidth = line;
-    ctx.stroke();
-    // Grain threshed out on the floor.
-    ctx.fillStyle = '#ecd27a';
-    for (let g = 0; g < 9; g++) {
-      const a = g * 2.4;
-      const out = (0.08 + ((g * 37) % 20) / 100) * u;
-      ctx.fillRect(cx + Math.cos(a) * out, cy + 0.04 * u + Math.sin(a) * out * 0.85, Math.max(1, 0.035 * u), Math.max(1, 0.035 * u));
-    }
-    // Two sheaves by the floor: bundles bound round the middle.
-    for (const [sx, sy] of [
-      [px + 0.18 * u, py + 0.2 * u],
-      [px + 0.8 * u, py + 0.24 * u],
-    ]) {
-      ctx.fillStyle = '#e3bf4f';
-      ctx.beginPath();
-      ctx.ellipse(sx, sy, 0.08 * u, 0.12 * u, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#9b7a2c';
-      ctx.fillRect(sx - 0.08 * u, sy - 0.015 * u, 0.16 * u, 0.03 * u);
-    }
-    // The flail lies on it or swings in the thresher's hands (see drawSpotEffects).
-  } else if (kind === 'sawmill') {
-    ctx.fillStyle = '#b9935d';
-    ctx.fillRect(px + 0.06 * u, py + 0.06 * u, 0.88 * u, 0.88 * u);
-    ctx.fillStyle = 'rgba(226, 192, 128, 0.85)';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy + 0.12 * u, 0.32 * u, 0.16 * u, 0, 0, Math.PI * 2);
-    ctx.fill();
-    if (far) return;
-    // The sawhorse: two crossed pairs of legs, a log across them.
-    ctx.strokeStyle = '#6e4a2a';
-    ctx.lineWidth = Math.max(1, 0.04 * u);
-    ctx.beginPath();
-    for (const hx of [px + 0.3 * u, px + 0.7 * u]) {
-      ctx.moveTo(hx - 0.07 * u, cy - 0.12 * u);
-      ctx.lineTo(hx + 0.07 * u, cy + 0.16 * u);
-      ctx.moveTo(hx + 0.07 * u, cy - 0.12 * u);
-      ctx.lineTo(hx - 0.07 * u, cy + 0.16 * u);
-    }
-    ctx.stroke();
-    ctx.fillStyle = '#9b6a3e';
-    ctx.strokeStyle = '#5c3b22';
-    ctx.lineWidth = line;
-    ctx.beginPath();
-    roundRect(ctx, px + 0.12 * u, cy - 0.06 * u, 0.76 * u, 0.12 * u, 0.06 * u);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#e2c08a';
-    ctx.beginPath();
-    ctx.ellipse(px + 0.12 * u, cy, 0.03 * u, 0.06 * u, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // The bow saw rests on the log or cuts it (see drawSpotEffects).
-  } else {
-    if (far) return;
-    // Away from the shore: where the rod reaches out over the water.
-    const [ox, oy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][shore % 4];
-    const bx = cx + ox * 0.2 * u;
-    const by = cy + oy * 0.2 * u;
-    // The bench.
-    ctx.fillStyle = '#7a5230';
-    ctx.fillRect(bx - 0.14 * u, by - 0.06 * u, 0.28 * u, 0.12 * u);
-    // The bucket.
-    ctx.fillStyle = '#8a9aa6';
-    ctx.strokeStyle = '#55636e';
-    ctx.lineWidth = line;
-    ctx.beginPath();
-    ctx.arc(cx - oy * 0.24 * u - ox * 0.1 * u, cy + ox * 0.24 * u - oy * 0.1 * u, 0.07 * u, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    // The rod out over the water, its line and float.
-    const tx = cx + ox * 0.9 * u + oy * 0.2 * u;
-    const ty = cy + oy * 0.9 * u - ox * 0.2 * u;
-    ctx.strokeStyle = '#5c3b22';
-    ctx.lineWidth = Math.max(1, 0.025 * u);
-    ctx.beginPath();
-    ctx.moveTo(bx, by);
-    ctx.lineTo(tx, ty);
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(240, 240, 240, 0.8)';
-    ctx.lineWidth = Math.max(1, 0.012 * u);
-    ctx.beginPath();
-    ctx.moveTo(tx, ty);
-    ctx.lineTo(tx + ox * 0.12 * u, ty + oy * 0.12 * u + 0.1 * u);
-    ctx.stroke();
-    ctx.fillStyle = '#d8402f';
-    ctx.beginPath();
-    ctx.arc(tx + ox * 0.12 * u, ty + oy * 0.12 * u + 0.1 * u, 0.03 * u, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-/**
- * Where the parts of a mill or a bakery of any size stand, in pixels from
- * its north-west corner at (x, y), cells `u` across: its walls, its middle
- * (where the mill's tower rises, `radius` across half, and the bakery's
- * oven stands), and its chimney, towards the back wall from the door.
- */
-export function workParts(x: number, y: number, w: number, h: number, door: number, u: number) {
-  const box = workBox(w, h);
-  const cx = x + (w / 2) * u;
-  const cy = y + (h / 2) * u;
-  const radius = Math.min(w, h) * 0.36 * u;
-  const [bx, by] = [[0, -1], [1, 0], [0, 1], [-1, 0]][(door + 2) % 4];
-  const reach = 0.28;
-  const chx = cx + bx * (w / 2 - reach) * u + (bx ? 0 : (w / 2 - reach) * u * 0.6);
-  const chy = cy + by * (h / 2 - reach) * u + (by ? 0 : -(h / 2 - reach) * u * 0.6);
-  return { bx: x + box.x * u, by: y + box.y * u, bw: box.w * u, bd: box.h * u, cx, cy, radius, chx, chy };
-}
-
-/** How big the sails of a mill's tower `radius` pixels across half are (1: those of the old 2 × 2 mill). */
-const sailsOf = (radius: number, u: number) => Math.min(1.25, (radius / u) * 1.45);
-
-/** A built mill or bakery whose animated parts (turning sails, chimney smoke) are drawn on the live top layer. */
-export interface WorkshopEffectSpot {
-  x: number;
-  y: number;
-  kind: 'mill' | 'bakery';
-  /** Whether a miller is grinding or a baker is baking inside right now. */
-  working: boolean;
-  /** Deterministic phase offset (radians / cycle) so neighbouring mills and bakeries do not move in lockstep. */
-  phase: number;
-  /** One of any size: its cells and its door's side (see WorkshopSpot). */
-  w?: number;
-  h?: number;
-  door?: number;
-}
-
-function drawMillSails(ctx: CanvasRenderingContext2D, cx: number, cy: number, u: number, line: number, turn: number, size = 1): void {
-  const arm = 0.95 * u * size;
-  ctx.lineCap = 'round';
-  for (let k = 0; k < 4; k++) {
-    const a = turn + (k * Math.PI) / 2;
-    const ux = Math.cos(a);
-    const uy = Math.sin(a);
-    // The sail: a frame of slats along the arm, to one side of it.
-    const s0 = 0.18 * u;
-    const corners: [number, number][] = [
-      [cx + ux * s0, cy + uy * s0],
-      [cx + ux * arm, cy + uy * arm],
-      [cx + ux * arm - uy * 0.16 * u, cy + uy * arm + ux * 0.16 * u],
-      [cx + ux * s0 - uy * 0.16 * u, cy + uy * s0 + ux * 0.16 * u],
-    ];
-    ctx.fillStyle = 'rgba(244, 236, 214, 0.92)';
-    ctx.beginPath();
-    corners.forEach(([px, py], j) => (j ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = '#7a5a3a';
-    ctx.lineWidth = line;
-    ctx.stroke();
-    ctx.beginPath();
-    for (let t = 0.3; t < 0.95; t += 0.13) {
-      const px = cx + ux * arm * t;
-      const py = cy + uy * arm * t;
-      ctx.moveTo(px, py);
-      ctx.lineTo(px - uy * 0.16 * u, py + ux * 0.16 * u);
-    }
-    ctx.stroke();
-    // The arm itself.
-    ctx.strokeStyle = '#5c3b22';
-    ctx.lineWidth = Math.max(1, 0.045 * u);
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + ux * arm, cy + uy * arm);
-    ctx.stroke();
-  }
-  ctx.lineCap = 'butt';
-  ctx.fillStyle = '#3d2b1e';
-  ctx.beginPath();
-  ctx.arc(cx, cy, 0.07 * u, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawBakerySmoke(ctx: CanvasRenderingContext2D, chx: number, chy: number, u: number, time: number, phase: number): void {
-  for (let k = 0; k < 4; k++) {
-    const t = (time * 0.42 + phase + k / 4) % 1;
-    const sway = Math.sin((t * 2.2 + phase) * Math.PI) * 0.06 * u;
-    ctx.fillStyle = `rgba(240, 242, 245, ${(0.62 * Math.sin(t * Math.PI)).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.arc(chx + 0.28 * u * t + sway, chy - 0.12 * u - 0.56 * u * t, (0.06 + 0.13 * t) * u, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-/**
- * Animated parts of built mills and bakeries drawn on the top overlay canvas:
- * mill sails turn smoothly while grinding (and stand still when idle), and
- * bakeries puff chimney smoke (or glow in the oven with roofs off) while baking.
- */
-export function drawWorkshopEffects(
-  ctx: CanvasRenderingContext2D,
-  spots: WorkshopEffectSpot[],
-  cell: number,
-  scale: number,
-  open: boolean,
-  time: number,
-): void {
-  if (!spots.length || cell < 10 * scale) return;
-  const u = cell;
-  const b = SAWMILL_BOX;
-  const line = Math.max(1, 0.025 * u);
-  for (const m of spots) {
-    if (m.door !== undefined) {
-      const p = workParts(m.x, m.y, m.w ?? 1, m.h ?? 1, m.door, u);
-      if (m.kind === 'mill') {
-        ctx.save();
-        if (open) ctx.globalAlpha = 0.42;
-        drawMillSails(ctx, p.cx, p.cy, u, line, m.working ? time * 1.15 + m.phase : 0.4, sailsOf(p.radius, u));
-        ctx.restore();
-      } else if (m.working) {
-        // The oven glows (roof off), or smoke goes up the chimney, while a baker bakes.
-        if (open) {
-          const pulse = 0.55 + 0.35 * Math.sin(time * 7 + m.phase * 6);
-          ctx.fillStyle = `rgba(255, 198, 66, ${pulse.toFixed(3)})`;
-          roundRectFill(ctx, p.cx - 0.11 * u, p.cy - 0.19 * u, 0.22 * u, 0.1 * u, 0.05 * u);
-        } else drawBakerySmoke(ctx, p.chx, p.chy, u, time, m.phase);
-      }
-      continue;
-    }
-    const x = m.x + b.x * u;
-    const y = m.y + b.y * u;
-    const w = b.w * u;
-    const d = b.h * u;
-    if (m.kind === 'mill') {
-      const cx = x + w / 2;
-      const cy = y + d / 2;
-      const turn = m.working ? time * 1.15 + m.phase : 0.4;
-      if (open) {
-        ctx.save();
-        ctx.globalAlpha = 0.42;
-        drawMillSails(ctx, cx, cy, u, line, turn);
-        ctx.restore();
-      } else {
-        drawMillSails(ctx, cx, cy, u, line, turn);
-      }
-      continue;
-    }
-    if (!m.working) continue;
-    if (open) {
-      // Glowing oven flame pulsing gently inside the open bakery.
-      const wall = 0.07 * u;
-      const pulse = 0.55 + 0.35 * Math.sin(time * 7 + m.phase * 6);
-      ctx.fillStyle = `rgba(255, 198, 66, ${pulse.toFixed(3)})`;
-      roundRectFill(ctx, x + 0.34 * u, y + wall + 0.29 * u, 0.22 * u, 0.1 * u, 0.05 * u);
-    } else {
-      const chx = x + w * 0.76;
-      const chy = y + d * 0.2;
-      drawBakerySmoke(ctx, chx, chy, u, time, m.phase);
-    }
-  }
-}
-
-/** A mill tower's roof of a material: a cone of straw, shingles, fronds or slates, or flat inside battlements for sandstone. */
-function coneRoof(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, st: BuildStyle, u: number): void {
-  if (st.roof === 'flat') {
-    ctx.fillStyle = st.trim;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = st.lit;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r - 0.09 * u, 0, Math.PI * 2);
-    ctx.fill();
-    // Battlements round the rim.
-    ctx.fillStyle = st.edge;
-    for (let k = 0; k < 12; k++) {
-      const a = (k / 12) * Math.PI * 2;
-      ctx.fillRect(cx + Math.cos(a) * (r - 0.045 * u) - 0.035 * u, cy + Math.sin(a) * (r - 0.045 * u) - 0.035 * u, 0.07 * u, 0.07 * u);
-    }
-    return;
-  }
-  const roof = ctx.createRadialGradient(cx - 0.18 * u, cy - 0.18 * u, 0.02 * u, cx, cy, r);
-  roof.addColorStop(0, st.lit);
-  roof.addColorStop(1, st.shade);
-  ctx.fillStyle = roof;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = st.line;
-  ctx.lineWidth = Math.max(1, 0.022 * u);
-  ctx.beginPath();
-  if (st.roof === 'slate' || st.roof === 'shingle') {
-    // Rings of slates or shingles round the cone.
-    for (let k = r - 0.1 * u; k > 0.1 * u; k -= 0.1 * u) {
-      ctx.moveTo(cx + k, cy);
-      ctx.arc(cx, cy, k, 0, Math.PI * 2);
-    }
-  } else {
-    // Straw or fronds running down from the top.
-    const n = st.roof === 'thatch' ? 28 : 12;
-    for (let k = 0; k < n; k++) {
-      const a = (k / n) * Math.PI * 2;
-      ctx.moveTo(cx + Math.cos(a) * 0.08 * u, cy + Math.sin(a) * 0.08 * u);
-      ctx.lineTo(cx + Math.cos(a) * (r - 0.02 * u), cy + Math.sin(a) * (r - 0.02 * u));
-    }
-  }
-  ctx.stroke();
-  ctx.strokeStyle = st.roof === 'thatch' || st.roof === 'frond' ? st.trim : '#f4efe6';
-  ctx.lineWidth = Math.max(1, 0.05 * u);
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.stroke();
-}
-
-/**
- * Mills and bakeries, 2 × 2 cells with their door to the south. A mill: a
- * round tower of grey stone under a dark cone roof, with four sails of
- * slats on a cross turning in the wind. A bakery: a house of red brick
- * under a tiled roof, a chimney with a puff of smoke and a loaf hung over
- * the door. Being built, their frame fills in as a sawmill's does. With
- * `open` the roof is off: a mill's millstones, a bakery's oven and table.
- * `time` (seconds) turns the sails and puffs the smoke; `cold` (nobody
- * left to bake) puts the fire out; `skipEffects` omits sails/smoke when
- * `drawWorkshopEffects` draws them live on the top layer.
+ * Mills, bakeries and piers. Being built, a mill's or a bakery's frame fills
+ * in as a sawmill's does; standing, see drawAnyWorkshop. With `open` the
+ * roof is off: an empty floor.
  */
 export function drawWorkshops(
   ctx: CanvasRenderingContext2D,
@@ -2016,19 +1674,14 @@ export function drawWorkshops(
   cell: number,
   scale: number,
   open: boolean,
-  time: number,
-  cold = false,
-  skipEffects = false,
 ): void {
   if (!all.length) return;
   const ports = all.filter((m) => m.kind === 'port');
   drawPorts(ctx, ports, cell, scale, open);
-  for (const m of ports) if (m.progress < 0 && m.w * m.h > 0) drawWorkPlace(ctx, 'port', m.x, m.y, m.w, m.h, cell, cell < 10 * scale, m.shore ?? 2);
   const shops = all.filter((m) => m.kind !== 'port');
   const u = cell;
   const far = cell < 10 * scale;
   const b = SAWMILL_BOX;
-  const line = Math.max(1, 0.025 * u);
   for (const m of shops) {
     const mill = m.kind === 'mill';
     const any = m.door !== undefined;
@@ -2037,11 +1690,8 @@ export function drawWorkshops(
     const y = m.y + box.y * u;
     const w = box.w * u;
     const d = box.h * u;
-    if (any && m.progress < 0) {
-      drawAnyWorkshop(ctx, m, u, scale, open, time, cold, skipEffects);
-      continue;
-    }
-    if (m.progress >= 0) {
+    if (m.progress < 0) drawAnyWorkshop(ctx, m, u, scale, open);
+    else {
       if (m.progress > 0) {
         ctx.fillStyle = styleOfMaterial(m.material)?.far ?? (mill ? 'rgba(150, 150, 140, 0.6)' : 'rgba(184, 92, 64, 0.55)');
         ctx.fillRect(x, y + d * (1 - m.progress), w, d * m.progress);
@@ -2057,207 +1707,24 @@ export function drawWorkshops(
         ctx.fillStyle = '#45a85a';
         ctx.fillRect(x, m.y + 0.03 * u, w * m.progress, 0.07 * u);
       }
-      continue;
     }
-    const cx = x + w / 2;
-    const cy = y + d / 2;
-    const st = styleOfMaterial(m.material);
-    if (mill) {
-      // The tower: a round wall of stone, its south side in shadow.
-      const r = Math.min(w, d) * 0.5;
-      ctx.fillStyle = st?.edge ?? '#6d6c66';
-      ctx.beginPath();
-      ctx.arc(cx, cy + 0.08 * u, r, 0, Math.PI * 2);
-      ctx.fill();
-      if (far) {
-        ctx.fillStyle = st?.far ?? '#a9a69c';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-        continue;
-      }
-      if (open) {
-        ctx.fillStyle = st?.wall ?? '#8f8c83';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = st?.floor ?? '#e9e1cf';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r - 0.07 * u, 0, Math.PI * 2);
-        ctx.fill();
-        // The millstones, a dusting of flour round them.
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
-        ctx.beginPath();
-        ctx.arc(cx, cy, 0.32 * u, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#b3aea6';
-        ctx.strokeStyle = '#625d57';
-        ctx.lineWidth = line;
-        ctx.beginPath();
-        ctx.arc(cx, cy, 0.22 * u, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = '#625d57';
-        ctx.beginPath();
-        ctx.arc(cx, cy, 0.045 * u, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (st) {
-        coneRoof(ctx, cx, cy, r, st, u);
-      } else {
-        // The cone roof: darker to the south-east, a light ridge to the north-west.
-        const roof = ctx.createRadialGradient(cx - 0.18 * u, cy - 0.18 * u, 0.02 * u, cx, cy, r);
-        roof.addColorStop(0, '#8a6a52');
-        roof.addColorStop(1, '#4f3a2b');
-        ctx.fillStyle = roof;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#f4efe6';
-        ctx.lineWidth = Math.max(1, 0.05 * u);
-        ctx.stroke();
-      }
-      // The door onto the yard.
-      const dx = cx - 0.15 * u;
-      ctx.fillStyle = '#4f3a2b';
-      ctx.fillRect(dx, cy + r - 0.02 * u, 0.3 * u, 0.12 * u);
-      ctx.strokeStyle = '#f4efe6';
-      ctx.lineWidth = line;
-      ctx.strokeRect(dx, cy + r - 0.02 * u, 0.3 * u, 0.12 * u);
-      if (!skipEffects) drawMillSails(ctx, cx, cy, u, line, time * 0.6 + 0.4);
-      continue;
-    }
-    // A bakery. The dark south side.
-    if (st) southWall(ctx, x, y, w, d, st, u);
-    else {
-      ctx.fillStyle = '#7a3a26';
-      ctx.fillRect(x, y + 0.1 * u, w, d);
-    }
-    if (far) {
-      ctx.fillStyle = st?.far ?? '#c0583a';
-      ctx.fillRect(x, y, w, d);
-      continue;
-    }
-    if (open) {
-      const wall = 0.07 * u;
-      ctx.fillStyle = st?.wall ?? '#a84a30';
-      ctx.fillRect(x, y, w, d);
-      ctx.fillStyle = st?.floor ?? '#efe2c8';
-      ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
-      ctx.fillRect(cx - 0.16 * u, y + d - wall - 1, 0.32 * u, wall + 2);
-      // The oven along the back wall, its fire glowing, and a table with loaves.
-      ctx.fillStyle = '#8b8780';
-      roundRectFill(ctx, x + 0.14 * u, y + wall + 0.04 * u, 0.62 * u, 0.42 * u, 0.12 * u);
-      ctx.fillStyle = '#f08a2a';
-      roundRectFill(ctx, x + 0.3 * u, y + wall + 0.26 * u, 0.3 * u, 0.16 * u, 0.06 * u);
-      ctx.fillStyle = '#b8824e';
-      ctx.fillRect(x + w - 0.78 * u, y + d * 0.5, 0.6 * u, 0.26 * u);
-      const crust = new Path2D();
-      const cuts = new Path2D();
-      for (const k of [0, 1, 2]) loaf(crust, cuts, x + w - 0.66 * u + k * 0.18 * u, y + d * 0.5 + 0.13 * u, 0, 1, u * 0.8);
-      ctx.fillStyle = BREAD_LOOK.fill;
-      ctx.strokeStyle = BREAD_LOOK.edge;
-      ctx.lineWidth = line;
-      ctx.fill(crust);
-      ctx.stroke(crust);
-      continue;
-    }
-    if (st) materialRoof(ctx, x, y, w, d, 'x', st, u);
-    else {
-    // A tiled roof, gabled along its length, the sunny side lighter, rows of tiles across it.
-    ctx.fillStyle = '#d0654a';
-    ctx.fillRect(x, y, w, d / 2);
-    ctx.fillStyle = '#ae4b33';
-    ctx.fillRect(x, y + d / 2, w, d / 2);
-    ctx.strokeStyle = 'rgba(90, 30, 14, 0.3)';
-    ctx.lineWidth = line;
-    ctx.beginPath();
-    for (let by = y + 0.15 * u; by < y + d - 0.05 * u; by += 0.15 * u) ctx.moveTo(x, by), ctx.lineTo(x + w, by);
-    ctx.stroke();
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = Math.max(1, 0.05 * u);
-    ctx.strokeRect(x, y, w, d);
-    ctx.beginPath();
-    ctx.moveTo(x, y + d / 2);
-    ctx.lineTo(x + w, y + d / 2);
-    ctx.stroke();
-    }
-    // The chimney, and a puff of smoke drifting off it.
-    const chx = x + w * 0.76;
-    const chy = y + d * 0.2;
-    ctx.fillStyle = st ? (st.courses === 'blocks' ? '#7d776e' : '#8f3d28') : '#8f3d28';
-    ctx.fillRect(chx - 0.1 * u, chy - 0.1 * u, 0.2 * u, 0.2 * u);
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = line;
-    ctx.strokeRect(chx - 0.1 * u, chy - 0.1 * u, 0.2 * u, 0.2 * u);
-    if (!skipEffects && !cold) drawBakerySmoke(ctx, chx, chy, u, time, 0);
-    // The door onto the yard, a loaf hung over it.
-    const dx = cx - 0.18 * u;
-    ctx.fillStyle = '#5c3b22';
-    ctx.fillRect(dx, y + d, 0.36 * u, 0.1 * u);
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = line;
-    ctx.strokeRect(dx, y + d, 0.36 * u, 0.1 * u);
-    const crust = new Path2D();
-    const cuts = new Path2D();
-    loaf(crust, cuts, cx, y + d * 0.74, 1, 0, 1.5 * u);
-    ctx.fillStyle = BREAD_LOOK.fill;
-    ctx.strokeStyle = BREAD_LOOK.edge;
-    ctx.fill(crust);
-    ctx.stroke(crust);
-    ctx.strokeStyle = BREAD_LOOK.detail;
-    ctx.stroke(cuts);
-  }
-}
-
-/** A mill's round tower over a millstone, its south side in shadow, under its cone roof (or `open`, its millstone showing). */
-function millTower(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, st: BuildStyle | null, open: boolean, u: number, line: number): void {
-  ctx.fillStyle = st?.edge ?? '#6d6c66';
-  ctx.beginPath();
-  ctx.arc(cx, cy + 0.08 * u, r, 0, Math.PI * 2);
-  ctx.fill();
-  if (open) {
-    ctx.fillStyle = st?.wall ?? '#8f8c83';
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = st?.floor ?? '#e9e1cf';
-    ctx.beginPath();
-    ctx.arc(cx, cy, r - 0.06 * u, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#b3aea6';
-    ctx.strokeStyle = '#625d57';
-    ctx.lineWidth = line;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  } else if (st) coneRoof(ctx, cx, cy, r, st, u);
-  else {
-    const roof = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, 0.02 * u, cx, cy, r);
-    roof.addColorStop(0, '#8a6a52');
-    roof.addColorStop(1, '#4f3a2b');
-    ctx.fillStyle = roof;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = Math.max(1, 0.04 * u);
-    ctx.stroke();
   }
 }
 
 /**
  * A mill or a bakery of any size (1 × 1 to 3 × 3), its door on any side: a
- * house of its material over its cells. A mill's round tower with its cone
- * roof and sails rises from the middle of it; a bakery has its oven there,
- * its chimney on the roof.
+ * plain house of its material over its cells, a bakery's with a loaf hung
+ * over the door. Nothing stands in it or on it.
  */
-function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: number, scale: number, open: boolean, time: number, cold: boolean, skipEffects: boolean): void {
+function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: number, scale: number, open: boolean): void {
   const mill = m.kind === 'mill';
   const far = u < 10 * scale;
   const door = m.door ?? 2;
-  const p = workParts(m.x, m.y, m.w, m.h, door, u);
-  const { bx: x, by: y, bw: w, bd: d } = p;
+  const box = workBox(m.w, m.h);
+  const x = m.x + box.x * u;
+  const y = m.y + box.y * u;
+  const w = box.w * u;
+  const d = box.h * u;
   const st = styleOfMaterial(m.material);
   const line = Math.max(1, 0.025 * u);
   // The south side in shadow, under the roof.
@@ -2269,12 +1736,6 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   if (far) {
     ctx.fillStyle = st?.far ?? (mill ? '#a9a69c' : '#c0583a');
     ctx.fillRect(x, y, w, d);
-    if (mill) {
-      ctx.fillStyle = st?.edge ?? '#6d6c66';
-      ctx.beginPath();
-      ctx.arc(p.cx, p.cy, p.radius, 0, Math.PI * 2);
-      ctx.fill();
-    }
     return;
   }
   if (open) {
@@ -2298,24 +1759,6 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
     if (along) ctx.moveTo(x, y + d / 2), ctx.lineTo(x + w, y + d / 2);
     else ctx.moveTo(x + w / 2, y), ctx.lineTo(x + w / 2, y + d);
     ctx.stroke();
-  }
-  if (mill) {
-    millTower(ctx, p.cx, p.cy, p.radius, st, open, u, line);
-    if (!skipEffects) drawMillSails(ctx, p.cx, p.cy, u, line, time * 0.6 + 0.4, sailsOf(p.radius, u));
-  } else if (open) {
-    // The oven with its fire.
-    ctx.fillStyle = '#8b8780';
-    roundRectFill(ctx, p.cx - 0.26 * u, p.cy - 0.32 * u, 0.52 * u, 0.34 * u, 0.1 * u);
-    ctx.fillStyle = cold ? '#6a5f55' : '#f08a2a';
-    roundRectFill(ctx, p.cx - 0.13 * u, p.cy - 0.2 * u, 0.26 * u, 0.12 * u, 0.05 * u);
-  } else {
-    // The chimney.
-    ctx.fillStyle = st?.courses === 'blocks' ? '#7d776e' : '#8f3d28';
-    ctx.fillRect(p.chx - 0.1 * u, p.chy - 0.1 * u, 0.2 * u, 0.2 * u);
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = line;
-    ctx.strokeRect(p.chx - 0.1 * u, p.chy - 0.1 * u, 0.2 * u, 0.2 * u);
-    if (!skipEffects && !cold) drawBakerySmoke(ctx, p.chx, p.chy, u, time, 0);
   }
   // The door, where it was put along its wall (the middle unless moved), kept off the corners.
   const dw = 0.34 * u;
@@ -2366,10 +1809,9 @@ const PORT_DECKS: { fill: string; gang: string; seam: string; blocks: boolean }[
  * Ports, 2 × 4 cells on the water reaching out from the shore: a pier of
  * planks on piles, fastened to the bank at the shore end (side `shore`) by a
  * short gangway and two bollards, the fishers' hut under a slate-blue roof at
- * its far end, its door towards the shore; a net hung out to dry and
- * a rod over the side. Being built, the piles stand and the planks go down
+ * its far end, its door towards the shore. Being built, the piles stand and the planks go down
  * from the shore out as the work goes on. With `open` the hut's roof is off:
- * its floor, a bench and baskets of fish.
+ * an empty floor.
  */
 function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: number, scale: number, open: boolean): void {
   if (!ports.length) return;
@@ -2498,25 +1940,6 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
     ctx.strokeStyle = '#f4efe6';
     ctx.lineWidth = Math.max(1, 0.04 * u);
     ctx.strokeRect(px, py, pw, ph);
-    // A net hung out to dry on the pier between the shore and the hut (a short pier has no room for it).
-    const ns = 0.5 * u;
-    const roomy = (along ? ph : pw) >= 2.6 * u;
-    const nx = along ? px + 0.12 * u : shore === 3 ? px + 1.2 * u : px + pw - 1.2 * u - ns;
-    const ny = along ? (shore === 0 ? py + 1.2 * u : py + ph - 1.2 * u - ns * 0.8) : py + 0.12 * u;
-    if (roomy) {
-    ctx.fillStyle = 'rgba(214, 196, 150, 0.5)';
-    ctx.fillRect(nx, ny, ns, ns * 0.8);
-    ctx.strokeStyle = 'rgba(110, 90, 60, 0.8)';
-    ctx.lineWidth = Math.max(1, 0.015 * u);
-    ctx.beginPath();
-    for (let t = 0; t <= 4; t++) {
-      ctx.moveTo(nx + (ns * t) / 4, ny);
-      ctx.lineTo(nx + (ns * t) / 4, ny + ns * 0.8);
-      ctx.moveTo(nx, ny + (ns * 0.8 * t) / 4);
-      ctx.lineTo(nx + ns, ny + (ns * 0.8 * t) / 4);
-    }
-    ctx.stroke();
-    }
     // The hut: its dark south side, then its roof (or, open, its inside).
     ctx.fillStyle = st?.edge ?? '#284a5e';
     ctx.fillRect(hx, hy + 0.08 * u, hw, hh);
@@ -2535,21 +1958,6 @@ function drawPorts(ctx: CanvasRenderingContext2D, ports: WorkshopSpot[], cell: n
       ctx.fillRect(hx, hy, hw, hh);
       ctx.fillStyle = st?.floor ?? '#d9c3a0';
       ctx.fillRect(hx + wall, hy + wall, hw - 2 * wall, hh - 2 * wall);
-      // Two baskets of fish.
-      for (const k of [0, 1]) {
-        const bx = along ? hx + hw * (0.3 + 0.4 * k) : hx + hw / 2;
-        const by = along ? hy + hh / 2 : hy + hh * (0.3 + 0.4 * k);
-        ctx.fillStyle = '#b38a52';
-        ctx.beginPath();
-        ctx.arc(bx, by, 0.12 * u, 0, Math.PI * 2);
-        ctx.fill();
-        const body = new Path2D();
-        const tail = new Path2D();
-        fish(body, tail, bx, by, 1, 0, 0.7 * u);
-        ctx.fillStyle = FISH_LOOK.fill;
-        ctx.fill(body);
-        ctx.fill(tail);
-      }
     } else if (st) {
       materialRoof(ctx, hx, hy, hw, hh, along ? 'y' : 'x', st, u);
     } else {
@@ -2591,12 +1999,6 @@ function star(ctx: CanvasRenderingContext2D, x: number, y: number, outer: number
     else ctx.moveTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
   }
   ctx.closePath();
-}
-
-function roundRectFill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  ctx.beginPath();
-  roundRect(ctx, x, y, w, h, r);
-  ctx.fill();
 }
 
 /** Stages of a field: marked, tilled, tilled and marked to sow, sown. */
@@ -4225,99 +3627,4 @@ function jeepBody(
   ctx.fillStyle = JOB_COLORS[0];
   ctx.fill(dots);
   ctx.restore();
-}
-
-/**
- * The work place of a farm, a sawmill or a pier on the top layer (see
- * drawSpotEffects): the middle of its cell in device pixels, which side a
- * pier's shore is, and whether someone works there now.
- */
-export interface SpotEffect {
-  x: number;
-  y: number;
-  kind: string;
-  shore: number;
-  busy: boolean;
-  phase: number;
-}
-
-/**
- * What moves at work places: a flail lying on the threshing floor, or
- * swung by the thresher with chaff flying off; a bow saw resting on the
- * log, or drawn to and fro with sawdust falling; rings spreading round a
- * fisher's float while they fish. Still where nobody works.
- */
-export function drawSpotEffects(ctx: CanvasRenderingContext2D, all: SpotEffect[], cell: number, scale: number, time: number): void {
-  if (!all.length || cell < 10 * scale) return;
-  const u = cell;
-  ctx.lineCap = 'round';
-  for (const s of all) {
-    const t = time + s.phase;
-    if (s.kind === 'farm') {
-      ctx.strokeStyle = '#6e4a2a';
-      ctx.lineWidth = Math.max(1, 0.035 * u);
-      ctx.beginPath();
-      if (!s.busy) {
-        ctx.moveTo(s.x - 0.2 * u, s.y + 0.3 * u);
-        ctx.lineTo(s.x + 0.12 * u, s.y + 0.1 * u);
-        ctx.moveTo(s.x + 0.14 * u, s.y + 0.1 * u);
-        ctx.lineTo(s.x + 0.28 * u, s.y + 0.22 * u);
-        ctx.stroke();
-        continue;
-      }
-      // Held at the thresher's hands, the handle up and down, the swingle beating the sheaves.
-      const swing = 0.5 + 0.5 * Math.sin(t * 5.5);
-      const hx = s.x + 0.06 * u;
-      const hy = s.y + 0.08 * u;
-      const a = -Math.PI / 2 - 0.2 + swing * 1.5;
-      const ex = hx + Math.cos(a) * 0.32 * u;
-      const ey = hy + Math.sin(a) * 0.32 * u;
-      const b = a + 0.6 + swing * 1.1;
-      ctx.moveTo(hx, hy);
-      ctx.lineTo(ex, ey);
-      ctx.moveTo(ex, ey);
-      ctx.lineTo(ex + Math.cos(b) * 0.16 * u, ey + Math.sin(b) * 0.16 * u);
-      ctx.stroke();
-      // Chaff blown off.
-      for (let k = 0; k < 5; k++) {
-        const f = (t * 0.7 + k / 5) % 1;
-        ctx.fillStyle = `rgba(240, 220, 150, ${(0.8 * (1 - f)).toFixed(3)})`;
-        ctx.fillRect(s.x + (0.1 + 0.4 * f) * u + Math.sin(f * 9 + k) * 0.05 * u, s.y + (0.12 - 0.45 * f) * u, 0.035 * u, 0.02 * u);
-      }
-    } else if (s.kind === 'sawmill') {
-      // The bow saw: on the log, drawn to and fro while a sawyer saws.
-      const off = s.busy ? Math.sin(t * 7) * 0.12 * u : 0;
-      const x0 = s.x - 0.08 * u + off;
-      const x1 = s.x + 0.16 * u + off;
-      const y0 = s.y - 0.04 * u;
-      ctx.strokeStyle = '#8a8f96';
-      ctx.lineWidth = Math.max(1, 0.025 * u);
-      ctx.beginPath();
-      ctx.moveTo(x0, y0);
-      ctx.lineTo(x0, y0 - 0.26 * u);
-      ctx.lineTo(x1, y0 - 0.26 * u);
-      ctx.lineTo(x1, y0);
-      ctx.stroke();
-      if (!s.busy) continue;
-      for (let k = 0; k < 4; k++) {
-        const f = (t * 1.3 + k / 4) % 1;
-        ctx.fillStyle = `rgba(226, 192, 128, ${(0.9 * (1 - f)).toFixed(3)})`;
-        ctx.fillRect(s.x + 0.02 * u + Math.sin(k * 2.1) * 0.06 * u, s.y + (0.08 + 0.3 * f) * u, 0.03 * u, 0.03 * u);
-      }
-    } else if (s.kind === 'port' && s.busy) {
-      // Where the float is: off the pier's end away from the shore.
-      const [ox, oy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][s.shore % 4];
-      const fx = s.x + (ox * 1.02 + oy * 0.2) * u;
-      const fy = s.y + (oy * 1.02 - ox * 0.2) * u + 0.1 * u;
-      for (let k = 0; k < 2; k++) {
-        const f = (t * 0.45 + k / 2) % 1;
-        ctx.strokeStyle = `rgba(240, 248, 252, ${(0.7 * (1 - f)).toFixed(3)})`;
-        ctx.lineWidth = Math.max(1, 0.015 * u);
-        ctx.beginPath();
-        ctx.ellipse(fx, fy, (0.04 + 0.16 * f) * u, (0.025 + 0.1 * f) * u, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    }
-  }
-  ctx.lineCap = 'butt';
 }
