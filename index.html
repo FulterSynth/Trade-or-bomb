@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Trade or Bomb</title>
-    <meta name="game-version" content="e5a3b194af18" />
+    <meta name="game-version" content="777728cb0e91" />
     <meta name="description" content="Онлайн-стратегія на одній великій мапі Землі." />
     <meta name="theme-color" content="#74c3d5" />
     <link
@@ -14,8 +14,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-DDmuOJvO.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DHS5Q81l.css">
+    <script type="module" crossorigin src="./assets/index-BBubWMsw.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DQ4d9Lgi.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -31,6 +31,17 @@
           <path d="M5.8 18.6c0.6-3.4 3.1-5.5 6.2-5.5s5.6 2.1 6.2 5.5z" fill="#ffffff" />
         </svg>
         <span id="pop-count">0</span>
+      </button>
+      <button type="button" class="pop housed clock" id="clock" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <circle class="clock-back" cx="12" cy="12" r="11" />
+          <g class="clock-sun" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round">
+            <circle cx="12" cy="12" r="3.4" fill="#ffffff" stroke="none" />
+            <path d="M12 4.9v1.6M12 17.5v1.6M4.9 12h1.6M17.5 12h1.6M7 7l1.1 1.1M15.9 15.9L17 17M7 17l1.1-1.1M15.9 8.1L17 7" />
+          </g>
+          <path class="clock-moon" d="M17.6 14.2A6.4 6.4 0 0 1 9.8 6.4a6.4 6.4 0 1 0 7.8 7.8z" fill="#ffffff" />
+        </svg>
+        <span id="clock-time">00:00</span>
       </button>
       <button type="button" class="pop housed" id="housed" title="Живуть у домівках" aria-label="Живуть у домівках" hidden>
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
