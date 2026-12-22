@@ -2020,7 +2020,7 @@ export interface FieldSpot {
 }
 
 /** Wheat, cut or standing: fill, edge, and the detail on it. */
-const WHEAT_LOOK = { fill: '#e8c35a', edge: '#a8842c', detail: '#9a6f1e' };
+const WHEAT_LOOK = { fill: '#f2cb58', edge: '#94691a', detail: '#8a4f1c' };
 
 /**
  * Wheat as it grows: a sprout, green blades, tall with its ears out and
@@ -2032,7 +2032,7 @@ const WHEAT_STAGES = [
   { color: '#86c467', edge: '#4a7f38', stem: '#a3d683', tall: 0.12 },
   { color: '#6fae49', edge: '#3f6f2b', stem: '#8fcb66', tall: 0.22 },
   { color: '#bfca62', edge: '#66762a', stem: '#a5c35a', tall: 0.28 },
-  { color: '#f2cb58', edge: '#94691a', stem: '#e2bd5e', tall: 0.31 },
+  { color: WHEAT_LOOK.fill, edge: WHEAT_LOOK.edge, stem: '#e2bd5e', tall: 0.31 },
 ];
 /** The shade plants cast, as the trees' (see forest.ts). */
 const PLANT_SHADE = 'rgba(28, 20, 12, 0.24)';
@@ -2692,6 +2692,59 @@ const GRAIN_SPOTS: [number, number, number][] = [
   [0.038, 0.024, 1.2],
 ];
 
+/** A cell in device pixels from which a sheaf's ears show their grains. */
+const FINE_SHEAF = 120;
+
+/** Sheaves in the fill, edge and line width set: the edge runs round them, and only a hair of it between their grains, or they would be all edge. */
+function fillSheaves(ctx: CanvasRenderingContext2D, bodies: Path2D): void {
+  const line = ctx.lineWidth;
+  ctx.lineWidth = 1.1 * line;
+  ctx.stroke(bodies);
+  ctx.fill(bodies);
+  ctx.lineWidth = 0.22 * line;
+  ctx.stroke(bodies);
+  ctx.lineWidth = line;
+}
+
+/**
+ * A sheaf of wheat, its middle at (x, y), its ears towards (ux, uy): stalks
+ * bound at the waist, and three ears of the same plaited grains as those on
+ * the beds (see wheat); not `fine`, each ear a plain pointed one. `sz` is a
+ * cell, for one 0.27 cells long. The band goes to `band`.
+ */
+function sheaf(body: Path2D, band: Path2D, x: number, y: number, ux: number, uy: number, sz: number, fine: boolean): void {
+  // A place `a` cells towards the ears and `b` to their right.
+  const at = (a: number, b: number): [number, number] => [x + (ux * a - uy * b) * sz, y + (uy * a + ux * b) * sz];
+  const shape = (path: Path2D, points: [number, number][]) => {
+    points.forEach(([a, b], i) => (i ? path.lineTo(...at(a, b)) : path.moveTo(...at(a, b))));
+    path.closePath();
+  };
+  shape(body, [[-0.13, -0.045], [-0.045, -0.02], [0.02, -0.035], [0.02, 0.035], [-0.045, 0.02], [-0.13, 0.045]]);
+  shape(band, [[-0.06, -0.03], [-0.03, -0.03], [-0.03, 0.03], [-0.06, 0.03]]);
+  const heading = Math.atan2(uy, ux);
+  const grain = (a: number, b: number, turn: number, long: number, wide: number) => {
+    const [gx, gy] = at(a, b);
+    const t = heading + turn;
+    body.moveTo(gx + Math.cos(t) * long * sz, gy + Math.sin(t) * long * sz);
+    body.ellipse(gx, gy, long * sz, wide * sz, t, 0, Math.PI * 2);
+  };
+  // The outer ears first, leaning out, the middle one over them.
+  for (const side of [-1, 1, 0]) {
+    const lean = side * 0.46;
+    const [ca, cb] = [Math.cos(lean), Math.sin(lean)];
+    const from = side ? 0 : 0.02;
+    if (!fine) {
+      grain(from + 0.055 * ca, side * 0.018 + 0.055 * cb, lean, 0.06, 0.025);
+      continue;
+    }
+    for (let i = 0; i < 2; i++) {
+      const up = 0.03 + 0.036 * i;
+      for (const out of [-1, 1]) grain(from + up * ca - out * 0.015 * cb, side * 0.018 + up * cb + out * 0.015 * ca, lean + out * 0.45, 0.027, 0.0155);
+    }
+    grain(from + 0.1 * ca, side * 0.018 + 0.1 * cb, lean, 0.028, 0.0155);
+  }
+}
+
 /**
  * Things on the ground, each where it lies: logs with a cut end showing,
  * seed as a few loose grains, sheaves of wheat bound in the middle with
@@ -2797,15 +2850,7 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
         const k = lookIndex(it.kind);
         sapling(bodies[k], details[k], it.x, it.y, ux, uy, it.angle, sz);
       } else if (it.kind === WHEAT) {
-        // A sheaf lying down: stalks bound in the middle, ears fanned out at one end.
-        capsule(bodies[2], it.x, it.y, ux, uy, len, wide);
-        capsule(details[2], it.x, it.y, -uy, ux, wide, 0.03 * sz);
-        for (const side of [-0.32, 0, 0.32]) {
-          const ex = it.x - ux * (len / 2 - 0.04 * sz) - uy * side * wide;
-          const ey = it.y - uy * (len / 2 - 0.04 * sz) + ux * side * wide;
-          details[2].moveTo(ex + 0.018 * sz, ey);
-          details[2].arc(ex, ey, 0.018 * sz, 0, Math.PI * 2);
-        }
+        sheaf(bodies[2], details[2], it.x, it.y, -ux, -uy, sz, sz >= FINE_SHEAF);
       } else {
         // A log, in the colours of its wood: its cut end showing.
         const k = lookIndex(it.kind);
@@ -2820,8 +2865,11 @@ export function drawItems(ctx: CanvasRenderingContext2D, cells: ItemSpot[], thin
     LOOKS.forEach((look, k) => {
       ctx.strokeStyle = look.edge;
       ctx.fillStyle = look.fill;
-      ctx.fill(bodies[k]);
-      ctx.stroke(bodies[k]);
+      if (k === 2) fillSheaves(ctx, bodies[k]);
+      else {
+        ctx.fill(bodies[k]);
+        ctx.stroke(bodies[k]);
+      }
       if (k === 1) return;
       if (k === 10) {
         // The cuts in a loaf's crust are lines.
@@ -2852,7 +2900,7 @@ const PILE_LIFT = 0.85;
 const PILE_FITS: readonly { upright: number; across: number; length: number; size?: number }[] = [
   { upright: Math.PI / 2, across: 0.12, length: 0.25 }, // oak log
   { upright: Math.PI / 2, across: 0.12, length: 0.12 }, // seed
-  { upright: Math.PI / 2, across: 0.12, length: 0.25 }, // wheat
+  { upright: Math.PI / 2, across: 0.14, length: 0.27 }, // wheat
   { upright: Math.PI / 2, across: 0.15, length: 0.22 }, // stone
   { upright: Math.PI / 2, across: 0.12, length: 0.25 }, // fir log
   { upright: Math.PI / 2, across: 0.12, length: 0.25 }, // palm log
@@ -3151,8 +3199,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     ring.arc(p.x, y, s, 0, Math.PI * 2);
     if (p.load === SEED) grains(seeds, p.x + 0.8 * s, y - 0.9 * s, 0.4, 9 * s);
     else if (p.load === WHEAT) {
-      roundRect(sheaves, p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
-      bands.rect(p.x - 0.1 * s, y - 1.15 * s, 0.2 * s, 0.62 * s);
+      sheaf(sheaves, bands, p.x, y - 0.9 * s, 1, 0, 9 * s, 9 * s >= FINE_SHEAF);
     } else if (isStone(p.load)) {
       // A block of stone (or sandstone) carried on the shoulder.
       const sand = p.load === SANDSTONE;
@@ -3215,8 +3262,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
   ctx.stroke(seeds);
   ctx.strokeStyle = WHEAT_LOOK.edge;
   ctx.fillStyle = WHEAT_LOOK.fill;
-  ctx.fill(sheaves);
-  ctx.stroke(sheaves);
+  fillSheaves(ctx, sheaves);
   ctx.fillStyle = WHEAT_LOOK.detail;
   ctx.fill(bands);
   ctx.strokeStyle = STONE_LOOK.edge;
