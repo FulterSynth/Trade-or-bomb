@@ -1,3 +1,4 @@
+import { drawItems, PILE_SIZE } from './art';
 import { type Bakery, frontCell, type Oven, ovenBox } from './ovens';
 
 // Ovens as the map draws them, seen from above inside a bakery with its roof
@@ -6,14 +7,14 @@ import { type Bakery, frontCell, type Oven, ovenBox } from './ovens';
 // the canvas drawn every frame: the fire in the mouth of one somebody bakes
 // at, and the green arrow out of the working side.
 
-/** An oven to draw: its bakery's north-west corner in device pixels, and how far builders are with it (0–1) and the stones they brought, when it is to be built or taken apart. */
+/** An oven to draw: its bakery's north-west corner in device pixels, and how far builders are with it (0–1) and the stones they brought (their kinds), when it is to be built or taken apart. */
 export interface OvenSpot {
   x: number;
   y: number;
   bakery: Bakery;
   oven: Oven;
   progress: number;
-  stones: number;
+  stones: readonly number[];
 }
 
 const DIR = [
@@ -61,15 +62,8 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
         ctx.fillRect(x, y + h * (1 - s.progress), w, h * s.progress);
         ctx.restore();
       } else {
-        for (let n = 0; n < s.stones; n++) {
-          ctx.beginPath();
-          ctx.arc(x + w * (0.35 + 0.3 * n), y + h * 0.5, 0.09 * u, 0, Math.PI * 2);
-          ctx.fillStyle = '#9a958c';
-          ctx.fill();
-          ctx.lineWidth = line;
-          ctx.strokeStyle = '#6f6b64';
-          ctx.stroke();
-        }
+        // The stones brought lie in the middle, in a pile like those on a warehouse.
+        drawItems(ctx, [], s.stones.map((kind, n) => ({ x: x + w / 2, y: y + h / 2, kind, angle: 0, size: PILE_SIZE, pile: n })), u, scale);
       }
       ctx.lineWidth = Math.max(1.2 * scale, 0.04 * u);
       ctx.strokeStyle = '#7d7971';
