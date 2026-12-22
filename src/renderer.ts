@@ -26,6 +26,8 @@ import {
   drawPeople,
   HEALTH_BAR_FROM,
   drawRoads,
+  ROAD_UNDER,
+  roadJoins,
   drawSawmills,
   drawWorkshops,
   drawGather,
@@ -2006,9 +2008,10 @@ export class MapRenderer {
     const meets = (o: HallDraw) => o.key !== hall.key && Math.abs(wrapDx(o.col - hall.col)) <= extent + roadExtent(o) + 1 && Math.abs(o.row - hall.row) <= extent + roadExtent(o) + 1;
     const mates = this.roadHalls.filter(meets);
     const ruinMates = this.roadRuins.filter(meets);
+    const onSquare = (dc: number, dr: number) => Math.abs(dc) <= HALF && Math.abs(dr) <= HALF;
     // Road (built or planned, past the border too), or the town hall's square, which roads lead into.
     const leads = (dc: number, dr: number) => {
-      if (Math.abs(dc) <= HALF && Math.abs(dr) <= HALF) return true;
+      if (onSquare(dc, dr)) return true;
       if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && isRoad(grid[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS])) return true;
       // A port's shore end: road leads onto it.
       if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && quays.has((dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS)) return true;
@@ -2020,6 +2023,9 @@ export class MapRenderer {
       for (const o of ruinMates) if (roadOn(o, col, row) === ROAD_BUILT) return true;
       return false;
     };
+    const joinsOf = (dc: number, dr: number) => roadJoins((x, y) => leads(dc + x, dr + y), (x, y) => onSquare(dc + x, dr + y));
+    // A road cell may show a little past its own sides (see ROAD_UNDER).
+    const roadShows = (x: number, y: number) => onScreen(x - ROAD_UNDER * zoom, y - ROAD_UNDER * zoom, 1 + 2 * ROAD_UNDER, 1 + 2 * ROAD_UNDER);
     // Road and buildings marked to pull down, with how far along their builders are.
     const doomed: { x: number; y: number; progress: number }[] = [];
     // Road past the border, chunk by chunk, on screen.
@@ -2038,15 +2044,15 @@ export class MapRenderer {
         const x = x0 + dc * zoom;
         const y = y0 + dr * zoom;
         // Within the territory road is a zone, whatever a chunk says.
-        if (!onScreen(x, y, 1, 1) || dc * dc + dr * dr <= TERRITORY_R2) continue;
+        if (!roadShows(x, y) || dc * dc + dr * dr <= TERRITORY_R2) continue;
         // Road only planned is forgotten with the country that planned it.
         if (ruin && !isWayRoad(v)) continue;
         const progress = view?.wayProgress.get((r0 + kr) * GRID_COLS + c0 + kc) ?? 0;
         if (v === WAY_DOOMED && !ruin) doomed.push({ x, y, progress });
         if (!floor) continue;
-        const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
-        if (isWayRoad(v)) roads.push({ x, y, sides });
-        else planned.push({ x, y, sides, progress });
+        const joins = joinsOf(dc, dr);
+        if (isWayRoad(v)) roads.push({ x, y, ...joins });
+        else planned.push({ x, y, ...joins, progress });
       }
     }
     for (let i = 0; grid && (floor || between) && i < ZONE_CELLS; i++) {
@@ -2056,12 +2062,12 @@ export class MapRenderer {
       const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
       const x = x0 + dc * zoom;
       const y = y0 + dr * zoom;
-      if (!onScreen(x, y, 1, 1)) continue;
+      if (isRoad(kind) ? !roadShows(x, y) : !onScreen(x, y, 1, 1)) continue;
       if (isRoad(kind)) {
         if (ruin && kind !== ROAD) continue;
-        const sides = (leads(dc, dr - 1) ? 1 : 0) | (leads(dc + 1, dr) ? 2 : 0) | (leads(dc, dr + 1) ? 4 : 0) | (leads(dc - 1, dr) ? 8 : 0);
-        if (kind === ROAD) roads.push({ x, y, sides });
-        else planned.push({ x, y, sides, progress: view?.progress.get(i) ?? 0 });
+        const joins = joinsOf(dc, dr);
+        if (kind === ROAD) roads.push({ x, y, ...joins });
+        else planned.push({ x, y, ...joins, progress: view?.progress.get(i) ?? 0 });
       } else if (ruin) {
         // A town in ruins: its zones, warehouses' ground and fields too, went with its country (shops stand on, until they too are ruins).
         if (kind === COMMERCIAL && decay < RUINS) shops.push({ x, y, col: hall.col + dc, row: hall.row + dr });
