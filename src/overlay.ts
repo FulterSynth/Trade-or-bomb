@@ -7,6 +7,8 @@ export interface Marker {
   col: number;
   row: number;
   name: string;
+  /** The name of its city, shown under the country's close up. */
+  city?: string;
   /** Outer and inner border colours. */
   color: string;
   inner: string;
@@ -17,6 +19,7 @@ export interface Marker {
 // above it, as its name over the town hall.
 const DOT_UNTIL = 14;
 const LABEL_FROM = 9;
+const CITY_FONT = '700 13px Nunito, system-ui, sans-serif';
 
 /**
  * Text and markers over the map, drawn on the map's canvas after the map:
@@ -76,27 +79,43 @@ export class Overlay {
         const p = this.labelAnchor(camera, m);
         if (!visible(p)) continue;
         const text = m.name;
-        const w = ctx.measureText(text).width;
-        const h = camera.zoom > 6 ? 28 : 24;
-        const x = p.x - (w + h) / 2;
+        const near = camera.zoom > 6;
+        const city = near ? m.city : undefined;
+        const font = ctx.font;
+        let w = ctx.measureText(text).width;
+        if (city) {
+          ctx.font = CITY_FONT;
+          w = Math.max(w, ctx.measureText(city).width);
+          ctx.font = font;
+        }
+        // The country's line, and its city's under it.
+        const line = near ? 28 : 24;
+        const h = line + (city ? 15 : 0);
+        const x = p.x - (w + line) / 2;
         const y = p.y - h - 6;
-        if (placed.some(([x0, y0, x1, y1]) => x < x1 + 4 && x + w + h > x0 - 4 && y < y1 + 2 && y + h > y0 - 2)) continue;
-        placed.push([x, y, x + w + h, y + h]);
+        if (placed.some(([x0, y0, x1, y1]) => x < x1 + 4 && x + w + line > x0 - 4 && y < y1 + 2 && y + h > y0 - 2)) continue;
+        placed.push([x, y, x + w + line, y + h]);
         ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
-        roundRect(ctx, x, y, w + h, h, h / 2);
+        roundRect(ctx, x, y, w + line, h, line / 2);
         ctx.fill();
         ctx.lineWidth = m.mine ? 2 : 1;
         ctx.strokeStyle = m.mine ? m.color : 'rgba(24, 50, 74, 0.15)';
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(x + h / 2, y + h / 2, h * 0.2, 0, Math.PI * 2);
+        ctx.arc(x + line / 2, y + h / 2, line * 0.2, 0, Math.PI * 2);
         ctx.fillStyle = m.inner;
         ctx.fill();
         ctx.lineWidth = 2.5;
         ctx.strokeStyle = m.color;
         ctx.stroke();
         ctx.fillStyle = '#18324a';
-        ctx.fillText(text, x + h * 0.85, y + h / 2 + 1);
+        ctx.fillText(text, x + line * 0.85, y + line / 2 + 1);
+        if (city) {
+          ctx.font = CITY_FONT;
+          ctx.fillStyle = '#5b7184';
+          ctx.fillText(city, x + line * 0.85, y + line + 3);
+          ctx.font = font;
+        }
       }
     }
     ctx.globalAlpha = 1;

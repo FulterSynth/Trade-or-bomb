@@ -2,11 +2,10 @@ import { TERRITORY_RADIUS } from './config';
 import { footprint, ZONE_CELLS, ZONE_SIDE } from './zones';
 
 // Where builders put up homes. Everyone needs a bed under a roof, one cell
-// of home a person, and people live together in households of one, two or
-// four: each household gets a home of its own size, 1 × 1, 2 × 1 or 1 × 2,
-// or 2 × 2 cells, on the residential plots nearest the town hall where it
-// fits best. A household that finds no room for its home splits up into
-// smaller ones.
+// of home a person. Homes are 1 × 1, 2 × 1 or 1 × 2, or 2 × 2 cells, and
+// people want the big ones: a 2 × 2 goes up wherever one fits, on the
+// residential plots near the town hall, and smaller ones only fill what is
+// left between them.
 
 /** A home to build: its north-west cell and its size in cells. */
 export interface HomePlan {
@@ -15,7 +14,7 @@ export interface HomePlan {
   h: number;
 }
 
-/** The shapes of a home for a household of 1, 2 or 4 people. */
+/** The shapes of a home for 1, 2 or 4 people. */
 const SHAPES: Record<number, [number, number][]> = {
   1: [[1, 1]],
   2: [
@@ -32,7 +31,7 @@ interface Shape {
   far: Float64Array;
 }
 
-/** The shapes of a home for each size of household, with how far each would stand (worked out once: every place is weighed over and over, see place). */
+/** The shapes of a home for each number of people, with how far each would stand (worked out once: every place is weighed over and over, see place). */
 const SHAPED: Record<number, Shape[]> = Object.fromEntries(
   Object.entries(SHAPES).map(([size, shapes]) => [
     size,
@@ -50,67 +49,42 @@ const SHAPED: Record<number, Shape[]> = Object.fromEntries(
   ]),
 );
 
-/** How likely each household size is, the bigger ones first. */
-const SIZES: [number, number][] = [
-  [4, 1],
-  [2, 1.6],
-  [1, 0.9],
-];
+/** The sizes of homes, in people, the biggest first: the order they are planned in. */
+const SIZES = [4, 2, 1];
+
+/** How much further from the town hall (cells) a 2 × 2 home goes to leave room for one more place for another. */
+const BIG_ROOM = 1;
 
 /**
  * Homes for `need` more people on the free residential plots (`free`: 1 per
- * open plot), nearest the town hall. `seed` decides how people pair up, so a
- * town always plans the same homes on the same plots.
+ * open plot), near the town hall: as many of 2 × 2 as fit while anyone still
+ * has none, and smaller ones only where no bigger one fits. The last may
+ * have beds to spare, for the children to come. `seed` makes towns differ,
+ * and a town always plans the same homes on the same plots.
  */
 export function planHomes(free: Uint8Array, need: number, seed: number): HomePlan[] {
   const rand = random(seed);
-  const parts = households(need, rand);
   const open = free.slice();
   const plans: HomePlan[] = [];
-  /** The smallest home found not to fit: none as big fits later either, as plots are only ever taken. */
-  let tooBig = Infinity;
-  while (parts.length) {
-    const size = parts.shift()!;
-    const best = size < tooBig ? place(open, size, rand) : null;
-    if (!best) {
-      // No room for a home this big: the household splits in two.
-      tooBig = Math.min(tooBig, size);
-      if (size > 1) parts.unshift(size / 2, size / 2);
-      else break;
-      continue;
+  let left = need;
+  for (const size of SIZES) {
+    while (left > 0) {
+      const best = place(open, size, rand);
+      if (!best) break;
+      for (const i of footprint(best.anchor, best.w, best.h)!) open[i] = 0;
+      plans.push(best);
+      left -= size;
     }
-    for (const i of footprint(best.anchor, best.w, best.h)!) open[i] = 0;
-    plans.push(best);
   }
   return plans;
-}
-
-/** Splits `need` people into households of 4, 2 and 1, the biggest first. */
-export function households(need: number, rand: () => number): number[] {
-  const out: number[] = [];
-  let left = Math.max(0, Math.floor(need));
-  while (left > 0) {
-    const options = SIZES.filter(([size]) => size <= left);
-    let pick = rand() * options.reduce((sum, [, weight]) => sum + weight, 0);
-    let size = options[options.length - 1][0];
-    for (const [s, weight] of options) {
-      pick -= weight;
-      if (pick < 0) {
-        size = s;
-        break;
-      }
-    }
-    out.push(size);
-    left -= size;
-  }
-  return out.sort((a, b) => b - a);
 }
 
 /**
  * The best place for a home for `size` people: near the town hall, snug
  * against the edges of the zone and the other homes, and leaving no lone
- * plot that only the smallest home would fit on. Null when it fits nowhere.
- * (Every place is weighed for every household, so this makes nothing it
+ * plot that only the smallest home would fit on; a 2 × 2 also where it takes
+ * the fewest places from other ones. Null when it fits nowhere.
+ * (Every place is weighed for every home, so this makes nothing it
  * can do without: big towns plan homes over and over, see offline.ts.)
  */
 function place(open: Uint8Array, size: number, rand: () => number): HomePlan | null {
@@ -132,7 +106,8 @@ function place(open: Uint8Array, size: number, rand: () => number): HomePlan | n
         if (!isOpen(open, x, y)) snug++;
         else if (alone(open, x, y, ax, ay, w, h)) lonely++;
       }
-      const score = far[anchor] + 0.9 * lonely - 0.12 * snug + 0.35 * rand();
+      let score = far[anchor] + 0.9 * lonely - 0.12 * snug + 0.35 * rand();
+      if (size === 4) score += BIG_ROOM * bigPlaces(open, ax, ay);
       if (score < bestScore) {
         bestScore = score;
         best = { anchor, w, h };
@@ -140,6 +115,15 @@ function place(open: Uint8Array, size: number, rand: () => number): HomePlan | n
     }
   }
   return best;
+}
+
+/** How many places for a 2 × 2 home one at (ax, ay) takes: those that share a cell with it, its own among them. */
+function bigPlaces(open: Uint8Array, ax: number, ay: number): number {
+  let n = 0;
+  for (let y = Math.max(0, ay - 1); y <= Math.min(ZONE_SIDE - 2, ay + 1); y++) {
+    for (let x = Math.max(0, ax - 1); x <= Math.min(ZONE_SIDE - 2, ax + 1); x++) if (allOpen(open, y * ZONE_SIDE + x, 2, 2)) n++;
+  }
+  return n;
 }
 
 /** Whether cell (x, y) of the square is an open plot. */

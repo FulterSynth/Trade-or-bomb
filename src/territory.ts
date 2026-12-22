@@ -22,6 +22,8 @@ export interface Hall {
   /** When its country died out and it fell into ruins (server milliseconds; see ruins.ts), and the country's name then. */
   fell?: number;
   name?: string;
+  /** The name of the city round it; halls founded before cities had names have none until their player gives one. */
+  city?: string;
   /** Its land, cell by cell of the square round it (see landMask): null when it is the whole disc. */
   land?: Uint8Array | null;
 }

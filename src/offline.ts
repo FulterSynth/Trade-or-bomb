@@ -52,7 +52,7 @@ import {
 import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
 import { encodeStoreys, storeysOf } from './storeys';
-import { isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
+import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
 import { CLEARING, standing, wildLeft } from './trees';
@@ -170,7 +170,7 @@ export interface Away {
   staff: Map<number, number> | null;
   jobs: Partial<Jobs> | null;
   people: number;
-  /** Decides how people pair up into households (see planHomes). */
+  /** Decides how the town lays its homes out (see planHomes). */
   seed: number;
   /** Trees growing on each cell of the hall's reach before any were felled or cleared away. */
   grown: Uint8Array;
@@ -836,7 +836,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       .map((s) => ({ ...s, progress: (built.get(keyOfSite(s)) ?? 0) / s.seconds }));
     sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, doomed, storeys);
     stock.laySites(sites);
-    sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door));
+    sites = bigHomesFirst(sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door)));
     siteByKey.clear();
     for (const s of sites) siteByKey.set(keyOfSite(s), s);
   };
