@@ -51,7 +51,7 @@ import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
 import { encodeStoreys, storeysOf } from './storeys';
 import { isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
-import { doorCells, Stock, STORE_GROUND, type StoreNeed } from './stock';
+import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
 import { CLEARING, standing, wildLeft } from './trees';
 import { outsideCells, type Quotas, slotsOf, speedOf } from './stores';
@@ -1316,6 +1316,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           loose.delete(i);
           continue;
         }
+        // What was brought to build with stays there for the builders.
+        if (stock.ground[i] === SITE_GROUND) continue;
         const need = stock.needOf(i);
         const leg1 = walk(a.cell, i);
         for (const k of stock.kindsAt(i)) {
