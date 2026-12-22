@@ -3451,7 +3451,7 @@ export class GameUi {
     const rows = ['<div class="place-row"><div class="place-text"><strong>Чим засіяти?</strong><span>Оберіть, що садити. Кількість рахується з усіх складів.</span></div></div>'];
     for (const seed of [
       { kind: SEED, crop: 'Пшениця', icon: WHEAT_ICON, color: ITEM_LOOKS[WHEAT].color },
-      { kind: POTATO, crop: `Картопля: з 1 виростає ${POTATO_YIELD}`, icon: POTATO_ICON, color: ITEM_LOOKS[POTATO].color },
+      { kind: POTATO, crop: 'Картопля', icon: POTATO_ICON, color: ITEM_LOOKS[POTATO].color },
     ]) {
       const stored = kept[seed.kind] ?? 0;
       const lying = loose[seed.kind] ?? 0;
@@ -3949,7 +3949,7 @@ export class GameUi {
       rows.push(
         `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[POTATO].color}" aria-hidden="true">${ITEM_LOOKS[POTATO].icon}</span>` +
           `<div class="place-text"><strong>Дика картопля: ${res.tufts} ${bushWord(res.tufts)}</strong>` +
-          `<span>Кущ дає картоплину за ${GATHER_SEED} с і зникає. ${res.ready ? '' : 'Спершу зрубають дерево. '}Сиру не їдять: її печуть у печі пекарні або садять на грядках ферми, з однієї виростає дві.</span></div></div>`,
+          `<span>Кущ дає картоплину за ${GATHER_SEED} с і зникає. ${res.ready ? '' : 'Спершу зрубають дерево. '}Сиру не їдять: її печуть у печі пекарні або садять на грядках ферми.</span></div></div>`,
       );
     } else if (res.wild) {
       rows.push(
@@ -4389,7 +4389,7 @@ export class GameUi {
           : 'Новий склад: проведіть по вільній рівній землі. Почніть на складі, щоб стерти.';
     } else if (this.zoneMode === SOW_MODE) {
       text = this.sowPotato
-        ? `Посадити картоплю: проведіть по обробленому полю ферми. Робітники посадять до ${PLANTS} картоплин на грядку, за ${growText()} з кожної виросте ${POTATO_YIELD}. Число на грядці: скільки картоплі вона дасть. Почніть на засадженому, щоб скасувати.`
+        ? `Посадити картоплю: проведіть по обробленому полю ферми. Робітники посадять до ${PLANTS} картоплин на грядку, вона достигне за ${growText()}. Число на грядці: скільки картоплі вона дасть. Почніть на засадженому, щоб скасувати.`
         : `Засіяти пшеницею: проведіть по обробленому полю ферми. Робітники засіють кожну грядку, по насінині, до ${PLANTS} рослин. Число на грядці: скільки снопів вона дасть. Почніть на засіяному, щоб скасувати.`;
     } else if (this.zoneMode === AREA_MODE) {
       text = this.areaText();
