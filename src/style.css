@@ -1611,6 +1611,21 @@ div.post.post-note:hover {
   font-size: 14px;
 }
 
+.city-form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.city-form[hidden] {
+  display: none;
+}
+
+.city-form .auth-error {
+  grid-column: 1 / -1;
+}
+
 .hall-pop {
   display: grid;
   grid-template-columns: auto 1fr;

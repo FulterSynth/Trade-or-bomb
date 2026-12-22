@@ -5514,11 +5514,15 @@ export class Town {
    * (`farm` -1) a building site or ground to clear, for a farm's worker one
    * of that farm's fields to till or sow; null when there is none. Sites
    * others already work on come a little first, so homes get finished one by
-   * one.
+   * one. Of the homes a bigger one always comes before a smaller one, except
+   * that a builder finishes the home they are at once it is begun.
    */
   private claim(p: Person, farm: number, only?: SiteKind): Site | null {
     let best: Site | null = null;
     let bestD = Infinity;
+    let home: Site | null = null;
+    let homeSize = 0;
+    let homeD = Infinity;
     for (const site of this.sites.values()) {
       if (site.farm !== farm || (only && site.kind !== only)) continue;
       const mine = site.by.includes(p.id);
@@ -5533,11 +5537,20 @@ export class Town {
       // Planned road and what is to be pulled down a little before homes: the player waits for it.
       if (site.kind === 'road' || site.kind === 'clear' || site.kind === 'unbuild') d *= 0.7;
       if (site.by.length && !mine) d *= 0.6;
+      if (site.kind === 'home') {
+        const size = mine && (site.progress > 0 || this.brought(site)) ? Infinity : site.w * site.h;
+        if (size > homeSize || (size === homeSize && d < homeD)) {
+          home = site;
+          homeSize = size;
+          homeD = d;
+        }
+      }
       if (d < bestD) {
         bestD = d;
         best = site;
       }
     }
+    if (best?.kind === 'home') best = home;
     if (best && !best.by.includes(p.id)) {
       this.release(p);
       best.by.push(p.id);

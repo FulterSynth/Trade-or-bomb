@@ -177,7 +177,7 @@ export const isDoomed = (b: Building, doomed: ((i: number) => boolean) | null) =
  * fields of built farms to till or to sow; planned road to lay, a builder a
  * cell (whatever grows or lies on it cleared off first); and warehouse
  * ground with trees (`trees`) on it to clear (the things there stay).
- * `seed` decides how people pair up into households.
+ * `seed` makes towns lay their homes out differently (see planHomes).
  */
 export function planSites(
   zones: ZoneGrid | null,
@@ -251,7 +251,7 @@ export function planSites(
   let need = Math.max(0, people - layout.buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) * storeysOf(storeys, b.anchor).built : 0), 0));
   for (const s of [...going].sort((a, b) => b.progress - a.progress)) {
     const cells = footprint(s.anchor, s.w, s.h);
-    if (!cells || s.w * s.h > need || cells.some((i) => !free[i])) continue;
+    if (!cells || need <= 0 || cells.some((i) => !free[i])) continue;
     for (const i of cells) free[i] = 0;
     need -= s.w * s.h;
     add('home', s.anchor, s.w, s.h, BUILD_CELL * s.w * s.h, Math.min(MAX_CREW, s.w * s.h));
@@ -276,6 +276,17 @@ export function woodOfLogs(kinds: number[]): number {
     if (wood > 0 && (!best || counts[wood] > counts[best])) best = wood;
   }
   return best;
+}
+
+/**
+ * Puts the homes among `sites` (in the order builders would take them) in
+ * order of size, the biggest first: big homes go up before smaller ones. The
+ * other sites keep their turns, and homes of one size theirs.
+ */
+export function bigHomesFirst<T extends Pick<SitePlan, 'kind' | 'w' | 'h'>>(sites: T[]): T[] {
+  const homes = sites.filter((s) => s.kind === 'home').sort((a, b) => b.w * b.h - a.w * a.h);
+  let k = 0;
+  return sites.map((s) => (s.kind === 'home' ? homes[k++] : s));
 }
 
 /** What a finished piece of work changes on the grid (nothing for clearing alone); a home is of `wood` (see woodOfLogs). */
