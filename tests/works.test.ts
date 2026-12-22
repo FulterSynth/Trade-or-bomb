@@ -12,15 +12,15 @@ const at = (col: number, row: number) => zoneIndex(hall, col, row);
 const FLAT = () => 1;
 
 describe('mills and bakeries of any size on the map', () => {
-  it('take 1 × 1 to 9 × 9 cells, their door on any side, and read back from the grid alone', () => {
+  it('take 1 × 1 to 3 × 3 cells, their door on any side, and read back from the grid alone', () => {
     let zones: ZoneGrid | null = null;
     zones = applyWork(zones, hall, 1003, 501, 3, 1, 1, FLAT, 'mill');
     zones = applyWork(zones, hall, 1003, 502, 1, 3, 0, FLAT, 'bakery');
     zones = applyWork(zones, hall, 1004, 502, 2, 2, 3, FLAT, 'mill');
     zones = applyWork(zones, hall, 996, 501, 1, 1, 2, FLAT, 'bakery');
     expect(zones).not.toBeNull();
-    // Not bigger than 9 × 9, not over another building.
-    expect(applyWork(zones, hall, 990, 490, 10, 1, 2, FLAT, 'mill')).toBeNull();
+    // Not bigger than 3 × 3, not over another building.
+    expect(applyWork(zones, hall, 990, 490, 4, 1, 2, FLAT, 'mill')).toBeNull();
     expect(applyWork(zones, hall, 1005, 503, 1, 1, 2, FLAT, 'mill')).toBeNull();
     expect(zones![at(1003, 501)]).toBe(workAnchor('mill', false, 1));
     expect(zones![at(1004, 501)]).toBe(WORK_PART_W);
@@ -140,7 +140,7 @@ describe('workplaces of any size', () => {
   });
 
   it('reads doors as kept', () => {
-    expect([...(decodeStores({ d: { a40: 4, a41: 18, a42: 0, a43: 17 } }).doors ?? [])]).toEqual([[40, 4], [43, 17]]);
+    expect([...(decodeStores({ d: { a40: 4, a41: 9, a42: 0 } }).doors ?? [])]).toEqual([[40, 4]]);
   });
 
   it('knows that a country still keeps what was once built in its buildings, and takes no notice of it', () => {

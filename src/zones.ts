@@ -81,7 +81,7 @@ export const PORT = 44;
 export const SHORES = 4;
 /**
  * Mills, bakeries, farms and ports (fishing piers) of any size from 1 × 1
- * to 9 × 9 cells (WORK_MAX), with their door on any side (a pier: the side
+ * to 3 × 3 cells (WORK_MAX), with their door on any side (a pier: the side
  * made fast to the shore). The anchor (north-west cell) says what it is,
  * whether it is built, and which side its door is on: WORK_ANCHOR + 8 ×
  * (0 mill, 1 bakery, 2 farm, 3 port) + 4 × (0 planned, 1 built) + door
@@ -97,7 +97,9 @@ export const WORK_ANCHOR = 50;
 export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill'] as const;
 export type FreeWork = (typeof FREE_WORKS)[number];
 /** Cells across and down a working building of any size takes at most (and 1 at least). */
-export const WORK_MAX = 9;
+export const WORK_MAX = 3;
+/** Cells a pier made of an old port (see modernized) takes along its length; it is 2 across then. */
+export const PORT_LONG = 4;
 /** Doors: north, east, south, west. */
 export const DOORS = 4;
 /** The anchor's kind of a working building of any size. */
@@ -407,10 +409,13 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
       const k = kind - WORK_ANCHOR;
       const what = FREE_WORKS[Math.floor(k / 8)];
       // Its size: its top row runs east while the cells say its anchor is to the west, its first column south while they say it is to the north.
+      // A pier made of an old port (see modernized) may be PORT_LONG long one way, and then 2 across.
+      const pier = what === 'port';
       let w = 1;
-      while (w < WORK_MAX && x + w < ZONE_SIDE && grid[i + w] === WORK_PART_W && at[i + w] < 0) w++;
+      while (w < (pier ? PORT_LONG : WORK_MAX) && x + w < ZONE_SIDE && grid[i + w] === WORK_PART_W && at[i + w] < 0) w++;
+      const most = pier ? (w > WORK_MAX ? 2 : w === WORK_MAX ? WORK_MAX : PORT_LONG) : WORK_MAX;
       let h = 1;
-      while (h < WORK_MAX && i + h * ZONE_SIDE < ZONE_CELLS && grid[i + h * ZONE_SIDE] === WORK_PART_N && at[i + h * ZONE_SIDE] < 0) h++;
+      while (h < most && i + h * ZONE_SIDE < ZONE_CELLS && grid[i + h * ZONE_SIDE] === WORK_PART_N && at[i + h * ZONE_SIDE] < 0) h++;
       // A pier's "door" is the side made fast to the shore: it keeps that as a port does.
       const b = { ...base, kind: what, planned: k % 8 < 4, free: true, ...(what === 'port' ? { shore: k % 4 } : { door: k % 4 }) };
       // A row below the first that is not all the building's own makes it shorter.
