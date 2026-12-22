@@ -3508,7 +3508,10 @@ export function drawBodies(ctx: CanvasRenderingContext2D, bodies: Point[], r: nu
   const shadows = new Path2D();
   const figures = new Path2D();
   for (const [x, y] of bodies) {
+    // Each oval starts a line of its own, else the path runs on from body to body.
+    shadows.moveTo(x + 1.8 * r, y + 0.3 * r);
     shadows.ellipse(x + 0.05 * r, y + 0.3 * r, 1.75 * r, 0.75 * r, 0, 0, Math.PI * 2);
+    figures.moveTo(x + 1.45 * r, y);
     figures.ellipse(x + 0.3 * r, y, 1.15 * r, 0.6 * r, 0, 0, Math.PI * 2);
     figures.moveTo(x - 0.65 * r, y);
     figures.arc(x - 1.1 * r, y, 0.45 * r, 0, Math.PI * 2);
