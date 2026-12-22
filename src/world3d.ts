@@ -1333,11 +1333,16 @@ const THING_LOOKS: Record<number, { shape: ThingShape; color: string }> = {
   101: { shape: 'young', color: '#5fae4f' },
   102: { shape: 'tall', color: '#8aa944' },
   103: { shape: 'ripe', color: '#e3b84c' },
+  // Potato bushes, likewise (art.ts BUSH_STAGES).
+  104: { shape: 'sprout', color: '#7db45a' },
+  105: { shape: 'bush', color: '#5f9a42' },
+  106: { shape: 'fullbush', color: '#4f7f35' },
+  107: { shape: 'fullbush', color: '#a3a548' },
 };
 
-type ThingShape = 'log' | 'sheaf' | 'block' | 'sack' | 'loaf' | 'fish' | 'sapling' | 'shoot' | 'young' | 'tall' | 'ripe';
+type ThingShape = 'log' | 'sheaf' | 'block' | 'sack' | 'loaf' | 'fish' | 'sapling' | 'shoot' | 'young' | 'tall' | 'ripe' | 'sprout' | 'bush' | 'fullbush';
 
-/** Wheat standing on sown fields comes as things of these kinds (CROP_KIND + how far grown: shoots, young, tall, ripe). */
+/** Wheat standing on sown fields comes as things of these kinds (CROP_KIND + how far grown: shoots, young, tall, ripe), potato bushes as the four after them. */
 export const CROP_KIND = 100;
 
 /** A tuft of wheat `h` high: blades fanning out from its foot, and once ripe, stalks with heavy ears leaning over. */
@@ -1391,6 +1396,15 @@ function thingGeometry(shape: ThingShape): { geo: THREE.BufferGeometry; across: 
     case 'ripe': {
       const h = { shoot: 0.06, young: 0.1, tall: 0.15, ripe: 0.17 }[shape];
       return { geo: tuft(h, shape === 'ripe'), across: 0.05, top: h };
+    }
+    case 'sprout':
+    case 'bush':
+    case 'fullbush': {
+      const r = { sprout: 0.05, bush: 0.09, fullbush: 0.125 }[shape];
+      const g = new THREE.SphereGeometry(r, 7, 5);
+      g.scale(1, 0.8, 1);
+      g.translate(0, 0.5 * r, 0);
+      return { geo: g, across: 2 * r, top: r };
     }
     case 'sapling': {
       const g = new THREE.ConeGeometry(0.055, 0.17, 8);
