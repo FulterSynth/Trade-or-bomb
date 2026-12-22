@@ -1149,6 +1149,94 @@ body.zoning #map {
   text-align: center;
 }
 
+/* A new version of the game is out: why the page is about to load again */
+
+.update {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 31;
+  width: min(480px, calc(100% - 32px));
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px 14px;
+  padding: 16px;
+  border-radius: 20px;
+  background: var(--ui-solid);
+  box-shadow: var(--ui-shadow);
+}
+
+.update[hidden],
+.update-track[hidden],
+.update-now[hidden] {
+  display: none;
+}
+
+.update-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  box-shadow: inset 0 0 0 9px var(--map-grass);
+}
+
+.update-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.update-text {
+  margin: 2px 0 0;
+  color: var(--ui-muted);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-now {
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ui-accent);
+  color: var(--ui-accent-text);
+  font: 800 14px/1 'Nunito', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.update-now:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}
+
+.update-track {
+  grid-column: 1 / -1;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ui-chip);
+  overflow: hidden;
+}
+
+.update-bar {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--map-grass);
+}
+
+@media (max-width: 480px) {
+  .update {
+    grid-template-columns: auto 1fr;
+  }
+
+  .update-now {
+    grid-column: 1 / -1;
+  }
+}
+
 /* Sign-in card */
 
 .auth {
