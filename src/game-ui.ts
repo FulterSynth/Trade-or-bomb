@@ -964,11 +964,7 @@ export class GameUi {
     this.wipeConfirm.addEventListener('click', () => void this.wipe());
     byId('hall-close').addEventListener('click', () => this.closeHall());
     // Jobs set, and things moved about, just before the page closes are still stored.
-    window.addEventListener('pagehide', () => {
-      this.flushJobs();
-      this.game.flushItems();
-      this.keepTown();
-    });
+    window.addEventListener('pagehide', () => this.saveNow());
     // Where everyone is, kept in the browser as the page is hidden or closed (and now and then besides), to carry on from when it opens again.
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.keepTown();
@@ -4692,6 +4688,13 @@ export class GameUi {
     const fields = fieldsOf(grid, b.anchor, this.game.storesOf(hall)?.fields).length;
     if (this.game.fieldsReady) return `Поля ферми: ${fields} ${cellsWord(fields)}, лінії ведуть до кожного. Поле, позначене з вікна ферми, належить їй, хоч би де воно було у вашій країні.`;
     return `Межі роботи ферми: поле можна позначити до ${FIELD_REACH} клітинок навколо. Поля зараз: ${fields} ${cellsWord(fields)}.`;
+  }
+
+  /** Stores what waits to be stored, before the page closes or loads again. */
+  saveNow(): void {
+    this.flushJobs();
+    this.game.flushItems();
+    this.keepTown();
   }
 
   /** A job slider moved: at most as many people as are not busy with the other jobs (and the steward). */

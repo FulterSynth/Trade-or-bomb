@@ -12,6 +12,7 @@ import { Overlay } from './overlay';
 import { MapRenderer, type Palette, type Rgb } from './renderer';
 import { canDraw3D, World3D } from './world3d';
 import { wrapDx } from './territory';
+import { watchUpdates } from './update';
 import { setCrowd } from './work';
 
 // Testing against the emulators, `&crowd=400` gives every country that many people (to see how the game copes with crowds).
@@ -504,6 +505,7 @@ async function main(): Promise<void> {
     },
   };
   const ui = new GameUi(game, land, view);
+  saveNow = () => ui.saveNow();
 
   attachMapInput(canvas, {
     pan(dx, dy) {
@@ -752,5 +754,9 @@ async function main(): Promise<void> {
 }
 
 const game = new Game();
+/** Stores what is not on the server yet; nothing to store until the game is on. */
+let saveNow = () => {};
 setupAuthUi();
+// Before the game itself: a version that fails to start still gets the next one.
+watchUpdates(() => saveNow());
 void main();
