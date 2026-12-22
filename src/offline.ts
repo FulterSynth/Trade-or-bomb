@@ -736,8 +736,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** Drop cell near `(x, y)` that still has unreserved space. */
   const dropSpot = (x: number, y: number, kind: number, ok?: (i: number) => boolean, need: StoreNeed = null): number =>
     stock.dropNear(x, y, kind, blocks, (i) => availRoom(i, kind) > 0 && (!ok || ok(i)), need);
-  /** Yard cell of building `b` with unreserved space for `kind`. */
+  /** Where the workers of `b` put a thing of `kind` they made: a yard cell with unreserved space, or one of the warehouse it is tied to (see Stock.yardOf). */
   const yardSpot = (b: Building, kind: number): number => {
+    if (stock.carries(b, kind)) return stock.yardOf(b, kind, blocks, (i) => availRoom(i, kind) > 0);
     const first = stock.yardOf(b, kind, blocks);
     if (first >= 0 && availRoom(first, kind) > 0) return first;
     // Check other cells of the yard when the first one is already reserved to capacity.
@@ -963,7 +964,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
   const farmDrop = (b: Building, kind: number, from: number): number => {
     const yard = yardSpot(b, kind);
-    return yard >= 0 ? yard : dropSpot(middle(from)[0], middle(from)[1], kind, undefined, stock.needFrom(b));
+    return yard >= 0 || stock.carries(b, kind) ? yard : dropSpot(middle(from)[0], middle(from)[1], kind, undefined, stock.needFrom(b));
   };
 
   /** Release any reservations held by an agent (on death, cancellation, or end of offline time). */
@@ -1096,7 +1097,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       } else if (b.kind === 'sawmill') {
         const reach = sawReaches.get(b.anchor) ?? [];
         const room = WOODS.some((w) => yardSpot(b, w) >= 0);
-        const hasTrees = reach.some((i) => (trees(i) > 0 || ripe(i)) && (room || stock.inYard(b, i)));
+        const tied = stock.needFrom(b) !== null;
+        const hasTrees = reach.some((i) => (trees(i) > 0 || ripe(i)) && (room || (!tied && stock.inYard(b, i))));
         const hasPlant = !!grove && reach.some((i) => plantSpot(b, i));
         workplaces.push({ anchor: b.anchor, kind: 'sawmill', active: hasTrees || hasPlant, yardFull: !room && !hasTrees, urgency: hasTrees ? 2 : 1, slots: MAX_SLOTS });
       }
@@ -1595,14 +1597,18 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
       if (b && b.kind === 'sawmill') {
         const reach = sawReaches.get(b.anchor) ?? [];
-        const room = WOODS.some((w) => yardSpot(b, w) >= 0);
+        const fits = WOODS.filter((w) => yardSpot(b, w) >= 0);
+        const room = fits.length > 0;
+        // Tied to a warehouse, only trees whose logs there is room for in it are felled.
+        const tied = stock.needFrom(b) !== null;
+        const logOn = (i: number) => (trees(i) > (busyTrees.get(i) ?? 0) ? woodAt(i, busyTrees.get(i) ?? 0) : logOf(grove!.wood[i]));
         const cx = b.dc + b.w / 2;
         const cy = b.dr + b.h / 2;
         let bestTree = -1;
         let bestD = Infinity;
         for (const i of reach) {
           const avail = trees(i) + (ripe(i) ? 1 : 0) - (busyTrees.get(i) ?? 0);
-          if (avail <= 0 || (!room && !stock.inYard(b, i))) continue;
+          if (avail <= 0 || (tied ? !fits.includes(logOn(i)) : !room && !stock.inYard(b, i))) continue;
           const [mx, my] = middle(i);
           const d = Math.hypot(mx - cx, my - cy);
           if (d < bestD) {
@@ -1612,9 +1618,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         }
         if (bestTree >= 0) {
           const wild = trees(bestTree) > (busyTrees.get(bestTree) ?? 0);
-          const wood = wild ? woodAt(bestTree, busyTrees.get(bestTree) ?? 0) : logOf(grove!.wood[bestTree]);
+          const wood = logOn(bestTree);
           let to = room ? yardSpot(b, wood) : -1;
-          if (to < 0) to = dropSpot(middle(bestTree)[0], middle(bestTree)[1], wood, (i) => i !== bestTree, stock.needFrom(b));
+          if (to < 0 && !tied) to = dropSpot(middle(bestTree)[0], middle(bestTree)[1], wood, (i) => i !== bestTree, stock.needFrom(b));
           if (to >= 0) {
             inc(busyTrees, bestTree);
             reserveRoom(a, to, wood);

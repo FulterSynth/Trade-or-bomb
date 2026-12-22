@@ -1,6 +1,6 @@
 import { frontOf, type Point } from './buildings';
 import { TERRITORY_R2 } from './config';
-import { accepts, FOODS, GROUND_STACK, type Items, itemSpot, KINDS, looseSpot, noItems, scatter, STACK, STORE_STACK } from './items';
+import { accepts, FOODS, GROUND_STACK, type Items, itemSpot, KINDS, looseSpot, noItems, outputsOf, scatter, SEED, STACK, STORE_STACK, WHEAT, WOODS } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import { inputBindsOf, type InputBind, outBindsOf, ownsInputSlots, quotaCells, type Quotas } from './stores';
 import { type Building, gapTo, isWorkplace, isWorkshop, type Layout, markedZone, WAREHOUSE, YARD, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -1048,18 +1048,32 @@ export class Stock {
   }
 
   /**
-   * Where a working building lays down what its workers make: on the open
-   * cells of its yard (see yardCells), nearest its door first; -1 when they
-   * are full.
+   * Whether the workers of a working building carry a thing of `kind`
+   * straight to its warehouse: when it is tied to one, whatever they make
+   * there. (Logs of trees cleared off a farm's fields are laid down as ever.)
    */
-  yardOf(b: Building, kind: number, trees: (i: number) => number): number {
+  carries(b: Building, kind: number): boolean {
+    if (!this.needFrom(b)) return false;
+    if (b.kind === 'farm') return kind === WHEAT || kind === SEED;
+    if (b.kind === 'sawmill') return WOODS.includes(kind);
+    return isWorkshop(b.kind) && outputsOf(b.kind).includes(kind);
+  }
+
+  /**
+   * Where a working building's workers put what they make: tied to
+   * warehouses, a place in those (see carries), nearest its door; otherwise
+   * the open cells of its yard (see yardCells), nearest its door first. -1
+   * when they are full. `accept` leaves cells out.
+   */
+  yardOf(b: Building, kind: number, trees: (i: number) => number, accept: (i: number) => boolean = () => true): number {
     const [fx, fy] = frontOf(b);
     const need = this.needFrom(b);
+    if (this.carries(b, kind)) return this.nearest(fx, fy, kind, trees, (i) => this.ground[i] === STORE_GROUND && this.admits(i, need) && accept(i), 1.2);
     let best = -1;
     let bestScore = Infinity;
     const marked = this.yards.has(b.anchor);
     for (const i of this.yardCells(b)) {
-      if (!this.ground[i] || this.ground[i] === SITE_GROUND || !this.admits(i, need) || this.room(i, kind, trees(i)) <= 0) continue;
+      if (!this.ground[i] || this.ground[i] === SITE_GROUND || !this.admits(i, need) || this.room(i, kind, trees(i)) <= 0 || !accept(i)) continue;
       const [mx, my] = middle(i);
       const score = (marked ? 0 : gapTo(b, i) * 2.5) + Math.hypot(mx - fx, my - fy) - this.pullOf(i, kind, 0.6);
       if (score < bestScore) {

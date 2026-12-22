@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Camera } from './camera';
-import { portBox, workBox, farmBox, SHOP_BOX, SAWMILL_BOX, type Box } from './buildings';
+import { portBox, workBox, SHOP_BOX, type Box } from './buildings';
 import { wrapDx } from './territory';
 import { GRID_COLS } from './config';
 import { windowsOf, type WindowPlan } from './windows';
@@ -1077,7 +1077,7 @@ export class World3D {
     const m = this.make;
     const look = MATERIAL_LOOKS[work.material] ?? KIND_LOOKS[work.kind] ?? KIND_LOOKS.farm;
     if (work.kind === 'port') return this.pierShape(work, look);
-    const b = work.old ? (work.kind === 'farm' ? farmBox(work.w, work.h) : work.kind === 'sawmill' ? SAWMILL_BOX : workBox(work.w, work.h)) : workBox(work.w, work.h);
+    const b = workBox(work.w, work.h);
     const storeys = work.kind === 'farm' ? 1.5 : 1;
     const tall = storeys * STOREY_H;
     const body = new THREE.Group();

@@ -65,7 +65,7 @@ export function placeDoors(buildings: readonly { anchor: number; door?: number; 
   }
 }
 
-/** The walls of a mill or a bakery of any size (one with its door on a side of its own): a little in from the edges of its cells. */
+/** The walls of a farm, a sawmill, a mill or a bakery: they fill all its cells, but for a little by the edges. */
 export const workBox = (w: number, h: number): Box => ({ x: 0.1, y: 0.1, w: w - 0.2, h: h - 0.2 });
 
 /** Where the door of a building with its door on side `door` (0 north, 1 east, 2 south, 3 west) is: in the middle of that wall, `out` cells out from it (inward when less than 0). */
@@ -87,10 +87,6 @@ export const homeBox = (w: number, h: number): Box => ({ x: 0.15, y: 0.14, w: w 
 export const HOME_BOX: Box = homeBox(1, 1);
 /** Where every shop stands on its cell (the biggest kind; some are a little smaller). */
 export const SHOP_BOX: Box = { x: 0.14, y: 0.15, w: 0.72, h: 0.6 };
-/** The barn of a farm of w × h cells. */
-export const farmBox = (w: number, h: number): Box => ({ x: 0.12, y: 0.12, w: w - 0.24, h: h - 0.42 });
-/** The shed of a sawmill (2 × 2 cells), with its log yard in front, on the south side. */
-export const SAWMILL_BOX: Box = { x: 0.14, y: 0.12, w: 1.72, h: 1.2 };
 /**
  * The fishers' hut at the far end of a port's pier of w × h cells from its
  * shore end on side `shore` (0 north, 1 east, 2 south, 3 west), its door
@@ -131,10 +127,8 @@ const TABLE_CLEAR = TABLE_RADIUS + 0.14;
 
 /** The walls of a building. */
 export function boxOf(b: Footprint): Box {
-  if (b.door !== undefined) return workBox(b.w, b.h);
-  if (b.kind === 'sawmill' || b.kind === 'mill' || b.kind === 'bakery') return SAWMILL_BOX;
   if (b.kind === 'port') return portBox(b.shore ?? 2, b.w, b.h);
-  return b.kind === 'shop' ? SHOP_BOX : b.kind === 'farm' ? farmBox(b.w, b.h) : homeBox(b.w, b.h);
+  return b.kind === 'shop' ? SHOP_BOX : b.kind === 'home' ? homeBox(b.w, b.h) : workBox(b.w, b.h);
 }
 
 /** Places inside the town hall, around the table. */
