@@ -22,7 +22,7 @@ import { ZONE_CELLS } from './zones';
 // three a tree from the first on.
 
 /** Seconds a planted tree takes to grow. */
-export const GROW_TREE = 60 * 60;
+export const GROW_TREE = 3 * 3600;
 /** Seconds to plant a sapling. */
 export const PLANT_TREE = 60;
 /** Seconds to dig a sapling up under a wild tree. */
