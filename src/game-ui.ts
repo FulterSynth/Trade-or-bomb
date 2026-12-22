@@ -41,7 +41,7 @@ import { amountOf, BAKED_FISH, BAKED_POTATO, BREAD, POTATO, type Items, kindsOn,
 import { GROW_TREE, logOf } from './grove';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, STARVE } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
-import { costOf } from './sites';
+import { costOf, givesBack, isDoomed } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, GATHERED, isOut, REACH_CELLS, reachAt, reachOf, SAPLINGS_MARK, UNBUILD } from './gather';
 import { doorNear } from './buildings';
@@ -601,6 +601,8 @@ export interface CellAction {
 }
 
 /** The button that opens a building's window, by what the building is. */
+/** What is being pulled down, as the question before it names it. */
+const RAZE_WHAT: Record<string, string> = { home: 'будинок', farm: 'ферму', sawmill: 'лісопилку', mill: 'млин', bakery: 'пекарню', port: 'рибацький пірс' };
 const BUILDING_LABELS: Record<string, string> = {
   home: 'Будинок',
   farm: 'Ферма',
@@ -737,7 +739,7 @@ export class GameUi {
   private storeIdCache = new Map<string, { zones: ZoneGrid | null; stores: StoreData | null; ids: Uint8Array }>();
   /** The home or farm whose window is open: its hall and north-west cell. */
   /** The building whose window is open (by its north-west cell), whether its seed chooser shows, and whether a warehouse's split of its room shows; or (`res`) a cell with trees or wild wheat. */
-  private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; build?: boolean; windows?: boolean } | null = null;
+  private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; build?: boolean; windows?: boolean; raze?: boolean } | null = null;
   /** The storey of a home looked into with the roofs off (see Scene.floor), until the roofs go back on. */
   private floorPick: { hall: string; anchor: number; floor: number } | null = null;
   /** The place window is left as it is until then (performance.now()): a slider in it is being moved. */
@@ -781,11 +783,11 @@ export class GameUi {
         this.game.flushItems();
         if (hall) this.game.completeSite(hall, changes).catch((error) => console.error(error));
       },
-      storey: (key, anchor) => {
+      storey: (key, anchor, by) => {
         const hall = hallOf(key);
         // What the storey took up was handed over just before: stored first, so nothing is built for free.
         this.game.flushItems();
-        if (hall) this.game.storeyBuilt(hall, anchor).catch((error) => console.error(error));
+        if (hall) this.game.storeyBuilt(hall, anchor, by).catch((error) => console.error(error));
       },
       // Trees and boulders as the map shows them: none until the land there has loaded in full.
       grown: (col, row) => (land.isDetailed(col, row) ? treeCount(wrapCol(col), row, land.byte(col, row)) : 0),
@@ -1106,7 +1108,7 @@ export class GameUi {
       actions.push({ label: this.placeLabel(place.hall, place.anchor), primary: true, run: () => this.openPlace(place.hall, place.anchor) });
       if (place.hall.uid === this.game.user?.uid && this.game.bindReady) {
         const b = this.buildingOf(place.hall, place.anchor);
-        if (b && isWorkplace(b.kind) && !b.planned) {
+        if (b && isWorkplace(b.kind) && !b.planned && !this.razed(place.hall, b)) {
           const downKind = b.kind === 'farm' ? 'mill' : b.kind === 'mill' ? 'bakery' : null;
           const hasTarget =
             storeCells(this.storeIdsOf(place.hall)).size > 0 ||
@@ -1115,10 +1117,19 @@ export class GameUi {
         }
       }
     }
+    // Marked to pull down (a building, or road): to be kept after all. A field left with no farm: cleared, so something else can stand there.
+    const own = this.game.myHall;
+    const at = own ? zoneIndex(own, cell.col, cell.row) : -1;
+    if (own && at >= 0 && this.game.gatherOf(own)?.[at] === UNBUILD) {
+      const b = place && place.hall.key === own.key ? this.buildingOf(own, place.anchor) : null;
+      actions.push({ label: b ? 'Не зносити' : 'Не розбирати', run: () => this.keep(own, b?.cells ?? [at]) });
+    }
+    if (own && at >= 0 && this.strayField(own, at)) actions.push({ label: 'Прибрати поле', run: () => this.clearStray(own, at) });
     const res = this.resourceAt(cell);
     if (res) {
       const mine = res.hall.uid === this.game.user?.uid;
-      const mark = this.game.gatherOf(res.hall)?.[res.index] ?? 0;
+      const set = this.game.gatherOf(res.hall)?.[res.index] ?? 0;
+      const mark = set === UNBUILD ? 0 : set;
       const marked = mark !== 0;
       const town = this.sim.peek(res.hall.key);
       const can = this.gatherKind(town?.resourceAt(res.index)) !== 0;
@@ -2997,8 +3008,9 @@ export class GameUi {
       const perStorey = homeRoom(b);
       const room = perStorey * storeys.built;
       const people = town?.residents(b.anchor) ?? { living: 0, in: 0 };
-      const storeyRows = b.planned ? [] : this.storeyRows(hall, b, storeys, mine, town?.storeyWork(b.anchor) ?? null);
-      const windows = shown.windows ? this.windowRows(hall, b, mine) : this.game.windowsReady && mine && !b.planned ? ['<div class="place-actions store-actions"><button type="button" class="button secondary place-action" data-act="windows">Вікна</button></div>'] : [];
+      const razed = this.razed(hall, b);
+      const storeyRows = b.planned || razed || shown.raze ? [] : this.storeyRows(hall, b, storeys, mine, town?.storeyWork(b.anchor) ?? null);
+      const windows = razed || shown.raze ? [] : shown.windows ? this.windowRows(hall, b, mine) : this.game.windowsReady && mine && !b.planned ? ['<div class="place-actions store-actions"><button type="button" class="button secondary place-action" data-act="windows">Вікна</button></div>'] : [];
       this.setPlaceBody(
         'place-body',
         '<div class="hall-pop"><span class="hall-pop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">' +
@@ -3006,7 +3018,8 @@ export class GameUi {
         `<div class="hall-pop-text"><strong>${people.living}/${room}</strong><span>мешканців</span></div>` +
           `<p class="hall-pop-note">Зараз удома: ${people.in}. Домівка дає місце ${room} ${room === 1 ? 'людині' : 'людям'}: одна клітинка на людину${storeys.built > 1 ? ` на кожному з ${storeys.built} поверхів` : ''}.${b.wood ? ` Збудована з ${WOOD_NAMES[b.wood - 1]} колод.` : homeMaterial >= 4 ? ` Збудована ${MATERIAL_OF[homeMaterial]}.` : ''}</p></div>` +
           storeyRows.join('') +
-          windows.join(''),
+          windows.join('') +
+          (shown.windows ? '' : this.razeRows(hall, b, mine, town).join('')),
         (body) => {
           for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
             button.addEventListener('click', () => this.placeAction(hall, b, button.dataset.act ?? ''));
@@ -3044,6 +3057,8 @@ export class GameUi {
         ...this.materialRows(town, stuff),
       );
       if (mine) rows.push('<button type="button" class="button secondary place-action" data-act="cancel">Скасувати будівництво</button>');
+    } else if (this.razed(hall, b) || (mine && shown.raze)) {
+      rows.push(...this.razeRows(hall, b, mine, town));
     } else if (mine && shown.build && hasInside(b)) {
       // "Будувати": what can be built inside it.
       rows.push(...this.buildChooser(hall, b));
@@ -3053,7 +3068,7 @@ export class GameUi {
       rows.push(...this.windowRows(hall, b, mine));
     } else {
       // A working building: what it makes and of what, its workers and what is built in it, as pictures and numbers, a word only where something is wrong.
-      rows.push(...this.workRows(hall, b, town, mine, grid));
+      rows.push(...this.workRows(hall, b, town, mine, grid), ...this.razeRows(hall, b, mine, town));
     }
     this.setPlaceBody('place-body farm', rows.join(''), (body) => {
       for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
@@ -3155,6 +3170,13 @@ export class GameUi {
       `<div class="store-head"><span class="store-bar" aria-hidden="true">${bar}</span>` +
         `<div class="store-goods">${goods || '<span class="store-empty">Порожньо</span>'}</div></div>`,
     ];
+    if (mine && this.placeShown?.raze) {
+      rows.push(...this.razeAsk('Прибрати склад?', `${held ? 'Речі лишаться лежати на землі. ' : ''}Склад це лише позначена земля, тож зникне одразу.`, 'Прибрати'));
+      this.setPlaceBody('place-body farm', rows.join(''), (body) => {
+        for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) button.addEventListener('click', () => this.storeAction(hall, id, button.dataset.act ?? ''));
+      });
+      return;
+    }
     const tied = this.tiedBuildingsOf(hall, id);
     if (tied.length) {
       const chips = tied
@@ -3198,7 +3220,8 @@ export class GameUi {
         ? '<button type="button" class="button secondary place-action" data-act="extend">Розширити</button>' +
           '<button type="button" class="button secondary place-action" data-act="new">Новий склад</button>'
         : '';
-      rows.push(`<div class="place-actions store-actions">${own}${bindBtn}${splitBtn}</div>`);
+      const razeBtn = mine ? '<button type="button" class="button secondary place-action raze" data-act="raze">Знести</button>' : '';
+      rows.push(`<div class="place-actions store-actions">${own}${bindBtn}${splitBtn}${razeBtn}</div>`);
     }
     this.setPlaceBody('place-body farm', rows.join(''), (body) => {
       for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
@@ -3268,6 +3291,15 @@ export class GameUi {
       return;
     }
     if (hall.uid !== this.game.user?.uid) return;
+    if (act === 'raze' || act === 'raze-no') {
+      if (this.placeShown) this.placeShown.raze = act === 'raze';
+      this.showPlace();
+      return;
+    }
+    if (act === 'raze-yes') {
+      this.razeStore(hall, id);
+      return;
+    }
     if (act === 'bind-building') {
       const returnAnchor = this.placeShown?.anchor ?? -1;
       this.startBindFromStore(hall, id, returnAnchor);
@@ -3325,6 +3357,7 @@ export class GameUi {
 
   /** Workers wanted in a working building's slots: as set, or one on a farm given its worker the old way. */
   private wantedAt(hall: Hall, b: Building): number {
+    if (this.razed(hall, b)) return 0;
     return Math.min(slotsOf(b, this.game.storesOf(hall)), this.game.staffOf(hall).get(b.anchor) ?? (b.worked ? 1 : 0));
   }
 
@@ -3426,6 +3459,135 @@ export class GameUi {
     return rows;
   }
 
+  /** Whether a building is marked to pull down. */
+  private razed(hall: Hall, b: Building): boolean {
+    const marks = this.game.gatherOf(hall);
+    return marks !== null && isDoomed(b, (i) => marks[i] === UNBUILD);
+  }
+
+  /** A question before something is pulled down, with its two buttons. */
+  private razeAsk(title: string, text: string, yes: string): string[] {
+    return [
+      `<div class="place-row alert"><div class="place-text"><strong>${title}</strong><span>${text}</span></div></div>`,
+      `<div class="place-actions"><button type="button" class="button danger place-action" data-act="raze-yes">${yes}</button>` +
+        '<button type="button" class="button secondary place-action" data-act="raze-no">Ні</button></div>',
+    ];
+  }
+
+  /**
+   * Pulling a built building down, in its window: the button, the question
+   * once it is pressed, or how far its builders are and the button to keep
+   * it after all.
+   */
+  private razeRows(hall: Hall, b: Building, mine: boolean, town: Town | null): string[] {
+    if (b.planned) return [];
+    const floors = b.kind === 'home' ? storeysOf(this.game.storesOf(hall)?.storeys, b.anchor).built : 1;
+    const looks = this.game.looksOf(hall) ?? null;
+    const back = new Map<number, number>();
+    for (let floor = floors; floor >= 1; floor--) for (const kind of givesBack(b, looks, floor)) if (kind) back.set(kind, (back.get(kind) ?? 0) + 1);
+    const things = back.size ? ` На землю поруч ляжуть усі матеріали: ${costText([...back])}. Транспортувальники віднесуть їх на склад.` : '';
+    if (this.razed(hall, b)) {
+      const done = town?.razing(b.anchor) ?? 0;
+      const what = floors > 1 ? `Знімають ${floors}-й поверх` : 'Зносять';
+      const idle = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
+      const state = done > 0 ? `${what}: ${Math.floor(done * 100)}%` : 'Чекає, поки будівельники знесуть';
+      const note = idle && mine ? 'Будівельників немає: дайте людям роботу «Будівництво» в ратуші.' : `Поки не знесли, можна передумати.${things}`;
+      return [
+        `<div class="place-row${idle ? ' alert' : ''}"><div class="place-text"><strong>${state}</strong><span>${mine ? note : 'Будівельники розбирають цю будівлю.'}</span></div></div>`,
+        ...(mine ? ['<div class="place-actions"><button type="button" class="button place-action" data-act="raze-stop">Не зносити</button></div>'] : []),
+      ];
+    }
+    if (!mine || !this.game.unbuildReady) return [];
+    if (!this.placeShown?.raze) return ['<div class="place-actions store-actions"><button type="button" class="button secondary place-action raze" data-act="raze">Знести</button></div>'];
+    const who =
+      b.kind === 'home'
+        ? ' Мешканці перейдуть в інші домівки або в ратушу.'
+        : ` Робітники звільняться одразу.${b.kind === 'farm' ? ' Поля лишаться, але без ферми їх ніхто не обробляє.' : ''}`;
+    const how = floors > 1 ? `Будівельники розберуть його поверх за поверхом згори: ${UNBUILD_CELL * b.w * b.h} с роботи на кожен.` : `Будівельники розбиратимуть: ${UNBUILD_CELL * b.w * b.h} с роботи.`;
+    return this.razeAsk(`Знести ${RAZE_WHAT[b.kind] ?? 'будівлю'}?`, `${how}${things}${who}`, 'Знести');
+  }
+
+  /** Stores marks to pull down on `cells` (`on`), or takes them off. */
+  private markRaze(hall: Hall, cells: readonly number[], on: boolean, then: () => void): void {
+    const marks = (this.game.gatherOf(hall) ?? new Uint8Array(REACH_CELLS)).slice();
+    for (const i of cells) {
+      if (on) marks[i] = UNBUILD;
+      else if (marks[i] === UNBUILD) marks[i] = 0;
+    }
+    this.game.saveGather(hall, marks).then(
+      () => {
+        then();
+        this.view.refresh();
+      },
+      (error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг зміну. Спробуйте ще раз.', true);
+      },
+    );
+  }
+
+  /** The player has one of their buildings pulled down: its builders do it. */
+  private raze(hall: Hall, b: Building): void {
+    this.markRaze(hall, b.cells, true, () => {
+      this.closePlace();
+      if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] > 0) this.toast('Будівельники знесуть будівлю. Передумали? Відкрийте її й натисніть «Не зносити».', false, 5000);
+      else this.toast('Позначено, але будівельників немає: дайте людям роботу «Будівництво» в ратуші, і вони знесуть.', true, 5600);
+    });
+  }
+
+  /** What was marked to pull down stays. */
+  private keep(hall: Hall, cells: readonly number[]): void {
+    this.markRaze(hall, cells, false, () => {
+      if (!this.placeShown) return;
+      this.placeShown.raze = false;
+      this.showPlace();
+    });
+  }
+
+  /** A warehouse is only marked ground: it goes at once, and what lay there stays lying. */
+  private razeStore(hall: Hall, id: number): void {
+    const grid = this.game.zonesOf(hall);
+    if (!grid) return;
+    const ids = this.storeIdsOf(hall);
+    const after = grid.map((kind, i) => (kind === WAREHOUSE && ids[i] === id ? 0 : kind));
+    const { ids: left, gone } = this.storeIdsAfter(hall, after);
+    this.closePlace();
+    this.game.saveZones(hall, after, left, gone).then(
+      () => this.toast('Склад прибрано. Речі, що були на ньому, лежать на землі.', false, 4200),
+      (error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг зміну. Спробуйте ще раз.', true);
+      },
+    );
+  }
+
+  /** Whether a cell is a field with no farm to work it (its farm was pulled down, and none stands near). */
+  private strayField(hall: Hall, i: number): boolean {
+    const grid = this.game.zonesOf(hall);
+    return !!grid && isField(grid[i]) && farmOf(layoutOf(grid), i, this.game.storesOf(hall)?.fields) < 0;
+  }
+
+  /** Clears a field with no farm: the cell and every such field joined to it. */
+  private clearStray(hall: Hall, from: number): void {
+    const after = this.game.zonesOf(hall)?.slice();
+    if (!after) return;
+    const todo = [from];
+    while (todo.length) {
+      const i = todo.pop()!;
+      if (!isField(after[i]) || !this.strayField(hall, i)) continue;
+      after[i] = 0;
+      const x = i % ZONE_SIDE;
+      if (x > 0) todo.push(i - 1);
+      if (x < ZONE_SIDE - 1) todo.push(i + 1);
+      if (i >= ZONE_SIDE) todo.push(i - ZONE_SIDE);
+      if (i + ZONE_SIDE < after.length) todo.push(i + ZONE_SIDE);
+    }
+    this.game.saveZones(hall, after, this.storeIdsOf(hall)).catch((error) => {
+      console.error(error);
+      this.toast('Сервер не зберіг зміну. Спробуйте ще раз.', true);
+    });
+  }
+
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
     if (act.startsWith('floor-')) {
@@ -3445,6 +3607,19 @@ export class GameUi {
           this.toast('Не вдалося змінити поверхи.');
         },
       );
+      return;
+    }
+    if (act === 'raze' || act === 'raze-no') {
+      if (this.placeShown) this.placeShown.raze = act === 'raze';
+      this.showPlace();
+      return;
+    }
+    if (act === 'raze-yes') {
+      this.raze(hall, b);
+      return;
+    }
+    if (act === 'raze-stop') {
+      this.keep(hall, b.cells);
       return;
     }
     if (act === 'windows' || act === 'win-back') {
@@ -3617,7 +3792,7 @@ export class GameUi {
     const town = this.sim.peek(hall.key);
     if (index < 0 || !gatherable(index) || !town) return null;
     const res = town.resourceAt(index);
-    return res.trees > 0 || res.rocks > 0 || res.wild || res.loot > 0 || this.game.gatherOf(hall)?.[index] ? { hall, index } : null;
+    return res.trees > 0 || res.rocks > 0 || res.wild || res.loot > 0 || ![0, UNBUILD].includes(this.game.gatherOf(hall)?.[index] ?? 0) ? { hall, index } : null;
   }
 
   /**
@@ -3899,7 +4074,7 @@ export class GameUi {
     if (mine && (!hall || hall.key === mine.key)) {
       const g = reachOf(mine, col, row);
       const mark = g >= 0 ? (this.game.gatherOf(mine)?.[g] ?? 0) : 0;
-      if (mark) notes.push(mark === SAPLINGS_MARK ? 'позначено: збирати саджанці' : 'позначено для видобутку');
+      if (mark) notes.push(mark === UNBUILD ? 'позначено: знести' : mark === SAPLINGS_MARK ? 'позначено: збирати саджанці' : 'позначено для видобутку');
     }
     const detail = notes.join(', ');
     return { what, detail: detail ? detail[0].toUpperCase() + detail.slice(1) : null, owner };

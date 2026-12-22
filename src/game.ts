@@ -35,6 +35,7 @@ import {
   spotsInOvens,
   type StoreData,
   storeKey,
+  storeIds as storeIdsOn,
 } from './stores';
 import { cellIndex } from './routes';
 import { type Hall, claimChunk, landMask, older } from './territory';
@@ -776,6 +777,8 @@ export class Game {
     if (this.storeysReady && after.storeys) {
       const before = this.storesOf(hall)?.storeys;
       for (const [anchor, text] of after.storeys) if (before?.get(anchor) !== text) changes[`stores/${hall.uid}/${hall.key}/e/a${anchor}`] = text;
+      // Homes pulled down to one storey, or wholly.
+      for (const anchor of before?.keys() ?? []) if (!after.storeys.has(anchor)) changes[`stores/${hall.uid}/${hall.key}/e/a${anchor}`] = null;
     }
     if (this.clockReady) changes[`clock/${hall.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
@@ -796,7 +799,7 @@ export class Game {
       return;
     }
     if (!edits.length) return;
-    await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
+    const done = await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
       const chars = (typeof text === 'string' && text.length === ZONE_CELLS ? text : encodeZones(new Uint8Array(ZONE_CELLS))).split('');
       let changed = false;
       for (const { index, from, to } of edits) {
@@ -808,6 +811,7 @@ export class Game {
       const out = chars.join('');
       return /[^0]/.test(out) ? out : null;
     });
+    if (done.committed && edits.some((e) => e.to === 0)) await this.sweep(hall, done.snapshot.val());
   }
 
   /** Sets how many workers one of the player's working buildings wants (0 to its slots, see slotsOf in stores.ts). */
@@ -900,25 +904,14 @@ export class Game {
   }
 
   /**
-   * Stores the zones of one of the player's own halls, and with them, when
-   * given, which warehouse each cell of warehouse ground belongs to (and the
-   * kept cells of warehouses no longer there, `gone`). Rejects if the
-   * database says no.
+   * What is still kept in the stores for buildings no longer on `grid`, to
+   * be cleared (paths to null, or to what is left): their ties, work places
+   * and all else built in and round them, doors, windows, storeys and the
+   * fields tied to a farm.
    */
-  async saveZones(hall: Hall, grid: ZoneGrid, storeIds?: Uint8Array, gone: number[] = []): Promise<void> {
-    const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    const zones = grid.some((v) => v !== 0) ? encodeZones(grid) : null;
-    if (!storeIds || !this.storesReady) {
-      await set(ref(db, `zones/${user.uid}/${hall.key}`), zones);
-      return;
-    }
-    const base = `stores/${user.uid}/${hall.key}`;
-    const changes: Record<string, unknown> = {
-      [`zones/${user.uid}/${hall.key}`]: zones,
-      [`${base}/cells`]: storeIds.some((v) => v !== 0) ? encodeStoreCells(storeIds) : null,
-    };
-    for (const id of gone) changes[`${base}/q/${storeKey(id)}`] = null;
+  private leftovers(hall: Hall, grid: ZoneGrid, storeIds: Uint8Array): Record<string, unknown> {
+    const base = `stores/${hall.uid}/${hall.key}`;
+    const changes: Record<string, unknown> = {};
     // Working buildings tied to a warehouse or building no longer there are pruned cleanly (preserving multi-links).
     if (this.bindReady) {
       const binds = this.storesOf(hall)?.binds;
@@ -1007,6 +1000,46 @@ export class Game {
       const standing = new Set(layoutOf(grid).buildings.filter((b) => b.door !== undefined).map((b) => b.anchor));
       for (const anchor of doors.keys()) if (!standing.has(anchor)) changes[`${base}/d/a${anchor}`] = null;
     }
+    return changes;
+  }
+
+  /**
+   * After builders pulled something down: clears what was kept for it
+   * (see `leftovers`) and the workers wanted there, so that nothing built on
+   * the same ground later takes it over.
+   */
+  private async sweep(hall: Hall, zones: unknown): Promise<void> {
+    if (!this.storesReady) return;
+    const grid = decodeZones(zones) ?? new Uint8Array(ZONE_CELLS);
+    const changes = this.leftovers(hall, grid, storeIdsOn(grid, this.storesOf(hall)?.cells ?? null));
+    if (this.staffReady) {
+      const built = new Set(layoutOf(grid).buildings.map((b) => b.anchor));
+      for (const anchor of this.staffOf(hall).keys()) if (!built.has(anchor)) changes[`staff/${hall.uid}/${hall.key}/${staffKey(anchor)}`] = null;
+    }
+    if (Object.keys(changes).length) await update(ref(db), changes);
+  }
+
+  /**
+   * Stores the zones of one of the player's own halls, and with them, when
+   * given, which warehouse each cell of warehouse ground belongs to (and the
+   * kept cells of warehouses no longer there, `gone`). Rejects if the
+   * database says no.
+   */
+  async saveZones(hall: Hall, grid: ZoneGrid, storeIds?: Uint8Array, gone: number[] = []): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    const zones = grid.some((v) => v !== 0) ? encodeZones(grid) : null;
+    if (!storeIds || !this.storesReady) {
+      await set(ref(db, `zones/${user.uid}/${hall.key}`), zones);
+      return;
+    }
+    const base = `stores/${user.uid}/${hall.key}`;
+    const changes: Record<string, unknown> = {
+      [`zones/${user.uid}/${hall.key}`]: zones,
+      [`${base}/cells`]: storeIds.some((v) => v !== 0) ? encodeStoreCells(storeIds) : null,
+    };
+    for (const id of gone) changes[`${base}/q/${storeKey(id)}`] = null;
+    Object.assign(changes, this.leftovers(hall, grid, storeIds));
     await update(ref(db), changes);
   }
 
@@ -1028,14 +1061,15 @@ export class Game {
     await set(ref(db, `stores/${user.uid}/${hall.key}/e/a${anchor}`), encodeStoreys({ built, wanted: next }));
   }
 
-  /** Builders put one more storey on a home in one of the player's countries: stored at once, keeping how many more are wanted. */
-  async storeyBuilt(hall: Hall, anchor: number): Promise<void> {
+  /** Builders put one more storey on a home in one of the player's countries (`by` 1), or pulled its top one down (-1): stored at once, keeping how many more are wanted (none, of a home being pulled down). */
+  async storeyBuilt(hall: Hall, anchor: number, by: 1 | -1): Promise<void> {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.storeysReady) return;
     try {
       await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/e/a${anchor}`), (text: unknown) => {
         const read = readStoreys(text);
         const { built, wanted } = storeysOf(read ? new Map([[anchor, read]]) : null, anchor);
+        if (by < 0) return built > 1 ? encodeStoreys({ built: built - 1, wanted: built - 1 }) : undefined;
         if (built >= MAX_STOREYS) return undefined;
         return encodeStoreys({ built: built + 1, wanted });
       });
@@ -1210,7 +1244,7 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.zonesReady || !changes.length) return;
     try {
-      await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
+      const done = await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
         if (typeof text !== 'string') return undefined;
         const chars = text.split('');
         for (const { index, from, to } of changes) {
@@ -1219,6 +1253,7 @@ export class Game {
         }
         return chars.join('');
       });
+      if (done.committed && changes.some((c) => c.to === 0)) await this.sweep(hall, done.snapshot.val());
     } catch (error) {
       if (!storedOver(error)) throw error;
     }

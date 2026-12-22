@@ -2577,6 +2577,11 @@ body.cutscene .toast {
   gap: 6px;
 }
 
+/* Pulls a building down (asks first). */
+.place-action.raze {
+  color: var(--ui-error);
+}
+
 .store-actions .place-action {
   padding: 8px 11px;
   font-size: 13px;
