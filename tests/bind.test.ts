@@ -19,7 +19,7 @@ import {
   storeIds,
 } from '../src/stores';
 import { applySawmill, applyWorkshop, applyZones, layoutOf, MILL, SAWMILL, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
-import { fitAway, fitGrid, fitStores } from './fit';
+import { fitGrid } from './fit';
 
 // A working building tied to a warehouse: what lies in its yard is carried
 // only there, and that warehouse takes nothing else.
@@ -202,7 +202,7 @@ describe('a working building tied to a warehouse', () => {
         grown: new Uint8Array(ZONE_CELLS),
         flat: (i) => i >= 0,
         door: cellIndex(0, 2),
-        stores: fitAway(zones, 3, { ids, quotas: new Map(), binds: bindsA }),
+        stores: { ids, quotas: new Map(), binds: bindsA },
       },
       1800,
     );
@@ -224,7 +224,7 @@ describe('a working building tied to a warehouse', () => {
         grown: new Uint8Array(ZONE_CELLS),
         flat: (i) => i >= 0,
         door: cellIndex(0, 2),
-        stores: fitAway(zones, 3, { ids, quotas: new Map(), binds: bindsB }),
+        stores: { ids, quotas: new Map(), binds: bindsB },
       },
       1800,
     );
@@ -232,7 +232,7 @@ describe('a working building tied to a warehouse', () => {
     expect(totalOf(ok.items, FLOUR)).toBeGreaterThanOrEqual(1);
 
     // Live simulation: while miller is inside grinding, post.working becomes true.
-    const live = liveTown(zones, items.slice(), fitStores(zones, 3, { cells: null, quotas: new Map(), binds: bindsB }), { work: 1 }, new Map([[millAnchor, 1]]));
+    const live = liveTown(zones, items.slice(), { cells: null, quotas: new Map(), binds: bindsB }, { work: 1 }, new Map([[millAnchor, 1]]));
     let sawWorking = false;
     let t = T0;
     for (let step = 0; step < 600; step++) {

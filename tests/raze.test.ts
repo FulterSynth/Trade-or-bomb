@@ -98,8 +98,7 @@ describe('pulling buildings down', () => {
   it('the builders take a bakery apart; its baker leaves at once and stays away', () => {
     const zones = bakery();
     const anchor = at(1003, 503);
-    const stores: StoreData = { ...NO_STORES, ovens: new Map([[anchor, 1]]) };
-    const t = run(zones, new Uint8Array(REACH_CELLS), { stores, staff: new Map([[anchor, 1]]) });
+    const t = run(zones, new Uint8Array(REACH_CELLS), { stores: NO_STORES, staff: new Map([[anchor, 1]]) });
     t.until(() => t.town.workersAt(anchor) === 1);
     expect(t.town.workersAt(anchor)).toBe(1);
     t.set(mark(zones));
@@ -115,7 +114,7 @@ describe('pulling buildings down', () => {
   it('called off, the building stands and its worker comes back', () => {
     const zones = bakery();
     const anchor = at(1003, 503);
-    const t = run(zones, mark(zones), { stores: { ...NO_STORES, ovens: new Map([[anchor, 1]]) }, staff: new Map([[anchor, 1]]) });
+    const t = run(zones, mark(zones), { stores: NO_STORES, staff: new Map([[anchor, 1]]) });
     t.until(() => (t.town.razing(anchor) ?? 0) > 0);
     t.set(new Uint8Array(REACH_CELLS));
     t.until(() => t.town.workersAt(anchor) === 1);

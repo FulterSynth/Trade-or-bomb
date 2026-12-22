@@ -15,7 +15,6 @@ describe('3D scene lists', () => {
     const s = emptySolids();
     expect(s.things).toEqual([]);
     expect(s.sites).toEqual([]);
-    expect(s.yards).toEqual([]);
     expect(s.busy.size).toBe(0);
     expect(s.clear.size).toBe(0);
   });
@@ -27,7 +26,7 @@ describe('wheat standing on its fields', () => {
   it('has nothing on tilled ground, one shoot once sowing starts', () => {
     expect(plantSpots(field(TILLED))).toEqual([]);
     expect(plantSpots(field(TO_SOW))).toEqual([]);
-    expect(plantSpots(field(TO_SOW, { progress: 0.3 }))).toEqual([[0.18, 0.2, 0]]);
+    expect(plantSpots(field(TO_SOW, { progress: 0.3 }))).toEqual([[1 / 6, 1 / 6, 0]]);
   });
 
   it('grows a plant a seed, three rows of three, and cuts them as the sheaves go', () => {

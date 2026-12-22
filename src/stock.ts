@@ -3,7 +3,7 @@ import { TERRITORY_R2 } from './config';
 import { accepts, FOODS, GROUND_STACK, type Items, itemSpot, KINDS, looseSpot, noItems, scatter, STACK, STORE_STACK } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import { inputBindsOf, type InputBind, outBindsOf, ownsInputSlots, quotaCells, type Quotas } from './stores';
-import { type Building, gapTo, isWorkplace, type Layout, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, gapTo, isWorkplace, isWorkshop, type Layout, markedZone, WAREHOUSE, YARD, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // Things lying on the ground of a country, per cell (see items.ts), and the
 // things on their way to or from a cell: each is held for whoever carries
@@ -17,7 +17,7 @@ import { type Building, gapTo, isWorkplace, type Layout, WAREHOUSE, ZONE_CELLS, 
 // way, and is solid there: things never lie on each other or against a
 // building, and whoever walks into one pushes it along (see shove), into
 // others, which it pushes on in turn (see settle), and over into the next
-// cell too. Only what is kept in piles (on a warehouse, in a mill's store)
+// cell too. Only what is kept in piles (on a warehouse)
 // has the pile's middle for where it lies: the picture lays those out, two
 // side by side below and one on top (see drawItems in art.ts). A building
 // site's cells take only what its builders bring there
@@ -30,38 +30,8 @@ export const OPEN_GROUND = 1;
 export const STORE_GROUND = 2;
 /** A cell of a building site: it takes the one thing its builders bring there (see Stock.want). */
 export const SITE_GROUND = 3;
-/**
- * A cell of a mill or a bakery marked for what it makes (its store, see
- * yardCells): its workers lay what they make there, in piles as on a
- * warehouse, and carriers take it away; nobody else puts anything there.
- */
-export const WORK_GROUND = 4;
-
-/**
- * The cells of each built mill or bakery of any size (by its north-west
- * cell) marked for what it makes, from their masks as kept (bit r × w + c
- * for the cell c across and r down). A mask that takes every cell leaves
- * nothing for the workers and counts for none; a 1 × 1 one has none.
- */
-export function yardCells(buildings: readonly Building[], yards: ReadonlyMap<number, number> | null | undefined): Map<number, number[]> {
-  const out = new Map<number, number[]>();
-  if (!yards?.size) return out;
-  for (const b of buildings) {
-    if (b.door === undefined || b.planned || (b.kind !== 'mill' && b.kind !== 'bakery' && b.kind !== 'farm')) continue;
-    const mask = yards.get(b.anchor) ?? 0;
-    const all = (1 << (b.w * b.h)) - 1;
-    if (!(mask & all) || (mask & all) === all) continue;
-    out.set(
-      b.anchor,
-      b.cells.filter((_, k) => mask & (1 << k)),
-    );
-  }
-  return out;
-}
 /** Things a building site's cell takes. */
 export const SITE_THINGS = 1;
-/** How deep a working building's yard is: the cells right around it where its workers lay down what they make. */
-export const YARD = 2;
 /** How big a thing lying loose on open ground is to bump into (cells). */
 export const THING_RADIUS = 0.1;
 /** Things moved less than this (cells) by others pushing them count as at rest. */
@@ -113,11 +83,8 @@ export class Stock {
   readonly outBinds = new Map<number, Set<number>>();
   readonly bindAt: (Set<number> | null)[] = Array.from({ length: ZONE_CELLS }, () => null);
   readonly bound = new Set<number>();
-  /** Per cell: the north-west cell of the mill or bakery whose store it is (see yardCells), or -1; and each one's store cells. */
-  readonly yardOwner = new Int32Array(ZONE_CELLS).fill(-1);
-  readonly yards = new Map<number, number[]>();
-  /** The masks the store cells were taken from, as stored (see StoreData.yards). */
-  yardMasks: Map<number, number> = new Map();
+  /** The work zones players marked for mills, bakeries and piers (by north-west cell): there their workers lay down what they make, instead of right round them. */
+  readonly yards = new Map<number, ReadonlySet<number>>();
   /** Input sources bound to each built mill or bakery (by north-west cell): warehouses and/or upstream buildings. */
   readonly inputBinds = new Map<number, InputBind[]>();
   private readonly inputBuildings = new Map<number, Building[]>();
@@ -190,8 +157,6 @@ export class Stock {
       this.ground[i] = NO_GROUND;
       this.kept[i] = 1;
     }
-    // A mill's or a bakery's store, on its own cells.
-    for (let i = 0; i < ZONE_CELLS; i++) if (this.yardOwner[i] >= 0 && zones && zones[i] !== 0) this.ground[i] = WORK_GROUND;
     this.bare.set(this.ground);
     this.want.fill(0);
     this.use = null;
@@ -328,7 +293,7 @@ export class Stock {
       this.pa[at] = 0;
       return;
     }
-    if (this.ground[i] === STORE_GROUND || this.ground[i] === WORK_GROUND) {
+    if (this.ground[i] === STORE_GROUND) {
       const [sx, sy] = itemSpot(i, k);
       this.px[at] = sx;
       this.py[at] = sy;
@@ -451,9 +416,9 @@ export class Stock {
     this.use = null;
   }
 
-  /** Which warehouse each cell belongs to, and the cells each keeps for kinds of things. */
-  layStores(ids: Uint8Array, quotas: Quotas, binds: Map<number, number> = new Map(), buildings: readonly Building[] = [], yards: ReadonlyMap<number, number> | null = null): void {
-    this.layYards(buildings, yards);
+  /** Which warehouse each cell belongs to, and the cells each keeps for kinds of things; what working buildings are tied to, and the work zones marked for them (`ties`, see StoreData.fields). */
+  layStores(ids: Uint8Array, quotas: Quotas, binds: Map<number, number> = new Map(), buildings: readonly Building[] = [], ties: ReadonlyMap<number, number> | null = null): void {
+    this.layYards(buildings, ties);
     this.storeId.set(ids);
     this.quotas = quotas;
     this.use = null;
@@ -475,15 +440,7 @@ export class Stock {
       this.outBinds.set(b.anchor, set);
       for (const id of list) this.bound.add(id);
       // Its yard (see yardOf); where two yards meet, the building that comes first keeps the cell.
-      for (let dr = b.dr - YARD; dr < b.dr + b.h + YARD; dr++) {
-        for (let dc = b.dc - YARD; dc < b.dc + b.w + YARD; dc++) {
-          const i = cellIndex(dc, dr);
-          if (i < 0 || this.bindAt[i]) continue;
-          const gap = gapTo(b, i);
-          if (gap >= 1 && gap <= YARD) this.bindAt[i] = set;
-        }
-      }
-      for (const i of this.yards.get(b.anchor) ?? []) this.bindAt[i] = set;
+      for (const i of this.yardCells(b)) if (!this.bindAt[i]) this.bindAt[i] = set;
     }
     for (const b of buildings) {
       if (b.planned || (b.kind !== 'mill' && b.kind !== 'bakery')) continue;
@@ -508,31 +465,30 @@ export class Stock {
     }
   }
 
-  /**
-   * Takes up which cells of mills and bakeries are marked for what they
-   * make (see yardCells): those cells take things from now on, and cells
-   * that stop being one take nothing more (what lies there stays until it
-   * is carried off).
-   */
-  private layYards(buildings: readonly Building[], yards: ReadonlyMap<number, number> | null): void {
-    this.yardMasks = new Map(yards ?? []);
-    const cells = yardCells(buildings, yards);
+  /** Takes up the work zones marked for mills, bakeries and piers (a sawmill's is where its trees are, a farm's its fields: those lay things round them as ever). */
+  private layYards(buildings: readonly Building[], ties: ReadonlyMap<number, number> | null): void {
     this.yards.clear();
-    this.yardOwner.fill(-1);
-    for (const [anchor, list] of cells) {
-      this.yards.set(anchor, list);
-      for (const i of list) this.yardOwner[i] = anchor;
+    if (!ties?.size) return;
+    for (const b of buildings) {
+      if (b.planned || !isWorkshop(b.kind)) continue;
+      const cells = markedZone(b, ties);
+      if (cells.length) this.yards.set(b.anchor, new Set(cells));
     }
-    for (let i = 0; i < ZONE_CELLS; i++) {
-      if (this.yardOwner[i] >= 0 && this.ground[i] !== WORK_GROUND) {
-        this.ground[i] = this.bare[i] = WORK_GROUND;
-        for (let k = 0; k < this.counts[i]; k++) this.placeNew(i, k, NaN, NaN);
-      } else if (this.yardOwner[i] < 0 && this.ground[i] === WORK_GROUND) {
-        this.ground[i] = this.bare[i] = NO_GROUND;
-        for (let k = 0; k < this.counts[i]; k++) this.placeNew(i, k, NaN, NaN);
+  }
+
+  /** A working building's yard: the work zone marked for it, or the cells right round it, YARD deep. */
+  yardCells(b: Building): number[] {
+    const own = this.yards.get(b.anchor);
+    if (own) return [...own];
+    const out: number[] = [];
+    for (let dr = b.dr - YARD; dr < b.dr + b.h + YARD; dr++) {
+      for (let dc = b.dc - YARD; dc < b.dc + b.w + YARD; dc++) {
+        const i = cellIndex(dc, dr);
+        const gap = i < 0 ? 0 : gapTo(b, i);
+        if (gap >= 1 && gap <= YARD) out.push(i);
       }
     }
-    this.use = null;
+    return out;
   }
 
   /** The first warehouse a working building is tied to (0: none). */
@@ -672,7 +628,7 @@ export class Stock {
 
   /** Maximum items cell `i` holds: STORE_STACK (nine piles of three) on a warehouse, GROUND_STACK (each by itself) elsewhere. */
   cap(i: number): number {
-    return this.ground[i] === STORE_GROUND || this.ground[i] === WORK_GROUND ? STORE_STACK : GROUND_STACK;
+    return this.ground[i] === STORE_GROUND ? STORE_STACK : GROUND_STACK;
   }
 
   /**
@@ -1057,7 +1013,7 @@ export class Stock {
     let best = -1;
     let bestScore = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!this.ground[i] || this.ground[i] === SITE_GROUND || this.ground[i] === WORK_GROUND || !accept(i)) continue;
+      if (!this.ground[i] || this.ground[i] === SITE_GROUND || !accept(i)) continue;
       if (this.room(i, kind, trees(i)) <= 0) continue;
       const [mx, my] = middle(i);
       const score = Math.hypot(mx - x, my - y) - this.pullOf(i, kind, stacking);
@@ -1075,7 +1031,7 @@ export class Stock {
     let bestScore = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
       const g = this.ground[i];
-      if (!g || g === SITE_GROUND || g === WORK_GROUND || !accept(i) || !this.admits(i, need) || this.room(i, kind, trees(i)) <= 0) continue;
+      if (!g || g === SITE_GROUND || !accept(i) || !this.admits(i, need) || this.room(i, kind, trees(i)) <= 0) continue;
       const [mx, my] = middle(i);
       const score = Math.hypot(mx - x, my - y) - this.pullOf(i, kind, 0.8) - (g === STORE_GROUND ? 1.5 : 0);
       if (score < bestScore) {
@@ -1093,7 +1049,7 @@ export class Stock {
 
   /**
    * Where a working building lays down what its workers make: on the open
-   * cells right around it (two deep), nearest its door first; -1 when they
+   * cells of its yard (see yardCells), nearest its door first; -1 when they
    * are full.
    */
   yardOf(b: Building, kind: number, trees: (i: number) => number): number {
@@ -1101,41 +1057,24 @@ export class Stock {
     const need = this.needFrom(b);
     let best = -1;
     let bestScore = Infinity;
-    // A mill or a bakery with cells of its own marked for what it makes lays it only there.
-    const own = this.yards.get(b.anchor);
-    if (own) {
-      for (const i of own) {
-        if (this.ground[i] !== WORK_GROUND || this.room(i, kind, 0) <= 0) continue;
-        const [mx, my] = middle(i);
-        const score = Math.hypot(mx - fx, my - fy) - this.pullOf(i, kind, 0.6);
-        if (score < bestScore) {
-          bestScore = score;
-          best = i;
-        }
-      }
-      return best;
-    }
-    for (let dr = b.dr - YARD; dr < b.dr + b.h + YARD; dr++) {
-      for (let dc = b.dc - YARD; dc < b.dc + b.w + YARD; dc++) {
-        const i = cellIndex(dc, dr);
-        if (i < 0 || !this.ground[i] || this.ground[i] === SITE_GROUND || !this.admits(i, need) || this.room(i, kind, trees(i)) <= 0) continue;
-        const gap = gapTo(b, i);
-        if (gap < 1 || gap > YARD) continue;
-        const [mx, my] = middle(i);
-        const score = gap * 2.5 + Math.hypot(mx - fx, my - fy) - this.pullOf(i, kind, 0.6);
-        if (score < bestScore) {
-          bestScore = score;
-          best = i;
-        }
+    const marked = this.yards.has(b.anchor);
+    for (const i of this.yardCells(b)) {
+      if (!this.ground[i] || this.ground[i] === SITE_GROUND || !this.admits(i, need) || this.room(i, kind, trees(i)) <= 0) continue;
+      const [mx, my] = middle(i);
+      const score = (marked ? 0 : gapTo(b, i) * 2.5) + Math.hypot(mx - fx, my - fy) - this.pullOf(i, kind, 0.6);
+      if (score < bestScore) {
+        bestScore = score;
+        best = i;
       }
     }
     return best;
   }
 
-  /** A cell of a working building's yard (open ground round it, YARD deep), trees or not. */
+  /** A cell of a working building's yard (open ground, see yardCells), trees or not. */
   inYard(b: Building, i: number): boolean {
-    if (this.yards.has(b.anchor)) return this.yardOwner[i] === b.anchor;
-    if (!this.ground[i] || this.ground[i] === SITE_GROUND || this.ground[i] === WORK_GROUND) return false;
+    if (!this.ground[i] || this.ground[i] === SITE_GROUND) return false;
+    const own = this.yards.get(b.anchor);
+    if (own) return own.has(i);
     const gap = gapTo(b, i);
     return gap >= 1 && gap <= YARD;
   }

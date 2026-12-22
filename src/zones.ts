@@ -119,10 +119,14 @@ export const SAW_REACH = 4;
 /** Cells across and down of a sawmill, and of a mill or a bakery. */
 export const SAWMILL_SIZE = 2;
 export const SHOP_SIZE = 2;
-/** Workers a working building (a farm, a sawmill) takes at most: its slots. */
+/** How far round a working building (in cells beyond its own cells) its workers lay down what they make, unless its player marked a work zone. */
+export const YARD = 2;
+/** Workers the steward sends to a working building at first, before the rest of the town is seen to. */
 export const SLOTS = 3;
-/** Workers a bakery of any size takes at most: one at each of its ovens (one a cell, see ovens in stores.ts). */
-export const MAX_SLOTS = 9;
+/** The most workers a working building keeps: a player may want as many as they like, this is only as far as the database counts. */
+export const MAX_SLOTS = 999;
+/** The most it kept before the database took MAX_SLOTS (see Game.crowdReady). */
+export const OLD_MAX_SLOTS = 9;
 
 /** Side of the square around a hall that holds its whole territory. */
 export const ZONE_SIDE = 2 * TERRITORY_RADIUS + 1;
@@ -832,11 +836,87 @@ const SHORE_STEP: [number, number][] = [
   [-1, 0],
 ];
 
+/** Whether a cell is on a hall's own ground: within its territory's circle. */
+const inDisc = (i: number) => {
+  const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
+  const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+  return dc * dc + dr * dr <= TERRITORY_R2;
+};
+
 /**
- * The cells whose trees a sawmill's workers fell: within SAW_REACH of it, in
- * the territory, with nothing built or marked on them.
+ * The work zone a player marked for a working building other than a farm
+ * (a farm's is its fields): the cells tied to it, in order. Empty when none
+ * was marked, and the building works round itself (see defaultZone).
  */
-export function sawReach(grid: ZoneGrid | null | undefined, b: Building): number[] {
+export function markedZone(b: Pick<Building, 'kind' | 'anchor'>, ties: FieldTies | null | undefined): number[] {
+  const out: number[] = [];
+  if (!ties?.size || b.kind === 'farm') return out;
+  for (const [cell, anchor] of ties) if (anchor === b.anchor && inDisc(cell)) out.push(cell);
+  return out.sort((x, y) => x - y);
+}
+
+/** Where a working building works with no zone marked: the cells of the territory round it, SAW_REACH deep round a sawmill, YARD round the rest. */
+export function defaultZone(b: Building): number[] {
+  const reach = b.kind === 'sawmill' ? SAW_REACH : YARD;
+  const out: number[] = [];
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    const gap = gapTo(b, i);
+    if (gap >= 1 && gap <= reach && inDisc(i)) out.push(i);
+  }
+  return out;
+}
+
+/**
+ * The ties after a drag marked the cells of `rect` as the work zone of the
+ * building `b` (not a farm), or with `erase` took them off it: a change per
+ * cell, the building's north-west cell or null. The first cells marked take
+ * the place of the zone it had by itself (see defaultZone); further ones
+ * add to them. Only open flat land of the country can be marked; a cell
+ * marked for another building goes over to this one.
+ */
+export function zoneTieChanges(
+  grid: ZoneGrid,
+  hall: { col: number; row: number },
+  rect: CellRect,
+  b: Building,
+  erase: boolean,
+  code: (col: number, row: number) => number,
+  ties: FieldTies | null | undefined,
+): Map<number, number | null> {
+  const out = new Map<number, number | null>();
+  const takes = (i: number) => {
+    const { col, row } = zoneCell(hall, i);
+    return isFree(grid[i]) && zoneable(hall, col, row, code);
+  };
+  const had = new Set(markedZone(b, ties));
+  const next = new Set(had);
+  for (const { i } of rectCells(hall, rect)) {
+    if (erase) next.delete(i);
+    else if (takes(i)) next.add(i);
+  }
+  for (const i of next) if (!had.has(i)) out.set(i, b.anchor);
+  for (const i of had) if (!next.has(i)) out.set(i, null);
+  return out;
+}
+
+/** The ties with changes to them (see zoneTieChanges, fieldTieChanges) made. */
+export function withTies(ties: FieldTies | null | undefined, changes: ReadonlyMap<number, number | null>): Map<number, number> {
+  const out = new Map(ties ?? []);
+  for (const [cell, anchor] of changes) {
+    if (anchor === null) out.delete(cell);
+    else out.set(cell, anchor);
+  }
+  return out;
+}
+
+/**
+ * The cells whose trees a sawmill's workers fell and where they plant: its
+ * work zone (see markedZone), or within SAW_REACH of it; in the territory,
+ * with nothing built or marked on them.
+ */
+export function sawReach(grid: ZoneGrid | null | undefined, b: Building, ties?: FieldTies | null): number[] {
+  const marked = markedZone(b, ties);
+  if (marked.length) return grid ? marked.filter((i) => grid[i] === 0) : marked;
   const out: number[] = [];
   const x0 = Math.max(0, b.dc + TERRITORY_RADIUS - SAW_REACH);
   const x1 = Math.min(ZONE_SIDE - 1, b.dc + TERRITORY_RADIUS + b.w - 1 + SAW_REACH);
@@ -932,24 +1012,25 @@ export function applySow(grid: ZoneGrid, hall: { col: number; row: number }, rec
 }
 
 /**
- * The cells a working building's people work on: a sawmill's trees within
- * SAW_REACH; a farm's fields within FIELD_REACH, or with fields tied to
- * their farms (`ties` given), its own fields wherever they are.
+ * A working building's work zone, to show on the map: a farm's own fields
+ * wherever they are (with fields not tied to farms, before `ties`, the cells
+ * within FIELD_REACH its fields may take); any other's marked zone, or the
+ * cells round it where none is marked.
  */
 export function workArea(grid: ZoneGrid | null | undefined, b: Building, ties?: FieldTies | null): number[] {
-  if (b.kind === 'farm' && ties) return fieldsOf(grid, b.anchor, ties);
-  const reach = b.kind === 'sawmill' ? SAW_REACH : b.kind === 'farm' ? FIELD_REACH : -1;
-  if (reach < 0) return [];
+  if (b.kind !== 'farm') {
+    const marked = markedZone(b, ties);
+    return marked.length ? marked : defaultZone(b);
+  }
+  if (ties) return fieldsOf(grid, b.anchor, ties);
   const out: number[] = [];
   const layout = grid ? layoutOf(grid) : null;
   const me = layout ? layout.at[b.anchor] : -1;
   for (let i = 0; i < ZONE_CELLS; i++) {
-    const [dc, dr] = [(i % ZONE_SIDE) - TERRITORY_RADIUS, Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS];
-    if (dc * dc + dr * dr > TERRITORY_R2) continue;
     const gap = gapTo(b, i);
-    if (gap < 1 || gap > reach) continue;
+    if (!inDisc(i) || gap < 1 || gap > FIELD_REACH) continue;
     // A farm's fields go to the nearest farm: cells nearer another one are not this one's.
-    if (b.kind === 'farm' && layout && farmOf(layout, i) !== me) continue;
+    if (layout && farmOf(layout, i) !== me) continue;
     out.push(i);
   }
   return out;

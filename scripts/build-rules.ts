@@ -22,7 +22,7 @@
 //   one write, so the rules check the shape of what is stored, not how fast
 //   it grows);
 // - felled trees and mined boulders never come back; a working building's slots take 0 to
-//   SLOTS workers; the work time is the server's time of the write;
+//   MAX_SLOTS workers; the work time is the server's time of the write;
 // - jobs are whole numbers;
 // - only the admin player may wipe the map.
 import { writeFileSync } from 'node:fs';
@@ -38,7 +38,7 @@ import { MAX_UNITS } from '../src/crops';
 import { MAX_STORES } from '../src/stores';
 import { FOLK_CHARS } from '../src/folk';
 import { ABANDONED_AFTER, DOOMED_KEY } from '../src/ruins';
-import { SLOTS, ZONE_CELLS, ZONE_KINDS, kindChar } from '../src/zones';
+import { MAX_SLOTS, ZONE_CELLS, ZONE_KINDS, kindChar } from '../src/zones';
 
 const C = CLAIM_CHUNK;
 const admin = `auth != null && auth.token.email === '${nickToEmail(ADMIN_NICK)}'`;
@@ -370,6 +370,8 @@ const rules = {
       ruins: { '.read': 'auth != null' },
       steward: { '.read': 'auth != null' },
       saplings: { '.read': 'auth != null' },
+      // More than nine workers in one working building.
+      crowd: { '.read': 'auth != null' },
     },
     // items/<uid>/<hall key>: per cell of the square around the hall, the things
     // lying there: '0' none, a letter for the first kinds and how many, or how
@@ -544,7 +546,7 @@ const rules = {
       },
     },
     // staff/<uid>/<hall key>/a<cell>: workers wanted in the slots of the farm or
-    // sawmill whose north-west cell is <cell> (0 to SLOTS).
+    // sawmill whose north-west cell is <cell> (0 to MAX_SLOTS).
     staff: {
       '.read': 'auth != null',
       '.write': `${admin} && !newData.exists()`,
@@ -552,7 +554,7 @@ const rules = {
         $hall: {
           '.write': ownHall,
           $slot: {
-            '.validate': `$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= ${SLOTS}`,
+            '.validate': `$slot.matches(/^a([0-9]|[1-9][0-9]|[1-9][0-9][0-9]|10[0-8][0-9])$/) && newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= ${MAX_SLOTS}`,
           },
         },
       },

@@ -82,23 +82,6 @@ export interface SolidWork {
   windows: string | null;
   /** Of a town in ruins: how far it has fallen apart (see ruins.ts). */
   stage?: number;
-  /** What it built inside and round it (see mods.ts). */
-  props?: SolidProp[];
-}
-
-/**
- * One work place or helper a working building built (see mods.ts): its
- * character ('in' and 'out' the first kinds inside and out of doors, 'pen'
- * a farm's animal pen, else the modification's own), its cell from the
- * building's north-west corner (-1 and w/h round it), whether out of doors,
- * and on open water.
- */
-export interface SolidProp {
-  id: string;
-  c: number;
-  r: number;
-  outside: boolean;
-  water: boolean;
 }
 
 /** A thing lying about: where (cells), its kind (items.ts), how turned, and its place in its pile of three (-1 lying loose). */
@@ -136,24 +119,6 @@ export interface SolidPerson {
 }
 
 /** What stands on the map: kept between frames (the flat map lists it when it draws), but for the people. */
-/**
- * What stands round a homestead (homestead.ts): its fence (cells from the
- * hall's middle and the side, 0 north…3 west), gate, flowers, the clumps of
- * them along the path and a bench (cells, the bench's side of the house).
- */
-export interface SolidYard {
-  key: string;
-  col: number;
-  row: number;
-  fence: [number, number, number][];
-  gate: [number, number, number] | null;
-  level: number;
-  flowers: [number, number][];
-  beds: [number, number][];
-  bench: [number, number, number] | null;
-  seed: number;
-}
-
 export interface Solids {
   halls: SolidHall[];
   homes: SolidHome[];
@@ -162,10 +127,9 @@ export interface Solids {
   people: SolidPerson[];
   things: SolidThing[];
   sites: SolidSite[];
-  yards: SolidYard[];
-  /** Work places someone works at now: `<building key>#<prop index>` (or `#old` for an old mill or bakery). */
+  /** The working buildings someone works at now, by key. */
   busy: Set<string>;
-  /** Cells where no tree stands in 3D (see worldCell): homesteads and what was built round buildings. */
+  /** Cells where no tree stands in 3D (see worldCell). */
   clear: Set<number>;
   /** Roofs off: the insides show. */
   open: boolean;
@@ -176,7 +140,7 @@ export interface Solids {
   version: number;
 }
 
-export const emptySolids = (): Solids => ({ halls: [], homes: [], shops: [], works: [], people: [], things: [], sites: [], yards: [], busy: new Set(), clear: new Set(), open: false, trees: null, forest: [], version: 0 });
+export const emptySolids = (): Solids => ({ halls: [], homes: [], shops: [], works: [], people: [], things: [], sites: [], busy: new Set(), clear: new Set(), open: false, trees: null, forest: [], version: 0 });
 
 const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9'];
 /** Walls, roofs and doors of each look of home (colours as in art.ts). */
@@ -796,7 +760,6 @@ export class World3D {
       for (const shop of solids.shops) this.keep(`s:${shop.col}:${shop.row}`, open, shop.col, shop.row, () => this.shopShape(shop));
       for (const work of solids.works) this.keep(`w:${work.key}`, JSON.stringify(work) + open, work.col, work.row, () => this.workShape(work));
       for (const site of solids.sites) this.keep(`b:${site.key}`, `${site.w}/${site.h}/${Math.round(site.progress * 20)}`, site.col, site.row, () => this.siteShape(site));
-      for (const yard of solids.yards) this.keep(`y:${yard.key}`, JSON.stringify(yard), yard.col, yard.row, () => this.yardShape(yard));
       for (const [key, b] of this.built) {
         if (b.used === frame) continue;
         this.root.remove(b.obj);
@@ -1072,71 +1035,6 @@ export class World3D {
     return g;
   }
 
-  /**
-   * What stands round a homestead, as the flat map drew it from above: a
-   * fence of woven withies on stakes (white pickets round a fine one), the
-   * gate's two posts, flowers in clumps, and a bench by the door. All of it
-   * one shape, each piece its own colour.
-   */
-  private yardShape(yard: SolidYard): THREE.Object3D {
-    const g = new THREE.Group();
-    g.userData.flat = true;
-    const b = new Batch();
-    const picket = yard.level >= 2;
-    const ends = (c: number, r: number, side: number): [number, number, number, number] =>
-      side === 0 ? [c, r, c + 1, r] : side === 1 ? [c + 1, r, c + 1, r + 1] : side === 2 ? [c, r + 1, c + 1, r + 1] : [c, r, c, r + 1];
-    // A bar along a side from (ax, az) to (bx, bz), `t` thick and `h` high, its foot `y` up.
-    const along = (color: string, ax: number, az: number, bx: number, bz: number, y: number, t: number, h: number) =>
-      b.add(unitBox, color, (ax + bx) / 2, y, (az + bz) / 2, Math.abs(bx - ax) || t, h, Math.abs(bz - az) || t);
-    for (const [c, r, side] of yard.fence) {
-      const [ax, az, bx, bz] = ends(c, r, side);
-      if (picket) {
-        for (let t = 0; t <= 1; t += 0.25) b.add(unitBox, '#fbf8ef', ax + (bx - ax) * t, 0, az + (bz - az) * t, 0.035, 0.15, 0.035);
-        along('#efe8d6', ax, az, bx, bz, 0.04, 0.018, 0.02);
-        along('#efe8d6', ax, az, bx, bz, 0.1, 0.018, 0.02);
-      } else {
-        for (const t of [0, 0.5, 1]) b.add(unitCylinder, '#5a3c22', ax + (bx - ax) * t, 0, az + (bz - az) * t, 0.032, 0.15, 0.032);
-        along('#8a6238', ax, az, bx, bz, 0.025, 0.026, 0.08);
-        along('#a57a4a', ax, az, bx, bz, 0.105, 0.03, 0.014);
-      }
-    }
-    if (yard.gate) {
-      const [ax, az, bx, bz] = ends(...yard.gate);
-      for (const [x, z] of [[ax, az], [bx, bz]]) b.add(unitBox, picket ? '#e8e0cc' : '#5a3c22', x, 0, z, 0.06, 0.2, 0.06);
-    }
-    const colors = ['#e2574c', '#f2c94c', '#bb6bd9', '#f7f7f7', '#f08ab0'];
-    yard.flowers.forEach(([x, z], k) => {
-      for (let n = 0; n < 7; n++) {
-        const a = (yard.seed * 7 + k * 41 + n * 23) % 101;
-        const fx = x + 0.15 + ((a * 13) % 70) / 100;
-        const fz = z + 0.15 + ((a * 29) % 70) / 100;
-        b.add(unitSphere, '#4f8a3c', fx, 0.02, fz, 0.1, 0.07, 0.1);
-        b.add(unitSphere, colors[(a + n) % colors.length], fx, 0.065, fz, 0.05, 0.045, 0.05);
-      }
-    });
-    yard.beds.forEach(([x, z], k) => {
-      b.add(unitSphere, '#4f8a3c', x, 0.02, z, 0.26, 0.08, 0.18);
-      for (let n = 0; n < 4; n++) {
-        const a = (yard.seed * 5 + k * 19 + n * 37) % 89;
-        b.add(unitSphere, colors[(a + n) % colors.length], x + (n % 2 ? 0.06 : -0.06) + ((a % 5) - 2) * 0.01, 0.06, z + (n < 2 ? -0.03 : 0.04), 0.055, 0.05, 0.055);
-      }
-    });
-    if (yard.bench) {
-      const [x, z, side] = yard.bench;
-      const [w, d] = side % 2 ? [0.1, 0.4] : [0.4, 0.1];
-      b.add(unitBox, '#8a5a32', x, 0.07, z, w, 0.03, d);
-      for (const t of [-0.4, 0.4]) b.add(unitBox, '#5c3b22', x + (side % 2 ? 0 : t * w), 0, z + (side % 2 ? t * d : 0), 0.03, 0.07, 0.03);
-    }
-    const geo = b.build();
-    if (geo) {
-      const mesh = new THREE.Mesh(geo, this.paints.get('#ffffff', 1, undefined, true));
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      g.add(mesh);
-    }
-    return g;
-  }
-
   /** A home going up: its footing, the posts at its corners and its walls rising in light timber as the work goes on. */
   private siteShape(site: SolidSite): THREE.Object3D {
     const g = new THREE.Group();
@@ -1205,23 +1103,22 @@ export class World3D {
     m.windows(body, windowsOf(work.windows, 0, work.w, work.h, work.door, true), b.w, b.h, Math.floor(storeys), '#33414d', '#efe4cc');
     const lift = look.roofKind === 'flat' ? 0 : Math.min(b.w, b.h) * (look.roofKind === 'steep' ? 0.5 : 0.32);
     m.roof(body, look.roofKind === 'dome' ? 'gable' : look.roofKind, look.roof, 0, tall, 0, b.w + 0.12, b.h + 0.12, lift, look.top);
-    if (work.kind === 'bakery' && work.old) {
-      // An old bakery's chimney.
+    if (work.kind === 'bakery') {
+      // A bakery's chimney.
       m.box(body, '#9a958c', b.w * 0.25, tall, -b.h * 0.15, 0.14, lift + 0.22, 0.14, 1, 'stone');
-      body.add(this.smokeAt(`${work.key}#old`, b.w * 0.25, tall + lift + 0.24, -b.h * 0.15));
+      body.add(this.smokeAt(work.key, b.w * 0.25, tall + lift + 0.24, -b.h * 0.15));
     }
-    if (work.kind === 'mill' && work.old) {
-      // An old mill's tower over its roof, with its sails.
+    if (work.kind === 'mill') {
+      // A mill's tower over its roof, with its sails.
       const tower = new THREE.Group();
       tower.position.set(0, tall + lift * 0.6, 0);
       body.add(tower);
-      this.windmill(tower, look, `${work.key}#old`, 0.32, 0.55, 0.9);
+      this.windmill(tower, look, work.key, 0.32, 0.55, 0.9);
     }
-    if (work.kind === 'sawmill' && work.old) {
+    if (work.kind === 'sawmill') {
       // A pile of logs by the door.
       m.box(body, '#9a6a40', 0, 0, b.h / 2 + 0.22, 0.5, 0.1, 0.14, 1, 'logs');
     }
-    this.addProps(g, work, look, tall, lift);
     return g;
   }
 
@@ -1245,21 +1142,7 @@ export class World3D {
     m.roof(hut, 'gable', look.roof, 0, STOREY_H, 0, b.w + 0.1, b.h + 0.1, Math.min(b.w, b.h) * 0.35, look.top);
     g.userData.stage = work.stage ?? 0;
     g.userData.roofless = (work.stage ?? 0) >= ROOFLESS;
-    this.addProps(g, work, look, 0.11, 0);
     return g;
-  }
-
-  /** What the building built inside and round it, each on its cell. */
-  private addProps(g: THREE.Object3D, work: SolidWork, look: Look, tall: number, lift: number): void {
-    const stage = work.stage ?? 0;
-    work.props?.forEach((p, k) => {
-      if (stage > 0 && p.id !== 'pen') return;
-      const node = this.propShape(work, p, `${work.key}#${k}`, look, tall, lift);
-      if (!node) return;
-      node.position.x += p.c + 0.5;
-      node.position.z += p.r + 0.5;
-      g.add(node);
-    });
   }
 
   /** Smoke going up from (x, y, z) while someone works at `key`. */
@@ -1297,175 +1180,6 @@ export class World3D {
     const phase = (seedOf(key) % 628) / 100;
     sails.rotation.z = 0.4 + phase;
     sails.userData.spin = { key, axis: 'z', speed: 1.15, phase };
-  }
-
-  /**
-   * One work place or helper (see SolidProp) in the middle of its cell, at
-   * ground level; inside a building with its roof on only what goes up
-   * through the roof shows (an oven's chimney), the rest is seen with the
-   * roofs off on the flat map.
-   */
-  private propShape(work: SolidWork, p: SolidProp, key: string, look: Look, tall: number, lift: number): THREE.Object3D | null {
-    const m = this.make;
-    const g = new THREE.Group();
-    const rnd = random(seedOf(key));
-    const id = `${work.kind}:${p.id}`;
-    if (!p.outside && work.kind !== 'port') {
-      if (this.open || (id !== 'bakery:in' && id !== 'bakery:a')) return null;
-      // An oven's chimney through the roof, smoking while the baker bakes.
-      const top = tall + lift + 0.2;
-      const s = id === 'bakery:a' ? 0.17 : 0.13;
-      m.box(g, '#9a958c', 0, tall - 0.05, 0, s, top - tall + 0.05, s, 1, 'stone');
-      g.add(this.smokeAt(key, 0, top + 0.03, 0));
-      return g;
-    }
-    // A pier's work places stand on its deck.
-    if (work.kind === 'port' && !p.outside) g.position.y = 0.085;
-    const ground = (r: number, color = '#cdb683') => m.shape(g, unitCylinder, color, 0, 0, 0, r * 2, 0.015, r * 2, 1, 'clay');
-    switch (id) {
-      case 'mill:out':
-        this.windmill(g, look, key, 0.2, 0.6, 0.9);
-        break;
-      case 'mill:a': {
-        // A water wheel by the bank, turning in the stream.
-        const wheel = new THREE.Group();
-        wheel.position.set(0, 0.2, 0);
-        g.add(wheel);
-        const rim = m.shape(wheel, unitCylinder, '#6e5236', 0, -0.03, 0, 0.5, 0.06, 0.5, 1, 'bark');
-        rim.rotation.z = Math.PI / 2;
-        rim.position.set(-0.03, 0, 0);
-        for (let k = 0; k < 8; k++) {
-          const paddle = new THREE.Group();
-          paddle.rotation.x = (k * Math.PI) / 4;
-          wheel.add(paddle);
-          m.box(paddle, '#8a6a48', 0, 0.2, 0, 0.12, 0.1, 0.03, 1, 'bark');
-        }
-        wheel.userData.spin = { key, axis: 'x', speed: 1.6, phase: rnd() * 6 };
-        m.box(g, '#5c4630', -0.1, 0, 0, 0.04, 0.24, 0.04);
-        m.box(g, '#5c4630', 0.1, 0, 0, 0.04, 0.24, 0.04);
-        break;
-      }
-      case 'mill:c':
-        // A grain bin of boards with its lid.
-        m.box(g, '#9a7448', 0, 0, 0, 0.42, 0.26, 0.3, 1, 'bark');
-        m.box(g, '#7d5a3c', 0, 0.26, 0, 0.46, 0.04, 0.34, 1, 'bark');
-        break;
-      case 'bakery:out': {
-        // A clay oven on a stone footing, its little chimney at the back.
-        m.box(g, '#a8a39a', 0, 0, 0, 0.56, 0.08, 0.56, 1, 'stone');
-        m.shape(g, unitSphere, '#c98a5a', 0, 0.08, 0, 0.48, 0.42, 0.48, 1, 'clay');
-        m.box(g, '#3a2418', 0, 0.08, 0.2, 0.14, 0.1, 0.06);
-        m.box(g, '#9a958c', 0, 0.2, -0.14, 0.08, 0.18, 0.08, 1, 'stone');
-        g.add(this.smokeAt(key, 0, 0.4, -0.14));
-        break;
-      }
-      case 'bakery:c':
-        // A woodshed: a lean-to roof over stacked logs.
-        for (const [x, z] of [[-0.25, -0.15], [0.25, -0.15], [-0.25, 0.15], [0.25, 0.15]]) m.box(g, '#5c4630', x, 0, z, 0.04, z < 0 ? 0.34 : 0.26, 0.04);
-        m.box(g, '#9a6a40', 0, 0, 0, 0.46, 0.2, 0.24, 1, 'logs');
-        m.box(g, '#7d5a3c', 0, 0.3, 0, 0.6, 0.03, 0.42, 1, 'shingles').rotation.x = 0.2;
-        break;
-      case 'farm:out':
-      case 'farm:a': {
-        // A threshing floor of trodden clay with sheaves on it.
-        const big = id === 'farm:a';
-        ground(big ? 0.46 : 0.38);
-        for (let k = 0; k < (big ? 3 : 2); k++) {
-          const sh = m.shape(g, unitCylinder, '#e8c35a', (rnd() - 0.5) * 0.4, 0.04, (rnd() - 0.5) * 0.4, 0.09, 0.2, 0.09, 1, 'thatch');
-          sh.rotation.z = Math.PI / 2;
-          sh.rotation.y = rnd() * Math.PI;
-        }
-        break;
-      }
-      case 'farm:b':
-        m.box(g, '#8a6a48', 0, 0, 0, 0.4, 0.3, 0.3, 1, 'bark');
-        break;
-      case 'farm:c': {
-        // A well: a ring of stone, two posts and a little roof.
-        m.shape(g, unitCylinder, '#a8a39a', 0, 0, 0, 0.34, 0.16, 0.34, 1, 'stone');
-        m.shape(g, unitCylinder, '#2c4a5e', 0, 0.155, 0, 0.26, 0.01, 0.26);
-        m.box(g, '#5c4630', -0.16, 0, 0, 0.035, 0.36, 0.035);
-        m.box(g, '#5c4630', 0.16, 0, 0, 0.035, 0.36, 0.035);
-        m.roof(g, 'gable', '#7d5a3c', 0, 0.36, 0, 0.42, 0.24, 0.1, 'shingles');
-        break;
-      }
-      case 'sawmill:in':
-      case 'sawmill:out': {
-        // A sawhorse with a log across it.
-        for (const x of [-0.16, 0.16]) {
-          for (const lean of [-0.35, 0.35]) {
-            const leg = m.box(g, '#6e5236', x, 0, 0, 0.03, 0.22, 0.03);
-            leg.rotation.x = lean;
-          }
-        }
-        const lg = m.shape(g, unitCylinder, '#8a5a34', -0.25, 0.22, 0, 0.1, 0.5, 0.1, 1, 'logs');
-        lg.rotation.z = -Math.PI / 2;
-        break;
-      }
-      case 'sawmill:a':
-        // A saw pit: a dark pit with a log over it on its frame.
-        m.box(g, '#3d2f22', 0, 0, 0, 0.6, 0.012, 0.3);
-        m.box(g, '#6e5236', 0, 0, -0.17, 0.62, 0.05, 0.04);
-        m.box(g, '#6e5236', 0, 0, 0.17, 0.62, 0.05, 0.04);
-        m.shape(g, unitCylinder, '#8a5a34', -0.32, 0.08, 0, 0.11, 0.64, 0.11, 1, 'logs').rotation.z = -Math.PI / 2;
-        break;
-      case 'sawmill:b': {
-        // A grindstone on its frame.
-        m.box(g, '#6e5236', 0, 0, 0, 0.3, 0.12, 0.08, 1, 'bark');
-        const st = m.shape(g, unitCylinder, '#b3aea6', 0, 0.2, -0.03, 0.22, 0.06, 0.22, 1, 'stone');
-        st.rotation.x = Math.PI / 2;
-        break;
-      }
-      case 'port:in':
-      case 'port:out': {
-        if (p.water) {
-          // A boat on the water.
-          const boat = new THREE.Group();
-          boat.rotation.y = rnd() * Math.PI;
-          g.add(boat);
-          m.box(boat, '#7a5232', 0, -0.02, 0, 0.6, 0.1, 0.24, 1, 'bark');
-          m.box(boat, '#5c3b22', 0, 0.06, 0, 0.08, 0.02, 0.22);
-          m.box(boat, '#7a5232', 0.33, -0.01, 0, 0.1, 0.09, 0.14, 1, 'bark');
-          break;
-        }
-        // A bench with a rod leaning out.
-        m.box(g, '#8a6a48', 0, 0.06, 0, 0.36, 0.03, 0.12, 1, 'bark');
-        m.box(g, '#5c4630', -0.14, 0, 0, 0.03, 0.06, 0.1);
-        m.box(g, '#5c4630', 0.14, 0, 0, 0.03, 0.06, 0.1);
-        const rod = m.box(g, '#4a3a2a', 0, 0.1, 0.12, 0.015, 0.5, 0.015);
-        rod.rotation.x = 1.0;
-        break;
-      }
-      case 'port:a':
-        // A rack with nets hung to dry.
-        m.box(g, '#5c4630', -0.22, 0, 0, 0.035, 0.34, 0.035);
-        m.box(g, '#5c4630', 0.22, 0, 0, 0.035, 0.34, 0.035);
-        m.box(g, '#6e5236', 0, 0.32, 0, 0.5, 0.03, 0.03);
-        m.box(g, '#9aa3a6', 0, 0.1, 0, 0.42, 0.22, 0.01, 0.8);
-        break;
-      case 'port:b': {
-        // A wicker fish trap, half under water.
-        const trap = m.shape(g, unitCone, '#a5814f', 0, 0.02, 0, 0.18, 0.36, 0.18, 1, 'thatch');
-        trap.rotation.z = Math.PI / 2;
-        trap.position.y = 0.06;
-        break;
-      }
-      case 'farm:pen':
-      case 'pen': {
-        // A fenced pen with a trough.
-        const h = 0.16;
-        for (const [x, z, w, d] of [[0, -0.44, 0.88, 0.03], [0, 0.44, 0.88, 0.03], [-0.44, 0, 0.03, 0.88], [0.44, 0, 0.03, 0.88]]) {
-          m.box(g, '#8a6a48', x, h * 0.45, z, w, 0.025, d, 1, 'bark');
-          m.box(g, '#8a6a48', x, h * 0.85, z, w, 0.025, d, 1, 'bark');
-        }
-        for (const [x, z] of [[-0.44, -0.44], [0.44, -0.44], [0.44, 0.44], [-0.44, 0.44], [0, -0.44], [0, 0.44]]) m.box(g, '#5c4630', x, 0, z, 0.04, h + 0.03, 0.04);
-        m.box(g, '#6e5236', 0.2, 0, 0.25, 0.26, 0.06, 0.1, 1, 'bark');
-        break;
-      }
-      default:
-        return null;
-    }
-    return g;
   }
 
   /** Everyone out and about, where they are now: a ball in their job's colour, whitening with age, the band of their country round it, and what they carry on top. */
@@ -1622,35 +1336,6 @@ const THING_LOOKS: Record<number, { shape: ThingShape; color: string }> = {
 };
 
 type ThingShape = 'log' | 'sheaf' | 'block' | 'sack' | 'loaf' | 'fish' | 'sapling' | 'shoot' | 'young' | 'tall' | 'ripe';
-
-/** Pieces of one colour each, put together into one shape with the colours on its corners: one draw for all of them. */
-class Batch {
-  private readonly parts: THREE.BufferGeometry[] = [];
-  private readonly m = new THREE.Matrix4();
-  private readonly q = new THREE.Quaternion();
-  private readonly c = new THREE.Color();
-
-  /** A copy of `geo` scaled by (sx, sy, sz), turned `turn` about the upright and moved to (x, y, z), all in `color`. */
-  add(geo: THREE.BufferGeometry, color: string, x: number, y: number, z: number, sx: number, sy: number, sz: number, turn = 0): void {
-    const g = geo.clone();
-    this.q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), turn);
-    this.m.compose(new THREE.Vector3(x, y, z), this.q, new THREE.Vector3(sx, sy, sz));
-    g.applyMatrix4(this.m);
-    this.c.set(color);
-    const n = g.getAttribute('position').count;
-    const colors = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) colors.set([this.c.r, this.c.g, this.c.b], i * 3);
-    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    this.parts.push(g);
-  }
-
-  build(): THREE.BufferGeometry | null {
-    if (!this.parts.length) return null;
-    const merged = mergeGeometries(this.parts);
-    for (const g of this.parts) g.dispose();
-    return merged;
-  }
-}
 
 /** Wheat standing on sown fields comes as things of these kinds (CROP_KIND + how far grown: shoots, young, tall, ripe). */
 export const CROP_KIND = 100;
