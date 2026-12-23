@@ -1,5 +1,5 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
-import { decodeOvens, encodeOvens, type Oven, readOvens } from './ovens';
+import { decodeFloors, decodeOvens, encodeOvens, fitted, type Floor, type Oven, readOvens } from './ovens';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { type Unsubscribe, onValue, push, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import { ADMIN_NICK } from './config';
@@ -36,7 +36,7 @@ import {
 } from './stores';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { type Building, decodeZones, encodeZones, isField, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, decodeZones, encodeZones, isField, isPasture, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 30_000;
@@ -972,16 +972,16 @@ export class Game {
       for (const part of OLD_PARTS) changes[`${base}/${part}`] = null;
       for (const key of this.storesOf(hall)?.oldMods ?? []) changes[`${base}/v/${key}`] = null;
     }
-    // So do the ovens of a bakery no longer there.
+    // So do the ovens of a bakery, or what a farm was fitted out with, no longer there.
     const ovens = this.storesOf(hall)?.ovens;
     if (ovens?.size) {
-      const bakeries = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'bakery').map((b) => b.anchor));
+      const bakeries = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'bakery' || b.kind === 'farm').map((b) => b.anchor));
       for (const anchor of ovens.keys()) if (!bakeries.has(anchor)) changes[`${base}/v/a${anchor}`] = null;
     }
-    // And what was picked for a pen no longer there.
+    // And what was picked for the pasture of a farm no longer there.
     const plans = this.herdsOf(hall)?.plans;
     if (plans?.size) {
-      const there = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'pen').map((b) => b.anchor));
+      const there = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'farm').map((b) => b.anchor));
       for (const anchor of plans.keys()) if (!there.has(anchor)) changes[`herds/${hall.uid}/${hall.key}/s/a${anchor}`] = null;
     }
     // Ties of cells to a building no longer there go too, and of cells no longer a field to a farm (or a field to anything else).
@@ -991,7 +991,7 @@ export class Game {
       for (const [cell, anchor] of ties) {
         const k = layout.at[anchor];
         const b = k >= 0 ? layout.buildings[k] : null;
-        if (!b || b.anchor !== anchor || !isWorkplace(b.kind) || isField(grid[cell]) !== (b.kind === 'farm')) changes[`${base}/f/a${cell}`] = null;
+        if (!b || b.anchor !== anchor || !isWorkplace(b.kind) || (isField(grid[cell]) || isPasture(grid[cell])) !== (b.kind === 'farm')) changes[`${base}/f/a${cell}`] = null;
       }
     }
     // And the windows set in one no longer there.
@@ -1088,31 +1088,36 @@ export class Game {
   }
 
   /**
-   * Changes the ovens of one of the player's bakeries (see ovens.ts): `make`
-   * is given those there now and gives those there are to be, or null for no
-   * change. What builders finish meanwhile is kept, since it works on what
-   * the database holds.
+   * Changes the ovens of one of the player's bakeries, or the threshers and
+   * the inner pasture of a farm (see ovens.ts): `make` is given those there
+   * now and gives those there are to be (what it leaves out stays), or null
+   * for no change. What builders finish meanwhile is kept, since it works
+   * on what the database holds.
    */
-  async changeOvens(hall: Hall, b: { anchor: number; w: number; h: number }, make: (ovens: Oven[]) => Oven[] | null): Promise<void> {
-    const user = this.user;
-    if (!user || !this.runs(hall)) throw new Error('Not your town hall');
-    if (!this.ovensReady) throw new Error('Ovens are not available yet');
+  async changeOvens(hall: Hall, b: { anchor: number; w: number; h: number }, make: (ovens: Oven[], floors: Floor[]) => { ovens?: Oven[]; floors?: Floor[] } | null): Promise<void> {
     const cells = b.w * b.h;
-    await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/v/a${b.anchor}`), (text: unknown) => {
-      const next = make(decodeOvens(readOvens(text), cells));
-      return next ? encodeOvens(next, cells) : undefined;
+    await this.changeFitted(hall, b.anchor, (text) => {
+      const [ovens, floors] = [decodeOvens(text, cells), decodeFloors(text, cells)];
+      const next = make(ovens, floors);
+      return next ? encodeOvens(next.ovens ?? ovens, cells, next.floors ?? floors) : undefined;
     });
   }
 
-  /** Builders built the oven on cell `k` of a bakery in one of the player's countries (`built`), or took it apart: stored at once. */
+  private async changeFitted(hall: Hall, anchor: number, make: (text: string | null) => string | null | undefined): Promise<void> {
+    if (!this.user || !this.runs(hall)) throw new Error('Not your town hall');
+    if (!this.ovensReady) throw new Error('Ovens are not available yet');
+    await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/v/a${anchor}`), (text: unknown) => make(readOvens(text)));
+  }
+
+  /** Builders built what was marked on cell `k` of a bakery or a farm in one of the player's countries (`built`), or took it apart: stored at once. */
   async ovenBuilt(hall: Hall, anchor: number, k: number, built: boolean): Promise<void> {
-    const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor && x.kind === 'bakery');
+    const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor && (x.kind === 'bakery' || x.kind === 'farm'));
     if (!b || !this.runs(hall) || !this.ovensReady) return;
+    const cells = b.w * b.h;
     try {
-      await this.changeOvens(hall, b, (ovens) => {
-        const oven = ovens.find((o) => o.k === k);
-        if (oven?.state !== (built ? 'plan' : 'down')) return null;
-        return built ? ovens.map((o) => (o === oven ? { ...o, state: 'built' } : o)) : ovens.filter((o) => o !== oven);
+      await this.changeFitted(hall, anchor, (text) => {
+        const there = [...decodeOvens(text, cells), ...decodeFloors(text, cells)].find((o) => o.k === k);
+        return there?.state === (built ? 'plan' : 'down') ? fitted(text, cells, k) : undefined;
       });
     } catch (error) {
       if (!storedOver(error)) throw error;

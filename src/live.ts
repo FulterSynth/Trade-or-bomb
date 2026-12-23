@@ -34,6 +34,8 @@ export interface LivePerson {
   beast?: number;
   more?: number;
   lead?: number;
+  /** The wild one they are after, running (see Prey in people.ts). */
+  prey?: { x: number; y: number; turn: number; species: number; sx: number; sy: number } | null;
 }
 
 /** What the owner's browser showed at a moment. */
@@ -64,11 +66,13 @@ export function encodeLive(frame: Omit<LiveFrame, 'items'>): string {
   const p: number[] = [];
   for (const w of frame.people) p.push(w.id, q(w.x), q(w.y), w.job, w.load, (w.work ? 1 : 0) + 2 * Math.round(Math.min(1, Math.max(0, w.inside)) * 8));
   const b = frame.people.filter((w) => w.beast || w.lead).flatMap((w) => [w.id, w.beast ?? 0, w.more ?? 0, w.lead ?? 0]);
+  const y = frame.people.flatMap((w) => (w.prey ? [w.id, w.prey.species, q(w.prey.x), q(w.prey.y), Math.round(w.prey.turn * 32), w.prey.sx, w.prey.sy] : []));
   return JSON.stringify({
     t: Math.round(frame.t),
     p,
     // Those with animals (pages from before there were any pass over it).
     ...(b.length ? { b } : {}),
+    ...(y.length ? { y } : {}),
     h: frame.homes.flatMap(([a, w, h, s]) => [a, w, h, share(s)]),
     g: frame.progress.flatMap(([c, s]) => [c, share(s)]),
     w: frame.ways.flatMap(([c, s]) => [c, share(s)]),
@@ -105,6 +109,8 @@ export function decodeLive(text: unknown): LiveFrame | null {
   const m = ints(raw.m ?? [], 3);
   if (!p || !h || !g || !w || !f || !m) return null;
   const herders = new Map(groups(ints(raw.b ?? [], 4) ?? [], 4, (k) => k / 4).map((k) => [(raw.b as number[])[k * 4], (raw.b as number[]).slice(k * 4 + 1, k * 4 + 4)]));
+  const y = ints(raw.y ?? [], 7) ?? [];
+  const prey = new Map(groups(y, 7, (k) => [y[k], { species: y[k + 1], x: y[k + 2] / SCALE, y: y[k + 3] / SCALE, turn: y[k + 4] / 32, sx: y[k + 5], sy: y[k + 6] }] as const));
   const itemsText = typeof raw.i === 'string' ? raw.i : '';
   return {
     t: raw.t,
@@ -117,6 +123,7 @@ export function decodeLive(text: unknown): LiveFrame | null {
       work: (p[k + 5] & 1) === 1,
       inside: (p[k + 5] >> 1) / 8,
       ...(herders.has(p[k]) ? { beast: herders.get(p[k])![0], more: herders.get(p[k])![1], lead: herders.get(p[k])![2] } : {}),
+      ...(prey.has(p[k]) ? { prey: prey.get(p[k]) } : {}),
     })),
     homes: groups(h, 4, (k) => [h[k], h[k + 1], h[k + 2], h[k + 3] / 1000] as [number, number, number, number]),
     progress: groups(g, 2, (k) => [g[k], g[k + 1] / 1000] as [number, number]),

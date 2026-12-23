@@ -84,7 +84,7 @@ export const SHORES = 4;
  * to 3 × 3 cells (WORK_MAX), with their door on any side (a pier: the side
  * made fast to the shore). The anchor (north-west cell) says what it is,
  * whether it is built, and which side its door is on: WORK_ANCHOR + 8 ×
- * (0 mill, 1 bakery, 2 farm, 3 port, 4 sawmill, 5 pen) + 4 × (0 planned, 1 built) + door
+ * (0 mill, 1 bakery, 2 farm, 3 port, 4 sawmill) + 4 × (0 planned, 1 built) + door
  * (0 north, 1 east, 2 south, 3 west). Its other cells say which way its anchor lies: the
  * rest of its top row WORK_PART_W (the anchor is to the west), the rows
  * below WORK_PART_N (it is to the north), so its size reads off the grid
@@ -94,7 +94,7 @@ export const WORK_PART_W = 48;
 export const WORK_PART_N = 49;
 export const WORK_ANCHOR = 50;
 /** Kinds of working buildings of any size, in the order of their anchors. */
-export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill', 'pen'] as const;
+export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill'] as const;
 export type FreeWork = (typeof FREE_WORKS)[number];
 /** Cells across and down a working building of any size takes at most (and 1 at least). */
 export const WORK_MAX = 3;
@@ -106,12 +106,22 @@ export const DOORS = 4;
 export const workAnchor = (kind: FreeWork, built: boolean, door: number) => WORK_ANCHOR + FREE_WORKS.indexOf(kind) * 8 + (built ? 4 : 0) + (((door % DOORS) + DOORS) % DOORS);
 /** Whether a kind is the anchor of a working building of any size. */
 export const isWorkAnchor = (kind: number) => kind >= WORK_ANCHOR && kind < WORK_ANCHOR + 8 * FREE_WORKS.length;
+/**
+ * A farm's pasture outside its walls, a cell each (see pasture.ts): fenced
+ * ground to be, fenced ground, and a feeder to be built and built on it.
+ * They are tied to their farm as fields are.
+ */
+export const PASTURE_PLAN = 90;
+export const PASTURE = 91;
+export const FEEDER_PLAN = 92;
+export const FEEDER = 93;
+export const isPasture = (kind: number) => kind >= PASTURE_PLAN && kind <= FEEDER;
 /** Kinds stored as 'a'-'z'; those after them are capitals, 'A' on, and after 'Z' the characters of EXTRA_CHARS. */
 const LOWER_KINDS = 36;
 const CAPITAL_KINDS = 26;
-const EXTRA_CHARS = "_~+=!#$%&()*,.:;<>?@{}|^`'[]ÀÁÂÃÄÅÆÇ";
+const EXTRA_CHARS = "_~+=!#$%&()*,.:;<>?@{}|^`'[]ÀÁÂÃ";
 /** How many kinds there are: the database takes '0'-'9', 'a'-'z', 'A'-'Z' and the characters of EXTRA_CHARS. */
-export const ZONE_KINDS = WORK_ANCHOR + 8 * FREE_WORKS.length;
+export const ZONE_KINDS = FEEDER + 1;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
 export const FIELD_REACH = 3;
 /** Cells across and down of a sawmill, and of a mill or a bakery. */
@@ -172,7 +182,7 @@ export function treeMask(grid: ZoneGrid | null | undefined): Uint8Array {
   const mask = new Uint8Array(ZONE_CELLS);
   for (let i = 0; i < ZONE_CELLS; i++) {
     const kind = grid[i];
-    if (kind === 0 || kind === RESIDENTIAL || kind === ROAD_PLAN || kind === FIELD || kind === WAREHOUSE) mask[i] = 1;
+    if (kind === 0 || kind === RESIDENTIAL || kind === ROAD_PLAN || kind === FIELD || kind === WAREHOUSE || kind === PASTURE_PLAN) mask[i] = 1;
     else if (kind === FARM_PLAN_WIDE || kind === FARM_PLAN_TALL || kind === SAWMILL_PLAN || kind === MILL_PLAN || kind === BAKERY_PLAN) mask[i] = 1;
     else if (kind === FARM_PART || kind === WORK_PART_W || kind === WORK_PART_N || isWorkAnchor(kind)) {
       const b = layout.at[i] >= 0 ? layout.buildings[layout.at[i]] : null;
@@ -296,9 +306,9 @@ export function roadCount(grid: ZoneGrid | null | undefined): number {
 /** Workshops: a mill grinds wheat into flour, a bakery bakes flour into bread, a port's fishers catch fish (out of nothing brought). */
 export type Workshop = 'mill' | 'bakery' | 'port';
 export const isWorkshop = (kind: string): kind is Workshop => kind === 'mill' || kind === 'bakery' || kind === 'port';
-/** Buildings with slots for workers: farms, sawmills, mills, bakeries, ports and pens for animals (see animals.ts). */
-export type WorkKind = 'farm' | 'sawmill' | 'pen' | Workshop;
-export const isWorkplace = (kind: string): kind is WorkKind => kind === 'farm' || kind === 'sawmill' || kind === 'pen' || isWorkshop(kind);
+/** Buildings with slots for workers: farms, sawmills, mills, bakeries, and ports. */
+export type WorkKind = 'farm' | 'sawmill' | Workshop;
+export const isWorkplace = (kind: string): kind is WorkKind => kind === 'farm' || kind === 'sawmill' || isWorkshop(kind);
 
 /** A building on a hall's grid: a home, a shop (one per commercial cell), a farm, a sawmill, a mill or a bakery. */
 export interface Building {
@@ -972,15 +982,15 @@ export function applyFields(
 }
 
 /**
- * The ties of fields to farms after marking (`before` → `after`): each new
- * field tied to the farm at `anchor`, each field gone untied. A change per
+ * The ties of fields and pastures to farms after marking (`before` → `after`): each new
+ * one tied to the farm at `anchor`, each field gone untied. A change per
  * cell: the farm's north-west cell, or null.
  */
 export function fieldTieChanges(before: ZoneGrid, after: ZoneGrid, anchor: number, ties: FieldTies | null | undefined): Map<number, number | null> {
   const out = new Map<number, number | null>();
   for (let i = 0; i < ZONE_CELLS; i++) {
-    const was = isField(before[i]);
-    const is = isField(after[i]);
+    const was = isField(before[i]) || isPasture(before[i]);
+    const is = isField(after[i]) || isPasture(after[i]);
     if (is && !was) out.set(i, anchor);
     else if (was && !is && ties?.has(i)) out.set(i, null);
   }

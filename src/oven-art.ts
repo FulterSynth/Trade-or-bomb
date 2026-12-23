@@ -5,7 +5,9 @@ import { type Bakery, frontCell, type Oven, ovenBox } from './ovens';
 // off: a block of stone with a round vault, its mouth on the working side.
 // One to be built is an outline with the stones brought so far. Over them, on
 // the canvas drawn every frame: the fire in the mouth of one somebody bakes
-// at, and the green arrow out of the working side.
+// at, and the green arrow out of the working side. A farm's threshers stand
+// the same way: boxes of boards with a drum turning in them, fed and emptied
+// on their working side.
 
 /** An oven to draw: its bakery's north-west corner in device pixels, and how far builders are with it (0–1) and the stones they brought (their kinds), when it is to be built or taken apart. */
 export interface OvenSpot {
@@ -15,7 +17,13 @@ export interface OvenSpot {
   oven: Oven;
   progress: number;
   stones: readonly number[];
+  /** A thresher of a farm. */
+  thresher?: boolean;
 }
+
+/** What each is built of, as its plan shows. */
+const PLAN = { faint: 'rgba(125, 121, 113, 0.18)', body: '#a39e94', line: '#7d7971' };
+const THRESHER_PLAN = { faint: 'rgba(168, 122, 74, 0.2)', body: '#c0925a', line: '#7a5230' };
 
 const DIR = [
   [0, -1],
@@ -52,13 +60,14 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
     const block = new Path2D();
     block.roundRect(x, y, w, h, round);
     if (oven.state === 'plan') {
-      ctx.fillStyle = 'rgba(125, 121, 113, 0.18)';
+      const plan = s.thresher ? THRESHER_PLAN : PLAN;
+      ctx.fillStyle = plan.faint;
       ctx.fill(block);
       if (s.progress > 0) {
         // Going up course by course.
         ctx.save();
         ctx.clip(block);
-        ctx.fillStyle = '#a39e94';
+        ctx.fillStyle = plan.body;
         ctx.fillRect(x, y + h * (1 - s.progress), w, h * s.progress);
         ctx.restore();
       } else {
@@ -66,30 +75,33 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
         drawItems(ctx, [], s.stones.map((kind, n) => ({ x: x + w / 2, y: y + h / 2, kind, angle: 0, size: PILE_SIZE, pile: n })), u, scale);
       }
       ctx.lineWidth = Math.max(1.2 * scale, 0.04 * u);
-      ctx.strokeStyle = '#7d7971';
+      ctx.strokeStyle = plan.line;
       ctx.setLineDash([0.1 * u, 0.07 * u]);
       ctx.stroke(block);
       ctx.setLineDash([]);
       continue;
     }
-    // Its south edge in shadow, the block, and the vault over it.
-    const shade = new Path2D();
-    shade.roundRect(x, y + 0.05 * u, w, h, round);
-    ctx.fillStyle = '#6b675f';
-    ctx.fill(shade);
-    ctx.fillStyle = '#a39e94';
-    ctx.fill(block);
-    ctx.lineWidth = line;
-    ctx.strokeStyle = '#6f6b64';
-    ctx.stroke(block);
-    ctx.beginPath();
-    ctx.ellipse(x + w / 2, y + h / 2, w * 0.34, h * 0.34, 0, 0, Math.PI * 2);
-    ctx.fillStyle = '#bdb8ad';
-    ctx.fill();
-    const mouth = mouthPath(m, oven.side, m.half);
-    ctx.fillStyle = '#3a2a22';
-    ctx.fill(mouth);
-    ctx.stroke(mouth);
+    if (s.thresher) drawThresher(ctx, s, oven, u);
+    else {
+      // Its south edge in shadow, the block, and the vault over it.
+      const shade = new Path2D();
+      shade.roundRect(x, y + 0.05 * u, w, h, round);
+      ctx.fillStyle = '#6b675f';
+      ctx.fill(shade);
+      ctx.fillStyle = '#a39e94';
+      ctx.fill(block);
+      ctx.lineWidth = line;
+      ctx.strokeStyle = '#6f6b64';
+      ctx.stroke(block);
+      ctx.beginPath();
+      ctx.ellipse(x + w / 2, y + h / 2, w * 0.34, h * 0.34, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#bdb8ad';
+      ctx.fill();
+      const mouth = mouthPath(m, oven.side, m.half);
+      ctx.fillStyle = '#3a2a22';
+      ctx.fill(mouth);
+      ctx.stroke(mouth);
+    }
     if (oven.state === 'down') {
       // To be taken apart: crossed out, less and less of it left.
       ctx.fillStyle = `rgba(239, 226, 200, ${0.35 + 0.5 * s.progress})`;
@@ -104,6 +116,98 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
       ctx.stroke();
     }
   }
+}
+
+/** The middle of a thresher's drum and how wide it is, in device pixels from the farm's corner. */
+function drumOf(s: Pick<OvenSpot, 'x' | 'y' | 'bakery'>, oven: Pick<Oven, 'k' | 'side'>, u: number): { x: number; y: number; r: number } {
+  const [bx, by, bw, bh] = ovenBox(s.bakery, oven.k, oven.side);
+  const [dx, dy] = DIR[oven.side];
+  // A little back from the side it is worked on.
+  return { x: s.x + (bx + bw / 2 - dx * bw * 0.12) * u, y: s.y + (by + bh / 2 - dy * bh * 0.12) * u, r: Math.min(bw, bh) * 0.3 * u };
+}
+
+/** The bars of a drum, turned by `turn`. */
+function drawBars(ctx: CanvasRenderingContext2D, d: { x: number; y: number; r: number }, u: number, turn: number): void {
+  ctx.beginPath();
+  for (let n = 0; n < 3; n++) {
+    const a = turn + (n * Math.PI) / 3;
+    ctx.moveTo(d.x - Math.cos(a) * d.r * 0.86, d.y - Math.sin(a) * d.r * 0.86);
+    ctx.lineTo(d.x + Math.cos(a) * d.r * 0.86, d.y + Math.sin(a) * d.r * 0.86);
+  }
+  ctx.lineWidth = Math.max(1, 0.05 * u);
+  ctx.strokeStyle = '#6a4526';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(d.x, d.y, d.r * 0.26, 0, Math.PI * 2);
+  ctx.fillStyle = '#6b7782';
+  ctx.fill();
+}
+
+/** A thresher: a box of boards, its round drum, and the chute on its working side. */
+function drawThresher(ctx: CanvasRenderingContext2D, s: OvenSpot, oven: Oven, u: number): void {
+  const [bx, by, bw, bh] = ovenBox(s.bakery, oven.k, oven.side);
+  const [x, y, w, h] = [s.x + bx * u, s.y + by * u, bw * u, bh * u];
+  const block = new Path2D();
+  block.roundRect(x, y, w, h, 0.05 * u);
+  const shade = new Path2D();
+  shade.roundRect(x, y + 0.05 * u, w, h, 0.05 * u);
+  ctx.fillStyle = '#6a4526';
+  ctx.fill(shade);
+  ctx.fillStyle = '#c0925a';
+  ctx.fill(block);
+  ctx.beginPath();
+  for (const t of [0.25, 0.5, 0.75]) {
+    if (oven.side % 2) ctx.moveTo(x, y + t * h), ctx.lineTo(x + w, y + t * h);
+    else ctx.moveTo(x + t * w, y), ctx.lineTo(x + t * w, y + h);
+  }
+  ctx.lineWidth = Math.max(1, 0.018 * u);
+  ctx.strokeStyle = 'rgba(90, 56, 26, 0.45)';
+  ctx.stroke();
+  ctx.lineWidth = Math.max(1, 0.03 * u);
+  ctx.strokeStyle = '#6a4526';
+  ctx.stroke(block);
+  const d = drumOf(s, oven, u);
+  ctx.beginPath();
+  ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+  ctx.fillStyle = '#e2c08a';
+  ctx.fill();
+  ctx.stroke();
+  drawBars(ctx, d, u, 0.3);
+  // The chute.
+  const m = mouthOf(s, oven.k, oven.side, u);
+  const [dx, dy] = DIR[oven.side];
+  const deep = 0.09 * u;
+  const half = 0.19 * u;
+  ctx.fillStyle = '#4a2f1a';
+  if (dx) ctx.fillRect(dx > 0 ? m.x - deep : m.x, m.y - half, deep, 2 * half);
+  else ctx.fillRect(m.x - half, dy > 0 ? m.y - deep : m.y, 2 * half, deep);
+}
+
+/** How many steps the drum of a thresher at work turns in before it looks the same again, and which it is at after `t` seconds. */
+const DRUM_STEPS = 12;
+export const drumStep = (k: number, t: number) => Math.floor((t * 9 + k * 5) % DRUM_STEPS);
+
+/** A thresher at work: its drum turned to one of its steps, and chaff flying out of the chute. */
+export function drawThreshing(ctx: CanvasRenderingContext2D, s: Pick<OvenSpot, 'x' | 'y' | 'bakery'>, oven: Pick<Oven, 'k' | 'side'>, u: number, step: number): void {
+  const d = drumOf(s, oven, u);
+  ctx.beginPath();
+  ctx.arc(d.x, d.y, d.r * 0.92, 0, Math.PI * 2);
+  ctx.fillStyle = '#e2c08a';
+  ctx.fill();
+  const share = step / DRUM_STEPS;
+  drawBars(ctx, d, u, (share * Math.PI) / 3);
+  const m = mouthOf(s, oven.k, oven.side, u);
+  const [dx, dy] = DIR[oven.side];
+  ctx.fillStyle = '#f0dc8c';
+  ctx.beginPath();
+  for (let n = 0; n < 5; n++) {
+    const out = ((share + n / 5) % 1) * 0.2 * u;
+    const aside = (((n * 37) % 11) / 11 - 0.45) * 0.36 * u;
+    const [px, py] = [m.x + dx * out - dy * aside, m.y + dy * out + dx * aside];
+    ctx.moveTo(px + 0.022 * u, py);
+    ctx.arc(px, py, 0.022 * u, 0, Math.PI * 2);
+  }
+  ctx.fill();
 }
 
 /** How high the fire of the oven on cell `k` burns at `t` (seconds), flickering: 0.7 to 1. */

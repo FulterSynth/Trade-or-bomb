@@ -1,8 +1,9 @@
+import { drawFloors, EARTH, type FloorSpot } from './animal-art';
 import { drawOvens, type OvenSpot } from './oven-art';
 import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, TABLE_RADIUS, workBox } from './buildings';
 import { hexToRgb } from './colors';
 import { HEALTH, shownHealth } from './folk';
-import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, MEAT, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
+import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, GRAIN, MEAT, STRAW, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -1219,6 +1220,13 @@ export interface FarmSpot {
   door?: number;
   /** Where along that side the door is, in half cells (see doorAlong); none, in the middle. */
   doorPos?: number;
+  /** Its roof is off whatever the others' are. */
+  open?: boolean;
+  /** Its threshers and the pasture inside it, shown with its roof off (see oven-art.ts and animal-art.ts). */
+  ovens?: OvenSpot[];
+  floors?: FloorSpot[];
+  /** Where its walls are open onto the pasture outside: the cell inside and the side of it. */
+  gaps?: readonly { k: number; side: number }[];
 }
 
 /**
@@ -1427,6 +1435,7 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
     const along = f.door !== undefined ? doorAlong(f.w, f.h, side, f.doorPos) * u : (side % 2 ? f.h : f.w) * u * 0.5;
     const at = side % 2 ? f.y + along : f.x + along;
     let door: [string, string] | null = null;
+    const bare = open || f.open === true;
     const barn = () => {
       const st = styleOfMaterial(f.material);
       if (st) southWall(ctx, x, y, w, d, st, u);
@@ -1440,7 +1449,7 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
         return;
       }
       const wide = w >= d;
-      if (open) {
+      if (bare) {
         const wall = 0.06 * u;
         ctx.fillStyle = st?.wall ?? '#9c4a3a';
         ctx.fillRect(x, y, w, d);
@@ -1448,7 +1457,16 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
         ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
         const [ox, oy, ow, oh] = doorRect(x, y, w, d, side, u, wall + 2, -wall - 1, at);
         ctx.fillRect(ox, oy, ow, oh);
-        // Empty inside until its threshing floors and pens are built.
+        // Empty inside but for what its player has built there.
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
+        ctx.clip();
+        if (f.floors?.length) drawFloors(ctx, f.floors, u, scale);
+        ctx.restore();
+        ctx.fillStyle = EARTH;
+        for (const gap of f.gaps ?? []) ctx.fillRect(...gapRect(f, gap, x, y, w, d, u, wall + 2, 0.12 * u));
+        if (f.ovens?.length) drawOvens(ctx, f.ovens, u, scale);
         return;
       }
       if (st) {
@@ -1492,8 +1510,27 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
       door = ['#8f3a2e', '#f4efe6'];
     };
     barn();
+    if (!far && !bare) {
+      // The openings its animals go in and out by.
+      ctx.fillStyle = '#3d2417';
+      for (const gap of f.gaps ?? []) ctx.fillRect(...gapRect(f, gap, x, y, w, d, u, 0.05 * u, 0.09 * u));
+    }
     if (door) barnDoor(ctx, doorRect(x, y, w, d, side, u, undefined, undefined, at), side, door[0], door[1], u);
   }
+}
+
+/** An opening in the wall of a farm at (x, y), w × d, by one of its cells: `depth` into it and `out` past it. */
+function gapRect(f: FarmSpot, gap: { k: number; side: number }, x: number, y: number, w: number, d: number, u: number, depth: number, out: number): [number, number, number, number] {
+  // On past the cell's edge where the next one's wall is open too.
+  const next = (step: number) => f.gaps?.some((g) => g.side === gap.side && g.k === gap.k + step * (gap.side % 2 ? f.w : 1) && (gap.side % 2 || Math.floor(g.k / f.w) === Math.floor(gap.k / f.w)));
+  const from = next(-1) ? 0 : 0.16 * u;
+  const cx = f.x + (gap.k % f.w) * u + from;
+  const cy = f.y + Math.floor(gap.k / f.w) * u + from;
+  const long = u - from - (next(1) ? 0 : 0.16 * u);
+  if (gap.side === 0) return [cx, y - out, long, depth + out];
+  if (gap.side === 1) return [x + w - depth, cy, depth + out, long];
+  if (gap.side === 3) return [x - out, cy, depth + out, long];
+  return [cx, y + d - depth, long, depth + out];
 }
 
 /** A barn door 0.36 cells wide on side `side` of the barn at (x, y), w × d: `depth` deep (0.1 cells by default), `shift` out from the wall. */
@@ -2640,7 +2677,10 @@ const BAKED_POTATO_LOOK = { fill: '#8c5a2c', edge: '#4f3015', detail: '#f3d27a' 
 /** A joint of meat on its bone: red with a paler streak of fat; roasted: brown and shiny. */
 const MEAT_LOOK = { fill: '#c9524c', edge: '#7e2a2a', detail: '#f3e8d8' };
 const BAKED_MEAT_LOOK = { fill: '#9a5428', edge: '#5a2d12', detail: '#f3e8d8' };
-const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK, BAKED_FISH_LOOK, POTATO_LOOK, BAKED_POTATO_LOOK, MEAT_LOOK, BAKED_MEAT_LOOK];
+/** A sack of grain: sacking the colour of ripe wheat, tied at the neck; a bundle of straw: a pale yellow block with two bands round it. */
+const GRAIN_LOOK = { fill: '#dba94f', edge: '#7f5a1f', detail: '#8f6a2c' };
+const STRAW_LOOK = { fill: '#f0dc8c', edge: '#a3853a', detail: '#c0793a' };
+const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK, BAKED_FISH_LOOK, POTATO_LOOK, BAKED_POTATO_LOOK, MEAT_LOOK, BAKED_MEAT_LOOK, GRAIN_LOOK, STRAW_LOOK];
 /** Which of LOOKS a kind of thing has. */
 const lookIndex = (kind: number) =>
   kind === SEED
@@ -2677,7 +2717,11 @@ const lookIndex = (kind: number) =>
                                   ? 16
                                   : kind === BAKED_MEAT
                                     ? 17
-                                    : 0;
+                                    : kind === GRAIN
+                                      ? 18
+                                      : kind === STRAW
+                                        ? 19
+                                        : 0;
 const lookOf = (kind: number) => LOOKS[lookIndex(kind)];
 
 /** A block of stone: `w` long and `h` wide with its corners knocked off, its middle at (x, y), turned by `angle`. */
@@ -2704,6 +2748,13 @@ function block(path: Path2D, x: number, y: number, angle: number, w: number, h: 
     else path.moveTo(px, py);
   });
   path.closePath();
+}
+
+/** A bundle of straw lying along (ux, uy), its two bands to `bands`; `sz` is a cell, for one 0.25 cells long. */
+function bundle(body: Path2D, bands: Path2D, x: number, y: number, ux: number, uy: number, sz: number): void {
+  const angle = Math.atan2(uy, ux);
+  block(body, x, y, angle, 0.25 * sz, 0.14 * sz);
+  for (const off of [-0.055, 0.055]) block(bands, x + ux * off * sz, y + uy * off * sz, angle, 0.022 * sz, 0.14 * sz);
 }
 
 /** A rod `len` long and `wide` across, rounded at both ends, its middle at (x, y), lying along (ux, uy). */
@@ -3003,6 +3054,8 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
     else if (it.kind === BAKED_POTATO) potato(bodies[15], details[15], it.x, it.y, ux, uy, sz, true);
     else if (it.kind === MEAT) joint(bodies[16], details[16], it.x, it.y, ux, uy, sz);
     else if (it.kind === BAKED_MEAT) joint(bodies[17], details[17], it.x, it.y, ux, uy, sz);
+    else if (it.kind === GRAIN) sack(bodies[18], details[18], it.x, it.y, it.angle, sz);
+    else if (it.kind === STRAW) bundle(bodies[19], details[19], it.x, it.y, ux, uy, sz);
     else if (isStone(it.kind)) {
       // A block of stone (or sandstone), its top lit whichever way it lies.
       const k = lookIndex(it.kind);
@@ -3042,7 +3095,7 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
     }
     ctx.fillStyle = look.detail;
     ctx.fill(details[k]);
-    if (k === 9 || k === 12 || k === 13 || k >= 16) ctx.stroke(details[k]);
+    if (k === 9 || k === 12 || k === 13 || (k >= 16 && k < 19)) ctx.stroke(details[k]);
   });
 }
 
@@ -3075,6 +3128,8 @@ const PILE_FITS: readonly { upright: number; across: number; length: number; siz
   { upright: Math.PI / 2, across: 0.13, length: 0.17 }, // baked potato
   { upright: Math.PI / 2, across: 0.13, length: 0.24, size: 0.9 }, // meat
   { upright: Math.PI / 2, across: 0.13, length: 0.24, size: 0.9 }, // roast meat
+  { upright: Math.PI / 2, across: 0.14, length: 0.22 }, // grain
+  { upright: Math.PI / 2, across: 0.14, length: 0.25 }, // straw
 ];
 
 /** A working building's workers on screen: the middle of its top edge, the workers there now and those wanted, and whether its work waits. */
@@ -3407,7 +3462,7 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
   const potatoEyes = new Path2D();
   const bakedPotatoes = new Path2D();
   const potatoSplits = new Path2D();
-  const meats = [MEAT_LOOK, BAKED_MEAT_LOOK].map((look) => ({ look, body: new Path2D(), bone: new Path2D() }));
+  const meats = [MEAT_LOOK, BAKED_MEAT_LOOK, GRAIN_LOOK, STRAW_LOOK].map((look) => ({ look, body: new Path2D(), bone: new Path2D() }));
   for (const p of people) {
     const s = r * p.size;
     const y = p.y - liftOf(p, s, time);
@@ -3437,7 +3492,9 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
     else if (p.load === MEAT || p.load === BAKED_MEAT) {
       const { body, bone } = meats[p.load === MEAT ? 0 : 1];
       joint(body, bone, p.x + 0.4 * s, y - 1.0 * s, 1, -0.2, 11 * s);
-    } else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
+    } else if (p.load === GRAIN) sack(meats[2].body, meats[2].bone, p.x + 0.4 * s, y - 1.0 * s, -0.3, 11 * s);
+    else if (p.load === STRAW) bundle(meats[3].body, meats[3].bone, p.x + 0.1 * s, y - 1.0 * s, 1, -0.1, 11 * s);
+    else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
   }
   ctx.lineWidth = Math.max(1, r * 0.25);
   ctx.strokeStyle = '#7a5a2e';

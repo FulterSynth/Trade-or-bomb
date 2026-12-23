@@ -1,8 +1,8 @@
 import { CAMEL, COW, DONKEY_LOOK, GOAT, HORSE, LLAMA, MUSKOX, REINDEER, SHEEP, YAK_LOOK } from './animals';
-import { doorRect, drawThings, roundRect } from './art';
-import { doorAlong, workBox } from './buildings';
+import { drawItems, drawThings, roundRect, type ThingSpot } from './art';
+import type { Floor } from './ovens';
 
-// Animals and their pens, seen from above as everything on the map is:
+// Animals and their pasture, seen from above as everything on the map is:
 // simple shapes with a darker outline. Every animal is painted round (0, 0)
 // looking along +x and turned the way it goes. The plain canvas and the
 // pictures the graphics chip draws (see sprites.ts) are both painted here.
@@ -155,20 +155,25 @@ export function paintPack(ctx: CanvasRenderingContext2D, kind: number, n: number
   drawThings(ctx, list, u, false);
 }
 
-/** A pen on screen: its north-west corner in device pixels; `progress` while it is being built (0–1), or -1 once it stands. */
-export interface PenSpot {
+/** One of a pasture's cells on screen: its corner in device pixels, and what it is. */
+export interface PastureSpot {
   x: number;
   y: number;
-  w: number;
-  h: number;
+  feeder: boolean;
+  /** Still to be fenced off, or its feeder to be built: how far builders are with it (0–1); -1 when it stands. */
   progress: number;
-  /** What it is built of (see looks.ts); 0 the usual logs. */
+  /** Whether what stands there is only planned (else, with progress, a feeder is being built on ground that is fenced already). */
+  planned: boolean;
+  /** What goes along its north, east, south and west side: nothing (the pasture goes on), the fence, the fence with a gate in it, or the farm's wall. */
+  sides: readonly PastureSide[];
+  /** Whether the pasture (or its farm) is past its north-east, south-east, south-west and north-west corner. */
+  corners: readonly boolean[];
+  /** What the farm it is part of is built of (see looks.ts); 0 the usual logs. */
   material: number;
-  door?: number;
-  doorPos?: number;
 }
+export type PastureSide = '' | 'fence' | 'gate' | 'wall';
 
-const EARTH = '#cdb583';
+export const EARTH = '#cdb583';
 /** A fence by what it is built of (see looks.ts): its rails, their edges, and its posts; the first where nothing was picked. */
 const FENCES = [
   { rail: '#a87a4a', edge: '#6a4526', post: '#8a5f38' },
@@ -179,76 +184,201 @@ const FENCES = [
   { rail: '#d9bb88', edge: '#7c5d34', post: '#c79f63' },
 ];
 
-/** Pens: trodden earth with a rail fence round it and a gap where the gate is, open to the sky and empty but for its animals. */
-export function drawPens(ctx: CanvasRenderingContext2D, pens: readonly PenSpot[], cell: number, scale: number): void {
-  const u = cell;
-  for (const p of pens) {
-    const b = workBox(p.w, p.h);
-    const fence = FENCES[p.material] ?? FENCES[0];
-    const x = p.x + b.x * u;
-    const y = p.y + b.y * u;
-    const w = b.w * u;
-    const d = b.h * u;
-    if (p.progress >= 0) {
+/** How far the fence stands in from the edge of its cells, and half the gate (cells). */
+const INSET = 0.08;
+const GATE = 0.24;
+
+/**
+ * Pasture outside a farm's walls: trodden earth with a rail fence round it
+ * and a gap where the gate is, open to the sky; its feeders are frames of
+ * boards on the ground (what is in them is drawn over that, as anywhere).
+ */
+export function drawPastures(ctx: CanvasRenderingContext2D, spots: readonly PastureSpot[], u: number, scale: number): void {
+  const near = u >= 10 * scale;
+  const runs = new Map<number, [number, number, number, number][]>();
+  for (const p of spots) {
+    if (p.planned) {
       if (p.progress > 0) {
         ctx.globalAlpha = 0.6;
         ctx.fillStyle = EARTH;
-        ctx.fillRect(x, y + d * (1 - p.progress), w, d * p.progress);
+        ctx.fillRect(p.x, p.y + u * (1 - p.progress), u, u * p.progress);
         ctx.globalAlpha = 1;
       }
       ctx.lineWidth = Math.max(scale, 0.05 * u);
-      ctx.strokeStyle = fence.edge;
+      ctx.strokeStyle = (FENCES[p.material] ?? FENCES[0]).edge;
       ctx.setLineDash([0.1 * u, 0.07 * u]);
-      ctx.strokeRect(x, y, w, d);
+      ctx.strokeRect(p.x + INSET * u, p.y + INSET * u, (1 - 2 * INSET) * u, (1 - 2 * INSET) * u);
       ctx.setLineDash([]);
-      if (cell >= 10 * scale && p.progress > 0) {
-        ctx.fillStyle = 'rgba(40, 50, 60, 0.25)';
-        ctx.fillRect(x, p.y + 0.03 * u, w, 0.07 * u);
-        ctx.fillStyle = '#45a85a';
-        ctx.fillRect(x, p.y + 0.03 * u, w * p.progress, 0.07 * u);
-      }
+      if (near && p.progress > 0) progressBar(ctx, p.x + INSET * u, p.y + 0.03 * u, (1 - 2 * INSET) * u, u, p.progress);
       continue;
     }
+    // The ground, up to the fence, and on where the pasture goes on.
+    const [n, e, s, w] = p.sides.map((side) => (side === 'fence' || side === 'gate' ? INSET * u : 0));
     ctx.fillStyle = EARTH;
-    ctx.fillRect(x, y, w, d);
-    const side = p.door ?? 2;
-    const along = doorAlong(p.w, p.h, side, p.doorPos) * u;
-    const [gx, gy, gw, gh] = doorRect(x, y, w, d, side, u, 0, 0, side % 2 ? p.y + along : p.x + along);
-    // The fence as it goes round, its gate's gap left out.
-    const corners: [number, number][] = [[x, y], [x + w, y], [x + w, y + d], [x, y + d]];
-    const runs: [number, number, number, number][] = [];
-    for (let k = 0; k < 4; k++) {
-      const [ax, ay] = corners[k];
-      const [bx, by] = corners[(k + 1) % 4];
-      if (k !== side) {
-        runs.push([ax, ay, bx, by]);
-        continue;
-      }
-      const from: [number, number] = [k % 2 ? ax : gx, k % 2 ? gy : ay];
-      const to: [number, number] = [k % 2 ? ax : gx + gw, k % 2 ? gy + gh : ay];
-      const [first, last] = k < 2 ? [from, to] : [to, from];
-      runs.push([ax, ay, ...first], [...last, bx, by]);
+    ctx.fillRect(p.x + w - 0.5, p.y + n - 0.5, u - w - e + 1, u - n - s + 1);
+    // Up to the farm's wall, which stands a little in from its cells' edges.
+    p.sides.forEach((side, k) => {
+      if (side !== 'wall') return;
+      const by = 0.12 * u;
+      if (k % 2) ctx.fillRect(k === 1 ? p.x + u - 1 : p.x - by, p.y + n, by + 1, u - n - s);
+      else ctx.fillRect(p.x + w, k === 2 ? p.y + u - 1 : p.y - by, u - w - e, by + 1);
+    });
+    if (p.sides.includes('gate')) {
+      const side = p.sides.indexOf('gate');
+      const mid = 0.5 * u;
+      if (side % 2) ctx.fillRect(side === 1 ? p.x + u - e : p.x, p.y + mid - GATE * u, INSET * u, 2 * GATE * u);
+      else ctx.fillRect(p.x + mid - GATE * u, side === 2 ? p.y + u - s : p.y, 2 * GATE * u, INSET * u);
     }
-    const rails = new Path2D();
-    for (const [ax, ay, bx, by] of runs) rails.moveTo(ax, ay), rails.lineTo(bx, by);
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = fence.edge;
-    ctx.lineWidth = Math.max(1.5 * scale, 0.075 * u);
-    ctx.stroke(rails);
-    ctx.strokeStyle = fence.rail;
-    ctx.lineWidth = Math.max(scale, 0.045 * u);
-    ctx.stroke(rails);
-    ctx.lineCap = 'butt';
-    if (cell < 10 * scale) continue;
-    const posts = new Path2D();
-    for (const [ax, ay, bx, by] of runs) {
-      const n = Math.max(1, Math.round(Math.hypot(bx - ax, by - ay) / (0.4 * u)));
-      for (let k = 0; k <= n; k++) roundRect(posts, ax + ((bx - ax) * k) / n - 0.045 * u, ay + ((by - ay) * k) / n - 0.045 * u, 0.09 * u, 0.09 * u, 0.02 * u);
+    if (near) {
+      // Trodden here and there.
+      ctx.fillStyle = 'rgba(120, 88, 44, 0.16)';
+      ctx.beginPath();
+      for (const [fx, fy, r] of [[0.28, 0.34, 0.1], [0.7, 0.62, 0.13], [0.42, 0.8, 0.07]]) ctx.ellipse(p.x + fx * u, p.y + fy * u, r * u, r * 0.62 * u, 0, 0, Math.PI * 2), ctx.closePath();
+      ctx.fill();
     }
-    ctx.fillStyle = fence.post;
-    ctx.strokeStyle = fence.edge;
-    ctx.lineWidth = Math.max(1, 0.018 * u);
-    ctx.fill(posts);
-    ctx.stroke(posts);
+    if (p.feeder || p.progress >= 0) drawFeeder(ctx, p.x, p.y, u, scale, p.feeder ? -1 : p.progress);
+    // Its part of the fence.
+    const list = runs.get(p.material) ?? [];
+    runs.set(p.material, list);
+    p.sides.forEach((side, k) => {
+      if (side !== 'fence' && side !== 'gate') return;
+      // Along the side clockwise: how far it goes at its start and its end, as the fence turns in, goes straight on, or turns out there.
+      const end = (next: PastureSide, corner: boolean) => (next === 'fence' || next === 'gate' ? INSET : next === 'wall' ? -INSET : corner ? -INSET : 0);
+      const from = end(p.sides[(k + 3) % 4], p.corners[(k + 3) % 4]);
+      const to = 1 - end(p.sides[(k + 1) % 4], p.corners[k]);
+      const at = (t: number): [number, number] => {
+        const [fx, fy] = k === 0 ? [t, INSET] : k === 1 ? [1 - INSET, t] : k === 2 ? [1 - t, 1 - INSET] : [INSET, 1 - t];
+        return [p.x + fx * u, p.y + fy * u];
+      };
+      if (side === 'fence') list.push([...at(from), ...at(to)]);
+      else list.push([...at(from), ...at(0.5 - GATE)], [...at(0.5 + GATE), ...at(to)]);
+    });
   }
+  for (const [material, list] of runs) drawFence(ctx, list, FENCES[material] ?? FENCES[0], u, scale);
+}
+
+/** How far builders are, over the thing they build. */
+function progressBar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, u: number, share: number): void {
+  ctx.fillStyle = 'rgba(40, 50, 60, 0.25)';
+  ctx.fillRect(x, y, w, 0.07 * u);
+  ctx.fillStyle = '#45a85a';
+  ctx.fillRect(x, y, w * share, 0.07 * u);
+}
+
+/** Rails along lines, with posts in them close up. */
+function drawFence(ctx: CanvasRenderingContext2D, runs: readonly (readonly [number, number, number, number])[], fence: (typeof FENCES)[number], u: number, scale: number): void {
+  const rails = new Path2D();
+  for (const [ax, ay, bx, by] of runs) rails.moveTo(ax, ay), rails.lineTo(bx, by);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = fence.edge;
+  ctx.lineWidth = Math.max(1.5 * scale, 0.075 * u);
+  ctx.stroke(rails);
+  ctx.strokeStyle = fence.rail;
+  ctx.lineWidth = Math.max(scale, 0.045 * u);
+  ctx.stroke(rails);
+  ctx.lineCap = 'butt';
+  if (u < 10 * scale) return;
+  const posts = new Path2D();
+  for (const [ax, ay, bx, by] of runs) {
+    const n = Math.max(1, Math.round(Math.hypot(bx - ax, by - ay) / (0.4 * u)));
+    for (let k = 0; k <= n; k++) roundRect(posts, ax + ((bx - ax) * k) / n - 0.045 * u, ay + ((by - ay) * k) / n - 0.045 * u, 0.09 * u, 0.09 * u, 0.02 * u);
+  }
+  ctx.fillStyle = fence.post;
+  ctx.strokeStyle = fence.edge;
+  ctx.lineWidth = Math.max(1, 0.018 * u);
+  ctx.fill(posts);
+  ctx.stroke(posts);
+}
+
+/** A feeder on its cell: a low frame of boards; `progress`: being built (0–1), -1 when it stands. */
+export function drawFeeder(ctx: CanvasRenderingContext2D, x: number, y: number, u: number, scale: number, progress = -1): void {
+  const at = 0.05 * u;
+  const size = u - 2 * at;
+  const box = new Path2D();
+  roundRect(box, x + at, y + at, size, size, 0.05 * u);
+  if (progress >= 0) {
+    ctx.save();
+    ctx.clip(box);
+    ctx.fillStyle = 'rgba(154, 106, 60, 0.6)';
+    ctx.fillRect(x, y + at + size * (1 - progress), u, size * progress);
+    ctx.restore();
+    ctx.lineWidth = Math.max(scale, 0.05 * u);
+    ctx.strokeStyle = '#6a4526';
+    ctx.setLineDash([0.1 * u, 0.07 * u]);
+    ctx.stroke(box);
+    ctx.setLineDash([]);
+    return;
+  }
+  ctx.fillStyle = '#6a4526';
+  ctx.fillRect(x + at, y + at + 0.04 * u, size, size);
+  ctx.fillStyle = '#a87a4a';
+  ctx.fill(box);
+  ctx.lineWidth = Math.max(1, 0.025 * u);
+  ctx.strokeStyle = '#6a4526';
+  ctx.stroke(box);
+  const board = 0.07 * u;
+  ctx.fillStyle = '#7d5632';
+  ctx.fillRect(x + at + board, y + at + board, size - 2 * board, size - 2 * board);
+  if (u < 14 * scale) return;
+  // The boards of its floor.
+  ctx.beginPath();
+  for (const t of [0.35, 0.65]) ctx.moveTo(x + at + board, y + t * u), ctx.lineTo(x + u - at - board, y + t * u);
+  ctx.strokeStyle = 'rgba(60, 36, 16, 0.45)';
+  ctx.stroke();
+}
+
+/** Ground being cleared: crossed out, less and less of what is there left. */
+function crossOut(ctx: CanvasRenderingContext2D, x: number, y: number, u: number, scale: number, share: number): void {
+  ctx.fillStyle = `rgba(239, 226, 200, ${0.25 + 0.5 * share})`;
+  ctx.fillRect(x + 0.05 * u, y + 0.05 * u, 0.9 * u, 0.9 * u);
+  ctx.beginPath();
+  ctx.moveTo(x + 0.2 * u, y + 0.2 * u);
+  ctx.lineTo(x + 0.8 * u, y + 0.8 * u);
+  ctx.moveTo(x + 0.8 * u, y + 0.2 * u);
+  ctx.lineTo(x + 0.2 * u, y + 0.8 * u);
+  ctx.lineWidth = Math.max(1.5 * scale, 0.05 * u);
+  ctx.strokeStyle = '#c0483a';
+  ctx.stroke();
+}
+
+/** A cell of pasture inside a farm, seen with its roof off; the things in its feeder and those brought to build it with. */
+export interface FloorSpot {
+  x: number;
+  y: number;
+  floor: Floor;
+  progress: number;
+  things: readonly ThingSpot[];
+  /** Its sides, north, east, south, west: where the fence is ('' the pasture goes on, or a wall is there anyway). */
+  fence: readonly boolean[];
+}
+
+/** Pasture inside a farm: straw and earth on the floor, with a low rail to the rest of the farm. */
+export function drawFloors(ctx: CanvasRenderingContext2D, spots: readonly FloorSpot[], u: number, scale: number): void {
+  const runs: [number, number, number, number][] = [];
+  for (const { x, y, floor, progress, things, fence } of spots) {
+    if (!floor.feeder && floor.state === 'plan') {
+      if (progress > 0) {
+        ctx.globalAlpha = 0.6;
+        ctx.fillStyle = EARTH;
+        ctx.fillRect(x, y + u * (1 - progress), u, u * progress);
+        ctx.globalAlpha = 1;
+      }
+      ctx.lineWidth = Math.max(1.2 * scale, 0.04 * u);
+      ctx.strokeStyle = '#6a4526';
+      ctx.setLineDash([0.1 * u, 0.07 * u]);
+      ctx.strokeRect(x + 0.1 * u, y + 0.1 * u, 0.8 * u, 0.8 * u);
+      ctx.setLineDash([]);
+    } else {
+      const deep = 0.02 * u;
+      ctx.fillStyle = EARTH;
+      ctx.fillRect(x + (fence[3] ? deep : 0) - 0.5, y + (fence[0] ? deep : 0) - 0.5, u + 1, u + 1);
+      if (floor.feeder) drawFeeder(ctx, x, y, u, scale, floor.state === 'plan' ? progress : -1);
+      if (floor.state === 'down') crossOut(ctx, x, y, u, scale, progress);
+      fence.forEach((on, k) => {
+        if (on) runs.push([x + (k === 1 ? u : 0), y + (k === 2 ? u : 0), x + (k === 3 ? 0 : u), y + (k === 0 ? 0 : u)]);
+      });
+    }
+    if (things.length) drawItems(ctx, [], things.slice(), u, scale);
+  }
+  if (runs.length) drawFence(ctx, runs, FENCES[0], u, scale);
 }

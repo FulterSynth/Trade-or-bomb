@@ -47,9 +47,8 @@ import { decodeLive, encodeLive } from '../src/live';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
-import { costOf } from '../src/sites';
 import { NO_STORES, type StoreData } from '../src/stores';
-import { applyWork, decodeZones, encodeZones, layoutOf, WAREHOUSE, type ZoneGrid, zoneIndex } from '../src/zones';
+import { applyWork, FEEDER, layoutOf, PASTURE, WAREHOUSE, workAnchor, type ZoneGrid, zoneIndex } from '../src/zones';
 
 // Animals: wild herds, pens, herders, meat, and carriers with an animal.
 
@@ -67,11 +66,18 @@ function hallNear(species: number): { key: string; col: number; row: number } {
 const COWS = hallNear(COW);
 const HORSES = hallNear(HORSE);
 
-function penAt(hall: { col: number; row: number }, w = 2, h = 2, door = 2): { zones: ZoneGrid; anchor: number } {
+/**
+ * A farm 2 × 2 with pasture by its east wall: cells from the hall, those in
+ * `feeders` with a feeder; `inside` is what its own cells hold (see
+ * ovens.ts).
+ */
+function penAt(hall: { col: number; row: number }, outside: [number, number][] = [[5, 3], [6, 3], [5, 4], [6, 4]], feeders: [number, number][] = [[6, 4]], inside?: string): { zones: ZoneGrid; anchor: number; ovens: Map<number, string> } {
   const anchor = zoneIndex(hall, hall.col + 3, hall.row + 3);
-  const zones = applyWork(null, hall, hall.col + 3, hall.row + 3, w, h, door, FLAT, 'pen')!;
-  zones[anchor] += 4;
-  return { zones, anchor };
+  const zones = applyWork(null, hall, hall.col + 3, hall.row + 3, 2, 2, 2, FLAT, 'farm')!;
+  zones[anchor] = workAnchor('farm', true, 2);
+  for (const [dc, dr] of outside) zones[cellIndex(dc, dr)] = PASTURE;
+  for (const [dc, dr] of feeders) zones[cellIndex(dc, dr)] = FEEDER;
+  return { zones, anchor, ovens: new Map(inside ? [[anchor, inside]] : []) };
 }
 
 function lying(...what: [number, number, number, number][]): Items {
@@ -80,9 +86,9 @@ function lying(...what: [number, number, number, number][]): Items {
   return items;
 }
 
-/** A town whose browser runs it, with a pen. */
-function run(hall: { key: string; col: number; row: number }, o: { plan?: PenPlan; pen?: Pen; items?: Items; staff?: number; jobs?: TownData['jobs']; zones?: ZoneGrid; caught?: Caught[] }) {
-  const made = penAt(hall);
+/** A town whose browser runs it, with a farm and its pasture. */
+function run(hall: { key: string; col: number; row: number }, o: { plan?: PenPlan; pen?: Pen; items?: Items; staff?: number; jobs?: TownData['jobs']; zones?: ZoneGrid; caught?: Caught[]; made?: ReturnType<typeof penAt>; fast?: boolean }) {
+  const made = o.made ?? penAt(hall);
   const zones = o.zones ?? made.zones;
   const { anchor } = made;
   const first: Herds = { pens: new Map(o.pen ? [[anchor, o.pen]] : []), caught: o.caught ?? [] };
@@ -94,7 +100,7 @@ function run(hall: { key: string; col: number; row: number }, o: { plan?: PenPla
     staff: new Map([[anchor, o.staff ?? 1]]),
     items: state.items,
     mixed: true,
-    stores: { ...NO_STORES } as StoreData,
+    stores: { ...NO_STORES, ovens: made.ovens } as StoreData,
     herds: { plans: new Map(o.plan ? [[anchor, o.plan]] : []), state: first },
   });
   const town = new Town(hall, true, FLAT, () => {}, undefined, { onItems: (next) => void (state.items = next.slice()), onHerds: (text) => void (state.herds = text) });
@@ -169,21 +175,12 @@ describe('wild herds', () => {
     expect(drivenOff(herd, hall, zones)).toBe(true);
     for (let t = 0; t < 100; t++) {
       const at = wander(herd.sx, herd.sy, 0, t, 1.4);
-      expect(Math.hypot(at.x, at.y)).toBeLessThanOrEqual(1.41);
+      expect(Math.hypot(at.x, at.y)).toBeLessThanOrEqual(2);
     }
   });
 });
 
-describe('a pen', () => {
-  it('costs logs, is of any size to 3 × 3, and its zones are kept', () => {
-    expect(costOf('pen', 2, 2)).toEqual([[costOf('home', 1, 1)[0][0], 4]]);
-    for (const door of [0, 1, 2, 3]) {
-      const { zones, anchor } = penAt(COWS, 3, 2, door);
-      const back = decodeZones(encodeZones(zones))!;
-      expect(layoutOf(back).buildings).toMatchObject([{ kind: 'pen', planned: false, anchor, w: 3, h: 2, door }]);
-    }
-  });
-
+describe('the animals kept', () => {
   it('grows its young, and a fed pair has more', () => {
     const pen: Pen = { ...newPen(COW), adults: 2, feed: 100 };
     expect(evolve(pen, 3.9, 12, false).born).toBe(0);
@@ -225,7 +222,7 @@ describe('a pen', () => {
   });
 
   it('is read back as it was stored, and nothing else is taken', () => {
-    const herds: Herds = { pens: new Map([[40, { species: COW, adults: 3, young: [0.25, 0.5], feed: 1.5, meat: 4, breed: 0.125 }]]), caught: [{ sx: 7, sy: 9, at: T0 }] };
+    const herds: Herds = { pens: new Map([[40, { species: COW, adults: 3, young: [0.25, 0.5], feed: 1.5, sheaves: 1, meat: 4, breed: 0.125 }]]), caught: [{ sx: 7, sy: 9, at: T0 }] };
     const text = encodeHerds(herds, T0);
     expect(text).toMatch(/^[0-9a-z.,]*\|[0-9a-z.,]*$/);
     expect(decodeHerds(text)).toEqual(herds);

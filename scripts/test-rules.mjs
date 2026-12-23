@@ -243,18 +243,18 @@ check('Nothing else is kept with meals', (await write(a, { [`meals/${a.uid}/27_1
 check('B cannot change when A’s people ate', (await write(b, mealsOfA('0.1'))).status !== 200);
 check('B cannot keep meals for a hall of A’s', (await write(b, { [`meals/${b.uid}/27_11`]: '0.1' })).status !== 200);
 
-// Animals: what the pens hold and which wild ones were caught (t), and the kind picked for each pen (s).
+// Animals: what the pastures hold and which wild ones were caught (t), and the kind picked for each farm (s).
 const herdsOfA = (part, text) => ({ [`herds/${a.uid}/27_11/${part}`]: text });
-check('A keeps what the pens hold', (await write(a, herdsOfA('t', '14.1.2.7d0.0.3e.1f4,2b.4.1.0.0.0|2r.1e.hs0'))).status === 200);
-check('A keeps the kind picked for a pen', (await write(a, herdsOfA('s/a40', '1-2'))).status === 200);
+check('A keeps what the pastures hold', (await write(a, herdsOfA('t', '14.1.2.7d0.0.3e.1f4,2b.4.1.0.0.0|2r.1e.hs0'))).status === 200);
+check('A keeps the kind picked for a farm', (await write(a, herdsOfA('s/a40', '1-2'))).status === 200);
 check('Players can read each other’s animals', (await read(b, 'herds')).body?.[a.uid]?.['27_11']?.s?.a40 === '1-2');
-check('Pens are kept in their form only', (await write(a, herdsOfA('t', '14.1.2'))).status !== 200 && (await write(a, herdsOfA('t', 'A|'))).status !== 200 && (await write(a, herdsOfA('t', 5))).status !== 200);
+check('Animals are kept in their form only', (await write(a, herdsOfA('t', '14.1.2'))).status !== 200 && (await write(a, herdsOfA('t', 'A|'))).status !== 200 && (await write(a, herdsOfA('t', 5))).status !== 200);
 check('No longer than fits', (await write(a, herdsOfA('t', `${'1'.repeat(20_000)}|`))).status !== 200);
 check('Only the eight kinds are picked', (await write(a, herdsOfA('s/a40', '9-2'))).status !== 200 && (await write(a, herdsOfA('s/a40', '0-2'))).status !== 200 && (await write(a, herdsOfA('s/b40', '1-2'))).status !== 200);
 check('Nothing else is kept with animals', (await write(a, herdsOfA('x', '1'))).status !== 200);
 check('B cannot change A’s animals', (await write(b, herdsOfA('t', '|'))).status !== 200 && (await write(b, herdsOfA('s/a40', '2-2'))).status !== 200);
-check('Pens are planned and built', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'À') })).status === 200 && (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'Ç') })).status === 200);
-check('No other letter is a zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'È') })).status !== 200);
+check('Pastures and feeders are planned and built', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'À') })).status === 200 && (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'Ã') })).status === 200);
+check('No other letter is a zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'Ä') })).status !== 200);
 // Things on the ground.
 const itemsOfA = (text) => ({ [`items/${a.uid}/27_11`]: text });
 check('A stores things on the ground', (await write(a, itemsOfA(square('abcdef')))).status === 200);
@@ -268,6 +268,8 @@ const things = (...tokens) => tokens.join('') + '0'.repeat(ZONE_CELLS - tokens.l
 check('Fir and palm logs take how many, then a letter', (await write(a, itemsOfA(things('1a', '9b', 'a', 'L', '5a')))).status === 200);
 check('A count needs its kind after it', (await write(a, itemsOfA('1' + '0'.repeat(ZONE_CELLS - 1)))).status !== 200);
 check('No kinds past the fifteenth', (await write(a, itemsOfA(things('1l')))).status !== 200);
+check('Grain and straw lie on the ground', (await write(a, itemsOfA(things('9r', '3s-1r')))).status === 200);
+check('No kinds past straw', (await write(a, itemsOfA(things('1t')))).status !== 200);
 check('A square of two-character cells is fine', (await write(a, itemsOfA('3b'.repeat(ZONE_CELLS)))).status === 200);
 // Things of several kinds on a cell: runs joined by '-'.
 check('A cell holds things of several kinds, runs joined by a dash', (await write(a, itemsOfA(things('c-2a', 'L', 'g-m-1e')))).status === 200);
@@ -397,6 +399,8 @@ check('A cannot keep cells for an unknown kind', (await write(a, storesOfA('/q/1
 check('A keeps places for fir logs', (await write(a, storesOfA('/q/1/p5', 9))).status === 200);
 check('A keeps places for palm logs', (await write(a, storesOfA('/q/1/p6', 18))).status === 200);
 check('A keeps places for a kind still to come', (await write(a, storesOfA('/q/1/p15', 1))).status === 200);
+check('A keeps places for grain and straw', (await write(a, storesOfA('/q/1/p22', 5))).status === 200 && (await write(a, storesOfA('/q/1/p23', 5))).status === 200 && (await write(a, storesOfA('/q/1/p24', 5))).status !== 200);
+check('A frees them', (await write(a, { ...storesOfA('/q/1/p22', null), ...storesOfA('/q/1/p23', null) })).status === 200);
 check('A cannot keep places for kind 0', (await write(a, storesOfA('/q/1/p0', 1))).status !== 200);
 check('A frees the places for kinds still to come', (await write(a, storesOfA('/q/1/p15', null))).status === 200);
 check('A cannot keep a fraction of a cell', (await write(a, storesOfA('/q/1/k1', 1.5))).status !== 200);

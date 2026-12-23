@@ -74,11 +74,10 @@ const FOOD_ORDER: Record<WorkKind, number> = {
   port: 1,
   mill: 2,
   farm: 3,
-  pen: 4,
-  sawmill: 5,
+  sawmill: 4,
 };
 
-const isFoodKind = (kind: WorkKind) => kind === 'bakery' || kind === 'port' || kind === 'mill' || kind === 'farm' || kind === 'pen';
+const isFoodKind = (kind: WorkKind) => kind === 'bakery' || kind === 'port' || kind === 'mill' || kind === 'farm';
 
 /**
  * Decides how the steward shares the remaining grown-ups (`adults - 1`)

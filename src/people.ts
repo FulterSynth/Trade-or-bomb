@@ -56,14 +56,28 @@ import {
   RETURNS_AFTER,
   type Pen,
   type PenPlan,
-  penRoom,
+  roomOn,
+  BUTT,
+  CAREFUL,
+  CATCH_AT,
+  CHARGE,
+  CHASE_MOST,
+  CHASE_PACE,
+  herdRange,
+  layFeed,
+  MUSKOX,
+  restAt,
+  SCARED_AT,
+  TURNS_ON,
+  wander,
+  WORN,
   SPECIES,
   tireless,
   toCatch,
   toKill,
   wantsFeed,
 } from './animals';
-import { accepts, amountOn, decodeItems, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, MEAT } from './items';
+import { accepts, amountOn, decodeItems, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -88,6 +102,7 @@ import {
   LIE,
   lifeOf,
   moveWounded,
+  strike,
   nextHunger,
   type Meals,
   type Wound,
@@ -127,7 +142,8 @@ import {
   underHall,
 } from './routes';
 import type { Looks } from './looks';
-import { BAKERS_AN_OVEN, bakerSpot, bakingOvens, besideSpot, type Oven, ovensIn, wayInside } from './ovens';
+import { BAKERS_AN_OVEN, bakerSpot, bakingOvens, besideSpot, floorsIn, type Oven, ovensIn, wayInside } from './ovens';
+import { besideFeeder, feedersOf, gatePoint, middleOf, type Pasture, pastureOf, wayAcross } from './pasture';
 import { builtStoreys } from './storeys';
 import { type CellChange, isDoomed, keyOfSite, planSites, siteChanges, type SiteKind, type SitePlan, woodOfLogs } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachOf, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
@@ -180,7 +196,9 @@ import {
   BUILDING,
   CHOP_TREE,
   crowdSize,
+  GRIND_GRAIN,
   GRIND_WHEAT,
+  THRESH,
   hashString,
   type Job,
   MINE_STONE,
@@ -197,6 +215,7 @@ import {
   farmOf,
   isField,
   isWorkplace,
+  isPasture,
   isWorkshop,
   type WorkKind,
   type Workshop,
@@ -352,6 +371,8 @@ const breadIn = (items: Items | null | undefined) => (items ? FOODS.reduce((n, k
 const CROPS_EVERY = 3;
 /** Seconds between two looks at the pens: their animals eat, grow and have young in steps of this many. */
 const PENS_EVERY = 1;
+/** As much grain, and as much straw, as threshers make ahead of its use: two warehouse cells of each. */
+export const THRESHED_MOST = 2 * STORE_STACK;
 /** Seconds after which the pens are stored although nothing but growing went on there. */
 const PENS_STORED = 60;
 /** How far (cells) a carrier with an animal goes round for more of what they carry before they bring it home. */
@@ -386,6 +407,27 @@ export interface Walker {
   beast: number;
   more: number;
   lead: number;
+  /** The wild one a herder is after, running from them (or at them). */
+  prey?: Prey | null;
+}
+
+/** A wild animal somebody is catching: where it is (cells, as a walker) and which way it goes (radians), its kind, and its herd's square of the map (one fewer is in the herd meanwhile). */
+export interface Prey {
+  x: number;
+  y: number;
+  turn: number;
+  species: number;
+  sx: number;
+  sy: number;
+}
+
+/** A herder's chase: the animal, how many seconds of breath it has left, whether it is to turn on them, since when it goes on, and from when it is held. */
+interface Chase extends Prey {
+  g: number;
+  wind: number;
+  angry: boolean;
+  since: number;
+  held: number;
 }
 
 /** A home being built, or waiting for builders: where, how big, how far along. */
@@ -407,9 +449,9 @@ export interface Post {
   stalled: boolean;
   /** Whether a mill is actively grinding or a bakery is actively baking right now. */
   working?: boolean;
-  /** A bakery's ovens somebody bakes in right now, by their cell in it (see ovens.ts). */
+  /** A bakery's ovens (or a farm's threshers) somebody works at right now, by their cell in it (see ovens.ts). */
   baking?: number[];
-  /** What a pen holds (see animals.ts), and how many of its animals are out with carriers; none while its player picked no kind for it. */
+  /** What a farm's pasture holds (see animals.ts), and how many of its animals are out with carriers; none while its player picked no kind for it. */
   pen?: Pen & { out: number };
 }
 
@@ -457,7 +499,7 @@ export interface Mining {
   rocks: number;
 }
 
-/** What a herder does in a pen: lays a sheaf in its trough, slaughters one, takes a piece of meat to carry out, or lets in the wild one they lead. */
+/** What a herder does on a pasture: lays straw or a sheaf in a feeder, slaughters one, takes a piece of meat to carry out, or lets in the wild one they lead. */
 type PenAct = 'feed' | 'kill' | 'meat' | 'lead';
 
 type Then =
@@ -575,6 +617,10 @@ interface Person {
   more: number;
   lead: number;
   pen: number;
+  /** What a farm's worker carries (or fetches) a sheaf, straw or grain for: the thresher, the animals or the beds; '' for none of these. */
+  aim: '' | 'thresh' | 'feed' | 'sow';
+  /** The wild animal they are after. */
+  chase: Chase | null;
   /** The marked cell they last gathered from: they see it done before they start on another. */
   patch: number;
   /** Trips since they last rested (carriers), and whether they come from work (workers). */
@@ -1207,10 +1253,10 @@ export class Town {
     this.house();
   }
 
-  /** Stones brought into a bakery for an oven its player no longer wants there go back out by it, for the carriers. */
+  /** What was brought into a bakery or a farm for an oven (or whatever is built inside) its player no longer wants there goes back out by it, for the carriers. */
   private clearInsides(): void {
     for (const b of this.layout.buildings) {
-      if (b.kind !== 'bakery' || b.planned) continue;
+      if ((b.kind !== 'bakery' && b.kind !== 'farm') || b.planned) continue;
       for (const i of b.cells) {
         while (!this.stock.want[i] && this.stock.count(i) > this.stock.outgoing[i]) {
           const kind = this.stock.take(i);
@@ -1852,7 +1898,7 @@ export class Town {
     let n = 0;
     const need = this.stock.needFrom(b);
     if (need) {
-      const kinds = b.kind === 'farm' ? crops : b.kind === 'pen' ? [MEAT] : isWorkshop(b.kind) ? outputsOf(b.kind) : WOODS;
+      const kinds = b.kind === 'farm' ? [...crops, GRAIN, MEAT] : isWorkshop(b.kind) ? outputsOf(b.kind) : WOODS;
       for (const [i, id] of this.stock.storeId.entries()) if (id && need.has(id)) for (const kind of kinds) n += this.stock.amount(i, kind);
       return n;
     }
@@ -1868,7 +1914,7 @@ export class Town {
 
   /** A sawmill's yard is full of logs while there are trees left to fell; a mill's or bakery's is full of what it makes while there is more to make it of. Of a building tied to a warehouse, that one is full (a farm's too, with wheat to cut). */
   private stalled(b: Building): boolean {
-    if (b.kind === 'pen') return (this.herds.pens.get(b.anchor)?.meat ?? 0) > 0 && this.stock.yardOf(b, MEAT, this.blockFn) < 0;
+    if (b.kind === 'farm' && (this.herds.pens.get(b.anchor)?.meat ?? 0) > 0 && this.stock.yardOf(b, MEAT, this.blockFn) < 0) return true;
     if (b.kind === 'farm') return this.stock.carries(b, WHEAT) && (this.fields.get(b.anchor) ?? []).some((i) => this.crops.units[i] > 0) && !this.harvestRoom(b);
     if (isWorkshop(b.kind)) {
       const recipes = WORKSHOP_RECIPES[b.kind];
@@ -2002,7 +2048,7 @@ export class Town {
     const now = nowMs / 1000;
     for (let k = 0; k < n; k++) {
       const p = this.people[k];
-      const moving = p.doing.kind === 'walk' && p.speed > 0.05;
+      const moving = (p.doing.kind === 'walk' || p.doing.kind === 'catch') && p.speed > 0.05;
       const w = (walkers[k] ??= { x: 0, y: 0, job: p.job, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0, id: -1, health: HEALTH, beast: 0, more: 0, lead: 0 });
       // Children are smaller, and everyone whitens with age.
       const age = now - p.born;
@@ -2018,6 +2064,7 @@ export class Town {
       w.beast = p.beast;
       w.more = p.more;
       w.lead = p.lead;
+      w.prey = p.doing.kind === 'catch' ? p.chase : null;
       w.work = WORKING.has(p.doing.kind);
       w.alpha = p.alpha;
       w.inside = Math.min(1, this.depth(p.x, p.y) / 0.12);
@@ -2147,6 +2194,8 @@ export class Town {
       w.beast = (s < 0.5 ? from.beast : to.beast) ?? 0;
       w.more = (s < 0.5 ? from.more : to.more) ?? 0;
       w.lead = (s < 0.5 ? from.lead : to.lead) ?? 0;
+      const [fled, flees] = [from.prey, to.prey];
+      w.prey = fled ? { ...fled, ...(flees ? { x: fled.x + (flees.x - fled.x) * s, y: fled.y + (flees.y - fled.y) * s, turn: Math.atan2(flees.y - fled.y, flees.x - fled.x) } : {}) } : null;
       w.work = s < 0.5 ? from.work : to.work;
       w.inside = from.inside + (to.inside - from.inside) * s;
       w.alpha = fade;
@@ -2195,7 +2244,7 @@ export class Town {
       t: nowMs,
       people: this.people.map((p, k) => {
         const w = view.walkers[k];
-        return { id: p.id, x: w.x, y: w.y, job: w.job, load: w.load, work: w.work, inside: w.inside, beast: p.beast, more: p.more, lead: p.lead };
+        return { id: p.id, x: w.x, y: w.y, job: w.job, load: w.load, work: w.work, inside: w.inside, beast: p.beast, more: p.more, lead: p.lead, prey: w.prey };
       }),
       homes: view.homeSites.map((h) => [h.anchor, h.w, h.h, h.progress] as [number, number, number, number]),
       progress: mapProgress(view.progress),
@@ -2354,9 +2403,9 @@ export class Town {
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = want > 0 && this.stalled(b);
       const post: Post = { anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor) };
-      if (post.working && b.kind === 'bakery') {
-        // An oven burns while a baker stands at it with what comes out of it.
-        const baked = outputsOf(b.kind);
+      if ((post.working && b.kind === 'bakery') || b.kind === 'farm') {
+        // An oven burns while a baker stands at it with what comes out of it; a farm's thresher goes while somebody threshes.
+        const baked = b.kind === 'farm' ? [GRAIN] : outputsOf(b.kind);
         const bakers = (liveWalkers ?? this.people).filter((w) => baked.includes(w.load));
         post.baking = this.ovens(b)
           .filter((o) => {
@@ -2365,7 +2414,7 @@ export class Town {
           })
           .map((o) => o.k);
       }
-      const pen = b.kind === 'pen' ? this.penState(b) : null;
+      const pen = b.kind === 'farm' ? this.penState(b) : null;
       if (pen) post.pen = { ...copyPen(pen), out: liveWalkers ? this.outOf(b, pen, liveWalkers) : this.penOut(b.anchor) };
       out.push(post);
     }
@@ -2698,11 +2747,11 @@ export class Town {
 
   /** The animals, for the time away reckoning (undefined while there are none to look after). */
   private awayHerds(): Away['herds'] {
-    if (!this.herdsOn || !this.layout.buildings.some((b) => b.kind === 'pen')) return undefined;
+    if (!this.herdsOn || !this.data.herds?.plans.size) return undefined;
     const pens: [number, PenPlan, Pen, boolean][] = [];
     for (const b of this.layout.buildings) {
       // One still being built too: it may be done meanwhile.
-      const plan = b.kind === 'pen' ? this.data.herds?.plans.get(b.anchor) : undefined;
+      const plan = b.kind === 'farm' ? this.data.herds?.plans.get(b.anchor) : undefined;
       if (plan) pens.push([b.anchor, plan, copyPen(fitPen(this.herds.pens.get(b.anchor), plan)), this.isForeign(b, plan.species)]);
     }
     const ok = this.workable();
@@ -3658,6 +3707,8 @@ export class Town {
       toKind: 0,
       src: -1,
       beast: 0,
+      aim: '',
+      chase: null,
       more: 0,
       lead: 0,
       pen: -1,
@@ -3932,10 +3983,7 @@ export class Town {
         }
         break;
       case 'catch':
-        if (this.clock >= d.until) {
-          this.caughtOne(p, d.cell);
-          this.think(p);
-        }
+        this.runDown(p, d.cell, h);
         break;
       case 'build': {
         const site = this.sites.get(d.site);
@@ -3976,6 +4024,7 @@ export class Town {
         break;
     }
     if (p.doing.kind !== 'walk') p.side = 0;
+    if (p.doing.kind !== 'catch') p.chase = null;
     const k = Math.min(1, h * 6);
     p.ox += (tx - p.ox) * k;
     p.oy += (ty - p.oy) * k;
@@ -4482,7 +4531,13 @@ export class Town {
           this.idle(p, 1);
           break;
         }
-        if (b?.kind === 'bakery') {
+        if (b && then.act) {
+          // Onto the farm's pasture, by its gate if it has one.
+          const path = this.ontoPasture(p, b, then.act);
+          p.doing = this.walk(curve(path, 0.12), -1, path[path.length - 1], { ...then, kind: 'stay' });
+          break;
+        }
+        if (b?.kind === 'bakery' || b?.kind === 'farm') {
           // To a free oven with what they bring to bake; with none free, they wait beside for one (see bakeNext).
           const oven = then.make && p.load === then.use ? this.freeOven(p, b) : null;
           if (oven) p.oven = oven.k;
@@ -4619,7 +4674,8 @@ export class Town {
         break;
       case 'catch':
         p.speed = 0;
-        p.doing = { kind: 'catch', cell: then.cell, until: this.clock + CATCH_WILD };
+        this.sightPrey(p, then.cell);
+        p.doing = { kind: 'catch', cell: then.cell, until: Infinity };
         break;
       case 'mount': {
         // Out of the pen with one of its animals, if one is still there for them.
@@ -4649,7 +4705,8 @@ export class Town {
         if (kind) {
           if (further) p.more++;
           else {
-            p.load = kind;
+            // Grain is sown as seed is.
+            p.load = kind === GRAIN && p.aim === 'sow' ? SEED : kind;
             p.more = 0;
             p.src = cell;
           }
@@ -4732,6 +4789,7 @@ export class Town {
 
   /** Out of a building through its door, to stand in front of it. */
   private leave(p: Person, building: number): void {
+    const threshed = p.oven >= 0 && p.load === GRAIN;
     p.place = NOWHERE;
     p.spot = -1;
     p.oven = -1;
@@ -4746,8 +4804,23 @@ export class Town {
       this.think(p);
       return;
     }
+    if (threshed && b.kind === 'farm') {
+      // The straw of the sheaf they threshed is put out by the farm; they carry the grain.
+      let to = this.stock.yardOf(b, STRAW, this.blockFn);
+      if (to < 0) to = this.stock.dropNear(...frontOf(b), STRAW, this.blockFn);
+      if (to >= 0 && this.stock.put(to, STRAW)) this.moved(to);
+    }
+    // Off a pasture with a gate they go out by that.
+    const pasture = b.kind === 'farm' ? this.pasture(b) : null;
+    const on = pasture?.gate ? pasture.cells.findIndex((c) => c.i === cellOfPoint(p.x, p.y)) : -1;
+    if (pasture?.gate && on >= 0) {
+      const out = gatePoint(pasture, 0.3);
+      const cells = wayAcross(pasture, on, pasture.gate.at).slice(1);
+      p.doing = this.walk(curve([[p.x, p.y], ...cells.map((n) => middleOf(pasture.cells[n])), gatePoint(pasture), out], 0.12), -1, out, { kind: 'out' });
+      return;
+    }
     const front = frontOf(b);
-    const round = b.kind === 'bakery' ? wayInside(b, this.ovens(b), [p.x, p.y], doorwayOf(b)) : [];
+    const round = b.kind === 'bakery' || b.kind === 'farm' ? wayInside(b, this.ovens(b), [p.x, p.y], doorwayOf(b)) : [];
     p.doing = this.walk(curve([[p.x, p.y], ...round, doorwayOf(b), front], 0.12), -1, front, { kind: 'out' });
   }
 
@@ -4761,16 +4834,17 @@ export class Town {
     p.spot = k;
     const b = building === HALL ? null : this.building(building);
     if (!b) return hallSpot(k);
-    if (b.kind === 'bakery') {
-      // At the oven they took, else beside the ovens.
+    if (b.kind === 'bakery' || b.kind === 'farm') {
+      // At the oven (or the thresher) they took, else beside the ovens.
       const ovens = this.ovens(b);
+      const floors = floorsIn(b, this.data.stores?.ovens);
       const oven = ovens.find((o) => o.k === p.oven);
-      return oven ? bakerSpot(b, oven) : ovens.length ? besideSpot(b, ovens, k) : spotIn(b, k);
+      return oven ? bakerSpot(b, oven) : ovens.length || floors.length ? besideSpot(b, ovens, k, floors) : spotIn(b, k);
     }
     return spotIn(b, k);
   }
 
-  /** The ovens of a bakery, built and to be built (see ovens.ts). */
+  /** The ovens of a bakery, or the threshers of a farm, built and to be built (see ovens.ts). */
   private ovens(b: Building): Oven[] {
     return ovensIn(b, this.data.stores?.ovens);
   }
@@ -4788,7 +4862,7 @@ export class Town {
   /** A baker waiting in their bakery with something to bake goes to an oven that is free now, or waits on; false when they wait for none (they leave then). */
   private bakeNext(p: Person, d: { building: number; until: number }): boolean {
     const b = p.load && p.oven < 0 && p.job === WORKERS && p.farm === d.building ? this.building(d.building) : null;
-    const make = b?.kind === 'bakery' ? madeOf('bakery', p.load) : 0;
+    const make = b?.kind === 'bakery' ? madeOf('bakery', p.load) : b?.kind === 'farm' && p.aim === 'thresh' && p.load === WHEAT ? GRAIN : 0;
     if (!b || !make || !bakingOvens(this.ovens(b)).length) return false;
     const oven = this.freeOven(p, b);
     if (!oven) {
@@ -4797,21 +4871,23 @@ export class Town {
     }
     p.oven = oven.k;
     const spot = this.takeSpot(p, b.anchor);
-    p.doing = this.walk(curve([[p.x, p.y], ...wayInside(b, this.ovens(b), [p.x, p.y], spot), spot], 0.12), -1, spot, { kind: 'stay', building: b.anchor, stay: BAKE_BREAD, use: p.load, make });
+    p.doing = this.walk(curve([[p.x, p.y], ...wayInside(b, this.ovens(b), [p.x, p.y], spot), spot], 0.12), -1, spot, { kind: 'stay', building: b.anchor, stay: b.kind === 'farm' ? THRESH : BAKE_BREAD, use: p.load, make });
     return true;
   }
 
   /** Sends a builder into the bakery an oven's cell is in, to stand in front of it and do `next` there; false when there is no way. */
   private goIn(p: Person, b: Building, cell: number, next: Then): boolean {
     const oven = this.ovens(b).find((o) => b.cells[o.k] === cell);
-    return !!oven && this.go(p, this.doorCell(b), frontOf(b), { kind: 'in', building: b.anchor, at: bakerSpot(b, oven), next });
+    // A cell of pasture is worked on standing on it.
+    const at = oven ? bakerSpot(b, oven) : b.cells.includes(cell) ? middle(cell) : null;
+    return !!at && this.go(p, this.doorCell(b), frontOf(b), { kind: 'in', building: b.anchor, at, next });
   }
 
   /** The bakery an oven is being built in on cell `i`, or null. */
   private ovenShop(i: number): Building | null {
     if (!this.stock.want[i]) return null;
     const b = this.builtAt(i);
-    return b?.kind === 'bakery' ? b : null;
+    return b?.kind === 'bakery' || b?.kind === 'farm' ? b : null;
   }
 
   private idle(p: Person, seconds: number): void {
@@ -4847,14 +4923,14 @@ export class Town {
     }
     // In a bakery, from work on an oven: out through its door first.
     const within = this.builtAt(cellOfPoint(p.x, p.y));
-    if (within?.kind === 'bakery' && depthIn(boxOf(within), within.dc, within.dr, p.x, p.y) > 0.03) {
+    if ((within?.kind === 'bakery' || within?.kind === 'farm') && depthIn(boxOf(within), within.dc, within.dr, p.x, p.y) > 0.03) {
       this.leave(p, within.anchor);
       return;
     }
     // A wild animal they lead home goes into its pen first.
     if (p.lead) {
       const pen = this.building(p.pen);
-      if (pen?.kind === 'pen' && this.go(p, this.doorCell(pen), frontOf(pen), { kind: 'enter', building: pen.anchor, stay: 1, act: 'lead' })) return;
+      if (pen?.kind === 'farm' && this.pasture(pen) && this.toPasture(p, pen, { kind: 'enter', building: pen.anchor, stay: 1, act: 'lead' })) return;
       // The pen is gone, or there is no way to it: they let it go.
       p.lead = 0;
       p.pen = -1;
@@ -4866,13 +4942,14 @@ export class Town {
       if (isSapling(p.load) && p.job === WORKERS && this.data.ready !== false && this.plantWith(p)) return;
       // A miller takes the sheaf they carry into the mill, a baker the flour into the bakery.
       if (p.job === WORKERS && this.data.ready !== false && this.craftWith(p)) return;
-      // A herder takes the sheaf they carry into the pen.
-      if (p.load === WHEAT && p.job === WORKERS && this.data.ready !== false && this.feedWith(p)) return;
+      // A herder takes the straw or the sheaf they carry to a feeder.
+      if (p.aim === 'feed' && (p.load === WHEAT || p.load === STRAW) && p.job === WORKERS && this.data.ready !== false && this.feedWith(p)) return;
       // A carrier's animal takes more of the same before they go home with it.
       if (p.beast && p.job === TRANSPORT && this.haulMore(p)) return;
       this.deliver(p);
       return;
     }
+    p.aim = '';
     // Places held for a plan that came to nothing are let go.
     this.unclaimFor(p);
     this.unholdFor(p);
@@ -4929,7 +5006,6 @@ export class Town {
           this.shopWork(p, post, post.kind);
           return;
         }
-        if (post?.kind === 'pen' && this.penWork(p, post)) return;
         if (!post && this.gatherWork(p)) return;
         if (p.worked) {
           p.worked = false;
@@ -5127,6 +5203,8 @@ export class Town {
     if (!farm) return false;
     // Ripe wheat first: cut a sheaf at a time, each carried to the farm's yard.
     if (this.harvest(p, farm)) return true;
+    // Then the animals on its pasture.
+    if (this.penWork(p, farm)) return true;
     const field = this.claim(p, farm.anchor, 'field');
     if (field) {
       if (!this.goWork(p, field)) this.idle(p, 1);
@@ -5134,6 +5212,7 @@ export class Town {
     }
     // Ground to sow: seed (or potatoes, on the beds they are for) from wherever it lies (a warehouse first, being nearer most of the time), or from where it grows wild.
     for (const seed of [SEED, POTATO]) if (this.seedShort(farm, seed) > 0 && (this.fetchSeed(p, seed) || this.gatherSeed(p, seed))) return true;
+    if (this.threshWork(p, farm)) return true;
     if (p.worked) {
       p.worked = false;
       this.rest(p, 8 + this.rand() * 5);
@@ -5208,7 +5287,7 @@ export class Town {
     for (const q of this.people) {
       if (q.farm !== farm.anchor || q.job !== WORKERS) continue;
       const d = q.doing;
-      const fetching = q.from >= 0 && q.fetch === seed;
+      const fetching = q.from >= 0 && (q.fetch === seed || (seed === SEED && q.aim === 'sow'));
       const at = d.kind === 'gather' ? d.cell : d.kind === 'walk' && d.then.kind === 'gather' ? d.then.cell : -1;
       const gathering = at >= 0 && seedOf(this.potato[at]) === seed;
       // Those on their way to sow are counted where they go.
@@ -5319,8 +5398,15 @@ export class Town {
 
   /** Off to the nearest seed (or potato) lying anywhere (a warehouse or not) to take it; false when there is none. */
   private fetchSeed(p: Person, seed: number): boolean {
-    const from = this.stock.freeNear(p.x, p.y, seed, (i) => this.skipping(i));
-    if (from < 0 || !this.claimFor(p, from, seed)) return false;
+    let from = this.stock.freeNear(p.x, p.y, seed, (i) => this.skipping(i));
+    let take = seed;
+    if (from < 0 && seed === SEED) {
+      // Without seed, threshed grain is sown.
+      from = this.stock.freeNear(p.x, p.y, GRAIN, (i) => this.skipping(i));
+      take = GRAIN;
+      p.aim = 'sow';
+    }
+    if (from < 0 || !this.claimFor(p, from, take)) return false;
     if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
     this.release(p);
     this.skipCells.set(from, this.clock + SKIP_SECONDS);
@@ -5767,7 +5853,7 @@ export class Town {
       else this.stroll(p, 3);
       return;
     } else {
-      // The nearest thing there is to work (a bakery bakes flour, fish and potatoes alike), with room by the building for what is made of it.
+      // The nearest thing there is to work (a bakery bakes flour, fish and potatoes alike; a mill grinds grain before whole sheaves), with room by the building for what is made of it.
       let from = -1;
       let take = 0;
       let made = 0;
@@ -5785,7 +5871,7 @@ export class Town {
           continue;
         }
         const [mx, my] = middle(cell);
-        const d = Math.hypot(mx - p.x, my - p.y);
+        const d = Math.hypot(mx - p.x, my - p.y) - (inKind === GRAIN ? 100 : 0);
         if (d < bestD) {
           bestD = d;
           from = cell;
@@ -5830,10 +5916,13 @@ export class Town {
   /** A miller carrying a sheaf, or a baker carrying flour, takes it into their mill or bakery to make flour or bread of it; false otherwise (they put it down then). */
   private craftWith(p: Person): boolean {
     const shop = p.farm >= 0 ? this.building(p.farm) : null;
+    // A farm's worker takes the sheaf they fetched for that to the thresher.
+    if (shop?.kind === 'farm' && p.aim === 'thresh' && p.load === WHEAT && bakingOvens(this.ovens(shop)).length)
+      return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: THRESH, use: WHEAT, make: GRAIN });
     if (!shop || !isWorkshop(shop.kind)) return false;
     const make = madeOf(shop.kind, p.load);
     if (!make || (shop.kind === 'bakery' && !bakingOvens(this.ovens(shop)).length)) return false;
-    const stay = shop.kind === 'mill' ? GRIND_WHEAT : BAKE_BREAD;
+    const stay = shop.kind === 'mill' ? (p.load === GRAIN ? GRIND_GRAIN : GRIND_WHEAT) : BAKE_BREAD;
     return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay, use: p.load, make });
   }
 
@@ -5866,9 +5955,56 @@ export class Town {
     return SPECIES[species].land !== this.landAt(b.dc, b.dr);
   }
 
-  /** What a pen holds; null while its player picked no kind for it (or the server keeps none). */
+  /** A farm's pasture as it stands (see pasture.ts), or null. */
+  private pasture(b: Building): Pasture | null {
+    if (this.pasturesVersion !== this.version) {
+      this.pasturesVersion = this.version;
+      this.pastures.clear();
+    }
+    let got = this.pastures.get(b.anchor);
+    if (got === undefined) {
+      const open = (dc: number, dr: number) => {
+        const land = this.code(wrapCol(this.hall.col + dc), this.hall.row + dr);
+        return land >= 1 && land <= 3;
+      };
+      got = b.kind === 'farm' && !b.planned ? pastureOf(this.data.zones, this.layout, b, this.data.stores?.fields, this.data.stores?.ovens, open) : null;
+      this.pastures.set(b.anchor, got);
+    }
+    return got;
+  }
+  private readonly pastures = new Map<number, Pasture | null>();
+  private pasturesVersion = -1;
+
+  /** Sends someone to a farm's pasture to do `then` there: up to its gate, or the farm's door while it has none. */
+  private toPasture(p: Person, b: Building, then: Then): boolean {
+    const pasture = this.pasture(b);
+    if (!pasture?.gate) return this.go(p, this.doorCell(b), frontOf(b), then);
+    const at = gatePoint(pasture, 0.3);
+    return this.go(p, cellOfPoint(at[0], at[1]), at, then);
+  }
+
+  /** The way of someone at a pasture's gate (or the farm's door) to where they do `act`: to a feeder, or to one of its cells. */
+  private ontoPasture(p: Person, b: Building, act: PenAct): Point[] {
+    this.takeSpot(p, b.anchor);
+    const pasture = this.pasture(b);
+    if (!pasture) return [[p.x, p.y], doorwayOf(b)];
+    const { cells, gate } = pasture;
+    // In by the door they start from the cell inside nearest it.
+    const door = doorwayOf(b);
+    const near = (n: number) => (cells[n].k < 0 ? 100 : 0) + Math.hypot(cells[n].dc + 0.5 - door[0], cells[n].dr + 0.5 - door[1]);
+    const from = gate ? gate.at : cells.reduce((best, _, n) => (near(n) < near(best) ? n : best), 0);
+    const fits = cells.flatMap((c, n) => (c.feeder === (act === 'feed') ? [n] : []));
+    const to = act === 'lead' || !fits.length ? from : fits[Math.floor(this.rand() * fits.length)];
+    const spot: Point = act === 'feed' && fits.length ? besideFeeder(pasture, to, from, (this.rand() - 0.5) * 0.5) : jitter(middleOf(cells[to]), this.rand, 0.3);
+    const way = wayAcross(pasture, from, to);
+    const mids = way.slice(0, -1).map((n) => middleOf(cells[n]));
+    if (gate) return [[p.x, p.y], gatePoint(pasture), ...mids, spot];
+    return [[p.x, p.y], door, ...wayInside(b, this.ovens(b), door, mids[0] ?? spot), ...mids, spot];
+  }
+
+  /** What a farm's pasture holds; null while it has none or its player picked no kind for it (or the server keeps none). */
   private penState(b: Building): Pen | null {
-    const plan = b.kind === 'pen' && !b.planned ? this.data.herds?.plans.get(b.anchor) : undefined;
+    const plan = b.kind === 'farm' && this.pasture(b) ? this.data.herds?.plans.get(b.anchor) : undefined;
     if (!plan) return null;
     const had = this.herds.pens.get(b.anchor);
     const pen = fitPen(had, plan);
@@ -5877,6 +6013,15 @@ export class Town {
       this.herdsDirty = true;
     }
     return pen;
+  }
+  /** The animals a farm's pasture has room for, and its feeders. */
+  private penRoom(b: Building): number {
+    const pasture = this.pasture(b);
+    return pasture ? roomOn(pasture.cells.length, feedersOf(pasture)) : 0;
+  }
+  private feeders(b: Building): number {
+    const pasture = this.pasture(b);
+    return pasture ? feedersOf(pasture) : 0;
   }
 
   /** How many of a pen's animals are out with carriers (`but` not counted). */
@@ -5890,7 +6035,7 @@ export class Town {
   private outOf(b: Building, pen: Pen, walkers: readonly Walker[]): number {
     let out = walkers.reduce((n, w) => n + (w.beast === pen.species ? 1 : 0), 0);
     for (const other of this.layout.buildings) {
-      const theirs = other.kind === 'pen' && other !== b && other.anchor < b.anchor ? this.herds.pens.get(other.anchor) : undefined;
+      const theirs = other.kind === 'farm' && other !== b && other.anchor < b.anchor ? this.herds.pens.get(other.anchor) : undefined;
       if (theirs?.species === pen.species) out -= theirs.adults;
     }
     return Math.max(0, Math.min(pen.adults, out));
@@ -5903,15 +6048,16 @@ export class Town {
     this.pensAt = this.clock;
     if (!this.herdsOn || !this.data.zones || this.data.ready === false) return;
     for (const anchor of this.herds.pens.keys()) {
-      if (this.building(anchor)?.kind === 'pen') continue;
+      const b = this.building(anchor);
+      if (b && this.pasture(b)) continue;
       this.herds.pens.delete(anchor);
       this.herdsDirty = true;
     }
     for (const b of this.layout.buildings) {
-      const pen = b.kind === 'pen' ? this.penState(b) : null;
+      const pen = b.kind === 'farm' ? this.penState(b) : null;
       if (!pen) continue;
       const fed = pen.feed > 0;
-      const { born, grown } = evolve(pen, h / 3600, penRoom(b), this.isForeign(b, pen.species));
+      const { born, grown } = evolve(pen, h / 3600, this.penRoom(b), this.isForeign(b, pen.species));
       if (born || grown || (fed && pen.feed <= 0)) this.herdsDirty = true;
     }
   }
@@ -5988,11 +6134,108 @@ export class Town {
     const now = this.nowSec * 1000;
     const at = this.herdsNear().find((it) => it.g === g);
     const pen = this.building(p.pen);
-    if (!at || pen?.kind !== 'pen' || leftOf(at.herd, this.herds.caught, now) <= 0) return;
+    if (!at || pen?.kind !== 'farm' || leftOf(at.herd, this.herds.caught, now) <= 0) return;
     this.herds.caught = this.herds.caught.filter((c) => now - c.at < RETURNS_AFTER);
     this.herds.caught.push({ sx: at.herd.sx, sy: at.herd.sy, at: now });
     this.herdsDirty = true;
     p.lead = at.herd.species;
+  }
+
+  /** The herder has come to a herd on cell `g` of the reach: the animal they are after is the last of it. */
+  private sightPrey(p: Person, g: number): void {
+    const now = this.nowSec;
+    const it = this.herdsNear().find((x) => x.g === g);
+    const others = this.people.filter((q) => q !== p && q.chase?.g === g).length;
+    const left = it ? leftOf(it.herd, this.herds.caught, now * 1000) - others : 0;
+    if (!it || left <= 0) return;
+    const { herd } = it;
+    const at = wander(herd.sx, herd.sy, left - 1, now, this.herdReach(herd), restAt(hourAt(herd.col, now)));
+    const [x, y] = reachMiddle(g);
+    p.chase = { x: x + at.x, y: y + at.y, turn: at.turn, species: herd.species, sx: herd.sx, sy: herd.sy, g, wind: SPECIES[herd.species].wind, angry: herd.species === MUSKOX && this.rand() < TURNS_ON, since: this.clock, held: 0 };
+  }
+
+  /** How far a herd goes from its cell: hardly at all where the land round it is another or water (as the map shows it, see Renderer.beasts). */
+  private herdReach(herd: Herd): number {
+    return herdRange(herd, (c, r) => this.code(wrapCol(c), r));
+  }
+
+  /** Whether somebody running can be at a place: open ground, not in a building. */
+  private runs(x: number, y: number): boolean {
+    const w = this.wayOfPoint(x, y);
+    return w >= 0 && this.walkCost[w] > 0 && !underHall(Math.floor(x), Math.floor(y)) && !this.builtAt(cellOfPoint(x, y));
+  }
+
+  /** One who runs `step` cells towards `turn` (radians), or as near to that as the ground lets them; the way they went, or null when they are stuck. */
+  private flee(at: { x: number; y: number }, turn: number, step: number): number | null {
+    for (const off of [0, 0.5, -0.5, 1.1, -1.1, 1.8, -1.8, 2.6, -2.6]) {
+      const [x, y] = [at.x + Math.cos(turn + off) * step, at.y + Math.sin(turn + off) * step];
+      if (!this.runs(x, y)) continue;
+      at.x = x;
+      at.y = y;
+      return turn + off;
+    }
+    return null;
+  }
+
+  /**
+   * A herder after a wild animal: it runs from them as they come near, till
+   * it is out of breath, and they run after it; once they have hold of it
+   * they lead it home. A muskox may turn on them first, and hurt them.
+   */
+  private runDown(p: Person, g: number, h: number): void {
+    const c = p.chase;
+    if (!c) {
+      this.think(p);
+      return;
+    }
+    if (c.held) {
+      p.speed = 0;
+      if (this.clock < c.held) return;
+      this.caughtOne(p, g);
+      this.think(p);
+      return;
+    }
+    const [dx, dy] = [c.x - p.x, c.y - p.y];
+    const far = Math.hypot(dx, dy);
+    if (far > 1e-6) [p.dx, p.dy] = [dx / far, dy / far];
+    if (c.angry && far < SCARED_AT * 1.4) {
+      // Head down, straight at them.
+      const turn = this.flee(c, Math.atan2(-dy, -dx), Math.min(far, CHARGE * h));
+      if (turn !== null) c.turn = turn;
+      p.speed = 0;
+      if (Math.hypot(c.x - p.x, c.y - p.y) > CATCH_AT && this.clock - c.since < CHASE_MOST) return;
+      c.angry = false;
+      this.hurt(p);
+      // Knocked back.
+      this.flee(p, c.turn, 0.5);
+      return;
+    }
+    if (far <= CATCH_AT || this.clock - c.since > CHASE_MOST) {
+      c.held = this.clock + CATCH_WILD;
+      return;
+    }
+    const s = SPECIES[c.species];
+    if (far < SCARED_AT) {
+      c.wind -= h;
+      // Away from them, but not far from where its herd is.
+      const [hx, hy] = reachMiddle(g);
+      const home = Math.hypot(c.x - hx, c.y - hy);
+      const pull = Math.max(0, (home - 4) / 3);
+      const away = Math.atan2(dy / (far || 1) + ((hy - c.y) / (home || 1)) * pull, dx / (far || 1) + ((hx - c.x) / (home || 1)) * pull);
+      const turn = this.flee(c, away + Math.sin(this.clock * 1.7 + p.id) * 0.4, s.flee * (c.wind > 0 ? 1 : WORN) * h);
+      if (turn !== null) c.turn = turn;
+    }
+    const step = Math.min(far, CHASE_PACE * h);
+    if (this.flee(p, Math.atan2(dy, dx), step) !== null) p.walked += step;
+    p.speed = CHASE_PACE;
+  }
+
+  /** A muskox struck someone: it takes hit points, and they heal of that as of any wound. The owner's browser stores it at once. */
+  private hurt(p: Person): void {
+    const f = this.folk;
+    if (!f || !this.owner || !strike(f, p.id, this.nowSec, BUTT, p.home !== HALL)) return;
+    this.hooks.onMeals?.(encodeMeals(f));
+    this.folkDue = -Infinity;
   }
 
   /** What a herder does once in a pen. */
@@ -6000,14 +6243,14 @@ export class Town {
     const b = this.building(anchor);
     const pen = b ? this.penState(b) : null;
     if (act === 'lead') {
-      if (b && pen && pen.species === p.lead && headOf(pen) < penRoom(b)) pen.adults++;
+      if (b && pen && pen.species === p.lead && headOf(pen) < this.penRoom(b)) pen.adults++;
       p.lead = 0;
       p.pen = -1;
     } else if (!pen) return;
     else if (act === 'feed') {
-      if (p.load !== WHEAT) return;
+      if ((p.load !== WHEAT && p.load !== STRAW) || !b || !this.feeders(b)) return;
+      layFeed(pen, p.load === WHEAT);
       p.load = 0;
-      pen.feed++;
     } else if (act === 'kill') {
       const plan = this.data.herds?.plans.get(anchor);
       if (!plan || !toKill(pen, plan)) return;
@@ -6021,29 +6264,26 @@ export class Town {
     this.herdsDirty = true;
   }
 
-  /** A herder carrying a sheaf takes it to their pen's trough, if its animals are to be fed; false otherwise (they put it down then). */
+  /** A herder carrying straw or a sheaf takes it to a feeder of their pasture, if its animals are to be fed; false otherwise (they put it down then). */
   private feedWith(p: Person): boolean {
     const b = p.farm >= 0 ? this.building(p.farm) : null;
     const pen = b ? this.penState(b) : null;
-    if (!b || !pen || !headOf(pen)) return false;
-    return this.go(p, this.doorCell(b), frontOf(b), { kind: 'enter', building: b.anchor, stay: 2, act: 'feed' });
+    if (!b || !pen || !headOf(pen) || !this.feeders(b)) return false;
+    return this.toPasture(p, b, { kind: 'enter', building: b.anchor, stay: 2, act: 'feed' });
   }
 
   /**
-   * A day at a pen: the meat waiting there is carried out first, then its
-   * animals get sheaves of wheat from wherever the nearest lies, one more
-   * than are kept is slaughtered, and wild ones are caught while there is no
-   * pair. False when there is nothing to do (they work about the pen then,
-   * with a rest at home now and then).
+   * What a farm's pasture asks of its workers: the meat waiting there is
+   * carried out first, then its feeders are filled from wherever the nearest
+   * straw lies (or sheaves, while there is none), one more animal than are
+   * kept is slaughtered, and wild ones are caught while there is no pair.
+   * False when there is nothing to do.
    */
   private penWork(p: Person, b: Building): boolean {
     const pen = this.penState(b);
     const plan = this.data.herds?.plans.get(b.anchor);
-    if (!pen || !plan) {
-      this.stroll(p, 3);
-      return true;
-    }
-    const enter = (act: PenAct, stay: number) => this.go(p, this.doorCell(b), frontOf(b), { kind: 'enter', building: b.anchor, stay, act });
+    if (!pen || !plan) return false;
+    const enter = (act: PenAct, stay: number) => this.toPasture(p, b, { kind: 'enter', building: b.anchor, stay, act });
     const others = this.people.filter((q) => q !== p && q.farm === b.anchor && q.job === WORKERS);
     const at = (act: PenAct) => others.filter((q) => q.doing.kind === 'walk' && 'act' in q.doing.then && q.doing.then.act === act).length;
     if (pen.meat > at('meat')) {
@@ -6055,26 +6295,45 @@ export class Town {
       }
     }
     const foreign = this.isForeign(b, pen.species);
-    const coming = others.filter((q) => q.load === WHEAT || q.fetch === WHEAT).length;
-    if (wantsFeed(pen, foreign, coming)) {
-      const from = this.stock.freeNear(p.x, p.y, WHEAT, (i) => this.skipping(i));
-      if (from >= 0 && this.claimFor(p, from, WHEAT)) {
+    const coming = others.filter((q) => q.aim === 'feed').length;
+    if (wantsFeed(pen, foreign, this.feeders(b), coming)) {
+      for (const kind of [STRAW, WHEAT]) {
+        const from = this.stock.freeNear(p.x, p.y, kind, (i) => this.skipping(i));
+        if (from < 0 || !this.claimFor(p, from, kind)) continue;
+        p.aim = 'feed';
         if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
+        p.aim = '';
         this.release(p);
         this.skipCells.set(from, this.clock + SKIP_SECONDS);
       }
     }
     if (toKill(pen, plan) && !at('kill') && enter('kill', SLAUGHTER)) return true;
+    // Nobody hurt goes for a muskox.
+    if (pen.species === MUSKOX && healthAt(p.fed, p.wound, this.nowSec) < CAREFUL) return false;
     const led = this.people.filter((q) => q !== p && q.pen === b.anchor && !q.beast && (q.lead || q.doing.kind === 'catch' || (q.doing.kind === 'walk' && q.doing.then.kind === 'catch'))).length;
-    if (toCatch(pen, plan, penRoom(b), led) && this.catchFor(p, b, pen.species)) return true;
-    if (p.worked) {
-      p.worked = false;
-      this.rest(p, 8 + this.rand() * 5);
-      return true;
-    }
-    p.worked = true;
-    if (!this.go(p, this.doorCell(b), frontOf(b), { kind: 'enter', building: b.anchor, stay: 10 + this.rand() * 6 })) this.stroll(p, 3);
-    return true;
+    return toCatch(pen, plan, this.penRoom(b), led) && this.catchFor(p, b, pen.species);
+  }
+
+  /**
+   * A farm's worker off to fetch a sheaf for its thresher: it makes a sack
+   * of grain and a bundle of straw of it. False with no thresher free, no
+   * sheaves, or as much grain or straw lying about already as is of use.
+   */
+  private threshWork(p: Person, farm: Building): boolean {
+    const threshers = bakingOvens(this.ovens(farm)).length;
+    if (!threshers || this.stock.freeCount(GRAIN) >= THRESHED_MOST || this.stock.freeCount(STRAW) >= THRESHED_MOST) return false;
+    const busy = this.people.filter((q) => q !== p && q.farm === farm.anchor && q.job === WORKERS && (q.oven >= 0 || q.aim === 'thresh')).length;
+    if (busy >= threshers * BAKERS_AN_OVEN) return false;
+    const yard = this.stock.yardOf(farm, GRAIN, this.blockFn, (i) => !this.skipping(i));
+    const from = yard < 0 ? -1 : this.stock.freeNear(p.x, p.y, WHEAT, (i) => this.skipping(i));
+    if (from < 0 || !this.claimFor(p, from, WHEAT)) return false;
+    this.holdFor(p, yard, GRAIN);
+    p.aim = 'thresh';
+    if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
+    p.aim = '';
+    this.release(p);
+    this.skipCells.set(from, this.clock + SKIP_SECONDS);
+    return false;
   }
 
   /** A carrier on foot off to the nearest pen with an animal to go with them; false when there is none. */
@@ -6083,7 +6342,7 @@ export class Town {
     let best: Building | null = null;
     let bestD = Infinity;
     for (const b of this.layout.buildings) {
-      const pen = b.kind === 'pen' && !this.skipping(b.anchor) && !isDoomed(b, this.doomedFn) ? this.penState(b) : null;
+      const pen = b.kind === 'farm' && !this.skipping(b.anchor) && !isDoomed(b, this.doomedFn) ? this.penState(b) : null;
       if (!pen || !SPECIES[pen.species].carry) continue;
       const going = this.people.filter((q) => q !== p && q.doing.kind === 'walk' && q.doing.then.kind === 'mount' && q.doing.then.pen === b.anchor).length;
       if (helpersOf(pen) <= this.penOut(b.anchor) + going) continue;
@@ -6095,7 +6354,7 @@ export class Town {
       }
     }
     if (!best) return false;
-    if (this.go(p, this.doorCell(best), frontOf(best), { kind: 'mount', pen: best.anchor })) return true;
+    if (this.toPasture(p, best, { kind: 'mount', pen: best.anchor })) return true;
     this.skipCells.set(best.anchor, this.clock + SKIP_SECONDS);
     return false;
   }
@@ -6110,7 +6369,7 @@ export class Town {
   /** A carrier takes their animal back to its pen; false when it has none any more or there is no way (it is off on its own then). */
   private stable(p: Person): boolean {
     const b = this.building(p.pen);
-    if (b?.kind === 'pen' && this.go(p, this.doorCell(b), frontOf(b), { kind: 'stable' })) return true;
+    if (b?.kind === 'farm' && this.pasture(b) && this.toPasture(p, b, { kind: 'stable' })) return true;
     p.beast = 0;
     p.pen = -1;
     return false;
@@ -6247,7 +6506,7 @@ export class Town {
     }
     const k = Math.max(0, site.by.indexOf(p.id));
     // Fields and road are worked standing on them; a building from along its edges.
-    const onIt = site.kind === 'field' || site.kind === 'sow' || site.kind === 'road' || (site.kind === 'unbuild' && site.w * site.h === 1 && this.data.zones?.[site.anchor] === ROAD);
+    const onIt = site.kind === 'field' || site.kind === 'sow' || site.kind === 'road' || site.kind === 'pasture' || (site.kind === 'unbuild' && site.w * site.h === 1 && (this.data.zones?.[site.anchor] === ROAD || isPasture(this.data.zones?.[site.anchor] ?? 0)));
     const at: Point = onIt ? jitter(middle(site.anchor), this.rand, 0.3) : workSpot(site, k);
     if (this.go(p, cellOfPoint(at[0], at[1]), at, { kind: 'build', site: keyOfSite(site) })) return true;
     return this.leaveSite(p, site);

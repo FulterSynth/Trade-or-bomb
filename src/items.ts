@@ -45,8 +45,11 @@ export const BAKED_POTATO = 19;
 export const MEAT = 20;
 /** A piece of meat baked in a bakery's oven: food. */
 export const BAKED_MEAT = 21;
+/** What a farm's thresher makes of a sheaf (see THRESH in work.ts): a sack of grain, which a mill grinds quicker than whole sheaves and beds are sown with, and a bundle of straw, which animals eat. */
+export const GRAIN = 22;
+export const STRAW = 23;
 /** The kinds this version knows, in the order the windows list them. */
-export const KNOWN_ITEMS = [LOG, FIR_LOG, PALM_LOG, STONE, SANDSTONE, SEED, WHEAT, FLOUR, BREAD, FISH, BAKED_FISH, POTATO, BAKED_POTATO, MEAT, BAKED_MEAT, OAK_SAPLING, FIR_SAPLING, PALM_SAPLING];
+export const KNOWN_ITEMS = [LOG, FIR_LOG, PALM_LOG, STONE, SANDSTONE, SEED, WHEAT, GRAIN, STRAW, FLOUR, BREAD, FISH, BAKED_FISH, POTATO, BAKED_POTATO, MEAT, BAKED_MEAT, OAK_SAPLING, FIR_SAPLING, PALM_SAPLING];
 /** What people eat: a loaf of bread, a baked fish, a baked potato or a piece of baked meat, one a meal. Raw fish, potatoes and meat are not eaten. */
 export const FOODS = [BREAD, BAKED_FISH, BAKED_POTATO, BAKED_MEAT];
 /** Logs, by wood: oak (from broadleaf trees), fir and palm. */
@@ -83,7 +86,10 @@ export const WORKSHOP_INPUT = { mill: WHEAT, bakery: FLOUR, port: 0 } as const;
 export const WORKSHOP_OUTPUT = { mill: FLOUR, bakery: BREAD, port: FISH } as const;
 /** Everything a workshop takes in, each with what it makes of it: a bakery's oven bakes flour into bread, fish, potatoes and meat as they are. */
 export const WORKSHOP_RECIPES: Record<keyof typeof WORKSHOP_INPUT, readonly (readonly [number, number])[]> = {
-  mill: [[WHEAT, FLOUR]],
+  mill: [
+    [GRAIN, FLOUR],
+    [WHEAT, FLOUR],
+  ],
   bakery: [
     [FLOUR, BREAD],
     [FISH, BAKED_FISH],
@@ -95,11 +101,11 @@ export const WORKSHOP_RECIPES: Record<keyof typeof WORKSHOP_INPUT, readonly (rea
 /** What a workshop makes of `input` (0: it does not take that in). */
 export const madeOf = (shop: keyof typeof WORKSHOP_INPUT, input: number) => WORKSHOP_RECIPES[shop].find(([i]) => i === input)?.[1] ?? 0;
 /** Everything a workshop makes. */
-export const outputsOf = (shop: keyof typeof WORKSHOP_INPUT): number[] => (shop === 'port' ? [FISH] : WORKSHOP_RECIPES[shop].map(([, o]) => o));
+export const outputsOf = (shop: keyof typeof WORKSHOP_INPUT): number[] => (shop === 'port' ? [FISH] : [...new Set(WORKSHOP_RECIPES[shop].map(([, o]) => o))]);
 /** Kinds with stored letters of their own: 'a'-'x' and 'A'-'L'. */
 export const OLD_KINDS = 4;
-/** Kinds there can be (up to BAKED_MEAT); those after OLD_KINDS are stored as a count and a letter. */
-export const ITEM_KINDS = 21;
+/** Kinds there can be (up to STRAW); those after OLD_KINDS are stored as a count and a letter. */
+export const ITEM_KINDS = 23;
 /** Things in one pile: two side by side below, one on top. */
 export const PILE = 3;
 /** Piles one warehouse cell holds: a 3×3 grid of them. */
@@ -116,7 +122,7 @@ export const RUN = 9;
 export const LOW = 6;
 
 /** Kinds a cell's counts per kind run to (kinds of things are below it): for arrays by cell * KINDS + kind. */
-export const KINDS = 22;
+export const KINDS = 24;
 
 /**
  * The things on each cell of a hall's square, a place each: by cell * STACK
@@ -198,6 +204,8 @@ export const ITEM_NAMES: Record<number, { one: string; few: string; many: string
   [BAKED_POTATO]: { one: 'печена картоплина', few: 'печені картоплини', many: 'печених картоплин' },
   [MEAT]: { one: 'шматок сирого м\'яса', few: 'шматки сирого м\'яса', many: 'шматків сирого м\'яса' },
   [BAKED_MEAT]: { one: 'шматок печеного м\'яса', few: 'шматки печеного м\'яса', many: 'шматків печеного м\'яса' },
+  [GRAIN]: { one: 'мішок зерна', few: 'мішки зерна', many: 'мішків зерна' },
+  [STRAW]: { one: 'в\'язка соломи', few: 'в\'язки соломи', many: 'в\'язок соломи' },
   [WOOD]: { one: 'колода', few: 'колоди', many: 'колод' },
 };
 
@@ -222,6 +230,8 @@ export const ITEM_TITLES: Record<number, string> = {
   [BAKED_POTATO]: 'Печена картопля',
   [MEAT]: 'Сире м\'ясо',
   [BAKED_MEAT]: 'Печене м\'ясо',
+  [GRAIN]: 'Зерно',
+  [STRAW]: 'Солома',
   [WOOD]: 'Колоди',
 };
 
