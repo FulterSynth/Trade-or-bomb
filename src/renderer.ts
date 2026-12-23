@@ -2352,8 +2352,9 @@ export class MapRenderer {
       if (solidShops) for (const c of shops) this.solids.shops.push({ col: c.col, row: c.row, seed: cellHash(c.col, c.row) });
       drawZone(this.ctx, 2, plots[2], solidShops ? [] : shops, zoom, scale, open);
       drawStores(this.ctx, stores, zoom, scale, fineDark(zoom, scale));
-      drawPastures(this.ctx, grass.flatMap((g) => this.pastureSpots(hall, g, view, x0, y0, zoom).filter((c) => onScreen(c.x, c.y, 1, 1))), zoom, scale);
       drawFields(this.ctx, fields, zoom, scale, solid ? 'solid' : layer === 'floor' ? 'apart' : 'here');
+      // After the beds: a fence runs along the edges of its cells.
+      drawPastures(this.ctx, grass.flatMap((g) => this.pastureSpots(hall, g, view, x0, y0, zoom).filter((c) => onScreen(c.x, c.y, 1, 1))), zoom, scale);
     }
     if (layer === 'things' && this.chip) {
       const { gpu, sprites } = this.chip;
@@ -2414,11 +2415,7 @@ export class MapRenderer {
         if (i >= 0 && stands.has(i)) return '';
         return gate && gate.i === c.i && gate.side === side ? 'gate' : 'fence';
       });
-      const corners = [[1, -1], [1, 1], [-1, 1], [-1, -1]].map(([ax, ay]) => {
-        const i = past(c.dc + ax, c.dr + ay);
-        return i >= 0 && (stands.has(i) || layout.at[i] === me);
-      });
-      return [{ x: x0 + c.dc * zoom, y: y0 + c.dr * zoom, feeder: c.feeder, planned: c.planned, progress: c.planned || feeding ? (view?.progress.get(c.i) ?? 0) : -1, sides, corners, material }];
+      return [{ x: x0 + c.dc * zoom, y: y0 + c.dr * zoom, feeder: c.feeder, planned: c.planned, progress: c.planned || feeding ? (view?.progress.get(c.i) ?? 0) : -1, sides, material }];
     });
   }
 
