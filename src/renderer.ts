@@ -61,6 +61,8 @@ import {
   TUNDRA,
   PILE_SIZE,
 } from './art';
+import { ANIMAL_REACH, animalSize, drawPens, paintAnimal, paintPack, PACK_SHOWN, type PenSpot } from './animal-art';
+import { type Caught, drivenOff, herdsIn, leftOf, llamaLook, wander } from './animals';
 import { drawOvenArrow, drawOvenFire, drawOvens, fireBeat } from './oven-art';
 import { ovensIn } from './ovens';
 import { builtStoreys } from './storeys';
@@ -256,6 +258,8 @@ export interface Scene {
   floor?: { hall: string; anchor: number; floor: number } | null;
   /** The bakery picked, or whose ovens are being placed: its roof is off and an arrow shows each oven's working side; `ghost`: the oven being placed. */
   bakery?: { hall: string; anchor: number; ghost?: { k: number; side: number; valid: boolean } | null } | null;
+  /** The wild animals a country caught lately (see animals.ts): their herds are that many fewer. */
+  caught?(hall: HallDraw): readonly Caught[] | null;
   /** Full-detail land tiles to load even out of view (under the player's own country, whose people work on). */
   keep: number[];
   /** The people, building sites and founding jeep of a country at `now` (milliseconds), stepped forward to then. */
@@ -275,6 +279,11 @@ export interface Palette {
 export const HALLS_MIN_ZOOM = 1.5;
 /** From this zoom (CSS pixels per cell) on, people walk the streets. */
 export const PEOPLE_MIN_ZOOM = 2.5;
+/** From this zoom (CSS pixels per cell) on, animals show, wild ones and those of the pens. */
+const ANIMALS_MIN_ZOOM = 9;
+/** How far behind whoever leads it an animal goes, and past how far it has lost them (cells). */
+const LEASH = 0.5;
+const LEASH_LOST = 3;
 /** Hours either side of midnight when the lamps in homes are out: everyone sleeps (see daytime.ts). */
 const LAMPS_OUT = [23, 5];
 /** From this zoom (CSS pixels per cell) on, working buildings carry a tag with their workers. */
@@ -516,6 +525,28 @@ function townSums(hall: HallDraw, view: TownView): TownSums {
 const BUILDING_REACH = 5;
 const DRAWN_PAST = 1;
 
+/** How far animals keep from the edges of a pen, in cells: by how long and by how narrow it is that way. */
+const PEN_EDGE = 0.44;
+const PEN_EDGE_NARROW = 0.36;
+/** Where the k-th animal of a pen stands along a side of it, evenly spread however many there are. */
+const penPlace = (k: number, step: number, side: number) => {
+  const edge = side > 1 ? PEN_EDGE : PEN_EDGE_NARROW;
+  return edge + ((0.5 + k * step) % 1) * (side - 2 * edge);
+};
+
+/** An animal on the map, in cells from the camera's own columns: its kind (and its kin's look, see llamaLook), size, turn, and the things on its back. */
+interface Beast {
+  x: number;
+  y: number;
+  turn: number;
+  species: number;
+  kin: number;
+  size: number;
+  alpha: number;
+  load: number;
+  more: number;
+}
+
 /** Cells drawn past the edges of the screen when the camera leans: what stands there may rise into view. */
 const SOLID_MARGIN = 3;
 const IDENTITY: readonly number[] = [1, 0, 0, 1, 0, 0];
@@ -547,6 +578,8 @@ export class MapRenderer {
   private tapped: { hall: string; id: number } | null = null;
   /** The one tapped on, where they were just drawn: their health is written over everything else. */
   private tag: { spot: PersonSpot; r: number } | null = null;
+  /** Where the animals that go with people are, by country and person: each follows a little behind. */
+  private readonly trails = new Map<string, { x: number; y: number; turn: number; used: number }>();
   /** What stands on the map, as last listed (see solid). */
   readonly solids: Solids = emptySolids();
   /** Set by the owner: asks for one more frame, for work spread over several frames. */
@@ -819,6 +852,8 @@ export class MapRenderer {
     if (views.size) this.drawFires(halls, views, zoom, scale, near, Y, now, scene.roofs);
     // Under the people, so that the arrow does not hide the baker at his oven.
     if (scene.bakery) this.showBakery(halls, zoom, scale, near, Y);
+    if (camera.zoom >= ANIMALS_MIN_ZOOM) this.drawAnimals(this.beasts(camera, halls, ruins, views, scene), zoom, scale, near, Y);
+    else if (this.solid) this.solids.beasts = [];
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
     const badges = views.size && camera.zoom >= BADGES_MIN_ZOOM ? this.badgeSpots(halls, views, zoom, scale, near, Y) : [];
@@ -2165,6 +2200,7 @@ export class MapRenderer {
       }
     }
     const homes: HomeSpot[] = [];
+    const pens: PenSpot[] = [];
     const farms: FarmSpot[] = [];
     const mills: SawmillSpot[] = [];
     const workshops: WorkshopSpot[] = [];
@@ -2193,12 +2229,13 @@ export class MapRenderer {
           this.solids.works.push({ key, kind: b.kind, col, row, w: b.w, h: b.h, progress, material, door: doorOf(b) ?? b.door ?? 2, shore: b.shore, old: b.door === undefined, windows, stage });
         }
         // Roofs off, the flat map shows the insides (beds, work places) between the 3D walls.
-        if (!open || (ruin && decay >= RUINS)) continue;
+        if (b.kind === 'pen' || !open || (ruin && decay >= RUINS)) continue;
       }
       if (ruin && decay >= RUINS) continue;
       if (!onScreen(x, y, b.w, b.h)) continue;
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row), storeys: builtStoreys(hall.storeys, b.anchor), floor: this.floor?.hall === hall.key && this.floor.anchor === b.anchor ? this.floor.floor : undefined });
       else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos });
+      else if (b.kind === 'pen') pens.push({ x, y, w: b.w, h: b.h, progress, material, door: b.door, doorPos: b.doorPos });
       else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material });
       else {
         const lying = (i: number) => {
@@ -2237,6 +2274,7 @@ export class MapRenderer {
     if (!over) return;
     drawGather(this.ctx, gather, zoom, scale);
     drawHomeSites(this.ctx, sites, zoom, scale);
+    drawPens(this.ctx, pens, zoom, scale);
     drawStoreyShadows(this.ctx, homes, zoom, scale, open);
     drawHomes(this.ctx, homes, zoom, scale, open);
     drawStoreyMarks(this.ctx, homes, zoom, scale, open);
@@ -2316,6 +2354,103 @@ export class MapRenderer {
   }
 
   /**
+   * The animals in view: the wild herds of the land (the same in every
+   * browser), those in the pens, and those that go with carriers or are led
+   * home, each a little behind whoever leads it.
+   */
+  private beasts(camera: Camera, halls: HallDraw[], ruins: RuinDraw[], views: Map<string, TownView>, scene: Scene): Beast[] {
+    const out: Beast[] = [];
+    const byte = (col: number, row: number) => this.land.byte(col, row);
+    const t = scene.now / 1000;
+    const [halfW, halfH] = [camera.width / camera.zoom / 2 + 2, camera.height / camera.zoom / 2 + 2];
+    // The wild ones, but where a country drove them off or caught them.
+    const caught = halls.map((hall) => scene.caught?.(hall) ?? null);
+    for (const herd of herdsIn(Math.floor(camera.x - halfW), Math.floor(camera.y - halfH), Math.ceil(camera.x + halfW), Math.ceil(camera.y + halfH), byte)) {
+      const gone = (hall: HallDraw) => drivenOff(herd, hall, hall.zones, wrapDx(herd.col - hall.col));
+      if (halls.some(gone) || ruins.some((ruin) => decayOf((scene.now - ruin.fell) / 1000) < RUINS && gone(ruin))) continue;
+      const left = Math.min(...caught.map((list) => leftOf(herd, list, scene.now)), herd.size);
+      if (left <= 0) continue;
+      // They keep to their cell where the land round it is another or water.
+      const home = byte(herd.col, herd.row) % CODES;
+      let wide = true;
+      for (let dr = -2; dr <= 2 && wide; dr += 2) for (let dc = -2; dc <= 2; dc += 2) if (byte(herd.col + dc, herd.row + dr) % CODES !== home) wide = false;
+      const kin = llamaLook(herd.col, herd.row);
+      for (let k = 0; k < left; k++) {
+        const at = wander(herd.sx, herd.sy, k, t, wide ? 1.4 : 0.35);
+        out.push({ x: herd.col + 0.5 + at.x, y: herd.row + 0.5 + at.y, turn: at.turn, species: herd.species, kin, size: 1, alpha: 1, load: 0, more: 0 });
+      }
+    }
+    for (const hall of halls) {
+      const view = views.get(hall.key);
+      if (!view) continue;
+      const kin = llamaLook(hall.col, hall.row);
+      for (const post of view.posts) {
+        const pen = post.pen;
+        if (!pen?.species) continue;
+        const dc = (post.anchor % ZONE_SIDE) - TERRITORY_RADIUS;
+        const dr = Math.floor(post.anchor / ZONE_SIDE) - TERRITORY_RADIUS;
+        const sizes = [...Array.from({ length: Math.max(0, pen.adults - pen.out) }, () => 1), ...pen.young.map(animalSize)];
+        sizes.forEach((size, k) => {
+          const at = wander(post.anchor, hall.col, k, t, 0.09);
+          out.push({ x: hall.col + dc + penPlace(k, 0.7549, post.w) + at.x, y: hall.row + dr + penPlace(k, 0.5698, post.h) + at.y, turn: at.turn, species: pen.species, kin, size, alpha: 1, load: 0, more: 0 });
+        });
+      }
+      for (const w of view.walkers) {
+        const species = w.beast || w.lead;
+        if (!species || w.alpha <= 0.02) continue;
+        const name = `${hall.key}/${w.id}`;
+        let trail = this.trails.get(name);
+        if (!trail || Math.hypot(w.x - trail.x, w.y - trail.y) > LEASH_LOST) this.trails.set(name, (trail = { x: w.x - LEASH, y: w.y, turn: 0, used: 0 }));
+        trail.used = this.frame;
+        // It waits outside while they are indoors, and goes in to a pen with them.
+        const indoors = w.inside > 0.4 && !view.posts.some((q) => q.pen && Math.floor(w.x) >= (q.anchor % ZONE_SIDE) - TERRITORY_RADIUS && Math.floor(w.x) < (q.anchor % ZONE_SIDE) - TERRITORY_RADIUS + q.w && Math.floor(w.y) >= Math.floor(q.anchor / ZONE_SIDE) - TERRITORY_RADIUS && Math.floor(w.y) < Math.floor(q.anchor / ZONE_SIDE) - TERRITORY_RADIUS + q.h);
+        const [dx, dy] = [w.x - trail.x, w.y - trail.y];
+        const far = Math.hypot(dx, dy);
+        if (!indoors && far > LEASH) {
+          trail.turn = Math.atan2(dy, dx);
+          trail.x += (dx * (far - LEASH)) / far;
+          trail.y += (dy * (far - LEASH)) / far;
+        }
+        out.push({ x: hall.col + trail.x, y: hall.row + trail.y, turn: trail.turn, species, kin, size: 1, alpha: w.alpha, load: w.beast ? w.load : 0, more: w.beast ? w.more : 0 });
+      }
+    }
+    if (this.trails.size) for (const [name, trail] of this.trails) if (trail.used < this.frame - 300) this.trails.delete(name);
+    return out;
+  }
+
+  /** Draws the animals, each from its picture by the graphics chip, or straight on the plain canvas; in 3D they are listed. */
+  private drawAnimals(beasts: Beast[], zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    if (this.solid) {
+      this.solids.beasts = beasts.map((b) => ({ x: b.x, y: b.y, turn: b.turn, species: b.species, kin: b.kin, size: b.size, load: b.more ? b.load : 0 }));
+      if (beasts.length) this.animating = true;
+      return;
+    }
+    if (!beasts.length) return;
+    this.animating = true;
+    const { chip, ctx } = this;
+    const fade = smoothstep(ANIMALS_MIN_ZOOM * scale, (ANIMALS_MIN_ZOOM + 3) * scale, zoom);
+    const reach = () => around(ANIMAL_REACH * zoom + 2);
+    for (const b of beasts) {
+      const [x, y] = [near(b.x), Y(b.y)];
+      const alpha = fade * b.alpha;
+      const one = (c: CanvasRenderingContext2D) => paintAnimal(c, b.species, b.kin, b.size, zoom);
+      const pack = (c: CanvasRenderingContext2D) => paintPack(c, b.load, b.more, zoom);
+      if (chip) {
+        chip.sprites.draw(`animal/${b.species}/${b.kin}/${b.size}`, x, y, zoom, reach, one, alpha, b.turn);
+        if (b.load && b.more) chip.sprites.draw(`pack/${b.load}/${Math.min(PACK_SHOWN, b.more)}`, x, y, zoom, reach, pack, alpha, b.turn);
+        continue;
+      }
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(x, y);
+      ctx.rotate(b.turn);
+      one(ctx);
+      if (b.load && b.more) pack(ctx);
+      ctx.restore();
+    }
+  }
+
+  /**
    * People in every country in view, the dead lying where they fell, and the
    * jeep of a country being founded. Every grown-up is the same size, out of
    * doors, indoors and in the jeep; children are smaller. Under the roofs
@@ -2344,11 +2479,11 @@ export class MapRenderer {
       if (!view) continue;
       const x0 = near(hall.col);
       const y0 = Y(hall.row);
-      // The bakery with its roof off shows who is in it.
-      const bare = this.bakery?.hall === hall.key ? layoutOf(hall.zones).buildings.find((b) => this.shownBakery(hall.key, b.anchor)) : undefined;
+      // The bakery with its roof off shows who is in it, and so do pens, which have none.
+      const bare = layoutOf(hall.zones).buildings.filter((b) => b.kind === 'pen' || this.shownBakery(hall.key, b.anchor));
       for (const [x, y] of view.dead) bodies.push([x0 + x * zoom, y0 + y * zoom]);
       for (const w of view.walkers) {
-        const alpha = roofs && !(bare && w.x >= bare.dc && w.y >= bare.dr && w.x <= bare.dc + bare.w && w.y <= bare.dr + bare.h) ? w.alpha * (1 - w.inside) : w.alpha;
+        const alpha = roofs && w.inside > 0 && !bare.some((b) => w.x >= b.dc && w.y >= b.dr && w.x <= b.dc + b.w && w.y <= b.dr + b.h) ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
         if (this.solid) {
           this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });

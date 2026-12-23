@@ -1951,6 +1951,33 @@ div.post.post-note:hover {
   flex: 1;
 }
 
+/* Animals in the pen's window. */
+.animal-picture {
+  display: block;
+  flex: none;
+  width: 54px;
+  height: 36px;
+}
+
+.animal-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.animal-row .place-text {
+  flex: 1;
+}
+
+.animal-choice {
+  grid-template-columns: 54px 1fr auto auto;
+}
+
+.animal-choice.chosen {
+  outline: 2px solid var(--job);
+  outline-offset: -2px;
+}
+
 .oven-side {
   color: #1f9d43;
   font-weight: 900;

@@ -2,7 +2,7 @@ import { drawOvens, type OvenSpot } from './oven-art';
 import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, TABLE_RADIUS, workBox } from './buildings';
 import { hexToRgb } from './colors';
 import { HEALTH, shownHealth } from './folk';
-import { BAKED_FISH, BAKED_POTATO, BREAD, FISH, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
+import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, MEAT, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -1497,7 +1497,7 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
 }
 
 /** A barn door 0.36 cells wide on side `side` of the barn at (x, y), w × d: `depth` deep (0.1 cells by default), `shift` out from the wall. */
-function doorRect(x: number, y: number, w: number, d: number, side: number, u: number, depth = 0.1 * u, shift = 0, at?: number): [number, number, number, number] {
+export function doorRect(x: number, y: number, w: number, d: number, side: number, u: number, depth = 0.1 * u, shift = 0, at?: number): [number, number, number, number] {
   const half = 0.18 * u;
   // Its middle: at `at` along the wall (x for the north and south walls, y for the others), kept off the corners; the middle of the wall if not given.
   const cx = at === undefined ? x + w / 2 : Math.max(x + half, Math.min(x + w - half, at));
@@ -2637,7 +2637,10 @@ const FISH_LOOK = { fill: '#9bb4c4', edge: '#4d6a7c', detail: '#5f7f93' };
 const BAKED_FISH_LOOK = { fill: '#c98a45', edge: '#7a4a1e', detail: '#8c5426' };
 const POTATO_LOOK = { fill: '#c4a272', edge: '#7a5c34', detail: '#e6d2a6' };
 const BAKED_POTATO_LOOK = { fill: '#8c5a2c', edge: '#4f3015', detail: '#f3d27a' };
-const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK, BAKED_FISH_LOOK, POTATO_LOOK, BAKED_POTATO_LOOK];
+/** A joint of meat on its bone: red with a paler streak of fat; roasted: brown and shiny. */
+const MEAT_LOOK = { fill: '#c9524c', edge: '#7e2a2a', detail: '#f3e8d8' };
+const BAKED_MEAT_LOOK = { fill: '#9a5428', edge: '#5a2d12', detail: '#f3e8d8' };
+const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK, BAKED_FISH_LOOK, POTATO_LOOK, BAKED_POTATO_LOOK, MEAT_LOOK, BAKED_MEAT_LOOK];
 /** Which of LOOKS a kind of thing has. */
 const lookIndex = (kind: number) =>
   kind === SEED
@@ -2670,7 +2673,11 @@ const lookIndex = (kind: number) =>
                               ? 14
                               : kind === BAKED_POTATO
                                 ? 15
-                                : 0;
+                                : kind === MEAT
+                                  ? 16
+                                  : kind === BAKED_MEAT
+                                    ? 17
+                                    : 0;
 const lookOf = (kind: number) => LOOKS[lookIndex(kind)];
 
 /** A block of stone: `w` long and `h` wide with its corners knocked off, its middle at (x, y), turned by `angle`. */
@@ -2745,6 +2752,23 @@ function loaf(crust: Path2D, cuts: Path2D, x: number, y: number, ux: number, uy:
     const cy = y + uy * t * u;
     cuts.moveTo(cx - uy * 0.035 * u + ux * 0.012 * u, cy + ux * 0.035 * u + uy * 0.012 * u);
     cuts.lineTo(cx + uy * 0.035 * u - ux * 0.012 * u, cy - ux * 0.035 * u - uy * 0.012 * u);
+  }
+}
+
+/** A joint of meat lying along (ux, uy) round (x, y), `u` a cell: the meat (`body`), and its bone sticking out behind (`bone`). */
+function joint(body: Path2D, bone: Path2D, x: number, y: number, ux: number, uy: number, u: number): void {
+  const a = Math.atan2(uy, ux);
+  const mx = x + ux * 0.03 * u;
+  const my = y + uy * 0.03 * u;
+  body.moveTo(mx + ux * 0.08 * u, my + uy * 0.08 * u);
+  body.ellipse(mx, my, 0.08 * u, 0.062 * u, a, 0, Math.PI * 2);
+  capsule(bone, x - ux * 0.075 * u, y - uy * 0.075 * u, ux, uy, 0.09 * u, 0.034 * u);
+  // The two knobs at the bone's end.
+  for (const side of [-1, 1]) {
+    const kx = x - ux * 0.115 * u - uy * side * 0.018 * u;
+    const ky = y - uy * 0.115 * u + ux * side * 0.018 * u;
+    bone.moveTo(kx + 0.02 * u, ky);
+    bone.arc(kx, ky, 0.02 * u, 0, Math.PI * 2);
   }
 }
 
@@ -2977,6 +3001,8 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
     else if (it.kind === BAKED_FISH) fish(bodies[13], details[13], it.x, it.y, ux, uy, sz);
     else if (it.kind === POTATO) potato(bodies[14], details[14], it.x, it.y, ux, uy, sz, false);
     else if (it.kind === BAKED_POTATO) potato(bodies[15], details[15], it.x, it.y, ux, uy, sz, true);
+    else if (it.kind === MEAT) joint(bodies[16], details[16], it.x, it.y, ux, uy, sz);
+    else if (it.kind === BAKED_MEAT) joint(bodies[17], details[17], it.x, it.y, ux, uy, sz);
     else if (isStone(it.kind)) {
       // A block of stone (or sandstone), its top lit whichever way it lies.
       const k = lookIndex(it.kind);
@@ -3016,7 +3042,7 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
     }
     ctx.fillStyle = look.detail;
     ctx.fill(details[k]);
-    if (k === 9 || k === 12 || k === 13) ctx.stroke(details[k]);
+    if (k === 9 || k === 12 || k === 13 || k >= 16) ctx.stroke(details[k]);
   });
 }
 
@@ -3047,6 +3073,8 @@ const PILE_FITS: readonly { upright: number; across: number; length: number; siz
   { upright: -Math.PI / 2, across: 0.1, length: 0.3, size: 0.8 }, // baked fish
   { upright: Math.PI / 2, across: 0.13, length: 0.17 }, // potato
   { upright: Math.PI / 2, across: 0.13, length: 0.17 }, // baked potato
+  { upright: Math.PI / 2, across: 0.13, length: 0.24, size: 0.9 }, // meat
+  { upright: Math.PI / 2, across: 0.13, length: 0.24, size: 0.9 }, // roast meat
 ];
 
 /** A working building's workers on screen: the middle of its top edge, the workers there now and those wanted, and whether its work waits. */
@@ -3379,6 +3407,7 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
   const potatoEyes = new Path2D();
   const bakedPotatoes = new Path2D();
   const potatoSplits = new Path2D();
+  const meats = [MEAT_LOOK, BAKED_MEAT_LOOK].map((look) => ({ look, body: new Path2D(), bone: new Path2D() }));
   for (const p of people) {
     const s = r * p.size;
     const y = p.y - liftOf(p, s, time);
@@ -3405,7 +3434,10 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
     else if (p.load === BAKED_FISH) fish(bakedFishes, bakedTails, p.x + 0.4 * s, y - 1.0 * s, 1, 0.2, 10 * s);
     else if (p.load === POTATO) potato(potatoes, potatoEyes, p.x + 0.4 * s, y - 1.0 * s, 1, 0.1, 13 * s, false);
     else if (p.load === BAKED_POTATO) potato(bakedPotatoes, potatoSplits, p.x + 0.4 * s, y - 1.0 * s, 1, 0.1, 13 * s, true);
-    else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
+    else if (p.load === MEAT || p.load === BAKED_MEAT) {
+      const { body, bone } = meats[p.load === MEAT ? 0 : 1];
+      joint(body, bone, p.x + 0.4 * s, y - 1.0 * s, 1, -0.2, 11 * s);
+    } else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
   }
   ctx.lineWidth = Math.max(1, r * 0.25);
   ctx.strokeStyle = '#7a5a2e';
@@ -3486,6 +3518,15 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
     ctx.stroke(body);
     ctx.fillStyle = look.detail;
     ctx.fill(detail);
+  }
+  for (const { look, body, bone } of meats) {
+    ctx.strokeStyle = look.edge;
+    ctx.fillStyle = look.detail;
+    ctx.fill(bone);
+    ctx.stroke(bone);
+    ctx.fillStyle = look.fill;
+    ctx.fill(body);
+    ctx.stroke(body);
   }
 }
 

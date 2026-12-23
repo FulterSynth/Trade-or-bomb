@@ -35,6 +35,9 @@ export const GRIND_WHEAT = 60;
 export const BAKE_BREAD = 90;
 /** Seconds of one fisher's work at a port to catch a fish. */
 export const CATCH_FISH = 180;
+/** Seconds of one herder's work to catch a wild animal, and to slaughter one in a pen (see animals.ts). */
+export const CATCH_WILD = 20;
+export const SLAUGHTER = 40;
 /** Seconds of one builder's work to lay a cell of road, once its ground is clear. */
 export const BUILD_ROAD = 60;
 /** Seconds of a builder's work to take up a cell of road, and to pull down a cell of a home (taking back what it was built of). */

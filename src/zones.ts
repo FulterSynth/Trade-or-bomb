@@ -84,7 +84,7 @@ export const SHORES = 4;
  * to 3 × 3 cells (WORK_MAX), with their door on any side (a pier: the side
  * made fast to the shore). The anchor (north-west cell) says what it is,
  * whether it is built, and which side its door is on: WORK_ANCHOR + 8 ×
- * (0 mill, 1 bakery, 2 farm, 3 port) + 4 × (0 planned, 1 built) + door
+ * (0 mill, 1 bakery, 2 farm, 3 port, 4 sawmill, 5 pen) + 4 × (0 planned, 1 built) + door
  * (0 north, 1 east, 2 south, 3 west). Its other cells say which way its anchor lies: the
  * rest of its top row WORK_PART_W (the anchor is to the west), the rows
  * below WORK_PART_N (it is to the north), so its size reads off the grid
@@ -94,7 +94,7 @@ export const WORK_PART_W = 48;
 export const WORK_PART_N = 49;
 export const WORK_ANCHOR = 50;
 /** Kinds of working buildings of any size, in the order of their anchors. */
-export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill'] as const;
+export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill', 'pen'] as const;
 export type FreeWork = (typeof FREE_WORKS)[number];
 /** Cells across and down a working building of any size takes at most (and 1 at least). */
 export const WORK_MAX = 3;
@@ -109,7 +109,7 @@ export const isWorkAnchor = (kind: number) => kind >= WORK_ANCHOR && kind < WORK
 /** Kinds stored as 'a'-'z'; those after them are capitals, 'A' on, and after 'Z' the characters of EXTRA_CHARS. */
 const LOWER_KINDS = 36;
 const CAPITAL_KINDS = 26;
-const EXTRA_CHARS = "_~+=!#$%&()*,.:;<>?@{}|^`'[]";
+const EXTRA_CHARS = "_~+=!#$%&()*,.:;<>?@{}|^`'[]ÀÁÂÃÄÅÆÇ";
 /** How many kinds there are: the database takes '0'-'9', 'a'-'z', 'A'-'Z' and the characters of EXTRA_CHARS. */
 export const ZONE_KINDS = WORK_ANCHOR + 8 * FREE_WORKS.length;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
@@ -296,9 +296,9 @@ export function roadCount(grid: ZoneGrid | null | undefined): number {
 /** Workshops: a mill grinds wheat into flour, a bakery bakes flour into bread, a port's fishers catch fish (out of nothing brought). */
 export type Workshop = 'mill' | 'bakery' | 'port';
 export const isWorkshop = (kind: string): kind is Workshop => kind === 'mill' || kind === 'bakery' || kind === 'port';
-/** Buildings with slots for workers: farms, sawmills, mills, bakeries and ports. */
-export type WorkKind = 'farm' | 'sawmill' | Workshop;
-export const isWorkplace = (kind: string): kind is WorkKind => kind === 'farm' || kind === 'sawmill' || isWorkshop(kind);
+/** Buildings with slots for workers: farms, sawmills, mills, bakeries, ports and pens for animals (see animals.ts). */
+export type WorkKind = 'farm' | 'sawmill' | 'pen' | Workshop;
+export const isWorkplace = (kind: string): kind is WorkKind => kind === 'farm' || kind === 'sawmill' || kind === 'pen' || isWorkshop(kind);
 
 /** A building on a hall's grid: a home, a shop (one per commercial cell), a farm, a sawmill, a mill or a bakery. */
 export interface Building {

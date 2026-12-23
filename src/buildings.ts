@@ -14,7 +14,7 @@ export interface Box {
 
 /** A building on a hall's grid, as far as walls and doors go: its north-west cell (relative to the hall's centre cell) and its size in cells. */
 export interface Footprint {
-  kind: 'home' | 'shop' | 'farm' | 'sawmill' | 'mill' | 'bakery' | 'port';
+  kind: 'home' | 'shop' | 'farm' | 'sawmill' | 'mill' | 'bakery' | 'port' | 'pen';
   dc: number;
   dr: number;
   w: number;

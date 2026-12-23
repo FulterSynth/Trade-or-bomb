@@ -39,7 +39,9 @@ import type { OfflineReport } from './offline';
 import { runOfflineAsync } from './offline-runner';
 import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
-import { amountOf, BAKED_FISH, BAKED_POTATO, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES } from './items';
+import { paintAnimal } from './animal-art';
+import { animalNames, animalsText, CAMEL, eats, headOf, HORSE, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, PAIR, PER_CELL, type PenPlan, penRoom, REINDEER, SPECIES } from './animals';
+import { amountOf, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, HEAL, HEAL_HOME, HEALTH, STARVE, woundedAt } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
@@ -113,8 +115,7 @@ import {
   zoneCell,
   zoneIndex,
   ZONE_CELLS,
-  ZONE_SIDE,
-} from './zones';
+  ZONE_SIDE, type WorkKind } from './zones';
 
 /** From this zoom (CSS pixels per cell) on, a tap on the map picks the place for a new country. */
 export const CHOOSE_MIN_ZOOM = 1.5;
@@ -135,6 +136,7 @@ const RUIN_NAMES: Record<'hall' | Building['kind'], [string, string]> = {
   mill: ['Покинутий млин', 'Руїни млина'],
   bakery: ['Покинута пекарня', 'Руїни пекарні'],
   port: ['Покинутий рибацький пірс', 'Руїни рибацького пірсу'],
+  pen: ['Покинутий загін', 'Руїни загону'],
 };
 
 // The database rules allow country names of 2 to 24 UTF-16 code units.
@@ -172,6 +174,8 @@ const BIND_STORE_MODE = 16;
 const DOOR_MODE = 17;
 /** Placing an oven in a bakery, picked with a tap on one of its cells. */
 const OVEN_MODE = 18;
+/** Placing a pen for animals, as a farm is placed. */
+const PEN_MODE = 19;
 /** The sides a door can be on, as the door button says them (in the order of DOORS). */
 const DOOR_SIDES = ['північ', 'схід', 'південь', 'захід'];
 const DOOR_ARROWS = ['↑', '→', '↓', '←'];
@@ -187,9 +191,9 @@ const SHOP_NAMES: Record<Workshop, { title: string; acc: string; it: string; rea
 const CHOP_MINUTES = `${CHOP_TREE / 60} хв`;
 const MINE_MINUTES = `${MINE_STONE / 60} хв`;
 const ROAD_MINUTES = `${BUILD_ROAD / 60} хв`;
-type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18;
+type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19;
 /** Tools where a tap puts a building down (and drags move the map). */
-const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE || mode === MILL_MODE || mode === BAKERY_MODE || mode === PORT_MODE;
+const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE || mode === MILL_MODE || mode === BAKERY_MODE || mode === PORT_MODE || mode === PEN_MODE;
 /** Tools where a tap picks a warehouse or building on the map to bind logistics. */
 const pickingBind = (mode: Mode) => mode === BIND_OUT_MODE || mode === BIND_IN_MODE || mode === BIND_STORE_MODE;
 /** Colours of what is being marked: fields like their soil, fields to sow like shoots, warehouses like the Економіка category. */
@@ -199,9 +203,9 @@ const STORE_COLOR = '#d9a514';
 /** A door being moved, on the map. */
 const DOOR_COLOR = '#3f7fbf';
 /** A working building of any size in the genitive: "клітинки самого …". */
-const WORK_OF: Partial<Record<string, string>> = { mill: 'млина', bakery: 'пекарні', farm: 'ферми', port: 'пірса', sawmill: 'лісопилки' };
+const WORK_OF: Partial<Record<string, string>> = { mill: 'млина', bakery: 'пекарні', farm: 'ферми', port: 'пірса', sawmill: 'лісопилки', pen: 'загону' };
 /** Where working buildings work, on the map, by kind. */
-const AREA_COLORS: Partial<Record<Building['kind'], string>> = { farm: FIELD_COLOR, sawmill: '#3f8f3a', mill: '#a8842c', bakery: '#c2571f', port: '#2b6f95' };
+const AREA_COLORS: Partial<Record<Building['kind'], string>> = { farm: FIELD_COLOR, sawmill: '#3f8f3a', mill: '#a8842c', bakery: '#c2571f', port: '#2b6f95', pen: '#8f6a3a' };
 
 /** Jobs in the town hall window, in the order of JOB_COLORS; the first is whoever is left over. */
 const JOBS: { name: string; key: 'transport' | 'build' | 'work' | null; icon: string }[] = [
@@ -445,6 +449,19 @@ const PORT_ART =
   '<path d="M44 40l10 -8" stroke="#5c3b22" stroke-width="1.4"/><path d="M54 32v8" stroke="#e8eef2" stroke-width="0.7"/>' +
   '</svg>';
 
+/** A pen: a rail fence with a gap, and a cow and a horse in it. */
+const PEN_ART =
+  '<svg viewBox="0 0 64 48" aria-hidden="true">' +
+  '<rect width="64" height="48" rx="9" fill="#a3cf7d"/>' +
+  '<rect x="9" y="7" width="46" height="34" fill="#cdb583"/>' +
+  '<path d="M26 41H9V7h46v34H38" fill="none" stroke="#6a4526" stroke-width="3.6" stroke-linecap="round"/>' +
+  '<path d="M26 41H9V7h46v34H38" fill="none" stroke="#a87a4a" stroke-width="2" stroke-linecap="round"/>' +
+  '<g fill="#8a5f38" stroke="#6a4526" stroke-width="0.8"><rect x="7" y="5" width="4" height="4"/><rect x="30" y="5" width="4" height="4"/><rect x="53" y="5" width="4" height="4"/><rect x="7" y="22" width="4" height="4"/><rect x="53" y="22" width="4" height="4"/><rect x="7" y="39" width="4" height="4"/><rect x="24" y="39" width="4" height="4"/><rect x="36" y="39" width="4" height="4"/><rect x="53" y="39" width="4" height="4"/></g>' +
+  '<g stroke="#5a4a3c" stroke-width="0.9"><ellipse cx="24" cy="18" rx="8" ry="4.6" fill="#f4efe6"/><ellipse cx="33.5" cy="18" rx="2.8" ry="2.2" fill="#f4efe6"/></g>' +
+  '<g fill="#3a302a"><ellipse cx="22" cy="16.4" rx="2" ry="1.4"/><ellipse cx="26" cy="19.8" rx="1.7" ry="1.2"/></g>' +
+  '<g stroke="#4f2d15" stroke-width="0.9" fill="#9a5f34"><ellipse cx="40" cy="30" rx="8" ry="3.5"/><ellipse cx="29.5" cy="30" rx="3.4" ry="1.7"/></g>' +
+  '</svg>';
+
 const SAWMILL_ART =
   '<svg viewBox="0 0 64 48" aria-hidden="true">' +
   '<rect width="64" height="48" rx="9" fill="#a3cf7d"/>' +
@@ -510,6 +527,12 @@ const BAKED_POTATO_ICON =
 const BAKED_FISH_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.5 12c2.6-3.6 6-5.4 9.6-5.4 3.4 0 6 1.7 7.6 3.9L22 7.8v8.4l-2.3-2.7c-1.6 2.2-4.2 3.9-7.6 3.9-3.6 0-7-1.8-9.6-5.4z"/>' +
   '<path d="M10 9l-1.2 6M13.4 8.6l-1.2 6.6M16.6 9.6l-1 4.8" stroke="#f3c77a" stroke-width="1.3" stroke-linecap="round" opacity=".85"/></svg>';
+const MEAT_SHAPE =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M13.6 3.6c4.4-1 7.6 2.2 6.8 6.6-.8 4.2-4.6 7.2-8.4 6.8-1.2-.1-2.2-.5-3-1.2l-2.2 2.2a2 2 0 1 1-2.5 2.5 2 2 0 1 1-1-3.3 2 2 0 0 1 1.7-.5l2.2-2.2c-1.9-3.9 1.5-9.9 6.4-10.9z"/>';
+const MEAT_ICON = `${MEAT_SHAPE}<circle cx="15" cy="9" r="2.1" fill="#fff" opacity=".65"/></svg>`;
+const BAKED_MEAT_ICON = `${MEAT_SHAPE}<path d="M11.4 8.8l4.6 4.6M14 6.8l4 4" stroke="#f3c77a" stroke-width="1.5" stroke-linecap="round" opacity=".9"/></svg>`;
+const PAW_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><ellipse cx="12" cy="15.5" rx="5" ry="4.3"/><circle cx="5.8" cy="10.5" r="2"/><circle cx="9.7" cy="6.8" r="2.1"/><circle cx="14.3" cy="6.8" r="2.1"/><circle cx="18.2" cy="10.5" r="2"/></svg>';
 const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [LOG]: { icon: LOG_ICON, color: '#8a5a34' },
   [FIR_LOG]: { icon: LOG_ICON, color: '#b8733c' },
@@ -529,6 +552,8 @@ const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [BAKED_FISH]: { icon: BAKED_FISH_ICON, color: '#b5763a' },
   [POTATO]: { icon: POTATO_ICON, color: '#a7875a' },
   [BAKED_POTATO]: { icon: BAKED_POTATO_ICON, color: '#8c5a2c' },
+  [MEAT]: { icon: MEAT_ICON, color: '#b8443f' },
+  [BAKED_MEAT]: { icon: BAKED_MEAT_ICON, color: '#8a4a22' },
 };
 
 /** "4 колоди, 2 камені": what a building takes. */
@@ -592,7 +617,7 @@ export interface CellAction {
 
 /** The button that opens a building's window, by what the building is. */
 /** What is being pulled down, as the question before it names it. */
-const RAZE_WHAT: Record<string, string> = { home: 'будинок', farm: 'ферму', sawmill: 'лісопилку', mill: 'млин', bakery: 'пекарню', port: 'рибацький пірс' };
+const RAZE_WHAT: Record<string, string> = { home: 'будинок', farm: 'ферму', sawmill: 'лісопилку', mill: 'млин', bakery: 'пекарню', port: 'рибацький пірс', pen: 'загін' };
 const BUILDING_LABELS: Record<string, string> = {
   home: 'Будинок',
   farm: 'Ферма',
@@ -600,6 +625,35 @@ const BUILDING_LABELS: Record<string, string> = {
   mill: 'Млин',
   bakery: 'Пекарня',
   port: 'Рибацький пірс',
+  pen: 'Загін',
+};
+/** An animal as the map shows it, small, for the pen's window. */
+const animalPictures = new Map<string, string>();
+function animalPicture(species: number, kin: number): string {
+  const name = `${species}/${kin}`;
+  let picture = animalPictures.get(name);
+  if (picture === undefined) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 144;
+    canvas.height = 96;
+    const ctx = canvas.getContext('2d')!;
+    ctx.translate(64, 48);
+    paintAnimal(ctx, species, kin, 1, 175);
+    picture = `<img class="animal-picture" src="${canvas.toDataURL()}" alt="" width="54" height="36">`;
+    animalPictures.set(name, picture);
+  }
+  return picture;
+}
+/** Hours as the pen's window says them: "3,5 год". */
+const hoursText = (h: number) => `${String(Math.round(h * 10) / 10).replace('.', ',')} год`;
+/** Where each kind of animal lives. */
+const LAND_OF = ['трава', 'пустеля', 'тундра', 'гори'];
+/** What a kind that carries is like on the way. */
+const GAIT: Record<number, string> = {
+  [HORSE]: 'найшвидший, а надто дорогою',
+  [CAMEL]: 'повільний, рідко відпочиває',
+  [REINDEER]: 'сніг не сповільнює',
+  [LLAMA]: 'гори й бездоріжжя не заважають',
 };
 
 /** The least time between two things a raid takes (seconds); each waits until the thieves picked the last one up. */
@@ -740,7 +794,7 @@ export class GameUi {
   private storeIdCache = new Map<string, { zones: ZoneGrid | null; stores: StoreData | null; ids: Uint8Array }>();
   /** The home or farm whose window is open: its hall and north-west cell. */
   /** The building whose window is open (by its north-west cell), whether its seed chooser shows, and whether a warehouse's split of its room shows; or (`res`) a cell with trees or wild wheat. */
-  private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; windows?: boolean; raze?: boolean; build?: boolean } | null = null;
+  private placeShown: { key: string; anchor: number; choose?: boolean; split?: boolean; res?: boolean; windows?: boolean; raze?: boolean; build?: boolean; pick?: number } | null = null;
   /** The storey of a home looked into with the roofs off (see Scene.floor), until the roofs go back on. */
   private floorPick: { hall: string; anchor: number; floor: number } | null = null;
   /** The place window is left as it is until then (performance.now()): a slider in it is being moved. */
@@ -827,6 +881,10 @@ export class GameUi {
       meals: (key, text) => {
         const hall = hallOf(key);
         if (hall) this.game.saveMeals(hall, text);
+      },
+      herds: (key, text) => {
+        const hall = hallOf(key);
+        if (hall) this.game.saveHerds(hall, text);
       },
       // The last of the player's people died: their country falls into ruins, and they may found a new one.
       fallen: (key, at) => {
@@ -1368,6 +1426,10 @@ export class GameUi {
       ruins: this.ruinList,
       now: this.game.now(),
       // The last people of a country lie where they fell for a while after it died out (where this page saw them die).
+      caught: (hall) => {
+        const own = this.game.halls.get(hall.key);
+        return this.sim.peek(hall.key)?.caughtLately ?? (own && this.game.herdsOf(own)?.state?.caught) ?? null;
+      },
       ruinBodies: (ruin) => {
         const now = this.game.now();
         if (now > ruin.fell + LIE * 1000 + 60_000) return null;
@@ -1473,6 +1535,7 @@ export class GameUi {
       saplings: this.game.saplingsReady,
       folk: this.game.folkOf(hall),
       meals: this.game.mealsOf(hall),
+      herds: this.game.herdsOf(hall) ?? null,
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),
@@ -2132,7 +2195,7 @@ export class GameUi {
   }
 
   /** What the building being placed (or homes on the plots being marked) is, as costOf takes it. */
-  private placingKind(): ['home' | 'farm' | 'sawmill' | Workshop, number, number] | null {
+  private placingKind(): ['home' | WorkKind, number, number] | null {
     const mode = this.zoneMode;
     if (mode === RESIDENTIAL) return ['home', 1, 1];
     const free = this.freeKind();
@@ -2152,7 +2215,7 @@ export class GameUi {
     if (!this.game.worksReady) return null;
     const mode = this.zoneMode;
     if (mode === SAWMILL_MODE) return this.game.anySawmillReady ? 'sawmill' : null;
-    return mode === MILL_MODE ? 'mill' : mode === BAKERY_MODE ? 'bakery' : mode === FARM_MODE ? 'farm' : mode === PORT_MODE ? 'port' : null;
+    return mode === MILL_MODE ? 'mill' : mode === BAKERY_MODE ? 'bakery' : mode === FARM_MODE ? 'farm' : mode === PORT_MODE ? 'port' : mode === PEN_MODE && this.game.anySawmillReady && this.game.herdsReady ? 'pen' : null;
   }
 
   /** Whether a working building is being placed in any size: a mill, a bakery, a farm or a fishing pier. */
@@ -2427,7 +2490,9 @@ export class GameUi {
     const grid = at && this.farmGrid(at);
     const sawmill = this.zoneMode === SAWMILL_MODE;
     const shop: Workshop | null = this.zoneMode === PORT_MODE ? 'port' : workshopOf(this.zoneMode);
-    const name = shop ? SHOP_NAMES[shop].title : sawmill ? 'Лісопилку' : 'Ферму';
+    const pen = this.zoneMode === PEN_MODE;
+    const kind: WorkKind = shop ?? (sawmill ? 'sawmill' : pen ? 'pen' : 'farm');
+    const name = shop ? SHOP_NAMES[shop].title : sawmill ? 'Лісопилку' : pen ? 'Загін' : 'Ферму';
     if (!hall || !grid) {
       this.toast(
         shop === 'port'
@@ -2456,13 +2521,13 @@ export class GameUi {
       .then(() => (placed && doorPos !== undefined && this.game.doorsReady ? this.game.setDoor(hall, placed.anchor, null, doorPos) : undefined))
       .then(
       () => {
-        const cost = costOf(shop ?? (sawmill ? 'sawmill' : 'farm'), w, h, material);
-        this.toast(`${name} позначено. Будівельники принесуть ${costText(cost)} і зведуть ${shop ? SHOP_NAMES[shop].it : 'її'}: ${BUILD_CELL} с на клітинку.${this.shortOf(hall, cost)}`, false, 5600);
+        const cost = costOf(kind, w, h, material);
+        this.toast(`${name} позначено. Будівельники принесуть ${costText(cost)} і зведуть ${shop ? SHOP_NAMES[shop].it : pen ? 'його' : 'її'}: ${BUILD_CELL} с на клітинку.${this.shortOf(hall, cost)}`, false, 5600);
         this.needBuilders(hall);
       },
       (error) => {
         console.error(error);
-        this.toast(`Сервер не зберіг ${shop ? SHOP_NAMES[shop].acc : sawmill ? 'лісопилку' : 'ферму'}: правила бази ще не оновлено.`, true);
+        this.toast(`Сервер не зберіг ${RAZE_WHAT[kind]}: правила бази ще не оновлено.`, true);
       },
     );
   }
@@ -2864,7 +2929,7 @@ export class GameUi {
     let grid: ZoneGrid | null = null;
     if (door.side !== b.door) {
       const zones = this.game.zonesOf(hall);
-      if (!zones || (b.kind !== 'mill' && b.kind !== 'bakery' && b.kind !== 'farm' && b.kind !== 'sawmill')) return;
+      if (!zones || (b.kind !== 'mill' && b.kind !== 'bakery' && b.kind !== 'farm' && b.kind !== 'sawmill' && b.kind !== 'pen')) return;
       grid = zones.slice();
       grid[b.anchor] = workAnchor(b.kind, true, door.side);
     }
@@ -2922,7 +2987,7 @@ export class GameUi {
       chips.push(chip(ITEM_LOOKS[output].color, ITEM_LOOKS[output].icon, shop === 'mill' ? `${ITEM_TITLES[output]} ${by}` : `Спечене ${by}`, yard, full));
       if (!all) {
         const first = ITEM_LOOKS[inputs[0]];
-        alerts.push([first.color, first.icon, shop === 'mill' ? 'Немає пшениці: її жнуть на фермах.' : 'Печи нічого: борошно мелють у млині, рибу ловлять на пірсі, картоплю садять на фермах або копають у дикій природі.']);
+        alerts.push([first.color, first.icon, shop === 'mill' ? 'Немає пшениці: її жнуть на фермах.' : 'Печи нічого: борошно мелють у млині, рибу ловлять на пірсі, картоплю садять на фермах або копають у дикій природі, м\'ясо дають тварини в загоні.']);
       }
     } else if (shop === 'port') {
       chips.push(chip(ITEM_LOOKS[FISH].color, ITEM_LOOKS[FISH].icon, `Риба ${by}`, yard, full));
@@ -2934,6 +2999,8 @@ export class GameUi {
       chips.push(chip('#5b9e47', TREE_ICON, 'Дерев у робочій зоні', trees, !trees && !growing));
       chips.push(chip('#8a5a34', LOG_ICON, `Колод ${by}`, yard, full));
       if (growing + grown) chips.push(chip('#5f9e46', SAPLING_ICON, 'Посаджено', growing + grown));
+    } else if (b.kind === 'pen') {
+      this.penChips(hall, b, town, mine, chip, chips, alerts, { wheat: (kept[WHEAT] ?? 0) + (loose[WHEAT] ?? 0), full });
     } else {
       fieldsHere = fieldsOf(grid, b.anchor, stores?.fields);
       const count = (kind: number) => fieldsHere.filter((i) => grid[i] === kind).length;
@@ -2962,12 +3029,13 @@ export class GameUi {
     }
     if (full && tied) alerts.push([STORE_COLOR, STORE_ICON, 'Робота стоїть: на прив\'язаному складі немає місця. Розширте його або прив\'яжіть ще один.']);
     else if (full) alerts.push([JOB_COLORS[TRANSPORT], TRUCK_ICON, 'Робота стоїть: біля будівлі немає місця. Потрібні транспортувальники.']);
-    rows.push(`<div class="store-head"><div class="store-goods">${chips.join('')}</div></div>`);
+    if (b.kind === 'pen') rows.push(...this.penRows(hall, b, mine));
+    if (chips.length) rows.push(`<div class="store-head"><div class="store-goods">${chips.join('')}</div></div>`);
     rows.push(this.slotsRow(hall, b, town, mine));
     for (const [color, icon, text] of alerts)
       rows.push(`<div class="place-row alert"><span class="job-icon" style="--job:${color}" aria-hidden="true">${icon}</span><div class="place-text"><span>${text}</span></div></div>`);
     rows.push(...this.bindChips(hall, b, mine));
-    if (mine) rows.push(`<button type="button" class="button primary build-button" data-act="build"><span aria-hidden="true">${HAMMER_ICON}</span>Будувати</button>`);
+    if (mine && b.kind !== 'pen') rows.push(`<button type="button" class="button primary build-button" data-act="build"><span aria-hidden="true">${HAMMER_ICON}</span>Будувати</button>`);
     // The other buttons, in one row.
     const buttons: string[] = [];
     if (mine && b.kind !== 'farm' && hasWorkZone(b.kind)) buttons.push('<button type="button" class="button primary place-action" data-act="area">Робоча зона</button>');
@@ -2980,9 +3048,119 @@ export class GameUi {
       if (mine) buttons.push(`<button type="button" class="button secondary place-action" data-act="sow"${tilled ? '' : ' disabled'}>Засіяти</button>`);
     }
     if (mine && this.doorMoves(b)) buttons.push('<button type="button" class="button secondary place-action" data-act="door">Вхід</button>');
-    if (mine && this.game.windowsReady && b.kind !== 'port') buttons.push('<button type="button" class="button secondary place-action" data-act="windows">Вікна</button>');
+    if (mine && this.game.windowsReady && b.kind !== 'port' && b.kind !== 'pen') buttons.push('<button type="button" class="button secondary place-action" data-act="windows">Вікна</button>');
     if (buttons.length) rows.push(`<div class="place-actions store-actions">${buttons.join('')}</div>`);
     return rows;
+  }
+
+  /** A pen's chips and what is wrong there: its animals, their food, and the meat. */
+  private penChips(hall: Hall, b: Building, town: Town | null, mine: boolean, chip: (color: string, icon: string, name: string, value: string | number, alert?: boolean) => string, chips: string[], alerts: [string, string, string][], there: { wheat: number; full: boolean }): void {
+    const color = AREA_COLORS.pen!;
+    const plan = this.game.herdsOf(hall)?.plans.get(b.anchor);
+    const pen = town?.penAt(b.anchor);
+    if (!plan || !pen) {
+      alerts.push([color, PAW_ICON, mine ? 'Робота стоїть: оберіть, яких тварин тут тримати.' : 'Тварин тут ще не обрано.']);
+      return;
+    }
+    const names = animalNames(plan.species, llamaLook(hall.col, hall.row));
+    const wild = town?.wildLeftOf(plan.species) ?? 0;
+    const head = headOf(pen);
+    const wheat = ITEM_LOOKS[WHEAT];
+    chips.push(chip(color, PAW_ICON, 'Дорослих', pen.adults, !head));
+    if (pen.young.length) chips.push(chip('#b98a4e', PAW_ICON, 'Малих', pen.young.length));
+    if (pen.out) chips.push(chip(JOB_COLORS[TRANSPORT], TRUCK_ICON, 'З носіями', pen.out));
+    chips.push(chip(color, PAW_ICON, 'Місць', penRoom(b)));
+    chips.push(chip(wheat.color, wheat.icon, 'Корму на', head ? hoursText(pen.feed / eats(pen, pen.foreign)) : '0 год', head > 0 && !isFed(pen)));
+    chips.push(chip(wheat.color, wheat.icon, 'Снопів є', there.wheat, !there.wheat));
+    if (isMeatAnimal(plan.species)) chips.push(chip(ITEM_LOOKS[MEAT].color, ITEM_LOOKS[MEAT].icon, "М'яса тут", pen.meat, there.full));
+    chips.push(chip('#5b9e47', PAW_ICON, 'Диких поблизу', wild, !head && !wild));
+    if (head && !isFed(pen)) alerts.push([wheat.color, wheat.icon, 'Тварини голодні: не ростуть, не плодяться і не возять. Їм потрібні снопи пшениці з ферми.']);
+    if (head < PAIR && !wild) alerts.push([color, PAW_ICON, `Ловити нікого: диких ${names.many} у вашій окрузі зараз немає. Піймані повертаються за добу, або оберіть інших тварин.`]);
+    if (pen.foreign) alerts.push([wheat.color, wheat.icon, 'Чужий біом: тут вони їдять удвічі більше.']);
+  }
+
+  /** Which animals a pen keeps, with a button to pick others, and for those kept for meat how many are left alive. */
+  private penRows(hall: Hall, b: Building, mine: boolean): string[] {
+    const plan = this.game.herdsOf(hall)?.plans.get(b.anchor);
+    if (!plan) return mine ? ['<button type="button" class="button primary build-button" data-act="pen-choose">Обрати тварин</button>'] : [];
+    const look = llamaLook(hall.col, hall.row);
+    const s = SPECIES[plan.species];
+    const what = s.meat ? `${itemsText(MEAT, s.meat)} з однієї` : `Несе ${s.carry}, ${GAIT[plan.species]}`;
+    const rows = [
+      `<div class="place-row animal-row">${animalPicture(plan.species, look)}<div class="place-text"><strong>${animalNames(plan.species, look).title}</strong>` +
+        `<span>${what}. Росте ${hoursText(s.grow)}, приплід у пари раз на ${hoursText(s.breed)}.</span></div>` +
+        `${mine ? '<button type="button" class="button secondary" data-act="pen-choose">Змінити</button>' : ''}</div>`,
+    ];
+    if (s.meat)
+      rows.push(
+        `<div class="place-row window-row"><div class="place-text"><strong>Не забивати</strong><span>Стільки дорослих лишається на розплід, зайвих забивають на м'ясо.</span></div>` +
+          (mine
+            ? `<button type="button" class="button secondary window-step" data-act="pen-minus"${plan.keep <= PAIR ? ' disabled' : ''} aria-label="Лишати менше">−</button>` +
+              `<b class="window-count">${plan.keep}</b>` +
+              `<button type="button" class="button secondary window-step" data-act="pen-plus"${plan.keep >= penRoom(b) ? ' disabled' : ''} aria-label="Лишати більше">+</button>`
+            : `<b class="window-count">${plan.keep}</b>`) +
+          '</div>',
+      );
+    return rows;
+  }
+
+  /** "Яких тварин тримати?": every kind, those of this land first, with what it gives and how many wild ones are near. */
+  private animalChooser(hall: Hall, b: Building, town: Town | null): string[] {
+    const { col, row } = zoneCell(hall, b.anchor);
+    const land = landOf(this.lookup.code(col, row));
+    const look = llamaLook(hall.col, hall.row);
+    const now = this.game.herdsOf(hall)?.plans.get(b.anchor)?.species ?? 0;
+    const rows = ['<div class="place-row"><div class="place-text"><strong>Яких тварин тримати?</strong><span>Число: скільки диких є поблизу. У чужому біомі тварина їсть удвічі більше.</span></div></div>'];
+    const list = SPECIES.slice(1).map((s) => ({ s, wild: town?.wildLeftOf(s.id) ?? 0 }));
+    // What can be had here comes first, then what lives on this land.
+    list.sort((x, y) => Number(y.wild > 0) - Number(x.wild > 0) || Number(y.s.land === land) - Number(x.s.land === land) || x.s.id - y.s.id);
+    for (const { s, wild } of list) {
+      const what = s.meat ? itemsText(MEAT, s.meat) : `Несе ${s.carry}, ${GAIT[s.id]}`;
+      rows.push(
+        `<button type="button" class="post seed-choice animal-choice${s.id === now ? ' chosen' : ''}" data-act="pen-pick-${s.id}" style="--job:${AREA_COLORS.pen}">${animalPicture(s.id, look)}` +
+          `<span class="post-name">${animalNames(s.id, look).title}<small>${what}. Росте ${hoursText(s.grow)}. ${s.land === land ? 'Свій біом' : `Чужий біом (${LAND_OF[s.land]})`}</small></span><span></span>` +
+          `<span class="post-count" aria-label="Диких поблизу ${wild}">${wild}</span></button>`,
+      );
+    }
+    rows.push('<div class="place-actions"><button type="button" class="button secondary place-action" data-act="pen-back">Назад</button></div>');
+    return rows;
+  }
+
+  /** Before a pen with animals takes another kind: its own are let go. */
+  private penAsk(hall: Hall, b: Building, town: Town | null, species: number): string[] {
+    const pen = town?.penAt(b.anchor);
+    const look = llamaLook(hall.col, hall.row);
+    const had = pen ? animalsText(pen.species, headOf(pen), look) : '';
+    return this.razeAsk(`Тримати тут іншу тварину: ${animalNames(species, look).one}?`, `Тих, що є (${had}), відпустять на волю, і їх не повернути. Корм і м'ясо лишаться.`, 'Відпустити й змінити').map((row) => row.replace('data-act="raze-yes"', `data-act="pen-yes-${species}"`).replace('data-act="raze-no"', 'data-act="pen-back"'));
+  }
+
+  /** A button of the pen's window. */
+  private penAction(hall: Hall, b: Building, act: string): void {
+    const shown = this.placeShown;
+    const plan = this.game.herdsOf(hall)?.plans.get(b.anchor);
+    if (!shown || hall.uid !== this.game.user?.uid) return;
+    const save = (next: PenPlan) => {
+      this.game.setPen(hall, b.anchor, next).then(
+        () => this.showPlace(),
+        (error) => {
+          console.error(error);
+          this.toast('Сервер не зберіг зміну: правила бази ще не оновлено.', true);
+        },
+      );
+    };
+    if (act === 'pen-minus' || act === 'pen-plus') {
+      if (plan) save({ ...plan, keep: Math.max(PAIR, Math.min(penRoom(b), plan.keep + (act === 'pen-plus' ? 1 : -1))) });
+      return;
+    }
+    const pick = Number(/^pen-(?:pick|yes)-(\d)$/.exec(act)?.[1] ?? 0);
+    const pen = this.sim.peek(hall.key)?.penAt(b.anchor);
+    const ask = act.startsWith('pen-pick-') && pick !== plan?.species && !!pen && headOf(pen) > 0;
+    shown.choose = act === 'pen-choose';
+    shown.pick = ask ? pick : undefined;
+    if (pick && !ask && pick !== plan?.species) save({ species: pick, keep: plan?.keep ?? PAIR });
+    this.showPlace();
+    // From the top: the list is long.
+    if (shown.choose || ask) this.placeModal.firstElementChild?.scrollTo(0, 0);
   }
 
   /**
@@ -3150,14 +3328,14 @@ export class GameUi {
       );
       return;
     }
-    const sawmill = b.kind === 'sawmill';
     const shop = isWorkshop(b.kind) ? b.kind : null;
-    this.placeTitle.textContent = shop ? SHOP_NAMES[shop].title : sawmill ? 'Лісопилка' : 'Ферма';
+    const pen = b.kind === 'pen';
+    this.placeTitle.textContent = BUILDING_LABELS[b.kind];
     const rows: string[] = [];
     if (b.planned) {
       const progress = town?.view(this.game.now()).progress.get(b.anchor) ?? 0;
       const trees = town ? this.treesOn(town, b) : 0;
-      const cost = costOf(shop ?? (sawmill ? 'sawmill' : 'farm'), b.w, b.h, materialAt(this.game.looksOf(hall), b.anchor));
+      const cost = costOf(b.kind === 'shop' ? 'farm' : b.kind, b.w, b.h, materialAt(this.game.looksOf(hall), b.anchor));
       const stuff = town?.materials(b.anchor) ?? cost.map(([kind, need]) => ({ kind, need, have: 0 }));
       const short = stuff.filter((m) => m.have < m.need);
       const state =
@@ -3168,10 +3346,10 @@ export class GameUi {
             : progress > 0
               ? `Будується: ${Math.floor(progress * 100)}%`
               : 'Чекає на будівельників';
-      const after = `${shop ? SHOP_NAMES[shop].ready : 'Коли вона буде готова'}, ${shop === 'bakery' ? 'поставте в ній піч і наймайте робітників' : 'наймайте скільки завгодно робітників і позначте, де вони працюватимуть'}.`;
+      const after = `${shop ? SHOP_NAMES[shop].ready : pen ? 'Коли він буде готовий' : 'Коли вона буде готова'}, ${pen ? 'оберіть, яких тварин тримати, і поставте робітників: вони ловитимуть диких і доглядатимуть їх' : shop === 'bakery' ? 'поставте в ній піч і наймайте робітників' : 'наймайте скільки завгодно робітників і позначте, де вони працюватимуть'}.`;
       rows.push(
         `<div class="place-row"><div class="place-text"><strong>${state}</strong>` +
-          `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${shop ? SHOP_NAMES[shop].acc : sawmill ? 'лісопилку' : 'ферму'}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи.${shop === 'port' ? '' : ' Дерева з місця будівництва вони спершу зрубають.'} ${after}</span></div></div>`,
+          `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${RAZE_WHAT[b.kind]}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи.${shop === 'port' ? '' : ' Дерева з місця будівництва вони спершу зрубають.'} ${after}</span></div></div>`,
         ...this.materialRows(town, stuff),
       );
       if (mine) rows.push('<button type="button" class="button secondary place-action" data-act="cancel">Скасувати будівництво</button>');
@@ -3179,6 +3357,10 @@ export class GameUi {
       rows.push(...this.razeRows(hall, b, mine, town));
     } else if (mine && shown.choose && b.kind === 'farm') {
       rows.push(...this.seedChooser(town));
+    } else if (mine && pen && shown.pick) {
+      rows.push(...this.penAsk(hall, b, town, shown.pick));
+    } else if (mine && pen && shown.choose) {
+      rows.push(...this.animalChooser(hall, b, town));
     } else if (shown.windows) {
       rows.push(...this.windowRows(hall, b, mine));
     } else if (mine && shown.build) {
@@ -3520,7 +3702,7 @@ export class GameUi {
     const out: { anchor: number; name: string }[] = [];
     for (const b of layoutOf(this.game.zonesOf(hall)).buildings) {
       if (!isWorkplace(b.kind) || b.planned || !outBindsOf(b.anchor, binds).includes(id)) continue;
-      const name = isWorkshop(b.kind) ? SHOP_NAMES[b.kind].title : b.kind === 'sawmill' ? 'Лісопилка' : 'Ферма';
+      const name = BUILDING_LABELS[b.kind];
       out.push({ anchor: b.anchor, name });
     }
     return out;
@@ -3779,6 +3961,10 @@ export class GameUi {
           this.toast('Сервер не зберіг вікна: правила бази ще не оновлено.', true);
         },
       );
+      return;
+    }
+    if (act.startsWith('pen-')) {
+      this.penAction(hall, b, act);
       return;
     }
     if (act === 'area') {
@@ -4075,7 +4261,7 @@ export class GameUi {
         const b = k >= 0 ? layout.buildings[k] : null;
         if (b?.kind === 'home') what = homeName(b, this.lookup.code(col, row));
         else if (b?.kind === 'shop') what = 'Крамниця';
-        else if (b) what = `${isWorkshop(b.kind) ? SHOP_NAMES[b.kind].title : b.kind === 'farm' ? 'Ферма' : 'Лісопилка'}${b.planned ? ', будується' : ''}`;
+        else if (b) what = `${BUILDING_LABELS[b.kind]}${b.planned ? ', будується' : ''}`;
         else if (z === RESIDENTIAL) what = town?.siteAt(i)?.kind === 'home' ? 'Дім, будується' : 'Житлова зона';
         else if (z === COMMERCIAL) what = 'Комерційна зона';
         // A building going up there: what it takes and how much of it the builders brought.
@@ -4419,8 +4605,8 @@ export class GameUi {
       const drawn = this.workDrawn();
       const [w, h] = drawn ? [drawn.w, drawn.h] : this.workSize;
       const ok = this.farmAt && this.farmGrid(this.farmAt);
-      const title = free === 'farm' ? 'Ферма' : free === 'sawmill' ? 'Лісопилка' : SHOP_NAMES[free].title;
-      const acc = free === 'farm' ? 'ферма' : free === 'sawmill' ? 'лісопилка' : SHOP_NAMES[free].acc;
+      const title = BUILDING_LABELS[free];
+      const acc = title.toLowerCase();
       if (drawn?.limits.length) text = `${title} ${w}×${h}. Зелений пунктир: докуди можна дотягнути.`;
       else if (free === 'port') {
         const shore = `До берега: ${DOOR_SIDES[this.workDoor]} ${DOOR_ARROWS[this.workDoor]} (кнопка «Берег» кріпить його іншим боком).`;
@@ -4628,23 +4814,23 @@ export class GameUi {
     const grid = this.game.zonesOf(hall);
     const posts: Post[] = town?.posts() ?? [];
     const work: string[] = [];
-    const seen = { farm: 0, sawmill: 0, mill: 0, bakery: 0, port: 0 };
+    const seen = { farm: 0, sawmill: 0, mill: 0, bakery: 0, port: 0, pen: 0 };
     for (const post of posts) {
       const n = ++seen[post.kind];
       const shop = isWorkshop(post.kind) ? post.kind : null;
-      const name = `${shop ? SHOP_NAMES[shop].title : post.kind === 'farm' ? 'Ферма' : 'Лісопилка'} ${n}`;
+      const name = `${BUILDING_LABELS[post.kind]} ${n}`;
       let dots = '';
       // A dot a worker, as far as they fit.
       for (let k = 0; k < Math.min(6, Math.max(post.want, post.workers)); k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : 'waiting'}"></span>`;
       const full = town?.yardFull(post.anchor);
       const b = post.kind === 'bakery' ? this.buildingOf(hall, post.anchor) : null;
-      const idle = post.kind === 'sawmill' ? !!hall && !markedZone(post, this.fieldTies(hall)).length : !!b && !bakingOvens(this.ovensOf(hall, b)).length;
-      const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
-      const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'спеченого' : shop === 'port' ? 'риби' : post.kind === 'farm' ? 'снопів' : 'колод';
+      const idle = post.kind === 'pen' ? !this.game.herdsOf(hall)?.plans.has(post.anchor) : post.kind === 'sawmill' ? !!hall && !markedZone(post, this.fieldTies(hall)).length : !!b && !bakingOvens(this.ovensOf(hall, b)).length;
+      const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : post.kind === 'pen' ? PAW_ICON : TREE_ICON;
+      const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'спеченого' : shop === 'port' ? 'риби' : post.kind === 'farm' ? 'снопів' : post.kind === 'pen' ? 'м\'яса' : 'колод';
       work.push(
         `<button type="button" class="post" data-anchor="${post.anchor}" style="--job:${JOB_COLORS[WORKERS]}">` +
           `<span class="job-icon" aria-hidden="true">${icon}</span>` +
-          `<span class="post-name">${name}${idle ? `<small>${post.kind === 'bakery' ? 'поставте піч' : 'позначте робочу зону'}</small>` : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
+          `<span class="post-name">${name}${idle ? `<small>${post.kind === 'bakery' ? 'поставте піч' : post.kind === 'pen' ? 'оберіть тварин' : 'позначте робочу зону'}</small>` : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
           `<span class="post-dots" aria-hidden="true">${dots}</span>` +
           `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers < post.want ? `${post.workers}/${post.want}` : post.workers}</span></button>`,
       );
@@ -4769,7 +4955,7 @@ export class GameUi {
       this.foodCount.textContent = foodText;
       this.foodButton.classList.toggle('hungry', hungry > 0);
       const why =
-        `Їжа: ${foods.bread} ${breadWord(foods.bread)}${foods.fish ? `, ${itemsText(BAKED_FISH, foods.fish)}` : ''}${foods.potatoes ? `, ${itemsText(BAKED_POTATO, foods.potatoes)}` : ''}${raw ? ` (ще ${raw} сирого чекає печі)` : ''}. Хлібина, печена рибина чи картоплина ситить людину ${FULL / 3600} год, а без їжі після ${STARVE / 3600} год голоду людина помирає` +
+        `Їжа: ${foods.bread} ${breadWord(foods.bread)}${foods.fish ? `, ${itemsText(BAKED_FISH, foods.fish)}` : ''}${foods.potatoes ? `, ${itemsText(BAKED_POTATO, foods.potatoes)}` : ''}${foods.meat ? `, ${itemsText(BAKED_MEAT, foods.meat)}` : ''}${raw ? ` (ще ${raw} сирого чекає печі)` : ''}. Хлібина, печена рибина, картоплина чи шматок м'яса ситить людину ${FULL / 3600} год, а без їжі після ${STARVE / 3600} год голоду людина помирає` +
         (hungry ? `. Голодують: ${hungry}` : '');
       this.foodButton.setAttribute('aria-label', `${why}. Відкрити ратушу`);
       this.foodButton.title = why;
@@ -4997,6 +5183,10 @@ export class GameUi {
     if (report.bread) prod.push(`<span class="away-pill good">${itemsText(BREAD, report.bread)}</span>`);
     if (report.bakedFish) prod.push(`<span class="away-pill good">${itemsText(BAKED_FISH, report.bakedFish)}</span>`);
     if (report.bakedPotato) prod.push(`<span class="away-pill good">${itemsText(BAKED_POTATO, report.bakedPotato)}</span>`);
+    if (report.bakedMeat) prod.push(`<span class="away-pill good">${itemsText(BAKED_MEAT, report.bakedMeat)}</span>`);
+    if (report.animalsCaught) prod.push(`<span class="away-pill good">Піймано тварин: ${report.animalsCaught}</span>`);
+    if (report.animalsBorn) prod.push(`<span class="away-pill good">Народилося тварин: ${report.animalsBorn}</span>`);
+    if (report.meat) prod.push(`<span class="away-pill">${itemsText(MEAT, report.meat)}</span>`);
     if (report.fish) prod.push(`<span class="away-pill">${itemsText(FISH, report.fish)}</span>`);
     if (report.flour) prod.push(`<span class="away-pill">${itemsText(FLOUR, report.flour)}</span>`);
     if (report.potato) prod.push(`<span class="away-pill">${itemsText(POTATO, report.potato)}</span>`);
@@ -5342,10 +5532,10 @@ export class GameUi {
       if (k < 0 && i >= 0 && isField(grid[i])) k = farmOf(layout, i, this.game.storesOf(hall)?.fields);
       const b = k >= 0 ? layout.buildings[k] : null;
       if (!b || !isWorkplace(b.kind) || b.planned) {
-        this.toast('Натисніть на робочу будівлю на мапі (ферму, лісопилку, млин, пекарню чи рибацький пірс).');
+        this.toast('Натисніть на робочу будівлю на мапі (ферму, загін, лісопилку, млин, пекарню чи рибацький пірс).');
         return;
       }
-      const name = isWorkshop(b.kind) ? SHOP_NAMES[b.kind].title : b.kind === 'sawmill' ? 'Лісопилка' : 'Ферма';
+      const name = BUILDING_LABELS[b.kind];
       const cur = outBindsOf(b.anchor, binds);
       const had = cur.includes(pick.storeId);
       const next = had ? cur.filter((s) => s !== pick.storeId) : [...cur, pick.storeId];
@@ -5846,7 +6036,7 @@ export class GameUi {
      * what it takes and how much of it the country has; the pick (or the
      * building straight away, with no materials kept) goes on to placing it.
      */
-    const choose = (kind: 'farm' | 'sawmill' | Workshop, w: number, h: number, title: string, go: () => void) => {
+    const choose = (kind: WorkKind, w: number, h: number, title: string, go: () => void) => {
       const start = (material: number) => {
         if (material >= 0) this.setMaterial(material);
         this.closeModal(this.buildModal);
@@ -5951,6 +6141,28 @@ export class GameUi {
       });
       return port;
     };
+    // The pen, under Ріст too: animals for meat and for carrying.
+    const penItem = () => {
+      const pen = document.createElement('button');
+      pen.type = 'button';
+      pen.className = 'build-item';
+      pen.style.setProperty('--cat', CATEGORIES[GROWTH].color);
+      const ready = this.game.worksReady && this.game.anySawmillReady && this.game.herdsReady;
+      const cost = costOf('pen', 1, 1);
+      pen.innerHTML =
+        `<span class="build-art">${PEN_ART}</span><span class="build-name">Загін</span>` +
+        priceHtml(cost) +
+        `<span class="build-note">Від 1×1 до ${WORK_MAX}×${WORK_MAX}, по ${PER_CELL} тварини на клітинку. Робітники ловлять диких тварин і приводять сюди, годують снопами пшениці. Одні дають м'ясо, інші возять вантажі з транспортувальниками.${ready ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
+      pen.addEventListener('click', () => {
+        if (!ready) {
+          this.closeModal(this.buildModal);
+          this.toast('Загін поки не будується: сервер гри ще не оновлено.', true);
+          return;
+        }
+        choose('pen', 1, 1, 'Загін', () => this.setZoneMode(PEN_MODE));
+      });
+      return pen;
+    };
     // The sawmill, under Промисловість.
     const sawmillItem = () => {
     const sawmill = document.createElement('button');
@@ -5994,7 +6206,7 @@ export class GameUi {
     const industry = () => [
       sawmillItem(),
       workshopItem('mill', MILL_ART, `Робітники носять снопи пшениці й мелють їх на борошно: ${GRIND_WHEAT} с на сніп, мішок борошна з кожного.`),
-      workshopItem('bakery', BAKERY_ART, `Робітники печуть хліб з борошна, а також рибу й картоплю: ${BAKE_BREAD} с на кожне. Усередині треба поставити піч.`),
+      workshopItem('bakery', BAKERY_ART, `Робітники печуть хліб з борошна, а також рибу, картоплю й м'ясо: ${BAKE_BREAD} с на кожне. Усередині треба поставити піч.`),
     ];
     let current = GROWTH;
     const select = (index: number) => {
@@ -6005,7 +6217,7 @@ export class GameUi {
       });
       if (index === LOGISTICS) list.replaceChildren(road);
       else if (index === ECONOMY) list.replaceChildren(store);
-      else if (index === GROWTH) list.replaceChildren(farmItem(), portItem());
+      else if (index === GROWTH) list.replaceChildren(farmItem(), penItem(), portItem());
       else if (index === INDUSTRY) list.replaceChildren(...industry());
       else {
         const empty = document.createElement('p');

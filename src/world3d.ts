@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Camera } from './camera';
+import { animalColors } from './animal-art';
 import { portBox, workBox, SHOP_BOX, type Box } from './buildings';
 import { wrapDx } from './territory';
 import type { Rgb, SolidHall, SolidHome, Solids, SolidSite, SolidShop, SolidThing, SolidWork } from './solids';
@@ -489,6 +490,8 @@ export class World3D {
   private frame = 0;
   private version = -1;
   private open = false;
+  private readonly animals: THREE.InstancedMesh;
+  private readonly beastTurn = new THREE.Quaternion();
   private readonly bodies: THREE.InstancedMesh;
   /** The band round each, in their country's colour: whole, or broken the more the hungrier they are. */
   private readonly bands: THREE.InstancedMesh[];
@@ -536,7 +539,8 @@ export class World3D {
     this.bodies = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 18, 12), new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_PEOPLE);
     this.bands = Array.from({ length: HUNGER_STEPS }, (_, step) => new THREE.InstancedMesh(bandGeometry(step), new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_PEOPLE));
     this.shades = new THREE.InstancedMesh(footGeometry, roundShade(), MAX_PEOPLE);
-    for (const m of [this.shades, this.bodies, ...this.bands]) {
+    this.animals = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 14, 10), new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_ANIMALS * 2);
+    for (const m of [this.shades, this.bodies, this.animals, ...this.bands]) {
       m.castShadow = false;
       m.count = 0;
       m.frustumCulled = false;
@@ -954,6 +958,7 @@ export class World3D {
     const m = this.make;
     const look = MATERIAL_LOOKS[work.material] ?? KIND_LOOKS[work.kind] ?? KIND_LOOKS.farm;
     if (work.kind === 'port') return this.pierShape(work, look);
+    if (work.kind === 'pen') return this.penShape(work);
     const b = workBox(work.w, work.h);
     const storeys = work.kind === 'farm' ? 1.5 : 1;
     const tall = storeys * STOREY_H;
@@ -995,6 +1000,37 @@ export class World3D {
     if (work.kind === 'sawmill') {
       // A pile of logs by the door.
       m.box(body, '#9a6a40', 0, 0, b.h / 2 + 0.22, 0.5, 0.1, 0.14, 1, 'logs');
+    }
+    return g;
+  }
+
+  /** A pen: trodden earth and a rail fence round it, with a gap on its gate's side. */
+  private penShape(work: SolidWork): THREE.Object3D {
+    const g = new THREE.Group();
+    const m = this.make;
+    const b = workBox(work.w, work.h);
+    const body = new THREE.Group();
+    body.position.set(b.x + b.w / 2, 0, b.y + b.h / 2);
+    g.add(body);
+    m.box(body, '#cdb583', 0, 0, 0, b.w, 0.02, b.h);
+    const stage = work.stage ?? 0;
+    g.userData.stage = stage;
+    const tall = work.progress >= 0 ? 0.24 * work.progress : stage >= FALLEN ? 0.05 : 0.24;
+    if (tall <= 0) return g;
+    for (let side = 0; side < 4; side++) {
+      const flat = side % 2 === 0;
+      const len = flat ? b.w : b.h;
+      const off = (flat ? b.h : b.w) / 2;
+      const at = (along: number): [number, number] => (side === 0 ? [along, -off] : side === 2 ? [along, off] : side === 1 ? [off, along] : [-off, along]);
+      const runs: [number, number][] = side === work.door ? [[-len / 2, -0.2], [0.2, len / 2]] : [[-len / 2, len / 2]];
+      for (const [from, to] of runs) {
+        for (const post of [from, to]) {
+          const [x, z] = at(post);
+          m.box(body, '#8a5f38', x, 0, z, 0.06, tall + 0.03, 0.06);
+        }
+        const [x, z] = at((from + to) / 2);
+        for (const y of [0.4, 0.85]) m.box(body, '#a87a4a', x, tall * y, z, flat ? to - from : 0.03, 0.03, flat ? 0.03 : to - from);
+      }
     }
     return g;
   }
@@ -1108,17 +1144,51 @@ export class World3D {
       }
       k++;
     }
+    // Animals: a long round body and a head ahead of it, in the colours of the flat map, with what they carry on top.
+    let a = 0;
+    for (const b of solids.beasts.slice(0, MAX_ANIMALS)) {
+      const look = animalColors(b.species, b.kin);
+      const turn = this.beastTurn.setFromAxisAngle(this.up, -b.turn);
+      const x = wrapDx(b.x - eye.x);
+      const z = b.y - eye.y;
+      const high = look.wide * 1.15 * b.size;
+      const ball = (ahead: number, y: number, long: number, tall: number, wide: number, color: string) => {
+        this.at.set(x + Math.cos(b.turn) * ahead * b.size, y, z + Math.sin(b.turn) * ahead * b.size);
+        this.scale.set(long * b.size, tall, wide * b.size);
+        this.matrix.compose(this.at, turn, this.scale);
+        this.animals.setMatrixAt(a, this.matrix);
+        this.color.set(color);
+        this.animals.setColorAt(a++, this.color);
+      };
+      ball(0, 0.05 + high / 2, look.long, high, look.wide, look.fill);
+      ball(look.neck, 0.07 + high * 0.8, look.long * 0.36, high * 0.55, look.wide * 0.5, look.face);
+      if (!b.load) continue;
+      const pack = THING_LOOKS[b.load] ?? CRATE;
+      const m = this.loadOf(pack.shape);
+      const c = loads.get(pack.shape) ?? 0;
+      if (c >= MAX_PEOPLE) continue;
+      this.at.set(x, 0.04 + high, z);
+      this.scale.set(1, 1, 1);
+      this.matrix.compose(this.at, turn, this.scale);
+      m.setMatrixAt(c, this.matrix);
+      this.color.set(pack.color);
+      m.setColorAt(c, this.color);
+      loads.set(pack.shape, c + 1);
+    }
+    this.animals.count = a;
     this.bodies.count = k;
     this.shades.count = k;
     this.bands.forEach((m, step) => (m.count = bands[step]));
     for (const [shape, m] of this.loads) m.count = loads.get(shape) ?? 0;
-    for (const m of [this.bodies, this.shades, ...this.bands, ...this.loads.values()]) {
+    for (const m of [this.bodies, this.shades, this.animals, ...this.bands, ...this.loads.values()]) {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }
   }
 }
 
+/** The most animals drawn at once. */
+const MAX_ANIMALS = 1024;
 /** The most people drawn at once. */
 const MAX_PEOPLE = 4096;
 /** How big a grown-up's ball is (its radius, in cells): a little smaller than the flat map's round figures (PERSON_RADIUS, people.ts), as a ball stands taller. */
@@ -1205,6 +1275,8 @@ const THING_LOOKS: Record<number, { shape: ThingShape; color: string }> = {
   14: { shape: 'sack', color: '#b08a5a' },
   15: { shape: 'fish', color: '#c98f4a' },
   19: { shape: 'sack', color: '#c9a060' },
+  20: { shape: 'loaf', color: '#c9524c' },
+  21: { shape: 'loaf', color: '#9a5428' },
   // Wheat on the fields (CROP_KIND + growth), coloured as the flat map grew it (art.ts WHEAT_STAGES).
   100: { shape: 'shoot', color: '#7cc35f' },
   101: { shape: 'young', color: '#5fae4f' },

@@ -1,6 +1,6 @@
 import { frontOf, type Point } from './buildings';
 import { TERRITORY_R2 } from './config';
-import { accepts, FOODS, GROUND_STACK, type Items, itemSpot, KINDS, looseSpot, noItems, outputsOf, POTATO, scatter, SEED, STACK, STORE_STACK, WHEAT, WOODS } from './items';
+import { accepts, FOODS, GROUND_STACK, type Items, itemSpot, KINDS, looseSpot, noItems, outputsOf, MEAT, POTATO, scatter, SEED, STACK, STORE_STACK, WHEAT, WOODS } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import { inputBindsOf, type InputBind, outBindsOf, ownsInputSlots, quotaCells, type Quotas } from './stores';
 import { type Building, gapTo, isWorkplace, isWorkshop, type Layout, markedZone, WAREHOUSE, YARD, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -1065,6 +1065,7 @@ export class Stock {
     if (!this.needFrom(b)) return false;
     if (b.kind === 'farm') return kind === WHEAT || kind === SEED || kind === POTATO;
     if (b.kind === 'sawmill') return WOODS.includes(kind);
+    if (b.kind === 'pen') return kind === MEAT;
     return isWorkshop(b.kind) && outputsOf(b.kind).includes(kind);
   }
 

@@ -74,6 +74,8 @@ export const COSTS: Record<WorkKind, [number, number][]> = {
     [WOOD, 6],
     [ANY_STONE, 2],
   ],
+  // A pen is a fence of logs.
+  pen: [[WOOD, 1]],
 };
 
 /**
@@ -82,7 +84,7 @@ export const COSTS: Record<WorkKind, [number, number][]> = {
  * material (see looks.ts) it takes as many things, all of that material.
  */
 export function costOf(kind: SiteKind, w: number, h: number, material = 0): [number, number][] {
-  const cost: [number, number][] = kind === 'home' || kind === 'storey' ? [[WOOD, w * h]] : kind === 'mill' || kind === 'bakery' || kind === 'farm' || kind === 'port' || kind === 'sawmill' ? workCost(kind, w * h) : isWorkplace(kind) ? COSTS[kind] : [];
+  const cost: [number, number][] = kind === 'home' || kind === 'storey' ? [[WOOD, w * h]] : kind === 'mill' || kind === 'bakery' || kind === 'farm' || kind === 'port' || kind === 'sawmill' || kind === 'pen' ? workCost(kind, w * h) : isWorkplace(kind) ? COSTS[kind] : [];
   const item = MATERIAL_ITEMS[material] ?? 0;
   if (!item || !cost.length) return cost;
   return [[item, cost.reduce((n, [, k]) => n + k, 0)]];
@@ -95,8 +97,8 @@ export function costOf(kind: SiteKind, w: number, h: number, material = 0): [num
  * three in four), and at least a log. A 2 × 2 mill or bakery, a 2 × 3 farm
  * and a 2 × 4 port take what they always did.
  */
-const LOG_SHARE = { mill: 1 / 4, bakery: 1 / 2, farm: 2 / 3, port: 3 / 4, sawmill: 1 / 2 };
-function workCost(kind: 'mill' | 'bakery' | 'farm' | 'port' | 'sawmill', cells: number): [number, number][] {
+const LOG_SHARE = { mill: 1 / 4, bakery: 1 / 2, farm: 2 / 3, port: 3 / 4, sawmill: 1 / 2, pen: 1 };
+function workCost(kind: 'mill' | 'bakery' | 'farm' | 'port' | 'sawmill' | 'pen', cells: number): [number, number][] {
   const logs = Math.max(1, Math.ceil(cells * LOG_SHARE[kind] - 1e-9));
   const stones = cells - logs;
   return stones > 0 ? [[WOOD, logs], [ANY_STONE, stones]] : [[WOOD, logs]];
@@ -325,6 +327,8 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
     case 'sawmill':
       if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
       return [{ index: site.anchor, from: SAWMILL_PLAN, to: SAWMILL }];
+    case 'pen':
+      return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
     case 'mill':
     case 'bakery':
       // One of any size turns from planned to built by its anchor (see workAnchor), one of the old 2 × 2 by its own kinds.
