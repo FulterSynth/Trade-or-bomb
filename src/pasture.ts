@@ -181,18 +181,22 @@ export function gatePoint(p: Pasture, out = 0): Point {
 
 export const feedersOf = (p: Pasture) => p.cells.filter((c) => c.feeder).length;
 
-/** The places of the cells passed from one cell of a pasture to another, both among them. */
+/** The places of the cells passed from one cell of a pasture to another, both among them: round its feeders where there is a way. */
 export function wayAcross(p: Pasture, from: number, to: number): number[] {
+  return across(p, from, to, true) ?? across(p, from, to, false) ?? [from, to];
+}
+
+function across(p: Pasture, from: number, to: number, round: boolean): number[] | null {
   const back = new Map([[to, to]]);
   const todo = [to];
   for (let n = 0; n < todo.length && !back.has(from); n++) {
     for (const k of p.beside[todo[n]]) {
-      if (k < 0 || back.has(k)) continue;
+      if (k < 0 || back.has(k) || (round && k !== from && p.cells[k].feeder)) continue;
       back.set(k, todo[n]);
       todo.push(k);
     }
   }
-  if (!back.has(from)) return [from, to];
+  if (!back.has(from)) return null;
   const out = [from];
   while (out[out.length - 1] !== to) out.push(back.get(out[out.length - 1])!);
   return out;

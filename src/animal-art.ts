@@ -1,5 +1,6 @@
 import { CAMEL, COW, DONKEY_LOOK, GOAT, HORSE, LLAMA, MUSKOX, REINDEER, SHEEP, YAK_LOOK } from './animals';
 import { drawItems, drawThings, roundRect, type ThingSpot } from './art';
+import type { Trunk } from './herd-room';
 import type { Floor } from './ovens';
 
 // Animals and their pasture, seen from above as everything on the map is:
@@ -47,6 +48,13 @@ export const animalColors = (species: number, kin = 0) => {
   const { fill, face, long, wide, neck } = lookOf(species, kin);
   return { fill, face, long: long * DRAWN, wide: wide * DRAWN, neck: neck * DRAWN };
 };
+
+/** The ground one takes up, from its hind quarters to its nose (see herd-room.ts). */
+export function animalTrunk(species: number, kin: number, size: number): Trunk {
+  const { long, wide, neck, head } = lookOf(species, kin);
+  const s = size * DRAWN;
+  return { back: (-(long - wide) / 2) * s, front: (neck + 0.02 + (head - wide) / 2) * s, r: (wide / 2) * s };
+}
 
 /** One animal round (0, 0), looking along +x, `u` device pixels a cell. */
 export function paintAnimal(ctx: CanvasRenderingContext2D, species: number, kin: number, size: number, u: number): void {
