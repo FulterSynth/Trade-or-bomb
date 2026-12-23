@@ -66,13 +66,14 @@ import { type Caught, drivenOff, herdRange, herdsIn, leftOf, llamaLook, restAt, 
 import { drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat } from './oven-art';
 import { floorsIn, ovensIn } from './ovens';
 import { type Body, HerdRoom } from './herd-room';
-import { graze, markedPasture, type Pasture, type PastureCell, pastureOf } from './pasture';
+import { HerdWalk, type Paddock } from './herd-walk';
+import { markedPasture, type Pasture, type PastureCell, pastureOf } from './pasture';
 import { builtStoreys } from './storeys';
 import { GROUND_STACK, type Items, itemSpot, looseSpot, PILE, STACK, STORE_STACK, STRAW, WHEAT } from './items';
 import { SITE_GROUND, STORE_GROUND } from './stock';
 import { Camera, type FlatView } from './camera';
 import { CROP_KIND, emptySolids, type Solids } from './solids';
-import { boxOf, doorAlong, HALL_BOX, placeDoors, type Point } from './buildings';
+import { boxOf, doorAlong, HALL_BOX, placeDoors, type Point, doorwayOf } from './buildings';
 import { decayOf, RUINS } from './ruins';
 import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
 import {
@@ -289,9 +290,6 @@ export const HALLS_MIN_ZOOM = 1.5;
 export const PEOPLE_MIN_ZOOM = 2.5;
 /** From this zoom (CSS pixels per cell) on, animals show, wild ones and those of the pens. */
 const ANIMALS_MIN_ZOOM = 9;
-/** How far behind whoever leads it an animal goes, and past how far it has lost them (cells). */
-const LEASH = 0.5;
-const LEASH_LOST = 3;
 /** Hours either side of midnight when the lamps in homes are out: everyone sleeps (see daytime.ts). */
 const LAMPS_OUT = [23, 5];
 /** From this zoom (CSS pixels per cell) on, working buildings carry a tag with their workers. */
@@ -618,7 +616,7 @@ export class MapRenderer {
   private readonly pastures = new Map<string, { by: unknown[]; list: FarmPasture[] }>();
   /** How the animals in view keep out of each other. */
   private readonly herdRoom = new HerdRoom();
-  private readonly trails = new Map<string, { x: number; y: number; turn: number; used: number }>();
+  private readonly herdWalk = new HerdWalk();
   /** What stands on the map, as last listed (see solid). */
   readonly solids: Solids = emptySolids();
   /** Set by the owner: asks for one more frame, for work spread over several frames. */
@@ -2516,10 +2514,36 @@ export class MapRenderer {
     const byte = (col: number, row: number) => this.land.byte(col, row);
     const t = scene.now / 1000;
     const [halfW, halfH] = [camera.width / camera.zoom / 2 + 2, camera.height / camera.zoom / 2 + 2];
+    // Those of the countries: on their pastures and with their people, each in its own body (see herd-walk.ts).
+    for (const hall of halls) {
+      const view = views.get(hall.key);
+      if (!view) continue;
+      const kin = llamaLook(hall.col, hall.row);
+      const farms = this.pasturesOf(hall);
+      const rest = restAt(hourAt(hall.col, t));
+      const pads = view.posts.flatMap(({ anchor, pen }): Paddock[] => {
+        const mine = pen?.species ? farms.find((g) => g.farm.anchor === anchor) : undefined;
+        if (!pen || !mine?.pasture) return [];
+        return [{ anchor, species: pen.species, grown: Math.max(0, pen.adults - pen.out), young: pen.young, pasture: mine.pasture, farm: mine.farm, door: doorwayOf(mine.farm), rest }];
+      });
+      const people = new Map(view.walkers.map((w) => [w.id, w]));
+      for (const one of this.herdWalk.town(hall.key, hall.col, hall.row, pads, view.walkers, t)) {
+        const w = one.by === null ? null : people.get(one.by)!;
+        const alpha = one.alpha * (w ? w.alpha : 1);
+        if (alpha <= 0.02) continue;
+        // Under the farm's roof they show only with it off.
+        const roof = scene.roofs ? farms.find((g) => insideOf(g.farm, one.x, one.y)) : undefined;
+        const hidden = !!roof && !this.shownBakery(hall.key, roof.farm.anchor);
+        const field = one.pasture && { pasture: one.pasture, col: hall.col, row: hall.row };
+        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, field, hidden });
+      }
+      for (const { id, prey } of view.walkers) {
+        if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${hall.key}/prey/${id}` });
+      }
+    }
     // The wild ones, but where a country drove them off or caught them.
     const caught = halls.map((hall) => scene.caught?.(hall) ?? null);
     const hunted = new Map<string, number>();
-    const stood = new Map<string, number>();
     for (const view of views.values()) for (const { prey } of view.walkers) if (prey) hunted.set(`${prey.sx}/${prey.sy}`, (hunted.get(`${prey.sx}/${prey.sy}`) ?? 0) + 1);
     for (const herd of herdsIn(Math.floor(camera.x - halfW), Math.floor(camera.y - halfH), Math.ceil(camera.x + halfW), Math.ceil(camera.y + halfH), byte)) {
       const gone = (hall: HallDraw) => drivenOff(herd, hall, hall.zones, wrapDx(herd.col - hall.col));
@@ -2531,61 +2555,12 @@ export class MapRenderer {
       const kin = llamaLook(herd.col, herd.row);
       // Those somebody runs after are drawn with them.
       const loose = left - (hunted.get(`${herd.sx}/${herd.sy}`) ?? 0);
-      stood.set(`${herd.sx}/${herd.sy}`, Math.max(0, loose));
       for (let k = 0; k < loose; k++) {
         const at = wander(herd.sx, herd.sy, k, t, reach, rest);
-        out.push({ x: herd.col + 0.5 + at.x, y: herd.row + 0.5 + at.y, turn: at.turn, species: herd.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${herd.sx}/${herd.sy}/${k}` });
+        const is = this.herdWalk.wild(`${herd.sx}/${herd.sy}`, k, loose, herd.col + 0.5 + at.x, herd.row + 0.5 + at.y, at.turn, t);
+        out.push({ ...is, species: herd.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${herd.sx}/${herd.sy}/${k}` });
       }
     }
-    const runs = new Map<string, number>();
-    for (const hall of halls) {
-      const view = views.get(hall.key);
-      if (!view) continue;
-      const kin = llamaLook(hall.col, hall.row);
-      for (const post of view.posts) {
-        const pen = post.pen;
-        if (!pen?.species) continue;
-        const mine = this.pasturesOf(hall).find((g) => g.farm.anchor === post.anchor);
-        if (!mine?.pasture) continue;
-        // Under the farm's roof they show only with it off.
-        const bare = !scene.roofs || this.shownBakery(hall.key, post.anchor);
-        const rest = restAt(hourAt(hall.col, t));
-        const field = { pasture: mine.pasture, col: hall.col, row: hall.row };
-        const sizes = [...Array.from({ length: Math.max(0, pen.adults - pen.out) }, () => 1), ...pen.young.map(animalSize)];
-        sizes.forEach((size, k) => {
-          const at = graze(mine.pasture!, k, t, rest);
-          const hidden = !bare && insideOf(mine.farm, at.x, at.y);
-          out.push({ x: hall.col + at.x, y: hall.row + at.y, turn: at.turn, species: pen.species, kin, size, alpha: 1, load: 0, more: 0, name: `${hall.key}/${post.anchor}/${k}`, field, hidden });
-        });
-      }
-      for (const w of view.walkers) {
-        const { prey } = w;
-        if (prey) {
-          // The last ones of the herd, by the names they had in it.
-          const herd = `${prey.sx}/${prey.sy}`;
-          const n = runs.get(herd) ?? 0;
-          runs.set(herd, n + 1);
-          out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${herd}/${(stood.get(herd) ?? 0) + n}` });
-        }
-        const species = w.beast || w.lead;
-        if (!species || w.alpha <= 0.02) continue;
-        const name = `${hall.key}/${w.id}`;
-        let trail = this.trails.get(name);
-        if (!trail || Math.hypot(w.x - trail.x, w.y - trail.y) > LEASH_LOST) this.trails.set(name, (trail = { x: w.x - LEASH, y: w.y, turn: 0, used: 0 }));
-        trail.used = this.frame;
-        // It waits outside while they are indoors, but for its own pasture there.
-        const indoors = w.inside > 0.4 && !this.pasturesOf(hall).some((g) => insideOf(g.farm, w.x, w.y));
-        const [dx, dy] = [w.x - trail.x, w.y - trail.y];
-        const far = Math.hypot(dx, dy);
-        if (!indoors && far > LEASH) {
-          trail.turn = Math.atan2(dy, dx);
-          trail.x += (dx * (far - LEASH)) / far;
-          trail.y += (dy * (far - LEASH)) / far;
-        }
-        out.push({ x: hall.col + trail.x, y: hall.row + trail.y, turn: trail.turn, species, kin, size: 1, alpha: w.alpha, load: w.beast ? w.load : 0, more: w.beast ? w.more : 0, name });
-      }
-    }
-    if (this.trails.size) for (const [name, trail] of this.trails) if (trail.used < this.frame - 300) this.trails.delete(name);
     // Out of each other's way, those under a roof too; not the ones fading in or out at a door.
     const bodies = out.flatMap((b) => (b.alpha < 0.05 ? [] : [Object.assign(b, { trunk: animalTrunk(b.species, b.kin, b.size), field: b.field ?? null })]));
     this.herdRoom.makeRoom(bodies, t);
