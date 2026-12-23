@@ -1,4 +1,4 @@
-import type { Gpu, Tex } from './gpu';
+import { type Gpu, type Tex, wipe } from './gpu';
 
 // Small things the map is full of (what people carry, things lying about,
 // plants on their beds), each painted once with the plain canvas and then
@@ -113,7 +113,7 @@ export class Sprites {
     const dy = (reach.bottom - reach.top) / 2;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    wipe(ctx, canvas.width, canvas.height);
     ctx.beginPath();
     ctx.rect(0, 0, w, h);
     ctx.clip();

@@ -202,6 +202,21 @@ export const faint = (color: number, alpha: number): number => (alpha >= 1 ? col
 
 const WHITE = 0xffffffff;
 
+/**
+ * Wipes the top left width × height of a canvas whose picture then goes to
+ * the chip (see Gpu.put). Not clearRect: where nothing is drawn after it,
+ * Chromium may still hand over the picture from before it.
+ */
+export function wipe(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, width, height);
+  ctx.restore();
+}
+
 export class Gpu {
   /** Called once the chip has forgotten everything (the system took it for something else), and once it is back. */
   onLost: () => void = () => {};
