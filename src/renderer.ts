@@ -61,10 +61,13 @@ import {
   TUNDRA,
   PILE_SIZE,
 } from './art';
-import { drawOvenArrow, drawOvenFire, drawOvens, fireBeat } from './oven-art';
-import { ovensIn } from './ovens';
+import { ANIMAL_REACH, animalSize, drawPastures, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureSide, type PastureSpot } from './animal-art';
+import { type Caught, drivenOff, herdRange, herdsIn, leftOf, llamaLook, restAt, shownFeed, wander } from './animals';
+import { drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat } from './oven-art';
+import { floorsIn, ovensIn } from './ovens';
+import { graze, markedPasture, type Pasture, type PastureCell, pastureOf } from './pasture';
 import { builtStoreys } from './storeys';
-import { GROUND_STACK, type Items, itemSpot, looseSpot, PILE, STACK, STORE_STACK } from './items';
+import { GROUND_STACK, type Items, itemSpot, looseSpot, PILE, STACK, STORE_STACK, STRAW, WHEAT } from './items';
 import { SITE_GROUND, STORE_GROUND } from './stock';
 import { Camera, type FlatView } from './camera';
 import { CROP_KIND, emptySolids, type Solids } from './solids';
@@ -97,14 +100,16 @@ import { JEEP_SIZE, SEATS } from './jeep';
 import { PERSON_RADIUS, type TownView } from './people';
 import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
-import { MAX_TREES, type Tree, treeCount, treesOn, woodCover } from './trees';
+import { MAX_TREES, type Tree, treeCount, treesOn, woodCover, wrapCol } from './trees';
 import { type Rock, rockCount, rocksOn } from './rocks';
 import { tilesInView } from './view-tiles';
 import { reachAt, reachIndex, UNBUILD } from './gather';
 import { CHUNK_CELLS, chunkCorner, isWayRoad, NO_ROAD, ROAD_BUILT, roadExtent, roadOn, WAY_CHUNK, WAY_DOOMED, WAY_R, wayAtCell, type WayChunks } from './ways';
 import {
   type CellRect,
+  type FieldTies,
   type Building,
+  FEEDER_PLAN,
   COMMERCIAL,
   FIELD,
   FIELD_SOWN,
@@ -113,6 +118,7 @@ import {
   isField,
   isHome,
   isOldWork,
+  isPasture,
   isRoad,
   layoutOf,
   onQuay,
@@ -163,8 +169,10 @@ export interface HallDraw {
   windows?: Map<number, string> | null;
   /** The storeys of its homes, by north-west cell (see storeys.ts). */
   storeys?: Map<number, string> | null;
-  /** The ovens of its bakeries, by north-west cell (see ovens.ts). */
+  /** The ovens of its bakeries and what its farms are fitted out with, by north-west cell (see ovens.ts). */
   ovens?: Map<number, string> | null;
+  /** Which farm each of its fields and pasture cells is tied to (see FieldTies). */
+  ties?: FieldTies | null;
   /** Where along their walls the doors of its working buildings of any size are, by north-west cell (see StoreData.doors). */
   doors?: Map<number, number> | null;
   /** What its player marked to gather on each cell (0: nothing), shown only to them. */
@@ -254,8 +262,10 @@ export interface Scene {
   roofs: boolean;
   /** The storey of a home its window shows (see storeys.ts): its hall, its north-west cell, and the storey (1 the ground floor). */
   floor?: { hall: string; anchor: number; floor: number } | null;
-  /** The bakery picked, or whose ovens are being placed: its roof is off and an arrow shows each oven's working side; `ghost`: the oven being placed. */
-  bakery?: { hall: string; anchor: number; ghost?: { k: number; side: number; valid: boolean } | null } | null;
+  /** The bakery or farm picked, or whose insides are being built: its roof is off and an arrow shows the working side of each oven or thresher; `ghost`: what is being placed on a cell of it (`what`: an oven or thresher if not given). */
+  bakery?: { hall: string; anchor: number; ghost?: { k: number; side: number; valid: boolean; what?: 'oven' | 'floor' } | null } | null;
+  /** The wild animals a country caught lately (see animals.ts): their herds are that many fewer. */
+  caught?(hall: HallDraw): readonly Caught[] | null;
   /** Full-detail land tiles to load even out of view (under the player's own country, whose people work on). */
   keep: number[];
   /** The people, building sites and founding jeep of a country at `now` (milliseconds), stepped forward to then. */
@@ -275,6 +285,11 @@ export interface Palette {
 export const HALLS_MIN_ZOOM = 1.5;
 /** From this zoom (CSS pixels per cell) on, people walk the streets. */
 export const PEOPLE_MIN_ZOOM = 2.5;
+/** From this zoom (CSS pixels per cell) on, animals show, wild ones and those of the pens. */
+const ANIMALS_MIN_ZOOM = 9;
+/** How far behind whoever leads it an animal goes, and past how far it has lost them (cells). */
+const LEASH = 0.5;
+const LEASH_LOST = 3;
 /** Hours either side of midnight when the lamps in homes are out: everyone sleeps (see daytime.ts). */
 const LAMPS_OUT = [23, 5];
 /** From this zoom (CSS pixels per cell) on, working buildings carry a tag with their workers. */
@@ -489,7 +504,7 @@ function townSums(hall: HallDraw, view: TownView): TownSums {
   const add = (to: Int32Array, i: number, v: number) => (to[i] = Math.imul(to[i] ^ (v + 0x9e37), 0x01000193) || 1);
   for (const [i, share] of view.progress) {
     const kind = grid?.[i] ?? 0;
-    add((isRoad(kind) || isField(kind)) && gather?.[i] !== UNBUILD ? floor : roofs, i, Math.floor(share * 64));
+    add((isRoad(kind) || isField(kind) || isPasture(kind)) && gather?.[i] !== UNBUILD ? floor : roofs, i, Math.floor(share * 64));
   }
   for (const site of view.homeSites) add(roofs, site.anchor, (site.w * 8 + site.h) * 128 + Math.floor(site.progress * 64));
   for (const [i, share] of view.wayProgress) ways.set(i, Math.floor(share * 64) + 1);
@@ -498,14 +513,19 @@ function townSums(hall: HallDraw, view: TownView): TownSums {
       if (!isField(grid[i]) || (!crops.plants[i] && !crops.units[i] && !crops.next[i])) continue;
       add(floor, i, crops.plants[i] * 256 + crops.units[i] + 65536 * (crops.potato[i] + 2 * crops.next[i] + 4 * Math.floor(crops.growth[i] * 3)));
     }
-    // The stones brought for ovens to be built.
+    // The stones and logs brought for what is to be built inside, and what lies in a farm's feeders there.
     if (hall.ovens?.size) {
       for (const b of layoutOf(grid).buildings) {
-        for (const oven of ovensIn(b, hall.ovens)) {
-          if (oven.state !== 'plan') continue;
-          const i = b.cells[oven.k];
+        const floors = floorsIn(b, hall.ovens);
+        for (const { k, state } of [...ovensIn(b, hall.ovens), ...floors]) {
+          if (state !== 'plan') continue;
+          const i = b.cells[k];
           for (let n = 0; n < STACK && items[i * STACK + n]; n++) add(roofs, b.anchor, items[i * STACK + n] * 16 + n);
         }
+        const pen = floors.some((f) => f.feeder) ? view.posts.find((q) => q.anchor === b.anchor)?.pen : null;
+        if (!pen) continue;
+        const { straw, sheaves } = shownFeed(pen);
+        add(roofs, b.anchor, straw * 1024 + sheaves);
       }
     }
   }
@@ -515,6 +535,38 @@ function townSums(hall: HallDraw, view: TownView): TownSums {
 /** How far a building reaches past its north-west cell, and what is drawn past its cell, at most (cells): pictures show what is that near them. */
 const BUILDING_REACH = 5;
 const DRAWN_PAST = 1;
+
+/** Whether a point (in cells from the hall's own) is within a building. */
+const insideOf = (b: Building, x: number, y: number) => x > b.dc && y > b.dr && x < b.dc + b.w && y < b.dr + b.h;
+
+/** The cells round one: north, east, south, west. */
+const AROUND = [
+  [0, -1],
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+];
+
+/** A farm's pasture as the map shows it: its cells, those still to be fenced too, where the farm's wall is open between them, and where its animals go. */
+interface FarmPasture {
+  farm: Building;
+  cells: (PastureCell & { planned: boolean })[];
+  gaps: { k: number; side: number }[];
+  pasture: Pasture | null;
+}
+
+/** An animal on the map, in cells from the camera's own columns: its kind (and its kin's look, see llamaLook), size, turn, and the things on its back. */
+interface Beast {
+  x: number;
+  y: number;
+  turn: number;
+  species: number;
+  kin: number;
+  size: number;
+  alpha: number;
+  load: number;
+  more: number;
+}
 
 /** Cells drawn past the edges of the screen when the camera leans: what stands there may rise into view. */
 const SOLID_MARGIN = 3;
@@ -547,6 +599,10 @@ export class MapRenderer {
   private tapped: { hall: string; id: number } | null = null;
   /** The one tapped on, where they were just drawn: their health is written over everything else. */
   private tag: { spot: PersonSpot; r: number } | null = null;
+  /** Where the animals that go with people are, by country and person: each follows a little behind. */
+  /** The pastures of the countries drawn, with what they were worked out from (see pasturesOf). */
+  private readonly pastures = new Map<string, { by: unknown[]; list: FarmPasture[] }>();
+  private readonly trails = new Map<string, { x: number; y: number; turn: number; used: number }>();
   /** What stands on the map, as last listed (see solid). */
   readonly solids: Solids = emptySolids();
   /** Set by the owner: asks for one more frame, for work spread over several frames. */
@@ -819,6 +875,8 @@ export class MapRenderer {
     if (views.size) this.drawFires(halls, views, zoom, scale, near, Y, now, scene.roofs);
     // Under the people, so that the arrow does not hide the baker at his oven.
     if (scene.bakery) this.showBakery(halls, zoom, scale, near, Y);
+    if (camera.zoom >= ANIMALS_MIN_ZOOM) this.drawAnimals(this.beasts(camera, halls, ruins, views, scene), zoom, scale, near, Y);
+    else if (this.solid) this.solids.beasts = [];
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
     const badges = views.size && camera.zoom >= BADGES_MIN_ZOOM ? this.badgeSpots(halls, views, zoom, scale, near, Y) : [];
@@ -1049,7 +1107,7 @@ export class MapRenderer {
         }
         return any ? deps : null;
       }
-      const looks = (hall: HallDraw) => deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, hall.zones, hall.land, hall.ways, hall.looks, hall.storeys, hall.ovens, hall.doors);
+      const looks = (hall: HallDraw) => deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, hall.zones, hall.land, hall.ways, hall.looks, hall.storeys, hall.ovens, hall.ties, hall.doors);
       for (const hall of this.roadHalls) {
         const own = reaches(hall, RADIUS + 1 + DRAWN_PAST);
         if (!own && !(hall.ways?.size && reaches(hall, (hall.reach ?? 0) + 1 + DRAWN_PAST)) && !(layer === 'roofs' && hall.gather && reaches(hall, WAY_R + 1))) continue;
@@ -1250,7 +1308,7 @@ export class MapRenderer {
     else drawHall(this.ctx, near(preview.col) - HALF * zoom, Y(preview.row) - HALF * zoom, zoom, preview.color, preview.inner, 0.6, door);
   }
 
-  /** The things a town in ruins left lying about, each where it lies close up, a block per cell from far away (as in a living town). */
+  /** The things a town in ruins left lying about, each where it lying close up, a block per cell from far away (as in a living town). */
   private drawRuinItems(lying: Items | null | undefined, x0: number, y0: number, zoom: number, scale: number): void {
     if (!lying || !lying.some((v) => v !== 0)) return;
     const canvas = { width: this.vw, height: this.vh };
@@ -1966,6 +2024,7 @@ export class MapRenderer {
     const planned: (RoadSpot & { progress: number })[] = [];
     const fields: FieldSpot[] = [];
     const stores: RegionSpot[] = [];
+    const grass = ruin || !grid ? [] : this.pasturesOf(hall);
     const ids = hall.stores ?? null;
     // Which patch of zone a cell is in: residential, commercial, or one warehouse or another (0: none).
     const regionAt = (dc: number, dr: number) => {
@@ -2121,24 +2180,24 @@ export class MapRenderer {
     // Things on the ground, as the people there have them: each where it lies close up, a block per cell from far away.
     const items: ItemSpot[] = [];
     const things: ThingSpot[] = [];
-    const lying = between ? view?.items : null;
+    const lies = between ? view?.items : null;
     const spots = view?.things;
-    if (lying && spots) {
+    if (lies && spots) {
       const near = zoom >= 8 * scale;
       for (let i = 0; i < ZONE_CELLS; i++) {
-        if (!lying[i * STACK]) continue;
+        if (!lies[i * STACK]) continue;
         const x = x0 + ((i % ZONE_SIDE) - TERRITORY_RADIUS) * zoom;
         const y = y0 + (Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS) * zoom;
         if (!onScreen(x, y, 1, 1)) continue;
         let n = 0;
-        while (n < STACK && lying[i * STACK + n]) n++;
+        while (n < STACK && lies[i * STACK + n]) n++;
         const onStore = grid?.[i] === WAREHOUSE;
         if (!near) {
           // A block per cell, a band of it per kind (things of a kind lie together).
           for (let k = 0; k < n; ) {
-            const kind = lying[i * STACK + k];
+            const kind = lies[i * STACK + k];
             let run = 1;
-            while (k + run < n && lying[i * STACK + k + run] === kind) run++;
+            while (k + run < n && lies[i * STACK + k + run] === kind) run++;
             items.push({ x, y, kind, count: run, below: k, total: n, cap: onStore ? STORE_STACK : GROUND_STACK });
             k += run;
           }
@@ -2150,18 +2209,35 @@ export class MapRenderer {
         for (let k = 0; k < n; k++) {
           const at = i * STACK + k;
           if (solid) {
-            this.solids.things.push({ x: hall.col + spots.px[at], y: hall.row + spots.py[at], kind: lying[at], angle: spots.pa[at], pile: piled ? k % PILE : -1 });
+            this.solids.things.push({ x: hall.col + spots.px[at], y: hall.row + spots.py[at], kind: lies[at], angle: spots.pa[at], pile: piled ? k % PILE : -1 });
             continue;
           }
           things.push({
             x: x0 + spots.px[at] * zoom,
             y: y0 + spots.py[at] * zoom,
-            kind: lying[at],
+            kind: lies[at],
             angle: spots.pa[at],
             pile: piled ? k % PILE : undefined,
             size: loose ? PILE_SIZE : undefined,
           });
         }
+      }
+    }
+    // What lies in the feeders of pastures: as on a warehouse, in piles of three. Those inside a farm are drawn with it.
+    const feeds = new Map<number, ThingSpot[]>();
+    for (const { farm, pasture } of view && zoom >= 8 * scale ? grass : []) {
+      const pen = view!.posts.find((q) => q.anchor === farm.anchor)?.pen;
+      const feeders = pasture?.cells.filter((c) => c.feeder) ?? [];
+      if (!pen || !feeders.length) continue;
+      const { straw, sheaves } = shownFeed(pen);
+      for (let n = 0; n < straw + sheaves; n++) {
+        const cell = feeders[n % feeders.length];
+        const place = Math.floor(n / feeders.length);
+        if (place >= STORE_STACK) break;
+        const [px, py] = itemSpot(cell.i, place);
+        const thing = { x: x0 + px * zoom, y: y0 + py * zoom, kind: n < straw ? STRAW : WHEAT, angle: 0, pile: place % PILE };
+        if (cell.k >= 0) feeds.set(cell.i, [...(feeds.get(cell.i) ?? []), thing]);
+        else if (between && !solid && onScreen(x0 + cell.dc * zoom, y0 + cell.dr * zoom, 1, 1)) things.push(thing);
       }
     }
     const homes: HomeSpot[] = [];
@@ -2170,6 +2246,11 @@ export class MapRenderer {
     const workshops: WorkshopSpot[] = [];
     const built = layoutOf(grid).buildings;
     placeDoors(built, hall.doors);
+    const lying = (i: number) => {
+      const kinds: number[] = [];
+      for (let n = 0; n < STACK && view?.items[i * STACK + n]; n++) kinds.push(view.items[i * STACK + n]);
+      return kinds;
+    };
     for (const b of over ? built : []) {
       const x = x0 + b.dc * zoom;
       const y = y0 + b.dr * zoom;
@@ -2198,14 +2279,23 @@ export class MapRenderer {
       if (ruin && decay >= RUINS) continue;
       if (!onScreen(x, y, b.w, b.h)) continue;
       if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row), storeys: builtStoreys(hall.storeys, b.anchor), floor: this.floor?.hall === hall.key && this.floor.anchor === b.anchor ? this.floor.floor : undefined });
-      else if (b.kind === 'farm') farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos });
-      else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material });
+      else if (b.kind === 'farm') {
+        const mine = grass.find((g) => g.farm.anchor === b.anchor);
+        const fitting = (k: number) => ({ x, y, bakery: b, progress: view?.progress.get(b.cells[k]) ?? 0, stones: lying(b.cells[k]) });
+        const floors: FloorSpot[] = (mine ? floorsIn(b, hall.ovens) : []).map((floor) => {
+          const i = b.cells[floor.k];
+          const [fx, fy] = [x + (floor.k % b.w) * zoom, y + Math.floor(floor.k / b.w) * zoom];
+          const brought = floor.state === 'plan' ? lying(i).map((kind, n) => ({ x: fx + zoom / 2, y: fy + zoom / 2, kind, angle: 0, size: PILE_SIZE, pile: n })) : [];
+          // A rail towards the rest of the farm; its walls are there anyway.
+          const fence = AROUND.map(([ax, ay]) => {
+            const [c, r] = [(floor.k % b.w) + ax, Math.floor(floor.k / b.w) + ay];
+            return c >= 0 && r >= 0 && c < b.w && r < b.h && !mine!.cells.some((q) => !q.planned && q.k === r * b.w + c);
+          });
+          return { x: fx, y: fy, floor, progress: view?.progress.get(i) ?? 0, things: [...brought, ...(feeds.get(i) ?? [])], fence };
+        });
+        farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos, open: this.shownBakery(hall.key, b.anchor), floors, gaps: mine?.gaps, ovens: ruin ? [] : ovensIn(b, hall.ovens).map((oven) => ({ ...fitting(oven.k), oven, thresher: true })) });
+      } else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material });
       else {
-        const lying = (i: number) => {
-          const kinds: number[] = [];
-          for (let n = 0; n < STACK && view?.items[i * STACK + n]; n++) kinds.push(view.items[i * STACK + n]);
-          return kinds;
-        };
         const ovens = ruin ? [] : ovensIn(b, hall.ovens).map((oven) => ({ x, y, bakery: b, oven, progress: view?.progress.get(b.cells[oven.k]) ?? 0, stones: lying(b.cells[oven.k]) }));
         workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos, ovens, open: this.shownBakery(hall.key, b.anchor) });
       }
@@ -2227,6 +2317,7 @@ export class MapRenderer {
       if (solidShops) for (const c of shops) this.solids.shops.push({ col: c.col, row: c.row, seed: cellHash(c.col, c.row) });
       drawZone(this.ctx, 2, plots[2], solidShops ? [] : shops, zoom, scale, open);
       drawStores(this.ctx, stores, zoom, scale);
+      drawPastures(this.ctx, grass.flatMap((g) => this.pastureSpots(hall, g, view, x0, y0, zoom).filter((c) => onScreen(c.x, c.y, 1, 1))), zoom, scale);
       drawFields(this.ctx, fields, zoom, scale, solid ? 'solid' : layer === 'floor' ? 'apart' : 'here');
     }
     if (layer === 'things' && this.chip) {
@@ -2246,12 +2337,62 @@ export class MapRenderer {
     drawUnbuild(this.ctx, doomed, zoom, scale);
   }
 
-  /** Whether a building is the bakery shown with its roof off. */
+  /** A country's pastures, by its farms: worked out again when something they go by changes. */
+  private pasturesOf(hall: HallDraw): FarmPasture[] {
+    const known = this.pastures.get(hall.key);
+    const by = [hall.zones, hall.ovens, hall.ties, hall.doors, this.land.isDetailed(hall.col, hall.row)];
+    if (known && by.every((v, k) => v === known.by[k])) return known.list;
+    const layout = layoutOf(hall.zones);
+    placeDoors(layout.buildings, hall.doors);
+    const open = (dc: number, dr: number) => {
+      const land = this.land.byte(wrapCol(hall.col + dc), hall.row + dr) % CODES;
+      return land >= 1 && land <= 3;
+    };
+    const list: FarmPasture[] = [];
+    for (const farm of layout.buildings) {
+      if (farm.kind !== 'farm' || farm.planned) continue;
+      const cells = markedPasture(hall.zones, layout, farm, hall.ties, hall.ovens);
+      if (!cells.length) continue;
+      const stands = new Set(cells.filter((c) => !c.planned && c.k < 0).map((c) => c.i));
+      const gaps = cells.flatMap((c) => (c.k < 0 || c.planned ? [] : AROUND.flatMap(([ax, ay], side) => (stands.has(c.i + ay * ZONE_SIDE + ax) ? [{ k: c.k, side }] : []))));
+      list.push({ farm, cells, gaps, pasture: pastureOf(hall.zones, layout, farm, hall.ties, hall.ovens, open) });
+    }
+    if (this.pastures.size > 300) this.pastures.clear();
+    this.pastures.set(hall.key, { by, list });
+    return list;
+  }
+
+  /** The cells of a pasture outside its farm, as they are drawn. */
+  private pastureSpots(hall: HallDraw, { farm, cells, pasture }: FarmPasture, view: TownView | null, x0: number, y0: number, zoom: number): PastureSpot[] {
+    const material = hall.looks?.[farm.anchor] ?? 0;
+    const layout = layoutOf(hall.zones);
+    const me = layout.at[farm.anchor];
+    const stands = new Set(cells.filter((c) => !c.planned).map((c) => c.i));
+    const gate = pasture?.gate ? { i: pasture.cells[pasture.gate.at].i, side: pasture.gate.side } : null;
+    const past = (dc: number, dr: number) => (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS ? -1 : (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS);
+    return cells.flatMap((c) => {
+      if (c.k >= 0) return [];
+      const feeding = hall.zones?.[c.i] === FEEDER_PLAN;
+      const sides = AROUND.map(([ax, ay], side): PastureSide => {
+        const i = past(c.dc + ax, c.dr + ay);
+        if (i >= 0 && layout.at[i] === me) return 'wall';
+        if (i >= 0 && stands.has(i)) return '';
+        return gate && gate.i === c.i && gate.side === side ? 'gate' : 'fence';
+      });
+      const corners = [[1, -1], [1, 1], [-1, 1], [-1, -1]].map(([ax, ay]) => {
+        const i = past(c.dc + ax, c.dr + ay);
+        return i >= 0 && (stands.has(i) || layout.at[i] === me);
+      });
+      return [{ x: x0 + c.dc * zoom, y: y0 + c.dr * zoom, feeder: c.feeder, planned: c.planned, progress: c.planned || feeding ? (view?.progress.get(c.i) ?? 0) : -1, sides, corners, material }];
+    });
+  }
+
+  /** Whether a building is the bakery or the farm shown with its roof off. */
   private shownBakery(hall: string, anchor: number): boolean {
     return this.bakery?.hall === hall && this.bakery.anchor === anchor;
   }
 
-  /** The fires in the ovens people bake at, where their roofs are off: under those people. */
+  /** The fires in the ovens people bake at, and the drums of the threshers at work, where their roofs are off: under those people. */
   private drawFires(halls: HallDraw[], views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number, now: number, roofs: boolean): void {
     if (zoom < 10 * scale) return;
     for (const hall of halls) {
@@ -2262,6 +2403,13 @@ export class MapRenderer {
         const at = { x: near(hall.col) + b.dc * zoom, y: Y(hall.row) + b.dr * zoom, bakery: b };
         for (const oven of ovensIn(b, hall.ovens)) {
           if (!post.baking.includes(oven.k)) continue;
+          if (b.kind === 'farm') {
+            const step = drumStep(oven.k, now / 1000);
+            const [mx, my] = [((oven.k % b.w) + 0.5) * zoom, (Math.floor(oven.k / b.w) + 0.5) * zoom];
+            if (!this.chip) drawThreshing(this.ctx, at, oven, zoom, step);
+            else this.chip.sprites.draw(`thresh/${b.w}x${b.h}/${b.door}/${b.doorPos}/${oven.k}/${oven.side}/${step}`, at.x + mx, at.y + my, zoom, () => around(0.75 * zoom), (ctx) => drawThreshing(ctx, { x: -mx, y: -my, bakery: b }, oven, zoom, step));
+            continue;
+          }
           const beat = fireBeat(oven.k, now / 1000);
           if (!this.chip) {
             drawOvenFire(this.ctx, at, oven, zoom, beat);
@@ -2309,10 +2457,116 @@ export class MapRenderer {
     const ghost = shown.ghost;
     if (!ghost) return;
     ctx.globalAlpha = 0.85;
-    drawOvens(ctx, [{ ...at, oven: { k: ghost.k, side: ghost.side, state: 'built' }, progress: 0, stones: [] }], zoom, scale);
+    const what = ghost.what ?? 'oven';
+    if (what === 'oven') drawOvens(ctx, [{ ...at, oven: { k: ghost.k, side: ghost.side, state: 'built' }, progress: 0, stones: [], thresher: b.kind === 'farm' }], zoom, scale);
     ctx.globalAlpha = 1;
     this.drawGhost({ col: hall.col + b.dc + (ghost.k % b.w), row: hall.row + b.dr + Math.floor(ghost.k / b.w), w: 1, h: 1, valid: ghost.valid }, zoom, scale, near, Y);
-    drawOvenArrow(ctx, at, ghost.k, ghost.side, zoom, scale, ghost.valid);
+    if (what === 'oven') drawOvenArrow(ctx, at, ghost.k, ghost.side, zoom, scale, ghost.valid);
+  }
+
+  /**
+   * The animals in view: the wild herds of the land (the same in every
+   * browser), those in the pens, and those that go with carriers or are led
+   * home, each a little behind whoever leads it.
+   */
+  private beasts(camera: Camera, halls: HallDraw[], ruins: RuinDraw[], views: Map<string, TownView>, scene: Scene): Beast[] {
+    const out: Beast[] = [];
+    const byte = (col: number, row: number) => this.land.byte(col, row);
+    const t = scene.now / 1000;
+    const [halfW, halfH] = [camera.width / camera.zoom / 2 + 2, camera.height / camera.zoom / 2 + 2];
+    // The wild ones, but where a country drove them off or caught them.
+    const caught = halls.map((hall) => scene.caught?.(hall) ?? null);
+    const hunted = new Map<string, number>();
+    for (const view of views.values()) for (const { prey } of view.walkers) if (prey) hunted.set(`${prey.sx}/${prey.sy}`, (hunted.get(`${prey.sx}/${prey.sy}`) ?? 0) + 1);
+    for (const herd of herdsIn(Math.floor(camera.x - halfW), Math.floor(camera.y - halfH), Math.ceil(camera.x + halfW), Math.ceil(camera.y + halfH), byte)) {
+      const gone = (hall: HallDraw) => drivenOff(herd, hall, hall.zones, wrapDx(herd.col - hall.col));
+      if (halls.some(gone) || ruins.some((ruin) => decayOf((scene.now - ruin.fell) / 1000) < RUINS && gone(ruin))) continue;
+      const left = Math.min(...caught.map((list) => leftOf(herd, list, scene.now)), herd.size);
+      if (left <= 0) continue;
+      const reach = herdRange(herd, byte);
+      const rest = restAt(hourAt(herd.col, t));
+      const kin = llamaLook(herd.col, herd.row);
+      // Those somebody runs after are drawn with them.
+      const loose = left - (hunted.get(`${herd.sx}/${herd.sy}`) ?? 0);
+      for (let k = 0; k < loose; k++) {
+        const at = wander(herd.sx, herd.sy, k, t, reach, rest);
+        out.push({ x: herd.col + 0.5 + at.x, y: herd.row + 0.5 + at.y, turn: at.turn, species: herd.species, kin, size: 1, alpha: 1, load: 0, more: 0 });
+      }
+    }
+    for (const hall of halls) {
+      const view = views.get(hall.key);
+      if (!view) continue;
+      const kin = llamaLook(hall.col, hall.row);
+      for (const post of view.posts) {
+        const pen = post.pen;
+        if (!pen?.species) continue;
+        const mine = this.pasturesOf(hall).find((g) => g.farm.anchor === post.anchor);
+        if (!mine?.pasture) continue;
+        // Under the farm's roof they show only with it off.
+        const bare = !scene.roofs || this.shownBakery(hall.key, post.anchor);
+        const rest = restAt(hourAt(hall.col, t));
+        const sizes = [...Array.from({ length: Math.max(0, pen.adults - pen.out) }, () => 1), ...pen.young.map(animalSize)];
+        sizes.forEach((size, k) => {
+          const at = graze(mine.pasture!, k, t, rest);
+          if (!bare && insideOf(mine.farm, at.x, at.y)) return;
+          out.push({ x: hall.col + at.x, y: hall.row + at.y, turn: at.turn, species: pen.species, kin, size, alpha: 1, load: 0, more: 0 });
+        });
+      }
+      for (const w of view.walkers) {
+        const { prey } = w;
+        if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0 });
+        const species = w.beast || w.lead;
+        if (!species || w.alpha <= 0.02) continue;
+        const name = `${hall.key}/${w.id}`;
+        let trail = this.trails.get(name);
+        if (!trail || Math.hypot(w.x - trail.x, w.y - trail.y) > LEASH_LOST) this.trails.set(name, (trail = { x: w.x - LEASH, y: w.y, turn: 0, used: 0 }));
+        trail.used = this.frame;
+        // It waits outside while they are indoors, but for its own pasture there.
+        const indoors = w.inside > 0.4 && !this.pasturesOf(hall).some((g) => insideOf(g.farm, w.x, w.y));
+        const [dx, dy] = [w.x - trail.x, w.y - trail.y];
+        const far = Math.hypot(dx, dy);
+        if (!indoors && far > LEASH) {
+          trail.turn = Math.atan2(dy, dx);
+          trail.x += (dx * (far - LEASH)) / far;
+          trail.y += (dy * (far - LEASH)) / far;
+        }
+        out.push({ x: hall.col + trail.x, y: hall.row + trail.y, turn: trail.turn, species, kin, size: 1, alpha: w.alpha, load: w.beast ? w.load : 0, more: w.beast ? w.more : 0 });
+      }
+    }
+    if (this.trails.size) for (const [name, trail] of this.trails) if (trail.used < this.frame - 300) this.trails.delete(name);
+    return out;
+  }
+
+  /** Draws the animals, each from its picture by the graphics chip, or straight on the plain canvas; in 3D they are listed. */
+  private drawAnimals(beasts: Beast[], zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    if (this.solid) {
+      this.solids.beasts = beasts.map((b) => ({ x: b.x, y: b.y, turn: b.turn, species: b.species, kin: b.kin, size: b.size, load: b.more ? b.load : 0 }));
+      if (beasts.length) this.animating = true;
+      return;
+    }
+    if (!beasts.length) return;
+    this.animating = true;
+    const { chip, ctx } = this;
+    const fade = smoothstep(ANIMALS_MIN_ZOOM * scale, (ANIMALS_MIN_ZOOM + 3) * scale, zoom);
+    const reach = () => around(ANIMAL_REACH * zoom + 2);
+    for (const b of beasts) {
+      const [x, y] = [near(b.x), Y(b.y)];
+      const alpha = fade * b.alpha;
+      const one = (c: CanvasRenderingContext2D) => paintAnimal(c, b.species, b.kin, b.size, zoom);
+      const pack = (c: CanvasRenderingContext2D) => paintPack(c, b.load, b.more, zoom);
+      if (chip) {
+        chip.sprites.draw(`animal/${b.species}/${b.kin}/${b.size}`, x, y, zoom, reach, one, alpha, b.turn);
+        if (b.load && b.more) chip.sprites.draw(`pack/${b.load}/${Math.min(PACK_SHOWN, b.more)}`, x, y, zoom, reach, pack, alpha, b.turn);
+        continue;
+      }
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(x, y);
+      ctx.rotate(b.turn);
+      one(ctx);
+      if (b.load && b.more) pack(ctx);
+      ctx.restore();
+    }
   }
 
   /**
@@ -2344,11 +2598,11 @@ export class MapRenderer {
       if (!view) continue;
       const x0 = near(hall.col);
       const y0 = Y(hall.row);
-      // The bakery with its roof off shows who is in it.
-      const bare = this.bakery?.hall === hall.key ? layoutOf(hall.zones).buildings.find((b) => this.shownBakery(hall.key, b.anchor)) : undefined;
+      // The bakery or farm with its roof off shows who is in it.
+      const bare = layoutOf(hall.zones).buildings.filter((b) => this.shownBakery(hall.key, b.anchor));
       for (const [x, y] of view.dead) bodies.push([x0 + x * zoom, y0 + y * zoom]);
       for (const w of view.walkers) {
-        const alpha = roofs && !(bare && w.x >= bare.dc && w.y >= bare.dr && w.x <= bare.dc + bare.w && w.y <= bare.dr + bare.h) ? w.alpha * (1 - w.inside) : w.alpha;
+        const alpha = roofs && w.inside > 0 && !bare.some((b) => w.x >= b.dc && w.y >= b.dr && w.x <= b.dc + b.w && w.y <= b.dr + b.h) ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
         if (this.solid) {
           this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });

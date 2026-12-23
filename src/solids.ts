@@ -103,6 +103,17 @@ export interface SolidPerson {
   nation: Rgb;
 }
 
+/** An animal: where its middle is (cells), which way it looks, its kind (see animals.ts) and look, how big, and what is on its back. */
+export interface SolidBeast {
+  x: number;
+  y: number;
+  turn: number;
+  species: number;
+  kin: number;
+  size: number;
+  load: number;
+}
+
 /** What stands on the map: kept between frames (the flat map lists it when it draws), but for the people. */
 export interface Solids {
   halls: SolidHall[];
@@ -110,6 +121,7 @@ export interface Solids {
   shops: SolidShop[];
   works: SolidWork[];
   people: SolidPerson[];
+  beasts: SolidBeast[];
   things: SolidThing[];
   sites: SolidSite[];
   /** The working buildings someone works at now, by key. */
@@ -125,7 +137,7 @@ export interface Solids {
   version: number;
 }
 
-export const emptySolids = (): Solids => ({ halls: [], homes: [], shops: [], works: [], people: [], things: [], sites: [], busy: new Set(), clear: new Set(), open: false, trees: null, forest: [], version: 0 });
+export const emptySolids = (): Solids => ({ halls: [], homes: [], shops: [], works: [], people: [], beasts: [], things: [], sites: [], busy: new Set(), clear: new Set(), open: false, trees: null, forest: [], version: 0 });
 
 /** Wheat standing on sown fields comes as things of these kinds (CROP_KIND + how far grown: shoots, young, tall, ripe), potato bushes as the four after them. */
 export const CROP_KIND = 100;

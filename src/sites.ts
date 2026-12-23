@@ -1,5 +1,6 @@
 import { planHomes } from './homes';
-import { OVEN_STONES, ovensIn } from './ovens';
+import { floorsIn, OVEN_STONES, ovensIn } from './ovens';
+import { markedPasture, PASTURE_LOGS, pastureNext } from './pasture';
 import { storeysOf } from './storeys';
 import { ANY_STONE, LOG, STONE, WOOD, WOODS } from './items';
 import { MATERIAL_ITEMS, materialAt, type Looks } from './looks';
@@ -11,8 +12,11 @@ import {
   FIELD,
   FIELD_SOWN,
   FIELD_TILLED,
+  FEEDER_PLAN,
   FIELD_TO_SOW,
   footprint,
+  isPasture,
+  PASTURE_PLAN,
   HOME_PART,
   homeKind,
   homeRoom,
@@ -47,8 +51,13 @@ import {
 // (people.ts) and the reckoning of what they did while nobody watched
 // (offline.ts).
 
-/** 'storey': one more storey put on a home (see storeys.ts); 'oven' and 'unoven': an oven built in a bakery, and one taken apart (see ovens.ts). */
-export type SiteKind = 'home' | 'storey' | 'oven' | 'unoven' | WorkKind | 'field' | 'sow' | 'road' | 'clear' | 'unbuild';
+/**
+ * 'storey': one more storey put on a home (see storeys.ts); 'oven' and
+ * 'unoven': an oven built in a bakery, and one taken apart (see ovens.ts), and
+ * likewise a farm's thresher or a cell of its pasture inside it; 'pasture':
+ * a cell of pasture outside it, or a feeder there (see pasture.ts).
+ */
+export type SiteKind = 'home' | 'storey' | 'oven' | 'unoven' | 'pasture' | WorkKind | 'field' | 'sow' | 'road' | 'clear' | 'unbuild';
 
 /** What a farm, a sawmill, a mill, a bakery and a port take to build: kinds of things (WOOD: logs of any wood) and how many. A home takes a log a cell (see costOf). */
 export const COSTS: Record<WorkKind, [number, number][]> = {
@@ -131,7 +140,7 @@ export interface SitePlan {
   need: number[];
   /** How many of that each cell takes (1, unless given). */
   each?: number;
-  /** An oven: the bakery it is in (its north-west cell), whose builders work on it from inside. */
+  /** An oven (or what else is built inside): the bakery or the farm it is in (its north-west cell), whose builders work on it from inside. */
   shop?: number;
   /** Things its builders take back besides `gives`, put down by it: the stones of ovens. */
   extra?: number[];
@@ -209,6 +218,8 @@ export function planSites(
     const things = built ? materialsOf(kind, w, h, material) : [];
     out.push({ kind, anchor, dc, dr, w, h, seconds, room, farm, cells, need: things.length === cells.length ? things : [], ...(material ? { material } : {}) });
   };
+  /** Cells of pasture that go with their farm being pulled down. */
+  const gone = new Set<number>();
   for (const b of layout.buildings) {
     if (isWorkplace(b.kind) && b.planned) add(b.kind, b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
     // A building marked to pull down: its builders take it apart, a home storey by storey from the top, and take back what it was built of.
@@ -222,7 +233,17 @@ export function planSites(
         site.keepThings = true;
       } else site.after = site.cells.map((i) => (b.kind !== 'home' || doomed(i) ? 0 : RESIDENTIAL));
       const built = ovensIn(b, ovens).filter((o) => o.state !== 'plan').length;
-      if (built) site.extra = new Array(built * OVEN_STONES).fill(STONE);
+      // A farm goes with its pasture, the part outside too: a log for each cell of it, and for each feeder.
+      const pasture = markedPasture(zones, layout, b, ties, ovens);
+      const logs = pasture.reduce((n, c) => n + (c.planned ? 0 : PASTURE_LOGS) + (c.feeder ? PASTURE_LOGS : 0), 0);
+      for (const c of pasture) {
+        if (c.k >= 0) continue;
+        gone.add(c.i);
+        site.cells.push(c.i);
+        site.gives.push(0);
+        site.after?.push(0);
+      }
+      if (built || logs) site.extra = [...new Array(b.kind === 'farm' ? 0 : built * OVEN_STONES).fill(STONE), ...new Array(logs + (b.kind === 'farm' ? built * OVEN_STONES : 0)).fill(LOG)];
       continue;
     }
     // Ovens to build in a bakery, or to take apart: a builder at each, in front of it.
@@ -232,10 +253,21 @@ export function planSites(
       const site = out[out.length - 1];
       site.shop = b.anchor;
       site.keepThings = true;
+      // An oven is of stone, a farm's thresher of logs.
       if (o.state === 'plan') {
-        site.need = [ANY_STONE];
+        site.need = [b.kind === 'farm' ? WOOD : ANY_STONE];
         site.each = OVEN_STONES;
-      } else site.extra = new Array(OVEN_STONES).fill(STONE);
+      } else site.extra = new Array(OVEN_STONES).fill(b.kind === 'farm' ? LOG : STONE);
+    }
+    // A farm's pasture inside it, cell by cell, and the feeders there.
+    for (const f of floorsIn(b, ovens)) {
+      if (f.state === 'built') continue;
+      add(f.state === 'plan' ? 'oven' : 'unoven', b.cells[f.k], 1, 1, f.state === 'plan' ? BUILD_CELL : UNBUILD_CELL, 1);
+      const site = out[out.length - 1];
+      site.shop = b.anchor;
+      site.keepThings = true;
+      if (f.state === 'plan') site.need = [WOOD];
+      else site.extra = new Array(PASTURE_LOGS).fill(LOG);
     }
     // A storey more wanted on a home: its builders bring what it is built of onto the home's cells and put it up.
     if (b.kind === 'home' && !b.planned) {
@@ -253,7 +285,20 @@ export function planSites(
       add('unbuild', i, 1, 1, UNBUILD_ROAD, 1);
       out[out.length - 1].after = [0];
     }
-    else if (kind === WAREHOUSE) {
+    else if (isPasture(kind)) {
+      const k = farmOf(layout, i, ties);
+      if (gone.has(i) || k < 0 || layout.buildings[k].planned) continue;
+      if (kind === PASTURE_PLAN || kind === FEEDER_PLAN) {
+        add('pasture', i, 1, 1, BUILD_CELL, 1);
+        out[out.length - 1].need = [WOOD];
+      } else if (doomed?.(i)) {
+        add('unbuild', i, 1, 1, UNBUILD_CELL, 1);
+        const site = out[out.length - 1];
+        site.after = [pastureNext(kind, true)];
+        site.gives = [0];
+        site.extra = [LOG];
+      }
+    } else if (kind === WAREHOUSE) {
       if (!trees(i)) continue;
       add('clear', i, 1, 1, 0, 2);
       out[out.length - 1].keepThings = true;
@@ -325,6 +370,8 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
     case 'sawmill':
       if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
       return [{ index: site.anchor, from: SAWMILL_PLAN, to: SAWMILL }];
+    case 'pasture':
+      return [{ index: site.anchor, from: zones[site.anchor], to: pastureNext(zones[site.anchor], false) }];
     case 'mill':
     case 'bakery':
       // One of any size turns from planned to built by its anchor (see workAnchor), one of the old 2 × 2 by its own kinds.

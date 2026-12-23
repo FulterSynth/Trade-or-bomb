@@ -14,6 +14,11 @@ import { doorAlong, doorwayOf, type Footprint, type Point } from './buildings';
 // north, east, south or west, '5'-'8' one built, '9'-'c' one to be taken
 // apart. (What was built in working buildings before is still kept there
 // for some, in texts that never start with 'p'.)
+//
+// A farm is fitted out the same way: with threshers, which stand and are
+// worked as ovens are and are kept as they are, and with a pasture's cells
+// inside its walls (see pasture.ts): 'd'-'f' a cell of pasture to be fenced
+// off, one that is, and one to be cleared; 'g'-'i' the same of a feeder.
 
 /** The stones an oven is built of. */
 export const OVEN_STONES = 2;
@@ -30,10 +35,20 @@ export interface Oven {
   state: OvenState;
 }
 
+/** A cell of a farm its animals are kept on: plain ground, or a feeder standing there. */
+export interface Floor {
+  k: number;
+  feeder: boolean;
+  state: OvenState;
+}
+
 /** A bakery as these need it. */
 export type Bakery = Pick<Footprint, 'dc' | 'dr' | 'w' | 'h' | 'door' | 'doorPos'>;
 
 const STATES: OvenState[] = ['plan', 'built', 'down'];
+/** How many codes a cell can have, and how many of them (after 0) are ovens. */
+const BASE = 19;
+const OVENS = 12;
 const STEP: readonly Point[] = [
   [0, -1],
   [1, 0],
@@ -43,7 +58,7 @@ const STEP: readonly Point[] = [
 
 /** The ovens as the database keeps them, or null when the text is not that. */
 export function readOvens(text: unknown): string | null {
-  return typeof text === 'string' && /^p[0-9a-c]{1,9}$/.test(text) ? text : null;
+  return typeof text === 'string' && /^p[0-9a-i]{1,9}$/.test(text) ? text : null;
 }
 
 /** The ovens a kept text tells of, for a bakery of `cells` cells. */
@@ -51,23 +66,52 @@ export function decodeOvens(text: string | null | undefined, cells: number): Ove
   const out: Oven[] = [];
   if (!text) return out;
   for (let k = 0; k < cells && k + 1 < text.length; k++) {
-    const v = parseInt(text[k + 1], 13);
-    if (v > 0) out.push({ k, side: (v - 1) % 4, state: STATES[Math.floor((v - 1) / 4)] });
+    const v = parseInt(text[k + 1], BASE);
+    if (v > 0 && v <= OVENS) out.push({ k, side: (v - 1) % 4, state: STATES[Math.floor((v - 1) / 4)] });
   }
   return out;
 }
 
-/** The text kept for the ovens of a bakery of `cells` cells, null for none. */
-export function encodeOvens(ovens: readonly Oven[], cells: number): string | null {
-  if (!ovens.length) return null;
+/** The pasture cells inside a farm of `cells` cells a kept text tells of. */
+export function decodeFloors(text: string | null | undefined, cells: number): Floor[] {
+  const out: Floor[] = [];
+  for (let k = 0; text && k < cells && k + 1 < text.length; k++) {
+    const v = parseInt(text[k + 1], BASE) - OVENS - 1;
+    if (v >= 0) out.push({ k, feeder: v >= 3, state: STATES[v % 3] });
+  }
+  return out;
+}
+
+/** The text kept for the ovens of a bakery of `cells` cells (a farm's threshers, and its pasture's cells inside), null for none. */
+export function encodeOvens(ovens: readonly Oven[], cells: number, floors: readonly Floor[] = []): string | null {
+  if (!ovens.length && !floors.length) return null;
   const chars = new Array<string>(cells).fill('0');
-  for (const o of ovens) chars[o.k] = (1 + o.side + 4 * STATES.indexOf(o.state)).toString(13);
+  for (const o of ovens) chars[o.k] = (1 + o.side + 4 * STATES.indexOf(o.state)).toString(BASE);
+  for (const f of floors) chars[f.k] = (OVENS + 1 + (f.feeder ? 3 : 0) + STATES.indexOf(f.state)).toString(BASE);
   return `p${chars.join('')}`;
 }
 
-/** The ovens of a building: those of a bakery that stands, none of any other. */
-export function ovensIn(b: { kind: string; anchor: number; w: number; h: number; planned?: boolean }, kept: ReadonlyMap<number, string> | null | undefined): Oven[] {
-  return b.kind === 'bakery' && !b.planned ? decodeOvens(kept?.get(b.anchor), b.w * b.h) : [];
+/** The text after its builders were done with what was marked on cell `k`: built, or cleared (a feeder cleared leaves pasture). */
+export function fitted(text: string | null | undefined, cells: number, k: number): string | null {
+  const ovens = decodeOvens(text, cells).flatMap((o) => (o.k !== k || o.state === 'built' ? [o] : o.state === 'plan' ? [{ ...o, state: 'built' as const }] : []));
+  const floors = decodeFloors(text, cells).flatMap((f) => (f.k !== k || f.state === 'built' ? [f] : f.state === 'plan' ? [{ ...f, state: 'built' as const }] : f.feeder ? [{ k, feeder: false, state: 'built' as const }] : []));
+  return encodeOvens(ovens, cells, floors);
+}
+
+interface Fitted {
+  kind: string;
+  anchor: number;
+  w: number;
+  h: number;
+  planned?: boolean;
+}
+/** The ovens of a building: those of a bakery that stands, the threshers of a farm, none of any other. */
+export function ovensIn(b: Fitted, kept: ReadonlyMap<number, string> | null | undefined): Oven[] {
+  return (b.kind === 'bakery' || b.kind === 'farm') && !b.planned ? decodeOvens(kept?.get(b.anchor), b.w * b.h) : [];
+}
+/** The cells of pasture inside a farm that stands (see pasture.ts). */
+export function floorsIn(b: Fitted, kept: ReadonlyMap<number, string> | null | undefined): Floor[] {
+  return b.kind === 'farm' && !b.planned ? decodeFloors(kept?.get(b.anchor), b.w * b.h) : [];
 }
 
 /** The ovens bread can be baked in. */
@@ -107,12 +151,12 @@ function reach(b: Bakery, taken: ReadonlySet<number>, from: readonly number[]): 
 /** Why an oven cannot stand somewhere: another is on that cell, its baker would have no room, it would stand where another's baker does, or it would shut the way from the door. */
 export type OvenProblem = 'taken' | 'front' | 'baker' | 'door';
 
-/** What is wrong with an oven on cell `k` of a bakery facing `side`, among its other ovens (those on other cells of `ovens`); null when it can stand there. */
-export function ovenProblem(b: Bakery, ovens: readonly Oven[], k: number, side: number): OvenProblem | null {
-  if (ovens.some((o) => o.k === k)) return 'taken';
+/** What is wrong with an oven on cell `k` of a bakery facing `side`, among its other ovens (those on other cells of `ovens`) and a farm's pasture (`floors`, walked over but not worked on); null when it can stand there. */
+export function ovenProblem(b: Bakery, ovens: readonly Oven[], k: number, side: number, floors: readonly Floor[] = []): OvenProblem | null {
+  if (ovens.some((o) => o.k === k) || floors.some((f) => f.k === k)) return 'taken';
   if (b.w * b.h === 1) return side === (b.door ?? 2) ? null : 'front';
   const front = frontCell(b, k, side);
-  if (front < 0 || ovens.some((o) => o.k === front)) return 'front';
+  if (front < 0 || ovens.some((o) => o.k === front) || floors.some((f) => f.k === front)) return 'front';
   const fronts = ovens.map((o) => frontCell(b, o.k, o.side));
   if (fronts.includes(k) || fronts.includes(front)) return 'baker';
   const back = reach(b, new Set([k, ...ovens.map((o) => o.k)]), entryCells(b));
@@ -120,17 +164,17 @@ export function ovenProblem(b: Bakery, ovens: readonly Oven[], k: number, side: 
 }
 
 /** Whether every oven of a bakery can stand where it does (after its door was moved, say). */
-export const ovensStand = (b: Bakery, ovens: readonly Oven[]): boolean => ovens.every((o) => ovenProblem(b, ovens.filter((q) => q !== o), o.k, o.side) === null);
+export const ovensStand = (b: Bakery, ovens: readonly Oven[], floors: readonly Floor[] = []): boolean => ovens.every((o) => ovenProblem(b, ovens.filter((q) => q !== o), o.k, o.side, floors) === null);
 
 /** The working side an oven on cell `k` can have, `side` first and then clockwise from it; -1 when none will do. */
-export function sideFor(b: Bakery, ovens: readonly Oven[], k: number, side: number): number {
-  for (let n = 0; n < 4; n++) if (ovenProblem(b, ovens, k, (side + n) % 4) === null) return (side + n) % 4;
+export function sideFor(b: Bakery, ovens: readonly Oven[], k: number, side: number, floors: readonly Floor[] = []): number {
+  for (let n = 0; n < 4; n++) if (ovenProblem(b, ovens, k, (side + n) % 4, floors) === null) return (side + n) % 4;
   return -1;
 }
 
 /** Whether one more oven has a place in a bakery. */
-export function roomForOven(b: Bakery, ovens: readonly Oven[]): boolean {
-  for (let k = 0; k < b.w * b.h; k++) if (sideFor(b, ovens, k, 0) >= 0) return true;
+export function roomForOven(b: Bakery, ovens: readonly Oven[], floors: readonly Floor[] = []): boolean {
+  for (let k = 0; k < b.w * b.h; k++) if (sideFor(b, ovens, k, 0, floors) >= 0) return true;
   return false;
 }
 
@@ -156,12 +200,21 @@ export function bakerSpot(b: Footprint, o: Pick<Oven, 'k' | 'side'>): Point {
   return [b.dc + (o.k % b.w) + 0.5 + dx * 0.72, b.dr + Math.floor(o.k / b.w) + 0.5 + dy * 0.72];
 }
 
+/** Whether cell `k` of a farm can be pasture: no thresher stands there nor is worked from there, and its workers get to it from the door. */
+export function floorFits(b: Bakery, ovens: readonly Oven[], k: number): boolean {
+  if (b.w * b.h > 1 ? ovens.some((o) => o.k === k || frontCell(b, o.k, o.side) === k) : ovens.length > 0) return false;
+  return reach(b, new Set(ovens.map((o) => o.k)), entryCells(b))[k] >= 0;
+}
+
 /** The n-th place to stand in a bakery besides those of its bakers: on its free cells, out of the bakers' way. */
-export function besideSpot(b: Footprint, ovens: readonly Oven[], n: number): Point {
+export function besideSpot(b: Footprint, ovens: readonly Oven[], n: number, floors: readonly Floor[] = []): Point {
   const back = reach(b, new Set(ovens.map((o) => o.k)), entryCells(b));
+  // A farm's workers keep off its pasture while there is other room.
+  const off = (k: number) => floors.some((f) => f.k === k);
+  const other = back.some((from, k) => from >= 0 && !off(k));
   const spots: Point[] = [];
   for (let k = 0; k < back.length; k++) {
-    if (back[k] < 0) continue;
+    if (back[k] < 0 || (other && off(k))) continue;
     const at = ovens.find((o) => frontCell(b, o.k, o.side) === k);
     const [dx, dy] = at ? STEP[at.side] : [0, 0];
     spots.push([b.dc + (k % b.w) + 0.5 + dx * 0.22, b.dr + Math.floor(k / b.w) + 0.5 + dy * 0.22]);

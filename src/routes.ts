@@ -1,6 +1,6 @@
 import { HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS } from './config';
 import type { Point } from './buildings';
-import { isField, layoutOf, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { isField, isPasture, layoutOf, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // Ways across a country: what each cell of the square around a town hall is
 // like to walk or drive on, the cheapest way between two cells, and turning
@@ -96,6 +96,7 @@ export const COST_WOOD = 7;
 /** Fields: people go round them rather than over the crops, when it is not far. */
 const COST_FIELD = 8;
 export const COST_SLOPE = 9;
+export const COST_FENCED = 30;
 /** Past the border, off the road: a little harder going than at home, so people keep to their own country when it is no longer. */
 export const COST_OUT = 8;
 export const COST_OUT_WOOD = 10;
@@ -157,6 +158,8 @@ export function groundOf(
       else if (things) cost[i] = COST_ITEMS;
       else if (trees) cost[i] = COST_WOOD;
       else if (isField(zone)) cost[i] = COST_FIELD;
+      // A pasture's fence is gone round, unless there is work inside it.
+      else if (isPasture(zone) && zone !== PASTURE_PLAN) cost[i] = COST_FENCED;
       else cost[i] = COST_LAND;
       // Residential plots are open land until a home stands on them; a planned farm's ground is already taken.
       drive[i] = (zone === 0 || zone === RESIDENTIAL) && !trees && !things ? 1 : 0;

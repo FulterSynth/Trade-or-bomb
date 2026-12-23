@@ -280,6 +280,21 @@ export function haveMeal(f: Folk, k: number, t: number, home: boolean): void {
   } else f.wounds?.delete(id);
 }
 
+/** The fewest hit points a blow leaves: nobody dies of one. */
+const LEFT_BY_BLOW = 20;
+/** Person `id` is struck at `t` (server seconds) and loses `points` hit points, which they get back as any other lost. False for someone hungry (their hunger tells already) or as weak as a blow leaves anybody. */
+export function strike(f: Folk, id: number, t: number, points: number, home: boolean): boolean {
+  const fed = f.fed?.[id - f.first];
+  if (fed === undefined || t >= fed) return false;
+  const hp = healthAt(fed, f.wounds?.get(id), t);
+  const left = Math.max(LEFT_BY_BLOW, hp - points);
+  if (left >= hp) return false;
+  const w: Wound = { whole: 0, home };
+  w.whole = Math.ceil(t + (HEALTH - left) / healing(w));
+  (f.wounds ??= new Map()).set(id, w);
+  return true;
+}
+
 /** Person `id`, wounded, lives in a home from `t` (server seconds) on, or no longer does: as healthy as they were, they heal at the other pace. True when that was news. */
 export function moveWounded(f: Folk, id: number, t: number, home: boolean): boolean {
   const w = f.wounds?.get(id);

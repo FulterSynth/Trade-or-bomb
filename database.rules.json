@@ -100,7 +100,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())",
-          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0-9a-zA-Z_~+=!#$%&()*,.:;<>?@{}|^`'\\[\\]]+$/)"
+          ".validate": "newData.isString() && newData.val().length === 1089 && newData.val().matches(/^[0-9a-zA-Z_~+=!#$%&()*,.:;<>?@{}|^`'\\[\\]ÀÁÂÃ]+$/)"
         }
       }
     },
@@ -173,6 +173,27 @@
         }
       }
     },
+    "herds": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$uid": {
+        "$hall": {
+          ".write": "auth != null && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())",
+          ".validate": "newData.hasChildren()",
+          "t": {
+            ".validate": "newData.isString() && newData.val().length <= 20000 && newData.val().matches(/^[0-9a-z.,]*[|][0-9a-z.,]*$/)"
+          },
+          "s": {
+            "$pen": {
+              ".validate": "$pen.matches(/^a[0-9]{1,4}$/) && newData.isString() && newData.val().matches(/^[1-8]-[0-9]{1,2}$/)"
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
     "features": {
       "woods": {
         ".read": "auth != null"
@@ -241,7 +262,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && root.child('halls/' + $hall + '/uid').val() === $uid && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())))",
-          ".validate": "newData.isString() && newData.val().length >= 1089 && newData.val().length <= 87120 && newData.val().matches(/^(0|([a-xA-L]|[1-9][a-o])(-([a-xA-L]|[1-9][a-o]))*)+$/)"
+          ".validate": "newData.isString() && newData.val().length >= 1089 && newData.val().length <= 87120 && newData.val().matches(/^(0|([a-xA-L]|[1-9][a-s])(-([a-xA-L]|[1-9][a-s]))*)+$/)"
         }
       }
     },
@@ -293,7 +314,7 @@
       "$uid": {
         "$id": {
           ".write": "auth != null && ((!newData.exists() && (auth.uid === $uid || (root.child('halls/' + root.child('countries/' + $uid + '/capital').val() + '/uid').val() === auth.uid || (root.child('host/' + root.child('countries/' + $uid + '/capital').val() + '/uid').val() === auth.uid && root.child('host/' + root.child('countries/' + $uid + '/capital').val() + '/until').val() > now)))) || (newData.exists() && !data.exists() && root.child('raids/' + newData.child('f').val() + '/' + $uid).exists() && (root.child('halls/' + newData.child('f').val() + '/uid').val() === auth.uid || (root.child('host/' + newData.child('f').val() + '/uid').val() === auth.uid && root.child('host/' + newData.child('f').val() + '/until').val() > now))))",
-          ".validate": "newData.hasChildren(['k', 'f']) && newData.child('k').isNumber() && newData.child('k').val() % 1 === 0 && newData.child('k').val() >= 1 && newData.child('k').val() <= 19 && newData.child('f').isString()",
+          ".validate": "newData.hasChildren(['k', 'f']) && newData.child('k').isNumber() && newData.child('k').val() % 1 === 0 && newData.child('k').val() >= 1 && newData.child('k').val() <= 23 && newData.child('f').isString()",
           "k": {
             ".validate": true
           },
@@ -372,7 +393,7 @@
             "$store": {
               ".validate": "$store.matches(/^[1-9a-z]$/)",
               "$kind": {
-                ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k([1-9]|1[0-9])$/) && newData.val() <= 1089) || ($kind.matches(/^p([1-9]|1[0-9])$/) && newData.val() <= 29403))"
+                ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && (($kind.matches(/^k([1-9]|1[0-9]|2[0-3])$/) && newData.val() <= 1089) || ($kind.matches(/^p([1-9]|1[0-9]|2[0-3])$/) && newData.val() <= 29403))"
               }
             }
           },

@@ -1,0 +1,371 @@
+import { describe, expect, it } from 'vitest';
+import {
+  beastPace,
+  CAMEL,
+  type Caught,
+  COW,
+  decodeHerds,
+  decodePlan,
+  DESERT,
+  DONKEY_LOOK,
+  drivenOff,
+  encodeHerds,
+  encodePlan,
+  evolve,
+  fitPen,
+  GOAT,
+  GRASSLAND,
+  headOf,
+  type Herds,
+  HORSE,
+  herdsIn,
+  landOf,
+  leftOf,
+  LLAMA,
+  LLAMA_LOOK,
+  llamaLook,
+  MOUNTAINS,
+  MUSKOX,
+  newPen,
+  noHerds,
+  type Pen,
+  type PenPlan,
+  REINDEER,
+  RETURNS_AFTER,
+  SHEEP,
+  SPECIES,
+  speciesOf,
+  toCatch,
+  toKill,
+  TUNDRA,
+  wander,
+  YAK_LOOK,
+} from '../src/animals';
+import { CELL_DEG } from '../src/config';
+import { BAKED_MEAT, BREAD, FLOUR, type Items, LOG, MEAT, noItems, setThings, totalOf, WHEAT, WORKSHOP_RECIPES } from '../src/items';
+import { decodeLive, encodeLive } from '../src/live';
+import { catchUp } from '../src/offline';
+import { Town, type TownData } from '../src/people';
+import { cellIndex } from '../src/routes';
+import { NO_STORES, type StoreData } from '../src/stores';
+import { applyWork, FEEDER, layoutOf, PASTURE, WAREHOUSE, workAnchor, type ZoneGrid, zoneIndex } from '../src/zones';
+
+// Animals: wild herds, pens, herders, meat, and carriers with an animal.
+
+const T0 = 1_800_000_000_000;
+const FLAT = () => 1;
+
+/** A place where a herd of `species` lives a few cells from the hall. */
+function hallNear(species: number): { key: string; col: number; row: number } {
+  for (let k = 0; k < 60; k++) {
+    const herd = herdsIn(900 + 40 * k, 500, 939 + 40 * k, 560, FLAT).find((h) => h.species === species);
+    if (herd) return { key: '27_13', col: herd.col - 9, row: herd.row };
+  }
+  throw new Error('no herd');
+}
+const COWS = hallNear(COW);
+const HORSES = hallNear(HORSE);
+
+/**
+ * A farm 2 × 2 with pasture by its east wall: cells from the hall, those in
+ * `feeders` with a feeder; `inside` is what its own cells hold (see
+ * ovens.ts).
+ */
+function penAt(hall: { col: number; row: number }, outside: [number, number][] = [[5, 3], [6, 3], [5, 4], [6, 4]], feeders: [number, number][] = [[6, 4]], inside?: string): { zones: ZoneGrid; anchor: number; ovens: Map<number, string> } {
+  const anchor = zoneIndex(hall, hall.col + 3, hall.row + 3);
+  const zones = applyWork(null, hall, hall.col + 3, hall.row + 3, 2, 2, 2, FLAT, 'farm')!;
+  zones[anchor] = workAnchor('farm', true, 2);
+  for (const [dc, dr] of outside) zones[cellIndex(dc, dr)] = PASTURE;
+  for (const [dc, dr] of feeders) zones[cellIndex(dc, dr)] = FEEDER;
+  return { zones, anchor, ovens: new Map(inside ? [[anchor, inside]] : []) };
+}
+
+function lying(...what: [number, number, number, number][]): Items {
+  const items = noItems();
+  for (const [kind, n, dc, dr] of what) setThings(items, cellIndex(dc, dr), kind, n);
+  return items;
+}
+
+/** A town whose browser runs it, with a farm and its pasture. */
+function run(hall: { key: string; col: number; row: number }, o: { plan?: PenPlan; pen?: Pen; items?: Items; staff?: number; jobs?: TownData['jobs']; zones?: ZoneGrid; caught?: Caught[]; made?: ReturnType<typeof penAt>; fast?: boolean }) {
+  const made = o.made ?? penAt(hall);
+  const zones = o.zones ?? made.zones;
+  const { anchor } = made;
+  const first: Herds = { pens: new Map(o.pen ? [[anchor, o.pen]] : []), caught: o.caught ?? [] };
+  const state = { items: o.items ?? noItems(), herds: '', now: T0 };
+  const data = (): TownData => ({
+    zones,
+    jobs: o.jobs ?? { work: o.staff ?? 1 },
+    founded: T0 - 3_600_000,
+    staff: new Map([[anchor, o.staff ?? 1]]),
+    items: state.items,
+    mixed: true,
+    stores: { ...NO_STORES, ovens: made.ovens } as StoreData,
+    herds: { plans: new Map(o.plan ? [[anchor, o.plan]] : []), state: first },
+  });
+  const town = new Town(hall, true, FLAT, () => {}, undefined, { onItems: (next) => void (state.items = next.slice()), onHerds: (text) => void (state.herds = text) });
+  town.sync(data(), 0);
+  const go = (seconds: number, until: () => boolean = () => false, step = 100) => {
+    for (let k = 0; k < (seconds * 1000) / step; k++) {
+      town.advance((state.now += step));
+      if (until()) return true;
+    }
+    return false;
+  };
+  return { town, state, go, anchor };
+}
+
+describe('the eight animals', () => {
+  it('are two to a land: one for meat, one for carrying', () => {
+    for (const land of [GRASSLAND, DESERT, TUNDRA, MOUNTAINS]) {
+      const [meat, carry] = speciesOf(land).map((id) => SPECIES[id]);
+      expect([meat.land, carry.land]).toEqual([land, land]);
+      expect(meat.meat).toBeGreaterThan(0);
+      expect(meat.carry).toBe(0);
+      expect(carry.carry).toBeGreaterThan(1);
+      expect(carry.meat).toBe(0);
+    }
+    expect([HORSE, CAMEL, REINDEER, LLAMA].map((id) => SPECIES[id].carry)).toEqual([4, 8, 4, 3]);
+    expect([1, 2, 3, 4, 0].map(landOf)).toEqual([GRASSLAND, DESERT, TUNDRA, MOUNTAINS, -1]);
+  });
+
+  it('are as they were agreed on', () => {
+    const by = (key: 'meat' | 'grow') => [COW, GOAT, MUSKOX, SHEEP].sort((a, b) => SPECIES[b][key] - SPECIES[a][key]);
+    expect(by('meat')).toEqual([MUSKOX, COW, SHEEP, GOAT]);
+    expect(by('grow')).toEqual([MUSKOX, COW, SHEEP, GOAT]);
+    // The horse is the fastest by road; snow does not hold the reindeer back; neither rough ground nor woods the llama.
+    for (const id of [CAMEL, REINDEER, LLAMA]) expect(beastPace(HORSE, GRASSLAND, true, false)).toBeGreaterThan(beastPace(id, GRASSLAND, true, false));
+    expect(beastPace(REINDEER, TUNDRA, false, false)).toBeGreaterThan(beastPace(HORSE, TUNDRA, false, false));
+    expect(beastPace(LLAMA, MOUNTAINS, false, true)).toBe(beastPace(LLAMA, MOUNTAINS, false, false));
+    expect(beastPace(CAMEL, GRASSLAND, false, false)).toBeLessThan(1);
+  });
+
+  it('the llama has its kin elsewhere', () => {
+    const at = (lat: number, lon: number) => llamaLook((lon + 180) / CELL_DEG, (90 - lat) / CELL_DEG);
+    expect(at(-15, -72)).toBe(LLAMA_LOOK);
+    expect(at(30, 88)).toBe(YAK_LOOK);
+    expect(at(46, 9)).toBe(DONKEY_LOOK);
+    expect(at(9, 38)).toBe(DONKEY_LOOK);
+  });
+});
+
+describe('wild herds', () => {
+  it('are the same every time, small, and of the land they stand on', () => {
+    const byte = (col: number) => 1 + (Math.floor(col / 40) % 4);
+    const herds = herdsIn(600, 300, 1000, 500, byte);
+    expect(herds).toEqual(herdsIn(600, 300, 1000, 500, byte));
+    expect(herds.length).toBeGreaterThan(100);
+    for (const h of herds) {
+      expect(SPECIES[h.species].land).toBe(landOf(byte(h.col)));
+      expect(h.size).toBeGreaterThanOrEqual(2);
+      expect(h.size).toBeLessThanOrEqual(4);
+    }
+    expect(herdsIn(600, 300, 1000, 500, () => 0)).toEqual([]);
+  });
+
+  it('lose those caught for a day, and keep off built land', () => {
+    const [herd] = herdsIn(600, 300, 700, 400, FLAT);
+    const caught = [{ sx: herd.sx, sy: herd.sy, at: T0 }];
+    expect(leftOf(herd, caught, T0 + 1000)).toBe(herd.size - 1);
+    expect(leftOf(herd, caught, T0 + RETURNS_AFTER)).toBe(herd.size);
+    const hall = { col: herd.col - 9, row: herd.row };
+    expect(drivenOff(herd, hall, null)).toBe(false);
+    const zones = new Uint8Array(layoutOf(null).at.length);
+    zones[cellIndex(9, 0)] = WAREHOUSE;
+    expect(drivenOff(herd, hall, zones)).toBe(true);
+    for (let t = 0; t < 100; t++) {
+      const at = wander(herd.sx, herd.sy, 0, t, 1.4);
+      expect(Math.hypot(at.x, at.y)).toBeLessThanOrEqual(2);
+    }
+  });
+});
+
+describe('the animals kept', () => {
+  it('grows its young, and a fed pair has more', () => {
+    const pen: Pen = { ...newPen(COW), adults: 2, feed: 100 };
+    expect(evolve(pen, 3.9, 12, false).born).toBe(0);
+    expect(evolve(pen, 0.2, 12, false).born).toBe(1);
+    // It is grown up 8 hours later.
+    evolve(pen, 8, 12, false);
+    expect(pen.adults).toBe(3);
+    // The same at once as bit by bit.
+    const a: Pen = { ...newPen(GOAT), adults: 2, feed: 30 };
+    const b: Pen = { ...newPen(GOAT), adults: 2, feed: 30 };
+    evolve(a, 20, 12, false);
+    for (let k = 0; k < 200; k++) evolve(b, 0.1, 12, false);
+    expect(headOf(a)).toBe(headOf(b));
+    expect(a.feed).toBeCloseTo(b.feed, 3);
+    expect(headOf(a)).toBeLessThanOrEqual(12);
+  });
+
+  it('stands still with nothing to eat, and eats twice as much out of its own land', () => {
+    const hungry: Pen = { ...newPen(COW), adults: 2 };
+    evolve(hungry, 100, 12, false);
+    expect(hungry).toEqual({ ...newPen(COW), adults: 2 });
+    const home: Pen = { ...newPen(COW), adults: 1, feed: 10 };
+    const away: Pen = { ...newPen(COW), adults: 1, feed: 10 };
+    evolve(home, 2, 12, false);
+    evolve(away, 2, 12, true);
+    expect(10 - away.feed).toBeCloseTo(2 * (10 - home.feed));
+  });
+
+  it('keeps a pair, slaughters only those for meat, and catches until there are two', () => {
+    const plan = { species: COW, keep: 2 };
+    expect(toKill({ ...newPen(COW), adults: 2 }, plan)).toBe(false);
+    expect(toKill({ ...newPen(COW), adults: 3 }, plan)).toBe(true);
+    expect(toKill({ ...newPen(COW), adults: 3 }, { species: COW, keep: 3 })).toBe(false);
+    expect(toKill({ ...newPen(HORSE), adults: 9 }, { species: HORSE, keep: 2 })).toBe(false);
+    expect(toCatch({ ...newPen(COW), adults: 1 }, plan, 12)).toBe(true);
+    expect(toCatch({ ...newPen(COW), adults: 1 }, plan, 12, 1)).toBe(false);
+    // Another kind picked: the old ones are let go, the food stays.
+    expect(fitPen({ ...newPen(COW), adults: 5, feed: 3 }, { species: HORSE, keep: 2 })).toEqual({ ...newPen(HORSE), feed: 3 });
+  });
+
+  it('is read back as it was stored, and nothing else is taken', () => {
+    const herds: Herds = { pens: new Map([[40, { species: COW, adults: 3, young: [0.25, 0.5], feed: 1.5, sheaves: 1, meat: 4, breed: 0.125 }]]), caught: [{ sx: 7, sy: 9, at: T0 }] };
+    const text = encodeHerds(herds, T0);
+    expect(text).toMatch(/^[0-9a-z.,]*\|[0-9a-z.,]*$/);
+    expect(decodeHerds(text)).toEqual(herds);
+    expect(decodeHerds(encodeHerds(noHerds(), T0))).toEqual(noHerds());
+    for (const bad of ['', 'x', '1.9.1.0.0.0|', '1.1|', 5, null]) expect(decodeHerds(bad)).toBeNull();
+    expect(decodePlan(encodePlan({ species: LLAMA, keep: 5 }))).toEqual({ species: LLAMA, keep: 5 });
+    for (const bad of ['0-2', '9-2', '1', '1-222', 3]) expect(decodePlan(bad)).toBeNull();
+  });
+});
+
+describe('herders', () => {
+  it('stand idle until a kind is picked', () => {
+    const { town, go, state } = run(COWS, { staff: 1 });
+    go(60);
+    expect(town.caughtLately).toHaveLength(0);
+    expect(state.herds).toBe('');
+  });
+
+  it('catch a wild pair and lead it home, then feed it', () => {
+    const { town, go, anchor, state } = run(COWS, { plan: { species: COW, keep: 2 }, items: lying([WHEAT, 6, 1, 5]) });
+    let led = false;
+    expect(
+      go(1200, () => {
+        led ||= town.view(state.now).walkers.some((w) => w.lead === COW);
+        return town.penAt(anchor)!.adults === 2;
+      }),
+    ).toBe(true);
+    expect(led).toBe(true);
+    expect(town.caughtLately).toHaveLength(2);
+    expect(go(400, () => town.penAt(anchor)!.feed > 1)).toBe(true);
+    go(5);
+    expect(decodeHerds(state.herds)!.pens.get(anchor)!.adults).toBe(2);
+  });
+
+  it('slaughter the one too many and carry its meat out', () => {
+    const { go, anchor, state, town } = run(COWS, { plan: { species: COW, keep: 2 }, pen: { ...newPen(COW), adults: 3, feed: 50 } });
+    expect(go(1200, () => totalOf(state.items, MEAT) === SPECIES[COW].meat)).toBe(true);
+    expect(town.penAt(anchor)).toMatchObject({ adults: 2, meat: 0 });
+  });
+});
+
+describe('meat', () => {
+  it('is baked as fish and potatoes are', () => {
+    expect(WORKSHOP_RECIPES.bakery.find(([from]) => from === MEAT)?.[1] ?? WORKSHOP_RECIPES.bakery).toEqual(BAKED_MEAT);
+    expect(WORKSHOP_RECIPES.bakery.map(([from]) => from)).toEqual(expect.arrayContaining([FLOUR, MEAT]));
+    expect(BREAD).not.toBe(BAKED_MEAT);
+  });
+});
+
+describe('carriers with animals', () => {
+  /** Logs lying far from a warehouse, with or without horses in the pen. */
+  const hauling = (horses: number, seconds: number) => {
+    const { zones } = penAt(HORSES);
+    for (let dc = 9; dc <= 11; dc++) for (let dr = -1; dr <= 1; dr++) zones[cellIndex(dc, dr)] = WAREHOUSE;
+    const what: [number, number, number, number][] = [];
+    for (let dr = -4; dr <= 4; dr++) for (let dc = -11; dc <= -9; dc++) what.push([LOG, 1, dc, dr]);
+    const t = run(HORSES, { zones, staff: 0, jobs: { transport: 2 }, plan: { species: HORSE, keep: 2 }, pen: { ...newPen(HORSE), adults: horses, feed: horses ? 50 : 0 }, items: lying(...what) });
+    let most = 0;
+    let out = 0;
+    t.go(seconds, () => {
+      for (const w of t.town.view(t.state.now).walkers) if (w.beast) (most = Math.max(most, w.more + 1)), (out = Math.max(out, t.town.penAt(t.anchor)!.out));
+      return false;
+    });
+    let home = 0;
+    for (let dc = 9; dc <= 11; dc++) for (let dr = -1; dr <= 1; dr++) for (let k = 0; k < 27; k++) if (t.state.items[cellIndex(dc, dr) * (t.state.items.length / zones.length) + k]) home++;
+    return { home, most, out, total: totalOf(t.state.items, LOG), carried: t.town.view(t.state.now).walkers.reduce((n, w) => n + (w.load ? 1 + w.more : 0), 0) };
+  };
+
+  it('take several things at a time and are done sooner, and nothing is lost', () => {
+    const foot = hauling(0, 220);
+    const horse = hauling(2, 220);
+    expect(horse.most).toBe(4);
+    expect(horse.out).toBe(2);
+    expect(horse.home).toBeGreaterThan(foot.home * 2);
+    expect(horse.total + horse.carried).toBe(27);
+    expect(foot.most).toBe(0);
+  });
+});
+
+describe('what others see', () => {
+  it('has the animals with carriers and herders in it', () => {
+    const one = { id: 5, x: 1.5, y: -2, job: 1, load: LOG, work: false, inside: 0 };
+    const frame = { t: T0, people: [{ ...one, beast: CAMEL, more: 7, lead: 0 }, { ...one, id: 6, load: 0, lead: GOAT }, { ...one, id: 7 }], homes: [], progress: [], ways: [], felling: [], mining: [], itemsText: '' };
+    const back = decodeLive(encodeLive(frame as Parameters<typeof encodeLive>[0]))!;
+    expect(back.people[0]).toMatchObject({ beast: CAMEL, more: 7 });
+    expect(back.people[1]).toMatchObject({ lead: GOAT });
+    expect(back.people[2].beast ?? 0).toBe(0);
+  });
+});
+
+describe('while nobody watches', () => {
+  const away = (hall: typeof COWS, plan: PenPlan, pen: Pen | null, items: Items, hours: number, jobs: TownData['jobs'], staff = 1, edit?: (z: ZoneGrid) => void) => {
+    const { zones, anchor } = penAt(hall);
+    edit?.(zones);
+    const wild = herdsIn(hall.col - 14, hall.row - 14, hall.col + 14, hall.row + 14, FLAT)
+      .filter((h) => (h.col - hall.col) ** 2 + (h.row - hall.row) ** 2 < 150 && !drivenOff(h, hall, zones))
+      .map((herd) => ({ herd, g: cellIndex(herd.col - hall.col, herd.row - hall.row) }));
+    return {
+      anchor,
+      after: catchUp(
+        {
+          zones,
+          felled: null,
+          items,
+          staff: new Map([[anchor, staff]]),
+          jobs,
+          people: 4,
+          seed: 1,
+          grown: new Uint8Array(zones.length),
+          flat: () => true,
+          door: cellIndex(0, 2),
+          mixed: true,
+          start: T0 / 1000,
+          herds: { pens: [[anchor, plan, pen ?? newPen(plan.species), false]], caught: [], wild, land: GRASSLAND },
+        },
+        hours * 3600,
+      ),
+    };
+  };
+
+  it('herders catch, feed, breed and slaughter', () => {
+    const wheat: [number, number, number, number][] = [];
+    for (let dc = -8; dc <= -3; dc++) for (let dr = -4; dr <= -2; dr++) wheat.push([WHEAT, 3, dc, dr]);
+    const { after, anchor } = away(COWS, { species: COW, keep: 2 }, null, lying(...wheat), 40, { work: 1 });
+    expect(after.changed.herds).toBe(true);
+    expect(after.herds!.pens.get(anchor)!.adults).toBeGreaterThanOrEqual(2);
+    expect(totalOf(after.items, MEAT)).toBeGreaterThanOrEqual(SPECIES[COW].meat);
+    expect(totalOf(after.items, WHEAT)).toBeLessThan(54);
+  });
+
+  it('carriers bring more home with animals', () => {
+    const logs: [number, number, number, number][] = [];
+    for (let dr = -4; dr <= 4; dr++) for (let dc = -11; dc <= -9; dc++) logs.push([LOG, 1, dc, dr]);
+    const store = (z: ZoneGrid) => {
+      for (let dc = 9; dc <= 11; dc++) for (let dr = -1; dr <= 1; dr++) z[cellIndex(dc, dr)] = WAREHOUSE;
+    };
+    const home = (horses: number) => {
+      const { after } = away(HORSES, { species: HORSE, keep: 2 }, { ...newPen(HORSE), adults: horses, feed: horses ? 20 : 0 }, lying(...logs), 0.05, { transport: 2 }, 0, store);
+      expect(totalOf(after.items, LOG)).toBe(27);
+      let n = 0;
+      for (const [dc, dr] of [9, 10, 11].flatMap((c) => [-1, 0, 1].map((r) => [c, r]))) for (let k = 0; k < 27; k++) if (after.items[cellIndex(dc, dr) * (after.items.length / after.zones.length) + k]) n++;
+      return n;
+    };
+    expect(home(2)).toBeGreaterThan(home(0) * 1.5);
+  });
+});

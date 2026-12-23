@@ -1,5 +1,5 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
-import { decodeOvens, encodeOvens, type Oven, readOvens } from './ovens';
+import { decodeFloors, decodeOvens, encodeOvens, fitted, type Floor, type Oven, readOvens } from './ovens';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { type Unsubscribe, onValue, push, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import { ADMIN_NICK } from './config';
@@ -7,6 +7,7 @@ import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
 import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, encodeMined, type GatherGrid, REACH_CELLS } from './gather';
 import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, MAX_CUT, OLD_MAX_CUT, planted, THIRDS } from './grove';
+import { decodeHerds, decodePlans, encodeHerds, encodePlan, type Herds, type PenPlan } from './animals';
 import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
@@ -35,7 +36,7 @@ import {
 } from './stores';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { type Building, decodeZones, encodeZones, isField, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, decodeZones, encodeZones, isField, isPasture, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 30_000;
@@ -132,6 +133,10 @@ export class Game {
   readonly meals = new Map<string, Meals>();
   private mealsTexts = new Map<string, string>();
   mealsReady = false;
+  /** Each hall's animals (see animals.ts), by `<owner uid>/<hall key>`: the kind picked for each pen, and what the pens hold; and whether the server keeps them (nobody can build pens until then). */
+  private readonly herds = new Map<string, { plans: ReadonlyMap<number, PenPlan>; state: Herds | null; text: string; planText: string }>();
+  herdsReady = false;
+  private herdsOut = new Map<string, string>();
   /** Whether the server keeps logs of every wood and homes built of them (the rules have features/woods): until then every tree gives an oak log. */
   woodsReady = false;
   /** Whether the server keeps a warehouse's cells with things of several kinds together (the rules have features/mixed): until then each cell holds one kind. */
@@ -420,6 +425,27 @@ export class Game {
     return folk;
   }
 
+  /** The animals of a hall's country: undefined where the server keeps none (or has not answered yet). The same object while nothing about them changes. */
+  herdsOf(hall: Hall): { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } | undefined {
+    return this.herdsReady ? (this.herds.get(`${hall.uid}/${hall.key}`) ?? NO_HERDS) : undefined;
+  }
+
+  /** What the pens of a hall hold changed: stored with the things moved about. */
+  saveHerds(hall: Hall, text: string): void {
+    if (!this.user || !this.runs(hall) || !this.herdsReady) return;
+    this.herdsOut.set(hall.key, text);
+    this.ownerOf.set(hall.key, hall.uid);
+    if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
+  }
+
+  /** Picks which animals one of the player's pens keeps, and how many grown ones are left alive (see animals.ts). */
+  async setPen(hall: Hall, anchor: number, plan: PenPlan): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!this.herdsReady) throw new Error('Animals are not available yet');
+    await set(ref(db, `herds/${user.uid}/${hall.key}/s/a${anchor}`), encodePlan(plan));
+  }
+
   /** Until when the people of a hall's country are full: undefined where the server keeps no meals (or has not answered yet; nobody needs food then), null when none are kept. */
   mealsOf(hall: Hall): Meals | null | undefined {
     if (!this.mealsReady) return undefined;
@@ -699,7 +725,7 @@ export class Game {
     clearTimeout(this.itemsTimer);
     this.itemsTimer = 0;
     const user = this.user;
-    if (!user || (!this.itemsOut.size && !this.cropsOut.size && !this.groveOut.size)) return;
+    if (!user || (!this.itemsOut.size && !this.cropsOut.size && !this.groveOut.size && !this.herdsOut.size)) return;
     const changes: Record<string, unknown> = {};
     const uidOf = (key: string) => this.ownerOf.get(key) ?? user.uid;
     for (const [key, items] of this.itemsOut) {
@@ -712,9 +738,11 @@ export class Game {
       if (this.clockReady) changes[`clock/${uidOf(key)}/${key}`] = serverTimestamp();
     }
     for (const [key, text] of this.groveOut) changes[`grove/${uidOf(key)}/${key}/t`] = /[^0]/.test(text) ? text : null;
+    for (const [key, text] of this.herdsOut) changes[`herds/${uidOf(key)}/${key}/t`] = text.length > 1 ? text : null;
     this.itemsOut.clear();
     this.cropsOut.clear();
     this.groveOut.clear();
+    this.herdsOut.clear();
     update(ref(db), changes).catch((error) => console.error(error));
   }
 
@@ -740,6 +768,11 @@ export class Game {
       changes[`grove/${hall.uid}/${hall.key}/t`] = planted(after.grove) ? encodeGrove(after.grove) : null;
     }
     if (this.groveReady && after.changed.dug && after.dug) changes[`grove/${hall.uid}/${hall.key}/s`] = encodeDug(after.dug);
+    if (this.herdsReady && after.changed.herds && after.herds) {
+      this.herdsOut.delete(hall.key);
+      const text = encodeHerds(after.herds, Date.now());
+      changes[`herds/${hall.uid}/${hall.key}/t`] = text.length > 1 ? text : null;
+    }
     if (this.folkReady && after.changed.folk && after.folk) changes[`folk/${hall.uid}/${hall.key}`] = encodeFolk(after.folk);
     if (this.mealsReady && after.changed.meals && after.folk?.fed) changes[`meals/${hall.uid}/${hall.key}`] = encodeMeals(after.folk);
     if (this.itemsReady) {
@@ -939,11 +972,17 @@ export class Game {
       for (const part of OLD_PARTS) changes[`${base}/${part}`] = null;
       for (const key of this.storesOf(hall)?.oldMods ?? []) changes[`${base}/v/${key}`] = null;
     }
-    // So do the ovens of a bakery no longer there.
+    // So do the ovens of a bakery, or what a farm was fitted out with, no longer there.
     const ovens = this.storesOf(hall)?.ovens;
     if (ovens?.size) {
-      const bakeries = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'bakery').map((b) => b.anchor));
+      const bakeries = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'bakery' || b.kind === 'farm').map((b) => b.anchor));
       for (const anchor of ovens.keys()) if (!bakeries.has(anchor)) changes[`${base}/v/a${anchor}`] = null;
+    }
+    // And what was picked for the pasture of a farm no longer there.
+    const plans = this.herdsOf(hall)?.plans;
+    if (plans?.size) {
+      const there = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'farm').map((b) => b.anchor));
+      for (const anchor of plans.keys()) if (!there.has(anchor)) changes[`herds/${hall.uid}/${hall.key}/s/a${anchor}`] = null;
     }
     // Ties of cells to a building no longer there go too, and of cells no longer a field to a farm (or a field to anything else).
     const ties = this.storesOf(hall)?.fields;
@@ -952,7 +991,7 @@ export class Game {
       for (const [cell, anchor] of ties) {
         const k = layout.at[anchor];
         const b = k >= 0 ? layout.buildings[k] : null;
-        if (!b || b.anchor !== anchor || !isWorkplace(b.kind) || isField(grid[cell]) !== (b.kind === 'farm')) changes[`${base}/f/a${cell}`] = null;
+        if (!b || b.anchor !== anchor || !isWorkplace(b.kind) || (isField(grid[cell]) || isPasture(grid[cell])) !== (b.kind === 'farm')) changes[`${base}/f/a${cell}`] = null;
       }
     }
     // And the windows set in one no longer there.
@@ -1049,31 +1088,36 @@ export class Game {
   }
 
   /**
-   * Changes the ovens of one of the player's bakeries (see ovens.ts): `make`
-   * is given those there now and gives those there are to be, or null for no
-   * change. What builders finish meanwhile is kept, since it works on what
-   * the database holds.
+   * Changes the ovens of one of the player's bakeries, or the threshers and
+   * the inner pasture of a farm (see ovens.ts): `make` is given those there
+   * now and gives those there are to be (what it leaves out stays), or null
+   * for no change. What builders finish meanwhile is kept, since it works
+   * on what the database holds.
    */
-  async changeOvens(hall: Hall, b: { anchor: number; w: number; h: number }, make: (ovens: Oven[]) => Oven[] | null): Promise<void> {
-    const user = this.user;
-    if (!user || !this.runs(hall)) throw new Error('Not your town hall');
-    if (!this.ovensReady) throw new Error('Ovens are not available yet');
+  async changeOvens(hall: Hall, b: { anchor: number; w: number; h: number }, make: (ovens: Oven[], floors: Floor[]) => { ovens?: Oven[]; floors?: Floor[] } | null): Promise<void> {
     const cells = b.w * b.h;
-    await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/v/a${b.anchor}`), (text: unknown) => {
-      const next = make(decodeOvens(readOvens(text), cells));
-      return next ? encodeOvens(next, cells) : undefined;
+    await this.changeFitted(hall, b.anchor, (text) => {
+      const [ovens, floors] = [decodeOvens(text, cells), decodeFloors(text, cells)];
+      const next = make(ovens, floors);
+      return next ? encodeOvens(next.ovens ?? ovens, cells, next.floors ?? floors) : undefined;
     });
   }
 
-  /** Builders built the oven on cell `k` of a bakery in one of the player's countries (`built`), or took it apart: stored at once. */
+  private async changeFitted(hall: Hall, anchor: number, make: (text: string | null) => string | null | undefined): Promise<void> {
+    if (!this.user || !this.runs(hall)) throw new Error('Not your town hall');
+    if (!this.ovensReady) throw new Error('Ovens are not available yet');
+    await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/v/a${anchor}`), (text: unknown) => make(readOvens(text)));
+  }
+
+  /** Builders built what was marked on cell `k` of a bakery or a farm in one of the player's countries (`built`), or took it apart: stored at once. */
   async ovenBuilt(hall: Hall, anchor: number, k: number, built: boolean): Promise<void> {
-    const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor && x.kind === 'bakery');
+    const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor && (x.kind === 'bakery' || x.kind === 'farm'));
     if (!b || !this.runs(hall) || !this.ovensReady) return;
+    const cells = b.w * b.h;
     try {
-      await this.changeOvens(hall, b, (ovens) => {
-        const oven = ovens.find((o) => o.k === k);
-        if (oven?.state !== (built ? 'plan' : 'down')) return null;
-        return built ? ovens.map((o) => (o === oven ? { ...o, state: 'built' } : o)) : ovens.filter((o) => o !== oven);
+      await this.changeFitted(hall, anchor, (text) => {
+        const there = [...decodeOvens(text, cells), ...decodeFloors(text, cells)].find((o) => o.k === k);
+        return there?.state === (built ? 'plan' : 'down') ? fitted(text, cells, k) : undefined;
       });
     } catch (error) {
       if (!storedOver(error)) throw error;
@@ -1276,6 +1320,7 @@ export class Game {
     if (ruin?.uid === user.uid) {
       const parts = ['zones', 'forest', 'stone', 'grove', 'folk', 'staff', 'clock', 'crops', 'stores', 'gather', 'ways'];
       if (this.mealsReady) parts.push('meals');
+      if (this.herdsReady) parts.push('herds');
       if (this.looksReady) parts.push('looks');
       for (const part of parts) changes[`${part}/${user.uid}/${key}`] = null;
       // The things go where they lay on the new country's ground, stored once it stands (a hall in ruins keeps its things as they are).
@@ -1286,6 +1331,7 @@ export class Game {
       this.itemsOut.delete(key);
       this.cropsOut.delete(key);
       this.groveOut.delete(key);
+      this.herdsOut.delete(key);
     }
     await update(ref(db), {
       ...changes,
@@ -1312,6 +1358,7 @@ export class Game {
     if (this.groveReady) all.grove = null;
     if (this.folkReady) all.folk = null;
     if (this.mealsReady) all.meals = null;
+    if (this.herdsReady) all.herds = null;
     if (this.staffReady) all.staff = null;
     if (this.itemsReady) all.items = null;
     if (this.clockReady) all.clock = null;
@@ -1328,6 +1375,7 @@ export class Game {
     this.itemsOut.clear();
     this.cropsOut.clear();
     this.groveOut.clear();
+    this.herdsOut.clear();
     await update(ref(db), all);
   }
 
@@ -1391,6 +1439,9 @@ export class Game {
     this.meals.clear();
     this.mealsTexts.clear();
     this.mealsReady = false;
+    this.herds.clear();
+    this.herdsReady = false;
+    this.herdsOut.clear();
     this.staff.clear();
     this.forestReady = false;
     this.staffReady = false;
@@ -1968,6 +2019,38 @@ export class Game {
         },
       ),
       onValue(
+        ref(db, 'herds'),
+        (snapshot) => {
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, { t?: unknown; s?: unknown }>>;
+          const before = new Map(this.herds);
+          this.herds.clear();
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, raw] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const text = typeof raw?.t === 'string' ? raw.t : '';
+              const planText = JSON.stringify(raw?.s ?? null);
+              const old = before.get(id);
+              // What did not change keeps its object, so the towns know.
+              const state = old && old.text === text ? old.state : decodeHerds(text);
+              const plans = old && old.planText === planText ? old.plans : decodePlans(raw?.s);
+              this.herds.set(id, old && old.state === state && old.plans === plans ? old : { plans, state, text, planText });
+            }
+          }
+          this.herdsReady = true;
+          this.heard.herds = true;
+          this.emit();
+        },
+        (error) => {
+          // Rules without animals yet: nobody can build a pen.
+          console.warn('Animals are not available:', error);
+          if (this.user === user) {
+            this.herdsReady = false;
+            this.heard.herds = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
         ref(db, 'staff'),
         (snapshot) => {
           this.staff.clear();
@@ -2265,6 +2348,9 @@ function readRaid(raw: unknown): Raid | null {
   return { cell: r.c, from: r.h, at: r.at, last: typeof r.t === 'number' ? r.t : r.at };
 }
 
+/** A country without animals. */
+const NO_HERDS: { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } = { plans: new Map(), state: null };
+
 const NOT_HEARD = {
   zones: false,
   forest: false,
@@ -2275,6 +2361,7 @@ const NOT_HEARD = {
   grove: false,
   folk: false,
   meals: false,
+  herds: false,
   staff: false,
   items: false,
   clock: false,
