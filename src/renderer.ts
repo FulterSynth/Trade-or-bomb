@@ -61,7 +61,7 @@ import {
   TUNDRA,
   PILE_SIZE,
 } from './art';
-import { ANIMAL_REACH, animalSize, animalTrunk, drawPastures, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureSide, type PastureSpot } from './animal-art';
+import { ANIMAL_REACH, animalSize, animalTrunk, drawPastures, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
 import { type Caught, drivenOff, herdRange, herdsIn, leftOf, llamaLook, restAt, shownFeed, wander } from './animals';
 import { drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat } from './oven-art';
 import { floorsIn, ovensIn } from './ovens';
@@ -2265,12 +2265,18 @@ export class MapRenderer {
       const feeders = pasture?.cells.filter((c) => c.feeder) ?? [];
       if (!pen || !feeders.length) continue;
       const { straw, sheaves } = shownFeed(pen);
+      const shifts = feeders.map((c): readonly [number, number] => {
+        if (c.k >= 0) return [0, 0];
+        const n = pasture!.cells.indexOf(c);
+        return feederShift(AROUND.map(([ax, ay], side) => pasture!.beside[n][side] < 0 && !insideOf(farm, c.dc + ax + 0.5, c.dr + ay + 0.5)));
+      });
       for (let n = 0; n < straw + sheaves; n++) {
         const cell = feeders[n % feeders.length];
         const place = Math.floor(n / feeders.length);
         if (place >= STORE_STACK) break;
         const [px, py] = itemSpot(cell.i, place);
-        const thing = { x: x0 + px * zoom, y: y0 + py * zoom, kind: n < straw ? STRAW : WHEAT, angle: 0, pile: place % PILE };
+        const [sx, sy] = shifts[n % feeders.length];
+        const thing = { x: x0 + (px + sx) * zoom, y: y0 + (py + sy) * zoom, kind: n < straw ? STRAW : WHEAT, angle: 0, pile: place % PILE };
         if (cell.k >= 0) feeds.set(cell.i, [...(feeds.get(cell.i) ?? []), thing]);
         else if (between && !solid && onScreen(x0 + cell.dc * zoom, y0 + cell.dr * zoom, 1, 1)) things.push(thing);
       }
@@ -2415,7 +2421,11 @@ export class MapRenderer {
         if (i >= 0 && stands.has(i)) return '';
         return gate && gate.i === c.i && gate.side === side ? 'gate' : 'fence';
       });
-      return [{ x: x0 + c.dc * zoom, y: y0 + c.dr * zoom, feeder: c.feeder, planned: c.planned, progress: c.planned || feeding ? (view?.progress.get(c.i) ?? 0) : -1, sides, material }];
+      const corners = [[1, -1], [1, 1], [-1, 1], [-1, -1]].map(([ax, ay]): PastureCorner => {
+        const i = past(c.dc + ax, c.dr + ay);
+        return i < 0 ? '' : layout.at[i] === me ? 'farm' : stands.has(i) ? 'pasture' : '';
+      });
+      return [{ x: x0 + c.dc * zoom, y: y0 + c.dr * zoom, feeder: c.feeder, planned: c.planned, progress: c.planned || feeding ? (view?.progress.get(c.i) ?? 0) : -1, sides, corners, material }];
     });
   }
 
