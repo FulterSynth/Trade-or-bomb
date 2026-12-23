@@ -110,13 +110,23 @@ export class HerdRoom {
 
   /** Moves and turns each of `bodies` to how it stands at a moment (seconds), out of the way of the others. */
   makeRoom(bodies: Body[], now: number): void {
-    const h = now - this.last;
+    const before = this.last;
+    const h = now - before;
+    const names = new Set(bodies.map((b) => b.name));
     const fresh = !(h >= 0 && h <= LONG_AGO);
     this.last = now;
     if (fresh) this.aside.clear();
     const step = Math.min(0.1, Math.max(0, h));
     const all = bodies.map((body) => {
       let side = this.aside.get(body.name);
+      if (!side) {
+        // A wild one a herder goes after is the same one under another name: it stays as far aside as it was.
+        const same = [...this.aside].find(([name, s]) => !names.has(name) && s.seen === before && Math.hypot(s.x - body.x, s.y - body.y) < 0.1);
+        if (same) {
+          this.aside.delete(same[0]);
+          this.aside.set(body.name, (side = same[1]));
+        }
+      }
       if (!side) this.aside.set(body.name, (side = { ox: 0, oy: 0, turn: body.turn, x: body.x, y: body.y, gives: 0.35, seen: now }));
       if (h > 0 && !fresh) side.gives = Math.hypot(body.x - side.x, body.y - side.y) / h > STANDING ? 1 : 0.35;
       side.x = body.x;
@@ -195,6 +205,9 @@ export class HerdRoom {
     if (!body.field || !len) return;
     const { pasture, col, row } = body.field;
     const [bx, by] = [body.x - col, body.y - row];
+    // On its way in or out by the gate, or led along the fence by somebody: it goes as they do.
+    const [kx, ky] = keptIn(pasture, bx, by, true);
+    if (Math.hypot(kx - bx, ky - by) > 0.01) return;
     // On its own way past a feeder it may be over it.
     const past = over || pasture.cells.some((c) => c.feeder && c.dc === Math.floor(bx) && c.dr === Math.floor(by));
     const [x, y] = keptIn(pasture, bx + side.ox, by + side.oy, past);
