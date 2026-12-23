@@ -88,7 +88,7 @@ import {
 } from './config';
 import { Atlas, GpuAtlas } from './atlas';
 import { darkness, hourAt } from './daytime';
-import { type Gpu, packed, type Surface, type Tex } from './gpu';
+import { type Gpu, packed, type Surface, type Tex, wipe } from './gpu';
 import { gpuBodies, gpuPeople, gpuPlants, gpuThings } from './gpu-art';
 import { drawNight, gpuNight, type Lamp, nightColor } from './night';
 import { around, Sprites } from './sprites';
@@ -1062,7 +1062,7 @@ export class MapRenderer {
       const was = this.ctx;
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, w, h);
+      wipe(ctx, w, h);
       ctx.translate(-x0, -y0);
       this.ctx = ctx;
       draw();

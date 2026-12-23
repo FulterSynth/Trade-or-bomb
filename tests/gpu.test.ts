@@ -23,12 +23,23 @@ describe('pictures of the towns', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const setUp = () => {
-    const ctx = { save() {}, restore() {}, clearRect() {}, canvas: {} };
+    // What was last drawn on the easel, and what each picture put on the chip held: clearing alone does not change it there (see wipe).
+    let last = '';
+    const put: string[] = [];
+    const ctx = {
+      save() {},
+      restore() {},
+      setTransform() {},
+      clearRect() {},
+      fillRect: () => void (last = ctx.globalCompositeOperation === 'destination-out' ? 'nothing' : 'something'),
+      globalCompositeOperation: 'source-over',
+      canvas: {},
+    };
     vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
     const drawn: number[][] = [];
     const gpu = {
       texture: () => ({}),
-      put() {},
+      put: () => put.push(last),
       free() {},
       image: (_: unknown, ...at: number[]) => drawn.push(at),
     } as unknown as Gpu;
@@ -40,7 +51,7 @@ describe('pictures of the towns', () => {
       paint: (_ctx, layer, zoom, x, y) => painted.push(`${layer} ${zoom} ${x / TOWN_TILE} ${y / TOWN_TILE}`),
     });
     const look = (x: number, zoom: number, rests = true) => towns.update({ x, y: 10 } as Camera, 800, 800, zoom, rests, Infinity);
-    return { towns, painted, drawn, look, change: () => state++ };
+    return { towns, painted, drawn, put, look, change: () => state++ };
   };
 
   it('are painted once, and again only when what they show changes', () => {
@@ -64,6 +75,14 @@ describe('pictures of the towns', () => {
     expect(drawn[0].slice(6)).toEqual([576, 576]);
     look(10, 18);
     expect(painted[1]).toBe('floor 18 0 0');
+  });
+
+  it('are wiped by drawing before each is painted, so that an empty one never shows the one before it', () => {
+    const { put, look, change } = setUp();
+    look(10, 16);
+    change();
+    look(10, 16);
+    expect(put).toEqual(['nothing', 'nothing']);
   });
 
   it('stand on the copy of the world nearest to the camera', () => {

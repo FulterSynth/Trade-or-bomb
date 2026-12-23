@@ -1,6 +1,6 @@
 import type { Camera } from './camera';
 import { GRID_COLS } from './config';
-import type { Gpu, Tex } from './gpu';
+import { type Gpu, type Tex, wipe } from './gpu';
 
 // The towns as the graphics chip draws them. What stands still in them
 // (zones, roads, beds, buildings, borders) is painted with the plain canvas,
@@ -128,7 +128,7 @@ export class TownTiles {
       this.easel ??= easel();
       const ctx = this.easel;
       ctx.save();
-      ctx.clearRect(0, 0, TOWN_TILE, TOWN_TILE);
+      wipe(ctx, TOWN_TILE, TOWN_TILE);
       this.painter.paint(ctx, layer, z, tx * TOWN_TILE, ty * TOWN_TILE);
       ctx.restore();
       this.gpu.put(picture, ctx.canvas, 0, 0, TOWN_TILE, TOWN_TILE);
