@@ -76,6 +76,7 @@ import { boxOf, doorAlong, HALL_BOX, placeDoors, type Point } from './buildings'
 import { decayOf, RUINS } from './ruins';
 import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
 import {
+  CELL_PARTS,
   COARSE_STEP,
   CODES,
   GRID_COLS,
@@ -295,6 +296,13 @@ const LEASH_LOST = 3;
 const LAMPS_OUT = [23, 5];
 /** From this zoom (CSS pixels per cell) on, working buildings carry a tag with their workers. */
 const BADGES_MIN_ZOOM = 7;
+/** How dark the lines between cells are, and the fainter ones that divide each cell in parts. */
+const GRID_DARK = 0.11;
+const FINE_DARK = 0.04;
+/** Zoom at which the lines inside the cells begin to show, and show in full. */
+const FINE_FROM = 16;
+const FINE_TO = 32;
+const fineDark = (zoom: number, scale: number) => FINE_DARK * smoothstep(FINE_FROM * scale, FINE_TO * scale, zoom);
 /** Trees show one by one from this zoom (CSS pixels per cell), fully from TREES_FULL_ZOOM. */
 export const TREES_MIN_ZOOM = 4;
 const TREES_FULL_ZOOM = 7;
@@ -983,7 +991,7 @@ export class MapRenderer {
       const top = Math.max(0, Y(0));
       const col = Math.floor(camera.x);
       const row = Math.floor(camera.y);
-      gpu.grid(0, top, width, Math.min(height, Y(GRID_ROWS)) - top, X(col), Y(row), zoom, scale, 0.11 * lines);
+      gpu.grid(0, top, width, Math.min(height, Y(GRID_ROWS)) - top, X(col), Y(row), zoom, scale, GRID_DARK * lines, fineDark(zoom, scale));
     }
     const treeAlpha = smoothstep(TREES_MIN_ZOOM * scale, TREES_FULL_ZOOM * scale, zoom);
     if (treeAlpha > 0) {
@@ -1749,7 +1757,8 @@ export class MapRenderer {
 
   /**
    * Close up: thin darker lines along the edges of every cell, land and sea
-   * alike, one line per row and per column across the screen.
+   * alike, one line per row and per column across the screen. Closer still,
+   * much fainter ones divide every cell into CELL_PARTS × CELL_PARTS.
    */
   private drawGrid(camera: Camera, zoom: number, scale: number, X: (c: number) => number, Y: (r: number) => number): void {
     const alpha = smoothstep(4 * scale, 10 * scale, zoom);
@@ -1777,8 +1786,26 @@ export class MapRenderer {
       path.lineTo(x, bottom);
     }
     this.ctx.lineWidth = scale;
-    this.ctx.strokeStyle = `rgba(0, 0, 0, ${0.11 * alpha})`;
+    this.ctx.strokeStyle = `rgba(0, 0, 0, ${GRID_DARK * alpha})`;
     this.ctx.stroke(path);
+
+    const fine = fineDark(zoom, scale);
+    if (fine <= 0) return;
+    const parts = new Path2D();
+    for (let k = 1; k < CELL_PARTS; k++) {
+      for (let r = r0; r < r1; r++) {
+        const y = Y(r + k / CELL_PARTS);
+        parts.moveTo(0, y);
+        parts.lineTo(width, y);
+      }
+      for (let c = c0; c < c1; c++) {
+        const x = X(c + k / CELL_PARTS);
+        parts.moveTo(x, top);
+        parts.lineTo(x, bottom);
+      }
+    }
+    this.ctx.strokeStyle = `rgba(0, 0, 0, ${fine})`;
+    this.ctx.stroke(parts);
   }
 
   /** The cells of a territory around the hall whose centre cell's corner is at (x, y), as one path. */
@@ -2324,7 +2351,7 @@ export class MapRenderer {
       const solidShops = solid && !ruin;
       if (solidShops) for (const c of shops) this.solids.shops.push({ col: c.col, row: c.row, seed: cellHash(c.col, c.row) });
       drawZone(this.ctx, 2, plots[2], solidShops ? [] : shops, zoom, scale, open);
-      drawStores(this.ctx, stores, zoom, scale);
+      drawStores(this.ctx, stores, zoom, scale, fineDark(zoom, scale));
       drawPastures(this.ctx, grass.flatMap((g) => this.pastureSpots(hall, g, view, x0, y0, zoom).filter((c) => onScreen(c.x, c.y, 1, 1))), zoom, scale);
       drawFields(this.ctx, fields, zoom, scale, solid ? 'solid' : layer === 'floor' ? 'apart' : 'here');
     }

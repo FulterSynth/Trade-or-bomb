@@ -2,6 +2,7 @@ import { drawFloors, EARTH, type FloorSpot } from './animal-art';
 import { drawOvens, type OvenSpot } from './oven-art';
 import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, TABLE_RADIUS, workBox } from './buildings';
 import { hexToRgb } from './colors';
+import { CELL_PARTS } from './config';
 import { HEALTH, shownHealth } from './folk';
 import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, GRAIN, MEAT, STRAW, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { Rgb } from './renderer';
@@ -2519,9 +2520,34 @@ export const STORE_STYLE = { plot: '#f6ebc8', edge: '#d9a514', far: '#e2b63c' } 
 /** How strongly the warehouse's colour lies over its ground: the trees still standing there, and the land, show through. */
 export const STORE_FILL = 0.45;
 
-/** Warehouse ground, each warehouse a whole area with one edge round it (two side by side keep an edge each), see-through inside. */
-export function drawStores(ctx: CanvasRenderingContext2D, cells: RegionSpot[], cell: number, scale: number): void {
+/**
+ * Warehouse ground, each warehouse a whole area with one edge round it (two
+ * side by side keep an edge each), see-through inside. `parts`: how dark the
+ * lines are that divide each cell into CELL_PARTS × CELL_PARTS, one for each
+ * pile kept there; its ground would hide those of the map.
+ */
+export function drawStores(ctx: CanvasRenderingContext2D, cells: RegionSpot[], cell: number, scale: number, parts = 0): void {
   drawRegion(ctx, cells, cell, scale, STORE_STYLE, 0.5, STORE_FILL);
+  if (parts <= 0) return;
+  // From edge to edge of the warehouse, not over the line round it.
+  const line = Math.max(1.2 * scale, 0.06 * cell);
+  const path = new Path2D();
+  for (const { x, y, edges } of cells) {
+    const west = x + (edges & EDGE_W ? line : 0);
+    const east = x + cell - (edges & EDGE_E ? line : 0);
+    const north = y + (edges & EDGE_N ? line : 0);
+    const south = y + cell - (edges & EDGE_S ? line : 0);
+    for (let k = 1; k < CELL_PARTS; k++) {
+      const at = (k / CELL_PARTS) * cell;
+      path.moveTo(x + at, north);
+      path.lineTo(x + at, south);
+      path.moveTo(west, y + at);
+      path.lineTo(east, y + at);
+    }
+  }
+  ctx.lineWidth = scale;
+  ctx.strokeStyle = `rgba(0, 0, 0, ${parts})`;
+  ctx.stroke(path);
 }
 
 /** A cell marked to gather from, on screen: the sides where its area ends (see EDGE_N). */

@@ -8,6 +8,9 @@ export const CELL_DEG = 0.003125;
 export const GRID_COLS = Math.round(360 / CELL_DEG);
 export const GRID_ROWS = Math.round(180 / CELL_DEG);
 
+/** Close up, faint lines divide every cell into CELL_PARTS × CELL_PARTS small ones: a look only, the game counts in whole cells. */
+export const CELL_PARTS = 3;
+
 /**
  * The full map is far too big to load at once, so it is cut into square tiles
  * that the browser fetches only where the camera is close enough to see cells.

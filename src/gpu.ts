@@ -9,6 +9,8 @@
 // Where there is no WebGL 2, or only a slow stand-in for it on the
 // processor, renderer.ts draws it all on the plain canvas instead.
 
+import { CELL_PARTS } from './config';
+
 /** A picture on the graphics chip. */
 export interface Tex {
   readonly tex: WebGLTexture;
@@ -138,15 +140,22 @@ const GRID_FRAGMENT = `#version 300 es
 precision highp float;
 uniform vec4 u_grid;
 uniform float u_alpha;
+uniform float u_fine;
 in vec2 v_at;
 out vec4 color;
-// How much of a pixel the lines across it cover, one every u_grid.z pixels, u_grid.w wide.
-float line(float at) {
-  float d = abs(at - floor(at / u_grid.z + 0.5) * u_grid.z);
+// How much of a pixel the lines across it cover, one every step pixels, u_grid.w wide.
+float line(float at, float step) {
+  float d = abs(at - floor(at / step + 0.5) * step);
   return clamp(min(d + 0.5, u_grid.w * 0.5) - max(d - 0.5, -u_grid.w * 0.5), 0.0, 1.0);
 }
+float lines(vec2 at, float step) {
+  return 1.0 - (1.0 - line(at.x, step)) * (1.0 - line(at.y, step));
+}
 void main() {
-  float a = u_alpha * (1.0 - (1.0 - line(v_at.x - u_grid.x)) * (1.0 - line(v_at.y - u_grid.y)));
+  vec2 at = v_at - u_grid.xy;
+  float a = u_alpha * lines(at, u_grid.z);
+  // The fine lines never darken the cells' own.
+  if (u_fine > 0.0) a = max(a, u_fine * lines(at, u_grid.z / ${CELL_PARTS}.0));
   color = vec4(0.0, 0.0, 0.0, a);
 }`;
 
@@ -515,14 +524,19 @@ export class Gpu {
     this.commands++;
   }
 
-  /** Thin black lines along the cells over a rectangle: one runs through (x0, y0), the next `cell` further each way. */
-  grid(x: number, y: number, w: number, h: number, x0: number, y0: number, cell: number, line: number, alpha: number): void {
+  /**
+   * Thin black lines along the cells over a rectangle: one runs through (x0, y0),
+   * the next `cell` further each way. `fine` is how dark the lines that divide
+   * every cell into CELL_PARTS × CELL_PARTS are.
+   */
+  grid(x: number, y: number, w: number, h: number, x0: number, y0: number, cell: number, line: number, alpha: number, fine: number): void {
     const { gl, gridProgram: program } = this;
     this.whole(program, x, y, w, h);
     // The line nearest the corner of the rectangle, so that the numbers stay small.
     const near = (from: number, to: number) => from + Math.floor((to - from) / cell) * cell;
     gl.uniform4f(this.place(program, 'u_grid'), near(x0, x), near(y0, y), cell, line);
     gl.uniform1f(this.place(program, 'u_alpha'), alpha);
+    gl.uniform1f(this.place(program, 'u_fine'), fine);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
