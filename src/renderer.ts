@@ -298,7 +298,7 @@ const LAMPS_OUT = [23, 5];
 const BADGES_MIN_ZOOM = 7;
 /** How dark the lines between cells are, and the fainter ones that divide each cell in parts. */
 const GRID_DARK = 0.11;
-const FINE_DARK = 0.04;
+const FINE_DARK = 0.027;
 /** Zoom at which the lines inside the cells begin to show, and show in full. */
 const FINE_FROM = 16;
 const FINE_TO = 32;
