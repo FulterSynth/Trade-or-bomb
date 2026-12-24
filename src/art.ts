@@ -7,6 +7,7 @@ import { CELL_PARTS } from './config';
 import { HEALTH, shownHealth } from './folk';
 import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, GRAIN, MEAT, STRAW, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { TroubleSign } from './market';
+import { oval } from './oval';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -2161,8 +2162,7 @@ function wheat(blades: Path2D, stems: Path2D, ears: Path2D, whiskers: Path2D, x:
   stems.lineTo(bx + ux * 0.8 * ear, by + uy * 0.8 * ear);
   const long = 0.034 * u;
   const grain = (gx: number, gy: number, a: number) => {
-    ears.moveTo(gx + Math.sin(a) * long, gy - Math.cos(a) * long);
-    ears.ellipse(gx, gy, long, 0.0165 * u, a - Math.PI / 2, 0, Math.PI * 2);
+    oval(ears, gx, gy, long, 0.0165 * u, a - Math.PI / 2);
     whiskers.moveTo(gx, gy);
     whiskers.lineTo(gx + Math.sin(a) * 0.085 * u, gy - Math.cos(a) * 0.085 * u);
   };
@@ -2184,8 +2184,7 @@ function bush(leaves: Path2D, flowers: Path2D, tubers: Path2D, eyes: Path2D, x: 
   for (let i = 0; i < n; i++) {
     const a = turn + (i * 2 * Math.PI) / n;
     const [c, s] = [Math.cos(a), Math.sin(a)];
-    leaves.moveTo(x + c * r, y + s * r);
-    leaves.ellipse(x + c * 0.6 * r, y + s * 0.6 * r, 0.4 * r, 0.25 * r, a, 0, Math.PI * 2);
+    oval(leaves, x + c * 0.6 * r, y + s * 0.6 * r, 0.4 * r, 0.25 * r, a);
   }
   if (k === 2) {
     for (let i = 0; i < 3; i++) {
@@ -2806,8 +2805,7 @@ function sapling(leaves: Path2D, ball: Path2D, x: number, y: number, ux: number,
   for (const side of [-0.7, 0, 0.7]) {
     const lx = x + ux * 0.07 * u - uy * side * 0.06 * u;
     const ly = y + uy * 0.07 * u + ux * side * 0.06 * u;
-    leaves.moveTo(lx + 0.05 * u, ly);
-    leaves.ellipse(lx, ly, 0.05 * u, 0.032 * u, angle + side, 0, Math.PI * 2);
+    oval(leaves, lx, ly, 0.05 * u, 0.032 * u, angle + side);
   }
   const bx = x - ux * 0.06 * u;
   const by = y - uy * 0.06 * u;
@@ -2864,8 +2862,7 @@ function steak(body: Path2D, fat: Path2D, x: number, y: number, ux: number, uy: 
   const a = Math.atan2(uy, ux);
   for (const [along, side, len, turn] of baked ? [] : [[0.035, 0.008, 0.03, 0.35], [-0.005, 0.034, 0.026, -0.3]]) {
     const [cx, cy] = at(along, side);
-    fat.moveTo(cx + Math.cos(a + turn) * len * u, cy + Math.sin(a + turn) * len * u);
-    fat.ellipse(cx, cy, len * u, 0.007 * u, a + turn, 0, Math.PI * 2);
+    oval(fat, cx, cy, len * u, 0.007 * u, a + turn);
   }
   const [bx, by] = at(-0.055, 0.012);
   fat.moveTo(bx + 0.019 * u, by);
@@ -2920,8 +2917,7 @@ function grains(path: Path2D, x: number, y: number, angle: number, u: number): v
   for (const [gx, gy, turn] of GRAIN_SPOTS) {
     const px = x + (gx * c - gy * sn) * u;
     const py = y + (gx * sn + gy * c) * u;
-    path.moveTo(px + 0.034 * u * Math.cos(angle + turn), py + 0.034 * u * Math.sin(angle + turn));
-    path.ellipse(px, py, 0.034 * u, 0.021 * u, angle + turn, 0, Math.PI * 2);
+    oval(path, px, py, 0.034 * u, 0.021 * u, angle + turn);
   }
 }
 const GRAIN_SPOTS: [number, number, number][] = [
@@ -2963,8 +2959,7 @@ function sheaf(body: Path2D, band: Path2D, x: number, y: number, ux: number, uy:
   const grain = (a: number, b: number, turn: number, long: number, wide: number) => {
     const [gx, gy] = at(a, b);
     const t = heading + turn;
-    body.moveTo(gx + Math.cos(t) * long * sz, gy + Math.sin(t) * long * sz);
-    body.ellipse(gx, gy, long * sz, wide * sz, t, 0, Math.PI * 2);
+    oval(body, gx, gy, long * sz, wide * sz, t);
   };
   // The outer ears first, leaning out, the middle one over them.
   for (const side of [-1, 1, 0]) {
