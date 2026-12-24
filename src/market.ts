@@ -1,4 +1,4 @@
-import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, FLOUR, FOODS, GRAIN, isWood, LOG, MEAT, POTATO, STRAW, WHEAT, WOOD, WOODS } from './items';
+import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, FLOUR, FOODS, GRAIN, isWood, ITEM_OF, LOG, MEAT, POTATO, STRAW, WHEAT, WOOD, WOODS } from './items';
 import type { WorkKind } from './zones';
 
 // Demand and supply, and the bosses of working buildings.
@@ -293,6 +293,27 @@ export function troubleOf(market: Market, shop: Shop, hands: number): Trouble | 
   if (task.total > 0) return null;
   const much = shop.makes.find((kind) => isGlut(goodOf(market, kind)));
   return much ? { why: 'glut', kind: isWood(much) ? LOG : much } : null;
+}
+
+/** The sign over a working building in words, with the thing it is about (0: none); yellow for too much of it, red for the rest. */
+export interface TroubleSign {
+  text: string;
+  thing: number;
+  people: boolean;
+  yellow: boolean;
+}
+
+/** What the sign over a working building says: no room to put things down first, then its trouble; null when all is well. */
+export function signOf(post: { kind: WorkKind; stalled: boolean; trouble?: Trouble | null }): TroubleSign | null {
+  const sign = (text: string, more: Partial<TroubleSign> = {}): TroubleSign => ({ text, thing: 0, people: false, yellow: false, ...more });
+  if (post.stalled) return sign('Немає місця');
+  const t = post.trouble;
+  if (!t) return null;
+  if (t.why === 'oven') return sign(post.kind === 'mill' ? 'Немає жорен' : 'Немає печі');
+  if (t.why === 'hands') return sign(`Бракує людей: ${t.n}`, { people: true });
+  // Too many logs of one wood is too many logs: they are counted together.
+  const of = ITEM_OF[t.why === 'glut' && isWood(t.kind) ? WOOD : t.kind];
+  return t.why === 'glut' ? sign(`Забагато ${of}`, { thing: t.kind, yellow: true }) : sign(`Бракує ${of}`, { thing: t.kind });
 }
 
 // ---- Bosses and those they take on ----

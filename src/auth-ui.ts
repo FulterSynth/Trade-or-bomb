@@ -104,10 +104,18 @@ export function setupAuthUi(): void {
   });
 
   byId('player-logout').addEventListener('click', () => void signOut(auth));
+  // On a phone the name and the buttons open from a round button.
+  const more = byId('player-more');
+  const openPlayer = (open: boolean) => {
+    player.classList.toggle('open', open);
+    more.setAttribute('aria-expanded', String(open));
+  };
+  more.addEventListener('click', () => openPlayer(!player.classList.contains('open')));
 
   function showPlayer(user: User | null, nick = user?.displayName ?? ''): void {
     overlay.hidden = user !== null;
     player.hidden = user === null;
+    openPlayer(false);
     playerNick.textContent = nick;
     if (!user) {
       passwordInput.value = '';

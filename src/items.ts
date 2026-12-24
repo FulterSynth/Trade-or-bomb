@@ -235,6 +235,32 @@ export const ITEM_TITLES: Record<number, string> = {
   [WOOD]: 'Колоди',
 };
 
+/** What there is too little or too much of: "бракує борошна", "забагато хліба". */
+export const ITEM_OF: Record<number, string> = {
+  [LOG]: 'дубових колод',
+  [FIR_LOG]: 'ялинових колод',
+  [PALM_LOG]: 'пальмових колод',
+  [SEED]: 'насіння',
+  [WHEAT]: 'пшениці',
+  [STONE]: 'каміння',
+  [SANDSTONE]: 'пісковику',
+  [ANY_STONE]: 'каміння',
+  [OAK_SAPLING]: 'саджанців дуба',
+  [FIR_SAPLING]: 'саджанців ялини',
+  [PALM_SAPLING]: 'саджанців пальми',
+  [FLOUR]: 'борошна',
+  [BREAD]: 'хліба',
+  [FISH]: 'сирої риби',
+  [BAKED_FISH]: 'печеної риби',
+  [POTATO]: 'картоплі',
+  [BAKED_POTATO]: 'печеної картоплі',
+  [MEAT]: 'сирого м\'яса',
+  [BAKED_MEAT]: 'печеного м\'яса',
+  [GRAIN]: 'зерна',
+  [STRAW]: 'соломи',
+  [WOOD]: 'колод',
+};
+
 /** "1 колода", "3 колоди", "5 колод". */
 export function itemsText(kind: number, n: number): string {
   const name = ITEM_NAMES[kind] ?? ITEM_NAMES[WOOD];

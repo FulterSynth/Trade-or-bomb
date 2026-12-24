@@ -2805,6 +2805,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
   let t = 0;
   let events = 0;
+  // Kept until it comes: something else may happen right at midnight.
+  let nextPlan = nextPlanAt(0);
   let lastProgressMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   while (fell === null && t < total && events < MAX_EVENTS) {
@@ -2849,7 +2851,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const nextCrop = nextCropAt(t);
     const nextGrove = nextGroveAt(t);
     const nextPen = nextPenAt(t);
-    const nextPlan = nextPlanAt(t);
     const nextBoss = bossy.length || stewardWants ? bossNextAt : Infinity;
     const nextEvent = Math.min(nextAgent, nextLife, nextCrop, nextGrove, nextPen, nextPlan, nextBoss);
     if (!Number.isFinite(nextEvent)) break;
@@ -2865,6 +2866,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       // A new day: what was not to be made any more is again.
       jobsDirty = true;
       wake(t, WORKERS);
+      nextPlan = nextPlanAt(t);
     }
 
     if (folk && nextLife <= t + 1e-6) {
