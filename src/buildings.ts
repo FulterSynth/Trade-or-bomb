@@ -178,13 +178,15 @@ export function bedOf(w: number, h: number, k: number): [number, number, number,
   return [cx + 0.41, cy + (cy > 0 ? 0.02 : h === 1 ? 0.24 : 0.2), 0.18, 0.17];
 }
 
-/** The k-th place inside a building: in a home, below that person's bed. */
+/** The k-th place inside a building: in a home, below that person's bed (one bed a cell, so on the storeys above they share the cell and not the place). */
 export function spotIn(b: Footprint, k: number): Point {
   if (b.kind === 'home') {
     const room = b.w * b.h;
     const [bx, by, bw, bh] = bedOf(b.w, b.h, k % room);
     const [x, y] = [b.dc + bx + bw / 2, b.dr + by + bh + 0.15];
-    return k < room ? [x, y] : crowd([x, y], k, 0.025);
+    // Those of the storeys above beside them, one on each side.
+    const side = [0, 1, -1][Math.floor(k / room)];
+    return side === undefined ? crowd([x, y], k, 0.025) : [x + side * 0.24, y];
   }
   if (b.kind === 'shop') {
     const [x, y] = k < SHOP_SPOTS.length ? SHOP_SPOTS[k] : crowd(SHOP_SPOTS[k % SHOP_SPOTS.length], k, 0.03);

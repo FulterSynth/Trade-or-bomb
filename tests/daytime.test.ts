@@ -6,7 +6,7 @@ import { LOG, noItems, setThings, totalOf } from '../src/items';
 import { type Away, catchUp } from '../src/offline';
 import { HALL, setCrowd, Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
-import { HOME, zoneIndex, ZONE_CELLS } from '../src/zones';
+import { HOME, HOME_BIG, HOME_PART, zoneIndex, ZONE_CELLS } from '../src/zones';
 
 // Day and night go round the map, an hour of the game in ten real minutes,
 // and people sleep at night in their homes.
@@ -95,6 +95,47 @@ describe('people at night', () => {
     run(4.5 * HOUR);
     expect(t.sleeping).toBe(0);
     expect(felled()).toBeGreaterThan(before);
+  });
+
+  it('sleep in beds of their own, also once the page is opened again at night', () => {
+    const night = when(23);
+    const grid = new Uint8Array(ZONE_CELLS);
+    // Three homes of four beds, for twelve people.
+    for (const [col, row] of [[1003, 502], [1006, 502], [1003, 505]]) for (const [c, r] of [[0, 0], [1, 0], [0, 1], [1, 1]]) grid[zoneIndex(hall, col + c, row + r)] = c || r ? HOME_PART : HOME_BIG;
+    const born = Array.from({ length: 12 }, (_, k) => night - 20 * 3600 + k * 60);
+    const open = (at: number, state: ReturnType<Town['state']>, owner = true) => {
+      const t = new Town(hall, owner, FLAT, () => {}, undefined, { saved: () => state });
+      t.sync({ zones: grid, jobs: { work: 6 }, founded: null, nights: true, items: null, folk: { first: 0, born }, clock: at * 1000 - 1000, ready: true }, 0);
+      let now = at * 1000;
+      for (let k = 0; k < 20; k++) t.advance((now += 100));
+      return t;
+    };
+    const apart = (t: Town) => {
+      const at = t.snapshot();
+      expect(at.length).toBe(12);
+      expect(t.sleeping).toBe(12);
+      let least = Infinity;
+      at.forEach((p, k) => at.slice(0, k).forEach((q) => (least = Math.min(least, Math.hypot(p.x - q.x, p.y - q.y)))));
+      expect(least).toBeGreaterThan(0.5);
+      return at;
+    };
+    const first = open(night, null);
+    const homes = apart(first).map((p) => p.home);
+    const saved = first.state()!;
+    // They wake where they went to bed, in the same homes, whatever the order they were given them in.
+    saved.people.forEach((row) => expect(row[14]).toBe(homes[row[9]]));
+    const swap = [saved.people[0], saved.people[11]];
+    [swap[0][7], swap[1][7]] = [swap[1][7], swap[0][7]];
+    [swap[0][14], swap[1][14]] = [swap[1][14], swap[0][14]];
+    const again = apart(open(night + 10, saved));
+    expect(again[0].home).toBe(homes[11]);
+    expect(again[11].home).toBe(homes[0]);
+    // What a page from before kept, without homes.
+    apart(open(night + 10, { ...saved, people: saved.people.map((row) => row.slice(0, 14)) }));
+    // Kept too long ago to go by (the country was played elsewhere since): in bed all the same, not coming out of the town hall.
+    apart(open(night + 60, saved));
+    // Someone else's browser.
+    apart(open(night, null, false));
   });
 
   it('put down what they carry before they go to bed', () => {
