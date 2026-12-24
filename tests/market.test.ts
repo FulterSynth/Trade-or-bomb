@@ -4,7 +4,8 @@ import { feedFrom, founders } from '../src/folk';
 import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, ITEM_OF, type Items, KNOWN_ITEMS, LOG, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
 import { type Crew, crewOf, type Hired, KEEP_HIRED, type MarketInput, marketOf, type Shop, shareOut, signOf, type Task, troubleOf } from '../src/market';
 import { type Away, catchUp } from '../src/offline';
-import { STEWARD, Town, type TownData } from '../src/people';
+import { Town, type TownData } from '../src/people';
+import { BOSS } from '../src/work';
 import { ALONE, allowed, countMade, dayAt, decodePlanOf, encodePlanOf, leftOfPeriod, LIMITED, madeBy, noTally, type Plan } from '../src/plans';
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
@@ -218,7 +219,7 @@ describe('a building with a boss while watched', () => {
     go(60);
     expect(town.bossAt(ANCHOR)).toMatchObject({ seated: true, hired: 1, missing: 0 });
     expect(town.bossed).toBe(1);
-    expect(town.view(T0 * 1000 + 60_000).walkers.filter((w) => w.job === STEWARD).length).toBe(1);
+    expect(town.view(T0 * 1000 + 60_000).walkers.filter((w) => w.job === BOSS).length).toBe(1);
     go(2400);
     // Four people: 4/3 meals each to the end of the day, and as many kept.
     const goal = town.marketNow!.goods.get(BREAD)!;
