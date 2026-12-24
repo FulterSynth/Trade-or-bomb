@@ -73,6 +73,9 @@ export interface Led {
   pasture: Pasture | null;
   /** Who has it with them; null when it is on its own. */
   by: number | null;
+  /** Whether it is on its way in or out, or with somebody; and whether it keeps to its side of the openings in the farm's wall (see graze). */
+  passing: boolean;
+  stays: boolean;
   /** The farm whose pasture it lives on, while it is there on its own; and whether it is to be slaughtered. */
   pen: number | null;
   marked: boolean;
@@ -108,6 +111,9 @@ interface Penned extends One {
   young: number | null;
   /** Where it waits to be slaughtered. */
   mark?: Mark | null;
+  /** Whether it still has to come to its place, and whether it keeps to its side of the farm's wall there. */
+  comes: boolean;
+  stays: boolean;
 }
 interface Trail extends One {
   /** The way it still has to go to them; null once it is by their side. */
@@ -201,7 +207,7 @@ export class HerdWalk {
       if (w && pad && Math.min(offPasture(pad.pasture, trail.x, trail.y), offPasture(pad.pasture, w.x, w.y)) < NEAR) {
         const pen = town.pens.get(pad.anchor)!;
         const { way: _, ...one } = trail;
-        pen.list.push({ ...one, speed: 0, slot: freeSlot(pen), young: null });
+        pen.list.push({ ...one, speed: 0, slot: freeSlot(pen), young: null, comes: true, stays: false });
         pen.over = now + WAITS;
       } else leave(trail);
     }
@@ -224,7 +230,7 @@ export class HerdWalk {
           const m = pen.list.filter((it) => it.young === null).reduce((a, b) => (Math.hypot(b.x - w.x, b.y - w.y) < Math.hypot(a.x - w.x, a.y - w.y) ? b : a));
           pen.list.splice(pen.list.indexOf(m), 1);
           pen.short = now + WAITS;
-          const { slot: _s, young: _y, ...rest } = m;
+          const { slot: _s, young: _y, mark: _m, comes: _c, stays: _t, ...rest } = m;
           one = { ...rest, speed: 0 };
           const [a, b] = [cellOf(pad.pasture, m.x, m.y), cellOf(pad.pasture, w.x, w.y)];
           if (a >= 0 && b >= 0) way = wayAcross(pad.pasture, a, b).slice(1, -1).map((n) => middleOf(pad.pasture.cells[n]));
@@ -255,7 +261,7 @@ export class HerdWalk {
       for (const m of town.pens.get(pad.anchor)!.list) {
         m.alpha = Math.min(1, m.alpha + h / FADE);
         goAbout(pad, m, now, h);
-        out.push({ name: m.name, x: m.x, y: m.y, turn: m.turn, species: m.species, grown: m.young ?? 1, alpha: m.alpha, pasture: cellOf(pad.pasture, m.x, m.y) >= 0 ? pad.pasture : null, by: null, pen: pad.anchor, marked: !!m.mark });
+        out.push({ name: m.name, x: m.x, y: m.y, turn: m.turn, species: m.species, grown: m.young ?? 1, alpha: m.alpha, pasture: cellOf(pad.pasture, m.x, m.y) >= 0 ? pad.pasture : null, by: null, passing: m.comes, stays: m.stays, pen: pad.anchor, marked: !!m.mark });
       }
     }
     for (const [id, trail] of town.trails) {
@@ -263,16 +269,16 @@ export class HerdWalk {
       trail.alpha = Math.min(1, trail.alpha + h / FADE);
       follow(trail, w, w.inside > 0.4 && !pads.some((p) => within(p.farm, w.x, w.y)), h);
       const on = pads.find((p) => cellOf(p.pasture, trail.x, trail.y) >= 0);
-      out.push({ name: trail.name, x: trail.x, y: trail.y, turn: trail.turn, species: trail.species, grown: 1, alpha: trail.alpha, pasture: on?.pasture ?? null, by: id, pen: null, marked: false });
+      out.push({ name: trail.name, x: trail.x, y: trail.y, turn: trail.turn, species: trail.species, grown: 1, alpha: trail.alpha, pasture: on?.pasture ?? null, by: id, passing: true, stays: false, pen: null, marked: false });
     }
     town.going = town.going.filter((g) => (g.alpha -= h / FADE) > 0);
-    for (const g of town.going) out.push({ name: g.name, x: g.x, y: g.y, turn: g.turn, species: g.species, grown: g.grown, alpha: g.alpha, pasture: null, by: null, pen: null, marked: false });
+    for (const g of town.going) out.push({ name: g.name, x: g.x, y: g.y, turn: g.turn, species: g.species, grown: g.grown, alpha: g.alpha, pasture: null, by: null, passing: true, stays: false, pen: null, marked: false });
     return out;
   }
 
   /** Has a pasture's bodies be as many as it holds. */
   private count(town: Town, pad: Paddock, people: readonly Handler[], now: number, leave: (one: One, grown?: number) => void, name: () => string): void {
-    const place = (slot: number, young: number | null): Penned => ({ ...graze(pad.pasture, slot, now, pad.rest), name: name(), species: pad.species, speed: WALK, alpha: 1, slot, young });
+    const place = (slot: number, young: number | null): Penned => ({ ...graze(pad.pasture, slot, now, pad.rest), name: name(), species: pad.species, speed: WALK, alpha: 1, slot, young, comes: false });
     let pen = town.pens.get(pad.anchor);
     if (!pen) {
       const list = Array.from({ length: pad.grown + pad.young.length }, (_, k) => place(k, k < pad.grown ? null : pad.young[k - pad.grown]));
@@ -398,13 +404,16 @@ function pace(one: One, far: number, h: number): number {
 
 /** One on a pasture goes about it as graze has it; from anywhere else it walks there. */
 function goAbout(pad: Paddock, m: Penned, now: number, h: number): void {
-  const to = m.mark ? { ...m.mark, turn: m.turn } : graze(pad.pasture, m.slot, now, pad.rest);
+  const to = m.mark ? { ...m.mark, turn: m.turn, stays: true } : graze(pad.pasture, m.slot, now, pad.rest);
+  m.stays = false;
   let left = pace(m, Math.hypot(to.x - m.x, to.y - m.y), h);
   for (let n = 0; n < 4 && left > 0; n++) {
     const next = nextStep(pad, m.x, m.y, [to.x, to.y]);
     left = towards(m, next, left);
     if (m.x === to.x && m.y === to.y) {
       m.turn = to.turn;
+      m.comes = false;
+      m.stays = to.stays;
       return;
     }
   }

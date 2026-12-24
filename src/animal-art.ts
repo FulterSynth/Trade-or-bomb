@@ -1,6 +1,7 @@
 import { CAMEL, COW, DONKEY_LOOK, GOAT, HORSE, LLAMA, MUSKOX, REINDEER, SHEEP, YAK_LOOK } from './animals';
 import { drawItems, drawThings, roundRect, type ThingSpot } from './art';
 import { WALL_THICK, workBox } from './buildings';
+import { GATE, LINE, STAKE, WALL } from './herd-bounds';
 import type { Trunk } from './herd-room';
 import type { Floor } from './ovens';
 
@@ -50,11 +51,14 @@ export const animalColors = (species: number, kin = 0) => {
   return { fill, face, long: long * DRAWN, wide: wide * DRAWN, neck: neck * DRAWN };
 };
 
+/** How far its tail hangs out behind it. */
+const tailOf = (species: number, kin: number) => (species === HORSE ? 0.11 : species === COW || species === CAMEL || (species === LLAMA && kin === DONKEY_LOOK) ? 0.075 : 0.035);
+
 /** The ground one takes up, from its hind quarters to its nose (see herd-room.ts). */
 export function animalTrunk(species: number, kin: number, size: number): Trunk {
   const { long, wide, neck, head } = lookOf(species, kin);
   const s = size * DRAWN;
-  return { back: (-(long - wide) / 2) * s, front: (neck + 0.02 + (head - wide) / 2) * s, r: (wide / 2) * s };
+  return { back: (-(long - wide) / 2) * s, front: (neck + 0.02 + (head - wide) / 2) * s, r: (wide / 2) * s, tail: (long / 2 + tailOf(species, kin)) * s, ...(species === REINDEER && size >= 0.8 ? { crown: [(neck + 0.025) * s, 0.145 * s] as const } : {}) };
 }
 
 /** Round an animal picked on the map a ring, and by one to be killed (a red cross) or lured (a green arrow) its sign; `r` is how far it reaches, in device pixels. */
@@ -130,7 +134,7 @@ export function paintAnimal(ctx: CanvasRenderingContext2D, species: number, kin:
   ctx.lineWidth = line;
   ctx.strokeStyle = look.edge;
   // The tail.
-  const tail = species === HORSE ? 0.11 : species === COW || species === CAMEL || (species === LLAMA && kin === DONKEY_LOOK) ? 0.075 : 0.035;
+  const tail = tailOf(species, kin);
   strokes(species === HORSE ? '#3a2010' : look.edge, species === HORSE ? 0.035 : 0.018, [[[-long / 2 + 0.01, 0], [-long / 2 - tail, 0]]]);
   // The neck, then the body over it.
   if (neck - long / 2 > 0.02) {
@@ -235,14 +239,8 @@ const FENCES = [
 /** A line of fence, from (x, y) to (x, y). */
 type Run = readonly [number, number, number, number];
 
-/** How far the fence stands in from the north, east, south and west edge of its cells: in line with the walls of a farm (see workBox), whose dark south side comes down to the edge. */
-const LINE = [0.1375, 0.1375, 0.05, 0.1375];
-/** How far past the edge to the north, east, south and west of a cell the farm beside it has its wall. */
-const WALL = [0, 0.1, 0.1, 0.1];
-/** Half a stake, how far the marks of a pasture to be built stand in from the edge of its cells, and half the gate (cells). */
-const STAKE = 0.055;
+/** How far the marks of a pasture to be built stand in from the edge of its cells. */
 const INSET = 0.08;
-const GATE = 0.24;
 
 /**
  * Pasture outside a farm's walls: trodden earth with a rail fence round it

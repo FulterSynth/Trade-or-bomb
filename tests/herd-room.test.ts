@@ -62,8 +62,10 @@ describe('animals keep out of each other', () => {
   it('a fence between them keeps them apart already', () => {
     const p = { pasture: field(1, 1), col: 0, row: 0 };
     const two = [body('a', 0.5, 0.5, 0, COW, p), body('b', 0.5, 0.5)];
+    const alone = body('a', 0.5, 0.5, 0, COW, p);
     new HerdRoom().makeRoom(two, 1);
-    expect([two[0].x, two[1].x]).toEqual([0.5, 0.5]);
+    new HerdRoom().makeRoom([alone], 1);
+    expect([two[0].x, two[1].x]).toEqual([alone.x, 0.5]);
   });
 
   it('nobody is pushed over the fence or onto a feeder', () => {

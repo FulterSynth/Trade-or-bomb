@@ -70,6 +70,7 @@ import { ANIMAL_REACH, animalSize, animalTrunk, drawAnimalMark, drawPastures, fe
 import { type AnimalOrder, BUTCHER, type Caught, drivenOff, herdRange, herdsIn, leftOf, isAbout, llamaLook, LURE, restAt, shownFeed, wander } from './animals';
 import { drawMilling, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
 import { fittingIn, floorsIn, ovensIn } from './ovens';
+import type { Block } from './herd-bounds';
 import { type Body, HerdRoom, type Trunk } from './herd-room';
 import { type Roof, roofsOver, showsUnder } from './roofs';
 import { HerdWalk, type Paddock } from './herd-walk';
@@ -600,6 +601,9 @@ interface Beast {
   /** The same from frame to frame, and the pasture that keeps it (see herd-room.ts). */
   name: string;
   field?: Body['field'];
+  passing?: boolean;
+  stays?: boolean;
+  blocks?: readonly Block[];
   /** The ground its body takes up (see herd-room.ts). */
   trunk?: Trunk;
   /** What a tap on it picks (none for those with somebody), and what the player wants done with it. */
@@ -2605,12 +2609,21 @@ export class MapRenderer {
         return [{ anchor, species: pen.species, grown: Math.max(0, pen.adults - pen.out), young: pen.young, pasture: mine.pasture, farm: mine.farm, door: doorwayOf(mine.farm), rest, marks: orders.flatMap((o) => (o.kind === BUTCHER && o.pen === anchor ? [o] : [])) }];
       });
       const people = new Map(view.walkers.map((w) => [w.id, w]));
+      // What those with somebody keep out of: not a farm whose pasture is reached by its door.
+      const blocks = view.walkers.some((w) => w.beast || w.lead)
+        ? layoutOf(hall.zones).buildings.flatMap((b): Block[] => {
+            if (b.planned || b.kind === 'port' || farms.some((g) => g.farm.anchor === b.anchor && g.pasture && !g.pasture.gate)) return [];
+            const box = boxOf(b);
+            const [x, y] = [hall.col + b.dc + box.x, hall.row + b.dr + box.y];
+            return [{ x0: x, y0: y, x1: x + box.w, y1: y + box.h }];
+          })
+        : [];
       for (const one of this.herdWalk.town(hall.key, hall.col, hall.row, pads, view.walkers, t)) {
         const w = one.by === null ? null : people.get(one.by)!;
         const alpha = one.alpha * (w ? w.alpha : 1);
         if (alpha <= 0.02) continue;
-        const field = one.pasture && { pasture: one.pasture, col: hall.col, row: hall.row };
-        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, field, ...(one.pen === null ? {} : { who: { key: one.name, species: one.species, kin, wild: null, hall: hall.key, anchor: one.pen, grown: one.grown >= 1 }, mark: one.marked ? 'kill' : undefined }) });
+        const field = one.pasture && { pasture: one.pasture, col: hall.col, row: hall.row, farm: farms.find((g) => g.pasture === one.pasture)?.farm };
+        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, field, passing: one.passing, stays: one.stays, blocks: one.by === null ? undefined : blocks, ...(one.pen === null ? {} : { who: { key: one.name, species: one.species, kin, wild: null, hall: hall.key, anchor: one.pen, grown: one.grown >= 1 }, mark: one.marked ? 'kill' : undefined }) });
       }
       for (const { id, prey } of view.walkers) {
         if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${hall.key}/prey/${id}`, ...(prey.k === undefined ? {} : wildOne(prey.species, kin, { sx: prey.sx, sy: prey.sy, k: prey.k })) });

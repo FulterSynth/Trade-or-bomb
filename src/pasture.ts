@@ -227,6 +227,8 @@ export interface Grazing {
   y: number;
   /** Which way it looks (radians). */
   turn: number;
+  /** Whether it keeps to its side of the openings in the farm's wall: it is not on its way through one. */
+  stays: boolean;
 }
 
 /**
@@ -256,7 +258,9 @@ export function graze(p: Pasture, k: number, seconds: number, rest: number): Gra
     const h = hash(own, leg, 31);
     if (feeders.length && (leg + k) % MEAL === 0) {
       const f = feeders[h % feeders.length];
-      if (f !== home) return { n: f, at: besideFeeder(p, f, home, (unit(hash(h, 2, 3)) - 0.5) * 0.7), eats: true };
+      // Not through an opening in the wall, half of it on either side.
+      const from = wayAcross(p, home, f).at(-2) ?? home;
+      if (f !== home && p.cells[from].k >= 0 === p.cells[f].k >= 0) return { n: f, at: besideFeeder(p, f, home, (unit(hash(h, 2, 3)) - 0.5) * 0.7), eats: true };
     }
     // Its own cell, or one or two steps from it.
     let n = home;
@@ -305,7 +309,7 @@ export function graze(p: Pasture, k: number, seconds: number, rest: number): Gra
     [x, y] = [x + (bed[0] - x) * g, y + (bed[1] - y) * g];
     if (rest >= 1) turn = round + Math.PI / 2;
   }
-  return { x, y, turn };
+  return { x, y, turn, stays: s >= 1 || rest >= 1 || cells.every((n) => p.cells[n].k >= 0 === p.cells[b.n].k >= 0) };
 }
 
 // ---- Marking it ----
