@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Trade or Bomb</title>
-    <meta name="game-version" content="b1eb08b09df1" />
+    <meta name="game-version" content="3d95bd09e121" />
     <meta name="description" content="Онлайн-стратегія на одній великій мапі Землі." />
     <meta name="theme-color" content="#74c3d5" />
     <link
@@ -14,8 +14,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-Bb4ScAqc.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CghKZBnv.css">
+    <script type="module" crossorigin src="./assets/index-CNawMY3F.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-1ZNNoU0Y.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -276,6 +276,34 @@
         </header>
         <div class="build-tabs" id="build-tabs" role="tablist"></div>
         <div class="build-list" id="build-list" role="tabpanel"></div>
+      </section>
+    </div>
+
+    <div class="modal" id="mood" hidden>
+      <section class="hall-card" role="dialog" aria-modal="true" aria-labelledby="mood-title">
+        <header class="build-head">
+          <h2 class="sheet-title" id="mood-title">Щастя</h2>
+          <button type="button" class="icon-button" id="mood-close" aria-label="Закрити">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="hall-pop">
+          <span class="hall-pop-icon mood-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="30" height="30"><circle cx="8.4" cy="9.2" r="1.7" fill="currentColor" /><circle cx="15.6" cy="9.2" r="1.7" fill="currentColor" /><path d="M6.8 13.6c1.1 2.7 3 4 5.2 4s4.1-1.3 5.2-4" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" /></svg>
+          </span>
+          <div class="hall-pop-text">
+            <strong id="mood-total">0</strong>
+            <span>зі 100, у середньому на людину</span>
+          </div>
+          <p class="mood-bands" id="mood-bands"></p>
+        </div>
+        <h3 class="posts-title">Приносить радість</h3>
+        <div class="posts-list" id="mood-joys"></div>
+        <h3 class="posts-title">Забирає радість</h3>
+        <div class="posts-list" id="mood-griefs"></div>
+        <p class="mood-hint">У кожної людини своє щастя. Натисніть на людину на мапі, щоб побачити його.</p>
       </section>
     </div>
 
