@@ -36,6 +36,7 @@ import {
   WORKERS,
 } from './people';
 import type { OfflineReport } from './offline';
+import { dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf } from './plans';
 import { runOfflineAsync } from './offline-runner';
 import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
@@ -527,6 +528,17 @@ const PASTURE_PROBLEMS: Record<PastureProblem, string> = {
 const STORE_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M4 9.5l8-5 8 5V20H4z"/><path d="M8 20v-6.5h8V20"/></svg>';
 /** The arrow of a section that opens and closes. */
+const HEAD_FOLDS_KEY = 'head-folds';
+
+function readHeadFolds(): { goods: boolean; plan: boolean } {
+  try {
+    const kept = JSON.parse(localStorage.getItem(HEAD_FOLDS_KEY) ?? '{}');
+    return { goods: kept?.goods === true, plan: kept?.plan === true };
+  } catch {
+    return { goods: false, plan: false };
+  }
+}
+
 const FOLD_ICON =
   '<svg class="fold-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg>';
 /** Each kind of thing: its icon and colour in the windows. */
@@ -555,6 +567,8 @@ const MEAT_ICON = `${MEAT_SHAPE}<circle cx="15" cy="9" r="2.1" fill="#fff" opaci
 const BAKED_MEAT_ICON = `${MEAT_SHAPE}<path d="M11.4 8.8l4.6 4.6M14 6.8l4 4" stroke="#f3c77a" stroke-width="1.5" stroke-linecap="round" opacity=".9"/></svg>`;
 const THRESHER_ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><circle cx="10" cy="12" r="4"/><path d="M10 8v8M6 12h8M17.5 9.5v5"/></svg>';
+const PLAN_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const FENCE_ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5v15M12 5v15M19 5v15M2.5 9.5h19M2.5 15h19"/></svg>';
 const FEEDER_ICON =
@@ -843,6 +857,8 @@ export class GameUi {
   private readonly robbedSeen = new Set<string>();
   /** Sections of the town hall window opened: the working buildings (under «Робітники») and the warehouses. */
   private readonly folds = { work: false, stores: false };
+  /** The parts of the panel at the top of a working building's window folded away, for all of them alike; remembered. */
+  private readonly headFolds = readHeadFolds();
   /**
    * The rectangle being dragged out, and whether it clears the zone (it
    * started on a cell that has it); for road, every cell the drag went over.
@@ -919,6 +935,10 @@ export class GameUi {
       herds: (key, text) => {
         const hall = hallOf(key);
         if (hall) this.game.saveHerds(hall, text);
+      },
+      made: (key, text) => {
+        const hall = hallOf(key);
+        if (hall) this.game.saveMade(hall, text);
       },
       // The last of the player's people died: their country falls into ruins, and they may found a new one.
       fallen: (key, at) => {
@@ -1572,6 +1592,7 @@ export class GameUi {
       folk: this.game.folkOf(hall),
       meals: this.game.mealsOf(hall),
       herds: this.game.herdsOf(hall) ?? null,
+      plans: this.game.plansOf(hall) ?? null,
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),
@@ -3198,12 +3219,20 @@ export class GameUi {
       if (threshers.length || have(GRAIN)) chips.push(chip(ITEM_LOOKS[GRAIN].color, ITEM_LOOKS[GRAIN].icon, 'Зерна є', have(GRAIN)));
       if (threshers.length || have(STRAW)) chips.push(chip(STRAW_COLOR, STRAW_ICON, 'Соломи є', have(STRAW)));
       if (threshers.length && !bakingOvens(threshers).length) alerts.push([PASTURE_COLOR, THRESHER_ICON, 'Молотарка ще будується.']);
-      if (!fieldsHere.length && !cells.length && mine) alerts.push([FIELD_COLOR, FIELD_ICON, 'Грядок немає: натисніть «Робоча зона» і позначте їх. А тварин тримають на пасовищі: воно в «Будувати».']);
+      if (!fieldsHere.length && !cells.length && mine) alerts.push([FIELD_COLOR, FIELD_ICON, 'Грядок немає: натисніть «Вскопати» і позначте їх. А тварин тримають на пасовищі: воно в «Будувати».']);
       if (cells.length) herd = this.herdRows(hall, b, town, mine, chip, cells, have);
     }
-    if (full && tied) alerts.push([STORE_COLOR, STORE_ICON, 'Робота стоїть: на прив\'язаному складі немає місця. Розширте його або прив\'яжіть ще один.']);
+    const plan = this.planRows(hall, b, town, mine, grid);
+    const done = this.planDone(hall, b, town, grid);
+    // With all of its plan made it waits for the next day, not for room.
+    if (done) rows.push(`<div class="place-row"><span class="job-icon" style="--job:#4f9e40" aria-hidden="true">${PLAN_ICON}</span><div class="place-text"><span>${done}</span></div></div>`);
+    else if (full && tied) alerts.push([STORE_COLOR, STORE_ICON, 'Робота стоїть: на прив\'язаному складі немає місця. Розширте його або прив\'яжіть ще один.']);
     else if (full) alerts.push([JOB_COLORS[TRANSPORT], TRUCK_ICON, 'Робота стоїть: біля будівлі немає місця. Потрібні транспортувальники.']);
-    if (chips.length) rows.push(`<div class="store-head"><div class="store-goods">${chips.join('')}</div></div>`);
+    const goods = chips.length
+      ? `<div class="head-part"><button type="button" class="head-fold" data-act="fold-goods" aria-expanded="${!this.headFolds.goods}"><span class="head-name">Що є</span>${FOLD_ICON}</button>` +
+        `${this.headFolds.goods ? '' : `<div class="store-goods">${chips.join('')}</div>`}</div>`
+      : '';
+    if (goods || plan) rows.unshift(`<div class="store-head">${goods}${plan}</div>`);
     rows.push(this.slotsRow(hall, b, town, mine));
     for (const [color, icon, text] of alerts)
       rows.push(`<div class="place-row alert"><span class="job-icon" style="--job:${color}" aria-hidden="true">${icon}</span><div class="place-text"><span>${text}</span></div></div>`);
@@ -3218,13 +3247,143 @@ export class GameUi {
       if (b.kind === 'mill' || b.kind === 'bakery') buttons.push('<button type="button" class="button secondary place-action" data-act="bind-in">Звідки брати</button>');
     }
     if (b.kind === 'farm') {
-      if (mine) buttons.push('<button type="button" class="button primary place-action" data-act="fields">Робоча зона</button>');
+      if (mine) buttons.push('<button type="button" class="button primary place-action" data-act="fields">Вскопати</button>');
       if (mine) buttons.push(`<button type="button" class="button secondary place-action" data-act="sow"${tilled ? '' : ' disabled'}>Засіяти</button>`);
     }
     if (mine && this.doorMoves(b)) buttons.push('<button type="button" class="button secondary place-action" data-act="door">Вхід</button>');
     if (mine && this.game.windowsReady && b.kind !== 'port') buttons.push('<button type="button" class="button secondary place-action" data-act="windows">Вікна</button>');
     if (buttons.length) rows.push(`<div class="place-actions store-actions">${buttons.join('')}</div>`);
     return rows;
+  }
+
+  /** The things a working building can make as it is now: a sawmill logs of the trees round it, a farm what its beds, threshers and animals give; and whatever its plan names. */
+  private planKinds(hall: Hall, b: Building, town: Town | null, grid: ZoneGrid): number[] {
+    const kinds = new Set<number>(this.game.plansOf(hall)?.plans.get(b.anchor)?.max.keys());
+    if (b.kind === 'sawmill') for (const wood of town?.woodsRound(b.anchor) ?? []) kinds.add(wood);
+    else if (b.kind === 'farm') {
+      const crops = town?.cropState;
+      for (const i of fieldsOf(grid, b.anchor, this.fieldTies(hall))) {
+        if (grid[i] === FIELD_SOWN) kinds.add(crops?.potato[i] ? POTATO : WHEAT);
+        if (grid[i] === FIELD_TO_SOW || grid[i] === FIELD_SOWN) kinds.add(crops?.next[i] ? POTATO : WHEAT);
+      }
+      if (this.ovensOf(hall, b).length) kinds.add(GRAIN);
+      const pen = this.game.herdsOf(hall)?.plans.get(b.anchor);
+      if (pen && isMeatAnimal(pen.species)) kinds.add(MEAT);
+    } else for (const kind of productsOf(b.kind)) kinds.add(kind);
+    return KNOWN_ITEMS.filter((kind) => kinds.has(kind));
+  }
+
+  /** What a working building made of a kind in its plan's day or week. */
+  private madeHere(hall: Hall, b: Building, town: Town | null, kind: number, week: boolean): number {
+    const tally = town?.tally ?? this.game.plansOf(hall)?.made;
+    return tally ? madeBy(tally, dayAt(hall.col, this.game.now() / 1000), b.anchor, kind, week) : 0;
+  }
+
+  /**
+   * The production plan in the panel at the top of a working building's
+   * window (see plans.ts): for each thing it can make the most it is to make
+   * in a day or a week of the game, how many it made and how many are left.
+   * A tap on «План на день» makes it one for a week, and back.
+   */
+  private planRows(hall: Hall, b: Building, town: Town | null, mine: boolean, grid: ZoneGrid): string {
+    const plans = this.game.plansOf(hall);
+    if (!plans) return '';
+    const plan = plans.plans.get(b.anchor);
+    const kinds = this.planKinds(hall, b, town, grid);
+    if (!kinds.length || (!mine && !plan?.max.size)) return '';
+    const week = plan?.week ?? false;
+    const name = `План на ${week ? 'тиждень' : 'день'}`;
+    const minutes = Math.ceil(leftOfPeriod(hall.col, this.game.now() / 1000, week) / 60);
+    const left = `${minutes >= 60 ? `${Math.floor(minutes / 60)} год ` : ''}${minutes % 60} хв`;
+    const title = `День гри триває ${DAY / 3600} години, тиждень ${(DAY * 7) / 3600} годин. ${week ? 'Натисніть, щоб планувати на день' : 'Натисніть, щоб планувати на тиждень'}`;
+    const rows = kinds.map((kind) => {
+      const max = plan?.max.get(kind);
+      const made = this.madeHere(hall, b, town, kind, week);
+      const thing = ITEM_TITLES[kind];
+      const met = max !== undefined && made >= max;
+      const amount = mine
+        ? `<button type="button" class="button secondary plan-step" data-act="plan-minus-${kind}"${max === undefined ? ' disabled' : ''} aria-label="${thing}: менше">−</button>` +
+          `<input class="plan-max" data-plan="${kind}" type="text" inputmode="numeric" maxlength="4" autocomplete="off" value="${max ?? ''}" placeholder="∞" title="Порожньо: без обмеження. 0: не виробляти" aria-label="${thing}: найбільше за ${week ? 'тиждень' : 'день'}" />` +
+          `<button type="button" class="button secondary plan-step" data-act="plan-plus-${kind}" aria-label="${thing}: більше">+</button>`
+        : `<b class="plan-max">${max ?? '∞'}</b>`;
+      return (
+        `<div class="plan-row${met ? ' met' : ''}" style="--job:${ITEM_LOOKS[kind].color}"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>` +
+        `<span class="plan-name">${thing}</span><span class="plan-amount">${amount}</span>` +
+        `<span class="plan-count"><b>${made}</b><small>зроблено</small></span>` +
+        `<span class="plan-count"><b>${max === undefined ? '∞' : Math.max(0, max - made)}</b><small>лишилось</small></span></div>`
+      );
+    });
+    return (
+      `<div class="head-part plan"><div class="plan-head">${mine ? `<button type="button" class="plan-period" data-act="plan-period" title="${title}">${name}<span aria-hidden="true">⇄</span></button>` : `<span class="plan-period">${name}</span>`}` +
+      `<button type="button" class="head-fold" data-act="fold-plan" aria-expanded="${!this.headFolds.plan}" aria-label="План: ${this.headFolds.plan ? 'розкрити' : 'скрити'}"><span class="plan-left">ще ${left}</span>${FOLD_ICON}</button></div>` +
+      `${this.headFolds.plan ? '' : rows.join('')}</div>`
+    );
+  }
+
+  /** What to say of a working building that made all it is to for now; '' while there is more to make. */
+  private planDone(hall: Hall, b: Building, town: Town | null, grid: ZoneGrid): string {
+    const plan = this.game.plansOf(hall)?.plans.get(b.anchor);
+    if (!plan?.max.size) return '';
+    for (const kind of this.planKinds(hall, b, town, grid)) {
+      const max = plan.max.get(kind);
+      if (max === undefined) return '';
+      const left = max - this.madeHere(hall, b, town, kind, plan.week);
+      if (left > 0 && left >= (kind === MEAT ? this.meatOf(hall, b) : 1)) return '';
+    }
+    if ([...plan.max.values()].every((n) => n === 0)) return 'У плані всюди 0, тому тут нічого не виробляють.';
+    return `План на ${plan.week ? 'тиждень' : 'день'} виконано. Далі виробляють з початку нового ${plan.week ? 'тижня' : 'дня'}.`;
+  }
+
+  /** How much meat one animal of a farm's pasture gives: its plan goes by whole animals. */
+  private meatOf(hall: Hall, b: Building): number {
+    const species = this.game.herdsOf(hall)?.plans.get(b.anchor)?.species;
+    return (species && SPECIES[species].meat) || 1;
+  }
+
+  /** Stores a changed production plan of one of the player's buildings. */
+  private setPlan(hall: Hall, b: Building, change: (max: Map<number, number>, week: boolean) => boolean | void): void {
+    const old = this.game.plansOf(hall)?.plans.get(b.anchor);
+    const max = new Map(old?.max);
+    const week = change(max, old?.week ?? false) ?? old?.week ?? false;
+    const plan: Plan = { week, max };
+    this.game.setPlan(hall, b.anchor, plan).catch((error) => {
+      console.error(error);
+      this.toast('Сервер не зберіг план. Спробуйте ще раз.', true);
+      this.showPlace();
+    });
+  }
+
+  /** A tap on a production plan: «День» or «Тиждень», − or +. Below 0 there is no limit again. */
+  private planAction(hall: Hall, b: Building, act: string): void {
+    if (act === 'plan-period') this.setPlan(hall, b, (_, week) => !week);
+    const m = /^plan-(minus|plus)-(\d+)$/.exec(act);
+    if (m) {
+      const kind = Number(m[2]);
+      const step = kind === MEAT ? this.meatOf(hall, b) : 1;
+      this.setPlan(hall, b, (max) => {
+        const now = max.get(kind);
+        if (m[1] === 'plus') max.set(kind, Math.min(PLAN_MOST, (now ?? 0) + step));
+        else if (now) max.set(kind, Math.max(0, now - step));
+        else max.delete(kind);
+      });
+    }
+    this.slideUntil = 0;
+    this.showPlace();
+  }
+
+  /** A number typed into a production plan: none for no limit. */
+  private planTyped(hall: Hall, b: Building, input: HTMLInputElement): void {
+    const kind = Number(input.dataset.plan);
+    const text = input.value.replace(/\D/g, '');
+    // Meat to the whole animal.
+    const step = kind === MEAT ? this.meatOf(hall, b) : 1;
+    this.setPlan(hall, b, (max) => {
+      if (text) max.set(kind, Math.min(PLAN_MOST, Math.ceil(Number(text) / step) * step));
+      else max.delete(kind);
+    });
+    // Shown a moment later: the tap that ended the typing may be on a button that a redrawn window would take away.
+    this.slideUntil = performance.now() + 300;
+    window.setTimeout(() => this.showPlace(), 320);
   }
 
   /** The part of a farm's window about its pasture: which animals it keeps, how they are, and what is wrong there. */
@@ -3571,6 +3730,13 @@ export class GameUi {
       for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
         button.addEventListener('click', () => this.placeAction(hall, b, button.dataset.act ?? ''));
       }
+      for (const input of body.querySelectorAll<HTMLInputElement>('input[data-plan]')) {
+        input.addEventListener('focus', () => input.select());
+        input.addEventListener('change', () => this.planTyped(hall, b, input));
+        input.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter') input.blur();
+        });
+      }
     });
   }
 
@@ -3582,6 +3748,9 @@ export class GameUi {
   private setPlaceBody(className: string, html: string, bind?: (body: HTMLElement) => void): void {
     if (performance.now() < this.slideUntil) return;
     const body = this.placeBody;
+    // Nor while a number is typed into a plan.
+    const typing = document.activeElement;
+    if (this.placeShown && typing instanceof HTMLInputElement && typing.dataset.plan && body.contains(typing)) return;
     const key = `${this.placeShown?.key}/${this.placeShown?.anchor}|${className}|${html}`;
     if (body.dataset.html === key) return;
     body.dataset.html = key;
@@ -4093,6 +4262,22 @@ export class GameUi {
 
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
+    if (act.startsWith('plan-')) {
+      this.planAction(hall, b, act);
+      return;
+    }
+    if (act === 'fold-goods' || act === 'fold-plan') {
+      const part = act === 'fold-goods' ? 'goods' : 'plan';
+      this.headFolds[part] = !this.headFolds[part];
+      try {
+        localStorage.setItem(HEAD_FOLDS_KEY, JSON.stringify(this.headFolds));
+      } catch {
+        // Not remembered, then.
+      }
+      this.slideUntil = 0;
+      this.showPlace();
+      return;
+    }
     if (act.startsWith('floor-')) {
       // Into that storey: the roofs come off to show it.
       // Into that storey: the roofs come off and the window closes, to show it on the map.
@@ -4858,7 +5043,7 @@ export class GameUi {
       else text = `Тут ${SHOP_NAMES[shop].acc} не вміститься: потрібна вільна рівна земля своєї країни, без доріг і будинків.`;
     } else if (this.zoneMode === FIELD_MODE) {
       text = this.game.fieldsReady
-        ? 'Робоча зона ферми це її грядки: проведіть по вільній рівній землі будь-де у своїй країні. Поле прив’язується до цієї ферми, лінія від ферми веде до нього. Почніть на полі, щоб стерти.'
+        ? 'Вскопати грядки: проведіть по вільній рівній землі будь-де у своїй країні. Поле прив’язується до цієї ферми, лінія від ферми веде до нього. Почніть на полі, щоб стерти.'
         : `Поле ферми: проведіть по вільній землі поруч із фермою (до ${FIELD_REACH} клітинок від неї). Почніть на полі, щоб стерти.`;
     } else if (this.zoneMode) {
       text = `${ZONE_NAMES[this.zoneMode as 1 | 2]} зона: проведіть по своїй землі, щоб позначити клітинки. Почніть на позначеній, щоб стерти.`;
@@ -5035,14 +5220,16 @@ export class GameUi {
       // A dot a worker, as far as they fit.
       for (let k = 0; k < Math.min(6, Math.max(post.want, post.workers)); k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : 'waiting'}"></span>`;
       const full = town?.yardFull(post.anchor);
-      const b = post.kind === 'bakery' ? this.buildingOf(hall, post.anchor) : null;
+      const b0 = this.buildingOf(hall, post.anchor);
+      const b = post.kind === 'bakery' ? b0 : null;
       const idle = post.kind === 'sawmill' ? !!hall && !markedZone(post, this.fieldTies(hall)).length : !!b && !bakingOvens(this.ovensOf(hall, b)).length;
+      const planned = grid && b0 ? this.planDone(hall, b0, town ?? null, grid) : '';
       const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
       const what = shop === 'mill' ? 'борошна' : shop === 'bakery' ? 'спеченого' : shop === 'port' ? 'риби' : post.kind === 'farm' ? 'снопів' : 'колод';
       work.push(
         `<button type="button" class="post" data-anchor="${post.anchor}" style="--job:${JOB_COLORS[WORKERS]}">` +
           `<span class="job-icon" aria-hidden="true">${icon}</span>` +
-          `<span class="post-name">${name}${idle ? `<small>${post.kind === 'bakery' ? 'поставте піч' : 'позначте робочу зону'}</small>` : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
+          `<span class="post-name">${name}${idle ? `<small>${post.kind === 'bakery' ? 'поставте піч' : 'позначте робочу зону'}</small>` : planned ? '<small>план виконано</small>' : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
           `<span class="post-dots" aria-hidden="true">${dots}</span>` +
           `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers < post.want ? `${post.workers}/${post.want}` : post.workers}</span></button>`,
       );

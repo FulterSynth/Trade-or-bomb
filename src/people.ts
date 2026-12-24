@@ -77,6 +77,7 @@ import {
   toKill,
   wantsFeed,
 } from './animals';
+import { copyTally, countMade, dayAt, decodeTally, encodeTally, noTally, type Plan, planLeft, type Tally } from './plans';
 import { accepts, amountOn, decodeItems, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
@@ -692,6 +693,8 @@ export interface TownData {
   stores?: StoreData | null;
   /** The country's animals (see animals.ts): what its player chose for each pen, and what the pens hold as stored; undefined where the server keeps none (nobody herds then). */
   herds?: { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } | null;
+  /** How much its working buildings are to make at most, and what they made as stored (see plans.ts); undefined where the server keeps none (nothing is counted then). */
+  plans?: { plans: ReadonlyMap<number, Plan>; made: Tally | null } | null;
   /** What the player marked to gather on each cell (see gather.ts), if anything. */
   gather?: GatherGrid | null;
   /** Things lying in the ruins of the player's countries that died out, where the hall's people reach them (see salvage.ts), if any. */
@@ -734,6 +737,8 @@ export interface TownHooks {
   onGrove?: (grove: string) => void;
   /** What the pens hold, and which wild animals were caught, in the database's form (see animals.ts). */
   onHerds?: (herds: string) => void;
+  /** What the working buildings made, in the database's form (see plans.ts). */
+  onMade?: (made: string) => void;
   /** Children were born (or the founders came), in the database's form (see folk.ts): stored at once. */
   onFolk?: (folk: string) => void;
   /** People ate: until when everyone is full, in the database's form (see encodeMeals): stored at once. */
@@ -772,6 +777,8 @@ export interface TownState {
   founded: number | null;
   /** What the pens hold (see animals.ts), in the database's form. */
   herds?: string;
+  /** What the working buildings made (see plans.ts), in the database's form. */
+  made?: string;
   /** Per person: x, y, the way they face (dx, dy), job, job given, what they carry, the building they are in (or NOWHERE), the workplace whose slot they fill, their number, the animal with them, how much more it carries, the wild one they lead and the pen it is of (pages from before people were born and died kept them in order instead). */
   people: number[][];
   /** Work under way on the ground: share done by site. */
@@ -949,6 +956,11 @@ export class Town {
   private pensAt = 0;
   private herdsDirty = false;
   private herdsReported = 0;
+  /** What the working buildings made, as it is here (see plans.ts); the database's as last taken up; and when it was last stored, and whether it changed since. */
+  private made: Tally = noTally();
+  private madeTaken: Tally | null | undefined = undefined;
+  private madeDirty = false;
+  private madeReported = 0;
   /** The wild herds within the hall's reach (by cell of it), worked out for the land of `wildVersion`. */
   private wildHerds: { herd: Herd; g: number }[] = [];
   private wildVersion = -1;
@@ -1111,6 +1123,7 @@ export class Town {
     this.takeCrops();
     this.takeGrove();
     this.takeHerds();
+    this.takeMade();
     if (data.loot !== this.lootSeen) {
       this.lootSeen = data.loot;
       this.loot = data.loot ? copyLoot(data.loot) : null;
@@ -2742,6 +2755,7 @@ export class Town {
       ruins: this.data.ruins === true,
       night: this.awayNight(),
       herds: this.awayHerds(),
+      plans: this.awayPlans(),
     };
   }
 
@@ -2763,6 +2777,11 @@ export class Town {
         .map(({ herd, g }) => ({ herd, g })),
       land: this.homeLand,
     };
+  }
+
+  /** The production plans, for the time away reckoning (undefined where nothing is counted). */
+  private awayPlans(): Away['plans'] {
+    return this.data.plans ? { col: this.hall.col, plans: [...this.data.plans.plans], made: copyTally(this.made) } : undefined;
   }
 
   /** When people sleep, for the time away reckoning (null: never). */
@@ -2847,6 +2866,7 @@ export class Town {
         ruins: this.data.ruins === true,
         night: this.awayNight(),
         herds: this.awayHerds(),
+        plans: this.awayPlans(),
       },
       seconds,
     );
@@ -2884,7 +2904,7 @@ export class Town {
       this.folkDue = -Infinity;
       this.feedDue = -Infinity;
     }
-    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug && !changed.herds) {
+    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug && !changed.herds && !changed.made) {
       // Only children born (or settlers come): stored by themselves.
       if (changed.folk && after.folk) this.hooks.onFolk?.(encodeFolk(after.folk));
       if (changed.meals && after.folk?.fed) this.hooks.onMeals?.(encodeMeals(after.folk));
@@ -2896,6 +2916,11 @@ export class Town {
       this.grove = after.grove;
       this.groveDirty = false;
       this.listGrove();
+    }
+    if (changed.made && after.made) {
+      // Stored with the rest of the catching up.
+      this.made = after.made;
+      this.madeDirty = false;
     }
     if (changed.herds && after.herds) {
       // Stored with the rest of the catching up; a pen whose plan the player changed meanwhile fits itself to it.
@@ -3011,6 +3036,13 @@ export class Town {
       this.herdsDirty = false;
       this.herdsReported = this.clock;
       this.hooks.onHerds?.(encodeHerds(this.herds, this.nowSec * 1000));
+    }
+    if (this.madeDirty && this.data.plans && this.clock - this.madeReported >= CROPS_EVERY) {
+      this.madeDirty = false;
+      this.madeReported = this.clock;
+      // Of buildings no longer there nothing is kept.
+      for (const anchor of this.made.made.keys()) if (!this.building(anchor)) this.made.made.delete(anchor);
+      this.hooks.onMade?.(encodeTally(this.made));
     }
     if (this.clock - this.clockAt >= CLOCK_EVERY) {
       this.clockAt = this.clock;
@@ -3376,6 +3408,7 @@ export class Town {
       founded: this.data.founded,
       people: this.people.map((p) => [r(p.x), r(p.y), r(p.dx), r(p.dy), p.job, p.want, p.load, p.doing.kind === 'inside' ? p.doing.building : NOWHERE, p.farm, p.id, p.beast, p.more, p.lead, p.pen]),
       ...(this.herdsOn ? { herds: encodeHerds(this.herds, this.nowSec * 1000) } : {}),
+      ...(this.data.plans ? { made: encodeTally(this.made) } : {}),
       sites: [...this.sites].filter(([, site]) => site.progress > 0).map(([key, site]) => [key, r(site.progress)]),
       items: encodeItems(this.stock.items),
       crops: encodeCrops(this.crops, this.data.zones),
@@ -3491,6 +3524,11 @@ export class Town {
           this.cropsDirty = true;
         }
       }
+    }
+    const made = saved.made && this.data.plans ? decodeTally(saved.made) : null;
+    if (made) {
+      this.made = made;
+      this.madeDirty = true;
     }
     const herds = saved.herds && this.herdsOn ? decodeHerds(saved.herds) : null;
     if (herds) {
@@ -3844,8 +3882,8 @@ export class Town {
         if (this.clock >= d.until) this.think(p);
         break;
       case 'chop': {
-        if (!this.fellable(d.cell) || this.chops.get(d.cell) !== p.id) {
-          // Felled already (or let go): on to the next.
+        if (!this.fellable(d.cell) || this.chops.get(d.cell) !== p.id || this.planMet(p, this.logAt(d.cell))) {
+          // Felled already (or let go, or no more such logs are planned): on to the next.
           if (this.chops.get(d.cell) === p.id) this.chops.delete(d.cell);
           this.think(p);
           break;
@@ -3912,7 +3950,7 @@ export class Town {
         break;
       }
       case 'harvest':
-        if (this.crops.units[d.cell] <= 0 || this.harvests.get(d.cell) !== p.id) {
+        if (this.crops.units[d.cell] <= 0 || this.harvests.get(d.cell) !== p.id || this.planMet(p, cutAt(this.crops, d.cell))) {
           if (this.harvests.get(d.cell) === p.id) this.harvests.delete(d.cell);
           this.think(p);
         } else if (this.clock >= d.until) this.cut(p, d.cell);
@@ -4035,6 +4073,7 @@ export class Town {
     // A grown tree the foresters planted (no wild one left there) gives its sapling back: one of its wood is planted where it stood.
     const planted = this.treesAt(cell) <= 0 && this.ripeTree(cell);
     const wood = this.logAt(cell);
+    if (this.postOf(p)?.kind === 'sawmill') this.countMade(p.farm, wood);
     this.chops.delete(cell);
     this.chopDone.delete(cell);
     if (planted) {
@@ -4559,7 +4598,10 @@ export class Town {
       case 'stay':
         p.speed = 0;
         // In a mill or a bakery: what they brought is ground or baked while they stay, and they carry out what it makes.
-        if (then.make && p.load === then.use) p.load = then.make;
+        if (then.make && p.load === then.use && !this.planMet(p, then.make)) {
+          p.load = then.make;
+          this.countMade(then.building, then.make);
+        }
         if (then.act) this.actInPen(p, then.building, then.act);
         p.doing = { kind: 'inside', building: then.building, until: this.clock + then.stay };
         if (then.building === HALL && p.want !== p.job) this.change(p);
@@ -4863,7 +4905,7 @@ export class Town {
   private bakeNext(p: Person, d: { building: number; until: number }): boolean {
     const b = p.load && p.oven < 0 && p.job === WORKERS && p.farm === d.building ? this.building(d.building) : null;
     const make = b?.kind === 'bakery' ? madeOf('bakery', p.load) : b?.kind === 'farm' && p.aim === 'thresh' && p.load === WHEAT ? GRAIN : 0;
-    if (!b || !make || !bakingOvens(this.ovens(b)).length) return false;
+    if (!b || !make || !bakingOvens(this.ovens(b)).length || this.planMet(p, make)) return false;
     const oven = this.freeOven(p, b);
     if (!oven) {
       d.until = this.clock + 0.5 + this.rand() * 0.5;
@@ -5661,12 +5703,14 @@ export class Town {
 
   /** Off to the nearest ripe cell of a farm's fields that nobody is cutting; false when there is none. */
   private harvest(p: Person, farm: Building): boolean {
+    const open = this.openPlans(p, farm);
     let best = -1;
     let bestD = Infinity;
     for (const i of this.fields.get(farm.anchor) ?? []) {
       if (this.crops.units[i] <= 0 || this.skipping(i)) continue;
       const by = this.harvests.get(i);
       if (by !== undefined && by !== p.id) continue;
+      if (!open(cutAt(this.crops, i))) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - p.x, my - p.y);
       if (d < bestD) {
@@ -5706,6 +5750,7 @@ export class Town {
     this.harvests.delete(cell);
     const units = this.crops.units[cell];
     p.load = cutAt(this.crops, cell);
+    if (p.load !== SEED && p.farm >= 0) this.countMade(p.farm, p.load);
     const left = Math.max(0, units - 1);
     this.crops.units[cell] = left;
     this.cropsDirty = true;
@@ -5789,7 +5834,8 @@ export class Town {
     const fits = WOODS.filter((wood) => this.stock.yardOf(mill, wood, this.blockFn) >= 0);
     const room = fits.length > 0;
     const tied = this.stock.needFrom(mill) !== null;
-    const tree = this.pickTree(p, mill, tied ? (i) => fits.includes(this.logAt(i)) : room ? undefined : (i) => this.stock.inYard(mill, i));
+    const open = this.openPlans(p, mill);
+    const tree = this.pickTree(p, mill, (i) => open(this.logAt(i)) && (tied ? fits.includes(this.logAt(i)) : room || this.stock.inYard(mill, i)));
     if (tree >= 0) {
       this.chops.set(tree, p.id);
       // The place by the sawmill for this log is held from now on, so two workers never count on the same one.
@@ -5832,12 +5878,13 @@ export class Town {
    * work in the building, with a rest at home now and then.
    */
   private shopWork(p: Person, shop: Building, kind: Workshop): void {
+    const open = this.openPlans(p, shop);
     const input = WORKSHOP_INPUT[kind];
     if (!input) {
       const output = WORKSHOP_OUTPUT[kind];
       const yard = this.stock.yardOf(shop, output, this.blockFn);
       // A port: out along the deck to the hut, and fishing there; the place on the shore for the catch is held from the start.
-      if (yard >= 0 && !p.load) {
+      if (yard >= 0 && !p.load && open(output)) {
         this.holdFor(p, yard, output);
         if (this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: CATCH_FISH, use: 0, make: output })) return;
         this.unholdFor(p);
@@ -5863,6 +5910,7 @@ export class Town {
       for (const [inKind, outKind] of WORKSHOP_RECIPES[kind]) {
         // Potatoes the farms have yet to plant are not baked.
         if (inKind === POTATO && this.stock.freeCount(POTATO) <= this.potatoesKept()) continue;
+        if (!open(outKind)) continue;
         const cell = this.stock.freeNear(p.x, p.y, inKind, (i) => this.skipping(i) || !this.stock.fromInput(shop, i));
         if (cell < 0) continue;
         const room = this.stock.yardOf(shop, outKind, this.blockFn);
@@ -5917,13 +5965,93 @@ export class Town {
   private craftWith(p: Person): boolean {
     const shop = p.farm >= 0 ? this.building(p.farm) : null;
     // A farm's worker takes the sheaf they fetched for that to the thresher.
-    if (shop?.kind === 'farm' && p.aim === 'thresh' && p.load === WHEAT && bakingOvens(this.ovens(shop)).length)
+    if (shop?.kind === 'farm' && p.aim === 'thresh' && p.load === WHEAT && bakingOvens(this.ovens(shop)).length && !this.planMet(p, GRAIN))
       return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: THRESH, use: WHEAT, make: GRAIN });
     if (!shop || !isWorkshop(shop.kind)) return false;
     const make = madeOf(shop.kind, p.load);
-    if (!make || (shop.kind === 'bakery' && !bakingOvens(this.ovens(shop)).length)) return false;
+    if (!make || this.planMet(p, make) || (shop.kind === 'bakery' && !bakingOvens(this.ovens(shop)).length)) return false;
     const stay = shop.kind === 'mill' ? (p.load === GRAIN ? GRIND_GRAIN : GRIND_WHEAT) : BAKE_BREAD;
     return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay, use: p.load, make });
+  }
+
+  // Production plans (see plans.ts)
+
+  /** Takes up what the database has of what was made: once for whoever runs the country, as it changes for everyone else. */
+  private takeMade(): void {
+    const made = this.data.plans?.made;
+    if (made === undefined || made === this.madeTaken) return;
+    if (this.owner && this.madeTaken !== undefined) return;
+    this.madeTaken = made;
+    this.made = made ? copyTally(made) : noTally();
+  }
+
+  /** Which day it is in the country. */
+  private get day(): number {
+    return dayAt(this.hall.col, this.nowSec);
+  }
+
+  /** What the working buildings made (only to look at). */
+  get tally(): Tally {
+    return this.made;
+  }
+
+  private countMade(anchor: number, kind: number, n = 1): void {
+    if (!this.data.plans) return;
+    countMade(this.made, this.day, anchor, kind, n);
+    this.madeDirty = true;
+  }
+
+  /** How many more things of `kind` a building is to make, by what it made already (Infinity: as many as it can). */
+  private planned(anchor: number, kind: number): number {
+    const plan = this.data.plans?.plans.get(anchor);
+    return plan ? planLeft(plan, this.made, this.day, anchor, kind) : Infinity;
+  }
+
+  /** The working building a worker works in, or null. */
+  private postOf(p: Person): Building | null {
+    return p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
+  }
+
+  /** Whether the building a worker works in has made all it is to of a kind: what they are at is left then. */
+  private planMet(p: Person, kind: number): boolean {
+    return p.job === WORKERS && p.farm >= 0 && this.planned(p.farm, kind) <= 0;
+  }
+
+  /** Tells whether one more thing of a kind may be started on by a worker of a building: its plan has room for it besides what the others there are making now. */
+  private openPlans(p: Person, b: Building): (kind: number) => boolean {
+    if (!this.data.plans?.plans.get(b.anchor)?.max.size) return () => true;
+    const going = new Map<number, number>();
+    for (const q of this.people) {
+      const kind = q !== p && q.farm === b.anchor && q.job === WORKERS ? this.making(q, b) : 0;
+      if (kind) going.set(kind, (going.get(kind) ?? 0) + 1);
+    }
+    return (kind) => this.planned(b.anchor, kind) > (going.get(kind) ?? 0);
+  }
+
+  /** What a worker of a building is about to make there, not counted yet; 0 for nothing. */
+  private making(q: Person, b: Building): number {
+    const at = q.doing.kind === 'walk' ? q.doing.then : q.doing;
+    if (b.kind === 'sawmill') return at.kind === 'chop' && this.fellable(at.cell) ? this.logAt(at.cell) : 0;
+    if (b.kind === 'farm') {
+      if (at.kind === 'harvest') return this.crops.units[at.cell] > 0 ? cutAt(this.crops, at.cell) : 0;
+      return q.aim === 'thresh' && (q.load || q.fetch) === WHEAT ? GRAIN : 0;
+    }
+    if (b.kind === 'port') return !q.load && 'make' in at ? (at.make ?? 0) : 0;
+    return isWorkshop(b.kind) ? madeOf(b.kind, q.load || q.fetch) : 0;
+  }
+
+  /** The woods of the trees a sawmill can fell, standing or growing in its work zone. */
+  woodsRound(anchor: number): Set<number> {
+    const out = new Set<number>();
+    const b = this.building(anchor);
+    if (b?.kind !== 'sawmill') return out;
+    for (const i of sawReach(this.data.zones, b, this.data.stores?.fields)) {
+      const [dc, dr] = cellAt(i);
+      for (let k = this.treesAt(i) - 1; k >= 0; k--) out.add(this.woodOf(dc, dr, k));
+      if (this.grove.wood[i]) out.add(WOODS[this.grove.wood[i] - 1]);
+      if (out.size === WOODS.length) break;
+    }
+    return out;
   }
 
   // Animals (see animals.ts)
@@ -6256,6 +6384,7 @@ export class Town {
       if (!plan || !toKill(pen, plan)) return;
       pen.adults--;
       pen.meat += SPECIES[pen.species].meat;
+      this.countMade(anchor, MEAT, SPECIES[pen.species].meat);
     } else if (act === 'meat') {
       if (pen.meat <= 0 || p.load) return;
       pen.meat--;
@@ -6307,7 +6436,7 @@ export class Town {
         this.skipCells.set(from, this.clock + SKIP_SECONDS);
       }
     }
-    if (toKill(pen, plan) && !at('kill') && enter('kill', SLAUGHTER)) return true;
+    if (toKill(pen, plan) && !at('kill') && this.planned(b.anchor, MEAT) >= SPECIES[pen.species].meat && enter('kill', SLAUGHTER)) return true;
     // Nobody hurt goes for a muskox.
     if (pen.species === MUSKOX && healthAt(p.fed, p.wound, this.nowSec) < CAREFUL) return false;
     const led = this.people.filter((q) => q !== p && q.pen === b.anchor && !q.beast && (q.lead || q.doing.kind === 'catch' || (q.doing.kind === 'walk' && q.doing.then.kind === 'catch'))).length;
@@ -6323,7 +6452,7 @@ export class Town {
     const threshers = bakingOvens(this.ovens(farm)).length;
     if (!threshers || this.stock.freeCount(GRAIN) >= THRESHED_MOST || this.stock.freeCount(STRAW) >= THRESHED_MOST) return false;
     const busy = this.people.filter((q) => q !== p && q.farm === farm.anchor && q.job === WORKERS && (q.oven >= 0 || q.aim === 'thresh')).length;
-    if (busy >= threshers * BAKERS_AN_OVEN) return false;
+    if (busy >= threshers * BAKERS_AN_OVEN || !this.openPlans(p, farm)(GRAIN)) return false;
     const yard = this.stock.yardOf(farm, GRAIN, this.blockFn, (i) => !this.skipping(i));
     const from = yard < 0 ? -1 : this.stock.freeNear(p.x, p.y, WHEAT, (i) => this.skipping(i));
     if (from < 0 || !this.claimFor(p, from, WHEAT)) return false;
@@ -6768,6 +6897,8 @@ export interface SimHooks {
   meals?: (hallKey: string, meals: string) => void;
   /** What the player's pens hold, or which wild animals were caught, changed (its database string, see animals.ts encodeHerds). */
   herds?: (hallKey: string, herds: string) => void;
+  /** What the player's working buildings made changed (its database string, see plans.ts encodeTally). */
+  made?: (hallKey: string, made: string) => void;
   /** Nobody is left in a hall's country: it fell when its last person died, at `at` (server seconds; see ruins.ts). */
   fallen?: (hallKey: string, at: number) => void;
   /** Things were moved about. */
@@ -6833,6 +6964,7 @@ export class Sim {
           onFolk: (folk) => hooks.folk?.(hall.key, folk),
           onMeals: (meals) => hooks.meals?.(hall.key, meals),
           onHerds: (herds) => hooks.herds?.(hall.key, herds),
+          onMade: (made) => hooks.made?.(hall.key, made),
           onFell: (at) => hooks.fallen?.(hall.key, at),
           refresh: () => {
             const now = hooks.data?.(hall.key);
@@ -6892,6 +7024,7 @@ function validState(s: TownState): boolean {
   }
   for (const q of s.sites) if (!Array.isArray(q) || typeof q[0] !== 'string' || !ok(q[1], 0, 1)) return false;
   if (s.herds !== undefined && typeof s.herds !== 'string') return false;
+  if (s.made !== undefined && typeof s.made !== 'string') return false;
   if (s.crops !== undefined && typeof s.crops !== 'string') return false;
   if (s.grove !== undefined && typeof s.grove !== 'string') return false;
   if (
