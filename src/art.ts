@@ -1,6 +1,6 @@
 import { drawFloors, EARTH, type FloorSpot } from './animal-art';
 import { drawOvens, type OvenSpot } from './oven-art';
-import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, TABLE_RADIUS, workBox } from './buildings';
+import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, TABLE_RADIUS, WALL_THICK, workBox } from './buildings';
 import { hexToRgb } from './colors';
 import { CELL_PARTS } from './config';
 import { HEALTH, shownHealth } from './folk';
@@ -1451,13 +1451,16 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
       }
       const wide = w >= d;
       if (bare) {
-        const wall = 0.06 * u;
+        const wall = WALL_THICK * u;
         ctx.fillStyle = st?.wall ?? '#9c4a3a';
         ctx.fillRect(x, y, w, d);
         ctx.fillStyle = st?.floor ?? '#eadbb8';
         ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
         const [ox, oy, ow, oh] = doorRect(x, y, w, d, side, u, wall + 2, -wall - 1, at);
         ctx.fillRect(ox, oy, ow, oh);
+        // Its openings under what stands inside: a feeder by one is whole.
+        ctx.fillStyle = EARTH;
+        for (const gap of f.gaps ?? []) ctx.fillRect(...gapRect(f, gap, x, y, w, d, u, wall + 2, 0.12 * u));
         // Empty inside but for what its player has built there.
         ctx.save();
         ctx.beginPath();
@@ -1465,8 +1468,6 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
         ctx.clip();
         if (f.floors?.length) drawFloors(ctx, f.floors, u, scale);
         ctx.restore();
-        ctx.fillStyle = EARTH;
-        for (const gap of f.gaps ?? []) ctx.fillRect(...gapRect(f, gap, x, y, w, d, u, wall + 2, 0.12 * u));
         if (f.ovens?.length) drawOvens(ctx, f.ovens, u, scale);
         return;
       }
