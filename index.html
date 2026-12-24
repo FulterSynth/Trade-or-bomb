@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
     <title>Trade or Bomb</title>
-    <meta name="game-version" content="08e3014f069d" />
+    <meta name="game-version" content="f20a5968d6d2" />
     <meta name="description" content="Онлайн-стратегія на одній великій мапі Землі." />
     <meta name="theme-color" content="#74c3d5" />
     <link
@@ -14,8 +14,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-DJtSbFWP.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-Cpzo3S_i.css">
+    <script type="module" crossorigin src="./assets/index-BYsmdMMf.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-Cb5R0MUR.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -88,6 +88,14 @@
         </button>
       </div>
     </div>
+
+    <aside class="log" id="log" aria-label="Журнал" hidden>
+      <ol class="log-list" id="log-list" title="Згорнути"></ol>
+      <button type="button" class="log-open" id="log-open" title="Журнал" aria-label="Журнал" hidden>
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l7 2.6v5.2c0 4.4-2.9 7.6-7 9.2-4.1-1.6-7-4.8-7-9.2V6.1z" /></svg>
+        <b hidden></b>
+      </button>
+    </aside>
 
     <p class="hint" id="hint">
       Тягніть мапу, щоб рухатися. Коліщатко або два пальці наближають. Натисніть на клітинку, щоб її обрати.
