@@ -1690,11 +1690,11 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
   }
 }
 
-/** A mill, a bakery or a port on screen: its north-west corner in device pixels, which it is, its cells across and down, and `progress` while it is being built (0–1), or -1 once it stands. */
+/** A mill, a bakery, barracks or a port on screen: its north-west corner in device pixels, which it is, its cells across and down, and `progress` while it is being built (0–1), or -1 once it stands. */
 export interface WorkshopSpot {
   x: number;
   y: number;
-  kind: 'mill' | 'bakery' | 'port';
+  kind: 'mill' | 'bakery' | 'port' | 'barracks';
   w: number;
   h: number;
   /** A port: the side of the shore it is fastened to. */
@@ -1712,11 +1712,18 @@ export interface WorkshopSpot {
   ovens?: OvenSpot[];
 }
 
+/** The old look (of no one material) of a mill, a bakery and barracks: being built, seen from far, the roof and its darker half, the walls, their shaded side, the floor and the door. */
+const SHOP_COLORS: Record<'mill' | 'bakery' | 'barracks', { frame: string; rising: string; far: string; roof: string; dark: string; wall: string; side: string; floor: string; door: string }> = {
+  mill: { frame: '#5f625f', rising: 'rgba(150, 150, 140, 0.6)', far: '#a9a69c', roof: '#8a8a82', dark: '#6f6f68', wall: '#8f8c83', side: '#6d6c66', floor: '#e9e1cf', door: '#4f3a2b' },
+  bakery: { frame: '#7a3a26', rising: 'rgba(184, 92, 64, 0.55)', far: '#c0583a', roof: '#d0654a', dark: '#ae4b33', wall: '#a84a30', side: '#7a3a26', floor: '#efe2c8', door: '#5c3b22' },
+  barracks: { frame: '#5e1c22', rising: 'rgba(140, 45, 50, 0.55)', far: '#8e2a30', roof: '#96303a', dark: '#76222b', wall: '#7f3a35', side: '#5a2523', floor: '#e6d8c2', door: '#43201a' },
+};
+
 /** Cells across and down of a sawmill. */
 const SAWMILL_SIZE_CELLS = 2;
 
 /**
- * Mills, bakeries and piers. Being built, a mill's or a bakery's frame fills
+ * Mills, bakeries, barracks and piers. Being built, a mill's or a bakery's frame fills
  * in as a sawmill's does; standing, see drawAnyWorkshop. With `open` the
  * roof is off: an empty floor.
  */
@@ -1734,7 +1741,7 @@ export function drawWorkshops(
   const u = cell;
   const far = cell < 10 * scale;
   for (const m of shops) {
-    const mill = m.kind === 'mill';
+    const look = SHOP_COLORS[m.kind as keyof typeof SHOP_COLORS];
     const box = workBox(m.w, m.h);
     const x = m.x + box.x * u;
     const y = m.y + box.y * u;
@@ -1747,11 +1754,11 @@ export function drawWorkshops(
     }
     else {
       if (m.progress > 0) {
-        ctx.fillStyle = styleOfMaterial(m.material)?.far ?? (mill ? 'rgba(150, 150, 140, 0.6)' : 'rgba(184, 92, 64, 0.55)');
+        ctx.fillStyle = styleOfMaterial(m.material)?.far ?? look.rising;
         ctx.fillRect(x, y + d * (1 - m.progress), w, d * m.progress);
       }
       ctx.lineWidth = Math.max(scale, 0.05 * u);
-      ctx.strokeStyle = mill ? '#5f625f' : '#7a3a26';
+      ctx.strokeStyle = look.frame;
       ctx.setLineDash([0.1 * u, 0.07 * u]);
       ctx.strokeRect(x, y, w, d);
       ctx.setLineDash([]);
@@ -1766,12 +1773,12 @@ export function drawWorkshops(
 }
 
 /**
- * A mill or a bakery of any size (1 × 1 to 3 × 3), its door on any side: a
- * plain house of its material over its cells, a bakery's with a loaf hung
- * over the door. Nothing stands in it or on it.
+ * A mill, a bakery or barracks of any size (1 × 1 to 3 × 3), the door on any
+ * side: a plain house of its material over its cells, a bakery's with a loaf
+ * hung over the door, a shield over that of barracks. Nothing stands in it or on it.
  */
 function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: number, scale: number, open: boolean): void {
-  const mill = m.kind === 'mill';
+  const look = SHOP_COLORS[m.kind as keyof typeof SHOP_COLORS];
   const far = u < 10 * scale;
   const door = m.door ?? 2;
   const box = workBox(m.w, m.h);
@@ -1783,27 +1790,27 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   // The south side in shadow, under the roof.
   if (st) southWall(ctx, x, y, w, d, st, u);
   else {
-    ctx.fillStyle = mill ? '#6d6c66' : '#7a3a26';
+    ctx.fillStyle = look.side;
     ctx.fillRect(x, y + 0.1 * u, w, d);
   }
   if (far) {
-    ctx.fillStyle = st?.far ?? (mill ? '#a9a69c' : '#c0583a');
+    ctx.fillStyle = st?.far ?? look.far;
     ctx.fillRect(x, y, w, d);
     return;
   }
   if (open) {
     const wall = 0.06 * u;
-    ctx.fillStyle = st?.wall ?? (mill ? '#8f8c83' : '#a84a30');
+    ctx.fillStyle = st?.wall ?? look.wall;
     ctx.fillRect(x, y, w, d);
-    ctx.fillStyle = st?.floor ?? (mill ? '#e9e1cf' : '#efe2c8');
+    ctx.fillStyle = st?.floor ?? look.floor;
     ctx.fillRect(x + wall, y + wall, w - 2 * wall, d - 2 * wall);
   } else if (st) materialRoof(ctx, x, y, w, d, w >= d ? 'x' : 'y', st, u);
   else {
     // A tiled roof, gabled along its length.
     const along = w >= d;
-    ctx.fillStyle = mill ? '#8a8a82' : '#d0654a';
+    ctx.fillStyle = look.roof;
     ctx.fillRect(x, y, w, d);
-    ctx.fillStyle = mill ? '#6f6f68' : '#ae4b33';
+    ctx.fillStyle = look.dark;
     if (along) ctx.fillRect(x, y + d / 2, w, d / 2);
     else ctx.fillRect(x + w / 2, y, w / 2, d);
     ctx.strokeStyle = '#f4efe6';
@@ -1818,31 +1825,47 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   if (open) {
     // The roof off: a way in through the wall, as in a farm, a sawmill or a home.
     const wall = 0.06 * u;
-    ctx.fillStyle = st?.floor ?? (mill ? '#e9e1cf' : '#efe2c8');
+    ctx.fillStyle = st?.floor ?? look.floor;
     ctx.fillRect(...doorRect(x, y, w, d, door, u, wall + 2, -wall - 1, at));
     return;
   }
   const [dx, dy, ww, hh] = doorRect(x, y, w, d, door, u, undefined, undefined, at);
-  ctx.fillStyle = st ? st.wall : mill ? '#4f3a2b' : '#5c3b22';
+  ctx.fillStyle = st ? st.wall : look.door;
   ctx.fillRect(dx, dy, ww, hh);
   ctx.strokeStyle = st ? 'rgba(0, 0, 0, 0.45)' : '#f4efe6';
   ctx.lineWidth = Math.max(1, 0.025 * u);
   ctx.strokeRect(dx, dy, ww, hh);
-  if (!mill) {
-    // A loaf hung over the door.
-    const crust = new Path2D();
-    const cuts = new Path2D();
-    const [ax, ay] = [dx + ww / 2, dy + hh / 2];
-    const lx = door === 1 ? x + w - 0.2 * u : door === 3 ? x + 0.2 * u : ax;
-    const ly = door === 0 ? y + 0.2 * u : door === 2 ? y + d - 0.2 * u : ay;
-    loaf(crust, cuts, lx, ly, door % 2 ? 0 : 1, door % 2 ? 1 : 0, 1.2 * u);
-    ctx.fillStyle = BREAD_LOOK.fill;
-    ctx.strokeStyle = BREAD_LOOK.edge;
-    ctx.fill(crust);
-    ctx.stroke(crust);
-    ctx.strokeStyle = BREAD_LOOK.detail;
-    ctx.stroke(cuts);
+  if (m.kind === 'mill') return;
+  // Over the door: a loaf hung at a bakery, a shield at barracks.
+  const [ax, ay] = [dx + ww / 2, dy + hh / 2];
+  const lx = door === 1 ? x + w - 0.2 * u : door === 3 ? x + 0.2 * u : ax;
+  const ly = door === 0 ? y + 0.2 * u : door === 2 ? y + d - 0.2 * u : ay;
+  if (m.kind === 'barracks') {
+    const r = 0.17 * u;
+    ctx.beginPath();
+    ctx.moveTo(lx, ly - r);
+    ctx.lineTo(lx + 0.85 * r, ly - 0.7 * r);
+    ctx.lineTo(lx + 0.85 * r, ly + 0.1 * r);
+    ctx.quadraticCurveTo(lx + 0.7 * r, ly + 0.8 * r, lx, ly + 1.15 * r);
+    ctx.quadraticCurveTo(lx - 0.7 * r, ly + 0.8 * r, lx - 0.85 * r, ly + 0.1 * r);
+    ctx.lineTo(lx - 0.85 * r, ly - 0.7 * r);
+    ctx.closePath();
+    ctx.fillStyle = '#f4efe6';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, 0.035 * u);
+    ctx.strokeStyle = '#3f1216';
+    ctx.stroke();
+    return;
   }
+  const crust = new Path2D();
+  const cuts = new Path2D();
+  loaf(crust, cuts, lx, ly, door % 2 ? 0 : 1, door % 2 ? 1 : 0, 1.2 * u);
+  ctx.fillStyle = BREAD_LOOK.fill;
+  ctx.strokeStyle = BREAD_LOOK.edge;
+  ctx.fill(crust);
+  ctx.stroke(crust);
+  ctx.strokeStyle = BREAD_LOOK.detail;
+  ctx.stroke(cuts);
 }
 
 /** A port's deck by its material: planks of the old look, of oak, fir or palm, or a quay of stone or sandstone blocks. */

@@ -261,6 +261,32 @@ export const ITEM_OF: Record<number, string> = {
   [WOOD]: 'колод',
 };
 
+/** What was stolen: "вкрав пшеницю", "хотів вкрасти хліб". */
+export const ITEM_ACC: Record<number, string> = {
+  [LOG]: 'дубові колоди',
+  [FIR_LOG]: 'ялинові колоди',
+  [PALM_LOG]: 'пальмові колоди',
+  [SEED]: 'насіння',
+  [WHEAT]: 'пшеницю',
+  [STONE]: 'каміння',
+  [SANDSTONE]: 'пісковик',
+  [ANY_STONE]: 'каміння',
+  [OAK_SAPLING]: 'саджанці дуба',
+  [FIR_SAPLING]: 'саджанці ялини',
+  [PALM_SAPLING]: 'саджанці пальми',
+  [FLOUR]: 'борошно',
+  [BREAD]: 'хліб',
+  [FISH]: 'сиру рибу',
+  [BAKED_FISH]: 'печену рибу',
+  [POTATO]: 'картоплю',
+  [BAKED_POTATO]: 'печену картоплю',
+  [MEAT]: 'сире м\'ясо',
+  [BAKED_MEAT]: 'печене м\'ясо',
+  [GRAIN]: 'зерно',
+  [STRAW]: 'солому',
+  [WOOD]: 'колоди',
+};
+
 /** "1 колода", "3 колоди", "5 колод". */
 export function itemsText(kind: number, n: number): string {
   const name = ITEM_NAMES[kind] ?? ITEM_NAMES[WOOD];

@@ -1,7 +1,8 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
 import { decodeFloors, decodeOvens, encodeOvens, fitted, fittingIn, type Floor, type Oven, readOvens } from './ovens';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
-import { type Unsubscribe, onValue, push, ref, remove, runTransaction, serverTimestamp, set, update } from 'firebase/database';
+import { increment, limitToLast, orderByKey, query, type Unsubscribe, onValue, push, ref, remove, runTransaction, serverTimestamp, set, update } from 'firebase/database';
+import { CHASED, DRIVEN, entryId, type Happening, LOG_KEPT, LOG_SHOWN_MS, type LogEntry, readEntry, STOLEN } from './events';
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
@@ -248,6 +249,10 @@ export class Game {
   tradeReady = false;
   /** False until the server keeps raids (rules without them yet). */
   raidsReady = false;
+  /** Whether the server keeps barracks and the country's log (the rules have features/barracks, take zones up to EXTRA_CHARS' last, and events): until then none can be planned. */
+  barracksReady = false;
+  /** What happened to the player's country lately (see events.ts), the oldest first. */
+  log: readonly LogEntry[] = [];
   /** When this browser last tried to take on or hold each hall (page milliseconds). */
   private hostTried = new Map<string, number>();
   private loaded = { halls: false, countries: false };
@@ -801,12 +806,30 @@ export class Game {
       [`items/${hall.uid}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null,
       [`loot/${thief}/${id}`]: { k: kind, f: hall.key },
       [`raids/${hall.key}/${thief}/t`]: serverTimestamp(),
+      ...this.logged(hall, hall.uid, thief, thief, STOLEN, kind),
     });
   }
 
   /** The robbed country's runner ends a raid: the cell is bare. */
   endRaid(hall: Hall, thief: string): Promise<void> {
     return set(ref(db, `raids/${hall.key}/${thief}`), null);
+  }
+
+  /** The changes that put something in the log of player `uid`: what `who` had to do with a raid of `thief`'s on a hall. One more of the same grows its entry. */
+  private logged(hall: Hall, uid: string, thief: string, who: string, what: Happening, kind: number): Record<string, unknown> {
+    if (!this.barracksReady) return {};
+    const path = `events/${uid}/${entryId(this.raids.get(hall.key)?.get(thief)?.at ?? this.now(), who, what, kind)}`;
+    return { [`${path}/d`]: what, [`${path}/u`]: who, [`${path}/k`]: kind, [`${path}/n`]: increment(1), [`${path}/f`]: hall.key, [`${path}/t`]: serverTimestamp() };
+  }
+
+  /** The robbed country's army drove the thieves off before they took a thing of `kind`: the raid is over, and both players' logs say so. */
+  driveOff(hall: Hall, thief: string, kind: number): Promise<void> {
+    if (!this.runs(hall)) return Promise.reject(new Error('not running'));
+    return update(ref(db), {
+      [`raids/${hall.key}/${thief}`]: null,
+      ...this.logged(hall, hall.uid, thief, thief, DRIVEN, kind),
+      ...this.logged(hall, thief, thief, hall.uid, CHASED, kind),
+    });
   }
 
   /** A thief of a hall's country picked up a thing stolen for them: it goes from what waits. */
@@ -1415,7 +1438,6 @@ export class Game {
     if (!user || !this.me) throw new Error('No country');
     const payload: Jobs = { transport: jobs.transport, build: jobs.build, work: jobs.work };
     if (jobs.steward) payload.steward = 1;
-    if (jobs.army) payload.army = jobs.army;
     await set(ref(db, `countries/${user.uid}/jobs`), payload);
   }
 
@@ -1499,6 +1521,7 @@ export class Game {
       all.raids = null;
       all.loot = null;
     }
+    if (this.barracksReady) all.events = null;
     this.itemsOut.clear();
     this.cropsOut.clear();
     this.groveOut.clear();
@@ -1518,6 +1541,8 @@ export class Game {
     this.raids.clear();
     this.loot.clear();
     this.raidsReady = false;
+    this.barracksReady = false;
+    this.log = [];
     this.hostTried.clear();
     for (const sub of this.liveSubs.values()) sub.off();
     this.liveSubs.clear();
@@ -2015,6 +2040,38 @@ export class Game {
             this.emit();
           }
         },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep barracks and the countries' logs.
+        ref(db, 'features/barracks'),
+        () => {
+          this.barracksReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Barracks are not available:', error);
+          if (this.user === user) {
+            this.barracksReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        query(ref(db, `events/${user.uid}`), orderByKey(), limitToLast(LOG_KEPT + 10)),
+        (snapshot) => {
+          const list: LogEntry[] = [];
+          const old: Record<string, null> = {};
+          const all = Object.entries((snapshot.val() ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1));
+          all.forEach(([id, raw], k) => {
+            const entry = readEntry(id, raw);
+            if (!entry || k < all.length - LOG_KEPT || this.now() - entry.t > 3 * LOG_SHOWN_MS) old[id] = null;
+            else list.push(entry);
+          });
+          this.log = list;
+          if (Object.keys(old).length) update(ref(db, `events/${user.uid}`), old).catch((error) => console.warn(error));
+          this.emit();
+        },
+        (error) => console.warn('The log is not available:', error),
       ),
       onValue(
         ref(db, 'stone'),

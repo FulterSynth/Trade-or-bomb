@@ -15,6 +15,7 @@ import {
 } from './buildings';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
+import { type Alarm, garrisons, GUARD_NEAR, RUN, type Watch, withArmy } from './army';
 import { encodeLive, framesAt, type LiveFrame, type LivePerson, LIVE_DELAY, LIVE_STALE } from './live';
 import {
   clearBed,
@@ -323,6 +324,8 @@ const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', '
 const LEFT_AT_NIGHT = new Set(['build', 'chop', 'mine', 'fellWay', 'buildWay', 'tend']);
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
 export const PERSON_RADIUS = 0.115;
+/** Seconds a thief waits at the robbed cell with nothing set out there before they give it a rest. */
+const THIEF_WAITS = 60;
 /** How close two people come before they step out of each other's way. */
 const PERSONAL_SPACE = 2 * PERSON_RADIUS + 0.03;
 /** How far apart people mean to pass each other, and how far ahead (seconds) they look for whoever they would run into. */
@@ -751,6 +754,8 @@ export interface TownData {
    * too), and how many things the robbed country has set out there for them.
    */
   raid?: { cell: number; waiting: number } | null;
+  /** Who robs this country now, the longest at it first (see army.ts). Kept the same array while nothing about it changes. */
+  alarms?: readonly Alarm[] | null;
   /** The warehouses kept for trade and what each offers (see trade.ts), by their number. Kept the same object while nothing about them changes. */
   trade?: ReadonlyMap<number, readonly Offer[]> | null;
   /** What was agreed with other countries that the country's carriers are to pay for and fetch. Kept the same array while nothing about it changes. */
@@ -982,7 +987,19 @@ export class Town {
   /** The cell of the hall's reach the player's people steal from (-1: none), and how many things wait for them there. */
   private raidCell = -1;
   private raidWaiting = 0;
+  /** When something last waited there, or the first of them came (this town's clock). */
+  private raidSince = 0;
   private raidSeen: TownData['raid'] = undefined;
+  /** Until when the player's people still walk home across the land of the country they robbed, the raid over. */
+  private homeward = -1;
+  /** The soldiers each barracks wants, and the jobs with them among them (see army.ts). */
+  private garrison: ReadonlyMap<number, number> = new Map();
+  private jobs: TownData['jobs'] = null;
+  /** The barracks each soldier belongs to. */
+  private readonly quarters = new Map<number, number>();
+  /** Which soldier is off to guard each robbed cell, by who robs it, and until when a cell none of them could reach is left. */
+  private readonly guards = new Map<string, number>();
+  private readonly guardSkip = new Map<string, number>();
   /** What the country's carriers are to pay for and fetch from others (see TownData.deals), as it stands here; until when each is left alone (it could not be reached); and the ways there, kept till everyone out on them is back. */
   private deals = new Map<string, TownDeal>();
   private dealsSeen: TownData['deals'] = undefined;
@@ -1177,6 +1194,25 @@ export class Town {
     return kind;
   }
 
+  /** What a soldier makes of a raid on this country (see army.ts), by who robs it. */
+  watchOf(id: string): Watch {
+    const p = this.guardOf(id);
+    const alarm = this.data.alarms?.find((a) => a.id === id);
+    if (!p || !alarm) return 'none';
+    const [x, y] = middle(alarm.cell);
+    return (p.x - x) ** 2 + (p.y - y) ** 2 <= GUARD_NEAR ** 2 ? 'there' : 'coming';
+  }
+
+  /** How many cells the nearest person out of doors is from (dc, dr), relative to the hall's centre cell; null with nobody there. */
+  nearestTo(dc: number, dr: number, nowMs: number): number | null {
+    let best: number | null = null;
+    for (const w of this.view(nowMs).walkers) {
+      const d = Math.hypot(w.x - dc, w.y - dr);
+      if (best === null || d < best) best = d;
+    }
+    return best;
+  }
+
   /** How many things of `kind` lie in one of the trade warehouses for those who buy. */
   goodsIn(store: number, kind: number): number {
     return this.stock.inStore(store, kind);
@@ -1236,7 +1272,7 @@ export class Town {
   sync(data: TownData, landVersion: number): void {
     const before = this.data;
     this.data = data;
-    if (data.jobs !== before.jobs || data.staff !== before.staff || data.plans?.plans !== before.plans?.plans) this.unsettled = true;
+    if (data.jobs !== before.jobs || data.alarms !== before.alarms || data.staff !== before.staff || data.plans?.plans !== before.plans?.plans) this.unsettled = true;
     this.stock.mixing = data.mixed === true;
     this.takeItems();
     this.takeCrops();
@@ -1251,12 +1287,14 @@ export class Town {
       this.raidSeen = data.raid;
       const cell = data.raid && data.raid.cell >= 0 && data.raid.cell < REACH_CELLS ? data.raid.cell : -1;
       if (cell !== this.raidCell) {
-        // Thieves walk across the robbed country's land while the raid goes on.
+        // Thieves walk across the robbed country's land while the raid goes on, and for as long as it takes them to get home after it.
+        if (cell < 0) this.homeward = this.clock + 120;
         this.raidCell = cell;
         this.walkStale = true;
         this.version++;
       }
       this.raidWaiting = cell >= 0 ? (data.raid?.waiting ?? 0) : 0;
+      this.raidSince = this.clock;
     }
     const tradeMoved = (data.trade ?? null) !== (before.trade ?? null);
     if (tradeMoved) this.stock.trade = new Map([...(data.trade ?? [])].map(([id, offers]) => [id, goodsFor(offers)]));
@@ -1433,7 +1471,7 @@ export class Town {
     }
     if (!this.walkStale) return;
     this.walkStale = false;
-    const raiding = this.raidCell >= 0;
+    const raiding = this.raidCell >= 0 || this.homeward > this.clock;
     for (const w of BEYOND_CELLS) {
       if (this.outForeign[w] && !raiding) {
         cost[w] = 0;
@@ -3317,6 +3355,11 @@ export class Town {
   /** Brings in the founders as they arrive, has people take on the jobs they are given, and sends workers to the farms that want them. */
   private settle(nowMs: number): void {
     this.nowSec = nowMs / 1000;
+    if (this.homeward >= 0 && this.clock >= this.homeward) {
+      this.homeward = -1;
+      this.walkStale = true;
+      this.version++;
+    }
     const t = this.data.founded === null ? Infinity : (nowMs - this.data.founded) / 1000;
     let added = false;
     // People to be put back where the page left them come once the country's data is in, straight there.
@@ -3348,12 +3391,15 @@ export class Town {
     if (!this.unsettled && this.clock < this.settleAt) return;
     this.unsettled = false;
     this.settleAt = this.clock + 1;
+    this.garrison = garrisons(this.layout, this.data.staff, this.doomedFn);
+    this.jobs = withArmy(this.data.jobs, this.garrison);
     // Only the grown-ups take jobs.
-    const jobs = allJobCounts(this.census().adults, this.data.jobs);
+    const jobs = allJobCounts(this.census().adults, this.jobs);
     this.reckon(nowMs);
     this.crew = this.crewNow(jobs);
     this.assign(this.crew?.jobs ?? jobs);
     this.staffing();
+    this.standGuard();
     for (const p of this.people) {
       if (p.want === p.seen) continue;
       p.seen = p.want;
@@ -3940,6 +3986,72 @@ export class Town {
     this.seatBosses();
   }
 
+  // Soldiers (see army.ts)
+
+  /** The soldier off to guard the cell someone robs, while they are one. */
+  private guardOf(id: string): Person | null {
+    const who = this.guards.get(id);
+    return (who !== undefined && this.people.find((p) => p.id === who && p.job === ARMY)) || null;
+  }
+
+  /** The cell a soldier is called to, or -1. */
+  private calledTo(p: Person): number {
+    if (p.job !== ARMY || !this.guards.size) return -1;
+    for (const a of this.data.alarms ?? []) if (this.guards.get(a.id) === p.id) return a.cell;
+    return -1;
+  }
+
+  /** Says which barracks each soldier belongs to, and sends the nearest free one, awake or not, to each cell being robbed. */
+  private standGuard(): void {
+    const soldiers = this.people.filter((p) => p.job === ARMY);
+    this.quarters.clear();
+    let k = 0;
+    for (const [anchor, n] of this.garrison) for (let j = 0; j < n && k < soldiers.length; j++) this.quarters.set(soldiers[k++].id, anchor);
+    const alarms = this.data.alarms ?? [];
+    const called = new Set<number>();
+    for (const [id, who] of this.guards) {
+      if (alarms.some((a) => a.id === id) && soldiers.some((p) => p.id === who)) called.add(who);
+      else this.guards.delete(id);
+    }
+    for (const a of alarms) {
+      if (this.guards.has(a.id) || (this.guardSkip.get(a.id) ?? 0) > this.clock) continue;
+      const [x, y] = middle(a.cell);
+      let best: Person | null = null;
+      let bestD = Infinity;
+      for (const p of soldiers) {
+        const d = (p.x - x) ** 2 + (p.y - y) ** 2;
+        if (d >= bestD || called.has(p.id)) continue;
+        best = p;
+        bestD = d;
+      }
+      if (!best) continue;
+      called.add(best.id);
+      this.guards.set(a.id, best.id);
+      const d = best.doing;
+      if (d.kind === 'inside') d.until = Math.min(d.until, this.clock + 0.3);
+      else if ((d.kind !== 'walk' || d.goal >= 0) && !best.load) {
+        this.release(best);
+        this.think(best);
+      }
+    }
+  }
+
+  /** A soldier off to the cell they are called to, or standing by it. False when there is no way there: someone else may find one later. */
+  private guardWork(p: Person, cell: number): boolean {
+    const [x, y] = middle(cell);
+    if ((p.x - x) ** 2 + (p.y - y) ** 2 <= GUARD_NEAR ** 2 * 0.8) {
+      this.idle(p, 1);
+      return true;
+    }
+    if (this.goTo(p, cell, { kind: 'idle', stay: 1 })) return true;
+    for (const [id, who] of this.guards) {
+      if (who !== p.id) continue;
+      this.guards.delete(id);
+      this.guardSkip.set(id, this.clock + SKIP_SECONDS);
+    }
+    return false;
+  }
+
   // Demand, supply and bosses (see market.ts)
 
   /** Whether a building's player put a boss in charge of it. */
@@ -3949,7 +4061,7 @@ export class Town {
 
   /** Whether the city has its steward in the town hall, who leads all its buildings with no boss of their own. */
   private get stewarded(): boolean {
-    return allJobCounts(this.census().adults, this.data.jobs)[STEWARD] > 0;
+    return allJobCounts(this.census().adults, this.jobs)[STEWARD] > 0;
   }
 
   /** Whether someone is the boss of the building they are posted to. */
@@ -4052,7 +4164,7 @@ export class Town {
     const ways = this.wayPlanned.some((w) => isWayWork(this.ways[w])) ? 1 : 0;
     const reach = this.marked.length ? this.workable() : null;
     const marks = this.marks && reach ? this.marked.filter((i) => reach[i] && this.gatherable(i, this.marks![i])).length : 0;
-    return choresOf(this.census().adults - allJobCounts(this.census().adults, this.data.jobs)[ARMY], room ? loose : 0, this.deals.size > 0, sites + ways, marks);
+    return choresOf(this.census().adults - allJobCounts(this.census().adults, this.jobs)[ARMY], room ? loose : 0, this.deals.size > 0, sites + ways, marks);
   }
 
   /** Whether there is something to gather on a marked cell. */
@@ -4110,7 +4222,7 @@ export class Town {
 
   /** People the bosses and the steward took on from those with no job, for each job. */
   get bossed(): number[] {
-    const own = allJobCounts(this.census().adults, this.data.jobs);
+    const own = allJobCounts(this.census().adults, this.jobs);
     return own.map((n, job) => (this.crew && job !== UNEMPLOYED ? Math.max(0, this.crew.jobs[job] - n) : 0));
   }
 
@@ -4284,7 +4396,7 @@ export class Town {
 
   /** Whether it is time for a person to sleep at `t` (server seconds; see daytime.ts). */
   private asleep(p: Person, t = this.nowSec): boolean {
-    return this.data.nights === true && t >= upUntil(this.data.founded) && sleepLeft(p.id, hourAt(this.hall.col, t)) > 0;
+    return this.data.nights === true && this.calledTo(p) < 0 && t >= upUntil(this.data.founded) && sleepLeft(p.id, hourAt(this.hall.col, t)) > 0;
   }
 
   /** How many people are asleep in their beds now. */
@@ -4576,7 +4688,8 @@ export class Town {
       const d = q.doing;
       if (d.kind === 'steal' || (d.kind === 'walk' && d.then.kind === 'steal')) going++;
     }
-    if (going >= this.raidWaiting || this.skipping(g)) return false;
+    // One goes as soon as the raid starts, to wait there for the first of them.
+    if (going >= Math.max(1, this.raidWaiting) || this.skipping(g)) return false;
     if (!this.workable()[g]) return false;
     if (this.goTo(p, g, { kind: 'steal', cell: g })) return true;
     this.skipCells.set(g, this.clock + SKIP_SECONDS);
@@ -4589,6 +4702,15 @@ export class Town {
     if (kind) {
       this.raidWaiting--;
       p.load = kind;
+    } else {
+      // Nothing yet: they wait there, but not for good nor through the night.
+      if (this.asleep(p) || this.clock - this.raidSince > THIEF_WAITS) {
+        this.skipCells.set(this.raidCell, this.clock + SKIP_SECONDS);
+        this.think(p);
+        return;
+      }
+      p.doing = { kind: 'steal', cell: this.raidCell, until: this.clock + PICK_UP };
+      return;
     }
     this.think(p);
   }
@@ -4806,6 +4928,7 @@ export class Town {
     const indoors = walk.then.kind === 'stay' || walk.then.kind === 'out' || walk.goal < 0;
     let target = indoors ? INDOOR_PACE : cell >= 0 && this.walkCost[cell] === COST_ROAD ? ROAD_PACE : cell >= 0 && this.treesAtWay(cell) > 0 ? WOOD_PACE : PACE;
     if (p.beast && !indoors) target = PACE * beastPace(p.beast, this.landAt(p.x, p.y), cell >= 0 && this.walkCost[cell] === COST_ROAD, cell >= 0 && this.treesAtWay(cell) > 0);
+    if (!indoors && this.calledTo(p) >= 0) target *= RUN;
     // Easing off over the last few steps, and speeding up gently from a standstill.
     target *= Math.min(1, 0.35 + this.toGo(p, walk) / 0.5);
     // Slower, or waiting, for whoever is in the way (see steer).
@@ -5247,7 +5370,10 @@ export class Town {
         break;
       case 'steal':
         p.speed = 0;
-        if (then.cell === this.raidCell) p.doing = { kind: 'steal', cell: then.cell, until: this.clock + PICK_UP };
+        if (then.cell === this.raidCell) {
+          p.doing = { kind: 'steal', cell: then.cell, until: this.clock + PICK_UP };
+          this.raidSince = Math.max(this.raidSince, this.clock);
+        }
         else this.think(p);
         break;
       case 'trade':
@@ -5648,8 +5774,13 @@ export class Town {
         return;
       }
       case ARMY: {
-        // Soldiers do no work about the country: they stand guard round the town hall, with a rest now and then.
-        const spot = r < 0.85 ? this.near(p, 0, 4) : -1;
+        // To a cell being robbed, at a run.
+        const called = this.calledTo(p);
+        if (called >= 0 && this.guardWork(p, called)) return;
+        // Soldiers do no work about the country: they stand guard round their barracks (the town hall while they have none), with a rest in there now and then.
+        const post = this.building(this.quarters.get(p.id) ?? -1);
+        if (post && r >= 0.85 && this.go(p, this.doorCell(post), frontOf(post), { kind: 'enter', building: post.anchor, stay: 6 + this.rand() * 6 })) return;
+        const spot = r < 0.85 ? (post ? this.near(p, 0, 3, post) : this.near(p, 0, 4)) : -1;
         if (spot < 0 || !this.go(p, spot, jitter(middle(spot), this.rand), { kind: 'idle', stay: 8 + this.rand() * 10 })) this.rest(p, 6 + this.rand() * 6);
         return;
       }
@@ -7495,10 +7626,10 @@ export class Town {
 
   /**
    * An open cell within `reach` of a person (or, with `aroundHall`, within
-   * that many cells of the town hall), or -1.
+   * that many cells of the town hall, or of the building `by`), or -1.
    */
-  private near(p: Person, reach: number, aroundHall = 0): number {
-    const [cx, cy] = aroundHall ? [0, 0] : [Math.floor(p.x), Math.floor(p.y)];
+  private near(p: Person, reach: number, aroundHall = 0, by?: Building): number {
+    const [cx, cy] = by ? [by.dc + (by.w >> 1), by.dr + (by.h >> 1)] : aroundHall ? [0, 0] : [Math.floor(p.x), Math.floor(p.y)];
     const span = aroundHall || reach;
     for (let k = 0; k < 10; k++) {
       const dc = cx + Math.floor(this.rand() * (2 * span + 1)) - span;

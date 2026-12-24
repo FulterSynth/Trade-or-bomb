@@ -10,7 +10,7 @@ export const TRANSPORT = 1;
 export const BUILDING = 2;
 export const WORKERS = 3;
 export const STEWARD = 4;
-/** Soldiers: people the town hall does not take on (its window only says how many there are). */
+/** Soldiers: taken on in barracks only (the town hall's window just says how many there are). */
 export const ARMY = 5;
 /** How the boss of a working building is shown (one of its workers, see market.ts): not a job of its own. */
 export const BOSS = 6;
@@ -25,7 +25,7 @@ export interface Jobs {
   work: number;
   /** Whether one adult is appointed as the town hall steward (0 or 1), who manages work offline. */
   steward?: number;
-  /** How many are soldiers (left out: none). The town hall only keeps this as it is. */
+  /** How many are soldiers (left out: none). Never stored: reckoned from what the barracks want (see army.ts). */
   army?: number;
 }
 

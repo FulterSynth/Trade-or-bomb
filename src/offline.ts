@@ -1,3 +1,4 @@
+import { garrisons, withArmy } from './army';
 import {
   type AnimalOrder,
   beastSpeed,
@@ -129,6 +130,7 @@ import {
   farmOf,
   FIELD_SOWN,
   FIELD_TO_SOW,
+  isPlaced,
   isWorkplace,
   isWorkshop,
   keepsTrees,
@@ -964,11 +966,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let jobsDirty = true;
 
   // Workforce targets (from player sliders, with those the bosses and the steward take on).
-  let wantJobs: JobCounts = allJobCounts(adults, away.jobs);
-  let wantStaff = new Map<number, number>();
-
   /** Whether a cell is marked to pull down what stands on it. */
   const doomed = gather ? (i: number) => gather[i] === UNBUILD : null;
+  /** The jobs the player shared out, with the soldiers the barracks want. */
+  const wantedJobs = () => withArmy(away.jobs, garrisons(layout, away.staff, doomed));
+  let wantJobs: JobCounts = allJobCounts(adults, wantedJobs());
+  let wantStaff = new Map<number, number>();
 
   const replan = (people: number) => {
     plannedFor = people;
@@ -1548,7 +1551,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** Shares the people out: as the player did, with those the bosses and the steward take on. */
   const shareJobs = (now: number) => {
     jobsDirty = false;
-    wantJobs = allJobCounts(adults, away.jobs);
+    wantJobs = allJobCounts(adults, wantedJobs());
     buildStaffFromPlayer();
     const steward = wantJobs[STEWARD] > 0;
     if (!steward && !bossy.length) return;
@@ -2437,7 +2440,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         built.delete(task.siteKey);
         if (site.kind === 'home') report.homesBuilt++;
         else if (site.kind === 'road') report.roadsBuilt++;
-        else if (isWorkplace(site.kind)) report.workplacesBuilt++;
+        else if (isPlaced(site.kind)) report.workplacesBuilt++;
         if (site.kind === 'road' || (site.kind === 'unbuild' && layout.at[site.anchor] < 0 && !site.extra)) {
           walkNet.rebuild(zones, away.flat, trees, away.door);
           wake(now, BUILDING, undefined, 2);
