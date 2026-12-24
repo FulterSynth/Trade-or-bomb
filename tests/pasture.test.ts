@@ -48,7 +48,7 @@ function run(o: { zones: ZoneGrid; text?: string; plan?: PenPlan; pen?: Pen; ite
     items: state.items,
     mixed: true,
     stores: { ...NO_STORES, ovens: state.ovens } as StoreData,
-    herds: { plans: new Map(o.plan ? [[ANCHOR, o.plan]] : []), state: { pens: new Map(o.pen ? [[ANCHOR, o.pen]] : []), caught: [] } },
+    herds: { plans: new Map(o.plan ? [[ANCHOR, o.plan]] : []), state: { pens: new Map(o.pen ? [[ANCHOR, o.pen]] : []), caught: [], orders: [] } },
   });
   const built = (changes: { index: number; to: number }[]) => {
     state.zones = state.zones.slice();
@@ -234,7 +234,7 @@ describe('wild herds', () => {
       const zones = farm([[6, 3, PASTURE], [7, 3, PASTURE], [7, 4, FEEDER]]);
       let now = T0;
       const town = new Town(hall, true, () => land, () => {}, undefined, { onItems: () => {}, onHerds: () => {} });
-      town.sync({ zones, jobs: { work: 2 }, founded: T0 - 3_600_000, staff: new Map([[ANCHOR, 2]]), items: noItems(), mixed: true, stores: { ...NO_STORES } as StoreData, herds: { plans: new Map([[ANCHOR, { species, keep: 2 }]]), state: { pens: new Map(), caught: [] } } } as TownData, 0);
+      town.sync({ zones, jobs: { work: 2 }, founded: T0 - 3_600_000, staff: new Map([[ANCHOR, 2]]), items: noItems(), mixed: true, stores: { ...NO_STORES } as StoreData, herds: { plans: new Map([[ANCHOR, { species, keep: 2 }]]), state: { pens: new Map(), caught: [], orders: [] } } } as TownData, 0);
       let ran = 0;
       let last: { x: number; y: number } | null = null;
       let got = false;

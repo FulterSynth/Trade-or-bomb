@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { COW, HORSE } from '../src/animals';
 import type { Point } from '../src/buildings';
 import { type Handler, HerdWalk, type Led, nextStep, type Paddock } from '../src/herd-walk';
+import { MEAT } from '../src/items';
 import { gatePoint, type Pasture } from '../src/pasture';
 
 /** A pasture of w × h cells from the hall's centre cell on, its gate in the west of the first; a farm north of it. */
@@ -102,16 +103,52 @@ describe('animals change hands at a walk', () => {
     expect([led.x, led.y]).toEqual([8, 8]);
     // Its herder moved off with it: it comes along at a walk.
     play(walk, 5000.04, 4, (s) => [[], [man(7.6 - s, 8, { lead: COW })]]);
-    walk.town('b', 100, 100, [], [man(7, 8, { prey })], 5010);
+    walk.town('b', 100, 100, [], [man(7, 8, { prey: { ...prey, sx: 5, k: 1 } })], 5010);
     walk.town('b', 100, 100, [], [man(7, 8)], 5010.02);
-    expect(walk.wild('3/4', 0, 2, 111, 108, 0, 5010.02).x).toBe(111);
-    let last = walk.wild('3/4', 1, 2, 111, 108, 0, 5010.02);
+    const at = (now: number) => walk.herd('5/4', 2, new Set(), () => ({ x: 111, y: 108, turn: 0 }), now);
+    expect(at(5010.02)[0].x).toBe(111);
+    let last = at(5010.02)[1];
     expect(last.x).toBeCloseTo(108);
     for (let s = 0.02; s < 8; s += 1 / 60) {
-      const next = walk.wild('3/4', 1, 2, 111, 108, 0, 5010.02 + s);
+      const next = at(5010.02 + s)[1];
       expect(Math.abs(next.x - last.x)).toBeLessThan(0.05);
       last = next;
     }
     expect(last.x).toBe(111);
+  });
+
+  it('the last of a herd takes the number of the one that is gone, at a walk; another player\'s dead one does not come back', () => {
+    const walk = new HerdWalk();
+    const place = (k: number) => ({ x: k * 2, y: 0, turn: 0 });
+    const prey = { x: 1, y: 1, turn: 0, species: COW, sx: 1, sy: 1, k: 0 };
+    walk.town('a', 0, 0, [], [man(1.3, 1, { prey })], 10);
+    expect(walk.herd('1/1', 3, new Set([0]), place, 10).map((b) => b.k)).toEqual([1, 2]);
+    // Dead: it fades where it lay, and is counted among the caught only a little later.
+    const [dead] = walk.town('a', 0, 0, [], [man(1.3, 1, { load: MEAT })], 10.02);
+    expect([dead.x, dead.y]).toEqual([1, 1]);
+    expect(walk.herd('1/1', 3, new Set(), place, 10.02).map((b) => b.k)).toEqual([1, 2]);
+    // Hidden no more once it is counted.
+    walk.herd('1/1', 3, new Set([0]), place, 10.04);
+    const told: unknown[] = [];
+    walk.onRenumbered = (...what) => void told.push(what);
+    const [first, second] = walk.herd('1/1', 2, new Set(), place, 10.06);
+    expect(first.x).toBeCloseTo(4, 1);
+    expect(second.x).toBe(2);
+    expect(told).toEqual([['1/1', 0, 2]]);
+  });
+
+  it('one to be slaughtered waits where it was picked, and is the one that goes', () => {
+    const walk = new HerdWalk();
+    walk.town('a', 0, 0, [pad(3)], [], 100);
+    const [, it2] = walk.town('a', 0, 0, [pad(3)], [], 100.02);
+    const marks = [{ x: it2.x, y: it2.y }];
+    let now = 100.04;
+    for (; now < 160; now += 0.1) {
+      const marked = walk.town('a', 0, 0, [pad(3, { marks })], [], now).filter((b) => b.marked);
+      expect(marked.map((b) => b.name)).toEqual([it2.name]);
+      expect(Math.hypot(marked[0].x - it2.x, marked[0].y - it2.y)).toBeLessThan(0.05);
+    }
+    for (const end = now + 2; now < end; now += 0.1) walk.town('a', 0, 0, [pad(2)], [], now);
+    expect(walk.town('a', 0, 0, [pad(2)], [], now).map((b) => b.name)).not.toContain(it2.name);
   });
 });

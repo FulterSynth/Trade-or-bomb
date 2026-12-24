@@ -40,6 +40,8 @@ export interface Species {
   land: number;
   /** Raw meat one gives (0: it is kept for carrying). */
   meat: number;
+  /** Raw meat one gives when its player has it killed («Забити»): any animal does, those kept for carrying too. */
+  kill: number;
   /** Things it takes at a time with its carrier (0: it is kept for meat). */
   carry: number;
   /** Hours one grows up in. */
@@ -61,15 +63,15 @@ export interface Species {
 
 /** Every kind of animal, by its number (0 is none). */
 export const SPECIES: readonly Species[] = [
-  { id: 0, land: -1, meat: 0, carry: 0, grow: 1, breed: 1, flee: 0, wind: 0, feed: 0, title: '', one: '', few: '', many: '', acc: '' },
-  { id: COW, land: GRASSLAND, meat: 6, carry: 0, grow: 8, breed: 4, flee: 0.9, wind: 3, feed: 0.3, title: 'Корова', one: 'корова', few: 'корови', many: 'корів', acc: 'корову' },
-  { id: HORSE, land: GRASSLAND, meat: 0, carry: 4, grow: 8, breed: 4, flee: 2.6, wind: 10, feed: 0.25, title: 'Кінь', one: 'кінь', few: 'коні', many: 'коней', acc: 'коня' },
-  { id: GOAT, land: DESERT, meat: 2, carry: 0, grow: 3, breed: 2, flee: 2.4, wind: 8, feed: 0.1, title: 'Коза', one: 'коза', few: 'кози', many: 'кіз', acc: 'козу' },
-  { id: CAMEL, land: DESERT, meat: 0, carry: 8, grow: 10, breed: 5, flee: 1.3, wind: 5, feed: 0.1, title: 'Верблюд', one: 'верблюд', few: 'верблюди', many: 'верблюдів', acc: 'верблюда' },
-  { id: MUSKOX, land: TUNDRA, meat: 9, carry: 0, grow: 12, breed: 6, flee: 0.5, wind: 2, feed: 0.25, title: 'Вівцебик', one: 'вівцебик', few: 'вівцебики', many: 'вівцебиків', acc: 'вівцебика' },
-  { id: REINDEER, land: TUNDRA, meat: 0, carry: 4, grow: 7, breed: 3.5, flee: 2.2, wind: 8, feed: 0.15, title: 'Північний олень', one: 'північний олень', few: 'північні олені', many: 'північних оленів', acc: 'північного оленя' },
-  { id: SHEEP, land: MOUNTAINS, meat: 4, carry: 0, grow: 6, breed: 3, flee: 1.5, wind: 5, feed: 0.18, title: 'Вівця', one: 'вівця', few: 'вівці', many: 'овець', acc: 'вівцю' },
-  { id: LLAMA, land: MOUNTAINS, meat: 0, carry: 3, grow: 6, breed: 3, flee: 1.4, wind: 5, feed: 0.12, title: 'Лама', one: 'лама', few: 'лами', many: 'лам', acc: 'ламу' },
+  { id: 0, land: -1, meat: 0, kill: 0, carry: 0, grow: 1, breed: 1, flee: 0, wind: 0, feed: 0, title: '', one: '', few: '', many: '', acc: '' },
+  { id: COW, land: GRASSLAND, meat: 6, kill: 6, carry: 0, grow: 8, breed: 4, flee: 0.9, wind: 3, feed: 0.3, title: 'Корова', one: 'корова', few: 'корови', many: 'корів', acc: 'корову' },
+  { id: HORSE, land: GRASSLAND, meat: 0, kill: 5, carry: 4, grow: 8, breed: 4, flee: 2.6, wind: 10, feed: 0.25, title: 'Кінь', one: 'кінь', few: 'коні', many: 'коней', acc: 'коня' },
+  { id: GOAT, land: DESERT, meat: 2, kill: 2, carry: 0, grow: 3, breed: 2, flee: 2.4, wind: 8, feed: 0.1, title: 'Коза', one: 'коза', few: 'кози', many: 'кіз', acc: 'козу' },
+  { id: CAMEL, land: DESERT, meat: 0, kill: 6, carry: 8, grow: 10, breed: 5, flee: 1.3, wind: 5, feed: 0.1, title: 'Верблюд', one: 'верблюд', few: 'верблюди', many: 'верблюдів', acc: 'верблюда' },
+  { id: MUSKOX, land: TUNDRA, meat: 9, kill: 9, carry: 0, grow: 12, breed: 6, flee: 0.5, wind: 2, feed: 0.25, title: 'Вівцебик', one: 'вівцебик', few: 'вівцебики', many: 'вівцебиків', acc: 'вівцебика' },
+  { id: REINDEER, land: TUNDRA, meat: 0, kill: 4, carry: 4, grow: 7, breed: 3.5, flee: 2.2, wind: 8, feed: 0.15, title: 'Північний олень', one: 'північний олень', few: 'північні олені', many: 'північних оленів', acc: 'північного оленя' },
+  { id: SHEEP, land: MOUNTAINS, meat: 4, kill: 4, carry: 0, grow: 6, breed: 3, flee: 1.5, wind: 5, feed: 0.18, title: 'Вівця', one: 'вівця', few: 'вівці', many: 'овець', acc: 'вівцю' },
+  { id: LLAMA, land: MOUNTAINS, meat: 0, kill: 3, carry: 3, grow: 6, breed: 3, flee: 1.4, wind: 5, feed: 0.12, title: 'Лама', one: 'лама', few: 'лами', many: 'лам', acc: 'ламу' },
 ];
 export const isSpecies = (id: number) => Number.isInteger(id) && id >= COW && id <= LLAMA;
 /** Whether it is kept for its meat (else for carrying). */
@@ -297,6 +299,42 @@ export function leftOf(herd: Herd, caught: readonly Caught[] | null | undefined,
   return Math.max(0, n);
 }
 
+/**
+ * One of a herd (the k-th of the `left` there were) is gone: the last of
+ * them has its number from now on, so that those left are 0 to left - 2
+ * again. The number the k-th has after it.
+ */
+export const renumbered = (k: number, gone: number, left: number) => (k === left - 1 ? gone : k);
+
+// ---- What the player has done with one animal ----
+
+/** Kill a wild one and bring its meat home; lure a wild one onto a pasture; kill one of a pasture's. */
+export const HUNT = 1;
+export const LURE = 2;
+export const BUTCHER = 3;
+/** One picked on the map: a wild one is the k-th of its herd (the square it is of), lured onto the pasture of the farm `pen`. One of a pasture's is known by where it stood (cells, from the hall's centre cell's corner): it waits there. `at` is when it was picked (milliseconds). */
+export type WildOrder = { kind: typeof HUNT; sx: number; sy: number; k: number; at: number } | { kind: typeof LURE; sx: number; sy: number; k: number; pen: number; at: number };
+export type PenOrder = { kind: typeof BUTCHER; pen: number; x: number; y: number; at: number };
+export type AnimalOrder = WildOrder | PenOrder;
+export const isWildOrder = (o: AnimalOrder): o is WildOrder => o.kind !== BUTCHER;
+/** An order nobody could see to is dropped after this long (milliseconds). */
+export const ORDER_LASTS = 24 * 60 * 60 * 1000;
+/** Whether it is about the k-th of a wild herd. */
+export const isAbout = (o: AnimalOrder, wild: { sx: number; sy: number; k: number }): o is WildOrder => isWildOrder(o) && o.sx === wild.sx && o.sy === wild.sy && o.k === wild.k;
+/** How fast a lured one comes to the food held out to it (cells a second), how near they go to it, and the seconds killing one takes once it is held. */
+export const LURED_PACE = 0.7;
+export const LURE_AT = 1.3;
+export const KILLING = 10;
+
+/** Takes one off a herd after its k-th was caught or killed: it is written down among the caught, and the orders about the others go on (see renumbered). */
+export function takeWild(h: Herds, herd: Herd, k: number, now: number): void {
+  const left = leftOf(herd, h.caught, now);
+  h.caught = h.caught.filter((c) => now - c.at < RETURNS_AFTER);
+  h.caught.push({ sx: herd.sx, sy: herd.sy, at: now });
+  h.orders = h.orders.filter((o) => !isAbout(o, { sx: herd.sx, sy: herd.sy, k }));
+  for (const o of h.orders) if (isWildOrder(o) && o.sx === herd.sx && o.sy === herd.sy) o.k = renumbered(o.k, k, left);
+}
+
 // ---- On the pasture ----
 
 /** Animals a cell of pasture holds, grown or young (one a feeder stands on: none). */
@@ -337,9 +375,11 @@ export const PAIR = 2;
 export interface Herds {
   pens: Map<number, Pen>;
   caught: Caught[];
+  /** What its player wants done with single animals. */
+  orders: AnimalOrder[];
 }
-export const noHerds = (): Herds => ({ pens: new Map(), caught: [] });
-export const copyHerds = (h: Herds): Herds => ({ pens: new Map([...h.pens].map(([k, p]) => [k, copyPen(p)])), caught: h.caught.map((c) => ({ ...c })) });
+export const noHerds = (): Herds => ({ pens: new Map(), caught: [], orders: [] });
+export const copyHerds = (h: Herds): Herds => ({ pens: new Map([...h.pens].map(([k, p]) => [k, copyPen(p)])), caught: h.caught.map((c) => ({ ...c })), orders: h.orders.map((o) => ({ ...o })) });
 
 /** Straw or sheaves the animals of a pasture eat in an hour; out of their own land (`foreign`) twice as many. */
 export const eats = (p: Pen, foreign: boolean) => (p.adults + p.young.length / 2) * SPECIES[p.species].feed * (foreign ? 2 : 1);
@@ -426,6 +466,25 @@ export function evolve(p: Pen, hours: number, room: number, foreign: boolean): {
 // ---- As stored ----
 
 const num = (v: number, scale = 1) => Math.max(0, Math.round(v * scale)).toString(36);
+const ORDERED = 1_000_000;
+/** Pens (and nowhere) fit in this many, and a herd's animals in the other; where one stood is kept to this part of a cell, from this many cells west and north of the hall. */
+const PENS = 10_000;
+const HEADS = 8;
+const SPOT = 32;
+const SPOTS = 4096;
+const FAR_SIDE = 40;
+const orderRow = (o: AnimalOrder): [number, number, number] =>
+  o.kind === BUTCHER
+    ? [ORDERED * o.kind + o.pen, Math.round((o.x + FAR_SIDE) * SPOT) * SPOTS + Math.round((o.y + FAR_SIDE) * SPOT), o.at]
+    : [ORDERED * o.kind + o.sx, (o.sy * HEADS + o.k) * PENS + (o.kind === LURE ? o.pen : 0), o.at];
+function orderOf([a, b]: number[], at: number): AnimalOrder | null {
+  const kind = Math.floor(a / ORDERED);
+  const first = a % ORDERED;
+  if (kind === BUTCHER) return first < ZONE_CELLS ? { kind, pen: first, x: Math.floor(b / SPOTS) / SPOT - FAR_SIDE, y: (b % SPOTS) / SPOT - FAR_SIDE, at } : null;
+  const wild = { sx: first, sy: Math.floor(b / PENS / HEADS), k: Math.floor(b / PENS) % HEADS, at };
+  if (kind === HUNT) return { kind, ...wild };
+  return kind === LURE && b % PENS < ZONE_CELLS ? { kind, ...wild, pen: b % PENS } : null;
+}
 /** The most characters the rules take. */
 export const HERDS_CHARS = 20_000;
 
@@ -435,14 +494,18 @@ export const HERDS_CHARS = 20_000;
  * near the next young is, how many of the food are sheaves, and how far
  * each young has grown (thousandths),
  * parted by '.' in base 36; then '|' and the caught, each its herd's square
- * and the minute, the same way.
+ * and the minute, the same way. The player's orders are among the caught,
+ * as of squares no map has (ORDERED on for each kind of order): pages and
+ * rules from before there were any pass over them and keep them.
  */
 export function encodeHerds(h: Herds, now: number): string {
   const pens = [...h.pens]
     .sort((a, b) => a[0] - b[0])
     .filter(([, p]) => p.species || p.feed > 0 || p.meat > 0)
     .map(([a, p]) => [num(a), num(p.species), num(p.adults), num(p.feed, 1000), num(p.meat), num(p.breed, 1000), num(p.sheaves), ...p.young.map((y) => num(y, 1000))].join('.'));
-  const caught = h.caught.filter((c) => now - c.at < RETURNS_AFTER).map((c) => [num(c.sx), num(c.sy), num(c.at / 60_000)].join('.'));
+  const gone = h.caught.filter((c) => now - c.at < RETURNS_AFTER).map((c) => [c.sx, c.sy, c.at]);
+  const orders = h.orders.filter((o) => now - o.at < ORDER_LASTS).map(orderRow);
+  const caught = [...gone, ...orders].map(([a, b, at]) => [num(a), num(b), num(at / 60_000)].join('.'));
   return `${pens.join(',')}|${caught.join(',')}`;
 }
 
@@ -460,7 +523,11 @@ export function decodeHerds(text: unknown): Herds | null {
   for (const row of caught ? caught.split(',') : []) {
     const v = ints(row);
     if (v.length !== 3 || v.some((n) => !Number.isFinite(n))) return null;
-    out.caught.push({ sx: v[0], sy: v[1], at: v[2] * 60_000 });
+    if (v[0] < ORDERED) out.caught.push({ sx: v[0], sy: v[1], at: v[2] * 60_000 });
+    else {
+      const order = orderOf(v, v[2] * 60_000);
+      if (order) out.orders.push(order);
+    }
   }
   return out;
 }

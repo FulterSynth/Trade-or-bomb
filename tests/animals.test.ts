@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type AnimalOrder,
   beastPace,
   CAMEL,
+  BUTCHER,
   type Caught,
   COW,
   decodeHerds,
@@ -18,12 +20,14 @@ import {
   headOf,
   type Herds,
   HORSE,
+  HUNT,
   herdsIn,
   landOf,
   leftOf,
   LLAMA,
   LLAMA_LOOK,
   llamaLook,
+  LURE,
   MOUNTAINS,
   MUSKOX,
   newPen,
@@ -35,6 +39,7 @@ import {
   SHEEP,
   SPECIES,
   speciesOf,
+  takeWild,
   toCatch,
   toKill,
   TUNDRA,
@@ -91,7 +96,7 @@ function run(hall: { key: string; col: number; row: number }, o: { plan?: PenPla
   const made = o.made ?? penAt(hall);
   const zones = o.zones ?? made.zones;
   const { anchor } = made;
-  const first: Herds = { pens: new Map(o.pen ? [[anchor, o.pen]] : []), caught: o.caught ?? [] };
+  const first: Herds = { pens: new Map(o.pen ? [[anchor, o.pen]] : []), caught: o.caught ?? [], orders: [] };
   const state = { items: o.items ?? noItems(), herds: '', now: T0 };
   const data = (): TownData => ({
     zones,
@@ -222,7 +227,7 @@ describe('the animals kept', () => {
   });
 
   it('is read back as it was stored, and nothing else is taken', () => {
-    const herds: Herds = { pens: new Map([[40, { species: COW, adults: 3, young: [0.25, 0.5], feed: 1.5, sheaves: 1, meat: 4, breed: 0.125 }]]), caught: [{ sx: 7, sy: 9, at: T0 }] };
+    const herds: Herds = { pens: new Map([[40, { species: COW, adults: 3, young: [0.25, 0.5], feed: 1.5, sheaves: 1, meat: 4, breed: 0.125 }]]), caught: [{ sx: 7, sy: 9, at: T0 }], orders: [] };
     const text = encodeHerds(herds, T0);
     expect(text).toMatch(/^[0-9a-z.,]*\|[0-9a-z.,]*$/);
     expect(decodeHerds(text)).toEqual(herds);
@@ -261,6 +266,96 @@ describe('herders', () => {
     const { go, anchor, state, town } = run(COWS, { plan: { species: COW, keep: 2 }, pen: { ...newPen(COW), adults: 3, feed: 50 } });
     expect(go(1200, () => totalOf(state.items, MEAT) === SPECIES[COW].meat)).toBe(true);
     expect(town.penAt(anchor)).toMatchObject({ adults: 2, meat: 0 });
+  });
+});
+
+describe('what the player wants done with one animal', () => {
+  const near = (hall: typeof COWS, species: number) => herdsIn(hall.col - 12, hall.row - 12, hall.col + 12, hall.row + 12, FLAT).find((h) => h.species === species && h.col === hall.col + 9 && h.row === hall.row)!;
+
+  it('is stored among the caught, and pages from before pass over it', () => {
+    const orders: AnimalOrder[] = [
+      { kind: HUNT, sx: 299, sy: 149, k: 3, at: T0 },
+      { kind: LURE, sx: 7, sy: 9, k: 0, pen: 1088, at: T0 },
+      { kind: BUTCHER, pen: 700, x: -7.25, y: 12.03125, at: T0 },
+    ];
+    const text = encodeHerds({ ...noHerds(), caught: [{ sx: 7, sy: 9, at: T0 }], orders }, T0);
+    expect(text).toMatch(/^[0-9a-z.,]*\|[0-9a-z.,]*$/);
+    expect(text.split('|')[1].split(',').every((row) => row.split('.').length === 3)).toBe(true);
+    expect(decodeHerds(text)).toEqual({ ...noHerds(), caught: [{ sx: 7, sy: 9, at: T0 }], orders });
+    expect(decodeHerds(encodeHerds(decodeHerds(text)!, T0 + 25 * 3_600_000))).toEqual(noHerds());
+  });
+
+  it('goes on being about the same animals when one of the herd is gone', () => {
+    const herd = { sx: 1, sy: 2, col: 0, row: 0, species: COW, size: 4 };
+    const herds: Herds = { ...noHerds(), orders: [{ kind: HUNT, sx: 1, sy: 2, k: 1, at: T0 }, { kind: HUNT, sx: 1, sy: 2, k: 3, at: T0 }, { kind: HUNT, sx: 1, sy: 2, k: 0, at: T0 }] };
+    takeWild(herds, herd, 1, T0);
+    // The last has the number of the one that is gone.
+    expect(herds.orders.map((o) => 'k' in o && o.k)).toEqual([1, 0]);
+    expect(leftOf(herd, herds.caught, T0)).toBe(3);
+  });
+
+  it('a wild one is killed and its meat brought home, a horse too, without a farm', () => {
+    const herd = near(HORSES, HORSE);
+    const { town, go, state } = run(HORSES, { zones: new Uint8Array(layoutOf(null).at.length), staff: 0, jobs: { work: 1 } });
+    town.orderAnimal({ kind: HUNT, sx: herd.sx, sy: herd.sy, k: 0, at: T0 });
+    let hunted = -1;
+    expect(go(900, () => {
+      hunted = town.view(state.now).walkers.find((w) => w.prey)?.prey?.k ?? hunted;
+      return totalOf(state.items, MEAT) === SPECIES[HORSE].kill;
+    })).toBe(true);
+    expect(hunted).toBe(0);
+    expect(town.animalOrders).toHaveLength(0);
+    expect(town.caughtLately).toHaveLength(1);
+    go(120);
+    expect(totalOf(state.items, MEAT)).toBe(SPECIES[HORSE].kill);
+  });
+
+  it('a wild one is lured with straw or a sheaf, does not run, and is one more than the plan keeps', () => {
+    const herd = near(HORSES, HORSE);
+    const { town, go, state, anchor } = run(HORSES, { plan: { species: HORSE, keep: 2 }, pen: { ...newPen(HORSE), adults: 2, feed: 20 }, items: lying([WHEAT, 1, 1, 5]) });
+    town.orderAnimal({ kind: LURE, sx: herd.sx, sy: herd.sy, k: 1, pen: anchor, at: T0 });
+    let ran = 0;
+    let last: { x: number; y: number } | null = null;
+    expect(go(900, () => {
+      const prey = town.view(state.now).walkers.find((w) => w.prey)?.prey;
+      if (prey && last) ran = Math.max(ran, Math.hypot(prey.x - last.x, prey.y - last.y) / 0.1);
+      last = prey ? { x: prey.x, y: prey.y } : null;
+      return town.penAt(anchor)!.adults === 3;
+    })).toBe(true);
+    expect(ran).toBeGreaterThan(0);
+    expect(ran).toBeLessThan(1);
+    expect(totalOf(state.items, WHEAT)).toBe(0);
+    expect(town.animalOrders).toHaveLength(0);
+  });
+
+  it('waits while there is nothing to lure it with, and is called off', () => {
+    const herd = near(HORSES, HORSE);
+    const { town, go, anchor, state } = run(HORSES, { plan: { species: HORSE, keep: 2 }, pen: { ...newPen(HORSE), adults: 2, feed: 20 } });
+    town.orderAnimal({ kind: LURE, sx: herd.sx, sy: herd.sy, k: 0, pen: anchor, at: T0 });
+    go(120);
+    expect(town.animalOrders).toHaveLength(1);
+    town.callOff(town.animalOrders[0]);
+    town.orderAnimal({ kind: HUNT, sx: herd.sx, sy: herd.sy, k: 0, at: T0 });
+    expect(go(600, () => town.view(state.now).walkers.some((w) => w.prey))).toBe(true);
+    town.callOff(town.animalOrders[0]);
+    go(60);
+    expect(town.view(state.now).walkers.some((w) => w.prey)).toBe(false);
+    expect(town.caughtLately).toHaveLength(0);
+  });
+
+  it('one of a pasture is slaughtered whatever the plan is', () => {
+    const { town, go, anchor, state } = run(HORSES, { plan: { species: HORSE, keep: 2 }, pen: { ...newPen(HORSE), adults: 3, feed: 50 } });
+    town.orderAnimal({ kind: BUTCHER, pen: anchor, x: 5.5, y: 3.5, at: T0 });
+    expect(go(1200, () => totalOf(state.items, MEAT) === SPECIES[HORSE].kill)).toBe(true);
+    expect(town.penAt(anchor)).toMatchObject({ adults: 2, meat: 0 });
+    expect(decodeHerds(state.herds)!.orders).toEqual([]);
+  });
+
+  it('is far only out of reach', () => {
+    const herd = near(COWS, COW);
+    const { town } = run(COWS, {});
+    expect(town.herdTrouble(herd.sx, herd.sy)).toBeNull();
+    expect(town.herdTrouble(herd.sx + 20, herd.sy)).toBe('far');
   });
 });
 
@@ -314,7 +409,7 @@ describe('what others see', () => {
 });
 
 describe('while nobody watches', () => {
-  const away = (hall: typeof COWS, plan: PenPlan, pen: Pen | null, items: Items, hours: number, jobs: TownData['jobs'], staff = 1, edit?: (z: ZoneGrid) => void) => {
+  const away = (hall: typeof COWS, plan: PenPlan, pen: Pen | null, items: Items, hours: number, jobs: TownData['jobs'], staff = 1, edit?: (z: ZoneGrid) => void, orders: AnimalOrder[] = []) => {
     const { zones, anchor } = penAt(hall);
     edit?.(zones);
     const wild = herdsIn(hall.col - 14, hall.row - 14, hall.col + 14, hall.row + 14, FLAT)
@@ -336,7 +431,7 @@ describe('while nobody watches', () => {
           door: cellIndex(0, 2),
           mixed: true,
           start: T0 / 1000,
-          herds: { pens: [[anchor, plan, pen ?? newPen(plan.species), false]], caught: [], wild, land: GRASSLAND },
+          herds: { pens: [[anchor, plan, pen ?? newPen(plan.species), false]], caught: [], orders, wild, land: GRASSLAND },
         },
         hours * 3600,
       ),
@@ -351,6 +446,20 @@ describe('while nobody watches', () => {
     expect(after.herds!.pens.get(anchor)!.adults).toBeGreaterThanOrEqual(2);
     expect(totalOf(after.items, MEAT)).toBeGreaterThanOrEqual(SPECIES[COW].meat);
     expect(totalOf(after.items, WHEAT)).toBeLessThan(54);
+  });
+
+  it('what the player wants done is done', () => {
+    const [herd] = herdsIn(COWS.col + 9, COWS.row, COWS.col + 9, COWS.row, FLAT);
+    const { anchor } = penAt(COWS);
+    const orders: AnimalOrder[] = [
+      { kind: LURE, sx: herd.sx, sy: herd.sy, k: 1, pen: anchor, at: T0 },
+      { kind: HUNT, sx: herd.sx, sy: herd.sy, k: 0, at: T0 },
+      { kind: BUTCHER, pen: anchor, x: 5.5, y: 3.5, at: T0 },
+    ];
+    const { after } = away(COWS, { species: COW, keep: 9 }, { ...newPen(COW), adults: 4, feed: 3 }, lying([WHEAT, 3, -5, -3]), 0.5, { work: 1 }, 1, undefined, orders);
+    expect(after.herds!.orders).toEqual([]);
+    expect(after.herds!.caught.length).toBeGreaterThanOrEqual(2);
+    expect(totalOf(after.items, MEAT) + after.herds!.pens.get(anchor)!.meat).toBe(2 * SPECIES[COW].kill);
   });
 
   it('carriers bring more home with animals', () => {
