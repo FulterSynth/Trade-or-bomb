@@ -543,6 +543,9 @@ const STORE_ICON =
 const CHAIN_ARROW =
   '<svg class="chain-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h17M14 6l6 6-6 6"/></svg>';
 
+/** What a working building's window says when all it can make is switched off. */
+const PLAN_ALL_OFF = 'Тут усе вимкнено, тому нічого не виробляють.';
+
 const HEAD_FOLDS_KEY = 'head-folds';
 
 function readHeadFolds(): { goods: boolean; plan: boolean } {
@@ -870,6 +873,8 @@ export class GameUi {
   private readonly robbedSeen = new Set<string>();
   /** Sections of the town hall window opened: the working buildings (under «Робітники») and the warehouses. */
   private readonly folds = { work: false, stores: false };
+  /** The numbers planned for things switched off since the page opened, by hall, building and kind: a switch turned back on brings them back. */
+  private readonly planBefore = new Map<string, number>();
   /** The parts of the panel at the top of a working building's window folded away, for all of them alike; remembered. */
   private readonly headFolds = readHeadFolds();
   /**
@@ -3358,9 +3363,15 @@ export class GameUi {
           `<input class="plan-max" data-plan="${kind}" type="text" inputmode="numeric" maxlength="4" autocomplete="off" value="${max ?? ''}" placeholder="∞" title="Порожньо: без обмеження. 0: не виробляти" aria-label="${thing}: найбільше за ${week ? 'тиждень' : 'день'}" />` +
           `<button type="button" class="button secondary plan-step" data-act="plan-plus-${kind}" aria-label="${thing}: більше">+</button>`
         : `<b class="plan-max">${max ?? '∞'}</b>`;
+      const icon = `<span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>`;
+      const off = max === 0;
+      const name = `<span class="plan-name">${thing}</span>`;
+      const lead = mine
+        ? `<button type="button" class="plan-switch" role="switch" data-act="plan-switch-${kind}" aria-checked="${!off}" aria-label="${thing}: виробляти" title="${off ? 'Натисніть, щоб виробляти' : 'Натисніть, щоб не виробляти'}">${icon}</button>`
+        : icon;
+      if (off) return `<div class="plan-row off" style="--job:${ITEM_LOOKS[kind].color}">${lead}${name}<span class="plan-off">не виробляти</span></div>`;
       return (
-        `<div class="plan-row${met ? ' met' : ''}" style="--job:${ITEM_LOOKS[kind].color}"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>` +
-        `<span class="plan-name">${thing}</span><span class="plan-amount">${amount}</span>` +
+        `<div class="plan-row${met ? ' met' : ''}" style="--job:${ITEM_LOOKS[kind].color}">${lead}${name}<span class="plan-amount">${amount}</span>` +
         `<span class="plan-count"><b>${made}</b><small>зроблено</small></span>` +
         `<span class="plan-count"><b>${max === undefined ? '∞' : Math.max(0, max - made)}</b><small>лишилось</small></span></div>` +
         (max ? this.chainRows(hall, town, kind, max, made, week) : '')
@@ -3383,7 +3394,7 @@ export class GameUi {
       const left = max - this.madeHere(hall, b, town, kind, plan.week);
       if (left > 0) return '';
     }
-    if ([...plan.max.values()].every((n) => n === 0)) return 'У плані всюди 0, тому тут нічого не виробляють.';
+    if ([...plan.max.values()].every((n) => n === 0)) return PLAN_ALL_OFF;
     return `План на ${plan.week ? 'тиждень' : 'день'} виконано. Далі виробляють з початку нового ${plan.week ? 'тижня' : 'дня'}.`;
   }
 
@@ -3400,9 +3411,28 @@ export class GameUi {
     });
   }
 
-  /** A tap on a production plan: «День» or «Тиждень», − or +. Below 0 there is no limit again. */
+  /** A tap on a production plan: «День» or «Тиждень», a thing's switch (off is 0), − or +. */
   private planAction(hall: Hall, b: Building, act: string): void {
     if (act === 'plan-period') this.setPlan(hall, b, (_, week) => !week);
+    const turned = /^plan-switch-(\d+)$/.exec(act);
+    if (turned) {
+      const kind = Number(turned[1]);
+      const key = `${hall.key}:${b.anchor}:${kind}`;
+      this.setPlan(hall, b, (max) => {
+        const now = max.get(kind);
+        if (now === 0) {
+          // Back on with the number it had, or with no limit.
+          const before = this.planBefore.get(key);
+          if (before) max.set(kind, before);
+          else max.delete(kind);
+          this.planBefore.delete(key);
+          return;
+        }
+        if (now) this.planBefore.set(key, now);
+        else this.planBefore.delete(key);
+        max.set(kind, 0);
+      });
+    }
     const m = /^plan-(minus|plus)-(\d+)$/.exec(act);
     if (m) {
       const kind = Number(m[2]);
@@ -5273,7 +5303,7 @@ export class GameUi {
       work.push(
         `<button type="button" class="post" data-anchor="${post.anchor}" style="--job:${JOB_COLORS[WORKERS]}">` +
           `<span class="job-icon" aria-hidden="true">${icon}</span>` +
-          `<span class="post-name">${name}${idle ? `<small>${post.kind === 'bakery' ? 'поставте піч' : post.kind === 'mill' ? 'поставте жорна' : 'позначте робочу зону'}</small>` : planned ? '<small>план виконано</small>' : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
+          `<span class="post-name">${name}${idle ? `<small>${post.kind === 'bakery' ? 'поставте піч' : post.kind === 'mill' ? 'поставте жорна' : 'позначте робочу зону'}</small>` : planned ? `<small>${planned === PLAN_ALL_OFF ? 'усе вимкнено' : 'план виконано'}</small>` : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
           `<span class="post-dots" aria-hidden="true">${dots}</span>` +
           `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers < post.want ? `${post.workers}/${post.want}` : post.workers}</span></button>`,
       );
