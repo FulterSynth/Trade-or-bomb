@@ -6,7 +6,6 @@ import { catchUp } from '../src/offline';
 import { hydrateAway, type WorkerAway } from '../src/offline.worker';
 import { allJobCounts, jobCounts, STEWARD, stewardCount, Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
-import { planSteward } from '../src/steward';
 import { storeIds } from '../src/stores';
 import { BAKERY, FARM_PART, HOME, MILL, ROAD, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 import { fitGrid, ovensFor } from './fit';
@@ -55,37 +54,6 @@ describe('steward job counts and live town hall role', () => {
     const view = town.view(now);
     const stewards = view.walkers.filter((w) => w.job === STEWARD);
     expect(stewards.length).toBe(1);
-  });
-});
-
-describe('steward offline planner', () => {
-  it('prioritizes food chain and unblocking full food yards during a food crisis', () => {
-    const plan = planSteward({
-      adults: 6, // 1 steward + 5 workers in pool
-      living: 6,
-      hungry: 2,
-      food: 0,
-      logs: 10,
-      stone: 10,
-      hasStoreRoom: true,
-      looseItems: 12,
-      workplaces: [
-        { anchor: 100, kind: 'bakery', active: true, yardFull: false, urgency: 3 },
-        { anchor: 120, kind: 'mill', active: true, yardFull: true, urgency: 2 },
-        { anchor: 140, kind: 'sawmill', active: true, yardFull: false, urgency: 2 },
-      ],
-      foodSites: 0,
-      homeSites: 1,
-      otherSites: 1,
-      needLogs: false,
-      needStone: false,
-      gatherCells: 3,
-      salvageCells: 0,
-    });
-    expect(plan.focus).toBe('food');
-    expect(plan.carriers).toBeGreaterThanOrEqual(1); // unblocks full mill yard
-    expect(plan.staff.get(100)).toBeGreaterThanOrEqual(2); // heavy focus on bakery
-    expect(plan.carriers + plan.builders + plan.workers).toBeLessThanOrEqual(5);
   });
 });
 

@@ -90,7 +90,7 @@ import {
   eats,
   isMeatAnimal,
 } from './animals';
-import { type Crew, crewOf, type Hired, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
+import { type Chores, choresOf, type Crew, crewOf, type Hired, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
 import { accepts, amountOn, decodeItems, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
@@ -1026,6 +1026,8 @@ export class Town {
   private marketAt = -Infinity;
   private readonly goals = new Map<number, Map<number, number>>();
   private crew: Crew | null = null;
+  /** What the city needs besides its working buildings, while it has a steward (see market.ts). */
+  private chores: Chores | null = null;
   private readonly hired: Hired = new Map();
   private readonly bosses = new Map<number, number>();
   /** The wild herds within the hall's reach (by cell of it), worked out for the land of `wildVersion`. */
@@ -2639,7 +2641,7 @@ export class Town {
       const want = isDoomed(b, this.doomedFn) ? 0 : (staff?.get(b.anchor) ?? (b.worked ? 1 : 0)) + hired;
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = want > 0 && this.stalled(b);
-      const post: Post = { anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor), ...(boss ? { boss, hired } : {}), trouble: this.troubleAt(b.anchor) };
+      const post: Post = { anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor), ...(boss ? { boss } : {}), ...(boss || hired ? { hired } : {}), trouble: this.troubleAt(b.anchor) };
       if ((post.working && needsOven(b.kind)) || b.kind === 'farm') {
         // An oven burns, and millstones turn, while somebody stands at them with what comes out; a farm's thresher goes while somebody threshes.
         const baked = needsOven(b.kind) ? outputsOf(b.kind) : [GRAIN];
@@ -3931,6 +3933,11 @@ export class Town {
     return this.data.plans?.plans.get(anchor)?.boss !== undefined;
   }
 
+  /** Whether the city has its steward in the town hall, who leads all its buildings with no boss of their own. */
+  private get stewarded(): boolean {
+    return allJobCounts(this.census().adults, this.data.jobs)[STEWARD] > 0;
+  }
+
   /** Whether someone is the boss of the building they are posted to. */
   private isBoss(p: Person): boolean {
     return this.bosses.size > 0 && p.farm >= 0 && p.job === WORKERS && this.bosses.get(p.farm) === p.id;
@@ -3938,13 +3945,15 @@ export class Town {
 
   /** Reckons demand and supply afresh now and then, for the country's player and for its bosses. */
   private reckon(nowMs: number): void {
-    if (!this.data.zones || this.data.ready === false || !(this.owner || [...(this.data.plans?.plans.values() ?? [])].some((plan) => plan.boss))) {
+    if (!this.data.zones || this.data.ready === false || !(this.owner || [...(this.data.plans?.plans.values() ?? [])].some((plan) => plan.boss) || this.stewarded)) {
       this.market = null;
       this.goals.clear();
       return;
     }
     const day = this.day;
-    if (this.market && day === this.marketDay && this.clock - this.marketAt < MARKET_EVERY && this.marketShops.every((s) => s.boss === this.hasBoss(s.anchor))) return;
+    const steward = this.stewarded;
+    if (this.market && day === this.marketDay && this.clock - this.marketAt < MARKET_EVERY && !this.chores === !steward && this.marketShops.every((s) => s.led === (steward || this.hasBoss(s.anchor)))) return;
+    this.chores = steward ? this.choresNow() : null;
     this.marketAt = this.clock;
     this.marketDay = day;
     const shops = this.shopsNow();
@@ -3973,7 +3982,7 @@ export class Town {
     });
     this.goals.clear();
     for (const s of shops) {
-      if (!s.boss) continue;
+      if (!s.led) continue;
       const goal = new Map<number, number>();
       for (const [kind, n] of this.market.tasks.get(s.anchor)!.left) goal.set(kind, madeBy(this.made, day, s.anchor, kind, false) + n);
       this.goals.set(s.anchor, goal);
@@ -3986,7 +3995,6 @@ export class Town {
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, this.doomedFn)) continue;
       const plan = this.data.plans?.plans.get(b.anchor);
-      const boss = !!plan?.boss;
       const ovens = b.kind === 'port' || b.kind === 'sawmill' ? 0 : bakingOvens(this.ovens(b)).length;
       let makes: readonly number[] = productsOf(b.kind);
       let chores = false;
@@ -4006,7 +4014,7 @@ export class Town {
       out.push({
         anchor: b.anchor,
         kind: b.kind,
-        boss,
+        led: !!plan?.boss || !!this.chores,
         makes,
         allows: (kind) => allowed(plan, this.made, this.day, b.anchor, kind),
         slots: needsOven(b.kind) ? ovens * BAKERS_AN_OVEN : MAX_SLOTS,
@@ -4016,17 +4024,44 @@ export class Town {
     return out;
   }
 
-  /** How the people are shared out with the bosses and those they take on; null while no building has a boss. */
+  /** What the city has to do besides its working buildings, for its steward. */
+  private choresNow(): Chores {
+    const s = this.stock;
+    let loose = 0;
+    let room = false;
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (s.ground[i] === STORE_GROUND) room ||= s.count(i) < STORE_STACK;
+      else if (s.count(i) && s.ground[i] !== SITE_GROUND) loose += s.count(i);
+    }
+    const now = this.lastMs;
+    const sites = [...this.sites.values()].filter((site) => site.farm < 0 && !(site.doneAt && now - site.doneAt < CONFIRM_MS) && !s.stuck(site.cells, (i) => this.treesAt(i))).length;
+    const ways = this.wayPlanned.some((w) => isWayWork(this.ways[w])) ? 1 : 0;
+    const reach = this.marked.length ? this.workable() : null;
+    const marks = this.marks && reach ? this.marked.filter((i) => reach[i] && this.gatherable(i, this.marks![i])).length : 0;
+    return choresOf(this.census().adults, room ? loose : 0, this.deals.size > 0, sites + ways, marks);
+  }
+
+  /** Whether there is something to gather on a marked cell. */
+  private gatherable(i: number, kind: number): boolean {
+    if (kind === LOG) return this.treesAt(i) > 0;
+    if (kind === STONE) return this.canMine && this.rocksAt(i) > 0;
+    if (kind === SALVAGE) return lootOn(this.loot, i) > 0;
+    if (kind === SAPLINGS_MARK) return this.saplingsAt(i) > 0;
+    return kind === SEED && this.wildAt(i);
+  }
+
+  /** How the people are shared out with the bosses, the steward and those they take on; null while there are none of these. */
   private crewNow(jobs: [number, number, number, number, number]): Crew | null {
     const staff = this.data.staff;
     const posts = this.layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, this.doomedFn))
       .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: staff?.get(b.anchor) ?? (b.worked ? 1 : 0), boss: this.hasBoss(b.anchor) }));
-    if (!posts.some((post) => post.boss)) {
+    const chores = jobs[STEWARD] ? this.chores : null;
+    if (!chores && !posts.some((post) => post.boss)) {
       this.hired.clear();
       return null;
     }
-    return crewOf(jobs, posts, this.market?.tasks ?? null, this.hired, this.clock);
+    return crewOf(jobs, posts, this.market?.tasks ?? null, this.hired, this.clock, chores);
   }
 
   /** Says who the bosses are: the oldest worker of each building with one (people are kept in the order they were born). */
@@ -4052,15 +4087,17 @@ export class Town {
     return this.market;
   }
 
-  /** How a working building's boss is doing: at their post, whom they took on, how many more they would, and what each thing's plan for the day is; null where there is none. */
-  bossAt(anchor: number): { seated: boolean; hired: number; missing: number; goals: ReadonlyMap<number, number> } | null {
-    if (!this.hasBoss(anchor)) return null;
-    return { seated: this.crew?.bosses.has(anchor) ?? false, hired: this.crew?.hired.get(anchor) ?? 0, missing: this.crew?.missing.get(anchor) ?? 0, goals: this.goals.get(anchor) ?? new Map() };
+  /** How a working building's boss (or the steward, where it has none) is doing: at their post, whom they took on, how many more they would, and what each thing's plan for the day is; null where nobody leads it. */
+  bossAt(anchor: number): { steward: boolean; seated: boolean; hired: number; missing: number; goals: ReadonlyMap<number, number> } | null {
+    const steward = !this.hasBoss(anchor);
+    if (steward && !this.crew?.led.has(anchor)) return null;
+    return { steward, seated: this.crew?.bosses.has(anchor) ?? false, hired: this.crew?.hired.get(anchor) ?? 0, missing: this.crew?.missing.get(anchor) ?? 0, goals: this.goals.get(anchor) ?? new Map() };
   }
 
-  /** People the bosses took on from those with no job. */
-  get bossed(): number {
-    return this.crew ? this.crew.jobs[WORKERS] - allJobCounts(this.census().adults, this.data.jobs)[WORKERS] : 0;
+  /** People the bosses and the steward took on from those with no job, for each job. */
+  get bossed(): number[] {
+    const own = allJobCounts(this.census().adults, this.data.jobs);
+    return own.map((n, job) => (this.crew && job !== UNEMPLOYED ? Math.max(0, this.crew.jobs[job] - n) : 0));
   }
 
   /** Lets go of what a person was at and has them decide again in a moment. */
@@ -6526,8 +6563,8 @@ export class Town {
   /** How many more things of `kind` a building is to make, by what it made already (Infinity: as many as it can). */
   private planned(anchor: number, kind: number): number {
     const plan = this.data.plans?.plans.get(anchor);
-    // By the boss, whose plan has the player's own in it.
-    const goals = this.crew?.bosses.has(anchor) ? this.goals.get(anchor) : undefined;
+    // By the boss or the steward, whose plan has the player's own in it.
+    const goals = this.crew?.led.has(anchor) ? this.goals.get(anchor) : undefined;
     if (goals && this.day === this.marketDay) return Math.max(0, (goals.get(kind) ?? 0) - madeBy(this.made, this.day, anchor, kind, false));
     return plan ? planLeft(plan, this.made, this.day, anchor, kind) : Infinity;
   }
@@ -6544,7 +6581,7 @@ export class Town {
 
   /** Tells whether one more thing of a kind may be started on by a worker of a building: its plan has room for it besides what the others there are making now. */
   private openPlans(p: Person, b: Building): (kind: number) => boolean {
-    if (!this.data.plans?.plans.get(b.anchor)?.max.size && !this.hasBoss(b.anchor)) return () => true;
+    if (!this.data.plans?.plans.get(b.anchor)?.max.size && !this.crew?.led.has(b.anchor)) return () => true;
     const going = new Map<number, number>();
     for (const q of this.people) {
       const kind = q !== p && q.farm === b.anchor && q.job === WORKERS ? this.making(q, b) : 0;
