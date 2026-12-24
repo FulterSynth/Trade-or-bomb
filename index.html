@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Trade or Bomb</title>
-    <meta name="game-version" content="739ee6709611" />
+    <meta name="game-version" content="3c798c45e012" />
     <meta name="description" content="Онлайн-стратегія на одній великій мапі Землі." />
     <meta name="theme-color" content="#74c3d5" />
     <link
@@ -14,8 +14,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-CqO8qKMD.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-B5BiRO9E.css">
+    <script type="module" crossorigin src="./assets/index-Du1leeCl.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DBUaJ372.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -72,7 +72,12 @@
       </button>
     </div>
 
-    <p class="banner" id="banner" role="status" hidden></p>
+    <div class="banner" id="banner" hidden>
+      <p class="banner-text" role="status"><span id="banner-brief"></span><span class="banner-rest" id="banner-rest"></span></p>
+      <button type="button" class="banner-more" id="banner-more" aria-expanded="false" aria-label="Уся підказка">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5l6 6 6-6" /></svg>
+      </button>
+    </div>
 
     <p class="hint" id="hint">
       Тягніть мапу, щоб рухатися. Коліщатко або два пальці наближають. Натисніть на клітинку, щоб її обрати.
