@@ -1,5 +1,5 @@
 import { BED_HOUR, clockText, DAY, HOUR, hourAt, RISE_HOUR, upUntil } from './daytime';
-import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
+import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type PersonNote, pointsText, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
 import { bakingOvens, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
 import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
 import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
@@ -44,7 +44,8 @@ import { paintAnimal } from './animal-art';
 import { animalNames, animalsText, CAMEL, eats, headOf, HORSE, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, shownFeed, SPECIES } from './animals';
 import { amountOf, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES } from './items';
 import { GROW_TREE, logOf } from './grove';
-import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, happinessOf, HEAL, HEAL_HOME, HEALTH, STARVE, woundedAt } from './folk';
+import { countryMood, type CountryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
+import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf, givesBack, isDoomed } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
@@ -644,6 +645,24 @@ const SLOT_PERSON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="curre
 const SLOT_PLUS =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
+/** What makes people happy or not, in the happiness window (see mood.ts). */
+const moodIcon = (inner: string) =>
+  `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+const MOOD_ICONS = {
+  home: moodIcon('<path d="M4 11.5L12 5l8 6.5"/><path d="M6.5 10.5V19h11v-8.5"/>'),
+  full: BREAD_ICON,
+  health: moodIcon('<path d="M12 19.5C6 15.4 3.8 12.4 3.8 9.3A4.1 4.1 0 0 1 12 7.8a4.1 4.1 0 0 1 8.2 1.5c0 3.1-2.2 6.1-8.2 10.2z" fill="currentColor"/>'),
+  food: moodIcon('<path d="M7 4v16M4.5 4v4.5a2.5 2.5 0 0 0 5 0V4M17 20v-7M17 13c-2 0-3-1.8-3-4.5S15.2 4 17 4z"/>'),
+  hunger: moodIcon('<path d="M4.5 11h15a7.5 7.5 0 0 1-15 0z"/><path d="M9 20h6"/>'),
+  starved: moodIcon('<path d="M12 4v16M7 9h10"/>'),
+};
+
+/** What the food ready to eat is, of the four kinds there are. */
+function foodKindsText(foods: { bread: number; fish: number; potatoes: number; meat: number } | undefined): string {
+  const names = foods ? [foods.bread && 'хліб', foods.fish && 'риба', foods.potatoes && 'картопля', foods.meat && "м'ясо"].filter(Boolean) : [];
+  return names.length ? `є ${names.join(', ')}` : 'готової немає';
+}
+
 /** What the game UI needs from the map view. */
 export interface MapView {
   /** CSS pixels per cell. */
@@ -767,6 +786,7 @@ export class GameUi {
   private readonly toastBox = byId('toast');
   private readonly zoneButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-zone]')];
   private readonly hallModal = byId('hall');
+  private readonly moodModal = byId('mood');
   private readonly hallJobs: { row: HTMLElement; input: HTMLInputElement | null; meter: HTMLElement; value: HTMLElement }[] = [];
   private readonly doneButton = byId<HTMLButtonElement>('mode-done');
   private readonly cutBox = byId('cut');
@@ -1115,12 +1135,18 @@ export class GameUi {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.keepTown();
     });
-    for (const button of [this.popButton, this.clockButton, this.housedButton, this.happyButton, this.foodButton]) {
+    for (const button of [this.popButton, this.clockButton, this.housedButton, this.foodButton]) {
       button.addEventListener('click', () => {
         const hall = this.game.myHall;
         if (hall) this.openHall(hall);
       });
     }
+    this.happyButton.addEventListener('click', () => {
+      this.setZoneMode(0);
+      this.showMood();
+      this.openModal(this.moodModal);
+    });
+    byId('mood-close').addEventListener('click', () => this.closeModal(this.moodModal));
     this.buildJobs();
     // The player's own people keep working while their country is out of view.
     let ticks = 0;
@@ -1130,7 +1156,10 @@ export class GameUi {
       if (++ticks % 12 === 0) this.keepTown();
       // People are born, grow up and die by themselves: counted again every second.
       const count = ticks % 4 === 0;
-      if (count) this.showPopulation();
+      if (count) {
+        this.showPopulation();
+        if (!this.moodModal.hidden) this.showMood();
+      }
       // Towns in ruins fall apart further as time goes by (and their last people's bodies go): drawn again then.
       if (count && this.game.ruins.size) {
         const look = this.ruinLookNow();
@@ -1155,7 +1184,7 @@ export class GameUi {
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
     byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
     this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
-    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.placeModal, this.awayModal]) {
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal === this.hallModal) this.closeHall();
@@ -1184,7 +1213,7 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
@@ -1425,6 +1454,7 @@ export class GameUi {
     else if (!this.awayModal.hidden) this.closeModal(this.awayModal);
     else if (!this.placeModal.hidden) this.closePlace();
     else if (!this.hallModal.hidden) this.closeHall();
+    else if (!this.moodModal.hidden) this.closeModal(this.moodModal);
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
     else if (!this.sheet.hidden && !this.founding) this.closeSheet();
     else if (this.dragZone) {
@@ -1514,6 +1544,7 @@ export class GameUi {
         const dead = this.sim.peek(ruin.key)?.view(now).dead;
         return dead?.length ? dead : null;
       },
+      person: (key, id) => this.personNote(key, id),
       ruinItems: (draw) => {
         const ruin = this.game.ruins.get(draw.key);
         return ruin ? this.ruinItemsOf(ruin) : null;
@@ -4877,6 +4908,7 @@ export class GameUi {
       this.welcomed = false;
       this.closeModal(this.buildModal);
       this.closeModal(this.wipeModal);
+      this.closeModal(this.moodModal);
       this.closeHall();
     }
 
@@ -4933,6 +4965,7 @@ export class GameUi {
     this.dock.hidden = mine === null;
     if (mine === null) {
       this.closeModal(this.buildModal);
+      this.closeModal(this.moodModal);
       this.setZoneMode(0);
     }
     if (this.hallShown) {
@@ -5236,7 +5269,7 @@ export class GameUi {
     byId('hall-pop-word').textContent = peopleWord(total);
     this.showWounded(hall);
     byId('hall-pop-note').textContent =
-      `Мають домівку: ${housed} з ${total}, щастя ${happinessOf(housed)}: кожен, хто живе в домі, дає 1, а без домівки нічого. ` +
+      `Мають домівку: ${housed} з ${total}. ` +
       (people.children ? `Дітей: ${people.children}. Дитина росте ${GROW_UP / 3600} год і лише тоді бере роботу. ` : '') +
       (people.old ? `Старих: ${people.old}. ` : '') +
       (this.hungerOn(hall)
@@ -5410,12 +5443,11 @@ export class GameUi {
       this.housedButton.setAttribute('aria-label', `Живуть у домівках: ${housed} з ${n}. Відкрити ратушу`);
       this.housedButton.title = `Живуть у домівках: ${housed} з ${n}`;
     }
-    const happy = happinessOf(housed);
-    const happyText = String(happy);
+    const happyText = `${hall ? this.moodIn(hall).total : 0}%`;
     if (this.happyCount.textContent !== happyText) {
       this.happyCount.textContent = happyText;
-      const why = `Щастя: ${happy}. Кожен, хто живе в домі, дає 1, а без домівки нічого`;
-      this.happyButton.setAttribute('aria-label', `${why}. Відкрити ратушу`);
+      const why = `Щастя: ${happyText}, у середньому на людину`;
+      this.happyButton.setAttribute('aria-label', `${why}. Показати, що приносить радість`);
       this.happyButton.title = why;
     }
     // The bread there is to eat, and how many go hungry (red, with their number, while any do).
@@ -5437,6 +5469,91 @@ export class GameUi {
       this.foodButton.setAttribute('aria-label', `${why}. Відкрити ратушу`);
       this.foodButton.title = why;
     }
+  }
+
+  /** What everyone in a country shares that makes them more or less happy (see mood.ts). */
+  private lotOf(hall: Hall): Lot {
+    const town = this.sim.peek(hall.key);
+    const folk = town?.folkState;
+    return {
+      kinds: town ? Object.values(town.foods).filter((n) => n > 0).length : 0,
+      starved: !!folk && starvedLately(folk, hall.key, this.game.now() / 1000),
+    };
+  }
+
+  /** How happy the people of a country are now, and what makes them so (see mood.ts). */
+  private moodIn(hall: Hall): CountryMood {
+    const now = this.game.now() / 1000;
+    const town = this.sim.peek(hall.key);
+    const total = this.peopleOf(hall).living;
+    const homes = this.housedIn(hall, total);
+    const folk = this.folkOn(hall) ? (town?.folkState ?? this.game.folkOf(hall)) : null;
+    if (!folk) return countryMood(Array.from({ length: total }, (_, k) => ({ home: k < homes })), this.lotOf(hall), now);
+    // Who lives where only the town knows; until it is there, the first of them have the homes.
+    const ids = town?.housedIds;
+    const first = ids ? null : housedAt(folk, hall.key, now, homes);
+    return countryMood(soulsOf(folk, hall.key, now, (id, k) => (ids ? ids.has(id) : first!(k))), this.lotOf(hall), now);
+  }
+
+  /** What is written over a person tapped on: how happy they are and why, and their health. */
+  private personNote(key: string, id: number): PersonNote | null {
+    const hall = this.game.halls.get(key);
+    const town = this.sim.peek(key);
+    if (!hall || !town) return null;
+    const now = this.game.now() / 1000;
+    const folk = town.folkState;
+    const fed = folk?.fed?.[id - folk.first];
+    const wound = folk?.wounds?.get(id);
+    const home = town.housedIds.has(id);
+    const lot = this.lotOf(hall);
+    const { total, points } = moodOf({ home, fed, wound }, lot, now);
+    const lines = [
+      { points: points.home, text: home ? 'має домівку' : 'без домівки' },
+      { points: points.full, text: points.full ? 'не голодує' : 'хоче їсти' },
+      { points: points.health, text: `здоров'я ${shownHealth(healthAt(fed, wound, now))} зі ${HEALTH}` },
+      { points: points.food, text: `різна їжа: ${lot.kinds} з ${FOOD_KINDS}` },
+    ];
+    if (points.hunger) lines.push({ points: points.hunger, text: 'голод' });
+    if (points.starved) lines.push({ points: points.starved, text: 'хтось помер з голоду' });
+    return { title: `Щастя ${total}%`, lines };
+  }
+
+  /** Fills the happiness window in: how happy the player's people are, what makes them so and how much, and what they lack. */
+  private showMood(): void {
+    const hall = this.game.myHall;
+    if (!hall) return;
+    const mood = this.moodIn(hall);
+    const { people, points } = mood;
+    const lot = this.lotOf(hall);
+    const put = (id: string, html: string) => {
+      const el = byId(id);
+      if (el.dataset.html === html) return;
+      el.dataset.html = html;
+      el.innerHTML = html;
+    };
+    put('mood-total', String(mood.total));
+    put(
+      'mood-bands',
+      `<span style="--job:#3f9e48">Щасливі (від ${HAPPY_FROM}): ${mood.happy}</span><span style="--job:#e8a33a">Так собі: ${mood.soso}</span><span style="--job:#d62f32">Нещасні (до ${SAD_BELOW}): ${mood.sad}</span>`,
+    );
+    const row = (icon: string, color: string, name: string, note: string, n: number, most: number) =>
+      `<div class="post post-note mood-row ${n ? '' : 'none'}" style="--job:${color};--fill:${Math.min(1, Math.abs(n) / most)}">` +
+      `<span class="job-icon" aria-hidden="true">${icon}</span>` +
+      `<span class="post-name">${name}<small>${note}</small><span class="mood-bar"></span></span>` +
+      `<span class="post-count">${pointsText(n)} <small>з ${most}</small></span></div>`;
+    const foods = foodKindsText(this.sim.peek(hall.key)?.foods);
+    put(
+      'mood-joys',
+      row(MOOD_ICONS.home, '#3f9e48', 'Домівка', `мають ${mood.housed} з ${people}`, points.home, HOME_JOY) +
+        row(MOOD_ICONS.full, '#c98a3a', 'Ситість', `ситі ${mood.full} з ${people}`, points.full, FULL_JOY) +
+        row(MOOD_ICONS.health, '#d9527a', "Здоров'я", `здорові ${mood.whole} з ${people}`, points.health, HEALTH_JOY) +
+        row(MOOD_ICONS.food, '#4a8fc2', 'Різна їжа', `${foods}; кожен вид дає ${FOOD_JOY}`, points.food, FOOD_JOY * FOOD_KINDS),
+    );
+    put(
+      'mood-griefs',
+      row(MOOD_ICONS.hunger, '#d62f32', 'Голод', mood.hungry ? `голодують ${mood.hungry} з ${people}, що довше, то гірше` : 'ніхто не голодує', points.hunger, HUNGER_GRIEF) +
+        row(MOOD_ICONS.starved, '#5b6670', 'Смерть з голоду', lot.starved ? `сумують усі, ${LIE / 60} хвилин` : 'останнім часом такого не було', points.starved, STARVED_GRIEF),
+    );
   }
 
   /** Whether the people of a country need food (the server keeps their births and meals). */

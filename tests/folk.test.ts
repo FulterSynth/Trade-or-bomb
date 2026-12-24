@@ -20,7 +20,6 @@ import {
   prune,
   reckonBirths,
   roomForChild,
-  happinessOf,
   sizeAt,
 } from '../src/folk';
 import { REACH_CELLS } from '../src/gather';
@@ -164,11 +163,6 @@ describe('who was born when', () => {
     // Room for four, four living, two of them old: two more can be born.
     expect(bear(founders(NOW), NOW, NOW + 10 * HOUR, 2, 4, 4, 2)).toBe(2);
     expect(bear(founders(NOW), NOW, NOW + 10 * HOUR, 2, 4, 4)).toBe(0);
-  });
-
-  it('happiness: one for each person living in a home, none for those without', () => {
-    expect(happinessOf(0)).toBe(0);
-    expect(happinessOf(7)).toBe(7);
   });
 
   it('children are drawn smaller; the old whiter and whiter, the dead white', () => {

@@ -2299,6 +2299,13 @@ export class Town {
     return this.folk;
   }
 
+  /** The numbers (see folk.ts) of those who live in homes; the rest live in the town hall. */
+  get housedIds(): Set<number> {
+    const out = new Set<number>();
+    for (const p of this.people) if (p.home !== HALL) out.add(p.id);
+    return out;
+  }
+
   /** Food (loaves of bread and fish) the country has (in warehouses and wherever they lie), as this browser has it. */
   get bread(): number {
     return breadIn(this.stock.items);
@@ -3213,8 +3220,7 @@ export class Town {
     let ate = 0;
     if (hungry.length) {
       const [x, y] = this.ground.door.out;
-      const housed = new Set<number>();
-      for (const p of this.people) if (p.home !== HALL) housed.add(p.id);
+      const housed = this.housedIds;
       for (const k of hungry) {
         const food = this.stock.foodNear(x, y);
         if (!food || !this.stock.take(food.cell, food.kind)) break;

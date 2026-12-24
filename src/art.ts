@@ -3725,22 +3725,50 @@ export function healthMarks(marks: Marks, p: PersonSpot, r: number, scale: numbe
   marks.rect(p.x - w / 2, y - h / 2, (w * hp) / HEALTH, h, hp < HEALTH_LOW ? '#e5383b' : hp < HEALTH_FAIR ? '#f5c518' : '#43b649', alpha);
 }
 
-/** The exact health of the one tapped on, on a tag over them. */
-export function drawHealthTag(ctx: CanvasRenderingContext2D, p: PersonSpot, r: number, scale: number): void {
-  const text = `${p.health === undefined ? HEALTH : shownHealth(p.health)}/${HEALTH}`;
-  ctx.font = `800 ${12 * scale}px Nunito, system-ui, sans-serif`;
-  const w = ctx.measureText(text).width + 12 * scale;
-  const h = 18 * scale;
-  const y = p.y - 2.2 * r * p.size - 4 * scale - h;
+/** What is written over a person tapped on: a heading, and under it lines with points gained (or lost) and what for. */
+export interface PersonNote {
+  title: string;
+  lines: { points: number; text: string }[];
+}
+
+/** Points as they are written: +5, 0, −5. */
+export const pointsText = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0');
+
+/** How the one tapped on is, on a tag over them (under them where there is no room above), kept within the screen's `width` device pixels. */
+export function drawPersonTag(ctx: CanvasRenderingContext2D, p: PersonSpot, r: number, scale: number, note: PersonNote, width: number): void {
+  const pad = 10 * scale;
+  const line = 17 * scale;
+  const column = 30 * scale;
+  const heading = `800 ${14 * scale}px Nunito, system-ui, sans-serif`;
+  const body = `700 ${12.5 * scale}px Nunito, system-ui, sans-serif`;
+  ctx.font = heading;
+  let w = ctx.measureText(note.title).width;
+  ctx.font = body;
+  for (const { text } of note.lines) w = Math.max(w, column + ctx.measureText(text).width);
+  w += 2 * pad;
+  const h = 14 * scale + line * (note.lines.length + 1);
+  // Up and to the left of them: the buttons of the cell they stand on are to the right (see placeBar in main.ts).
+  const gap = Math.max(2.2 * r * p.size + 4 * scale, 24 * scale);
+  const above = p.y - gap - h;
+  const y = above >= 4 * scale ? above : p.y + gap;
+  const x = Math.max(4 * scale, Math.min(width - w - 4 * scale, p.x + 14 * scale - w));
   const tag = new Path2D();
-  roundRect(tag, p.x - w / 2, y, w, h, h / 2);
-  ctx.fillStyle = 'rgba(24, 28, 34, 0.9)';
+  roundRect(tag, x, y, w, h, 10 * scale);
+  ctx.fillStyle = 'rgba(24, 28, 34, 0.92)';
   ctx.fill(tag);
-  ctx.fillStyle = '#ffffff';
-  ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, p.x, y + h / 2 + 0.5 * scale);
-  ctx.textAlign = 'left';
+  let at = y + 7 * scale + line / 2;
+  ctx.font = heading;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(note.title, x + pad, at);
+  ctx.font = body;
+  for (const { points, text } of note.lines) {
+    at += line;
+    ctx.fillStyle = points > 0 ? '#7fdc84' : points < 0 ? '#ff8f8f' : '#aab3bd';
+    ctx.fillText(pointsText(points), x + pad, at);
+    ctx.fillStyle = points ? '#ffffff' : '#aab3bd';
+    ctx.fillText(text, x + pad + column, at);
+  }
   ctx.textBaseline = 'alphabetic';
 }
 
