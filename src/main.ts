@@ -334,6 +334,9 @@ async function main(): Promise<void> {
     cellBar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }
 
+  // On a phone the card is folded to what stands there and whose it is: a tap opens the rest.
+  info.addEventListener('click', () => info.classList.toggle('open'));
+
   function updateInfo(): void {
     updateBar();
     const cell = hover ?? selected;

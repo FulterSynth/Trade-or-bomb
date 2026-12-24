@@ -789,6 +789,11 @@ const NO_TILES: number[] = [];
 export class GameUi {
   private readonly lookup: MapLookup;
   private readonly banner = byId('banner');
+  private readonly bannerBrief = byId('banner-brief');
+  private readonly bannerRest = byId('banner-rest');
+  private readonly bannerMore = byId('banner-more');
+  private bannerText = '';
+  private bannerMode: Mode = 0;
   private readonly popButton = byId<HTMLButtonElement>('pop');
   private readonly popCount = byId('pop-count');
   private readonly housedButton = byId<HTMLButtonElement>('housed');
@@ -1116,6 +1121,7 @@ export class GameUi {
       void this.nameCity();
     });
 
+    this.banner.addEventListener('click', () => this.openBanner(!this.banner.classList.contains('open')));
     byId('build-open').addEventListener('click', () => {
       this.setZoneMode(0);
       this.openModal(this.buildModal);
@@ -5730,9 +5736,9 @@ export class GameUi {
       if (drag && hall && !drag.erase) {
         const { added, edit } = this.roadsAfterDrag(hall, drag);
         const off = edit.refused > 0 ? ` Ще ${edit.refused} ${cellsWord(edit.refused)} не стануть дорогою: вода, чужа країна або відрив від вашої землі й дороги.` : '';
-        text = `Креслення дороги: ${added} ${cellsWord(added)}.${off} Будівельники прокладуть її, ${ROAD_MINUTES} на клітинку.`;
+        text = `Креслення дороги: ${added} ${cellsWord(added)}.${off}\nБудівельники прокладуть її, ${ROAD_MINUTES} на клітинку.`;
       } else if (drag) text = 'Прибираєте дорогу.';
-      else text = `Дорога: проведіть по своїй землі, щоб накреслити шлях, а від неї чи від своєї дороги хоч через усю мапу. Будівельники прокладуть дорогу за кресленням, ${ROAD_MINUTES} на клітинку. Почніть на дорозі, щоб стерти.`;
+      else text = `Дорога: проведіть по своїй землі, щоб накреслити шлях.\nВід неї чи від своєї дороги можна вести хоч через усю мапу. Будівельники прокладуть дорогу за кресленням, ${ROAD_MINUTES} на клітинку. Почніть на дорозі, щоб стерти.`;
     } else if (this.zoneMode === LURE_MODE) {
       const a = this.animal;
       text = `Куди заманити ${a ? animalNames(a.species, a.kin).acc : 'тварину'}? Натисніть на підсвічене пасовище.`;
@@ -5740,46 +5746,46 @@ export class GameUi {
       const hall = this.bindPick ? this.game.halls.get(this.bindPick.key) : null;
       const b = hall && this.bindPick ? this.buildingOf(hall, this.bindPick.anchor) : null;
       const extra = b?.kind === 'farm' ? ' або млини' : b?.kind === 'mill' ? ' або пекарні' : '';
-      text = `Прив'язка виходу: натискайте на склади${extra} на мапі (можна кілька, повторний клік відв'язує). Натисніть «Готово», коли закінчите.`;
+      text = `Прив'язка виходу: натискайте на склади${extra} на мапі.\nМожна кілька, повторний клік відв'язує. Натисніть «Готово», коли закінчите.`;
     } else if (this.zoneMode === BIND_IN_MODE) {
       const hall = this.bindPick ? this.game.halls.get(this.bindPick.key) : null;
       const b = hall && this.bindPick ? this.buildingOf(hall, this.bindPick.anchor) : null;
       const src = b?.kind === 'bakery' ? 'млини або склади з борошном' : 'ферми або склади зі снопами';
-      text = `Прив'язка сировини: натискайте на ${src} на мапі (можна кілька, повторний клік відв'язує). Натисніть «Готово», коли закінчите.`;
+      text = `Прив'язка сировини: натискайте на ${src} на мапі.\nМожна кілька, повторний клік відв'язує. Натисніть «Готово», коли закінчите.`;
     } else if (this.zoneMode === BIND_STORE_MODE) {
-      text = 'Прив\'язка будівель до складу: натискайте на робочі будівлі на мапі (можна кілька, повторний клік відв\'язує). Натисніть «Готово», коли закінчите.';
+      text = 'Прив\'язка будівель до складу: натискайте на робочі будівлі на мапі.\nМожна кілька, повторний клік відв\'язує. Натисніть «Готово», коли закінчите.';
     } else if (this.zoneMode === STORE_MODE) {
       const hall = this.game.myHall;
       text =
         this.storeTarget && hall
-          ? `Розширення складу (${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}): проведіть від його краю по вільній рівній землі. Почніть на складі, щоб стерти.`
+          ? `Розширення складу (${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}): проведіть від його краю по вільній рівній землі.\nПочніть на складі, щоб стерти.`
           : this.storeTrade
             ? 'Новий склад торгівлі: проведіть по вільній рівній землі, тоді вкажіть, що на що міняєте.'
-            : 'Новий склад: проведіть по вільній рівній землі. Почніть на складі, щоб стерти.';
+            : 'Новий склад: проведіть по вільній рівній землі.\nПочніть на складі, щоб стерти.';
     } else if (this.zoneMode === SOW_MODE) {
       text = this.sowPotato
-        ? `Посадити картоплю: проведіть по обробленому полю ферми. Робітники посадять до ${PLANTS} картоплин на грядку, вона достигне за ${growText()}. Число на грядці: скільки картоплі вона дасть. Почніть на засадженому, щоб скасувати.`
-        : `Засіяти пшеницею: проведіть по обробленому полю ферми. Робітники засіють кожну грядку, по насінині, до ${PLANTS} рослин. Число на грядці: скільки снопів вона дасть. Почніть на засіяному, щоб скасувати.`;
+        ? `Посадити картоплю: проведіть по обробленому полю ферми.\nРобітники посадять до ${PLANTS} картоплин на грядку, вона достигне за ${growText()}. Число на грядці: скільки картоплі вона дасть. Почніть на засадженому, щоб скасувати.`
+        : `Засіяти пшеницею: проведіть по обробленому полю ферми.\nРобітники засіють кожну грядку, по насінині, до ${PLANTS} рослин. Число на грядці: скільки снопів вона дасть. Почніть на засіяному, щоб скасувати.`;
     } else if (this.zoneMode === AREA_MODE) {
       text = this.areaText();
     } else if (this.zoneMode === DOOR_MODE) {
       const b = this.doorBuilding()?.b;
-      if (b) text = `Вхід: натисніть на клітинку ${WORK_OF[b.kind] ?? 'будівлі'} біля стіни, де він буде, або між двома клітинками (зараз: ${DOOR_SIDES[b.door ?? 2]} ${DOOR_ARROWS[b.door ?? 2]}).`;
+      if (b) text = `Вхід: натисніть на клітинку ${WORK_OF[b.kind] ?? 'будівлі'} біля стіни (зараз: ${DOOR_SIDES[b.door ?? 2]} ${DOOR_ARROWS[b.door ?? 2]}).\nМожна й між двома клітинками.`;
     } else if (this.zoneMode === OVEN_MODE) {
       const trouble = this.ovenTrouble();
       warning = trouble !== null;
       const what = fittingOf(this.ovenBakery()?.b ?? { kind: 'bakery' });
       if (this.ovenAt < 0) text = `${what.title}: натисніть на клітинку ${what.at}, де ${what.it} ${what.stands}.`;
       else if (trouble) text = what.problems[trouble];
-      else text = `${what.title}: зелена стрілка показує робочу сторону (${DOOR_SIDES[this.ovenSide]}), там стоятиме ${what.who}. Оберіть клітинку, поверніть ${what.acc} і натисніть «Поставити».`;
+      else text = `${what.title}: натисніть «Поставити» або оберіть іншу клітинку.\nЗелена стрілка показує робочу сторону (${DOOR_SIDES[this.ovenSide]}), там стоятиме ${what.who}. Кнопка поруч повертає ${what.acc}.`;
     } else if (this.zoneMode === PASTURE_MODE) {
-      text = 'Пасовище: проведіть по клітинках ферми, по вільній землі біля її стіни або одразу там і там. Де вони стикаються, стіна відкриється. Почніть на пасовищі, щоб прибрати.';
+      text = 'Пасовище: проведіть по клітинках ферми або по вільній землі біля її стіни.\nМожна одразу там і там. Де вони стикаються, стіна відкриється. Почніть на пасовищі, щоб прибрати.';
     } else if (this.zoneMode === FEEDER_MODE) {
-      text = 'Годівниця: натисніть на готову клітинку пасовища, всередині ферми чи надворі. Почніть на годівниці, щоб прибрати.';
+      text = 'Годівниця: натисніть на готову клітинку пасовища.\nВсередині ферми чи надворі. Почніть на годівниці, щоб прибрати.';
     } else if (this.zoneMode === GATHER_MODE) {
-      text = 'Видобуток: проведіть по своїй землі, позначаться клітинки з деревами, камінням, дикою пшеницею і речами, що лишилися у ваших руїнах. Кожну робітники без робочої будівлі добудуть повністю: спершу заберуть речі з руїн, тоді усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
+      text = 'Видобуток: проведіть по своїй землі, щоб позначити клітинки.\nПозначаться ті, де є дерева, каміння, дика пшениця чи речі у ваших руїнах. Кожну робітники без робочої будівлі добудуть повністю: спершу заберуть речі з руїн, тоді усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
     } else if (this.zoneMode === RESIDENTIAL) {
-      text = 'Житлова зона: проведіть по своїй землі. Будівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину, і зведуть їх з колод, по колоді на клітинку: з якої деревини колоди, такий і дім. Почніть на зоні, щоб стерти.';
+      text = 'Житлова зона: проведіть по своїй землі.\nБудівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину, і зведуть їх з колод, по колоді на клітинку: з якої деревини колоди, такий і дім. Почніть на зоні, щоб стерти.';
     } else if (this.anySize()) {
       const free = this.freeKind()!;
       const drawn = this.workDrawn();
@@ -5787,49 +5793,49 @@ export class GameUi {
       const ok = this.farmAt && this.farmGrid(this.farmAt);
       const title = BUILDING_LABELS[free];
       const acc = title.toLowerCase();
-      if (drawn?.limits.length) text = `${title} ${w}×${h}. Зелений пунктир: докуди можна дотягнути.`;
+      if (drawn?.limits.length) text = `${title} ${w}×${h}.\nЗелений пунктир: докуди можна дотягнути.`;
       else if (free === 'port') {
         const shore = `До берега: ${DOOR_SIDES[this.workDoor]} ${DOOR_ARROWS[this.workDoor]} (кнопка «Берег» кріпить його іншим боком).`;
-        if (!this.farmAt) text = `${title}: натисніть на воду біля берега своєї країни (${w}×${h}) або потягніть, щоб розтягнути до ${WORK_MAX}×${WORK_MAX}. Зелений пунктир: докуди можна. Він стоїть на воді й одним боком кріпиться до берега, туди можна підвести дорогу.`;
-        else if (ok) text = `${title} ${w}×${h}: натисніть «Поставити», або потягніть за край, щоб змінити розмір. ${shore}`;
-        else text = `Тут ${acc} ${w}×${h} не вміститься: усі його клітинки мають бути на воді своєї країни, а один бік біля берега. ${shore}`;
+        if (!this.farmAt) text = `${title}: натисніть на воду біля свого берега або потягніть.\nРозтягнути можна до ${WORK_MAX}×${WORK_MAX}. Зелений пунктир: докуди можна. Він стоїть на воді й одним боком кріпиться до берега, туди можна підвести дорогу.`;
+        else if (ok) text = `${title} ${w}×${h}: натисніть «Поставити» або потягніть за край.\n${shore}`;
+        else text = `Тут ${acc} ${w}×${h} не вміститься.\nУсі його клітинки мають бути на воді своєї країни, а один бік біля берега. ${shore}`;
       } else {
         const door = `Вхід: ${DOOR_SIDES[this.workDoor]} ${DOOR_ARROWS[this.workDoor]}. Щоб перенести, натисніть на клітинку будівлі біля стіни або між двома клітинками (чи кнопку «Вхід»).`;
-        if (!this.farmAt) text = `${title}: натисніть на вільну рівну землю (${w}×${h}) або потягніть, щоб розтягнути до ${WORK_MAX}×${WORK_MAX}. Зелений пунктир: докуди можна.`;
-        else if (ok) text = `${title} ${w}×${h}: натисніть «Поставити», або потягніть за край, щоб змінити розмір. ${free === 'sawmill' ? 'Робочу зону позначите, коли її збудують. ' : ''}${door}`;
-        else text = `Тут ${acc} ${w}×${h} не вміститься: потрібна вільна рівна земля своєї країни, без доріг і будинків.`;
+        if (!this.farmAt) text = `${title}: натисніть на вільну рівну землю або потягніть.\nРозтягнути можна до ${WORK_MAX}×${WORK_MAX}. Зелений пунктир: докуди можна.`;
+        else if (ok) text = `${title} ${w}×${h}: натисніть «Поставити» або потягніть за край.\n${free === 'sawmill' ? 'Робочу зону позначите, коли її збудують. ' : ''}${door}`;
+        else text = `Тут ${acc} ${w}×${h} не вміститься.\nПотрібна вільна рівна земля своєї країни, без доріг і будинків.`;
       }
     } else if (this.zoneMode === FARM_MODE) {
       const [w, h] = farmSize(this.farmWide);
       const ok = this.farmAt && this.farmGrid(this.farmAt);
       if (!this.farmAt) text = `Ферма ${w}×${h}: натисніть на вільну рівну землю своєї країни, де вона стоятиме.`;
-      else if (ok) text = `Ферма ${w}×${h}: натисніть «Поставити», або оберіть інше місце. «Повернути» кладе її інакше.`;
-      else text = 'Тут ферма не вміщається: потрібна вільна рівна земля своєї країни, без доріг і будинків.';
+      else if (ok) text = `Ферма ${w}×${h}: натисніть «Поставити», або оберіть інше місце.\n«Повернути» кладе її інакше.`;
+      else text = 'Тут ферма не вміщається.\nПотрібна вільна рівна земля своєї країни, без доріг і будинків.';
     } else if (this.zoneMode === SAWMILL_MODE) {
       const grid = this.farmAt && this.farmGrid(this.farmAt);
-      if (!this.farmAt) text = `Лісопилка 2×2: натисніть на вільну рівну землю поруч із лісом. Де рубати дерева, позначите робочою зоною, коли її збудують.`;
+      if (!this.farmAt) text = `Лісопилка 2×2: натисніть на вільну рівну землю поруч із лісом.\nДе рубати дерева, позначите робочою зоною, коли її збудують.`;
       else if (grid) {
-        text = 'Лісопилка 2×2: натисніть «Поставити», або оберіть інше місце. Робочу зону позначите, коли її збудують.';
-      } else text = 'Тут лісопилка не вміщається: потрібна вільна рівна земля своєї країни, без доріг і будинків.';
+        text = 'Лісопилка 2×2: натисніть «Поставити», або оберіть інше місце.\nРобочу зону позначите, коли її збудують.';
+      } else text = 'Тут лісопилка не вміщається.\nПотрібна вільна рівна земля своєї країни, без доріг і будинків.';
     } else if (this.zoneMode === PORT_MODE) {
       const [w, h] = portSize(this.portShore);
       const ok = this.farmAt && this.farmGrid(this.farmAt);
-      if (!this.farmAt) text = `Рибацький пірс ${w}×${h}: натисніть на воді біля берега своєї країни. Він стоїть на воді й одним кінцем кріпиться до берега, туди можна підвести дорогу.`;
-      else if (ok) text = `Рибацький пірс ${w}×${h}: натисніть «Поставити», або оберіть інше місце. «Повернути» кріпить його до берега іншим кінцем.`;
-      else text = 'Тут пірс не вміщається: усі його клітинки мають бути на воді своєї країни, а один кінець біля берега. «Повернути» кріпить його до берега іншим кінцем.';
+      if (!this.farmAt) text = `Рибацький пірс ${w}×${h}: натисніть на воді біля берега своєї країни.\nВін стоїть на воді й одним кінцем кріпиться до берега, туди можна підвести дорогу.`;
+      else if (ok) text = `Рибацький пірс ${w}×${h}: натисніть «Поставити», або оберіть інше місце.\n«Повернути» кріпить його до берега іншим кінцем.`;
+      else text = 'Тут пірс не вміщається.\nУсі його клітинки мають бути на воді своєї країни, а один кінець біля берега. «Повернути» кріпить його до берега іншим кінцем.';
     } else if (workshopOf(this.zoneMode)) {
       const shop = workshopOf(this.zoneMode)!;
       const name = `${SHOP_NAMES[shop].title} ${SHOP_SIZE}×${SHOP_SIZE}`;
       const ok = this.farmAt && this.farmGrid(this.farmAt);
-      if (!this.farmAt) text = `${name}: натисніть на вільну рівну землю своєї країни, краще ближче до ${shop === 'mill' ? 'ферм і складу' : 'млина і складу'}.`;
+      if (!this.farmAt) text = `${name}: натисніть на вільну рівну землю своєї країни.\nКраще ближче до ${shop === 'mill' ? 'ферм і складу' : 'млина і складу'}.`;
       else if (ok) text = `${name}: натисніть «Поставити», або оберіть інше місце.`;
-      else text = `Тут ${SHOP_NAMES[shop].acc} не вміститься: потрібна вільна рівна земля своєї країни, без доріг і будинків.`;
+      else text = `Тут ${SHOP_NAMES[shop].acc} не вміститься.\nПотрібна вільна рівна земля своєї країни, без доріг і будинків.`;
     } else if (this.zoneMode === FIELD_MODE) {
       text = this.game.fieldsReady
-        ? 'Вскопати грядки: проведіть по вільній рівній землі будь-де у своїй країні. Поле прив’язується до цієї ферми, лінія від ферми веде до нього. Почніть на полі, щоб стерти.'
-        : `Поле ферми: проведіть по вільній землі поруч із фермою (до ${FIELD_REACH} клітинок від неї). Почніть на полі, щоб стерти.`;
+        ? 'Вскопати грядки: проведіть по вільній рівній землі своєї країни.\nПоле прив’язується до цієї ферми, лінія від ферми веде до нього. Почніть на полі, щоб стерти.'
+        : `Поле ферми: проведіть по вільній землі поруч із фермою.\nНе далі ${FIELD_REACH} клітинок від неї. Почніть на полі, щоб стерти.`;
     } else if (this.zoneMode) {
-      text = `${ZONE_NAMES[this.zoneMode as 1 | 2]} зона: проведіть по своїй землі, щоб позначити клітинки. Почніть на позначеній, щоб стерти.`;
+      text = `${ZONE_NAMES[this.zoneMode as 1 | 2]} зона: проведіть по своїй землі, щоб позначити клітинки.\nПочніть на позначеній, щоб стерти.`;
     } else if (this.choosing && this.sheet.hidden) {
       // Their country died out: they start again, anywhere free (on its ruins too).
       const fallen = this.game.myRuin ? 'Ваш народ вимер, місто стає руїнами. ' : '';
@@ -5838,11 +5844,29 @@ export class GameUi {
           ? `${fallen}Оберіть, де буде ваша ${fallen ? 'нова ' : ''}країна: натисніть на мапу, щоб наблизитися.`
           : `${fallen}Натисніть на рівну землю, щоб поставити там ратушу${fallen ? ' нової країни (можна й на руїнах)' : ''}.`;
     }
-    if (text && this.placingKind() && !this.dragZone) text += this.materialNote();
-    if (this.banner.textContent !== text) this.banner.textContent = text;
-    this.banner.hidden = text === '';
+    if (text && this.placingKind() && !this.dragZone) text += `${text.includes('\n') ? '' : '\n'}${this.materialNote()}`;
+    this.showBanner(text);
     this.banner.classList.toggle('warning', warning);
     document.body.classList.toggle('has-banner', text !== '');
+  }
+
+  /** Up to the line break it is the short hint, all a phone shows until the banner is tapped; the rest follows it. A new tool folds it again. */
+  private showBanner(text: string): void {
+    if (this.bannerMode !== this.zoneMode) this.openBanner(false);
+    this.bannerMode = this.zoneMode;
+    this.banner.hidden = text === '';
+    if (text === this.bannerText) return;
+    this.bannerText = text;
+    const [brief, ...rest] = text.replace('\n ', '\n').split('\n');
+    this.bannerBrief.textContent = brief;
+    this.bannerRest.textContent = rest.length ? ` ${rest.join(' ')}` : '';
+    this.banner.classList.toggle('foldable', rest.length > 0);
+  }
+
+  private openBanner(open: boolean): void {
+    this.banner.classList.toggle('open', open);
+    this.bannerMore.setAttribute('aria-expanded', String(open));
+    this.bannerMore.setAttribute('aria-label', open ? 'Згорнути підказку' : 'Уся підказка');
   }
 
   // Town hall window
@@ -6335,11 +6359,11 @@ export class GameUi {
     const n = markedZone(b, this.fieldTies(hall)).length;
     const does =
       b.kind === 'sawmill'
-        ? `тут рубають дерева (зараз ${this.treesAround(hall, grid, b.anchor)}) й садять нові`
-        : 'сюди складають рибу';
+        ? `Тут рубають дерева (зараз ${this.treesAround(hall, grid, b.anchor)}) й садять нові`
+        : 'Сюди складають рибу';
     const without = b.kind === 'sawmill' ? 'Поки не позначено, робота стоїть.' : 'Поки не позначено, рибу складають біля берега.';
     const now = n ? `Зараз ${n} ${cellsWord(n)}. Почніть на позначеному, щоб стерти.` : without;
-    return `Робоча зона ${WORK_OF[b.kind] ?? 'будівлі'}: ${does}. Проведіть по вільній землі, щоб позначити. ${now}`;
+    return `Робоча зона ${WORK_OF[b.kind] ?? 'будівлі'}: проведіть по вільній землі, щоб позначити.\n${does}. ${now}`;
   }
 
   /** Stores what waits to be stored, before the page closes or loads again. */
