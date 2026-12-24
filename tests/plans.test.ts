@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { COW, newPen, type Pen } from '../src/animals';
 import { noCrops } from '../src/crops';
 import { DAY } from '../src/daytime';
-import { BREAD, FISH, FLOUR, GRAIN, type Items, LOG, MEAT, noItems, PALM_LOG, POTATO, setThings, totalOf, WHEAT } from '../src/items';
+import { BAKED_FISH, BREAD, FISH, FLOUR, GRAIN, type Items, LOG, MEAT, noItems, PALM_LOG, POTATO, setThings, totalOf, WHEAT } from '../src/items';
 import { type Away, catchUp } from '../src/offline';
 import { hydrateAway } from '../src/offline.worker';
 import { Town, type TownData } from '../src/people';
-import { countMade, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, leftOfPeriod, madeBy, noTally, type Plan, planLeft } from '../src/plans';
+import { chainOf, madeByAll, countMade, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, leftOfPeriod, madeBy, noTally, type Plan, planLeft } from '../src/plans';
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
 import { applyWork, FEEDER, FIELD_SOWN, type FreeWork, PASTURE, workAnchor, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
@@ -127,6 +127,21 @@ describe('a plan and what was made', () => {
     expect([madeBy(t, 16, 1, BREAD, false), madeBy(t, 16, 1, BREAD, true)]).toEqual([2, 7]);
     countMade(t, 21, 1, BREAD);
     expect([madeBy(t, 21, 1, BREAD, false), madeBy(t, 21, 1, BREAD, true)]).toEqual([1, 1]);
+  });
+
+  it('know what a thing is made from, and what the whole country made of it', () => {
+    expect(chainOf(BREAD, false)).toEqual([FLOUR, WHEAT]);
+    expect(chainOf(BREAD, true)).toEqual([FLOUR, GRAIN, WHEAT]);
+    expect(chainOf(FLOUR, true)).toEqual([GRAIN, WHEAT]);
+    expect(chainOf(GRAIN, true)).toEqual([WHEAT]);
+    expect(chainOf(BAKED_FISH, true)).toEqual([FISH]);
+    expect(chainOf(WHEAT, true)).toEqual([]);
+    expect(chainOf(LOG, true)).toEqual([]);
+    const t = noTally();
+    countMade(t, 14, 1, WHEAT, 5);
+    countMade(t, 15, 1, WHEAT, 2);
+    countMade(t, 15, 9, WHEAT, 3);
+    expect([madeByAll(t, 15, WHEAT, false), madeByAll(t, 15, WHEAT, true), madeByAll(t, 16, WHEAT, false)]).toEqual([5, 10, 0]);
   });
 
   it('days last four hours, weeks seven of them', () => {

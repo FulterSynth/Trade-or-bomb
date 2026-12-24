@@ -1,6 +1,6 @@
 import { GRID_COLS } from './config';
 import { DAY } from './daytime';
-import { FISH, FLOUR, GRAIN, MEAT, WOODS, WORKSHOP_RECIPES } from './items';
+import { FISH, FLOUR, GRAIN, MEAT, WHEAT, WOODS, WORKSHOP_RECIPES } from './items';
 import type { Building } from './zones';
 
 // Production plans. For each working building the player can set the most of
@@ -69,6 +69,25 @@ export function countMade(t: Tally, day: number, anchor: number, kind: number, n
 export function madeBy(t: Tally, day: number, anchor: number, kind: number, week: boolean): number {
   if (week ? weekOf(day) !== weekOf(t.day) : day !== t.day) return 0;
   return t.made.get(anchor)?.get(kind)?.[week ? 1 : 0] ?? 0;
+}
+
+/** How many things of `kind` all the working buildings of a country made on day `day`, or in its week. */
+export function madeByAll(t: Tally, day: number, kind: number, week: boolean): number {
+  let n = 0;
+  for (const anchor of t.made.keys()) n += madeBy(t, day, anchor, kind, week);
+  return n;
+}
+
+/**
+ * What a thing is made from, step by step back to what grows or is caught:
+ * bread of flour, that of grain (`threshed`: only where sheaves are threshed),
+ * that of wheat. Each step takes one thing for one.
+ */
+export function chainOf(kind: number, threshed: boolean): number[] {
+  const recipes = [...WORKSHOP_RECIPES.mill, ...WORKSHOP_RECIPES.bakery, [GRAIN, FLOUR], [WHEAT, GRAIN]].filter(([from]) => threshed || from !== GRAIN);
+  const out: number[] = [];
+  for (let at: number | undefined = kind; (at = recipes.find(([, made]) => made === at)?.[0]) !== undefined; ) out.push(at);
+  return out;
 }
 
 /** How many more things of `kind` a building is to make: Infinity with nothing set for it. */

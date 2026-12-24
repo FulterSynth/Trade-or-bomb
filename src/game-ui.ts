@@ -36,7 +36,7 @@ import {
   WORKERS,
 } from './people';
 import type { OfflineReport } from './offline';
-import { dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf } from './plans';
+import { chainOf, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf } from './plans';
 import { runOfflineAsync } from './offline-runner';
 import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
@@ -3279,6 +3279,25 @@ export class GameUi {
     return tally ? madeBy(tally, dayAt(hall.col, this.game.now() / 1000), b.anchor, kind, week) : 0;
   }
 
+  /** Under a planned thing, what it is made from (see chainOf): how much of each the plan takes, how much the whole country made in its day or week, and how much there is. */
+  private chainRows(hall: Hall, town: Town | null, kind: number, max: number, week: boolean): string {
+    const tally = town?.tally ?? this.game.plansOf(hall)?.made;
+    const { kept, loose } = town?.stores() ?? { kept: [], loose: [] };
+    const have = (k: number) => (kept[k] ?? 0) + (loose[k] ?? 0);
+    const today = dayAt(hall.col, this.game.now() / 1000);
+    const made = (k: number) => (tally ? madeByAll(tally, today, k, week) : 0);
+    const threshed =
+      have(GRAIN) > 0 || made(GRAIN) > 0 || layoutOf(this.game.zonesOf(hall)).buildings.some((x) => x.kind === 'farm' && !x.planned && bakingOvens(this.ovensOf(hall, x)).length > 0);
+    const count = (n: number, what: string) => `<span class="plan-count"><b>${n}</b><small>${what}</small></span>`;
+    return chainOf(kind, threshed)
+      .map(
+        (k) =>
+          `<div class="plan-row plan-from" style="--job:${ITEM_LOOKS[k].color}" title="${ITEM_TITLES[k]}: по всій країні"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[k].icon}</span>` +
+          `<span class="plan-name">${ITEM_TITLES[k]}</span>${count(max, 'треба')}${count(made(k), 'зроблено')}${count(have(k), 'є')}</div>`,
+      )
+      .join('');
+  }
+
   /**
    * The production plan in the panel at the top of a working building's
    * window (see plans.ts): for each thing it can make the most it is to make
@@ -3310,7 +3329,8 @@ export class GameUi {
         `<div class="plan-row${met ? ' met' : ''}" style="--job:${ITEM_LOOKS[kind].color}"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>` +
         `<span class="plan-name">${thing}</span><span class="plan-amount">${amount}</span>` +
         `<span class="plan-count"><b>${made}</b><small>зроблено</small></span>` +
-        `<span class="plan-count"><b>${max === undefined ? '∞' : Math.max(0, max - made)}</b><small>лишилось</small></span></div>`
+        `<span class="plan-count"><b>${max === undefined ? '∞' : Math.max(0, max - made)}</b><small>лишилось</small></span></div>` +
+        (max ? this.chainRows(hall, town, kind, max, week) : '')
       );
     });
     return (
