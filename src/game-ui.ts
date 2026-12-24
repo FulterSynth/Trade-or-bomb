@@ -58,7 +58,7 @@ import { doorCells } from './stock';
 import { stretch } from './stretch';
 import { inputBindsOf, type InputBind, newStoreId, outBindsOf, ownsInputSlots, quotaCells, sameInputBind, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
-import { applyWays, builtRoads, chunkCorner, isWayRoad, WALK_BEYOND, WAY_DOOMED, WAY_R, wayAtCell, type WayEdit, wayReach, wayTrees } from './ways';
+import { applyWays, builtRoads, chunkCorner, isWayPlan, isWayRoad, WALK_BEYOND, WAY_CHUNK, WAY_DOOMED, WAY_R, wayAtCell, type WayEdit, wayLoad, wayReach } from './ways';
 import { type Hall, type MapLookup, hallAt, inLand, landMask, ownerOf, placementProblem, wrapDx } from './territory';
 import {
   applyFarm,
@@ -103,6 +103,7 @@ import {
   isField,
   isRoad,
   keepsTrees,
+  openGround,
   layoutOf,
   RESIDENTIAL,
   ROAD,
@@ -2245,6 +2246,15 @@ export class GameUi {
         ids.add(Math.floor(row / TILE_SIZE) * TILE_COLS + Math.floor(col / TILE_SIZE));
       }
     }
+    // And under road planned far out: its builders clear the trees and boulders there.
+    for (const [id, chunk] of this.game.waysOf(hall) ?? []) {
+      if (ids.size >= 24) break;
+      if (!chunk.some(isWayPlan)) continue;
+      const [c0, r0] = chunkCorner(id);
+      for (const row of [r0, Math.min(GRID_ROWS, r0 + WAY_CHUNK) - 1]) {
+        for (const col of [c0, c0 + WAY_CHUNK - 1]) ids.add(Math.floor(row / TILE_SIZE) * TILE_COLS + Math.floor(col / TILE_SIZE));
+      }
+    }
     return [...ids];
   }
 
@@ -2521,7 +2531,7 @@ export class GameUi {
         const part = edit.refused > 0 ? ` ${edit.refused} ${cellsWord(edit.refused)} не позначено: там вода, чужа країна або шлях відірвався від вашої землі й дороги.` : '';
         const none = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
         const lead = none ? 'Немає будівельників: додайте їх у ратуші.\nДайте людям роботу «Будівництво». Креслення дороги готове.' : 'Креслення дороги готове.\n';
-        this.toast(`${lead} Будівельники прокладуть її: зрубають дерева й приберуть речі на шляху, тоді ${ROAD_MINUTES} на клітинку.${out}${part}`, none, 8000);
+        this.toast(`${lead} Будівельники прокладуть її: зрубають дерева, видобудуть каміння й приберуть речі на шляху, тоді ${ROAD_MINUTES} на клітинку.${out}${part}`, none, 8000);
       },
       (error) => {
         console.error(error);
@@ -2579,14 +2589,19 @@ export class GameUi {
   /** Road after a drag: within the country (in its zones) and past the border (chunk by chunk), and how many cells were planned in all. */
   private roadsAfterDrag(hall: Hall, drag: { erase: boolean; cells: Cell[] }): { grid: ZoneGrid; edit: WayEdit; added: number } {
     const inner = applyRoads(this.game.zonesOf(hall), hall, drag.cells, drag.erase, this.lookup.code);
-    // Trees on the land as loaded in full (less those felled there by gatherers); until then a cell cannot take road (-1).
+    // Trees and boulders on the land as loaded in full (less those gatherers took); until then a cell cannot take road (-1).
     const felled = this.game.felledOf(hall);
-    const trees = (col: number, row: number) => {
+    const mined = this.game.minedOf(hall);
+    const things = (col: number, row: number) => {
       if (!this.land.isDetailed(col, row)) return -1;
       const g = reachOf(hall, col, row);
-      return Math.max(0, treeCount(wrapCol(col), row, this.land.byte(col, row)) - (g >= 0 && isOut(g) ? (felled?.[g] ?? 0) : 0));
+      const out = g >= 0 && isOut(g);
+      const byte = this.land.byte(col, row);
+      const grown = treeCount(wrapCol(col), row, byte);
+      const rocks = rockCount(wrapCol(col), row, byte, grown);
+      return Math.max(0, grown - (out ? (felled?.[g] ?? 0) : 0)) + Math.max(0, rocks - (out ? (mined?.[g] ?? 0) : 0));
     };
-    const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, trees, (col, row) => this.foreignLand(hall, col, row), this.sharedRoad(hall), this.game.unwaysReady);
+    const outer = applyWays(this.game.waysOf(hall), hall, drag.cells, drag.erase, this.lookup.code, things, (col, row) => this.foreignLand(hall, col, row), this.sharedRoad(hall), this.game.unwaysReady);
     return { grid: inner.grid, edit: outer, added: inner.added + outer.added };
   }
 
@@ -5457,9 +5472,9 @@ export class GameUi {
         if (things.length) notes.push(`лежить ${things.map(({ kind, n }) => itemsText(kind, n)).join(', ')}`);
         // A tree the foresters planted: how far along it is.
         const tree = town.plantedAt(i);
-        if (tree && !what) {
+        if (tree) {
           const name = treeWord(logOf(tree.wood), 1);
-          what = tree.growth >= 1 ? 'Посаджене дерево' : 'Саджанець';
+          if (!what) what = tree.growth >= 1 ? 'Посаджене дерево' : 'Саджанець';
           const left = awayText((1 - tree.growth) * GROW_TREE);
           notes.push(tree.growth >= 1 ? `${name}, виросло: його зрубають лісники` : `${name}, виросте за ${left}`);
         }
@@ -5500,7 +5515,7 @@ export class GameUi {
           const zoned = z !== 0 || (Math.abs(dc) <= 1 && Math.abs(dr) <= 1);
           trees = standing(grown, dc, dr, keepsTrees(treeMask(grid), i), felled);
           tufts = zoned ? 0 : wildLeft(seeds, grown, felled);
-          rocks = rocksLeft(lying, dc, dr, zoned, this.game.minedOf(ruin)?.[i] ?? 0);
+          rocks = rocksLeft(lying, dc, dr, zoned && !openGround(z), this.game.minedOf(ruin)?.[i] ?? 0);
         }
       }
       for (const other of this.game.halls.values()) {
@@ -5516,8 +5531,9 @@ export class GameUi {
           if (mined) rocks = Math.min(rocks, Math.max(0, lying - mined[g]));
         }
         if (!v) continue;
-        trees = Math.min(trees, wayTrees(v));
-        rocks = 0;
+        const load = wayLoad(v, trees, rocks);
+        trees = Math.min(trees, load.trees);
+        rocks = load.rocks;
         const country = this.game.countryOf(other);
         what = isWayRoad(v) ? 'Дорога' : 'Креслення дороги';
         if (country) notes.push(`${isWayRoad(v) ? 'проклала' : 'креслення'} ${country.name}`);
@@ -7363,7 +7379,7 @@ export class GameUi {
     road.innerHTML =
       `<span class="build-art">${ROAD_ART}</span><span class="build-name">Дорога</span>` +
       '<span class="build-price free">Безкоштовно</span>' +
-      `<span class="build-note">Ви креслите шлях, будівельники прокладають дорогу: ${ROAD_MINUTES} на клітинку, а дерева на шляху спершу зрубають.</span>`;
+      `<span class="build-note">Ви креслите шлях, будівельники прокладають дорогу: ${ROAD_MINUTES} на клітинку, а дерева й каміння на шляху спершу добувають і забирають.</span>`;
     road.addEventListener('click', () => {
       this.closeModal(this.buildModal);
       this.setZoneMode(ROAD);

@@ -117,7 +117,7 @@ import {
   UNEMPLOYED,
   WORKERS,
 } from './work';
-import { isWayWork, WAY_DOOMED, WAY_ROAD, wayFell, wayTrees } from './ways';
+import { isWayWork, WAY_DOOMED, WAY_ROAD, wayClear, wayLeft } from './ways';
 import {
   type Building,
   farmOf,
@@ -126,6 +126,7 @@ import {
   isWorkplace,
   isWorkshop,
   keepsTrees,
+  openGround,
   layoutOf,
   MAX_SLOTS,
   ROAD,
@@ -273,6 +274,9 @@ export interface AwayWays {
   cells: Point[];
   values: Uint8Array;
   home: Uint8Array;
+  /** Per cell, how many of the things to clear there are boulders (the last ones), and 1 where there is one thing more than its value counts (see wayLoad). */
+  rocks?: Uint8Array;
+  extra?: Uint8Array;
 }
 
 /** The country after the time away. */
@@ -493,11 +497,12 @@ type AgentTask =
   | { kind: 'trade'; deal: string; pay: number; carry: number; pen: number }
   | { kind: 'herd'; pen: number; act: 'feed' | 'kill' | 'meat' | 'catch'; to: number; sheaf: boolean }
   | { kind: 'order'; order: AnimalOrder; to: number }
+  | { kind: 'site_free'; cell: number; to: number; thing: number; rock: boolean }
   | { kind: 'site_tree'; siteKey: string; cell: number; to: number; wood: number }
   | { kind: 'site_clear'; siteKey: string; cell: number; to: number; item: number }
   | { kind: 'site_bring'; siteKey: string; source: number; cell: number; item: number }
   | { kind: 'site_build'; siteKey: string; anchor: number; work: number }
-  | { kind: 'way_tree'; index: number; to: number; wood: number }
+  | { kind: 'way_clear'; index: number; to: number; thing: number; rock: boolean }
   | { kind: 'way_road'; index: number }
   | { kind: 'farm_harvest'; farm: number; field: number; to: number; item: number }
   | { kind: 'farm_sow'; farm: number; field: number; source: number; wild: boolean; potato: boolean }
@@ -727,7 +732,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   };
 
   const loot = away.loot ? copyLoot(away.loot) : null;
-  const ways = away.ways ? { ...away.ways, values: away.ways.values.slice() } : null;
+  const ways = away.ways ? { ...away.ways, values: away.ways.values.slice(), extra: away.ways.extra?.slice() } : null;
   const wayPlan = ways ? ways.cells.map((_, k) => k) : [];
   const doorAt = middle(away.door);
   const wayDist = (k: number) => Math.hypot(ways!.cells[k][0] + 0.5 - doorAt[0], ways!.cells[k][1] + 0.5 - doorAt[1]);
@@ -981,7 +986,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     mask = treeMask(zones);
     if (grove) {
       for (const i of [...groveCells]) {
-        if (!zones[i] || !grove.wood[i]) continue;
+        if (openGround(zones[i]) || !grove.wood[i]) continue;
         grove.wood[i] = 0;
         grove.growth[i] = 0;
         groveCells.delete(i);
@@ -1315,6 +1320,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         case 'site_tree':
           dec(busyTrees, task.cell);
           break;
+        case 'site_free':
+          dec(task.rock ? busyRocks : busyTrees, task.cell);
+          break;
         case 'thresh':
         case 'workshop': {
           // The oven they were to bake in is free again, unless another waits for it after them.
@@ -1328,7 +1336,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         case 'site_build':
           decS(busySites, task.siteKey);
           break;
-        case 'way_tree':
+        case 'way_clear':
         case 'way_road':
           busyWay.delete(task.index);
           break;
@@ -1799,6 +1807,24 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         // Wait if trees are still being felled by another builder on this site.
         if (site.cells.some((c) => trees(c) > 0)) continue;
 
+        // Then what else is in a road's way: trees foresters planted (young ones are dug up) and boulders.
+        const inWay = site.cells.find((c) => planted(c) > (busyTrees.get(c) ?? 0) || rocks(c) > (busyRocks.get(c) ?? 0));
+        if (inWay !== undefined) {
+          const rock = !planted(inWay);
+          const wood = rock ? 0 : grove!.wood[inWay];
+          const thing = rock ? stoneAt(inWay, busyRocks.get(inWay) ?? 0) : ripe(inWay) ? logOf(wood) : saplingOf(wood);
+          const work = rock ? MINE_STONE : ripe(inWay) ? CHOP_TREE : DIG_SAPLING;
+          const to = dropSpot(middle(inWay)[0], middle(inWay)[1], thing, (c) => !site.cells.includes(c));
+          if (to < 0) continue;
+          inc(rock ? busyRocks : busyTrees, inWay);
+          reserveRoom(a, to, thing);
+          a.task = { kind: 'site_free', cell: inWay, to, thing, rock };
+          a.nextAt = now + walk(a.cell, inWay) + work + walk(inWay, to) + 2 * HANDLE;
+          heap.update(a);
+          return true;
+        }
+        if (site.cells.some((c) => planted(c) > 0 || rocks(c) > 0)) continue;
+
         // 2. Clear extra items lying on the site.
         if (!site.keepThings) {
           const extraCell = site.cells.find((c) => stock.extraKind(c) > 0);
@@ -1855,22 +1881,25 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (ways && wayPlan.length) {
         for (const k of wayPlan) {
           if (!isWayWork(ways.values[k]) || busyWay.has(k)) continue;
-          const wt = wayTrees(ways.values[k]);
-          if (wt > 0) {
+          const left = wayLeft(ways.values[k]) + (ways.extra?.[k] ?? 0);
+          if (left > 0) {
             const [wx, wy] = ways.cells[k];
-            const wood = away.woodAt ? away.woodAt(wx, wy, wt - 1) : LOG;
+            // The trees first, then the boulders.
+            const lying = ways.rocks?.[k] ?? 0;
+            const rock = left <= lying;
+            const thing = rock ? (away.stoneAt?.(wx, wy, left - 1) ?? STONE) : away.woodAt ? away.woodAt(wx, wy, left - lying - 1) : LOG;
             let to = -1;
             let travel = wayDist(k) / (5 * PACE) + HANDLE;
             if (ways.home[k]) {
-              to = dropSpot(wx + 0.5, wy + 0.5, wood);
+              to = dropSpot(wx + 0.5, wy + 0.5, thing);
               if (to < 0) continue;
               const [tx, ty] = middle(to);
               travel = (2 * Math.hypot(tx - (wx + 0.5), ty - (wy + 0.5))) / PACE + 2 * HANDLE;
-              reserveRoom(a, to, wood);
+              reserveRoom(a, to, thing);
             }
             busyWay.add(k);
-            a.task = { kind: 'way_tree', index: k, to, wood };
-            a.nextAt = now + CHOP_TREE + travel;
+            a.task = { kind: 'way_clear', index: k, to, thing, rock };
+            a.nextAt = now + (rock ? MINE_STONE : CHOP_TREE) + travel;
             heap.update(a);
             return true;
           }
@@ -2315,6 +2344,23 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         a.cell = task.to;
         wakeForItem(now, task.to, task.wood);
         break;
+      case 'site_free':
+        dec(task.rock ? busyRocks : busyTrees, task.cell);
+        if (task.rock) {
+          mined[task.cell]++;
+          changed.mined = true;
+          report.stone++;
+        } else if (grove) {
+          grove.wood[task.cell] = 0;
+          grove.growth[task.cell] = 0;
+          groveCells.delete(task.cell);
+          changed.grove = true;
+          if (WOODS.includes(task.thing)) report.logs++;
+        }
+        putItem(task.to, task.thing);
+        a.cell = task.to;
+        wakeForItem(now, task.to, task.thing);
+        break;
       case 'site_clear':
         putItem(task.to, task.item);
         a.cell = task.to;
@@ -2400,15 +2446,17 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         }
         break;
       }
-      case 'way_tree':
+      case 'way_clear':
         busyWay.delete(task.index);
-        ways!.values[task.index] = wayFell(ways!.values[task.index]);
+        if (ways!.extra?.[task.index]) ways!.extra[task.index] = 0;
+        else ways!.values[task.index] = wayClear(ways!.values[task.index]);
         changed.ways = true;
-        report.logs++;
+        if (task.rock) report.stone++;
+        else report.logs++;
         if (task.to >= 0) {
-          putItem(task.to, task.wood);
+          putItem(task.to, task.thing);
           a.cell = task.to;
-          wakeForItem(now, task.to, task.wood);
+          wakeForItem(now, task.to, task.thing);
         }
         wake(now, BUILDING, undefined, 1);
         break;
@@ -2467,6 +2515,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           felled[task.tree]++;
           changed.felled = true;
         } else if (grove) {
+          if (zones[task.tree] === ROAD_PLAN) {
+            // Road goes there: none is planted in its place.
+            grove.wood[task.tree] = 0;
+            groveCells.delete(task.tree);
+          }
           grove.growth[task.tree] = 0;
           changed.grove = true;
         }

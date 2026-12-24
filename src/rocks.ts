@@ -8,8 +8,8 @@ import { CLEARING, hash, noise, type Tree, treesOn, unit, wildWheat } from './tr
 // lie in rocky patches here and there, more of them in the desert and the
 // tundra than on grassland, never among wild wheat or in a thick wood. Each
 // boulder gives one stone and is gone once mined, for everyone. Within a
-// country they go where it marks anything, as wild wheat does, and from the
-// cleared ground round its town hall.
+// country they go where it marks anything but road, as wild wheat does (builders of a
+// road mine those in its way first, see openGround), and from the cleared ground round its town hall.
 //
 // In the desert (flat or mountain) most boulders are sandstone, yellowish,
 // and give sandstone; now and then one is ordinary grey stone. Which is
@@ -47,7 +47,7 @@ export function rockCount(col: number, row: number, byte: number, grown: number)
 
 /**
  * Boulders left on a cell of a country, at (dc, dr) from its hall's middle
- * cell: none where it marked anything (`zoned`) or on the cleared ground
+ * cell: none where it marked anything but road to lay (`zoned`, see openGround) or on the cleared ground
  * round the hall, and fewer once some were mined.
  */
 export function rocksLeft(rocks: number, dc: number, dr: number, zoned: boolean, mined: number): number {

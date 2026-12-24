@@ -4,7 +4,7 @@ import { GRID_COLS, TERRITORY_R2 } from '../src/config';
 import { GROUND_STACK, type Items, kindOn, LOG, noItems, SEED, setThings, STACK, STONE, thingsOn, totalOf, WHEAT } from '../src/items';
 import { type Crops, decodeCrops, GROW_SECONDS, noCrops } from '../src/crops';
 import { type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
-import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_DOOMED, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayTrees } from '../src/ways';
+import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_DOOMED, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayLeft } from '../src/ways';
 import type { Point } from '../src/buildings';
 import { type CaughtUp, catchUp } from '../src/offline';
 import { runOfflineAsync } from '../src/offline-runner';
@@ -685,7 +685,7 @@ describe('things on the ground', () => {
     expect(farthest).toBeGreaterThan(18);
     // The six trees on it are down, stored with the road, and their logs lie at home.
     expect(state.waysStored).toBeGreaterThan(0);
-    for (const { col, row } of wooded) expect(wayTrees(wayAtCell(state.ways, col, row))).toBe(0);
+    for (const { col, row } of wooded) expect(wayLeft(wayAtCell(state.ways, col, row))).toBe(0);
     const { lying, carried, cells } = count(town);
     expect(lying + carried).toBe(6);
     for (const i of cells) {

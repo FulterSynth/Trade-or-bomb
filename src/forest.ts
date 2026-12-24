@@ -7,8 +7,8 @@ import { BROADLEAF, FIR, hash, PALM, SIZES, SNOWY_FIR, type Tree, standing, tree
 import { cutMask, type Grove, sizeOf, thirdsCut, treeOfWood } from './grove';
 import { reachIndex } from './gather';
 import { type Rock, ROCK_CORNERS, rockCount, rocksLeft, rocksOn } from './rocks';
-import { chunkId, WAY_R, isWayRoad, wayAtCell, type WayChunks, wayTrees } from './ways';
-import { keepsTrees, treeMask, ZONE_SIDE } from './zones';
+import { chunkId, WAY_R, isWayRoad, wayAtCell, type WayChunks, wayLoad } from './ways';
+import { keepsTrees, openGround, treeMask, ZONE_SIDE } from './zones';
 
 // The trees (and wild wheat and boulders), drawn close up. Painting thousands of little trees every frame
 // would be far too slow, so they are painted once into square pictures of
@@ -650,11 +650,11 @@ export class TreeLayer {
           const i = (dr + R) * ZONE_SIDE + dc + R;
           count = standing(grown, dc, dr, keepsTrees(masks[k], i), hall.felled ? hall.felled[i] : 0);
           tufts = wildLeft(seeds, grown, hall.felled ? hall.felled[i] : 0);
-          // Wild wheat goes where a country marks anything, and under its town hall; boulders too, and off the ground cleared round it.
+          // Wild wheat goes where a country marks anything, and under its town hall; boulders too, (but not where only road is planned) and off the ground cleared round it.
           zoned = (Math.abs(dc) <= 1 && Math.abs(dr) <= 1) || (hall.zones !== null && hall.zones[i] !== 0);
-          stones = rocksLeft(rocks, dc, dr, hall.zones !== null && hall.zones[i] !== 0, hall.mined ? hall.mined[i] : 0);
+          stones = rocksLeft(rocks, dc, dr, hall.zones !== null && !openGround(hall.zones[i]), hall.mined ? hall.mined[i] : 0);
           cutN = hall.cut ? hall.cut[i] : 0;
-          if (hall.grove?.wood[i] && !(hall.zones !== null && hall.zones[i] !== 0)) {
+          if (hall.grove?.wood[i] && !(hall.zones !== null && !openGround(hall.zones[i]))) {
             plantedWood = hall.grove.wood[i];
             plantedGrowth = hall.grove.growth[i];
           }
@@ -662,14 +662,14 @@ export class TreeLayer {
           inside = hall.fell === undefined;
           break;
         }
-        // Past every border: road laid there by any country, with the trees on it felled (and no boulders), and trees felled and boulders mined there by any country's gatherers.
+        // Past every border: road there of any country, with the trees and boulders its builders have not cleared yet, and trees felled and boulders mined there by any country's gatherers.
+        let way = 0;
         for (let k = 0; !inside && k < near.length; k++) {
           const hall = near[k];
           const v = wayAtCell(hall.ways, col, r);
           if (v) {
-            count = Math.min(count, wayTrees(v));
+            way = Math.max(way, v);
             zoned = true;
-            stones = 0;
             // A tree planted by foresters of a country that died out goes as the road is laid.
             if (isWayRoad(v)) plantedWood = 0;
             continue;
@@ -683,6 +683,11 @@ export class TreeLayer {
             tufts = Math.min(tufts, wildLeft(seeds, grown, hall.felled[g] ?? 0));
           }
           if (hall.mined) stones = Math.min(stones, Math.max(0, rocks - (hall.mined[g] ?? 0)));
+        }
+        if (way) {
+          const load = wayLoad(way, count, stones);
+          count = Math.min(count, load.trees);
+          stones = load.rocks;
         }
         if (wild && !zoned) {
           // Gathered tufts go from the last drawn, the same for everyone.
