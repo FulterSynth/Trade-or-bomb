@@ -12,8 +12,10 @@ import type { Building } from './zones';
 // What a building made is counted whether it has a plan or not, for the day
 // and for the week, so that a plan set in the middle of one knows what was
 // done already. A thing counts when it comes to be: a log as its tree falls,
-// a sheaf as it is cut, a loaf as it goes into the oven, meat as the animal
-// is slaughtered.
+// a sheaf as it is cut, a loaf as it goes into the oven. Meat counts as it is
+// carried out of the pasture, so that any number of it can be planned: what an
+// animal gave over the plan waits there for the next day, and none is
+// slaughtered while it does.
 
 /** Days in a week of the game. */
 export const WEEK_DAYS = 7;

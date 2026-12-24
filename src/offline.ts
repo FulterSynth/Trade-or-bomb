@@ -1114,7 +1114,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const it = penAt(anchor);
     if (!it) return null;
     const { pen, plan, foreign, b, room, feeders } = it;
-    if (pen.meat > 0) {
+    if (pen.meat > 0 && planned(anchor, MEAT, now) > 0) {
       const to = yardSpot(b, MEAT);
       if (to >= 0) return { act: 'meat', to };
     }
@@ -1124,7 +1124,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (from < 0) from = stock.freeNear(b.dc + b.w / 2, b.dr + b.h / 2, WHEAT);
       if (from >= 0) return { act: 'feed', to: from };
     }
-    if (toKill(pen, plan) && !herdersAt(anchor, 'kill') && planned(anchor, MEAT, now) >= SPECIES[pen.species].meat) return { act: 'kill', to: -1 };
+    if (toKill(pen, plan) && !herdersAt(anchor, 'kill') && planned(anchor, MEAT, now) > 0) return { act: 'kill', to: -1 };
     if (toCatch(pen, plan, room, herdersAt(anchor, 'catch'))) {
       const k = herdNear(anchor, pen.species, now);
       if (k >= 0) return { act: 'catch', to: k };
@@ -1784,6 +1784,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         let seconds: number;
         if (act === 'meat') {
           it.pen.meat--;
+          count(b.anchor, MEAT, now);
+          report.meat++;
           changed.herds = true;
           a.load = MEAT;
           reserveRoom(a, to, MEAT);
@@ -2100,8 +2102,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           if (!toKill(it.pen, it.plan)) break;
           it.pen.adults--;
           it.pen.meat += SPECIES[it.pen.species].meat;
-          count(task.pen, MEAT, now, SPECIES[it.pen.species].meat);
-          report.meat += SPECIES[it.pen.species].meat;
           changed.herds = true;
           wake(now, WORKERS, task.pen);
         } else {
