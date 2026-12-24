@@ -1585,6 +1585,38 @@ body.has-banner .hint {
   color: var(--ui-muted);
 }
 
+/* A city in it: its name and happiness, a tap opens what makes it so. */
+.mood-city {
+  display: grid;
+  gap: 10px;
+}
+
+.post.mood-city-head {
+  width: 100%;
+  grid-template-columns: 34px 1fr auto auto;
+}
+
+.mood-city-name {
+  overflow-wrap: anywhere;
+}
+
+.mood-causes {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 6px 14px;
+}
+
+.mood-causes[hidden] {
+  display: none;
+}
+
+.mood-causes h4 {
+  margin: 4px 0 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 800;
+}
+
 .mood-hint {
   margin: 0;
   color: var(--ui-muted);

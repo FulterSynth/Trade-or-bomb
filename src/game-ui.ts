@@ -42,9 +42,9 @@ import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
 import { paintAnimal } from './animal-art';
 import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, eats, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, shownFeed, SPECIES } from './animals';
-import { amountOf, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES } from './items';
+import { amountOf, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
 import { GROW_TREE, logOf } from './grove';
-import { countryMood, type CountryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
+import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf, givesBack, isDoomed } from './sites';
@@ -647,10 +647,21 @@ const SLOT_PERSON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="curre
 const SLOT_PLUS =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
+/** A city's name, or a stand-in for one from before cities had names. */
+const cityName = (hall: Hall) => hall.city || 'Місто без назви';
+
+/** Puts HTML in an element, unless it is there already. */
+function put(el: HTMLElement, html: string): void {
+  if (el.dataset.html === html) return;
+  el.dataset.html = html;
+  el.innerHTML = html;
+}
+
 /** What makes people happy or not, in the happiness window (see mood.ts). */
 const moodIcon = (inner: string) =>
   `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
 const MOOD_ICONS = {
+  city: moodIcon('<path d="M4 20V10h6v10M10 20V5h7v15M3 20h18M13.5 9v.01M13.5 13v.01M7 14v.01"/>'),
   home: moodIcon('<path d="M4 11.5L12 5l8 6.5"/><path d="M6.5 10.5V19h11v-8.5"/>'),
   full: BREAD_ICON,
   health: moodIcon('<path d="M12 19.5C6 15.4 3.8 12.4 3.8 9.3A4.1 4.1 0 0 1 12 7.8a4.1 4.1 0 0 1 8.2 1.5c0 3.1-2.2 6.1-8.2 10.2z" fill="currentColor"/>'),
@@ -659,9 +670,12 @@ const MOOD_ICONS = {
   starved: moodIcon('<path d="M12 4v16M7 9h10"/>'),
 };
 
+/** Food ready to eat, by kind. */
+type Foods = { bread: number; fish: number; potatoes: number; meat: number };
+
 /** What the food ready to eat is, of the four kinds there are. */
-function foodKindsText(foods: { bread: number; fish: number; potatoes: number; meat: number } | undefined): string {
-  const names = foods ? [foods.bread && 'хліб', foods.fish && 'риба', foods.potatoes && 'картопля', foods.meat && "м'ясо"].filter(Boolean) : [];
+function foodKindsText(foods: Foods): string {
+  const names = [foods.bread && 'хліб', foods.fish && 'риба', foods.potatoes && 'картопля', foods.meat && "м'ясо"].filter(Boolean);
   return names.length ? `є ${names.join(', ')}` : 'готової немає';
 }
 
@@ -901,6 +915,8 @@ export class GameUi {
   private readonly lootTaken = new Set<string>();
   /** Raids on the player's country they were told of. */
   private readonly robbedSeen = new Set<string>();
+  /** The cities opened or closed in the happiness window by the player, by their hall. */
+  private readonly moodOpen = new Map<string, boolean>();
   /** Sections of the town hall window opened: the working buildings (under «Робітники») and the warehouses. */
   private readonly folds = { work: false, stores: false };
   /** The numbers planned for things switched off since the page opened, by hall, building and kind: a switch turned back on brings them back. */
@@ -5654,7 +5670,7 @@ export class GameUi {
       this.housedButton.setAttribute('aria-label', `Живуть у домівках: ${housed} з ${n}. Відкрити ратушу`);
       this.housedButton.title = `Живуть у домівках: ${housed} з ${n}`;
     }
-    const happyText = `${hall ? this.moodIn(hall).total : 0}%`;
+    const happyText = `${countryMood(this.myCities().map((city) => this.moodIn(city))).total}%`;
     if (this.happyCount.textContent !== happyText) {
       this.happyCount.textContent = happyText;
       const why = `Щастя: ${happyText}, у середньому на людину`;
@@ -5682,28 +5698,37 @@ export class GameUi {
     }
   }
 
-  /** What everyone in a country shares that makes them more or less happy (see mood.ts). */
+  /** The food ready to eat in a city, by kind: as its town has it here, or as it was stored last. */
+  private foodsIn(hall: Hall): Foods {
+    const town = this.sim.peek(hall.key);
+    if (town) return town.foods;
+    const items = this.game.itemsOf(hall);
+    const count = (kind: number) => (items ? totalOf(items, kind) : 0);
+    return { bread: count(BREAD), fish: count(BAKED_FISH), potatoes: count(BAKED_POTATO), meat: count(BAKED_MEAT) };
+  }
+
+  /** What everyone in a city shares that makes them more or less happy (see mood.ts). */
   private lotOf(hall: Hall): Lot {
     const town = this.sim.peek(hall.key);
-    const folk = town?.folkState;
+    const folk = town ? town.folkState : this.game.folkOf(hall);
     return {
-      kinds: town ? Object.values(town.foods).filter((n) => n > 0).length : 0,
+      kinds: Object.values(this.foodsIn(hall)).filter((n) => n > 0).length,
       starved: !!folk && starvedLately(folk, hall.key, this.game.now() / 1000),
     };
   }
 
-  /** How happy the people of a country are now, and what makes them so (see mood.ts). */
-  private moodIn(hall: Hall): CountryMood {
+  /** How happy the people of a city are now, and what makes them so (see mood.ts). */
+  private moodIn(hall: Hall): CityMood {
     const now = this.game.now() / 1000;
     const town = this.sim.peek(hall.key);
     const total = this.peopleOf(hall).living;
     const homes = this.housedIn(hall, total);
     const folk = this.folkOn(hall) ? (town?.folkState ?? this.game.folkOf(hall)) : null;
-    if (!folk) return countryMood(Array.from({ length: total }, (_, k) => ({ home: k < homes })), this.lotOf(hall), now);
+    if (!folk) return cityMood(Array.from({ length: total }, (_, k) => ({ home: k < homes })), this.lotOf(hall), now);
     // Who lives where only the town knows; until it is there, the first of them have the homes.
     const ids = town?.housedIds;
     const first = ids ? null : housedAt(folk, hall.key, now, homes);
-    return countryMood(soulsOf(folk, hall.key, now, (id, k) => (ids ? ids.has(id) : first!(k))), this.lotOf(hall), now);
+    return cityMood(soulsOf(folk, hall.key, now, (id, k) => (ids ? ids.has(id) : first!(k))), this.lotOf(hall), now);
   }
 
   /** What is written over a person tapped on: how happy they are and why, and their health. */
@@ -5729,41 +5754,86 @@ export class GameUi {
     return { title: `Щастя ${total}%`, lines };
   }
 
-  /** Fills the happiness window in: how happy the player's people are, what makes them so and how much, and what they lack. */
+  /** The cities of the player's country (a hall each), the capital first. */
+  private myCities(): Hall[] {
+    const { me, myHall } = this.game;
+    if (!me || !myHall) return [];
+    const others = [...this.game.halls.values()].filter((hall) => hall.uid === me.uid && hall.key !== myHall.key);
+    return [myHall, ...others.sort((a, b) => cityName(a).localeCompare(cityName(b), 'uk'))];
+  }
+
+  /** Fills the happiness window in: how happy the player's people are altogether, and each of their cities, which opens to show what makes it so. */
   private showMood(): void {
-    const hall = this.game.myHall;
-    if (!hall) return;
-    const mood = this.moodIn(hall);
-    const { people, points } = mood;
-    const lot = this.lotOf(hall);
-    const put = (id: string, html: string) => {
-      const el = byId(id);
-      if (el.dataset.html === html) return;
-      el.dataset.html = html;
-      el.innerHTML = html;
-    };
-    put('mood-total', String(mood.total));
+    const cities = this.myCities();
+    const moods = cities.map((hall) => this.moodIn(hall));
+    const all = countryMood(moods);
+    put(byId('mood-total'), String(all.total));
     put(
-      'mood-bands',
-      `<span style="--job:#3f9e48">Щасливі (від ${HAPPY_FROM}): ${mood.happy}</span><span style="--job:#e8a33a">Так собі: ${mood.soso}</span><span style="--job:#d62f32">Нещасні (до ${SAD_BELOW}): ${mood.sad}</span>`,
+      byId('mood-bands'),
+      `<span style="--job:#3f9e48">Щасливі (від ${HAPPY_FROM}): ${all.happy}</span><span style="--job:#e8a33a">Так собі: ${all.soso}</span><span style="--job:#d62f32">Нещасні (до ${SAD_BELOW}): ${all.sad}</span>`,
     );
+    // The rows stay the same elements while the cities do, so that the keyboard keeps its place.
+    const list = byId('mood-cities');
+    const keys = cities.map((hall) => hall.key).join();
+    if (list.dataset.keys !== keys) {
+      list.dataset.keys = keys;
+      list.replaceChildren(...cities.map((hall) => this.moodCity(hall.key)));
+    }
+    cities.forEach((hall, k) => {
+      const mood = moods[k];
+      const row = list.children[k];
+      const part = (name: string) => row.querySelector<HTMLElement>(`.${name}`)!;
+      // An only city is open to begin with.
+      const open = this.moodOpen.get(hall.key) ?? cities.length === 1;
+      const head = part('mood-city-head');
+      head.setAttribute('aria-expanded', String(open));
+      head.style.setProperty('--job', mood.total >= HAPPY_FROM ? '#3f9e48' : mood.total < SAD_BELOW ? '#d62f32' : '#e8a33a');
+      const name = cityName(hall);
+      if (part('mood-city-name').textContent !== name) part('mood-city-name').textContent = name;
+      put(part('mood-city-note'), `${mood.people} ${peopleWord(mood.people)}`);
+      put(part('post-count'), `${mood.total}%`);
+      const causes = part('mood-causes');
+      causes.hidden = !open;
+      if (open) put(causes, this.causesHtml(hall, mood));
+    });
+  }
+
+  /** A city's place in the happiness window, still to be filled in (see showMood). */
+  private moodCity(key: string): HTMLElement {
+    const row = document.createElement('div');
+    row.className = 'mood-city';
+    row.innerHTML =
+      '<button type="button" class="post mood-city-head">' +
+      `<span class="job-icon" aria-hidden="true">${MOOD_ICONS.city}</span>` +
+      '<span class="post-name"><span class="mood-city-name"></span><small class="mood-city-note"></small></span>' +
+      '<span class="post-count"></span>' +
+      '<svg class="fold-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5l6 6 6-6" /></svg>' +
+      '</button><div class="mood-causes" hidden></div>';
+    const head = row.querySelector('button')!;
+    head.addEventListener('click', () => {
+      this.moodOpen.set(key, head.getAttribute('aria-expanded') !== 'true');
+      this.showMood();
+    });
+    return row;
+  }
+
+  /** What makes a city's people happy and unhappy, and how much. */
+  private causesHtml(hall: Hall, mood: CityMood): string {
+    const { people, points } = mood;
     const row = (icon: string, color: string, name: string, note: string, n: number, most: number) =>
       `<div class="post post-note mood-row ${n ? '' : 'none'}" style="--job:${color};--fill:${Math.min(1, Math.abs(n) / most)}">` +
       `<span class="job-icon" aria-hidden="true">${icon}</span>` +
       `<span class="post-name">${name}<small>${note}</small><span class="mood-bar"></span></span>` +
       `<span class="post-count">${pointsText(n)} <small>з ${most}</small></span></div>`;
-    const foods = foodKindsText(this.sim.peek(hall.key)?.foods);
-    put(
-      'mood-joys',
+    return (
+      '<h4>Приносить радість</h4>' +
       row(MOOD_ICONS.home, '#3f9e48', 'Домівка', `мають ${mood.housed} з ${people}`, points.home, HOME_JOY) +
-        row(MOOD_ICONS.full, '#c98a3a', 'Ситість', `ситі ${mood.full} з ${people}`, points.full, FULL_JOY) +
-        row(MOOD_ICONS.health, '#d9527a', "Здоров'я", `здорові ${mood.whole} з ${people}`, points.health, HEALTH_JOY) +
-        row(MOOD_ICONS.food, '#4a8fc2', 'Різна їжа', `${foods}; кожен вид дає ${FOOD_JOY}`, points.food, FOOD_JOY * FOOD_KINDS),
-    );
-    put(
-      'mood-griefs',
+      row(MOOD_ICONS.full, '#c98a3a', 'Ситість', `ситі ${mood.full} з ${people}`, points.full, FULL_JOY) +
+      row(MOOD_ICONS.health, '#d9527a', "Здоров'я", `здорові ${mood.whole} з ${people}`, points.health, HEALTH_JOY) +
+      row(MOOD_ICONS.food, '#4a8fc2', 'Різна їжа', `${foodKindsText(this.foodsIn(hall))}; кожен вид дає ${FOOD_JOY}`, points.food, FOOD_JOY * FOOD_KINDS) +
+      '<h4>Забирає радість</h4>' +
       row(MOOD_ICONS.hunger, '#d62f32', 'Голод', mood.hungry ? `голодують ${mood.hungry} з ${people}, що довше, то гірше` : 'ніхто не голодує', points.hunger, HUNGER_GRIEF) +
-        row(MOOD_ICONS.starved, '#5b6670', 'Смерть з голоду', lot.starved ? `сумують усі, ${LIE / 60} хвилин` : 'останнім часом такого не було', points.starved, STARVED_GRIEF),
+      row(MOOD_ICONS.starved, '#5b6670', 'Смерть з голоду', this.lotOf(hall).starved ? `сумують усі, ${LIE / 60} хвилин` : 'останнім часом такого не було', points.starved, STARVED_GRIEF)
     );
   }
 

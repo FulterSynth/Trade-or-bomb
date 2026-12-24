@@ -4,8 +4,8 @@ import { deathOf, type Folk, HEALTH, healthAt, hungerAt, LIE, lifeOf, shownHealt
 // going for them adds to it, and trouble takes away. It is worked out from
 // what is known of a person and their country anyway (their home, meals and
 // health, the food there is, who starved lately), so nothing of it is stored
-// and it is the same in every browser. A country is as happy as its people
-// are on average.
+// and it is the same in every browser. A city is as happy as its people are on
+// average, and a country as all the people of its cities.
 
 /** Points for living in a home; those in the town hall get none. */
 export const HOME_JOY = 30;
@@ -40,7 +40,7 @@ export interface Soul {
   wound?: Wound;
 }
 
-/** What everyone in a country shares: how many kinds of food it has ready to eat, and whether someone starved there lately. */
+/** What everyone in a city shares: how many kinds of food it has ready to eat, and whether someone starved there lately. */
 export interface Lot {
   kinds: number;
   starved: boolean;
@@ -71,8 +71,8 @@ export function moodOf(soul: Soul, lot: Lot, t: number): Mood {
   return { total: sum(points), points };
 }
 
-/** How happy a country is: its people's average, by what it comes from, and how many people each of that touches. */
-export interface CountryMood {
+/** How happy a city is: its people's average, by what it comes from, and how many people each of that touches. */
+export interface CityMood {
   people: number;
   /** The average, the sum of `points`. */
   total: number;
@@ -89,9 +89,9 @@ export interface CountryMood {
   sad: number;
 }
 
-export function countryMood(souls: readonly Soul[], lot: Lot, t: number): CountryMood {
+export function cityMood(souls: readonly Soul[], lot: Lot, t: number): CityMood {
   const points: Points = { home: 0, full: 0, health: 0, food: 0, hunger: 0, starved: 0 };
-  const out: CountryMood = { people: souls.length, total: 0, points, housed: 0, full: 0, whole: 0, hungry: 0, happy: 0, soso: 0, sad: 0 };
+  const out: CityMood = { people: souls.length, total: 0, points, housed: 0, full: 0, whole: 0, hungry: 0, happy: 0, soso: 0, sad: 0 };
   if (!souls.length) return out;
   const keys = [...JOYS, ...GRIEFS];
   for (const soul of souls) {
@@ -108,6 +108,21 @@ export function countryMood(souls: readonly Soul[], lot: Lot, t: number): Countr
   for (const key of keys) points[key] = Math.round(points[key] / souls.length) || 0;
   // Rounded one by one they may come to a point less than nothing.
   out.total = Math.max(0, sum(points));
+  return out;
+}
+
+/** How happy a country is: the average of all the people of its cities, a big city counting for more than a small one. */
+export function countryMood(cities: readonly CityMood[]): Pick<CityMood, 'people' | 'total' | 'happy' | 'soso' | 'sad'> {
+  const out = { people: 0, total: 0, happy: 0, soso: 0, sad: 0 };
+  let points = 0;
+  for (const c of cities) {
+    out.people += c.people;
+    out.happy += c.happy;
+    out.soso += c.soso;
+    out.sad += c.sad;
+    points += c.total * c.people;
+  }
+  if (out.people) out.total = Math.round(points / out.people);
   return out;
 }
 
