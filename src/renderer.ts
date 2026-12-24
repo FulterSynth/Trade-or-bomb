@@ -66,7 +66,8 @@ import { ANIMAL_REACH, animalSize, animalTrunk, drawPastures, feederShift, type 
 import { type Caught, drivenOff, herdRange, herdsIn, leftOf, llamaLook, restAt, shownFeed, wander } from './animals';
 import { drawMilling, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
 import { fittingIn, floorsIn, ovensIn } from './ovens';
-import { type Body, HerdRoom } from './herd-room';
+import { type Body, HerdRoom, type Trunk } from './herd-room';
+import { type Roof, roofsOver, showsUnder } from './roofs';
 import { HerdWalk, type Paddock } from './herd-walk';
 import { markedPasture, type Pasture, type PastureCell, pastureOf } from './pasture';
 import { builtStoreys } from './storeys';
@@ -549,6 +550,10 @@ const DRAWN_PAST = 1;
 /** Whether a point (in cells from the hall's own) is within a building. */
 const insideOf = (b: Building, x: number, y: number) => x > b.dc && y > b.dr && x < b.dc + b.w && y < b.dr + b.h;
 
+/** How far the trim along a roof's edge comes out past its walls, and how far to each side of the middle of a door an animal may be going through it (cells). */
+const EAVES = 0.025;
+const DOOR_REACH = 0.3;
+
 /** The cells round one: north, east, south, west. */
 const AROUND = [
   [0, -1],
@@ -579,8 +584,8 @@ interface Beast {
   /** The same from frame to frame, and the pasture that keeps it (see herd-room.ts). */
   name: string;
   field?: Body['field'];
-  /** Under its farm's roof, where it does not show. */
-  hidden?: boolean;
+  /** The ground its body takes up (see herd-room.ts). */
+  trunk?: Trunk;
 }
 
 /** Cells drawn past the edges of the screen when the camera leans: what stands there may rise into view. */
@@ -892,7 +897,12 @@ export class MapRenderer {
     if (views.size) this.drawFires(halls, views, zoom, scale, near, Y, now, scene.roofs);
     // Under the people, so that the arrow does not hide the baker at his oven.
     if (scene.bakery) this.showBakery(halls, zoom, scale, near, Y);
-    if (camera.zoom >= ANIMALS_MIN_ZOOM) this.drawAnimals(this.beasts(camera, halls, ruins, views, scene), zoom, scale, near, Y);
+    if (camera.zoom >= ANIMALS_MIN_ZOOM) {
+      const roofs = scene.roofs ? this.roofsOf(halls, views) : [];
+      const beasts = this.beasts(camera, halls, ruins, views, scene).filter((b) => showsUnder(roofs, b));
+      this.drawAnimals(beasts, zoom, scale, near, Y);
+      if (!this.solid) this.coverAnimals(roofsOver(roofs, beasts), camera, zoom, near, Y);
+    }
     else if (this.solid) this.solids.beasts = [];
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
@@ -2539,11 +2549,8 @@ export class MapRenderer {
         const w = one.by === null ? null : people.get(one.by)!;
         const alpha = one.alpha * (w ? w.alpha : 1);
         if (alpha <= 0.02) continue;
-        // Under the farm's roof they show only with it off.
-        const roof = scene.roofs ? farms.find((g) => insideOf(g.farm, one.x, one.y)) : undefined;
-        const hidden = !!roof && !this.shownBakery(hall.key, roof.farm.anchor);
         const field = one.pasture && { pasture: one.pasture, col: hall.col, row: hall.row };
-        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, field, hidden });
+        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, field });
       }
       for (const { id, prey } of view.walkers) {
         if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${hall.key}/prey/${id}` });
@@ -2572,7 +2579,47 @@ export class MapRenderer {
     // Out of each other's way, those under a roof too; not the ones fading in or out at a door.
     const bodies = out.flatMap((b) => (b.alpha < 0.05 ? [] : [Object.assign(b, { trunk: animalTrunk(b.species, b.kin, b.size), field: b.field ?? null })]));
     this.herdRoom.makeRoom(bodies, t);
-    return out.filter((b) => !b.hidden);
+    return out;
+  }
+
+  /** The roofs on in the towns with people, with the ways animals go in and out under them. */
+  private roofsOf(halls: HallDraw[], views: Map<string, TownView>): Roof[] {
+    const roofs: Roof[] = [];
+    for (const hall of halls) {
+      if (!views.has(hall.key)) continue;
+      const farms = this.pasturesOf(hall);
+      for (const b of layoutOf(hall.zones).buildings) {
+        if (b.planned || b.kind === 'shop' || b.kind === 'port' || this.shownBakery(hall.key, b.anchor)) continue;
+        if (this.floor?.hall === hall.key && this.floor.anchor === b.anchor) continue;
+        const box = boxOf(b);
+        const [x, y] = [hall.col + b.dc, hall.row + b.dr];
+        const [dx, dy] = doorwayOf(b);
+        const gaps = farms.find((g) => g.farm.anchor === b.anchor)?.gaps ?? [];
+        roofs.push({
+          x: x + box.x,
+          y: y + box.y,
+          w: box.w,
+          h: box.h,
+          ways: [
+            { x: hall.col + dx, y: hall.row + dy, reach: DOOR_REACH },
+            ...gaps.map(({ k, side }) => ({ x: x + (k % b.w) + 0.5 + AROUND[side][0] / 2, y: y + Math.floor(k / b.w) + 0.5 + AROUND[side][1] / 2, reach: 0.5 })),
+          ],
+        });
+      }
+    }
+    return roofs;
+  }
+
+  /** Lays roofs over the animals just drawn that reach under them: the same picture of them again, or without the chip by taking off what was drawn over the map. */
+  private coverAnimals(roofs: readonly Roof[], camera: Camera, zoom: number, near: (c: number) => number, Y: (r: number) => number): void {
+    for (const r of roofs) {
+      if (!this.chip) {
+        this.ctx.clearRect(near(r.x) - EAVES * zoom, Y(r.y) - EAVES * zoom, (r.w + 2 * EAVES) * zoom, (r.h + 2 * EAVES) * zoom);
+        continue;
+      }
+      const col = nearCol(r.x, camera.x);
+      this.chip.towns.draw('roofs', (c) => near(col) + (c - col) * zoom, Y, [col - EAVES, r.y - EAVES, col + r.w + EAVES, r.y + r.h + EAVES]);
+    }
   }
 
   /** Draws the animals, each from its picture by the graphics chip, or straight on the plain canvas; in 3D they are listed. */

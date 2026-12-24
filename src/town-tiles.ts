@@ -143,24 +143,31 @@ export class TownTiles {
     return done < todo.length;
   }
 
-  /** Lays a layer on the map: X and Y say where a cell's corner is on screen. */
-  draw(layer: TownLayer, X: (col: number) => number, Y: (row: number) => number): void {
+  /**
+   * Lays a layer on the map: X and Y say where a cell's corner is on screen.
+   * With `only`, just the part of it within those cells: from the west and
+   * north edge to the east and south one, to the nearest pixel of the pictures.
+   */
+  draw(layer: TownLayer, X: (col: number) => number, Y: (row: number) => number, only?: readonly [number, number, number, number]): void {
     const { sheet, last } = this;
     if (!sheet) return;
     const n = TOWN_TILE / sheet.zoom;
+    const [west, north, east, south] = only ? only.map((v) => Math.round(v * sheet.zoom) / sheet.zoom) : [-Infinity, -Infinity, Infinity, Infinity];
     for (const { tx, ty } of this.seen) {
+      const [c0, r0, c1, r1] = [Math.max(tx * n, west), Math.max(ty * n, north), Math.min((tx + 1) * n, east), Math.min((ty + 1) * n, south)];
+      if (c0 >= c1 || r0 >= r1) continue;
       const tile = sheet.tiles.get(`${layer}/${tx}/${ty}`);
       if (tile) {
-        if (tile.picture) this.lay(tile.picture, n, tx, ty, tx * n, ty * n, (tx + 1) * n, (ty + 1) * n, X, Y);
+        if (tile.picture) this.lay(tile.picture, n, tx, ty, c0, r0, c1, r1, X, Y);
         continue;
       }
       if (!last) continue;
       // Not painted yet: the parts of the pictures of the sheet before it that were there.
       const m = TOWN_TILE / last.zoom;
-      for (let lx = Math.floor((tx * n) / m); lx * m < (tx + 1) * n; lx++) {
-        for (let ly = Math.floor((ty * n) / m); ly * m < (ty + 1) * n; ly++) {
+      for (let lx = Math.floor(c0 / m); lx * m < c1; lx++) {
+        for (let ly = Math.floor(r0 / m); ly * m < r1; ly++) {
           const picture = last.tiles.get(`${layer}/${lx}/${ly}`)?.picture;
-          if (picture) this.lay(picture, m, lx, ly, Math.max(tx * n, lx * m), Math.max(ty * n, ly * m), Math.min((tx + 1) * n, (lx + 1) * m), Math.min((ty + 1) * n, (ly + 1) * m), X, Y);
+          if (picture) this.lay(picture, m, lx, ly, Math.max(c0, lx * m), Math.max(r0, ly * m), Math.min(c1, (lx + 1) * m), Math.min(r1, (ly + 1) * m), X, Y);
         }
       }
     }

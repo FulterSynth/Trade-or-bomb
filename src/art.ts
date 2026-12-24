@@ -1510,12 +1510,15 @@ export function drawFarms(ctx: CanvasRenderingContext2D, farms: FarmSpot[], cell
       // The barn door (on the dark south side, or the side it was put on): white frame and cross.
       door = ['#8f3a2e', '#f4efe6'];
     };
-    barn();
-    if (!far && !bare) {
-      // The openings its animals go in and out by.
+    // The openings its animals go in and out by: under the eaves of its whole roof, to the south in the wall below them.
+    const openings = (south: boolean) => {
+      if (far || bare) return;
       ctx.fillStyle = '#3d2417';
-      for (const gap of f.gaps ?? []) ctx.fillRect(...gapRect(f, gap, x, y, w, d, u, 0.05 * u, 0.09 * u));
-    }
+      for (const gap of f.gaps ?? []) if ((gap.side === 2) === south) ctx.fillRect(...gapRect(f, gap, x, y, w, d, u, south ? -0.025 * u : 0.02 * u, south ? 0.1 * u : 0.09 * u));
+    };
+    openings(false);
+    barn();
+    openings(true);
     if (door) barnDoor(ctx, doorRect(x, y, w, d, side, u, undefined, undefined, at), side, door[0], door[1], u);
   }
 }
