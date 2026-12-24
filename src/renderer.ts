@@ -62,7 +62,7 @@ import {
   TUNDRA,
   PILE_SIZE,
 } from './art';
-import { ANIMAL_REACH, animalSize, animalTrunk, drawAnimalMark, drawPastures, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
+import { ANIMAL_REACH, animalSize, animalTrunk, drawAnimalMark, drawPastures, feederInside, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
 import { type AnimalOrder, BUTCHER, type Caught, drivenOff, herdRange, herdsIn, leftOf, isAbout, llamaLook, LURE, restAt, shownFeed, wander } from './animals';
 import { drawMilling, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
 import { fittingIn, floorsIn, ovensIn } from './ovens';
@@ -2317,10 +2317,15 @@ export class MapRenderer {
         const place = Math.floor(n / feeders.length);
         if (place >= STORE_STACK) break;
         const [px, py] = itemSpot(cell.i, place);
+        if (cell.k >= 0) {
+          const { dx, dy, size } = feederInside(farm.w, farm.h, cell.k);
+          const [fx, fy] = [cell.dc + dx + (px - cell.dc) * size, cell.dr + dy + (py - cell.dr) * size];
+          feeds.set(cell.i, [...(feeds.get(cell.i) ?? []), { x: x0 + fx * zoom, y: y0 + fy * zoom, kind: n < straw ? STRAW : WHEAT, angle: 0, size: PILE_SIZE * size, pile: place % PILE }]);
+          continue;
+        }
         const [sx, sy] = shifts[n % feeders.length];
         const thing = { x: x0 + (px + sx) * zoom, y: y0 + (py + sy) * zoom, kind: n < straw ? STRAW : WHEAT, angle: 0, pile: place % PILE };
-        if (cell.k >= 0) feeds.set(cell.i, [...(feeds.get(cell.i) ?? []), thing]);
-        else if (between && !solid && onScreen(x0 + cell.dc * zoom, y0 + cell.dr * zoom, 1, 1)) things.push(thing);
+        if (between && !solid && onScreen(x0 + cell.dc * zoom, y0 + cell.dr * zoom, 1, 1)) things.push(thing);
       }
     }
     const homes: HomeSpot[] = [];
@@ -2374,7 +2379,7 @@ export class MapRenderer {
             const [c, r] = [(floor.k % b.w) + ax, Math.floor(floor.k / b.w) + ay];
             return c >= 0 && r >= 0 && c < b.w && r < b.h && !mine!.cells.some((q) => !q.planned && q.k === r * b.w + c);
           });
-          return { x: fx, y: fy, floor, progress: view?.progress.get(i) ?? 0, things: [...brought, ...(feeds.get(i) ?? [])], fence };
+          return { x: fx, y: fy, floor, progress: view?.progress.get(i) ?? 0, things: [...brought, ...(feeds.get(i) ?? [])], fence, stand: feederInside(b.w, b.h, floor.k) };
         });
         farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos, open: this.shownBakery(hall.key, b.anchor), floors, gaps: mine?.gaps, ovens: ruin ? [] : ovensIn(b, hall.ovens).map((oven) => ({ ...fitting(oven.k), oven, what: 'thresher' })) });
       } else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material });

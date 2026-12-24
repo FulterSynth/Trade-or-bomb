@@ -1,5 +1,6 @@
 import { CAMEL, COW, DONKEY_LOOK, GOAT, HORSE, LLAMA, MUSKOX, REINDEER, SHEEP, YAK_LOOK } from './animals';
 import { drawItems, drawThings, roundRect, type ThingSpot } from './art';
+import { WALL_THICK, workBox } from './buildings';
 import type { Trunk } from './herd-room';
 import type { Floor } from './ovens';
 
@@ -298,6 +299,29 @@ export function feederShift(fence: readonly boolean[]): [number, number] {
   return [fence[1] && fence[3] ? 0 : by(3) - by(1), fence[0] && fence[2] ? 0 : by(0) - by(2)];
 }
 
+/** How far from its edges a feeder's frame stands on its cell, how far its dark side comes down, and what is left between it and a farm's walls (cells). */
+const FRAME = 0.05;
+const FRAME_DROP = 0.04;
+const FREE = 0.03;
+
+/**
+ * Where a feeder inside a farm of w × h cells stands on its cell `k`: how far
+ * from the cell's corner, and how big (1 as anywhere). By the walls, which
+ * stand in from the edge of their cells, it is a little smaller, all of it
+ * on the floor between them and its own cell's other edges.
+ */
+export function feederInside(w: number, h: number, k: number): { dx: number; dy: number; size: number } {
+  const box = workBox(w, h);
+  const [c, r] = [k % w, Math.floor(k / w)];
+  const x0 = c ? FRAME : box.x + WALL_THICK + FREE;
+  const x1 = c < w - 1 ? 1 - FRAME : box.x + box.w - WALL_THICK - FREE - c;
+  const y0 = r ? FRAME : box.y + WALL_THICK + FREE;
+  const y1 = r < h - 1 ? 1 - FRAME + FRAME_DROP : box.y + box.h - WALL_THICK - FREE - r;
+  const [wide, deep] = [1 - 2 * FRAME, 1 - 2 * FRAME + FRAME_DROP];
+  const size = Math.min(1, (x1 - x0) / wide, (y1 - y0) / deep);
+  return { dx: (x0 + x1 - wide * size) / 2 - FRAME * size, dy: (y0 + y1 - deep * size) / 2 - FRAME * size, size };
+}
+
 const fenced = (side: PastureSide) => side === 'fence' || side === 'gate';
 
 /** The ground of a cell of pasture: up to its fence, on where the pasture goes on, and up to the farm's wall. */
@@ -397,7 +421,7 @@ function drawFence(ctx: CanvasRenderingContext2D, runs: readonly Run[], ends: re
 
 /** A feeder on its cell: a low frame of boards; `progress`: being built (0–1), -1 when it stands. */
 export function drawFeeder(ctx: CanvasRenderingContext2D, x: number, y: number, u: number, scale: number, progress = -1): void {
-  const at = 0.05 * u;
+  const at = FRAME * u;
   const size = u - 2 * at;
   const box = new Path2D();
   roundRect(box, x + at, y + at, size, size, 0.05 * u);
@@ -415,7 +439,7 @@ export function drawFeeder(ctx: CanvasRenderingContext2D, x: number, y: number, 
     return;
   }
   ctx.fillStyle = '#6a4526';
-  ctx.fillRect(x + at, y + at + 0.04 * u, size, size);
+  ctx.fillRect(x + at, y + at + FRAME_DROP * u, size, size);
   ctx.fillStyle = '#a87a4a';
   ctx.fill(box);
   ctx.lineWidth = Math.max(1, 0.025 * u);
@@ -455,12 +479,14 @@ export interface FloorSpot {
   things: readonly ThingSpot[];
   /** Its sides, north, east, south, west: where the fence is ('' the pasture goes on, or a wall is there anyway). */
   fence: readonly boolean[];
+  /** Where a feeder on it stands (see feederInside). */
+  stand: { dx: number; dy: number; size: number };
 }
 
 /** Pasture inside a farm: straw and earth on the floor, with a low rail to the rest of the farm. */
 export function drawFloors(ctx: CanvasRenderingContext2D, spots: readonly FloorSpot[], u: number, scale: number): void {
   const runs: [number, number, number, number][] = [];
-  for (const { x, y, floor, progress, things, fence } of spots) {
+  for (const { x, y, floor, progress, things, fence, stand } of spots) {
     if (!floor.feeder && floor.state === 'plan') {
       if (progress > 0) {
         ctx.globalAlpha = 0.6;
@@ -477,7 +503,7 @@ export function drawFloors(ctx: CanvasRenderingContext2D, spots: readonly FloorS
       const deep = 0.02 * u;
       ctx.fillStyle = EARTH;
       ctx.fillRect(x + (fence[3] ? deep : 0) - 0.5, y + (fence[0] ? deep : 0) - 0.5, u + 1, u + 1);
-      if (floor.feeder) drawFeeder(ctx, x, y, u, scale, floor.state === 'plan' ? progress : -1);
+      if (floor.feeder) drawFeeder(ctx, x + stand.dx * u, y + stand.dy * u, stand.size * u, scale, floor.state === 'plan' ? progress : -1);
       if (floor.state === 'down') crossOut(ctx, x, y, u, scale, progress);
       fence.forEach((on, k) => {
         if (on) runs.push([x + (k === 1 ? u : 0), y + (k === 2 ? u : 0), x + (k === 3 ? 0 : u), y + (k === 0 ? 0 : u)]);

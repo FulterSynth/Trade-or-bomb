@@ -67,6 +67,8 @@ export function placeDoors(buildings: readonly { anchor: number; door?: number; 
 
 /** The walls of a farm, a sawmill, a mill or a bakery: they fill all its cells, but for a little by the edges. */
 export const workBox = (w: number, h: number): Box => ({ x: 0.1, y: 0.1, w: w - 0.2, h: h - 0.2 });
+/** How thick those of a farm are, seen with its roof off (cells). */
+export const WALL_THICK = 0.06;
 
 /** Where the door of a building with its door on side `door` (0 north, 1 east, 2 south, 3 west) is: in the middle of that wall, `out` cells out from it (inward when less than 0). */
 function doorAt(b: Footprint, box: Box, door: number, out: number): Point {

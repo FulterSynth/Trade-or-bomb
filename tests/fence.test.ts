@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { fenceOf, type PastureCorner, type PastureSide, stakes } from '../src/animal-art';
+import { feederInside, fenceOf, type PastureCorner, type PastureSide, stakes } from '../src/animal-art';
+import { WALL_THICK, workBox } from '../src/buildings';
 
 const AROUND = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const CORNERS = [[1, -1], [1, 1], [-1, 1], [-1, -1]];
@@ -44,4 +45,25 @@ it.each([
       expect(walled(x, y) || met, `${x}, ${y}`).toBe(true);
     }
   });
+});
+
+it('keeps a feeder inside a farm on the floor between its walls and on its own cell, whatever cell it is on', () => {
+  for (const [w, h] of [[1, 1], [1, 3], [2, 1], [3, 3]]) {
+    const box = workBox(w, h);
+    for (let k = 0; k < w * h; k++) {
+      const [c, r] = [k % w, Math.floor(k / w)];
+      const { dx, dy, size } = feederInside(w, h, k);
+      // Its frame, with the dark side under it.
+      const [x0, y0, x1, y1] = [c + dx + 0.05 * size, r + dy + 0.05 * size, c + dx + 0.95 * size, r + dy + 0.99 * size];
+      expect(x0).toBeGreaterThan(Math.max(c, box.x + WALL_THICK));
+      expect(y0).toBeGreaterThan(Math.max(r, box.y + WALL_THICK));
+      expect(x1).toBeLessThan(Math.min(c + 1, box.x + box.w - WALL_THICK));
+      expect(y1).toBeLessThan(Math.min(r + 1, box.y + box.h - WALL_THICK));
+    }
+  }
+  // In the middle of the farm it is as anywhere else.
+  const middle = feederInside(3, 3, 4);
+  expect(middle.size).toBeCloseTo(1);
+  expect(middle.dx).toBeCloseTo(0);
+  expect(middle.dy).toBeCloseTo(0);
 });
