@@ -79,7 +79,7 @@ import {
 } from './folk';
 import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
-import { BAKERS_AN_OVEN, bakingOvens, fitted, ovensIn } from './ovens';
+import { BAKERS_AN_OVEN, bakingOvens, fitted, needsOven, ovensIn } from './ovens';
 import { feedersOf, type Pasture, pastureOf } from './pasture';
 import { encodeStoreys, storeysOf } from './storeys';
 import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
@@ -90,7 +90,6 @@ import type { Quotas } from './stores';
 import { copyTally, countMade, dayAt, leftOfPeriod, type Plan, planLeft, type Tally } from './plans';
 import {
   allJobCounts,
-  BAKE_BREAD,
   BUILD_ROAD,
   UNBUILD_ROAD,
   BUILDING,
@@ -98,8 +97,7 @@ import {
   CATCH_WILD,
   SLAUGHTER,
   CHOP_TREE,
-  GRIND_GRAIN,
-  GRIND_WHEAT,
+  craftSeconds,
   THRESH,
   type Job,
   type Jobs,
@@ -1306,8 +1304,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       } else if (b.kind === 'mill') {
         const room = yardSpot(b, FLOUR) >= 0;
         const hasWheat = [GRAIN, WHEAT].some((kind) => counts[kind] > 0 && stock.freeCount(kind, (i) => !stock.fromInput(b, i)) > 0);
-        const active = room && hasWheat && planned(b.anchor, FLOUR, now) > 0;
-        workplaces.push({ anchor: b.anchor, kind: 'mill', active, yardFull: !room, urgency: hasWheat ? 2 : 0, slots: MAX_SLOTS });
+        const grinding = bakingOvens(ovensIn(b, ovens)).length;
+        const active = room && hasWheat && grinding > 0 && planned(b.anchor, FLOUR, now) > 0;
+        workplaces.push({ anchor: b.anchor, kind: 'mill', active, yardFull: !room && grinding > 0, urgency: hasWheat ? 2 : 0, slots: Math.min(MAX_SLOTS, grinding * BAKERS_AN_OVEN) });
       } else if (b.kind === 'farm') {
         const fields = farmFields.get(b.anchor) ?? [];
         const hasRipe = fields.some((i) => crops.units[i] > (busyCrops.get(i) ?? 0) && zones[i] === FIELD_SOWN && planned(b.anchor, cutAt(crops, i, crops.units[i] - (busyCrops.get(i) ?? 0)), now) > 0);
@@ -1721,8 +1720,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       const b = a.post >= 0 ? buildingsByAnchor.get(a.post) : undefined;
       if (b && isWorkshop(b.kind)) {
         const input = WORKSHOP_INPUT[b.kind];
-        // A bakery bakes in its ovens, a thing in each at a time.
-        const baking = b.kind === 'bakery' ? bakingOvens(ovensIn(b, ovens)) : null;
+        // A bakery bakes in its ovens and a mill grinds with its millstones, a thing in each at a time.
+        const baking = needsOven(b.kind) ? bakingOvens(ovensIn(b, ovens)) : null;
         if (baking && agents.filter((q) => q.task?.kind === 'workshop' && q.task.shop === b.anchor).length >= baking.length * BAKERS_AN_OVEN) return false;
         let output: number = WORKSHOP_OUTPUT[b.kind];
         let to = -1;
@@ -1756,7 +1755,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           if (to < 0 || !open(b.anchor, output, now)) return false;
           from = to;
         }
-        const work = b.kind === 'mill' ? (taken === GRAIN ? GRIND_GRAIN : GRIND_WHEAT) : b.kind === 'bakery' ? BAKE_BREAD : CATCH_FISH;
+        const work = b.kind === 'port' ? CATCH_FISH : craftSeconds(b.kind, taken);
         a.load = taken;
         a.loadFrom = input ? from : -1;
         reserveRoom(a, to, output);

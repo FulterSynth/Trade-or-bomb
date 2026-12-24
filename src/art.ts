@@ -1701,7 +1701,7 @@ export interface WorkshopSpot {
   doorPos?: number;
   /** Its roof is off whatever the others' are. */
   open?: boolean;
-  /** A bakery's ovens, shown with its roof off (see oven-art.ts). */
+  /** A bakery's ovens or a mill's millstones, shown with its roof off (see oven-art.ts). */
   ovens?: OvenSpot[];
 }
 

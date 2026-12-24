@@ -54,7 +54,7 @@ import {
 /**
  * 'storey': one more storey put on a home (see storeys.ts); 'oven' and
  * 'unoven': an oven built in a bakery, and one taken apart (see ovens.ts), and
- * likewise a farm's thresher or a cell of its pasture inside it; 'pasture':
+ * likewise a mill's millstones, a farm's thresher or a cell of its pasture inside it; 'pasture':
  * a cell of pasture outside it, or a feeder there (see pasture.ts).
  */
 export type SiteKind = 'home' | 'storey' | 'oven' | 'unoven' | 'pasture' | WorkKind | 'field' | 'sow' | 'road' | 'clear' | 'unbuild';
@@ -246,14 +246,14 @@ export function planSites(
       if (built || logs) site.extra = [...new Array(b.kind === 'farm' ? 0 : built * OVEN_STONES).fill(STONE), ...new Array(logs + (b.kind === 'farm' ? built * OVEN_STONES : 0)).fill(LOG)];
       continue;
     }
-    // Ovens to build in a bakery, or to take apart: a builder at each, in front of it.
+    // Ovens to build in a bakery (millstones in a mill, threshers in a farm), or to take apart: a builder at each, in front of it.
     for (const o of ovensIn(b, ovens)) {
       if (o.state === 'built') continue;
       add(o.state === 'plan' ? 'oven' : 'unoven', b.cells[o.k], 1, 1, o.state === 'plan' ? BUILD_CELL : UNBUILD_CELL, 1);
       const site = out[out.length - 1];
       site.shop = b.anchor;
       site.keepThings = true;
-      // An oven is of stone, a farm's thresher of logs.
+      // An oven and millstones are of stone, a farm's thresher of logs.
       if (o.state === 'plan') {
         site.need = [b.kind === 'farm' ? WOOD : ANY_STONE];
         site.each = OVEN_STONES;

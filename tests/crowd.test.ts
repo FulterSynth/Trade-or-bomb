@@ -1,16 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { REACH_CELLS } from '../src/gather';
-import { FLOUR, type Items, noItems, setThings, totalOf, WHEAT } from '../src/items';
+import { FISH, noItems, totalOf } from '../src/items';
 import { catchUp } from '../src/offline';
 import { setCrowd, Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { inputBindsOf, movedInputBinds, NO_STORES, outBindsOf, setOutBindsInMap, applyInputBind } from '../src/stores';
-import { GRIND_WHEAT } from '../src/work';
+import { CATCH_FISH } from '../src/work';
 import {
   applyFarm,
   applyPort,
   applySawmill,
-  applyWork,
   applyWorkshop,
   decodeZones,
   encodeZones,
@@ -20,7 +19,6 @@ import {
   MILL,
   modernized,
   PORT,
-  workAnchor,
   type ZoneGrid,
   zoneIndex,
 } from '../src/zones';
@@ -36,42 +34,36 @@ const FLAT = () => 1;
 /** Water west of column 1000, flat land from it east. */
 const shore = (col: number) => (col < 1000 ? 0 : 1);
 
-function lying(kind: number, n: number, dc: number, dr: number): Items {
-  const items = noItems();
-  setThings(items, cellIndex(dc, dr), kind, n);
-  return items;
-}
-
 describe('a working building', () => {
   afterEach(() => setCrowd(null));
 
   const zones = () => {
-    const out = applyWork(null, hall, 1003, 501, 2, 2, 2, FLAT, 'mill')!;
-    out[at(1003, 501)] = workAnchor('mill', true, 2);
+    const out = applyPort(null, hall, 996, 501, 1, shore)!;
+    out[layoutOf(out).buildings[0].anchor] = PORT + 1;
     return out;
   };
-  const anchor = at(1003, 501);
+  const { anchor } = layoutOf(zones()).buildings[0];
 
   it('takes as many workers as its player wants, with nothing built in it first', () => {
     const live = (want: number, people: number) => {
       setCrowd(people);
-      let kept = lying(WHEAT, 27, -6, 4);
+      let kept = noItems();
       const data = (): TownData => ({ zones: zones(), jobs: { work: people }, founded: OLD, staff: new Map([[anchor, want]]), items: kept, mixed: true, stores: NO_STORES });
-      const town = new Town(hall, true, FLAT, () => {}, undefined, { onItems: (next) => (kept = next.slice()) });
+      const town = new Town(hall, true, shore, () => {}, undefined, { onItems: (next) => (kept = next.slice()) });
       town.sync(data(), 0);
       let now = T0;
       let most = 0;
-      for (let k = 0; k < 2 * (GRIND_WHEAT + 40) * 10; k++) {
+      for (let k = 0; k < 2 * (CATCH_FISH + 40) * 10; k++) {
         town.advance((now += 100));
         most = Math.max(most, town.workersAt(anchor));
       }
-      return { most, flour: totalOf(kept, FLOUR), want: town.view(now).posts.find((p) => p.anchor === anchor)!.want };
+      return { most, fish: totalOf(kept, FISH), want: town.view(now).posts.find((p) => p.anchor === anchor)!.want };
     };
-    expect(live(0, 14)).toEqual({ most: 0, flour: 0, want: 0 });
+    expect(live(0, 14)).toEqual({ most: 0, fish: 0, want: 0 });
     const crowd = live(14, 14);
     expect(crowd.want).toBe(14);
     expect(crowd.most).toBe(14);
-    expect(crowd.flour).toBeGreaterThan(9);
+    expect(crowd.fish).toBeGreaterThan(9);
   });
 
   it('so while nobody watches: more workers, more done', () => {
@@ -81,20 +73,20 @@ describe('a working building', () => {
           {
             zones: zones(),
             felled: null,
-            items: lying(WHEAT, 27, -6, 4),
+            items: noItems(),
             staff: new Map([[anchor, staff]]),
             jobs: { work: 14 },
             people: 14,
             seed: 7,
             grown: new Uint8Array(REACH_CELLS),
-            flat: () => true,
+            flat: (i) => i >= 0 && (i % 33) >= 16,
             door: cellIndex(0, 2),
             mixed: true,
             stores: { ids: new Uint8Array(1089), quotas: new Map() },
           },
-          GRIND_WHEAT + 60,
+          CATCH_FISH + 60,
         ).items,
-        FLOUR,
+        FISH,
       );
     expect(away(0)).toBe(0);
     expect(away(1)).toBeLessThanOrEqual(2);

@@ -1,5 +1,5 @@
 import { drawItems, PILE_SIZE } from './art';
-import { type Bakery, frontCell, type Oven, ovenBox } from './ovens';
+import { type Bakery, type Fitting, frontCell, type Oven, ovenBox } from './ovens';
 
 // Ovens as the map draws them, seen from above inside a bakery with its roof
 // off: a block of stone with a round vault, its mouth on the working side.
@@ -7,7 +7,8 @@ import { type Bakery, frontCell, type Oven, ovenBox } from './ovens';
 // the canvas drawn every frame: the fire in the mouth of one somebody bakes
 // at, and the green arrow out of the working side. A farm's threshers stand
 // the same way: boxes of boards with a drum turning in them, fed and emptied
-// on their working side.
+// on their working side. So do a mill's millstones: a runner stone turning on
+// a wider bedstone, the flour coming down a spout on the working side.
 
 /** An oven to draw: its bakery's north-west corner in device pixels, and how far builders are with it (0–1) and the stones they brought (their kinds), when it is to be built or taken apart. */
 export interface OvenSpot {
@@ -17,8 +18,8 @@ export interface OvenSpot {
   oven: Oven;
   progress: number;
   stones: readonly number[];
-  /** A thresher of a farm. */
-  thresher?: boolean;
+  /** What it is: an oven if not given. */
+  what?: Fitting;
 }
 
 /** What each is built of, as its plan shows. */
@@ -58,9 +59,12 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
     const m = mouthOf(s, oven.k, oven.side, u);
     const round = 0.1 * u;
     const block = new Path2D();
-    block.roundRect(x, y, w, h, round);
+    if (s.what === 'millstones') {
+      const st = stonesOf(s, oven, u);
+      block.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+    } else block.roundRect(x, y, w, h, round);
     if (oven.state === 'plan') {
-      const plan = s.thresher ? THRESHER_PLAN : PLAN;
+      const plan = s.what === 'thresher' ? THRESHER_PLAN : PLAN;
       ctx.fillStyle = plan.faint;
       ctx.fill(block);
       if (s.progress > 0) {
@@ -81,7 +85,8 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
       ctx.setLineDash([]);
       continue;
     }
-    if (s.thresher) drawThresher(ctx, s, oven, u);
+    if (s.what === 'thresher') drawThresher(ctx, s, oven, u);
+    else if (s.what === 'millstones') drawMillstones(ctx, s, oven, u);
     else {
       // Its south edge in shadow, the block, and the vault over it.
       const shade = new Path2D();
@@ -181,6 +186,94 @@ function drawThresher(ctx: CanvasRenderingContext2D, s: OvenSpot, oven: Oven, u:
   ctx.fillStyle = '#4a2f1a';
   if (dx) ctx.fillRect(dx > 0 ? m.x - deep : m.x, m.y - half, deep, 2 * half);
   else ctx.fillRect(m.x - half, dy > 0 ? m.y - deep : m.y, 2 * half, deep);
+}
+
+/** The middle of a mill's bedstone and how wide it is, in device pixels. */
+function stonesOf(s: Pick<OvenSpot, 'x' | 'y' | 'bakery'>, oven: Pick<Oven, 'k' | 'side'>, u: number): { x: number; y: number; r: number } {
+  const [bx, by, bw, bh] = ovenBox(s.bakery, oven.k, oven.side);
+  return { x: s.x + (bx + bw / 2) * u, y: s.y + (by + bh / 2) * u, r: (Math.min(bw, bh) / 2) * u };
+}
+
+/** The runner stone, turned by `turn`: its furrows, the eye the grain goes in by, and the peg it is turned by. */
+function drawRunner(ctx: CanvasRenderingContext2D, st: { x: number; y: number; r: number }, u: number, turn: number): void {
+  const r = st.r * 0.78;
+  ctx.beginPath();
+  ctx.arc(st.x, st.y, r, 0, Math.PI * 2);
+  ctx.fillStyle = '#cbc6ba';
+  ctx.fill();
+  ctx.lineWidth = Math.max(1, 0.026 * u);
+  ctx.strokeStyle = '#6f6b64';
+  ctx.stroke();
+  ctx.beginPath();
+  for (let n = 0; n < FURROWS; n++) {
+    const a = turn + (n * 2 * Math.PI) / FURROWS;
+    // Aslant, as furrows are cut.
+    ctx.moveTo(st.x + Math.cos(a) * r * 0.34, st.y + Math.sin(a) * r * 0.34);
+    ctx.lineTo(st.x + Math.cos(a + 0.35) * r * 0.9, st.y + Math.sin(a + 0.35) * r * 0.9);
+  }
+  ctx.strokeStyle = '#979186';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(st.x, st.y, r * 0.24, 0, Math.PI * 2);
+  ctx.fillStyle = '#4a3a2c';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(st.x + Math.cos(turn + 0.6) * r * 0.66, st.y + Math.sin(turn + 0.6) * r * 0.66, r * 0.15, 0, Math.PI * 2);
+  ctx.fillStyle = '#a87a4a';
+  ctx.fill();
+  ctx.strokeStyle = '#6a4526';
+  ctx.stroke();
+}
+const FURROWS = 8;
+
+/** Millstones: the bedstone, the runner on it, and the spout of boards the flour comes down. */
+function drawMillstones(ctx: CanvasRenderingContext2D, s: OvenSpot, oven: Oven, u: number): void {
+  const st = stonesOf(s, oven, u);
+  const [dx, dy] = DIR[oven.side];
+  // The spout, from under the stones to a little past them.
+  const half = st.r * 0.3;
+  const out = st.r + 0.1 * u;
+  ctx.beginPath();
+  ctx.rect(st.x + Math.min(0, dx * out) - (dx ? 0 : half), st.y + Math.min(0, dy * out) - (dy ? 0 : half), dx ? out : 2 * half, dy ? out : 2 * half);
+  ctx.fillStyle = '#c0925a';
+  ctx.fill();
+  ctx.lineWidth = Math.max(1, 0.03 * u);
+  ctx.strokeStyle = '#6a4526';
+  ctx.stroke();
+  // The bedstone, its south edge in shadow.
+  ctx.beginPath();
+  ctx.arc(st.x, st.y + 0.05 * u, st.r, 0, Math.PI * 2);
+  ctx.fillStyle = '#6b675f';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+  ctx.fillStyle = '#a39e94';
+  ctx.fill();
+  ctx.strokeStyle = '#6f6b64';
+  ctx.stroke();
+  drawRunner(ctx, st, u, 0.3);
+}
+
+/** How many steps a runner stone turns in before it is where it was, and which it is at after `t` seconds: one turn in three seconds. */
+const STONE_STEPS = 48;
+export const stoneStep = (k: number, t: number) => Math.floor((t * 16 + k * 7) % STONE_STEPS);
+
+/** Millstones at work: the runner turned to one of its steps, and flour coming down the spout. */
+export function drawMilling(ctx: CanvasRenderingContext2D, s: Pick<OvenSpot, 'x' | 'y' | 'bakery'>, oven: Pick<Oven, 'k' | 'side'>, u: number, step: number): void {
+  const st = stonesOf(s, oven, u);
+  const [dx, dy] = DIR[oven.side];
+  const share = step / STONE_STEPS;
+  drawRunner(ctx, st, u, 0.3 + share * 2 * Math.PI);
+  ctx.beginPath();
+  for (let n = 0; n < 6; n++) {
+    const along = st.r + (((share * 4 + n / 6) % 1) * 0.13 - 0.01) * u;
+    const aside = (((n * 37) % 11) / 11 - 0.45) * st.r * 0.42;
+    const [px, py] = [st.x + dx * along - dy * aside, st.y + dy * along + dx * aside];
+    ctx.moveTo(px + 0.024 * u, py);
+    ctx.arc(px, py, 0.024 * u, 0, Math.PI * 2);
+  }
+  ctx.fillStyle = '#fbf6e8';
+  ctx.fill();
 }
 
 /** How many steps the drum of a thresher at work turns in before it looks the same again, and which it is at after `t` seconds. */

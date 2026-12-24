@@ -15,7 +15,11 @@ import { doorAlong, doorwayOf, type Footprint, type Point } from './buildings';
 // apart. (What was built in working buildings before is still kept there
 // for some, in texts that never start with 'p'.)
 //
-// A farm is fitted out the same way: with threshers, which stand and are
+// A mill is fitted out the same way, with millstones: it grinds nothing until
+// it has some, and one miller at a time works at each. They are of stone too,
+// and are kept as ovens are.
+//
+// So is a farm: with threshers, which stand and are
 // worked as ovens are and are kept as they are, and with a pasture's cells
 // inside its walls (see pasture.ts): 'd'-'f' a cell of pasture to be fenced
 // off, one that is, and one to be cleared; 'g'-'i' the same of a feeder.
@@ -98,6 +102,14 @@ export function fitted(text: string | null | undefined, cells: number, k: number
   return encodeOvens(ovens, cells, floors);
 }
 
+/** What stands in a building in the way of an oven: an oven in a bakery, millstones in a mill, a thresher in a farm. */
+export type Fitting = 'oven' | 'millstones' | 'thresher';
+const FITTING_OF: Record<string, Fitting | undefined> = { bakery: 'oven', mill: 'millstones', farm: 'thresher' };
+/** What a kind of building is fitted out with; undefined when nothing can be built in it. */
+export const fittingIn = (kind: string): Fitting | undefined => FITTING_OF[kind];
+/** Whether a kind of building makes nothing without its ovens (a bakery) or millstones (a mill). */
+export const needsOven = (kind: string): kind is 'bakery' | 'mill' => kind === 'bakery' || kind === 'mill';
+
 interface Fitted {
   kind: string;
   anchor: number;
@@ -105,9 +117,9 @@ interface Fitted {
   h: number;
   planned?: boolean;
 }
-/** The ovens of a building: those of a bakery that stands, the threshers of a farm, none of any other. */
+/** The ovens of a building: those of a bakery that stands, the millstones of a mill, the threshers of a farm, none of any other. */
 export function ovensIn(b: Fitted, kept: ReadonlyMap<number, string> | null | undefined): Oven[] {
-  return (b.kind === 'bakery' || b.kind === 'farm') && !b.planned ? decodeOvens(kept?.get(b.anchor), b.w * b.h) : [];
+  return fittingIn(b.kind) && !b.planned ? decodeOvens(kept?.get(b.anchor), b.w * b.h) : [];
 }
 /** The cells of pasture inside a farm that stands (see pasture.ts). */
 export function floorsIn(b: Fitted, kept: ReadonlyMap<number, string> | null | undefined): Floor[] {

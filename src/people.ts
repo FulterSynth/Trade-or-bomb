@@ -143,7 +143,7 @@ import {
   underHall,
 } from './routes';
 import type { Looks } from './looks';
-import { BAKERS_AN_OVEN, bakerSpot, bakingOvens, besideSpot, floorsIn, type Oven, ovensIn, wayInside } from './ovens';
+import { BAKERS_AN_OVEN, bakerSpot, bakingOvens, besideSpot, fittingIn, floorsIn, needsOven, type Oven, ovensIn, wayInside } from './ovens';
 import { besideFeeder, feedersOf, gatePoint, middleOf, type Pasture, pastureOf, wayAcross } from './pasture';
 import { builtStoreys } from './storeys';
 import { type CellChange, isDoomed, keyOfSite, planSites, siteChanges, type SiteKind, type SitePlan, woodOfLogs } from './sites';
@@ -187,7 +187,6 @@ import {
 } from './ways';
 import {
   allJobCounts,
-  BAKE_BREAD,
   BASE_PEOPLE,
   CATCH_FISH,
   CATCH_WILD,
@@ -197,8 +196,7 @@ import {
   BUILDING,
   CHOP_TREE,
   crowdSize,
-  GRIND_GRAIN,
-  GRIND_WHEAT,
+  craftSeconds,
   THRESH,
   hashString,
   type Job,
@@ -450,7 +448,7 @@ export interface Post {
   stalled: boolean;
   /** Whether a mill is actively grinding or a bakery is actively baking right now. */
   working?: boolean;
-  /** A bakery's ovens (or a farm's threshers) somebody works at right now, by their cell in it (see ovens.ts). */
+  /** A bakery's ovens (or a mill's millstones, or a farm's threshers) somebody works at right now, by their cell in it (see ovens.ts). */
   baking?: number[];
   /** What a farm's pasture holds (see animals.ts), and how many of its animals are out with carriers; none while its player picked no kind for it. */
   pen?: Pen & { out: number };
@@ -595,7 +593,7 @@ interface Person {
   /** The building they are in or going into, and their place in it. */
   place: number;
   spot: number;
-  /** The oven of that bakery they bake at (its cell in it, see ovens.ts), or -1. */
+  /** The oven of that bakery they bake at, or the millstones they grind with (its cell in it, see ovens.ts), or -1. */
   oven: number;
   /**
    * What they carry (a kind of thing, 0 nothing), and the cells held for
@@ -1269,7 +1267,7 @@ export class Town {
   /** What was brought into a bakery or a farm for an oven (or whatever is built inside) its player no longer wants there goes back out by it, for the carriers. */
   private clearInsides(): void {
     for (const b of this.layout.buildings) {
-      if ((b.kind !== 'bakery' && b.kind !== 'farm') || b.planned) continue;
+      if (!fittingIn(b.kind) || b.planned) continue;
       for (const i of b.cells) {
         while (!this.stock.want[i] && this.stock.count(i) > this.stock.outgoing[i]) {
           const kind = this.stock.take(i);
@@ -1931,8 +1929,8 @@ export class Town {
     if (b.kind === 'farm') return this.stock.carries(b, WHEAT) && (this.fields.get(b.anchor) ?? []).some((i) => this.crops.units[i] > 0) && !this.harvestRoom(b);
     if (isWorkshop(b.kind)) {
       const recipes = WORKSHOP_RECIPES[b.kind];
-      // Without an oven a bakery stands for want of that, not of room.
-      if (b.kind === 'bakery' && !this.ovens(b).length) return false;
+      // Without an oven a bakery stands for want of that, not of room; so does a mill without millstones.
+      if (needsOven(b.kind) && !this.ovens(b).length) return false;
       if (!recipes.length) return this.stock.yardOf(b, WORKSHOP_OUTPUT[b.kind], this.blockFn) < 0;
       // Full when nothing there is to work has room for what is made of it, and something there is.
       let any = false;
@@ -2416,9 +2414,9 @@ export class Town {
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = want > 0 && this.stalled(b);
       const post: Post = { anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor) };
-      if ((post.working && b.kind === 'bakery') || b.kind === 'farm') {
-        // An oven burns while a baker stands at it with what comes out of it; a farm's thresher goes while somebody threshes.
-        const baked = b.kind === 'farm' ? [GRAIN] : outputsOf(b.kind);
+      if ((post.working && needsOven(b.kind)) || b.kind === 'farm') {
+        // An oven burns, and millstones turn, while somebody stands at them with what comes out; a farm's thresher goes while somebody threshes.
+        const baked = needsOven(b.kind) ? outputsOf(b.kind) : [GRAIN];
         const bakers = (liveWalkers ?? this.people).filter((w) => baked.includes(w.load));
         post.baking = this.ovens(b)
           .filter((o) => {
@@ -4576,7 +4574,7 @@ export class Town {
           p.doing = this.walk(curve(path, 0.12), -1, path[path.length - 1], { ...then, kind: 'stay' });
           break;
         }
-        if (b?.kind === 'bakery' || b?.kind === 'farm') {
+        if (b && fittingIn(b.kind)) {
           // To a free oven with what they bring to bake; with none free, they wait beside for one (see bakeNext).
           const oven = then.make && p.load === then.use ? this.freeOven(p, b) : null;
           if (oven) p.oven = oven.k;
@@ -4862,7 +4860,7 @@ export class Town {
       return;
     }
     const front = frontOf(b);
-    const round = b.kind === 'bakery' || b.kind === 'farm' ? wayInside(b, this.ovens(b), [p.x, p.y], doorwayOf(b)) : [];
+    const round = fittingIn(b.kind) ? wayInside(b, this.ovens(b), [p.x, p.y], doorwayOf(b)) : [];
     p.doing = this.walk(curve([[p.x, p.y], ...round, doorwayOf(b), front], 0.12), -1, front, { kind: 'out' });
   }
 
@@ -4876,8 +4874,8 @@ export class Town {
     p.spot = k;
     const b = building === HALL ? null : this.building(building);
     if (!b) return hallSpot(k);
-    if (b.kind === 'bakery' || b.kind === 'farm') {
-      // At the oven (or the thresher) they took, else beside the ovens.
+    if (fittingIn(b.kind)) {
+      // At the oven (or the millstones, or the thresher) they took, else beside the ovens.
       const ovens = this.ovens(b);
       const floors = floorsIn(b, this.data.stores?.ovens);
       const oven = ovens.find((o) => o.k === p.oven);
@@ -4886,7 +4884,7 @@ export class Town {
     return spotIn(b, k);
   }
 
-  /** The ovens of a bakery, or the threshers of a farm, built and to be built (see ovens.ts). */
+  /** The ovens of a bakery, the millstones of a mill, or the threshers of a farm, built and to be built (see ovens.ts). */
   private ovens(b: Building): Oven[] {
     return ovensIn(b, this.data.stores?.ovens);
   }
@@ -4904,7 +4902,7 @@ export class Town {
   /** A baker waiting in their bakery with something to bake goes to an oven that is free now, or waits on; false when they wait for none (they leave then). */
   private bakeNext(p: Person, d: { building: number; until: number }): boolean {
     const b = p.load && p.oven < 0 && p.job === WORKERS && p.farm === d.building ? this.building(d.building) : null;
-    const make = b?.kind === 'bakery' ? madeOf('bakery', p.load) : b?.kind === 'farm' && p.aim === 'thresh' && p.load === WHEAT ? GRAIN : 0;
+    const make = b && needsOven(b.kind) ? madeOf(b.kind, p.load) : b?.kind === 'farm' && p.aim === 'thresh' && p.load === WHEAT ? GRAIN : 0;
     if (!b || !make || !bakingOvens(this.ovens(b)).length || this.planMet(p, make)) return false;
     const oven = this.freeOven(p, b);
     if (!oven) {
@@ -4913,7 +4911,7 @@ export class Town {
     }
     p.oven = oven.k;
     const spot = this.takeSpot(p, b.anchor);
-    p.doing = this.walk(curve([[p.x, p.y], ...wayInside(b, this.ovens(b), [p.x, p.y], spot), spot], 0.12), -1, spot, { kind: 'stay', building: b.anchor, stay: b.kind === 'farm' ? THRESH : BAKE_BREAD, use: p.load, make });
+    p.doing = this.walk(curve([[p.x, p.y], ...wayInside(b, this.ovens(b), [p.x, p.y], spot), spot], 0.12), -1, spot, { kind: 'stay', building: b.anchor, stay: needsOven(b.kind) ? craftSeconds(b.kind, p.load) : THRESH, use: p.load, make });
     return true;
   }
 
@@ -4929,7 +4927,7 @@ export class Town {
   private ovenShop(i: number): Building | null {
     if (!this.stock.want[i]) return null;
     const b = this.builtAt(i);
-    return b?.kind === 'bakery' || b?.kind === 'farm' ? b : null;
+    return b && fittingIn(b.kind) ? b : null;
   }
 
   private idle(p: Person, seconds: number): void {
@@ -4965,7 +4963,7 @@ export class Town {
     }
     // In a bakery, from work on an oven: out through its door first.
     const within = this.builtAt(cellOfPoint(p.x, p.y));
-    if ((within?.kind === 'bakery' || within?.kind === 'farm') && depthIn(boxOf(within), within.dc, within.dr, p.x, p.y) > 0.03) {
+    if (within && fittingIn(within.kind) && depthIn(boxOf(within), within.dc, within.dr, p.x, p.y) > 0.03) {
       this.leave(p, within.anchor);
       return;
     }
@@ -5894,8 +5892,8 @@ export class Town {
         this.idle(p, 3 + this.rand() * 2);
         return;
       }
-    } else if (kind === 'bakery' && this.bakersBusy(p, shop) >= bakingOvens(this.ovens(shop)).length * BAKERS_AN_OVEN) {
-      // No oven, or a baker at each and another with the next to bake: nothing to do there for now.
+    } else if (this.bakersBusy(p, shop, kind) >= bakingOvens(this.ovens(shop)).length * BAKERS_AN_OVEN) {
+      // No oven (or millstones), or a baker at each and another with the next to bake: nothing to do there for now.
       if (this.rand() < 0.4) this.rest(p, 8 + this.rand() * 5);
       else this.stroll(p, 3);
       return;
@@ -5951,12 +5949,12 @@ export class Town {
     if (!this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: 10 + this.rand() * 6 })) this.stroll(p, 3);
   }
 
-  /** How many others work for a bakery's ovens now: at one, or bringing something to bake. */
-  private bakersBusy(p: Person, b: Building): number {
+  /** How many others work for a bakery's ovens (or a mill's millstones) now: at one, or bringing something to bake or grind. */
+  private bakersBusy(p: Person, b: Building, kind: Workshop): number {
     let n = 0;
     for (const q of this.people) {
       if (q === p || q.farm !== b.anchor || q.job !== WORKERS) continue;
-      if (q.oven >= 0 || (q.load && madeOf('bakery', q.load)) || (q.fetch && madeOf('bakery', q.fetch))) n++;
+      if (q.oven >= 0 || (q.load && madeOf(kind, q.load)) || (q.fetch && madeOf(kind, q.fetch))) n++;
     }
     return n;
   }
@@ -5969,9 +5967,8 @@ export class Town {
       return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: THRESH, use: WHEAT, make: GRAIN });
     if (!shop || !isWorkshop(shop.kind)) return false;
     const make = madeOf(shop.kind, p.load);
-    if (!make || this.planMet(p, make) || (shop.kind === 'bakery' && !bakingOvens(this.ovens(shop)).length)) return false;
-    const stay = shop.kind === 'mill' ? (p.load === GRAIN ? GRIND_GRAIN : GRIND_WHEAT) : BAKE_BREAD;
-    return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay, use: p.load, make });
+    if (!make || this.planMet(p, make) || shop.kind === 'port' || !bakingOvens(this.ovens(shop)).length) return false;
+    return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: craftSeconds(shop.kind, p.load), use: p.load, make });
   }
 
   // Production plans (see plans.ts)

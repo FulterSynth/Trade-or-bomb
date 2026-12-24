@@ -1,5 +1,5 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
-import { decodeFloors, decodeOvens, encodeOvens, fitted, type Floor, type Oven, readOvens } from './ovens';
+import { decodeFloors, decodeOvens, encodeOvens, fitted, fittingIn, type Floor, type Oven, readOvens } from './ovens';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { type Unsubscribe, onValue, push, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import { ADMIN_NICK } from './config';
@@ -1007,7 +1007,7 @@ export class Game {
     // So do the ovens of a bakery, or what a farm was fitted out with, no longer there.
     const ovens = this.storesOf(hall)?.ovens;
     if (ovens?.size) {
-      const bakeries = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'bakery' || b.kind === 'farm').map((b) => b.anchor));
+      const bakeries = new Set(layoutOf(grid).buildings.filter((b) => fittingIn(b.kind)).map((b) => b.anchor));
       for (const anchor of ovens.keys()) if (!bakeries.has(anchor)) changes[`${base}/v/a${anchor}`] = null;
     }
     // And what was picked for the pasture of a farm no longer there.
@@ -1126,7 +1126,7 @@ export class Game {
   }
 
   /**
-   * Changes the ovens of one of the player's bakeries, or the threshers and
+   * Changes the ovens of one of the player's bakeries, the millstones of a mill, or the threshers and
    * the inner pasture of a farm (see ovens.ts): `make` is given those there
    * now and gives those there are to be (what it leaves out stays), or null
    * for no change. What builders finish meanwhile is kept, since it works
@@ -1147,9 +1147,9 @@ export class Game {
     await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/v/a${anchor}`), (text: unknown) => make(readOvens(text)));
   }
 
-  /** Builders built what was marked on cell `k` of a bakery or a farm in one of the player's countries (`built`), or took it apart: stored at once. */
+  /** Builders built what was marked on cell `k` of a bakery, a mill or a farm in one of the player's countries (`built`), or took it apart: stored at once. */
   async ovenBuilt(hall: Hall, anchor: number, k: number, built: boolean): Promise<void> {
-    const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor && (x.kind === 'bakery' || x.kind === 'farm'));
+    const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor && fittingIn(x.kind));
     if (!b || !this.runs(hall) || !this.ovensReady) return;
     const cells = b.w * b.h;
     try {

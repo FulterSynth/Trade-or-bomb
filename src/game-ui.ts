@@ -1,6 +1,6 @@
 import { BED_HOUR, clockText, DAY, HOUR, hourAt, RISE_HOUR, upUntil } from './daytime';
 import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
-import { bakingOvens, type Floor, floorsIn, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
+import { bakingOvens, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
 import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
 import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
@@ -492,6 +492,10 @@ const WHEAT_ICON =
   '<ellipse cx="9.4" cy="12.6" rx="1.6" ry="2.5" transform="rotate(-32 9.4 12.6)"/><ellipse cx="14.6" cy="12.6" rx="1.6" ry="2.5" transform="rotate(32 14.6 12.6)"/></svg>';
 const OVEN_ICON =
   '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20v-8a8 8 0 0 1 16 0v8z" /><path d="M9 20v-3.5a3 3 0 0 1 6 0V20" /></svg>';
+const MILLSTONES_ICON =
+  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M12 6.8V4.8M12 19.2v-2M6.8 12h-2M19.2 12h-2M8.3 8.3L6.9 6.9M17.1 17.1l-1.4-1.4M8.3 15.7l-1.4 1.4M17.1 6.9l-1.4 1.4"/></svg>';
+const THRESHER_ICON =
+  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><circle cx="10" cy="12" r="4"/><path d="M10 8v8M6 12h8M17.5 9.5v5"/></svg>';
 const HAMMER_ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 9.5L5 18a1.8 1.8 0 0 0 2.6 2.6l8.4-8.6" /><path d="M11 6.5l3-3 6.5 6.5-3 3z" /></svg>';
 /** Why an oven cannot stand where it is being placed. */
@@ -507,12 +511,19 @@ const THRESHER_PROBLEMS: Record<OvenProblem, string> = {
   baker: 'Тут має стояти робітник іншої молотарки: оберіть іншу клітинку або поверніть молотарку.',
   door: 'Так молотарка закриє прохід від входу: оберіть іншу клітинку або поверніть її.',
 };
-/** What an oven is called where it is built: in a farm it is a thresher. */
-const FITTINGS = {
-  bakery: { title: 'Піч', acc: 'піч', none: 'печі', at: 'пекарні', who: 'пекар', ready: 'Готова', problems: OVEN_PROBLEMS },
-  farm: { title: 'Молотарка', acc: 'молотарку', none: 'молотарки', at: 'ферми', who: 'робітник', ready: 'Готова', problems: THRESHER_PROBLEMS },
+const MILLSTONES_PROBLEMS: Record<OvenProblem, string> = {
+  taken: 'Тут уже стоять жорна.',
+  front: 'З робочого боку немає місця для мірошника: поверніть жорна.',
+  baker: 'Тут має стояти мірошник інших жорен: оберіть іншу клітинку або поверніть жорна.',
+  door: 'Так жорна закриють прохід від входу: оберіть іншу клітинку або поверніть жорна.',
 };
-const fittingOf = (b: Pick<Building, 'kind'>) => FITTINGS[b.kind === 'farm' ? 'farm' : 'bakery'];
+/** What an oven is called where it is built: in a mill it is millstones (a plural), in a farm a thresher. */
+const FITTINGS = {
+  bakery: { title: 'Піч', acc: 'піч', at: 'пекарні', who: 'пекар', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Біля неї пече один пекар.', icon: OVEN_ICON, color: AREA_COLORS.bakery!, problems: OVEN_PROBLEMS },
+  mill: { title: 'Жорна', acc: 'жорна', at: 'млина', who: 'мірошник', stands: 'стоятимуть', it: 'вони', waits: 'чекають', shuts: 'загородять', ready: 'Готові', does: 'Мелють снопи й зерно на борошно. Біля них працює один мірошник.', icon: MILLSTONES_ICON, color: AREA_COLORS.mill!, problems: MILLSTONES_PROBLEMS },
+  farm: { title: 'Молотарка', acc: 'молотарку', at: 'ферми', who: 'робітник', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Сніп дає мішок зерна і в’язку соломи. Біля неї працює один робітник.', icon: THRESHER_ICON, color: PASTURE_COLOR, problems: THRESHER_PROBLEMS },
+};
+const fittingOf = (b: Pick<Building, 'kind'>) => FITTINGS[b.kind === 'farm' || b.kind === 'mill' ? b.kind : 'bakery'];
 /** What each is built of, as costText takes it. */
 const fittingCost = (b: Pick<Building, 'kind'>): [number, number][] => [[b.kind === 'farm' ? WOOD : ANY_STONE, OVEN_STONES]];
 /** Why pasture or a feeder cannot be where the player drew it, or be taken from there. */
@@ -565,8 +576,6 @@ const MEAT_SHAPE =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M13.6 3.6c4.4-1 7.6 2.2 6.8 6.6-.8 4.2-4.6 7.2-8.4 6.8-1.2-.1-2.2-.5-3-1.2l-2.2 2.2a2 2 0 1 1-2.5 2.5 2 2 0 1 1-1-3.3 2 2 0 0 1 1.7-.5l2.2-2.2c-1.9-3.9 1.5-9.9 6.4-10.9z"/>';
 const MEAT_ICON = `${MEAT_SHAPE}<circle cx="15" cy="9" r="2.1" fill="#fff" opacity=".65"/></svg>`;
 const BAKED_MEAT_ICON = `${MEAT_SHAPE}<path d="M11.4 8.8l4.6 4.6M14 6.8l4 4" stroke="#f3c77a" stroke-width="1.5" stroke-linecap="round" opacity=".9"/></svg>`;
-const THRESHER_ICON =
-  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><circle cx="10" cy="12" r="4"/><path d="M10 8v8M6 12h8M17.5 9.5v5"/></svg>';
 const PLAN_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const FENCE_ICON =
@@ -2485,7 +2494,7 @@ export class GameUi {
       if (this.rotateButton.innerHTML !== this.rotateIcon) this.rotateButton.innerHTML = this.rotateIcon;
       this.rotateButton.classList.remove('door-button');
       this.rotateButton.hidden = false;
-      this.rotateButton.title = `Повернути піч (робоча сторона: ${DOOR_SIDES[this.ovenSide]})`;
+      this.rotateButton.title = `Повернути ${fittingOf(this.ovenBakery()?.b ?? { kind: 'bakery' }).acc} (робоча сторона: ${DOOR_SIDES[this.ovenSide]})`;
       this.rotateButton.setAttribute('aria-label', this.rotateButton.title);
       this.placeButton.hidden = false;
       this.placeButton.disabled = this.ovenAt < 0 || this.ovenTrouble() !== null;
@@ -2793,7 +2802,7 @@ export class GameUi {
 
   // Ovens
 
-  /** The ovens of a building (a farm's threshers), built and to be built. */
+  /** The ovens of a building (a mill's millstones, a farm's threshers), built and to be built. */
   private ovensOf(hall: Hall, b: Building): Oven[] {
     return ovensIn(b, this.game.storesOf(hall)?.ovens);
   }
@@ -2803,7 +2812,7 @@ export class GameUi {
     return floorsIn(b, this.game.storesOf(hall)?.ovens);
   }
 
-  /** «Піч» in the bakery's «Будувати», «Молотарка» in a farm's: placed on the map, with a tap on a cell of it. */
+  /** «Піч» in the bakery's «Будувати», «Жорна» in a mill's, «Молотарка» in a farm's: placed on the map, with a tap on a cell of it. */
   private startOven(hall: Hall, b: Building): void {
     this.closePlace();
     this.setZoneMode(OVEN_MODE);
@@ -2836,7 +2845,7 @@ export class GameUi {
   private ovenBakery(): { hall: Hall; b: Building } | null {
     const hall = this.ovenOf && this.game.halls.get(this.ovenOf.key);
     const b = hall && this.ovenOf ? this.buildingOf(hall, this.ovenOf.anchor) : null;
-    return hall && b && !b.planned && (b.kind === 'bakery' || b.kind === 'farm') ? { hall, b } : null;
+    return hall && b && !b.planned && fittingIn(b.kind) ? { hall, b } : null;
   }
 
   /** It framed on the map. */
@@ -2858,7 +2867,7 @@ export class GameUi {
     const at = this.zoneMode === 0 ? this.workplaceShown(selected) : null;
     const hall = at && this.game.halls.get(at.key);
     const b = hall ? this.buildingOf(hall, at.anchor) : null;
-    return hall && (b?.kind === 'bakery' || (b?.kind === 'farm' && !!this.game.storesOf(hall)?.ovens?.get(b.anchor))) && !b.planned ? { hall: hall.key, anchor: b.anchor } : null;
+    return hall && b && (needsOven(b.kind) || (b.kind === 'farm' && !!this.game.storesOf(hall)?.ovens?.get(b.anchor))) && !b.planned ? { hall: hall.key, anchor: b.anchor } : null;
   }
 
   /** Why the oven being placed cannot stand as it is; null when it can. */
@@ -2874,7 +2883,7 @@ export class GameUi {
     const { hall, b } = it;
     const k = b.cells.indexOf(zoneIndex(hall, cell.col, cell.row));
     if (k < 0) {
-      this.toast(`Натисніть на клітинку ${fittingOf(b).at}, де стоятиме ${fittingOf(b).title.toLowerCase()}.`, true);
+      this.toast(`Натисніть на клітинку ${fittingOf(b).at}, де ${fittingOf(b).stands} ${fittingOf(b).title.toLowerCase()}.`, true);
       return;
     }
     this.ovenAt = k;
@@ -2896,7 +2905,7 @@ export class GameUi {
     this.game.changeOvens(hall, b, (ovens, floors) => (ovenProblem(b, ovens, oven.k, oven.side, floors) ? null : { ovens: [...ovens, oven] })).then(
       () => {
         const idle = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
-        this.toast(idle ? `${what.title} чекає на будівельників: дайте людям роботу «Будівництво» в ратуші.` : `Будівельники принесуть ${costText(fittingCost(b))} і складуть ${what.acc}.`, idle, 5000);
+        this.toast(idle ? `${what.title} ${what.waits} на будівельників: дайте людям роботу «Будівництво» в ратуші.` : `Будівельники принесуть ${costText(fittingCost(b))} і складуть ${what.acc}.`, idle, 5000);
         this.view.refresh();
       },
       (error) => this.ovenFailed(error),
@@ -3028,27 +3037,30 @@ export class GameUi {
     ];
   }
 
-  /** «Будувати» in a working building's window: what can be built in it, and what is there already: ovens in a bakery; pasture, feeders and threshers in a farm. */
+  /** «Будувати» in a working building's window: what can be built in it, and what is there already: ovens in a bakery; millstones in a mill; pasture, feeders and threshers in a farm. */
   private buildRows(hall: Hall, b: Building, town: Town | null): string[] {
     const back = '<div class="place-actions store-actions"><button type="button" class="button secondary place-action" data-act="build-back">Назад</button></div>';
-    if (b.kind !== 'bakery' && b.kind !== 'farm') {
+    if (!fittingIn(b.kind)) {
       return [`<div class="place-row"><span class="job-icon" style="--job:${AREA_COLORS[b.kind] ?? FIELD_COLOR}" aria-hidden="true">${HAMMER_ICON}</span><div class="place-text"><strong>Поки нічого будувати</strong><span>Для ${WORK_OF[b.kind] ?? 'цієї будівлі'} ще немає що ставити всередині.</span></div></div>`, back];
     }
     const ovens = this.ovensOf(hall, b);
     const room = roomForOven(b, ovens, this.floorsOf(hall, b));
     const what = fittingOf(b);
     const farm = b.kind === 'farm';
+    const mill = b.kind === 'mill';
     const ready = this.game.ovensReady;
     const note = !ready
       ? 'Сервер гри ще не оновлено.'
       : room
-        ? `Займає клітинку. Коштує ${costText(fittingCost(b))}. ${farm ? 'Сніп дає мішок зерна і в’язку соломи. Біля неї працює один робітник.' : 'Біля неї пече один пекар.'}`
+        ? `Займає клітинку. Коштує ${costText(fittingCost(b))}. ${what.does}`
         : farm
           ? 'Місця всередині немає: молотарці потрібна своя клітинка й вільна поруч для робітника.'
-          : 'Місця більше немає: кожній печі потрібна вільна клітинка для пекаря.';
+          : mill
+            ? 'Місця більше немає: кожним жорнам потрібна вільна клітинка для мірошника.'
+            : 'Місця більше немає: кожній печі потрібна вільна клітинка для пекаря.';
     const rows = [
       ...(farm ? this.farmBuildRows(hall, b) : []),
-      `<button type="button" class="build-pick" data-act="oven-add"${room && ready ? '' : ' disabled'}><span class="job-icon" style="--job:${farm ? PASTURE_COLOR : AREA_COLORS.bakery}" aria-hidden="true">${farm ? THRESHER_ICON : OVEN_ICON}</span>` +
+      `<button type="button" class="build-pick" data-act="oven-add"${room && ready ? '' : ' disabled'}><span class="job-icon" style="--job:${what.color}" aria-hidden="true">${what.icon}</span>` +
         `<span class="place-text"><strong>${what.title}</strong><span>${note}</span></span></button>`,
     ];
     const work = town?.ovenWork(b.anchor);
@@ -3057,13 +3069,13 @@ export class GameUi {
       const share = Math.floor((at?.progress ?? 0) * 100);
       const state =
         o.state === 'built'
-          ? 'Готова'
+          ? what.ready
           : o.state === 'down'
-            ? share ? `Розбирають: ${share}%` : 'Чекає, поки будівельники розберуть'
+            ? share ? `Розбирають: ${share}%` : `${mill ? 'Чекають' : 'Чекає'}, поки будівельники розберуть`
             : share
-              ? `Будується: ${share}%`
+              ? `${mill ? 'Будуються' : 'Будується'}: ${share}%`
               : (at?.brought ?? 0) >= OVEN_STONES
-                ? 'Чекає на будівельників'
+                ? `${mill ? 'Чекають' : 'Чекає'} на будівельників`
                 : `${farm ? 'Колод' : 'Каменю'}: ${at?.brought ?? 0} з ${OVEN_STONES}`;
       const label = o.state === 'plan' ? 'Скасувати' : o.state === 'built' ? 'Розібрати' : 'Залишити';
       rows.push(
@@ -3105,7 +3117,7 @@ export class GameUi {
     if (door.side === b.door && pos === b.doorPos) return;
     const moved = { ...b, door: door.side, doorPos: pos };
     if (!ovensStand(moved, this.ovensOf(hall, b), this.floorsOf(hall, b))) {
-      this.toast(`Тут вхід загородить ${fittingOf(b).title.toLowerCase()}. Оберіть інше місце або спершу розберіть ${fittingOf(b).acc}.`, true);
+      this.toast(`Тут вхід ${fittingOf(b).shuts} ${fittingOf(b).title.toLowerCase()}. Оберіть інше місце або спершу розберіть ${fittingOf(b).acc}.`, true);
       return;
     }
     // Nobody goes in over somebody's pasture.
@@ -3173,6 +3185,12 @@ export class GameUi {
         const built = bakingOvens(ovens).length;
         chips.push(chip(AREA_COLORS.bakery!, OVEN_ICON, 'Печей', built, !built));
         if (!built) alerts.push([AREA_COLORS.bakery!, OVEN_ICON, ovens.some((o) => o.state === 'plan') ? 'Піч ще будується: без неї пекарі не печуть.' : mine ? 'Печі немає, тому робота стоїть: натисніть «Будувати» і поставте піч.' : 'Печі немає, тому робота стоїть.']);
+      }
+      if (shop === 'mill') {
+        const stones = this.ovensOf(hall, b);
+        const built = bakingOvens(stones).length;
+        chips.push(chip(AREA_COLORS.mill!, MILLSTONES_ICON, 'Жорен', built, !built));
+        if (!built) alerts.push([AREA_COLORS.mill!, MILLSTONES_ICON, stones.some((o) => o.state === 'plan') ? 'Жорна ще будуються: без них млин не меле.' : mine ? 'Жорен немає, тому робота стоїть: натисніть «Будувати» і поставте жорна.' : 'Жорен немає, тому робота стоїть.']);
       }
       chips.push(chip(ITEM_LOOKS[output].color, ITEM_LOOKS[output].icon, shop === 'mill' ? `${ITEM_TITLES[output]} ${by}` : `Спечене ${by}`, yard, full));
       if (!all) {
@@ -3714,7 +3732,7 @@ export class GameUi {
             : progress > 0
               ? `Будується: ${Math.floor(progress * 100)}%`
               : 'Чекає на будівельників';
-      const after = `${shop ? SHOP_NAMES[shop].ready : 'Коли вона буде готова'}, ${shop === 'bakery' ? 'поставте в ній піч і наймайте робітників' : 'наймайте скільки завгодно робітників і позначте, де вони працюватимуть'}.`;
+      const after = `${shop ? SHOP_NAMES[shop].ready : 'Коли вона буде готова'}, ${shop === 'bakery' ? 'поставте в ній піч і наймайте робітників' : shop === 'mill' ? 'поставте в ньому жорна і наймайте робітників' : 'наймайте скільки завгодно робітників і позначте, де вони працюватимуть'}.`;
       rows.push(
         `<div class="place-row"><div class="place-text"><strong>${state}</strong>` +
           `<span>Будівельники приносять ${costText(cost)}, по одній речі на клітинку, тоді зводять ${RAZE_WHAT[b.kind]}: ${BUILD_CELL} с на клітинку, разом ${BUILD_CELL * b.w * b.h} с роботи.${shop === 'port' ? '' : ' Дерева з місця будівництва вони спершу зрубають.'} ${after}</span></div></div>`,
@@ -4997,7 +5015,7 @@ export class GameUi {
       const trouble = this.ovenTrouble();
       warning = trouble !== null;
       const what = fittingOf(this.ovenBakery()?.b ?? { kind: 'bakery' });
-      if (this.ovenAt < 0) text = `${what.title}: натисніть на клітинку ${what.at}, де вона стоятиме.`;
+      if (this.ovenAt < 0) text = `${what.title}: натисніть на клітинку ${what.at}, де ${what.it} ${what.stands}.`;
       else if (trouble) text = what.problems[trouble];
       else text = `${what.title}: зелена стрілка показує робочу сторону (${DOOR_SIDES[this.ovenSide]}), там стоятиме ${what.who}. Оберіть клітинку, поверніть ${what.acc} і натисніть «Поставити».`;
     } else if (this.zoneMode === PASTURE_MODE) {
@@ -5232,7 +5250,7 @@ export class GameUi {
       for (let k = 0; k < Math.min(6, Math.max(post.want, post.workers)); k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : 'waiting'}"></span>`;
       const full = town?.yardFull(post.anchor);
       const b0 = this.buildingOf(hall, post.anchor);
-      const b = post.kind === 'bakery' ? b0 : null;
+      const b = needsOven(post.kind) ? b0 : null;
       const idle = post.kind === 'sawmill' ? !!hall && !markedZone(post, this.fieldTies(hall)).length : !!b && !bakingOvens(this.ovensOf(hall, b)).length;
       const planned = grid && b0 ? this.planDone(hall, b0, town ?? null, grid) : '';
       const icon = shop ? ITEM_LOOKS[WORKSHOP_OUTPUT[shop]].icon : post.kind === 'farm' ? FIELD_ICON : TREE_ICON;
@@ -5240,7 +5258,7 @@ export class GameUi {
       work.push(
         `<button type="button" class="post" data-anchor="${post.anchor}" style="--job:${JOB_COLORS[WORKERS]}">` +
           `<span class="job-icon" aria-hidden="true">${icon}</span>` +
-          `<span class="post-name">${name}${idle ? `<small>${post.kind === 'bakery' ? 'поставте піч' : 'позначте робочу зону'}</small>` : planned ? '<small>план виконано</small>' : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
+          `<span class="post-name">${name}${idle ? `<small>${post.kind === 'bakery' ? 'поставте піч' : post.kind === 'mill' ? 'поставте жорна' : 'позначте робочу зону'}</small>` : planned ? '<small>план виконано</small>' : full ? `<small>робота стоїть: немає місця для ${what}</small>` : ''}</span>` +
           `<span class="post-dots" aria-hidden="true">${dots}</span>` +
           `<span class="post-count" aria-label="Працює ${post.workers} з ${post.want}">${post.workers < post.want ? `${post.workers}/${post.want}` : post.workers}</span></button>`,
       );
@@ -6595,7 +6613,7 @@ export class GameUi {
     };
     const industry = () => [
       sawmillItem(),
-      workshopItem('mill', MILL_ART, `Робітники носять снопи пшениці й мелють їх на борошно: ${GRIND_WHEAT} с на сніп, мішок борошна з кожного.`),
+      workshopItem('mill', MILL_ART, `Робітники носять снопи пшениці й мелють їх на борошно: ${GRIND_WHEAT} с на сніп, мішок борошна з кожного. Усередині треба поставити жорна.`),
       workshopItem('bakery', BAKERY_ART, `Робітники печуть хліб з борошна, а також рибу, картоплю й м'ясо: ${BAKE_BREAD} с на кожне. Усередині треба поставити піч.`),
     ];
     let current = GROWTH;
