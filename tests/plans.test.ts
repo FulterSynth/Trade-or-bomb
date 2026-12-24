@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { COW, newPen, type Pen } from '../src/animals';
 import { noCrops } from '../src/crops';
 import { DAY } from '../src/daytime';
+import { feedFrom, founders } from '../src/folk';
 import { BAKED_FISH, BREAD, FISH, FLOUR, GRAIN, type Items, LOG, MEAT, noItems, PALM_LOG, POTATO, setThings, totalOf, WHEAT } from '../src/items';
 import { type Away, catchUp } from '../src/offline';
 import { hydrateAway } from '../src/offline.worker';
@@ -312,7 +313,15 @@ describe('a planned building while nobody watches', () => {
     expect(hydrateAway({ flatMask: new Uint8Array(ZONE_CELLS), reachCode: new Uint8Array(0), plans } as never).plans).toBe(plans);
   });
 
-  it('is run by the steward too', () => {
-    expect(away(place('bakery'), plan(false, [BREAD, 4]), 2 * DAY + 3600, { items: store, jobs: { work: 4, steward: 1 } as never }).report.bread).toBe(12);
+  it('is run by the steward too, who bakes for the eaters and never more than planned', () => {
+    const steward = { jobs: { work: 4, steward: 1 } as never, items: store };
+    const f = founders(T0 - 4000);
+    feedFrom(f, null, T0 - 4000);
+    const day = (p: Plan) => away(place('bakery'), p, 3 * 3600, { ...steward, folk: f, key: hall.key, ruins: true }).report.bread;
+    expect(day(plan(false, [BREAD, 2]))).toBe(2);
+    expect(day(plan(false, [BREAD, 90]))).toBeGreaterThan(2);
+    expect(day(plan(false, [BREAD, 90]))).toBeLessThan(20);
+    // Nobody eats: nothing to bake.
+    expect(away(place('bakery'), plan(false, [BREAD, 4]), DAY, steward).report.bread).toBe(0);
   });
 });

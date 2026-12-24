@@ -41,7 +41,6 @@ import { type Ask, type Asker, type Good, isGlut, signOf, type Trouble } from '.
 import { ALONE, chainOf, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf } from './plans';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, sellerStep, settled, type TownDeal, tradeWay } from './trade';
 import { runOfflineAsync } from './offline-runner';
-import type { StewardFocus } from './steward';
 import { paintAnimal } from './animal-art';
 import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, eats, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
 import { amountOf, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
@@ -882,7 +881,6 @@ export class GameUi {
   private readonly awaySub = byId('away-report-sub');
   private readonly awayBody = byId('away-report-body');
   private readonly hallSteward = byId('hall-steward');
-  private readonly hallStewardBadge = byId('hall-steward-badge');
   private readonly hallStewardToggle = byId<HTMLButtonElement>('hall-steward-toggle');
   /** Roofs on (the usual), or off to see who is inside the buildings. */
   private roofs = readRoofs();
@@ -3879,10 +3877,10 @@ export class GameUi {
   private troubleAlert(hall: Hall, b: Building, town: Town | null, trouble: Trouble | null): Alert[] {
     const sign = trouble && trouble.why !== 'oven' ? signOf({ kind: b.kind as WorkKind, stalled: false, trouble }) : null;
     if (!sign || !trouble || trouble.why === 'oven') return [];
-    const boss = !!town?.bossAt(b.anchor);
+    const boss = town?.bossAt(b.anchor);
     if (trouble.why === 'hands') {
       const text = boss
-        ? 'Начальник найняв би їх, але безробітних немає.'
+        ? `${boss.steward ? 'Керівник' : 'Начальник'} найняв би їх, але безробітних немає.`
         : this.spareWorkers(hall) > 0
           ? 'З ними встигнуть за день. Натисніть «+» нижче.'
           : 'Вільних робітників немає: дайте людям роботу «Робітники» в ратуші.';
@@ -4019,7 +4017,7 @@ export class GameUi {
         : `<b class="plan-max">${max ?? '∞'}</b>`;
       const icon = `<span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>`;
       const off = max === 0;
-      const name = `<span class="plan-name">${thing}${boss && goal && max !== 0 ? `<small title="Стільки начальник поставив на сьогодні">начальник: ${goal}</small>` : ''}</span>`;
+      const name = `<span class="plan-name">${thing}${boss && goal && max !== 0 ? `<small title="Стільки ${boss.steward ? 'керівник' : 'начальник'} поставив на сьогодні">${boss.steward ? 'керівник' : 'начальник'}: ${goal}</small>` : ''}</span>`;
       const lead = mine
         ? `<button type="button" class="plan-switch" role="switch" data-act="plan-switch-${kind}" aria-checked="${!off}" aria-label="${thing}: виробляти" title="${off ? 'Натисніть, щоб виробляти' : 'Натисніть, щоб не виробляти'}">${icon}</button>`
         : icon;
@@ -4057,7 +4055,7 @@ export class GameUi {
   private bossNote(b: Building, town: Town | null): string {
     const boss = town?.bossAt(b.anchor);
     // That they would take on more is in the row at the top of the window (see troubleAlert).
-    return boss && !boss.seated && town?.marketNow ? 'Начальником нема кому стати: немає ні робітників, ні безробітних.' : '';
+    return boss && !boss.steward && !boss.seated && town?.marketNow ? 'Начальником нема кому стати: немає ні робітників, ні безробітних.' : '';
   }
 
   private bossAction(hall: Hall, b: Building, act: string): void {
@@ -5026,7 +5024,7 @@ export class GameUi {
       slots += cell(here ? 'filled' : 'waiting', '', 'slot-less', `Ячейка ${k + 1}: ${here ? 'працює робітник' : 'чекає на робітника'}${mine ? ', натисніть, щоб звільнити' : ''}`, SLOT_PERSON);
     }
     // Those the boss took on, after the player's own: theirs to let go.
-    for (let k = 0; k < others; k++) slots += cell('filled', '', '', 'Робітник, найнятий начальником', SLOT_PERSON);
+    for (let k = 0; k < others; k++) slots += cell('filled', '', '', boss?.steward ? 'Робітник, найнятий керівником' : 'Робітник, найнятий начальником', SLOT_PERSON);
     for (let k = want - own; k < Math.min(this.game.mostStaff - own, Math.max(SLOTS, want - own + 1)); k++)
       slots += cell('empty', '', 'slot-more', `Ячейка ${k + 1}: порожня${mine ? ', натисніть, щоб поставити робітника' : ''}`, SLOT_PLUS);
     const notes: string[] = [];
@@ -6213,10 +6211,11 @@ export class GameUi {
     const steward = stewardCount(adults, jobs);
     const freeAdults = Math.max(0, adults - steward);
     const counts = jobCounts(adults, jobs);
-    const bossed = this.sim.peek(hall.key)?.bossed ?? 0;
+    const bossed = this.sim.peek(hall.key)?.bossed ?? [];
+    const taken = bossed.reduce((n, k) => n + k, 0);
     this.hallJobs.forEach(({ input, meter, value }, job) => {
-      // Those the bosses took on are among the workers, no more without a job.
-      value.textContent = job === WORKERS && bossed ? `${counts[job]}+${bossed}` : String(counts[job] - (job === 0 ? bossed : 0));
+      // Those the bosses and the steward took on are at their new jobs, no more without one.
+      value.textContent = bossed[job] ? `${counts[job]}+${bossed[job]}` : String(counts[job] - (job === 0 ? taken : 0));
       // Share of the adults the sliders hand out (the steward is not one of them), same as the slider's max.
       meter.style.setProperty('--fill', String(freeAdults ? Math.min(1, counts[job] / freeAdults) : 0));
       if (!input) return;
@@ -6227,14 +6226,12 @@ export class GameUi {
       input.setAttribute('aria-valuetext', `${counts[job]} з ${freeAdults}`);
     });
     const appointed = steward > 0;
-    this.hallSteward.classList.toggle('active', appointed);
-    this.hallStewardBadge.hidden = !appointed;
     this.hallStewardToggle.classList.toggle('filled', appointed);
     this.hallStewardToggle.classList.toggle('empty', !appointed);
     this.hallStewardToggle.setAttribute('aria-pressed', String(appointed));
     put(this.hallStewardToggle, appointed ? CROWN_ICON : SLOT_PLUS);
     this.hallStewardToggle.setAttribute('aria-label', !mine ? 'Керівник' : appointed ? 'Керівник у ратуші, натисніть, щоб зняти' : 'Керівника немає, натисніть, щоб поставити');
-    this.hallStewardToggle.hidden = !mine && !appointed;
+    this.hallSteward.hidden = !mine && !appointed;
     this.hallStewardToggle.disabled = !mine || (!appointed && adults < 1);
   }
 
@@ -6627,7 +6624,7 @@ export class GameUi {
     this.jobsTimer = window.setTimeout(() => this.flushJobs(), 400);
   }
 
-  /** Appoints or dismisses the town hall steward (1 adult reserved to manage offline work). */
+  /** Appoints or dismisses the town hall steward (1 adult, who leads the whole city; see market.ts). */
   private toggleSteward(): void {
     const hall = this.hallShown;
     if (!hall || hall.uid !== this.game.user?.uid) return;
@@ -6654,6 +6651,7 @@ export class GameUi {
         over--;
       }
       jobs.steward = 1;
+      this.toast('Керівник тепер працює в ратуші.\nВін стежить за попитом у всьому місті, ставить плани будівлям і дає роботу безробітним. Ваших людей не чіпає.', false, 6000);
     }
     this.pendingJobs = jobs;
     this.showHall(hall);
@@ -6715,24 +6713,10 @@ export class GameUi {
     }
 
     if (report.stewardActive) {
-      const focusNames: Record<StewardFocus, string> = {
-        food: 'їжа та виживання',
-        storage: 'розвантаження складів',
-        build: 'будівництво',
-        gather: 'видобуток ресурсів',
-        balanced: 'рівномірна робота',
-      };
-      const focusText = report.stewardFocuses.length
-        ? `Головні напрямки: ${report.stewardFocuses.map((f) => focusNames[f]).join(', ')}. `
-        : '';
-      const switchText =
-        report.stewardSwitches > 0
-          ? `Перерозподіляв людей ${report.stewardSwitches} ${wordFor(report.stewardSwitches, 'раз', 'рази', 'разів')}. `
-          : '';
       rows.push(
         '<div class="place-row">' +
           '<span class="job-icon" style="--job:#7b4fc9" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l1.5-9 4.5 4 2-6 2 6 4.5-4L20 17z"/><path d="M5 20h14"/></svg></span>' +
-          `<div class="place-text"><strong>Керівник у ратуші</strong><span>${focusText}${switchText}Ваші ручні повзунки лишилися без змін.</span></div></div>`,
+          `<div class="place-text"><strong>Керівник у ратуші</strong><span>${report.stewardHired ? `Давав роботу безробітним: до ${report.stewardHired} водночас.` : 'Безробітних не було, тож нових людей він не наймав.'}</span></div></div>`,
       );
     }
 
