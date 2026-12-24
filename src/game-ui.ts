@@ -3986,6 +3986,8 @@ export class GameUi {
     const boss = mine ? town?.bossAt(b.anchor) : null;
     // The plan is the boss's alone: no numbers of the player's own to set.
     const alone = plan?.boss === ALONE;
+    // What it stopped making by itself, there being too much of it (a boss has a plan for that).
+    const halted = mine && !boss ? town?.haltedAt(b.anchor) : undefined;
     const week = plan?.week ?? false;
     const name = `План на ${week ? 'тиждень' : 'день'}`;
     if (!this.workFolds.plan) {
@@ -4019,7 +4021,13 @@ export class GameUi {
         : `<b class="plan-max">${max ?? '∞'}</b>`;
       const icon = `<span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>`;
       const off = max === 0;
-      const name = `<span class="plan-name">${thing}${boss && goal && max !== 0 ? `<small title="Стільки начальник поставив на сьогодні">начальник: ${goal}</small>` : ''}</span>`;
+      const name = `<span class="plan-name">${thing}${
+        boss && goal && max !== 0
+          ? `<small title="Стільки начальник поставив на сьогодні">начальник: ${goal}</small>`
+          : halted?.has(kind)
+            ? '<small class="much" title="Поки не роблять, бо є забагато. Почнуть, коли знадобиться. Щоб робили далі, поставте своє число">досить</small>'
+            : ''
+      }</span>`;
       const lead = mine
         ? `<button type="button" class="plan-switch" role="switch" data-act="plan-switch-${kind}" aria-checked="${!off}" aria-label="${thing}: виробляти" title="${off ? 'Натисніть, щоб виробляти' : 'Натисніть, щоб не виробляти'}">${icon}</button>`
         : icon;
@@ -4027,7 +4035,7 @@ export class GameUi {
       return (
         `<div class="plan-row${met ? ' met' : ''}" style="--job:${ITEM_LOOKS[kind].color}">${lead}${name}<span class="plan-amount">${amount}</span>` +
         `<span class="plan-count"><b>${made}</b><small>зроблено</small></span>` +
-        `<span class="plan-count"><b>${boss ? Math.max(0, goal - today) : max === undefined ? '∞' : Math.max(0, max - made)}</b><small>лишилось</small></span></div>` +
+        `<span class="plan-count"><b>${boss ? Math.max(0, goal - today) : halted?.has(kind) ? 0 : max === undefined ? '∞' : Math.max(0, max - made)}</b><small>лишилось</small></span></div>` +
         (max && !alone ? this.chainRows(hall, town, kind, max, made, week) : '')
       );
     });

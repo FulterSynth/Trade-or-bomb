@@ -64,7 +64,7 @@ function run(town: Town, from: number, seconds: number, each?: (now: number) => 
 function liveTown(
   zones: ZoneGrid,
   jobs: TownData['jobs'],
-  over: { items?: Items; staff?: Map<number, number>; felled?: Uint8Array; crops?: Crops; gather?: GatherGrid; ways?: WayChunks } = {},
+  over: { items?: Items; staff?: Map<number, number>; felled?: Uint8Array; crops?: Crops; gather?: GatherGrid; ways?: WayChunks; plans?: TownData['plans'] } = {},
 ) {
   const state = {
     // Its working buildings with work places built in them (see fit.ts).
@@ -91,6 +91,7 @@ function liveTown(
     crops: over.crops,
     gather: state.gather,
     ways: state.ways,
+    plans: over.plans,
     stores: { ...NO_STORES, fields: sawTies(state.zones) },
   });
   const town: Town = new Town(
@@ -287,7 +288,9 @@ describe('things on the ground', () => {
       left -= Math.min(left, 1);
     }
     const before = totalOf(items);
-    const { town, state, resync } = liveTown(zones, { work: 2 }, { items, staff: new Map([[anchor, 2]]), felled });
+    // Told how many to fell, it does not stop at what is enough.
+    const plans = { plans: new Map([[anchor, { week: true, max: new Map([[LOG, 999]]) }]]), made: null };
+    const { town, state, resync } = liveTown(zones, { work: 2 }, { items, staff: new Map([[anchor, 2]]), felled, plans });
     let now = run(town, T0, CHOP_TREE + 240);
     // Two trees felled, their logs laid down by the sawmill, and nothing more.
     expect(state.cut).toHaveLength(2);

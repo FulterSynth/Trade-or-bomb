@@ -21,6 +21,10 @@ import type { WorkKind } from './zones';
 // for the building are a limit to them, or wait while the plan is theirs alone
 // (see allowed in plans.ts); what is switched off is never made.
 //
+// Where there is no boss, a building stops by itself making what there is far
+// too much of, until it is needed again (see haltGlut); a number the player set
+// for it goes before that.
+//
 // Nothing of this is stored but who has a boss (in the plan of the building,
 // see plans.ts): it is worked out alike by the people walking about (people.ts)
 // and for the time nobody was watching (offline.ts).
@@ -276,16 +280,51 @@ export const isGlut = (good: Good | undefined): boolean => !!good && !good.left 
 /** The good a kind of thing is counted with: logs of every wood together. */
 export const goodOf = (market: Market, kind: number): Good | undefined => market.goods.get(isWood(kind) ? WOOD : kind);
 
+/** What each building (by its anchor) stopped making because there is too much of it. */
+export type Halts = Map<number, Set<number>>;
+
+/**
+ * Has the buildings stop making what there is far too much of, and go on once
+ * more of it is asked of them; in between they stay as they were, so that they
+ * do not stop and go with every loaf eaten. Food is counted together, as
+ * people eat any. `ordered` tells whether the player set how much of a thing a
+ * building is to make: then it makes that much. Returns the buildings with
+ * something to make again.
+ */
+export function haltGlut(halts: Halts, market: Market, shops: readonly Shop[], ordered: (anchor: number, kind: number) => boolean): number[] {
+  const food: Good = { kind: 0, asks: [], need: 0, have: 0, left: 0 };
+  for (const dish of FOODS) {
+    const good = market.goods.get(dish);
+    if (!good) continue;
+    food.need += good.need;
+    food.have += good.have;
+    food.left += good.left;
+  }
+  const again: number[] = [];
+  const old = new Map(halts);
+  halts.clear();
+  for (const { anchor, makes } of shops) {
+    const was = old.get(anchor);
+    const left = market.tasks.get(anchor)?.left;
+    const now = new Set(makes.filter((kind) => !ordered(anchor, kind) && !left?.get(kind) && (was?.has(kind) || isGlut(FOODS.includes(kind) ? food : goodOf(market, kind)))));
+    if (now.size) halts.set(anchor, now);
+    if (was && [...was].some((kind) => !now.has(kind))) again.push(anchor);
+  }
+  return again;
+}
+
 /** What is wrong at a working building, for the sign over it: a thing missing, no oven, too few people, or too much of what it makes. */
 export type Trouble = { why: 'input'; kind: number } | { why: 'oven' } | { why: 'hands'; n: number } | { why: 'glut'; kind: number };
-export function troubleOf(market: Market, shop: Shop, hands: number): Trouble | null {
+export function troubleOf(market: Market, shop: Shop, hands: number, halted?: ReadonlySet<number>): Trouble | null {
   const task = market.tasks.get(shop.anchor);
   if (!task) return null;
   if (task.unbuilt) return { why: 'oven' };
   if (task.lacks) return { why: 'input', kind: task.lacks };
   if (task.total > 0 && hands < task.hands) return { why: 'hands', n: task.hands - hands };
   if (task.total > 0) return null;
-  const much = shop.makes.find((kind) => isGlut(goodOf(market, kind)));
+  // Of what it stopped making, what there is most of.
+  const there = (kind: number) => goodOf(market, kind)?.have ?? 0;
+  const much = halted?.size ? [...halted].reduce((a, b) => (there(b) > there(a) ? b : a)) : shop.makes.find((kind) => isGlut(goodOf(market, kind)));
   return much ? { why: 'glut', kind: isWood(much) ? LOG : much } : null;
 }
 

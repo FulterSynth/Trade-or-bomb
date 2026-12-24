@@ -3591,6 +3591,10 @@ button.plan-period:focus-visible {
   font-weight: 800;
 }
 
+.plan-name small.much {
+  color: #7a5600;
+}
+
 .boss-way {
   display: inline-flex;
   align-items: center;
