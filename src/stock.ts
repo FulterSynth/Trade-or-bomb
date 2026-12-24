@@ -1104,6 +1104,13 @@ export class Stock {
     return out;
   }
 
+  /** Whether nothing can be done on a building site's cells: they wait for things of which there are none, with no trees (`trees`) or things to clear off meanwhile. */
+  stuck(cells: readonly number[], trees: (i: number) => number): boolean {
+    const waiting = cells.filter((i) => this.waiting(i));
+    if (!waiting.length || cells.some((i) => trees(i) > 0 || this.extraKind(i) > 0)) return false;
+    return [...new Set(waiting.map((i) => this.want[i]))].every((want) => this.freeNear(0, 0, want) < 0);
+  }
+
   /** What building sites still wait for: a kind of thing (or WOOD, ANY_STONE), and how many. */
   sitesShort(): [number, number][] {
     const out = new Map<number, number>();

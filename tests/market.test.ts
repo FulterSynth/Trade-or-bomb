@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DAY } from '../src/daytime';
 import { feedFrom, founders } from '../src/folk';
 import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, type Items, LOG, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
-import { type Crew, crewOf, type Hired, KEEP_HIRED, type MarketInput, marketOf, type Shop, shareOut, type Task, troubleOf } from '../src/market';
+import { type Crew, BUILD, CARRY, choresOf, crewOf, type Hired, KEEP_HIRED, type MarketInput, marketOf, type Shop, shareOut, type Task, troubleOf } from '../src/market';
 import { type Away, catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { BOSS } from '../src/work';
@@ -14,7 +14,7 @@ import { awayStores } from './fit';
 
 // Demand and supply, and the bosses of working buildings.
 
-const shop = (anchor: number, kind: Shop['kind'], makes: number[], more: Partial<Shop> = {}): Shop => ({ anchor, kind, boss: true, makes, allows: () => Infinity, slots: 2, chores: false, ...more });
+const shop = (anchor: number, kind: Shop['kind'], makes: number[], more: Partial<Shop> = {}): Shop => ({ anchor, kind, led: true, makes, allows: () => Infinity, slots: 2, chores: false, ...more });
 const BAKES = FOODS;
 const things = (...list: [number, number][]) => {
   const out: number[] = [];
@@ -55,7 +55,7 @@ describe('demand', () => {
 
   it('leaves out what is switched off, and asks no more of a building than its player lets it', () => {
     const off = shop(3, 'bakery', [...BAKES], { allows: (kind) => (kind === BREAD ? 0 : Infinity) });
-    const few = shop(4, 'bakery', [...BAKES], { boss: false, allows: () => 2 });
+    const few = shop(4, 'bakery', [...BAKES], { led: false, allows: () => 2 });
     const m = marketOf(input({ people: 10, rest: 0, have: things([FLOUR, 50]), shops: [off, few, shop(5, 'bakery', [...BAKES])] }));
     expect([3, 4, 5].map((k) => m.tasks.get(k)!.left.get(BREAD) ?? 0)).toEqual([0, 2, 8]);
   });
@@ -129,6 +129,26 @@ describe('a boss', () => {
     expect(n(1, 30 + KEEP_HIRED)).toBe(0);
   });
 
+  it('or the steward takes on people for the whole city, and no more than there is work for', () => {
+    const chores = { carry: 2, build: 1, gather: 1, heaped: false };
+    const led = (jobs: Crew['jobs'], more = chores) => crewOf(jobs, [post(1, 1, false), post(2, 0, false)], new Map([[1, task(2)], [2, task(0)]]), new Map(), 0, more);
+    const c = led([9, 1, 0, 1, 1]);
+    // One more to building 1, one to carry, one to build and one to gather; nobody to building 2, which has nothing to do.
+    expect(c.jobs).toEqual([5, 2, 1, 3, 1]);
+    expect([c.wants.get(1), c.wants.get(2)]).toEqual([2, 0]);
+    expect(c.bosses.size).toBe(0);
+    expect([...c.led].sort()).toEqual([1, 2]);
+    // The player's own stay where they were put, and the lone one free carries only when a lot lies about.
+    expect(led([0, 1, 4, 1, 1]).jobs).toEqual([0, 1, 4, 1, 1]);
+    expect(led([1, 0, 0, 1, 1]).hired.get(CARRY)).toBe(1);
+    expect(crewOf([1, 0, 0, 0, 1], [post(1, 0, false)], new Map([[1, task(1)]]), new Map(), 0, chores).wants.get(1)).toBe(1);
+    expect(crewOf([1, 0, 0, 0, 1], [post(1, 0, false)], new Map([[1, task(1)]]), new Map(), 0, { ...chores, heaped: true }).wants.get(1)).toBe(0);
+    expect(led([1, 1, 0, 1, 1]).hired.get(CARRY)).toBe(1);
+    expect(led([1, 2, 0, 1, 1]).hired.get(BUILD)).toBe(1);
+    expect(choresOf(10, 0, false, 0, 0)).toEqual({ carry: 0, build: 0, gather: 0, heaped: false });
+    expect(choresOf(10, 40, false, 1, 3)).toEqual({ carry: 3, build: 2, gather: 2, heaped: true });
+  });
+
   it('is kept in the plan, with how they take the player\'s numbers', () => {
     const p: Plan = { week: false, max: new Map([[BREAD, 5], [BAKED_FISH, 0]]), boss: LIMITED };
     expect(encodePlanOf(p)).toBe('d.11-5.15-0.99-1');
@@ -167,13 +187,13 @@ const fedFolk = () => {
 };
 
 describe('a building with a boss while watched', () => {
-  function run(plan: Plan | undefined, items: Items, staff = 0, work = 0) {
+  function run(plan: Plan | undefined, items: Items, staff = 0, work = 0, steward = 0) {
     const state = { zones: place('bakery'), items, plan, now: T0 * 1000 };
     let plans = { plans: new Map(plan ? [[ANCHOR, plan]] : []), made: null };
     const folk = fedFolk();
     const data = (): TownData => ({
       zones: state.zones,
-      jobs: { work },
+      jobs: { work, steward },
       founded: (T0 - 4000) * 1000,
       folk,
       meals: { first: folk.first, fed: folk.fed! } as TownData['meals'],
@@ -204,7 +224,7 @@ describe('a building with a boss while watched', () => {
     const { town, go, made } = run({ week: false, max: new Map(), boss: LIMITED }, flour());
     go(60);
     expect(town.bossAt(ANCHOR)).toMatchObject({ seated: true, hired: 1, missing: 0 });
-    expect(town.bossed).toBe(1);
+    expect(town.bossed[3]).toBe(1);
     expect(town.view(T0 * 1000 + 60_000).walkers.filter((w) => w.job === BOSS).length).toBe(1);
     go(2400);
     // Four people: 4/3 meals each to the end of the day, and as many kept.
@@ -228,11 +248,32 @@ describe('a building with a boss while watched', () => {
     expect(made()).toBeGreaterThan(3);
   }, 60_000);
 
+  it('is led by the steward from the town hall where it has none', () => {
+    const { town, go, made } = run(undefined, flour(), 0, 0, 1);
+    go(60);
+    expect(town.bossAt(ANCHOR)).toMatchObject({ steward: true, seated: false, hired: 1 });
+    // Nobody there is purple but the steward, who stays in the hall.
+    expect(town.view(T0 * 1000 + 60_000).walkers.filter((w) => w.job === BOSS).length).toBe(0);
+    go(2400);
+    expect(made()).toBeGreaterThanOrEqual(10);
+    expect(made()).toBeLessThanOrEqual(16);
+    expect(totalOf(town.itemsNow(), FLOUR)).toBeGreaterThan(5);
+    // Enough of it all: nobody is kept there for nothing.
+    go(700);
+    expect(town.bossed[3]).toBeLessThanOrEqual(1);
+  }, 60_000);
+
+  it('keeps to the number of the player with the steward too', () => {
+    const { go, made } = run({ week: false, max: new Map([[BREAD, 2]]) }, flour(), 1, 1, 1);
+    go(900);
+    expect(made()).toBe(2);
+  }, 60_000);
+
   it('is not there without one, and demand is still reckoned', () => {
     const { town, go } = run(undefined, flour());
     go(20);
     expect(town.bossAt(ANCHOR)).toBeNull();
-    expect(town.bossed).toBe(0);
+    expect(town.bossed[3]).toBe(0);
     expect(town.posts()[0].trouble).toEqual({ why: 'hands', n: 1 });
   });
 });
@@ -274,6 +315,18 @@ describe('a building with a boss while nobody watches', () => {
     expect(totalOf(items, FLOUR)).toBeGreaterThan(40);
     // With no boss and nobody put to work there, they starve.
     expect(away(undefined, 2 * DAY).report.diedHunger).toBeGreaterThan(0);
+  });
+
+  it('is led by the steward where it has none, who takes only those with no job', () => {
+    const { report, items } = away(undefined, 2 * DAY, { jobs: { steward: 1 } });
+    expect(report.diedHunger).toBe(0);
+    expect(report.stewardHired).toBeGreaterThan(0);
+    expect(totalOf(items, BREAD)).toBeLessThan(20);
+    expect(totalOf(items, FLOUR)).toBeGreaterThan(35);
+    // Everyone else carries, as the player said: nobody bakes, and they starve.
+    const busy = away(undefined, 2 * DAY, { jobs: { steward: 1, transport: 3 } });
+    expect(busy.report.stewardHired).toBe(0);
+    expect(busy.report.diedHunger).toBeGreaterThan(0);
   });
 
   it('works by night and day, and with the steward', () => {

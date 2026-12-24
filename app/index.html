@@ -336,7 +336,7 @@
           <button type="submit" class="button primary" id="hall-city-save">Назвати</button>
           <p class="auth-error" id="hall-city-error" role="alert" hidden></p>
         </form>
-        <div class="hall-pop">
+        <div class="hall-pop hall-people">
           <span class="hall-pop-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><circle cx="12" cy="7.5" r="3.6" /><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z" /></svg>
           </span>
@@ -344,20 +344,14 @@
             <strong id="hall-pop">0</strong>
             <span id="hall-pop-word">людей</span>
           </div>
+          <div class="slots-boss" id="hall-steward">
+            <strong>Керівник</strong>
+            <div class="slots"><button type="button" class="slot empty" style="--job: #7b4fc9" id="hall-steward-toggle" aria-pressed="false"></button></div>
+          </div>
           <p class="hall-wounded" id="hall-wounded" hidden></p>
           <p class="hall-pop-note" id="hall-pop-note">У домівці клітинка на людину.</p>
         </div>
         <div class="jobs" id="hall-jobs"></div>
-        <div class="steward-card" id="hall-steward">
-          <div class="steward-text">
-            <div class="steward-head">
-              <strong>Керівник</strong>
-              <span class="steward-badge" id="hall-steward-badge" hidden>У ратуші</span>
-            </div>
-            <p class="steward-note">Поки вас немає, сам розподіляє людей за потребами.</p>
-          </div>
-          <button type="button" class="slot empty" style="--job: #7b4fc9" id="hall-steward-toggle" aria-pressed="false"></button>
-        </div>
         <div class="jobs" id="hall-stores" hidden>
           <div class="job" style="--job: #d9a514">
             <span class="job-icon" aria-hidden="true">
