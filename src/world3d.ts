@@ -53,6 +53,7 @@ const KIND_LOOKS: Record<string, { wall: string; roof: string; roofKind: RoofKin
   sawmill: { wall: '#8a5a34', roof: '#7d5a3c', roofKind: 'gable', walls: 'logs', top: 'shingles' },
   mill: { wall: '#a8a39a', roof: '#8a8f96', roofKind: 'gable', walls: 'stone', top: 'slate' },
   bakery: { wall: '#b0a89a', roof: '#c9a160', roofKind: 'gable', walls: 'stone', top: 'thatch' },
+  barracks: { wall: '#a8a39a', roof: '#96303a', roofKind: 'gable', walls: 'stone', top: 'shingles' },
   port: { wall: '#8a6a48', roof: '#41657a', roofKind: 'gable', walls: 'logs', top: 'shingles' },
 };
 
@@ -999,6 +1000,11 @@ export class World3D {
       tower.position.set(0, tall + lift * 0.6, 0);
       body.add(tower);
       this.windmill(tower, look, work.key, 0.32, 0.55, 0.9);
+    }
+    if (work.kind === 'barracks') {
+      // A red flag over the roof.
+      m.box(body, '#5a4632', 0, tall + lift * 0.5, 0, 0.04, 0.6, 0.04).userData.roof = true;
+      m.box(body, '#c8323a', 0.17, tall + lift * 0.5 + 0.38, 0, 0.3, 0.2, 0.02).userData.roof = true;
     }
     if (work.kind === 'sawmill') {
       // A pile of logs by the door.

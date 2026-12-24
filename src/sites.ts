@@ -32,13 +32,13 @@ import {
   type ZoneGrid,
   BAKERY,
   BAKERY_PLAN,
-  isWorkplace,
+  isPlaced,
   MILL,
   MILL_PLAN,
   isWorkAnchor,
   PORT,
   PORT_PLAN,
-  type WorkKind,
+  type PlacedKind,
 } from './zones';
 
 // The work a country's ground calls for: buildings to put up (homes, farms, sawmills, mills, bakeries), road to lay,
@@ -57,10 +57,10 @@ import {
  * likewise a mill's millstones, a farm's thresher or a cell of its pasture inside it; 'pasture':
  * a cell of pasture outside it, or a feeder there (see pasture.ts).
  */
-export type SiteKind = 'home' | 'storey' | 'oven' | 'unoven' | 'pasture' | WorkKind | 'field' | 'sow' | 'road' | 'clear' | 'unbuild';
+export type SiteKind = 'home' | 'storey' | 'oven' | 'unoven' | 'pasture' | PlacedKind | 'field' | 'sow' | 'road' | 'clear' | 'unbuild';
 
 /** What a farm, a sawmill, a mill, a bakery and a port take to build: kinds of things (WOOD: logs of any wood) and how many. A home takes a log a cell (see costOf). */
-export const COSTS: Record<WorkKind, [number, number][]> = {
+export const COSTS: Record<PlacedKind, [number, number][]> = {
   farm: [
     [WOOD, 4],
     [ANY_STONE, 2],
@@ -83,6 +83,10 @@ export const COSTS: Record<WorkKind, [number, number][]> = {
     [WOOD, 6],
     [ANY_STONE, 2],
   ],
+  barracks: [
+    [WOOD, 2],
+    [ANY_STONE, 2],
+  ],
 };
 
 /**
@@ -91,7 +95,7 @@ export const COSTS: Record<WorkKind, [number, number][]> = {
  * material (see looks.ts) it takes as many things, all of that material.
  */
 export function costOf(kind: SiteKind, w: number, h: number, material = 0): [number, number][] {
-  const cost: [number, number][] = kind === 'home' || kind === 'storey' ? [[WOOD, w * h]] : kind === 'mill' || kind === 'bakery' || kind === 'farm' || kind === 'port' || kind === 'sawmill' ? workCost(kind, w * h) : isWorkplace(kind) ? COSTS[kind] : [];
+  const cost: [number, number][] = kind === 'home' || kind === 'storey' ? [[WOOD, w * h]] : isPlaced(kind) ? workCost(kind, w * h) : [];
   const item = MATERIAL_ITEMS[material] ?? 0;
   if (!item || !cost.length) return cost;
   return [[item, cost.reduce((n, [, k]) => n + k, 0)]];
@@ -104,8 +108,8 @@ export function costOf(kind: SiteKind, w: number, h: number, material = 0): [num
  * three in four), and at least a log. A 2 × 2 mill or bakery, a 2 × 3 farm
  * and a 2 × 4 port take what they always did.
  */
-const LOG_SHARE = { mill: 1 / 4, bakery: 1 / 2, farm: 2 / 3, port: 3 / 4, sawmill: 1 / 2 };
-function workCost(kind: 'mill' | 'bakery' | 'farm' | 'port' | 'sawmill', cells: number): [number, number][] {
+const LOG_SHARE = { mill: 1 / 4, bakery: 1 / 2, farm: 2 / 3, port: 3 / 4, sawmill: 1 / 2, barracks: 1 / 2 };
+function workCost(kind: PlacedKind, cells: number): [number, number][] {
   const logs = Math.max(1, Math.ceil(cells * LOG_SHARE[kind] - 1e-9));
   const stones = cells - logs;
   return stones > 0 ? [[WOOD, logs], [ANY_STONE, stones]] : [[WOOD, logs]];
@@ -179,7 +183,7 @@ export function givesBack(b: Building, looks: Looks | null, floor = 1): number[]
     const item = MATERIAL_ITEMS[material] || (b.wood ? WOODS[b.wood - 1] : floor > 1 ? LOG : 0);
     return b.cells.map(() => item);
   }
-  if (!isWorkplace(b.kind)) return b.cells.map(() => 0);
+  if (!isPlaced(b.kind)) return b.cells.map(() => 0);
   return materialsOf(b.kind, b.w, b.h, material).map((kind) => (kind === WOOD ? LOG : kind === ANY_STONE ? STONE : kind));
 }
 
@@ -213,7 +217,7 @@ export function planSites(
   const add = (kind: SiteKind, anchor: number, w: number, h: number, seconds: number, room: number, farm = -1) => {
     const [dc, dr] = cellAt(anchor);
     const cells = footprint(anchor, w, h) ?? [anchor];
-    const built = kind === 'home' || kind === 'storey' || isWorkplace(kind);
+    const built = kind === 'home' || kind === 'storey' || isPlaced(kind);
     const material = built ? materialAt(looks, anchor) : 0;
     const things = built ? materialsOf(kind, w, h, material) : [];
     out.push({ kind, anchor, dc, dr, w, h, seconds, room, farm, cells, need: things.length === cells.length ? things : [], ...(material ? { material } : {}) });
@@ -221,9 +225,9 @@ export function planSites(
   /** Cells of pasture that go with their farm being pulled down. */
   const gone = new Set<number>();
   for (const b of layout.buildings) {
-    if (isWorkplace(b.kind) && b.planned) add(b.kind, b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
+    if (isPlaced(b.kind) && b.planned) add(b.kind, b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
     // A building marked to pull down: its builders take it apart, a home storey by storey from the top, and take back what it was built of.
-    if (doomed && (b.kind === 'home' || isWorkplace(b.kind)) && isDoomed(b, doomed)) {
+    if (doomed && (b.kind === 'home' || isPlaced(b.kind)) && isDoomed(b, doomed)) {
       add('unbuild', b.anchor, b.w, b.h, UNBUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
       const site = out[out.length - 1];
       const floor = b.kind === 'home' ? storeysOf(storeys, b.anchor).built : 1;
@@ -377,6 +381,8 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
       // One of any size turns from planned to built by its anchor (see workAnchor), one of the old 2 × 2 by its own kinds.
       if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
       return site.kind === 'mill' ? [{ index: site.anchor, from: MILL_PLAN, to: MILL }] : [{ index: site.anchor, from: BAKERY_PLAN, to: BAKERY }];
+    case 'barracks':
+      return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
     case 'port':
       if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
       return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + PORT - PORT_PLAN }];

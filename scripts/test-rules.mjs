@@ -161,6 +161,17 @@ check('C cannot hand B things from A’s country', (await write(c, { [`loot/${b.
 check('B cannot give themselves things', (await write(b, { [`loot/${b.uid}/x3`]: { k: 1, f: '27_11' } })).status !== 200);
 check('A cannot change the raided cell', (await write(a, { [`raids/27_11/${b.uid}/c`]: 5 })).status !== 200);
 check('B takes the thing away', (await write(b, { [`loot/${b.uid}/x1`]: null })).status === 200);
+const event = (over = {}) => ({ d: 0, u: b.uid, k: 1, n: 1, f: '27_11', t: { '.sv': 'timestamp' }, ...over });
+check('A’s browser logs what B stole', (await write(a, { [`events/${a.uid}/e1`]: event() })).status === 200);
+check('One more of the same grows the entry', (await write(a, { [`events/${a.uid}/e1`]: event({ n: { '.sv': { increment: 1 } } }) })).status === 200);
+check('The count cannot jump', (await write(a, { [`events/${a.uid}/e1`]: event({ n: 9 }) })).status !== 200);
+check('B cannot write into A’s log', (await write(b, { [`events/${a.uid}/e2`]: event() })).status !== 200);
+check('A cannot accuse C, who steals nothing', (await write(a, { [`events/${a.uid}/e3`]: event({ u: c.uid }) })).status !== 200);
+check('B hears that A’s army drove their people off', (await write(a, { [`events/${b.uid}/e4`]: event({ d: 2, u: a.uid }) })).status === 200);
+check('C hears nothing of it', (await write(a, { [`events/${c.uid}/e5`]: event({ d: 2, u: a.uid }) })).status !== 200);
+check('Only A reads A’s log', (await read(a, `events/${a.uid}`)).body?.e1?.n === 2 && (await read(b, `events/${a.uid}`)).status !== 200);
+check('A clears their log', (await write(a, { [`events/${a.uid}/e1`]: null })).status === 200 && (await write(b, { [`events/${b.uid}`]: null })).status === 200);
+check('A plans barracks', (await write(a, { [`zones/${a.uid}/27_11`]: '0'.repeat(ZONE_CELLS - 8) + 'ÄÅÆÇÈÉÊË' })).status === 200);
 check('A ends the raid', (await write(a, { [`raids/27_11/${b.uid}`]: null })).status === 200);
 check('Nothing is handed over once the raid is over', (await write(a, { [`loot/${b.uid}/x4`]: { k: 1, f: '27_11' } })).status !== 200);
 check('B raids again and stops', (await write(b, raidOfB())).status === 200 && (await write(b, { [`raids/27_11/${b.uid}`]: null })).status === 200);
@@ -280,7 +291,7 @@ check('Only the eight kinds are picked', (await write(a, herdsOfA('s/a40', '9-2'
 check('Nothing else is kept with animals', (await write(a, herdsOfA('x', '1'))).status !== 200);
 check('B cannot change A’s animals', (await write(b, herdsOfA('t', '|'))).status !== 200 && (await write(b, herdsOfA('s/a40', '2-2'))).status !== 200);
 check('Pastures and feeders are planned and built', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'À') })).status === 200 && (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'Ã') })).status === 200);
-check('No other letter is a zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'Ä') })).status !== 200);
+check('No other letter is a zone', (await write(a, { [`zones/${a.uid}/27_11`]: zones('0', 'Ì') })).status !== 200);
 // Things on the ground.
 const itemsOfA = (text) => ({ [`items/${a.uid}/27_11`]: text });
 check('A stores things on the ground', (await write(a, itemsOfA(square('abcdef')))).status === 200);
@@ -348,8 +359,6 @@ check('A cannot touch B’s country', (await write(a, { [`countries/${b.uid}/gol
 check('A sets jobs', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 2, work: 0 } })).status === 200);
 check('A appoints a steward', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 1, work: 1, steward: 1 } })).status === 200);
 check('At most one steward', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 1, work: 1, steward: 2 } })).status !== 200);
-check('A has soldiers', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 1, work: 1, army: 3 } })).status === 200);
-check('Soldiers are a whole number', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 1, work: 1, army: 1.5 } })).status !== 200);
 check('A sets jobs for hundreds of people', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 300, build: 200, work: 400 } })).status === 200);
 check('A cannot set more than 999 people to a job', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1000, build: 0, work: 0 } })).status !== 200);
 check('A cannot set fractional jobs', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1.5, build: 2, work: 0 } })).status !== 200);

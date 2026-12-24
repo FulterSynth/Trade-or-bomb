@@ -9,13 +9,15 @@ import { foldText } from './note';
 import { CHUNK_COLS, CLAIM_CHUNK, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
 import { type Crops, fertility, growText, MAX_FERTILITY, PLANTS, POTATO_YIELD, wheatOf } from './crops';
-import type { Country, Game } from './game';
+import type { Country, Game, Raid } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
 import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene, TradeSign } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
+import { type Alarm, drivesOff, garrisons, withArmy } from './army';
+import { entryText, LOG_SHOWN_MS, STOLEN } from './events';
 import { ARMY, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
   allJobCounts,
@@ -44,7 +46,7 @@ import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, s
 import { runOfflineAsync } from './offline-runner';
 import { paintAnimal } from './animal-art';
 import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, eats, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
-import { amountOf, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
+import { amountOf, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
@@ -126,7 +128,7 @@ import {
   zoneCell,
   zoneIndex,
   ZONE_CELLS,
-  ZONE_SIDE, type WorkKind } from './zones';
+  ZONE_SIDE, type PlacedKind, type WorkKind } from './zones';
 
 /** From this zoom (CSS pixels per cell) on, a tap on the map picks the place for a new country. */
 export const CHOOSE_MIN_ZOOM = 1.5;
@@ -147,6 +149,7 @@ const RUIN_NAMES: Record<'hall' | Building['kind'], [string, string]> = {
   mill: ['Покинутий млин', 'Руїни млина'],
   bakery: ['Покинута пекарня', 'Руїни пекарні'],
   port: ['Покинутий рибацький пірс', 'Руїни рибацького пірсу'],
+  barracks: ['Покинута казарма', 'Руїни казарми'],
 };
 
 // The database rules allow country names of 2 to 24 UTF-16 code units.
@@ -189,6 +192,8 @@ const PASTURE_MODE = 19;
 const FEEDER_MODE = 20;
 /** Picking the pasture an animal is lured onto. */
 const LURE_MODE = 21;
+/** Placing barracks. */
+const BARRACKS_MODE = 22;
 /** From this many pixels a cell on, a finger can aim at a single one. */
 const AIM_ZOOM = 28;
 /** The sides a door can be on, as the door button says them (in the order of DOORS). */
@@ -206,9 +211,9 @@ const SHOP_NAMES: Record<Workshop, { title: string; acc: string; it: string; rea
 const CHOP_MINUTES = `${CHOP_TREE / 60} хв`;
 const MINE_MINUTES = `${MINE_STONE / 60} хв`;
 const ROAD_MINUTES = `${BUILD_ROAD / 60} хв`;
-type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21;
+type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22;
 /** Tools where a tap puts a building down (and drags move the map). */
-const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE || mode === MILL_MODE || mode === BAKERY_MODE || mode === PORT_MODE;
+const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE || mode === MILL_MODE || mode === BAKERY_MODE || mode === PORT_MODE || mode === BARRACKS_MODE;
 /** Tools that mark a farm's pasture. */
 const grazing = (mode: Mode) => mode === PASTURE_MODE || mode === FEEDER_MODE;
 /** Tools where a tap picks a warehouse or building on the map to bind logistics. */
@@ -220,9 +225,9 @@ const STORE_COLOR = '#d9a514';
 /** A door being moved, on the map. */
 const DOOR_COLOR = '#3f7fbf';
 /** A working building of any size in the genitive: "клітинки самого …". */
-const WORK_OF: Partial<Record<string, string>> = { mill: 'млина', bakery: 'пекарні', farm: 'ферми', port: 'пірса', sawmill: 'лісопилки' };
+const WORK_OF: Partial<Record<string, string>> = { mill: 'млина', bakery: 'пекарні', farm: 'ферми', port: 'пірса', sawmill: 'лісопилки', barracks: 'казарми' };
 /** Where working buildings work, on the map, by kind. */
-const AREA_COLORS: Partial<Record<Building['kind'], string>> = { farm: FIELD_COLOR, sawmill: '#3f8f3a', mill: '#a8842c', bakery: '#c2571f', port: '#2b6f95' };
+const AREA_COLORS: Partial<Record<Building['kind'], string>> = { farm: FIELD_COLOR, sawmill: '#3f8f3a', mill: '#a8842c', bakery: '#c2571f', port: '#2b6f95', barracks: '#b02a30' };
 /** A pasture and its animals, on the map and in the farm's window. */
 const PASTURE_COLOR = '#8f6a3a';
 const STRAW_COLOR = '#c9ae4e';
@@ -341,6 +346,8 @@ const LOGISTICS = CATEGORIES.findIndex((c) => c.name === 'Логістика');
 const GROWTH = CATEGORIES.findIndex((c) => c.name === 'Ріст');
 const INDUSTRY = CATEGORIES.findIndex((c) => c.name === 'Промисловість');
 
+const WAR = CATEGORIES.findIndex((c) => c.name === 'Війна');
+
 const ECONOMY = CATEGORIES.findIndex((c) => c.name === 'Економіка');
 
 /**
@@ -457,6 +464,16 @@ const BAKERY_ART =
   '<circle cx="38" cy="5" r="2.6" fill="rgba(235,238,240,0.8)"/><circle cx="42" cy="3" r="2" fill="rgba(235,238,240,0.6)"/>' +
   '<rect x="20" y="30" width="8" height="3.4" fill="#5c3b22" stroke="#f4efe6" stroke-width="0.9"/>' +
   '<g fill="#c9813a" stroke="#7d4a1d" stroke-width="0.9"><rect x="46" y="31" width="12" height="6" rx="3"/><rect x="48" y="38" width="12" height="6" rx="3"/></g>' +
+  '</svg>';
+
+const BARRACKS_ART =
+  '<svg viewBox="0 0 64 48" aria-hidden="true">' +
+  '<rect width="64" height="48" rx="9" fill="#a3cf7d"/>' +
+  '<rect x="9" y="10" width="34" height="25" fill="#5a2523"/>' +
+  '<rect x="9" y="7" width="34" height="12.5" fill="#96303a"/><rect x="9" y="19.5" width="34" height="12.5" fill="#76222b"/>' +
+  '<rect x="9" y="7" width="34" height="25" fill="none" stroke="#f4efe6" stroke-width="1.6"/><path d="M9 19.5h34" stroke="#f4efe6" stroke-width="1.6"/>' +
+  '<path d="M26 20.5l5 1.8v4c0 3.4-2.2 5.6-5 6.8-2.8-1.2-5-3.4-5-6.8v-4z" fill="#f4efe6" stroke="#3f1216" stroke-width="1"/>' +
+  '<g fill="#b02a30" stroke="#ffffff" stroke-width="1.6"><circle cx="51" cy="24" r="4"/><circle cx="54" cy="36" r="4"/></g>' +
   '</svg>';
 
 const PORT_ART =
@@ -775,8 +792,26 @@ export interface CellAction {
 }
 
 /** The button that opens a building's window, by what the building is. */
+/** What this device remembers under a name, where it may. */
+function stored(name: string): string | null {
+  try {
+    return localStorage.getItem(name);
+  } catch {
+    return null;
+  }
+}
+function keep(name: string, value: string): void {
+  try {
+    localStorage.setItem(name, value);
+  } catch {
+    // Not remembered, then.
+  }
+}
+
+/** Lines of the country's log shown. */
+const LOG_LINES = 4;
 /** What is being pulled down, as the question before it names it. */
-const RAZE_WHAT: Record<string, string> = { home: 'будинок', farm: 'ферму', sawmill: 'лісопилку', mill: 'млин', bakery: 'пекарню', port: 'рибацький пірс' };
+const RAZE_WHAT: Record<string, string> = { home: 'будинок', farm: 'ферму', sawmill: 'лісопилку', mill: 'млин', bakery: 'пекарню', port: 'рибацький пірс', barracks: 'казарму' };
 const BUILDING_LABELS: Record<string, string> = {
   home: 'Будинок',
   farm: 'Ферма',
@@ -784,6 +819,7 @@ const BUILDING_LABELS: Record<string, string> = {
   mill: 'Млин',
   bakery: 'Пекарня',
   port: 'Рибацький пірс',
+  barracks: 'Казарма',
 };
 /** An animal as the map shows it, small, for its pasture's section. */
 const animalPictures = new Map<string, string>();
@@ -978,6 +1014,8 @@ export class GameUi {
   private readonly dealsTold = new Set<string>();
   /** The boards over trade warehouses, worked out a few times a second. */
   private signs: { at: number; list: readonly TradeSign[] } = { at: -Infinity, list: [] };
+  /** Who robs each hall's country, as its people have it (see TownData.alarms). */
+  private readonly alarmData = new Map<string, readonly Alarm[]>();
   private readonly raidData = new Map<string, { cell: number; waiting: number }>();
   /** Things stolen that thieves picked up here, not to be picked up twice while the database catches up. */
   private readonly lootTaken = new Set<string>();
@@ -1288,6 +1326,8 @@ export class GameUi {
         }
       }
     }, 250);
+    this.logList.addEventListener('click', () => this.toggleLog(false));
+    this.logOpen.addEventListener('click', () => this.toggleLog(true));
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
     byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
     this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
@@ -1308,6 +1348,7 @@ export class GameUi {
     window.setInterval(() => {
       this.runRaids();
       this.runDeals();
+      this.showLog();
     }, 3000);
   }
 
@@ -1665,12 +1706,18 @@ export class GameUi {
       const town = this.sim.peek(key);
       if (!town?.caughtUp) continue;
       for (const [thief, raid] of thieves) {
+        // While a soldier runs there or stands by, nothing is given away; once the thieves come they are driven off.
+        const watch = town.watchOf(thief);
+        if (watch !== 'none') {
+          if (watch === 'there' && this.driveOff(hall, town, thief, raid, now)) return;
+          continue;
+        }
         if (now - raid.last < STEAL_EVERY * 1000) continue;
         // One thing out at a time: the next when the thieves picked it up.
         const out = game.loot.get(thief);
         if (out && [...out.values()].some((l) => l.from === key)) continue;
         const kind = town.stealFrom(raid.cell);
-        if (kind && hall.uid === me && !this.robbedSeen.has(`${key}/${thief}`)) {
+        if (kind && hall.uid === me && !game.barracksReady && !this.robbedSeen.has(`${key}/${thief}`)) {
           this.robbedSeen.add(`${key}/${thief}`);
           const by = [...game.countries.values()].find((c) => c.capital === raid.from);
           this.toast(`У вас крадуть${by ? `: ${by.name} (${by.nick})` : '!'}`, true, 6000);
@@ -1682,6 +1729,94 @@ export class GameUi {
         return;
       }
     }
+  }
+
+  /** A soldier stands by a robbed cell: once the thieves are there (see drivesOff), the raid is over. True when it was ended. */
+  private driveOff(hall: Hall, town: Town, thief: string, raid: Raid, now: number): boolean {
+    const { game } = this;
+    const age = (now - raid.at) / 1000;
+    // What was set out for them already is theirs to take first (unless nobody comes for it).
+    if (age < 300 && [...(game.loot.get(thief)?.values() ?? [])].some((l) => l.from === hall.key)) return false;
+    const kind = town.thingsAt(raid.cell)[0]?.kind ?? 0;
+    if (kind) {
+      const from = game.halls.get(raid.from);
+      const { col, row } = zoneCell(hall, raid.cell);
+      const [dc, dr] = from ? [wrapDx(col - from.col) + 0.5, row - from.row + 0.5] : [0, 0];
+      const near = from ? (this.sim.peek(from.key)?.nearestTo(dc, dr, now) ?? null) : null;
+      if (!drivesOff(near, Math.hypot(dc, dr), age)) return false;
+    }
+    this.raidBusy = true;
+    (kind ? game.driveOff(hall, thief, kind) : game.endRaid(hall, thief))
+      .catch((error) => console.error(error))
+      .finally(() => (this.raidBusy = false));
+    return true;
+  }
+
+  /** Who robs a hall's country now, the longest at it first: the same array while nothing about it changes. */
+  private alarmsOf(hall: Hall): readonly Alarm[] | null {
+    const thieves = this.game.raids.get(hall.key);
+    if (!thieves?.size) {
+      this.alarmData.delete(hall.key);
+      return null;
+    }
+    const list = [...thieves].sort(([, a], [, b]) => a.at - b.at).map(([id, raid]) => ({ id, cell: raid.cell }));
+    const old = this.alarmData.get(hall.key);
+    if (old && old.length === list.length && list.every((a, k) => a.id === old[k].id && a.cell === old[k].cell)) return old;
+    this.alarmData.set(hall.key, list);
+    return list;
+  }
+
+  // The country's log (see events.ts)
+
+  private readonly logBox = byId('log');
+  private readonly logList = byId('log-list');
+  private readonly logOpen = byId<HTMLButtonElement>('log-open');
+  private logShown = (stored('log-open') ?? (window.matchMedia('(max-width: 640px), (max-height: 500px)').matches ? '0' : '1')) === '1';
+  private logSeen = Number(stored('log-seen')) || 0;
+
+  /** The log opens at a tap on its button, and folds back into it at a tap on it. */
+  private toggleLog(open: boolean): void {
+    this.logShown = open;
+    keep('log-open', open ? '1' : '0');
+    this.showLog();
+  }
+
+  /** The last things that happened to the country, on the right: open, a line each; folded, a button with how many are new. */
+  private showLog(): void {
+    const now = this.game.now();
+    const list = this.game.myHall ? this.game.log.filter((e) => now - e.t < LOG_SHOWN_MS).sort((a, b) => b.t - a.t) : [];
+    this.logBox.hidden = !list.length;
+    if (!list.length) return;
+    this.logList.hidden = !this.logShown;
+    this.logOpen.hidden = this.logShown;
+    if (this.logShown && list[0].t > this.logSeen) {
+      this.logSeen = list[0].t;
+      keep('log-seen', String(this.logSeen));
+    }
+    const fresh = list.filter((e) => e.t > this.logSeen).length;
+    const badge = this.logOpen.querySelector<HTMLElement>('b')!;
+    badge.hidden = !fresh;
+    badge.textContent = String(fresh);
+    const lines = list.slice(0, LOG_LINES).map((e) => ({
+      bad: e.what === STOLEN,
+      icon: ITEM_LOOKS[e.kind] ?? ITEM_LOOKS[LOG],
+      text: entryText(e, this.game.countries.get(e.who)?.nick ?? 'Хтось', ITEM_ACC[e.kind] ?? 'щось'),
+      time: new Date(e.t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
+    }));
+    const key = JSON.stringify(lines.map((l) => [l.text, l.time]));
+    if (this.logList.dataset.key === key) return;
+    this.logList.dataset.key = key;
+    this.logList.replaceChildren(
+      ...lines.map(({ bad, icon, text, time }) => {
+        const line = document.createElement('li');
+        line.className = `log-line${bad ? ' bad' : ''}`;
+        line.style.setProperty('--job', icon.color);
+        line.innerHTML = `<span class="job-icon" aria-hidden="true">${icon.icon}</span><span class="log-text"></span><time></time>`;
+        line.querySelector('.log-text')!.textContent = text;
+        line.querySelector('time')!.textContent = time;
+        return line;
+      }),
+    );
   }
 
   /** The player's raid, for a hall of theirs: the cell of its reach their people steal from, and how many things wait for them there. */
@@ -2135,6 +2270,7 @@ export class GameUi {
       gather: this.game.gatherOf(hall),
       loot: this.lootOf(hall),
       raid: this.raidOf(hall),
+      alarms: this.alarmsOf(hall),
       trade: this.game.tradeOf(hall) ?? null,
       deals: this.dealsFor(hall),
       ways: this.game.waysOf(hall),
@@ -2813,7 +2949,7 @@ export class GameUi {
   }
 
   /** What the building being placed (or homes on the plots being marked) is, as costOf takes it. */
-  private placingKind(): ['home' | WorkKind, number, number] | null {
+  private placingKind(): ['home' | PlacedKind, number, number] | null {
     const mode = this.zoneMode;
     if (mode === RESIDENTIAL) return ['home', 1, 1];
     const free = this.freeKind();
@@ -2833,6 +2969,7 @@ export class GameUi {
     if (!this.game.worksReady) return null;
     const mode = this.zoneMode;
     if (mode === SAWMILL_MODE) return this.game.anySawmillReady ? 'sawmill' : null;
+    if (mode === BARRACKS_MODE) return 'barracks';
     return mode === MILL_MODE ? 'mill' : mode === BAKERY_MODE ? 'bakery' : mode === FARM_MODE ? 'farm' : mode === PORT_MODE ? 'port' : null;
   }
 
@@ -3132,8 +3269,9 @@ export class GameUi {
     const grid = at && this.farmGrid(at);
     const sawmill = this.zoneMode === SAWMILL_MODE;
     const shop: Workshop | null = this.zoneMode === PORT_MODE ? 'port' : workshopOf(this.zoneMode);
-    const kind: WorkKind = shop ?? (sawmill ? 'sawmill' : 'farm');
-    const name = shop ? SHOP_NAMES[shop].title : sawmill ? 'Лісопилку' : 'Ферму';
+    const barracks = this.zoneMode === BARRACKS_MODE;
+    const kind: PlacedKind = shop ?? (barracks ? 'barracks' : sawmill ? 'sawmill' : 'farm');
+    const name = shop ? SHOP_NAMES[shop].title : barracks ? 'Казарму' : sawmill ? 'Лісопилку' : 'Ферму';
     if (!hall || !grid) {
       this.toast(
         shop === 'port'
@@ -3701,7 +3839,7 @@ export class GameUi {
     let grid: ZoneGrid | null = null;
     if (door.side !== b.door) {
       const zones = this.game.zonesOf(hall);
-      if (!zones || (b.kind !== 'mill' && b.kind !== 'bakery' && b.kind !== 'farm' && b.kind !== 'sawmill')) return;
+      if (!zones || (b.kind !== 'mill' && b.kind !== 'bakery' && b.kind !== 'farm' && b.kind !== 'sawmill' && b.kind !== 'barracks')) return;
       grid = zones.slice();
       grid[b.anchor] = workAnchor(b.kind, true, door.side);
     }
@@ -4478,7 +4616,7 @@ export class GameUi {
             : progress > 0
               ? `Будується: ${Math.floor(progress * 100)}%`
               : 'Чекає на будівельників';
-      const after = `Потім ${shop === 'bakery' ? 'поставте піч і робітників' : shop === 'mill' ? 'поставте жорна і робітників' : 'поставте робітників і позначте, де їм працювати'}.`;
+      const after = b.kind === 'barracks' ? 'Потім наберіть у ній військо.' : `Потім ${shop === 'bakery' ? 'поставте піч і робітників' : shop === 'mill' ? 'поставте жорна і робітників' : 'поставте робітників і позначте, де їм працювати'}.`;
       rows.push(
         `<div class="place-row"><div class="place-text"><strong>${state}</strong><span>${mine ? `Роботи на ${BUILD_CELL * b.w * b.h} с. ${after}` : ''}</span></div></div>`,
         ...this.materialRows(town, stuff),
@@ -4496,6 +4634,8 @@ export class GameUi {
       rows.push(...this.windowRows(hall, b, mine));
     } else if (mine && shown.build) {
       rows.push(...this.buildRows(hall, b, town));
+    } else if (b.kind === 'barracks') {
+      rows.push(...this.barracksRows(hall, b, mine));
     } else {
       rows.push(...this.workRows(hall, b, town, mine, grid));
     }
@@ -5052,6 +5192,42 @@ export class GameUi {
     );
   }
 
+  /** Barracks: a round cell for each soldier, "+" in the empty ones (one more is always there), filled by those with no job. */
+  private barracksRows(hall: Hall, b: Building, mine: boolean): string[] {
+    const want = this.wantedAt(hall, b);
+    // The barracks fill up in their order while there are grown-ups for them.
+    let left = allJobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[ARMY];
+    for (const [anchor, n] of this.garrisonsOf(hall)) {
+      if (anchor === b.anchor) break;
+      left -= n;
+    }
+    const here = Math.min(want, Math.max(0, left));
+    let slots = '';
+    for (let k = 0; k < Math.min(this.game.mostStaff, Math.max(SLOTS, want + 1)); k++) {
+      const state = k < here ? 'filled' : k < want ? 'waiting' : 'empty';
+      const says = state === 'filled' ? 'солдат, натисніть, щоб відпустити' : state === 'waiting' ? 'чекає на людину, натисніть, щоб скасувати' : 'натисніть, щоб набрати солдата';
+      slots += `<button type="button" class="slot ${state}" style="--job:${JOB_COLORS[ARMY]}" data-act="${k < want ? 'army-less' : 'army-more'}" aria-label="${says}"${mine ? '' : ' disabled'}>${k < want ? SLOT_PERSON : SLOT_PLUS}</button>`;
+    }
+    const note = mine ? `Безробітних: ${this.idlers(hall)}. Один солдат відганяє одного злодія.` : '';
+    const rows = [
+      `<div class="place-row slots-row"><div class="place-text"><strong>Військо</strong><div class="slots" role="group" aria-label="Солдати">${slots}</div>${note ? `<span>${note}</span>` : ''}</div></div>`,
+    ];
+    if (mine) rows.push(...this.buttonRows([], [actButton('door', 'Вхід'), ...(this.game.windowsReady ? [actButton('windows', 'Вікна')] : []), ...this.razeButton(hall, b)]));
+    return rows;
+  }
+
+  /** Soldiers wanted in each barracks of a hall's country (see army.ts). */
+  private garrisonsOf(hall: Hall): Map<number, number> {
+    const marks = this.game.gatherOf(hall);
+    return garrisons(layoutOf(this.game.zonesOf(hall)), this.game.staffOf(hall), marks && ((i) => marks[i] === UNBUILD));
+  }
+
+  /** Grown-ups with no job, those the bosses took on left out. */
+  private idlers(hall: Hall): number {
+    const hired = (this.sim.peek(hall.key)?.bossed ?? []).reduce((n, k) => n + k, 0);
+    return Math.max(0, jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[UNEMPLOYED] - hired);
+  }
+
   /** The built working buildings tied to warehouse `id`, with anchor and display name. */
   private tiedBuildingsOf(hall: Hall, id: number): { anchor: number; name: string }[] {
     const binds = this.game.storesOf(hall)?.binds;
@@ -5169,7 +5345,9 @@ export class GameUi {
     const who =
       b.kind === 'home'
         ? ' Мешканці перейдуть в інші домівки або в ратушу.'
-        : ` Робітники звільняться одразу.${b.kind === 'farm' ? ' Поля лишаться, але без ферми їх ніхто не обробляє.' : ''}`;
+        : b.kind === 'barracks'
+          ? ' Солдати стануть безробітними.'
+          : ` Робітники звільняться одразу.${b.kind === 'farm' ? ' Поля лишаться, але без ферми їх ніхто не обробляє.' : ''}`;
     const how = floors > 1 ? `Будівельники розберуть його поверх за поверхом згори: ${UNBUILD_CELL * b.w * b.h} с роботи на кожен.` : `Будівельники розбиратимуть: ${UNBUILD_CELL * b.w * b.h} с роботи.`;
     return this.razeAsk(`Знести ${RAZE_WHAT[b.kind] ?? 'будівлю'}?`, `${how}${things}${who}`, 'Знести');
   }
@@ -5449,6 +5627,16 @@ export class GameUi {
     } else if (act === 'cancel') {
       this.closePlace();
       this.game.saveZones(hall, withoutFarm(grid, b.anchor)).catch(failed);
+    } else if (act === 'army-more' || act === 'army-less') {
+      if (act === 'army-more' && !this.idlers(hall)) {
+        this.toast('Немає безробітних.\nЗменшіть комусь роботу в ратуші, і вони зможуть піти у військо.', true, 5000);
+        return;
+      }
+      const next = Math.max(0, Math.min(this.game.mostStaff, this.wantedAt(hall, b) + (act === 'army-more' ? 1 : -1)));
+      this.game
+        .setStaff(hall, b.anchor, next)
+        .then(() => this.showPlace())
+        .catch(failed);
     } else if (act === 'slot-more' || act === 'slot-less') {
       if (!this.game.staffReady) {
         this.toast('Ячейки поки не зберігаються: сервер гри ще не оновлено.', true);
@@ -5796,6 +5984,7 @@ export class GameUi {
 
   /** Brings everything in line with the game state after any change. */
   private sync(): void {
+    this.showLog();
     const { game } = this;
     const uid = game.user?.uid ?? null;
     if (uid !== this.uid) {
@@ -6164,7 +6353,7 @@ export class GameUi {
   /** The jobs a hall's country asked for: null until its player first shares them out. */
   private jobsOf(hall: Hall): Partial<Jobs> | null {
     const mine = hall.uid === this.game.user?.uid;
-    return (mine && this.pendingJobs) || this.game.countryOf(hall)?.jobs || null;
+    return withArmy((mine && this.pendingJobs) || this.game.countryOf(hall)?.jobs || null, this.garrisonsOf(hall));
   }
 
   /** Fills the window in for a hall: its people and what they do. */
@@ -6616,7 +6805,7 @@ export class GameUi {
     const steward = stewardCount(total, current);
     const counts = allJobCounts(total, current);
     const pool = Math.max(0, total - steward - counts[ARMY]);
-    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3], ...(steward ? { steward: 1 } : {}), ...(current?.army ? { army: current.army } : {}) };
+    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3], ...(steward ? { steward: 1 } : {}) };
     const others = jobs.transport + jobs.build + jobs.work - jobs[key];
     const next = Math.max(0, Math.min(Number(input.value), pool - others));
     input.value = String(next);
@@ -6643,7 +6832,7 @@ export class GameUi {
       }
     }
     const counts = allJobCounts(total, current);
-    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3], ...(current?.army ? { army: current.army } : {}) };
+    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3] };
     if (!was) {
       // Free 1 adult if every grown-up is already assigned to another job.
       const pool = Math.max(0, total - 1 - counts[ARMY]);
@@ -7561,7 +7750,7 @@ export class GameUi {
     const tabs = byId('build-tabs');
     const list = byId('build-list');
     // Categories with nothing to build in them yet are not shown.
-    const shown = [GROWTH, INDUSTRY, ECONOMY, LOGISTICS];
+    const shown = [GROWTH, INDUSTRY, ECONOMY, LOGISTICS, WAR];
     const buttons = shown.map((i) => {
       const { name, color, ink, ring, icon } = CATEGORIES[i];
       const button = document.createElement('button');
@@ -7611,7 +7800,7 @@ export class GameUi {
      * what it takes and how much of it the country has; the pick (or the
      * building straight away, with no materials kept) goes on to placing it.
      */
-    const choose = (kind: WorkKind, w: number, h: number, title: string, go: () => void) => {
+    const choose = (kind: PlacedKind, w: number, h: number, title: string, go: () => void) => {
       const start = (material: number) => {
         if (material >= 0) this.setMaterial(material);
         this.closeModal(this.buildModal);
@@ -7756,6 +7945,27 @@ export class GameUi {
       });
       return item;
     };
+    // Barracks, under Війна.
+    const barracksItem = () => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'build-item';
+      item.style.setProperty('--cat', CATEGORIES[WAR].color);
+      const ready = this.game.worksReady && this.game.barracksReady;
+      item.innerHTML =
+        `<span class="build-art">${BARRACKS_ART}</span><span class="build-name">Казарма</span>` +
+        priceHtml(costOf('barracks', 1, 1), true) +
+        `<span class="build-note">Тут набирають військо. Воно відганяє злодіїв.${ready ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
+      item.addEventListener('click', () => {
+        if (!ready) {
+          this.closeModal(this.buildModal);
+          this.toast('Казарма поки не будується: сервер гри ще не оновлено.', true);
+          return;
+        }
+        choose('barracks', 1, 1, 'Казарма', () => this.setZoneMode(BARRACKS_MODE));
+      });
+      return item;
+    };
     const industry = () => [
       sawmillItem(),
       workshopItem('mill', MILL_ART, 'Меле пшеницю на борошно. Усередині потрібні жорна.'),
@@ -7771,6 +7981,7 @@ export class GameUi {
       if (index === LOGISTICS) list.replaceChildren(road);
       else if (index === ECONOMY) list.replaceChildren(store);
       else if (index === GROWTH) list.replaceChildren(farmItem(), portItem());
+      else if (index === WAR) list.replaceChildren(barracksItem());
       else list.replaceChildren(...industry());
       list.setAttribute('aria-label', CATEGORIES[index].name);
       list.style.setProperty('--cat-ring', CATEGORIES[index].ring);
