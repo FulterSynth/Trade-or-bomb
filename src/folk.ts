@@ -572,9 +572,6 @@ export function reckonBirths(f: Folk, key: string, from: number, to: number, hom
   return n;
 }
 
-/** A country's happiness (Щастя): 1 for each person who lives in a home; those without one (in the town hall) give none. */
-export const happinessOf = (housed: number) => housed;
-
 /** Room for people in a country: cells of its finished homes (on each of their storeys, see storeys.ts), and those and the open residential plots (where homes go up as people need them). */
 export function housingOf(zones: ZoneGrid | null, layout: Layout, plot: (i: number) => boolean, storeys: ReadonlyMap<number, string> | null = null): { homes: number; room: number } {
   let homes = 0;

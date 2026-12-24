@@ -1,0 +1,134 @@
+import { deathOf, type Folk, HEALTH, healthAt, hungerAt, LIE, lifeOf, shownHealth, type Wound } from './folk';
+
+// Happiness (Щастя). Everyone has their own, from 0 to 100: what they have
+// going for them adds to it, and trouble takes away. It is worked out from
+// what is known of a person and their country anyway (their home, meals and
+// health, the food there is, who starved lately), so nothing of it is stored
+// and it is the same in every browser. A country is as happy as its people
+// are on average.
+
+/** Points for living in a home; those in the town hall get none. */
+export const HOME_JOY = 30;
+/** Points for being full. */
+export const FULL_JOY = 30;
+/** Points for being whole; the wounded get their share of them. */
+export const HEALTH_JOY = 20;
+/** Points for each kind of food the country has ready to eat (bread, fish, potatoes, meat), and how many kinds there are. */
+export const FOOD_JOY = 5;
+export const FOOD_KINDS = 4;
+/** Points hunger takes from someone about to starve, less from those hungry for less long. */
+export const HUNGER_GRIEF = 40;
+/** Points it takes from everyone when someone in the country starved, for as long as the dead lie there (LIE). */
+export const STARVED_GRIEF = 15;
+/** From how many points on someone is happy, and below how many unhappy. */
+export const HAPPY_FROM = 70;
+export const SAD_BELOW = 40;
+
+/** What makes people happy, in the order it is shown, then what makes them unhappy. */
+export const JOYS = ['home', 'full', 'health', 'food'] as const;
+export const GRIEFS = ['hunger', 'starved'] as const;
+export type Joy = (typeof JOYS)[number];
+export type Grief = (typeof GRIEFS)[number];
+/** Points by what they are for: 0 or more for a joy, 0 or less for a grief. */
+export type Points = Record<Joy | Grief, number>;
+
+/** What a person's happiness depends on. */
+export interface Soul {
+  home: boolean;
+  /** Until when they are full (server seconds); left out where nobody needs food. */
+  fed?: number;
+  wound?: Wound;
+}
+
+/** What everyone in a country shares: how many kinds of food it has ready to eat, and whether someone starved there lately. */
+export interface Lot {
+  kinds: number;
+  starved: boolean;
+}
+
+/** A person's happiness at a moment: the points, whole numbers that add up to `total`. */
+export interface Mood {
+  total: number;
+  points: Points;
+}
+
+const sum = (p: Points) => p.home + p.full + p.health + p.food + p.hunger + p.starved;
+
+/** How happy someone is at `t` (server seconds). Grief takes no more than there is: nobody goes below 0. */
+export function moodOf(soul: Soul, lot: Lot, t: number): Mood {
+  const hunger = hungerAt(soul.fed ?? Infinity, t);
+  const points: Points = {
+    home: soul.home ? HOME_JOY : 0,
+    full: hunger > 0 ? 0 : FULL_JOY,
+    health: Math.round((HEALTH_JOY * healthAt(soul.fed, soul.wound, t)) / HEALTH),
+    food: FOOD_JOY * Math.min(FOOD_KINDS, lot.kinds),
+    hunger: 0,
+    starved: 0,
+  };
+  const take = (most: number) => -Math.min(most, sum(points)) || 0;
+  points.hunger = take(Math.round(HUNGER_GRIEF * hunger));
+  points.starved = take(lot.starved ? STARVED_GRIEF : 0);
+  return { total: sum(points), points };
+}
+
+/** How happy a country is: its people's average, by what it comes from, and how many people each of that touches. */
+export interface CountryMood {
+  people: number;
+  /** The average, the sum of `points`. */
+  total: number;
+  /** Average points a person, in whole numbers. */
+  points: Points;
+  /** How many live in homes, are full, are whole, and are hungry. */
+  housed: number;
+  full: number;
+  whole: number;
+  hungry: number;
+  /** How many are happy, neither, and unhappy. */
+  happy: number;
+  soso: number;
+  sad: number;
+}
+
+export function countryMood(souls: readonly Soul[], lot: Lot, t: number): CountryMood {
+  const points: Points = { home: 0, full: 0, health: 0, food: 0, hunger: 0, starved: 0 };
+  const out: CountryMood = { people: souls.length, total: 0, points, housed: 0, full: 0, whole: 0, hungry: 0, happy: 0, soso: 0, sad: 0 };
+  if (!souls.length) return out;
+  const keys = [...JOYS, ...GRIEFS];
+  for (const soul of souls) {
+    const mood = moodOf(soul, lot, t);
+    for (const key of keys) points[key] += mood.points[key];
+    if (soul.home) out.housed++;
+    if (mood.points.full) out.full++;
+    else out.hungry++;
+    if (shownHealth(healthAt(soul.fed, soul.wound, t)) >= HEALTH) out.whole++;
+    if (mood.total >= HAPPY_FROM) out.happy++;
+    else if (mood.total < SAD_BELOW) out.sad++;
+    else out.soso++;
+  }
+  for (const key of keys) points[key] = Math.round(points[key] / souls.length) || 0;
+  // Rounded one by one they may come to a point less than nothing.
+  out.total = Math.max(0, sum(points));
+  return out;
+}
+
+/** Everyone listed who is alive at `t` (server seconds); `housed` tells who lives in a home, by their number and their place in the record. */
+export function soulsOf(f: Folk, key: string, t: number, housed: (id: number, k: number) => boolean): Soul[] {
+  const out: Soul[] = [];
+  f.born.forEach((born, k) => {
+    const id = f.first + k;
+    const fed = f.fed?.[k];
+    const wound = f.wounds?.get(id);
+    if (born <= t && t < deathOf(born, lifeOf(key, id), fed, wound)) out.push({ home: housed(id, k), fed, wound });
+  });
+  return out;
+}
+
+/** Whether someone listed starved within LIE before `t` (server seconds). Those who died of old age are not mourned so: it was their time. */
+export function starvedLately(f: Folk, key: string, t: number): boolean {
+  return f.born.some((born, k) => {
+    const id = f.first + k;
+    const old = born + lifeOf(key, id);
+    const death = deathOf(born, old - born, f.fed?.[k], f.wounds?.get(id));
+    return death < old && death <= t && t < death + LIE;
+  });
+}

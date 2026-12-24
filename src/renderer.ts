@@ -22,7 +22,8 @@ import {
   drawJeep,
   drawBodies,
   drawHealth,
-  drawHealthTag,
+  drawPersonTag,
+  type PersonNote,
   drawPeople,
   HEALTH_BAR_FROM,
   drawRoads,
@@ -240,6 +241,8 @@ export interface Scene {
   now: number;
   /** The last people of a country that died out, lying where they fell for a while (cells from the hall, as TownView.dead); null for none. */
   ruinBodies?(ruin: RuinDraw, now: number): Point[] | null;
+  /** What to write over a person tapped on (their country's hall, their number); null for nothing. */
+  person?(hall: string, id: number): PersonNote | null;
   /** What lies in a town in ruins, left where it lay (see salvage.ts), as it is now; null for nothing. */
   ruinItems?(ruin: RuinDraw): Items | null;
   /** Where the player is about to found a country, and whether the place is free. */
@@ -609,7 +612,7 @@ export class MapRenderer {
   /** The people as last drawn, big enough to tap on: where (CSS pixels), and the one tapped on (see tapPerson). */
   private tappable: { hall: string; id: number; x: number; y: number; r: number }[] = [];
   private tapped: { hall: string; id: number } | null = null;
-  /** The one tapped on, where they were just drawn: their health is written over everything else. */
+  /** The one tapped on, where they were just drawn: how they are is written over everything else. */
   private tag: { spot: PersonSpot; r: number } | null = null;
   /** Where the animals that go with people are, by country and person: each follows a little behind. */
   /** The pastures of the countries drawn, with what they were worked out from (see pasturesOf). */
@@ -925,7 +928,10 @@ export class MapRenderer {
     if (hover) this.outline(near(hover.col), Y(hover.row), zoom, scale, 2, css(palette.hover, 0.85));
     // Set as the people are drawn (which the compiler cannot see).
     const tag = this.tag as { spot: PersonSpot; r: number } | null;
-    if (tag) drawHealthTag(ctx, tag.spot, tag.r, scale);
+    if (tag && this.tapped) {
+      const note = scene.person?.(this.tapped.hall, this.tapped.id);
+      if (note) drawPersonTag(ctx, tag.spot, tag.r, scale, note, this.vw);
+    }
   }
 
   /** Shows the ground: drawn straight on the screen while it changes, and once it stays the same (`still`) from a picture of it. */
@@ -2706,7 +2712,7 @@ export class MapRenderer {
     else drawNight(this.ctx, area, shades.map(nightColor), lamps);
   }
 
-  /** A tap at (x, y) in CSS pixels: whoever stands there has their exact health shown over them, till the next tap. */
+  /** A tap at (x, y) in CSS pixels: whoever stands there has their happiness and exact health shown over them, till the next tap. */
   tapPerson(x: number, y: number): void {
     let best = Infinity;
     this.tapped = null;

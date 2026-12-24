@@ -1535,6 +1535,63 @@ body.has-banner .hint {
 }
 
 /* A line in a list that is not a button. */
+/* The happiness window: what makes people happy, and how much of it they have. */
+.hall-pop-icon.mood-icon {
+  background: #e8a33a;
+}
+
+.mood-bands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  grid-column: 1 / -1;
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.mood-bands span::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--job);
+}
+
+.post.mood-row {
+  grid-template-columns: 34px 1fr auto;
+}
+
+.mood-bar {
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 999px;
+  background: linear-gradient(var(--job), var(--job)) left / calc(var(--fill) * 100%) 100% no-repeat, var(--ui-border);
+}
+
+.mood-row .post-count {
+  min-width: 5.4em;
+}
+
+.mood-row .post-count small {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.mood-row.none .post-count {
+  background: var(--ui-border);
+  color: var(--ui-muted);
+}
+
+.mood-hint {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 div.post.post-note {
   cursor: default;
 }
