@@ -117,24 +117,24 @@ describe('a boss', () => {
   const crew = (jobs: Crew['jobs'], posts: ReturnType<typeof post>[], hands: [number, number][], hired: Hired = new Map(), t = 0) => crewOf(jobs, posts, new Map(hands.map(([a, n]) => [a, task(n)])), hired, t);
 
   it('takes on only those with no job, and one of the workers is it', () => {
-    const c = crew([2, 1, 1, 1, 0], [post(1, 1), post(2, 0, false)], [[1, 5]]);
-    expect(c.jobs).toEqual([0, 1, 1, 3, 0]);
+    const c = crew([2, 1, 1, 1, 0, 0], [post(1, 1), post(2, 0, false)], [[1, 5]]);
+    expect(c.jobs).toEqual([0, 1, 1, 3, 0, 0]);
     expect(c.wants.get(1)).toBe(3);
     expect(c.missing.get(1)).toBe(2);
     expect([...c.bosses]).toEqual([1]);
     // Nobody free: no more than the player's own.
-    expect(crew([0, 3, 3, 1, 0], [post(1, 1)], [[1, 5]]).wants.get(1)).toBe(1);
-    expect(crew([0, 3, 3, 0, 0], [post(1, 0)], [[1, 5]]).bosses.size).toBe(0);
+    expect(crew([0, 3, 3, 1, 0, 0], [post(1, 1)], [[1, 5]]).wants.get(1)).toBe(1);
+    expect(crew([0, 3, 3, 0, 0, 0], [post(1, 0)], [[1, 5]]).bosses.size).toBe(0);
   });
 
   it('is found in an empty building before others get more', () => {
-    const c = crew([2, 0, 0, 1, 0], [post(1, 1), post(2, 0)], [[1, 5], [2, 0]]);
+    const c = crew([2, 0, 0, 1, 0, 0], [post(1, 1), post(2, 0)], [[1, 5], [2, 0]]);
     expect([c.wants.get(1), c.wants.get(2)]).toEqual([2, 1]);
   });
 
   it('lets people go only when they were not needed for a while', () => {
     const hired: Hired = new Map();
-    const n = (hands: number, t: number) => crew([5, 0, 0, 1, 0], [post(1, 1)], [[1, hands]], hired, t).hired.get(1) ?? 0;
+    const n = (hands: number, t: number) => crew([5, 0, 0, 1, 0, 0], [post(1, 1)], [[1, hands]], hired, t).hired.get(1) ?? 0;
     expect(n(4, 0)).toBe(3);
     expect(n(1, 10)).toBe(3);
     expect(n(4, 20)).toBe(3);

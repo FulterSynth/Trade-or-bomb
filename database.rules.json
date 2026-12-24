@@ -79,6 +79,9 @@
           "steward": {
             ".validate": "newData.isNumber() && (newData.val() === 0 || newData.val() === 1)"
           },
+          "army": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= 999"
+          },
           "$other": {
             ".validate": false
           }

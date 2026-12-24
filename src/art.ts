@@ -3571,8 +3571,8 @@ function drawLinks(ctx: CanvasRenderingContext2D, cells: { x: number; y: number;
   }
 }
 
-/** Colours of people by job (unemployed, transport, building, workers, steward, and the boss of a working building: a worker, half of them in BOSS_COLOR); the town hall window uses the same. */
-export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9', '#8a5a3c'] as const;
+/** Colours of people by job (unemployed, transport, building, workers, steward, army, and the boss of a working building: a worker, half of them in BOSS_COLOR); the town hall window uses the same. */
+export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9', '#b02a30', '#8a5a3c'] as const;
 /** The upper left half of a building's boss, over the brown of a worker. */
 const BOSS_COLOR = JOB_COLORS[STEWARD];
 

@@ -234,6 +234,7 @@ const rules = {
           build: jobCount,
           work: jobCount,
           steward: { '.validate': 'newData.isNumber() && (newData.val() === 0 || newData.val() === 1)' },
+          army: jobCount,
           $other: { '.validate': false },
         },
         capital: { '.validate': 'newData.isString()' },

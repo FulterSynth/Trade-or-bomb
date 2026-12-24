@@ -348,6 +348,8 @@ check('A cannot touch B’s country', (await write(a, { [`countries/${b.uid}/gol
 check('A sets jobs', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 2, work: 0 } })).status === 200);
 check('A appoints a steward', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 1, work: 1, steward: 1 } })).status === 200);
 check('At most one steward', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 1, work: 1, steward: 2 } })).status !== 200);
+check('A has soldiers', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 1, work: 1, army: 3 } })).status === 200);
+check('Soldiers are a whole number', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1, build: 1, work: 1, army: 1.5 } })).status !== 200);
 check('A sets jobs for hundreds of people', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 300, build: 200, work: 400 } })).status === 200);
 check('A cannot set more than 999 people to a job', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1000, build: 0, work: 0 } })).status !== 200);
 check('A cannot set fractional jobs', (await write(a, { [`countries/${a.uid}/jobs`]: { transport: 1.5, build: 2, work: 0 } })).status !== 200);

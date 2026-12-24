@@ -32,7 +32,7 @@ describe('steward job counts and live town hall role', () => {
   it('reserves one real adult for the steward without breaking existing jobCounts', () => {
     expect(stewardCount(4, { steward: 1 })).toBe(1);
     expect(stewardCount(0, { steward: 1 })).toBe(0);
-    expect(allJobCounts(4, { steward: 1, transport: 1, build: 1, work: 2 })).toEqual([0, 1, 1, 1, 1]);
+    expect(allJobCounts(4, { steward: 1, transport: 1, build: 1, work: 2 })).toEqual([0, 1, 1, 1, 1, 0]);
     expect(jobCounts(4, { steward: 1, transport: 1, build: 1, work: 2 })).toEqual([0, 1, 1, 1]);
   });
 
