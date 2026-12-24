@@ -650,6 +650,9 @@ async function main(): Promise<void> {
   document.addEventListener('focusout', () => setTimeout(unscroll, 100));
   window.visualViewport?.addEventListener('resize', unscroll);
 
+  // iPhone: a pinch that begins on a button or a panel would zoom the page itself, and leave the buttons past the edges of the screen.
+  for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, (event) => event.preventDefault(), { passive: false });
+
   // Turning and leaning the camera: buttons, and keys Q and E (turn), T (lean or look straight down).
   const turnBy = (angle: number) => {
     if (!world) return;

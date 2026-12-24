@@ -5,6 +5,7 @@ import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
 import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
 import { ColorWheel } from './color-wheel';
+import { foldText } from './note';
 import { CHUNK_COLS, CLAIM_CHUNK, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
 import { type Crops, fertility, GATHER_SEED, growText, MAX_FERTILITY, PLANTS, POTATO_YIELD, wheatOf } from './crops';
@@ -534,11 +535,11 @@ const fittingOf = (b: Pick<Building, 'kind'>) => FITTINGS[b.kind === 'farm' || b
 const fittingCost = (b: Pick<Building, 'kind'>): [number, number][] => [[b.kind === 'farm' ? WOOD : ANY_STONE, OVEN_STONES]];
 /** Why pasture or a feeder cannot be where the player drew it, or be taken from there. */
 const PASTURE_PROBLEMS: Record<PastureProblem, string> = {
-  apart: 'Пасовище має бути суцільним: ведіть його від стіни ферми або від того, що вже є.',
+  apart: 'Пасовище має бути суцільним.\nВедіть його від стіни ферми або від того, що вже є.',
   taken: 'Тут уже є пасовище.',
-  way: 'Тут стоїть молотарка або її робітник: оберіть іншу клітинку ферми.',
-  split: 'Так пасовище розпадеться на частини: прибирайте його з краю.',
-  unbuilt: 'Годівницю ставлять на вже готовому пасовищі: зачекайте, поки будівельники огородять клітинку.',
+  way: 'Тут стоїть молотарка або її робітник.\nОберіть іншу клітинку ферми.',
+  split: 'Так пасовище розпадеться на частини.\nПрибирайте його з краю.',
+  unbuilt: 'Годівницю ставлять на вже готовому пасовищі.\nЗачекайте, поки будівельники огородять клітинку.',
   feeder: 'Спершу приберіть годівницю з цієї клітинки.',
   room: 'Хоча б одна клітинка пасовища має лишитися вільною для тварин.',
 };
@@ -789,9 +790,6 @@ const NO_TILES: number[] = [];
 export class GameUi {
   private readonly lookup: MapLookup;
   private readonly banner = byId('banner');
-  private readonly bannerBrief = byId('banner-brief');
-  private readonly bannerRest = byId('banner-rest');
-  private readonly bannerMore = byId('banner-more');
   private bannerText = '';
   private bannerMode: Mode = 0;
   private readonly popButton = byId<HTMLButtonElement>('pop');
@@ -1122,6 +1120,14 @@ export class GameUi {
     });
 
     this.banner.addEventListener('click', () => this.openBanner(!this.banner.classList.contains('open')));
+    // A message opened to be read stays until it is tapped again.
+    this.toastBox.addEventListener('click', () => {
+      if (this.toastBox.classList.contains('open')) this.hideToast();
+      else {
+        clearTimeout(this.toastTimer);
+        openNote(this.toastBox, true);
+      }
+    });
     byId('build-open').addEventListener('click', () => {
       this.setZoneMode(0);
       this.openModal(this.buildModal);
@@ -1463,7 +1469,7 @@ export class GameUi {
     const { acc } = animalNames(animal.species, animal.kin);
     const lacksFeed = order.kind === LURE && !this.haveOf()(STRAW) && !this.haveOf()(WHEAT);
     if (!this.staffed(hall)) this.toast('Нікому: додайте людям роботу «Робітники» в ратуші, і хтось піде.', true, 5600);
-    else if (lacksFeed) this.toast(`Нема чим заманити ${acc}: потрібна солома або сніп пшениці. Щойно з'явиться, робітник піде.`, true, 5600);
+    else if (lacksFeed) this.toast(`Нема чим заманити ${acc}: потрібна солома або сніп.\nЩойно з'явиться, робітник піде.`, true, 5600);
     else if (this.nightIn(hall)) this.toast('Зараз ніч, люди сплять. Робітник піде вранці.', false, 4500);
     else this.toast(order.kind === LURE ? `Робітник візьме корм і приведе ${acc} на пасовище.` : order.kind === HUNT ? `Робітник піде по ${acc} і принесе м'ясо.` : `Робітник заб'є ${acc}, м'ясо винесуть з ферми.`, false, 4500);
     this.view.refresh();
@@ -1485,7 +1491,7 @@ export class GameUi {
     const trouble = animal.wild && town.herdTrouble(animal.wild.sx, animal.wild.sy);
     if (!trouble) return true;
     this.toast(
-      trouble === 'far' ? `Задалеко: ваші люди ходять лише до ${WALK_BEYOND} клітинок за кордон і лише там, де є шлях.` : trouble === 'foreign' ? 'Це стадо на землі іншої країни.' : 'Це стадо вже йде звідси.',
+      trouble === 'far' ? `Задалеко для ваших людей.\nВони ходять лише до ${WALK_BEYOND} клітинок за кордон і лише там, де є шлях.` : trouble === 'foreign' ? 'Це стадо на землі іншої країни.' : 'Це стадо вже йде звідси.',
       true,
     );
     return false;
@@ -1505,7 +1511,7 @@ export class GameUi {
       const picked = this.game.herdsOf(hall)?.plans.get(b.anchor)?.species ?? 0;
       const head = place.head - (own?.kind === LURE && own.pen === b.anchor ? 1 : 0);
       const trouble =
-        picked && picked !== animal.species ? `Тут пасуться ${animalNames(picked, llamaLook(hall.col, hall.row)).few}: на одному пасовищі живе один вид.` : head >= place.room ? 'На цьому пасовищі немає місця.' : null;
+        picked && picked !== animal.species ? `Тут пасуться ${animalNames(picked, llamaLook(hall.col, hall.row)).few}.\nНа одному пасовищі живе один вид.` : head >= place.room ? 'На цьому пасовищі немає місця.' : null;
       return [{ b, cells, head, room: place.room, trouble }];
     });
   }
@@ -1516,11 +1522,11 @@ export class GameUi {
     if (!town || !this.canReach(town, animal)) return;
     const places = this.lurePlaces(hall, animal);
     if (!places.length) {
-      this.toast('Нема куди: спершу збудуйте пасовище. Натисніть на ферму, тоді «Будувати».', true, 5600);
+      this.toast('Нема куди: спершу збудуйте пасовище.\nНатисніть на ферму, тоді «Будувати».', true, 5600);
       return;
     }
     if (places.every((p) => p.trouble)) {
-      this.toast(places.length === 1 ? places[0].trouble! : `Жодне пасовище не підходить: потрібне вільне місце і той самий вид.`, true, 5600);
+      this.toast(places.length === 1 ? places[0].trouble! : `Жодне пасовище не підходить.\nПотрібне вільне місце і той самий вид.`, true, 5600);
       return;
     }
     this.setZoneMode(LURE_MODE);
@@ -1704,7 +1710,7 @@ export class GameUi {
     if (things <= 0) return [];
     // Thieves walk there from home: only as far as the player's people go past their border.
     const near = reachOf(mine, cell.col, cell.row) >= 0;
-    return [{ label: 'Вкрасти', primary: true, run: () => (near ? this.raid(hall, i) : this.toast(`Задалеко: ваші люди ходять лише до ${WALK_BEYOND} клітинок за кордон.`, true)) }];
+    return [{ label: 'Вкрасти', primary: true, run: () => (near ? this.raid(hall, i) : this.toast(`Задалеко для ваших людей.\nВони ходять лише до ${WALK_BEYOND} клітинок за кордон.`, true)) }];
   }
 
   /** What the trade warehouse a cell belongs to offers; undefined for an ordinary one. */
@@ -2342,7 +2348,7 @@ export class GameUi {
         after = unbuild.grid;
         this.game.saveGather(hall, unbuild.marks).then(
           () => {
-            if (unbuild.doomed) this.toast(`Будівельники розберуть домівки: ${UNBUILD_CELL} с на клітинку, колоди чи каміння з них віднесуть на склад. Позначте житлову зону знову, щоб скасувати.`, false, 5600);
+            if (unbuild.doomed) this.toast(`Будівельники розберуть домівки.\n${UNBUILD_CELL} с на клітинку, колоди чи каміння з них віднесуть на склад. Позначте житлову зону знову, щоб скасувати.`, false, 5600);
             this.view.refresh();
           },
           (error) => {
@@ -2354,10 +2360,10 @@ export class GameUi {
       }
     }
     if (sameZones(before, after)) {
-      if (!drag.erase && store && this.storeTarget) this.toast('Розширення має торкатися складу: проведіть від його краю по вільній рівній землі.', true);
+      if (!drag.erase && store && this.storeTarget) this.toast('Розширення має торкатися складу.\nПроведіть від його краю по вільній рівній землі.', true);
       else if (!drag.erase) {
         const what = store ? 'Склад' : 'Зону';
-        this.toast(`${what} можна позначити лише на вільній рівній землі своєї країни, поза ратушею, дорогами й будинками.`, true);
+        this.toast(`${what} тут не позначити.\nПотрібна вільна рівна земля своєї країни, поза ратушею, дорогами й будинками.`, true);
       }
       return;
     }
@@ -2380,8 +2386,8 @@ export class GameUi {
       () => {
         if (homes && jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] === 0) this.needBuilders(hall);
         else if (homes && this.material && this.shortOf(hall, costOf('home', 1, 1, this.material)))
-          this.toast(`Домівки тут зводитимуть ${MATERIAL_OF[this.material]}, по ${itemsText(MATERIAL_ITEMS[this.material], 1)} на клітинку, а ${MATERIAL_ITEMS[this.material] === STONE || MATERIAL_ITEMS[this.material] === SANDSTONE ? 'такого каміння' : 'таких колод'} у країні немає.`, true, 5600);
-        else if (homes && !this.material && this.shortOf(hall, [[WOOD, 1]])) this.toast('Домівки зводять з колод, по колоді на клітинку, а колод у країні немає: позначте дерева кнопкою видобутку.', true, 5600);
+          this.toast(`Для домівок бракує ${MATERIAL_ITEMS[this.material] === STONE || MATERIAL_ITEMS[this.material] === SANDSTONE ? 'каміння' : 'колод'}.\nЇх зводитимуть ${MATERIAL_OF[this.material]}, по ${itemsText(MATERIAL_ITEMS[this.material], 1)} на клітинку, а такого матеріалу у країні немає.`, true, 5600);
+        else if (homes && !this.material && this.shortOf(hall, [[WOOD, 1]])) this.toast('Для домівок бракує колод.\nТреба по колоді на клітинку, а у країні їх немає: позначте дерева кнопкою видобутку.', true, 5600);
         if (extended) this.toast(`Склад розширено: тепер у ньому ${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}.`, false, 4200);
         else if (market >= 0) this.openMarket(hall, numbered!.ids[market], market);
         else if (stores) this.needCarriers(hall);
@@ -2413,7 +2419,7 @@ export class GameUi {
     const after = this.gatherAfterDrag(hall, drag);
     this.view.refresh();
     if (after === before || (!before && !after.some((v) => v !== 0))) {
-      if (!drag.erase) this.toast(`Тут немає дерев, каміння, дикої пшениці, картоплі чи речей у ваших руїнах, до яких дійдуть ваші люди: у своїй країні або до ${WALK_BEYOND} клітинок за кордоном, не в чужій країні й не на дорозі. У гори не заходять: каміння добувають з краю.`, true, 6400);
+      if (!drag.erase) this.toast(`Тут нічого добувати або туди не дійти.\nЛюди добувають дерева, каміння, дику пшеницю, картоплю й речі у ваших руїнах: у своїй країні або до ${WALK_BEYOND} клітинок за кордоном, не в чужій країні й не на дорозі. У гори не заходять: каміння добувають з краю.`, true, 6400);
       return;
     }
     if (!this.game.gatherReady) {
@@ -2434,13 +2440,13 @@ export class GameUi {
   /** Tells the player when nobody will gather what they marked: only workers in no working building's slot do. */
   private needGatherers(hall: Hall): void {
     if (this.spareWorkers(hall) > 0) return;
-    this.toast('Добувають робітники без робочої будівлі, а таких немає: додайте людям роботу «Робітники» в ратуші.', true, 5600);
+    this.toast('Нікому добувати: додайте робітників у ратуші.\nДобувають робітники без робочої будівлі, а таких зараз немає. Дайте людям роботу «Робітники».', true, 5600);
   }
 
   /** Tells the player when nobody will build what they have just planned. */
   private needBuilders(hall: Hall): void {
     if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] > 0) return;
-    this.toast('Будівельників немає: дайте людям роботу «Будівництво» в ратуші, і вони збудують.', true, 5600);
+    this.toast('Немає будівельників: додайте їх у ратуші.\nДайте людям роботу «Будівництво», і вони збудують.', true, 5600);
   }
 
   /** " Бракує: 2 камені." when the country has less of what a building takes than it takes (in its warehouses and lying about); "" otherwise. */
@@ -2458,7 +2464,7 @@ export class GameUi {
       this.toast('Склад позначено.', false, 2600);
       return;
     }
-    this.toast('Транспортувальників немає: дайте людям роботу «Транспортування» в ратуші, і вони зноситимуть речі на склад.', true, 5600);
+    this.toast('Немає транспортувальників: додайте їх у ратуші.\nДайте людям роботу «Транспортування», і вони зноситимуть речі на склад.', true, 5600);
   }
 
   zoneCancel(): void {
@@ -2514,8 +2520,8 @@ export class GameUi {
             : '';
         const part = edit.refused > 0 ? ` ${edit.refused} ${cellsWord(edit.refused)} не позначено: там вода, чужа країна або шлях відірвався від вашої землі й дороги.` : '';
         const none = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
-        const who = none ? ' Будівельників немає: дайте людям роботу «Будівництво» в ратуші.' : '';
-        this.toast(`Креслення дороги готове. Будівельники прокладуть її: зрубають дерева й приберуть речі на шляху, тоді ${ROAD_MINUTES} на клітинку.${who}${out}${part}`, none, 8000);
+        const lead = none ? 'Немає будівельників: додайте їх у ратуші.\nДайте людям роботу «Будівництво». Креслення дороги готове.' : 'Креслення дороги готове.\n';
+        this.toast(`${lead} Будівельники прокладуть її: зрубають дерева й приберуть речі на шляху, тоді ${ROAD_MINUTES} на клітинку.${out}${part}`, none, 8000);
       },
       (error) => {
         console.error(error);
@@ -3072,8 +3078,8 @@ export class GameUi {
     if (!hall || !grid) {
       this.toast(
         shop === 'port'
-          ? 'Рибацький пірс ставиться на воді своєї країни, одним боком до берега.'
-          : `${name} можна поставити лише на вільній рівній землі своєї країни, поза ратушею, дорогами й будинками.`,
+          ? 'Рибацький пірс тут не стане.\nЙого ставлять на воді своєї країни, одним боком до берега.'
+          : `${name} тут не поставити.\nПотрібна вільна рівна земля своєї країни, поза ратушею, дорогами й будинками.`,
         true,
       );
       return;
@@ -3098,7 +3104,7 @@ export class GameUi {
       .then(
       () => {
         const cost = costOf(kind, w, h, material);
-        this.toast(`${name} позначено. Будівельники принесуть ${costText(cost)} і зведуть ${shop ? SHOP_NAMES[shop].it : 'її'}: ${BUILD_CELL} с на клітинку.${this.shortOf(hall, cost)}`, false, 5600);
+        this.toast(`${name} позначено.\nБудівельники принесуть ${costText(cost)} і зведуть ${shop ? SHOP_NAMES[shop].it : 'її'}: ${BUILD_CELL} с на клітинку.${this.shortOf(hall, cost)}`, false, 5600);
         this.needBuilders(hall);
       },
       (error) => {
@@ -3151,10 +3157,10 @@ export class GameUi {
       if (drag.erase) return;
       this.toast(
         sow
-          ? 'Засіяти можна лише оброблене поле цієї ферми: спершу робітники його обробляють.'
+          ? 'Засіяти можна лише оброблене поле цієї ферми.\nСпершу робітники його обробляють.'
           : this.game.fieldsReady
-            ? 'Поле можна позначити лише на вільній рівній землі своєї країни, поза дорогами, будинками й полями інших ферм.'
-            : `Поле можна позначити лише на вільній рівній землі поруч із фермою (до ${FIELD_REACH} клітинок від неї).`,
+            ? 'Поле тут не позначити.\nПотрібна вільна рівна земля своєї країни, поза дорогами, будинками й полями інших ферм.'
+            : `Поле тут не позначити.\nПотрібна вільна рівна земля поруч із фермою (до ${FIELD_REACH} клітинок від неї).`,
         true,
       );
       return;
@@ -3199,7 +3205,7 @@ export class GameUi {
     const growing = changed.some((i) => before?.[i] === FIELD_SOWN && (potato[i] === 1) !== this.sowPotato);
     const again = changed.some((i) => before?.[i] === FIELD_TO_SOW || before?.[i] === FIELD_SOWN);
     town.sowNext(changed, this.sowPotato);
-    if (growing) this.toast(`Там уже росте ${this.sowPotato ? 'пшениця' : 'картопля'}: щойно вона достигне й її зберуть, грядку засадять ${this.sowPotato ? 'картоплею' : 'пшеницею'}.`, false, 5000);
+    if (growing) this.toast(`Там уже росте ${this.sowPotato ? 'пшениця' : 'картопля'}.\nЩойно вона достигне й її зберуть, грядку засадять ${this.sowPotato ? 'картоплею' : 'пшеницею'}.`, false, 5000);
     return again;
   }
 
@@ -3248,7 +3254,7 @@ export class GameUi {
     if (!b) return;
     const changes = this.areaAfterDrag(hall, b, drag);
     if (!changes.size) {
-      if (!drag.erase) this.toast('Робоча зона може бути лише на вільній рівній землі своєї країни, поза дорогами, будинками й полями.', true);
+      if (!drag.erase) this.toast('Робочу зону тут не позначити.\nПотрібна вільна рівна земля своєї країни, поза дорогами, будинками й полями.', true);
       return;
     }
     this.game.saveWorkZone(hall, changes).then(
@@ -3411,7 +3417,7 @@ export class GameUi {
     this.game.changeOvens(hall, b, (ovens, floors) => (ovenProblem(b, ovens, oven.k, oven.side, floors) ? null : { ovens: [...ovens, oven] })).then(
       () => {
         const idle = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
-        this.toast(idle ? `${what.title} ${what.waits} на будівельників: дайте людям роботу «Будівництво» в ратуші.` : `Будівельники принесуть ${costText(fittingCost(b))} і складуть ${what.acc}.`, idle, 5000);
+        this.toast(idle ? `Немає будівельників: додайте їх у ратуші.\n${what.title} ${what.waits} на них. Дайте людям роботу «Будівництво».` : `Будівельники принесуть ${costText(fittingCost(b))} і складуть ${what.acc}.`, idle, 5000);
         this.view.refresh();
       },
       (error) => this.ovenFailed(error),
@@ -3489,7 +3495,7 @@ export class GameUi {
     const edit = feeders ? markFeeders(ground, rect, drag.erase) : drag.erase ? clearPasture(ground, rect) : markPasture(ground, rect, this.lookup.code, new Set(doorCells(layoutOf(ground.zones), door)));
     if (!edit.n) {
       if (edit.problem) this.toast(PASTURE_PROBLEMS[edit.problem], true, 5000);
-      else if (!drag.erase) this.toast(feeders ? 'Годівницю ставлять на клітинці пасовища цієї ферми.' : `Пасовище можна позначити всередині ферми або на вільній рівній землі, що торкається її стіни чи пасовища, поза дорогами й входами, до ${PASTURE_MOST} клітинок надворі.`, true, 5600);
+      else if (!drag.erase) this.toast(feeders ? 'Годівницю ставлять на клітинці пасовища цієї ферми.' : `Пасовище тут не позначити.\nЙого позначають всередині ферми або на вільній рівній землі, що торкається її стіни чи пасовища, поза дорогами й входами, до ${PASTURE_MOST} клітинок надворі.`, true, 5600);
       return;
     }
     if (edit.doom.length && !this.game.unbuildReady) {
@@ -3615,7 +3621,7 @@ export class GameUi {
     const fx = wrapDx(p.x - (hall.col + b.dc));
     const fy = p.y - (hall.row + b.dr);
     if (fx < -0.6 || fy < -0.6 || fx > b.w + 0.6 || fy > b.h + 0.6) {
-      this.toast(`Натисніть на клітинку ${WORK_OF[b.kind] ?? 'будівлі'} біля стіни, де буде вхід, або між двома клітинками.`, true);
+      this.toast(`Натисніть на клітинку біля стіни, де буде вхід.\nМожна на клітинку ${WORK_OF[b.kind] ?? 'будівлі'} або між двома клітинками.`, true);
       return;
     }
     const door = doorNear(b.w, b.h, fx, fy);
@@ -4615,7 +4621,7 @@ export class GameUi {
           () => {
             shown.count?.delete(arg);
             const short = this.haveOf()(offer.wk) < offer.wn;
-            this.toast(short ? `Домовляємось. Бракує оплати: транспортувальники підуть, щойно у вас буде ${itemsText(offer.wk, offer.wn)}.` : 'Домовляємось: транспортувальники понесуть оплату й заберуть товар.', short, 5000);
+            this.toast(short ? `Домовляємось. Бракує оплати.\nТранспортувальники підуть, щойно у вас буде ${itemsText(offer.wk, offer.wn)}.` : 'Домовляємось.\nТранспортувальники понесуть оплату й заберуть товар.', short, 5000);
             this.showPlace();
           },
           (error) => this.tradeFailed(error),
@@ -4985,7 +4991,7 @@ export class GameUi {
     this.markRaze(hall, b.cells, true, () => {
       this.closePlace();
       if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] > 0) this.toast('Будівельники знесуть будівлю. Передумали? Відкрийте її й натисніть «Не зносити».', false, 5000);
-      else this.toast('Позначено, але будівельників немає: дайте людям роботу «Будівництво» в ратуші, і вони знесуть.', true, 5600);
+      else this.toast('Немає будівельників: додайте їх у ратуші.\nБудівлю позначено. Дайте людям роботу «Будівництво», і вони її знесуть.', true, 5600);
     });
   }
 
@@ -5236,7 +5242,7 @@ export class GameUi {
       const next = Math.max(0, Math.min(this.game.mostStaff, want + (act === 'slot-more' ? 1 : -1)));
       if (next === want) return;
       if (act === 'slot-more' && this.spareWorkers(hall) <= 0) {
-        this.toast('Вільних робітників немає: дайте людям роботу «Робітники» в ратуші. Ячейка чекатиме на робітника.', false, 5000);
+        this.toast('Немає вільних робітників: додайте їх у ратуші.\nДайте людям роботу «Робітники». Ячейка чекатиме на робітника.', false, 5000);
       }
       this.game
         .setStaff(hall, b.anchor, next)
@@ -5850,23 +5856,18 @@ export class GameUi {
     document.body.classList.toggle('has-banner', text !== '');
   }
 
-  /** Up to the line break it is the short hint, all a phone shows until the banner is tapped; the rest follows it. A new tool folds it again. */
+  /** Shows a hint, or hides the banner when there is none. A new tool folds it again. */
   private showBanner(text: string): void {
     if (this.bannerMode !== this.zoneMode) this.openBanner(false);
     this.bannerMode = this.zoneMode;
     this.banner.hidden = text === '';
     if (text === this.bannerText) return;
     this.bannerText = text;
-    const [brief, ...rest] = text.replace('\n ', '\n').split('\n');
-    this.bannerBrief.textContent = brief;
-    this.bannerRest.textContent = rest.length ? ` ${rest.join(' ')}` : '';
-    this.banner.classList.toggle('foldable', rest.length > 0);
+    fillNote(this.banner, text);
   }
 
   private openBanner(open: boolean): void {
-    this.banner.classList.toggle('open', open);
-    this.bannerMore.setAttribute('aria-expanded', String(open));
-    this.bannerMore.setAttribute('aria-label', open ? 'Згорнути підказку' : 'Уся підказка');
+    openNote(this.banner, open);
   }
 
   // Town hall window
@@ -6561,7 +6562,7 @@ export class GameUi {
       .saveJobs(jobs)
       .catch((error) => {
         console.error(error);
-        this.toast('Сервер не зберіг розподіл людей: перевірте правило countries/$uid/jobs/steward у Firebase.', true);
+        this.toast('Сервер не зберіг розподіл людей.\nПеревірте правило countries/$uid/jobs/steward у Firebase.', true);
       })
       .finally(() => {
         if (this.pendingJobs === jobs) {
@@ -6795,7 +6796,7 @@ export class GameUi {
       const downKind = src.kind === 'farm' ? 'mill' : src.kind === 'mill' ? 'bakery' : null;
       const storeId = i >= 0 ? ids[i] : 0;
       if (storeId > 0 && this.game.tradeOf(hall)?.has(storeId)) {
-        this.toast('До складу торгівлі не прив\'язують: на ньому лише те, що ви продаєте.', true);
+        this.toast('До складу торгівлі не прив\'язують.\nНа ньому лише те, що ви продаєте.', true);
         return;
       }
       if (storeId > 0) {
@@ -6882,7 +6883,7 @@ export class GameUi {
       if (k < 0 && i >= 0 && (isField(grid[i]) || isPasture(grid[i]))) k = farmOf(layout, i, this.game.storesOf(hall)?.fields);
       const b = k >= 0 ? layout.buildings[k] : null;
       if (!b || !isWorkplace(b.kind) || b.planned) {
-        this.toast('Натисніть на робочу будівлю на мапі (ферму, лісопилку, млин, пекарню чи рибацький пірс).');
+        this.toast('Натисніть на робочу будівлю на мапі.\nЦе ферма, лісопилка, млин, пекарня чи рибацький пірс.');
         return;
       }
       const name = BUILDING_LABELS[b.kind];
@@ -7287,7 +7288,7 @@ export class GameUi {
       if (!this.cutscene) this.cutBox.hidden = true;
     }, 450);
     if (document.activeElement === this.cutSkip) this.cutSkip.blur();
-    this.toast(`Країну «${cut.name}»${cut.city ? ` і місто «${cut.city}»` : ''} засновано! Натисніть на ратушу й дайте людям роботу.`, false, 6500);
+    this.toast(`Країну «${cut.name}»${cut.city ? ` і місто «${cut.city}»` : ''} засновано!\nНатисніть на ратушу й дайте людям роботу.`, false, 6500);
     this.updateBanner();
     this.view.refresh();
   }
@@ -7606,18 +7607,36 @@ export class GameUi {
 
   private toast(text: string, error = false, ms = TOAST_MS): void {
     const box = this.toastBox;
-    box.textContent = text;
+    fillNote(box, text);
+    openNote(box, false);
     box.classList.toggle('error', error);
     box.hidden = false;
     clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => {
-      box.hidden = true;
-      if (this.refused) {
-        this.refused = null;
-        this.view.refresh();
-      }
-    }, ms);
+    this.toastTimer = window.setTimeout(() => this.hideToast(), ms);
   }
+
+  private hideToast(): void {
+    clearTimeout(this.toastTimer);
+    this.toastBox.hidden = true;
+    if (!this.refused) return;
+    this.refused = null;
+    this.view.refresh();
+  }
+}
+
+/** Puts a hint or a message in its box: its short part, and the rest, which a phone shows at a tap (see foldText). */
+function fillNote(box: HTMLElement, text: string): void {
+  const [brief, rest] = foldText(text);
+  box.querySelector('.note-brief')!.textContent = brief;
+  box.querySelector('.note-rest')!.textContent = rest && ` ${rest}`;
+  box.classList.toggle('foldable', rest !== '');
+}
+
+function openNote(box: HTMLElement, open: boolean): void {
+  box.classList.toggle('open', open);
+  const more = box.querySelector('.note-more')!;
+  more.setAttribute('aria-expanded', String(open));
+  more.setAttribute('aria-label', open ? 'Згорнути' : 'Показати все');
 }
 
 /** Ukrainian word for tufts of wild wheat after a number. */
@@ -7731,12 +7750,12 @@ function buildingsWord(n: number): string {
 
 
 /** Laid road was marked for builders to take up. */
-const TAKING_UP = `Будівельники розберуть дорогу: ${UNBUILD_ROAD} с на клітинку. Проведіть дорогу по ній ще раз, щоб скасувати.`;
+const TAKING_UP = `Будівельники розберуть дорогу.\n${UNBUILD_ROAD} с на клітинку. Проведіть дорогу по ній ще раз, щоб скасувати.`;
 /** Where road may go, for a drag that marked none. */
 const ROAD_WHERE =
-  'Дорогу прокладають по суші: у своїй країні поза ратушею й будинками, а за кордоном будь-куди від своєї землі чи дороги, оминаючи воду й інші країни.';
+  'Тут дорогу не прокласти.\nЇї ведуть по суші: у своїй країні поза ратушею й будинками, а за кордоном будь-куди від своєї землі чи дороги, оминаючи воду й інші країни.';
 /** For a drag whose cells past the border all could not take road. */
-const ROAD_REFUSED = 'Тут дорогу не прокласти: вода, чужа країна, мапа ще довантажується або шлях не з’єднаний з вашою землею чи дорогою.';
+const ROAD_REFUSED = 'Тут дорогу не прокласти.\nЗаважає вода, чужа країна, мапа ще довантажується або шлях не з’єднаний з вашою землею чи дорогою.';
 
 function cellsWord(n: number): string {
   const d = n % 10;
