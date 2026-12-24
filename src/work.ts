@@ -10,6 +10,8 @@ export const TRANSPORT = 1;
 export const BUILDING = 2;
 export const WORKERS = 3;
 export const STEWARD = 4;
+/** How the boss of a working building is shown (one of its workers, see market.ts): not a job of its own. */
+export const BOSS = 5;
 
 /** How many people the player has put to each job (the rest are unemployed). */
 export interface Jobs {

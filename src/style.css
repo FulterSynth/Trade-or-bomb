@@ -1860,6 +1860,10 @@ div.post.post-note:hover {
   background: var(--job);
 }
 
+.post-dot.filled.boss {
+  background: linear-gradient(135deg, #7b4fc9 50%, #8a5a3c 50%);
+}
+
 .post-dot.waiting {
   border-style: solid;
   border-color: #d9661a;
@@ -1999,10 +2003,10 @@ div.post.post-note:hover {
 
 .steward-card {
   display: grid;
-  grid-template-columns: 34px 1fr auto;
+  grid-template-columns: 1fr auto;
   align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 14px;
+  padding: 12px 16px 12px 14px;
   border-radius: 18px;
   background: var(--ui-chip);
 }
@@ -2042,18 +2046,6 @@ div.post.post-note:hover {
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.35;
-}
-
-.steward-toggle {
-  padding: 9px 14px;
-  font-size: 13.5px;
-  white-space: nowrap;
-}
-
-.steward-toggle.active {
-  background: #7b4fc9;
-  color: #ffffff;
-  border-color: transparent;
 }
 
 .away-card .sheet-actions {
@@ -2411,6 +2403,28 @@ button.place-row.fold-row:focus-visible {
   background: var(--job);
   color: #ffffff;
   box-shadow: 0 0 0 2.5px #ffffff, 0 2px 0 2.5px rgba(0, 0, 0, 0.12);
+}
+
+/* A building's boss: a worker, half brown and half purple across. */
+.slot.boss,
+.slot.boss.waiting {
+  border-color: #7b4fc9 #8a5a3c #8a5a3c #7b4fc9;
+  color: #7b4fc9;
+}
+
+.slot.boss.filled {
+  background: linear-gradient(135deg, #7b4fc9 50%, #8a5a3c 50%);
+  color: #ffffff;
+}
+
+.slots-top {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 14px;
+}
+
+.slots-boss .slots {
+  justify-content: center;
 }
 
 .slot.waiting {
@@ -3353,10 +3367,6 @@ button.plan-period:focus-visible {
 .market-ask b {
   color: var(--ui-text);
   font-weight: 800;
-}
-
-.steward-toggle.boss-put {
-  background: #ffffff;
 }
 
 .plan-name small {

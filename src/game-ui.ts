@@ -29,7 +29,6 @@ import {
   population,
   type Post,
   Sim,
-  STEWARD,
   stewardCount,
   type Town,
   type TownData,
@@ -661,6 +660,9 @@ const TRUCK_ICON =
 
 /** A worker. */
 const SLOT_PERSON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="12" cy="7.5" r="3.6"/><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z"/></svg>';
+/** The town hall's steward. */
+const CROWN_ICON =
+  '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l1.5-9 4.5 4 2-6 2 6 4.5-4L20 17z"/><path d="M5 20h14"/></svg>';
 const SLOT_PLUS =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
@@ -849,7 +851,6 @@ export class GameUi {
   private readonly awayBody = byId('away-report-body');
   private readonly hallSteward = byId('hall-steward');
   private readonly hallStewardBadge = byId('hall-steward-badge');
-  private readonly hallStewardNote = byId('hall-steward-note');
   private readonly hallStewardToggle = byId<HTMLButtonElement>('hall-steward-toggle');
   /** Roofs on (the usual), or off to see who is inside the buildings. */
   private roofs = readRoofs();
@@ -3788,7 +3789,6 @@ export class GameUi {
     const market = mine ? this.marketRows(hall, b, town, grid) : '';
     if (goods || plan || market) rows.unshift(`<div class="store-head">${goods}${market}${plan}</div>`);
     rows.push(this.slotsRow(hall, b, town, mine));
-    if (mine) rows.push(...this.bossRow(hall, b, town));
     for (const [color, icon, text] of alerts)
       rows.push(`<div class="place-row alert"><span class="job-icon" style="--job:${color}" aria-hidden="true">${icon}</span><div class="place-text"><span>${text}</span></div></div>`);
     rows.push(...herd);
@@ -3912,10 +3912,15 @@ export class GameUi {
         (max && !alone ? this.chainRows(hall, town, kind, max, made, week) : '')
       );
     });
+    // With a boss: what the player's own numbers are to them.
+    const way =
+      mine && plan?.boss
+        ? `<button type="button" class="boss-way" data-act="boss-way" title="Натисніть, щоб змінити">${alone ? 'План ставить лише начальник' : 'Ваше число в плані є межею'}<span aria-hidden="true">⇄</span></button>`
+        : '';
     return (
       `<div class="head-part plan"><div class="plan-head">${mine ? `<button type="button" class="plan-period" data-act="plan-period" title="${title}">${name}<span aria-hidden="true">⇄</span></button>` : `<span class="plan-period">${name}</span>`}` +
       `<button type="button" class="head-fold" data-act="fold-plan" aria-expanded="${!this.headFolds.plan}" aria-label="План: ${this.headFolds.plan ? 'розкрити' : 'скрити'}"><span class="plan-left">ще ${left}</span>${FOLD_ICON}</button></div>` +
-      `${this.headFolds.plan ? '' : rows.join('')}</div>`
+      `${this.headFolds.plan ? '' : rows.join('') + way}</div>`
     );
   }
 
@@ -3956,32 +3961,12 @@ export class GameUi {
     );
   }
 
-  /** A working building's boss: how it stands with them, and the buttons to appoint or dismiss them and say what the player's own numbers are to them. */
-  private bossRow(hall: Hall, b: Building, town: Town | null): string[] {
-    if (!this.game.plansReady) return [];
-    const way = this.game.plansOf(hall)?.plans.get(b.anchor)?.boss;
-    const boss = town?.bossAt(b.anchor) ?? null;
-    const task = town?.marketNow?.tasks.get(b.anchor);
-    const says: string[] = [];
-    if (!way) says.push('Начальником стане найстарший робітник. Він працює далі, а ще стежить за попитом, ставить план і наймає безробітних.');
-    else if (!boss || !task) says.push('Придивляється до попиту.');
-    else {
-      if (!boss.seated) says.push('Начальником нема кому стати: немає ні робітників, ні безробітних.');
-      else if (task.unbuilt) says.push(b.kind === 'mill' ? 'Є попит, але без жорен працювати не можна.' : 'Є попит, але без печі працювати не можна.');
-      else if (task.lacks) says.push(`Є попит, але немає сировини: ${ITEM_TITLES[task.lacks].toLowerCase()}.`);
-      else if (task.total) says.push(`Треба ще зробити: ${task.total}.`);
-      else says.push('Попит закрито, більше поки не роблять.');
-      if (boss.hired) says.push(`Найнято безробітних: ${boss.hired}.`);
-      if (boss.seated && boss.missing) says.push(`Треба ще людей: ${boss.missing}, але безробітних немає.`);
-    }
-    const limit = way
-      ? `<button type="button" class="boss-way" data-act="boss-way" title="Натисніть, щоб змінити">${way === ALONE ? 'План ставить лише начальник' : 'Ваше число в плані є межею'}<span aria-hidden="true">⇄</span></button>`
-      : '';
-    return [
-      `<div class="steward-card${way ? ' active' : ''}"><span class="job-icon" style="--job:${JOB_COLORS[STEWARD]}" aria-hidden="true">${BOSS_ICON}</span>` +
-        `<div class="steward-text"><div class="steward-head"><strong>Начальник</strong></div><p class="steward-note">${says.join(' ')}</p>${limit}</div>` +
-        `<button type="button" class="button secondary steward-toggle ${way ? 'active' : 'boss-put'}" data-act="${way ? 'boss-off' : 'boss-put'}">${way ? 'Зняти' : 'Призначити'}</button></div>`,
-    ];
+  /** What keeps a working building's boss from their work, for the card of its workers; nothing while all is well. */
+  private bossNote(b: Building, town: Town | null): string {
+    const boss = town?.bossAt(b.anchor);
+    if (!boss || !town?.marketNow) return '';
+    if (!boss.seated) return 'Начальником нема кому стати: немає ні робітників, ні безробітних.';
+    return boss.missing ? `Начальнику треба ще людей: ${boss.missing}, але безробітних немає.` : '';
   }
 
   private bossAction(hall: Hall, b: Building, act: string): void {
@@ -4933,34 +4918,48 @@ export class GameUi {
    * one, a waiting one where a worker is wanted but none is free, and "+" in
    * the empty ones. There is always an empty one more, so any number fit. The
    * owner taps "+" to want one more worker, and a taken cell to want one fewer.
+   * To the right is a cell of its boss, taken on and dismissed the same way.
    */
   private slotsRow(hall: Hall, b: Building, town: Town | null, mine: boolean): string {
     const want = this.wantedAt(hall, b);
-    const working = Math.min(want, Math.max(0, (town?.workersAt(b.anchor) ?? 0) - (town?.bossAt(b.anchor)?.hired ?? 0)));
+    const boss = town?.bossAt(b.anchor) ?? null;
+    const hired = boss?.hired ?? 0;
+    const working = Math.min(want, Math.max(0, (town?.workersAt(b.anchor) ?? 0) - hired));
     const spare = this.spareWorkers(hall);
     const free = Math.max(0, spare);
-    const hired = town?.bossAt(b.anchor)?.hired ?? 0;
+    // The boss is one of them, shown in their own cell: one of the player's workers if there is any, or else of those the boss took on.
+    const own = boss?.seated && want > 0 && (working > 0 || !hired) ? 1 : 0;
+    const others = boss?.seated && !own ? hired - 1 : hired;
+    const cell = (state: string, look: string, act: string, says: string, icon: string) =>
+      `<button type="button" class="slot ${state}${look}" style="--job:${JOB_COLORS[WORKERS]}" data-act="${act}" aria-label="${says}"${mine && act ? '' : ' disabled'}>${icon}</button>`;
     let slots = '';
-    for (let k = 0; k < Math.min(this.game.mostStaff, Math.max(SLOTS, want + 1)); k++) {
-      const state = k < working ? 'filled' : k < want ? 'waiting' : 'empty';
-      const what = state === 'filled' ? 'працює робітник' : state === 'waiting' ? 'чекає на робітника' : 'порожня';
-      const how = mine ? (k < want ? ', натисніть, щоб звільнити' : ', натисніть, щоб поставити робітника') : '';
-      slots +=
-        `<button type="button" class="slot ${state}" style="--job:${JOB_COLORS[WORKERS]}" data-act="${k < want ? 'slot-less' : 'slot-more'}"` +
-        ` aria-label="Ячейка ${k + 1}: ${what}${how}"${mine ? '' : ' disabled'}>${state === 'empty' ? SLOT_PLUS : SLOT_PERSON}</button>`;
+    for (let k = 0; k < want - own; k++) {
+      const here = k < working - own;
+      slots += cell(here ? 'filled' : 'waiting', '', 'slot-less', `Ячейка ${k + 1}: ${here ? 'працює робітник' : 'чекає на робітника'}${mine ? ', натисніть, щоб звільнити' : ''}`, SLOT_PERSON);
     }
-    // Those the boss took on, after the player's own.
-    for (let k = 0; k < hired; k++) slots += `<span class="slot filled" style="--job:${JOB_COLORS[STEWARD]}" role="img" aria-label="Найнятий начальником">${SLOT_PERSON}</span>`;
-    let note: string;
-    if (want === 0 && hired) note = 'Усіх тут найняв начальник.';
-    else if (want === 0) note = mine ? `Натисніть «+», щоб поставити робітника. Вільних робітників: ${free}.` : 'Робітників немає.';
+    // Those the boss took on, after the player's own: theirs to let go.
+    for (let k = 0; k < others; k++) slots += cell('filled', '', '', 'Робітник, найнятий начальником', SLOT_PERSON);
+    for (let k = want - own; k < Math.min(this.game.mostStaff - own, Math.max(SLOTS, want - own + 1)); k++)
+      slots += cell('empty', '', 'slot-more', `Ячейка ${k + 1}: порожня${mine ? ', натисніть, щоб поставити робітника' : ''}`, SLOT_PLUS);
+    const notes: string[] = [];
+    if (want === 0 && !hired) notes.push(mine ? `Вільних робітників: ${free}.` : 'Робітників немає.');
     else if (working < want)
-      note = spare >= 0 || !mine ? `Працює ${working} з ${want}. Робітник іде.` : `Працює ${working} з ${want}. Вільних робітників не вистачає: дайте людям роботу «Робітники» в ратуші.`;
-    else note = `Працює ${working} з ${want}.${mine ? ` Вільних робітників: ${free}.` : ''}`;
-    if (want > 0 && this.nightIn(hall)) note += ` Зараз ніч: люди сплять до ${RISE_HOUR}:00.`;
+      notes.push(spare >= 0 || !mine ? `Працює ${working} з ${want}. Робітник іде.` : `Працює ${working} з ${want}. Вільних робітників не вистачає: дайте людям роботу «Робітники» в ратуші.`);
+    else if (mine) notes.push(`Вільних робітників: ${free}.`);
+    if ((want > 0 || hired) && this.nightIn(hall)) notes.push(`Зараз ніч: люди сплять до ${RISE_HOUR}:00.`);
+    let corner = '';
+    let under = '';
+    if (mine && this.game.plansReady) {
+      const way = this.game.plansOf(hall)?.plans.get(b.anchor)?.boss;
+      const state = !way ? 'empty' : boss?.seated ? 'filled' : 'waiting';
+      const says = !way ? 'Начальника немає, натисніть, щоб поставити найстаршого робітника' : `${boss?.seated ? 'Начальник: найстарший робітник, працює і керує' : 'Чекає на начальника'}, натисніть, щоб зняти`;
+      corner = `<div class="slots-boss"><strong>Начальник</strong><div class="slots">${cell(state, ' boss', way ? 'boss-off' : 'boss-put', says, way ? BOSS_ICON : SLOT_PLUS)}</div></div>`;
+      const note = this.bossNote(b, town);
+      if (note) under = `<span>${note}</span>`;
+    }
     return (
-      '<div class="place-row slots-row"><div class="place-text"><strong>Робітники</strong>' +
-      `<div class="slots" role="group" aria-label="Ячейки робітників">${slots}</div><span>${note}</span></div></div>`
+      '<div class="place-row slots-row"><div class="place-text"><div class="slots-top"><div><strong>Робітники</strong>' +
+      `<div class="slots" role="group" aria-label="Ячейки робітників">${slots}</div></div>${corner}</div>${notes.length ? `<span>${notes.join(' ')}</span>` : ''}${under}</div></div>`
     );
   }
 
@@ -5165,6 +5164,7 @@ export class GameUi {
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
     if (act === 'boss-put' || act === 'boss-off' || act === 'boss-way') {
+      if (act === 'boss-put') this.toast('Начальником стає найстарший робітник.\nВін працює далі, а ще ставить план за попитом і наймає безробітних.', false, 6000);
       this.bossAction(hall, b, act);
       return;
     }
@@ -6119,14 +6119,13 @@ export class GameUi {
     const appointed = steward > 0;
     this.hallSteward.classList.toggle('active', appointed);
     this.hallStewardBadge.hidden = !appointed;
-    this.hallStewardToggle.classList.toggle('active', appointed);
+    this.hallStewardToggle.classList.toggle('filled', appointed);
+    this.hallStewardToggle.classList.toggle('empty', !appointed);
     this.hallStewardToggle.setAttribute('aria-pressed', String(appointed));
-    this.hallStewardToggle.textContent = appointed ? 'Зняти' : 'Призначити';
-    this.hallStewardToggle.hidden = !mine;
+    put(this.hallStewardToggle, appointed ? CROWN_ICON : SLOT_PLUS);
+    this.hallStewardToggle.setAttribute('aria-label', !mine ? 'Керівник' : appointed ? 'Керівник у ратуші, натисніть, щоб зняти' : 'Керівника немає, натисніть, щоб поставити');
+    this.hallStewardToggle.hidden = !mine && !appointed;
     this.hallStewardToggle.disabled = !mine || (!appointed && adults < 1);
-    this.hallStewardNote.textContent = appointed
-      ? '1 дорослий сидить у ратуші й в офлайні сам розподіляє решту людей за потребами (їжа → склади → будова → видобуток). Коли ви повертаєтеся, ваші ручні повзунки лишаються як були.'
-      : 'Займає 1 дорослого в ратуші. В офлайні він сам перерозподіляє професії й робочі місця, щоб місто не голодувало й не простоювало, не змінюючи ваших ручних налаштувань.';
   }
 
   /**
@@ -6146,8 +6145,8 @@ export class GameUi {
       const shop = isWorkshop(post.kind) ? post.kind : null;
       const name = `${BUILDING_LABELS[post.kind]} ${n}`;
       let dots = '';
-      // A dot a worker, as far as they fit.
-      for (let k = 0; k < Math.min(6, Math.max(post.want, post.workers)); k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : 'waiting'}"></span>`;
+      // A dot a worker, as far as they fit, the boss first.
+      for (let k = 0; k < Math.min(6, Math.max(post.want, post.workers)); k++) dots += `<span class="post-dot ${k < post.workers ? 'filled' : 'waiting'}${k === 0 && post.boss && post.workers ? ' boss' : ''}"></span>`;
       const full = town?.yardFull(post.anchor);
       const b0 = this.buildingOf(hall, post.anchor);
       const b = needsOven(post.kind) ? b0 : null;

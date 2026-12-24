@@ -1,3 +1,4 @@
+import { BOSS, STEWARD } from './work';
 import { drawFloors, EARTH, type FloorSpot } from './animal-art';
 import { drawOvens, type OvenSpot } from './oven-art';
 import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, TABLE_RADIUS, WALL_THICK, workBox } from './buildings';
@@ -3545,8 +3546,10 @@ function drawLinks(ctx: CanvasRenderingContext2D, cells: { x: number; y: number;
   }
 }
 
-/** Colours of people by job (unemployed, transport, building, workers, steward); the town hall window uses the same. */
-export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9'] as const;
+/** Colours of people by job (unemployed, transport, building, workers, steward, and the boss of a working building: a worker, half of them in BOSS_COLOR); the town hall window uses the same. */
+export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9', '#8a5a3c'] as const;
+/** The upper left half of a building's boss, over the brown of a worker. */
+const BOSS_COLOR = JOB_COLORS[STEWARD];
 
 /** A person on screen (device pixels), with what they are doing. */
 export interface PersonSpot {
@@ -3585,6 +3588,9 @@ const BONE = '#f6f7f8';
 const PALE_STEPS = 8;
 /** Body colours by job, then by shade of white. */
 const PALE_BODIES = JOB_COLORS.map((color) => Array.from({ length: PALE_STEPS }, (_, k) => (k ? mixColor(color, BONE, k / (PALE_STEPS - 1)) : color)));
+const PALE_BOSSES = Array.from({ length: PALE_STEPS }, (_, k) => mixColor(BOSS_COLOR, BONE, k / (PALE_STEPS - 1)));
+/** The shade of white (a step of PALE_STEPS) someone is drawn in. */
+const shadeOf = (pale: number) => Math.min(PALE_STEPS - 1, Math.max(0, Math.round(pale * (PALE_STEPS - 1))));
 /** How many steps of hunger a ring is drawn in: whole when full, then broken more and more. */
 const HUNGER_STEPS = 6;
 /** Dashes round a ring when hungry. */
@@ -3631,7 +3637,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     shadows.moveTo(p.x + sr, p.y + 0.35 * s);
     shadows.arc(p.x, p.y + 0.35 * s, sr, 0, Math.PI * 2);
     const job = byJob[p.job] ? p.job : 0;
-    const shade = Math.min(PALE_STEPS - 1, Math.max(0, Math.round(p.pale * (PALE_STEPS - 1))));
+    const shade = shadeOf(p.pale);
     shades.add(job * PALE_STEPS + shade);
     const dots = byJob[job][shade];
     dots.moveTo(p.x + s, y);
@@ -3662,7 +3668,20 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     ctx.fillStyle = PALE_BODIES[job][shade];
     ctx.fill(dots);
   }
+  for (const p of people) {
+    if (p.job !== BOSS) continue;
+    const s = r * p.size;
+    drawBossHalf(ctx, p.x, p.y - liftOf(p, s, time), s, p.pale);
+  }
   drawLoads(ctx, people, r, time);
+}
+
+/** The half of a building's boss above the diagonal, over a body of radius `s` at (x, y). */
+export function drawBossHalf(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, pale: number): void {
+  ctx.fillStyle = PALE_BOSSES[shadeOf(pale)];
+  ctx.beginPath();
+  ctx.arc(x, y, s, 0.75 * Math.PI, 1.75 * Math.PI);
+  ctx.fill();
 }
 
 /** The shade people cast on the ground, and how far across it is, `s` their radius and `lift` how far off it they are (see liftOf); it lies 0.35 of `s` to the south. */
@@ -3671,7 +3690,7 @@ export const personShade = (s: number, lift: number) => s * (1.15 - 0.12 * (lift
 
 /** How someone looks: the colours of their body and of the ring round it, and that ring's dashes and gaps when hungry (0 and 0: whole), `r` as in drawPeople. */
 export function personLook(p: Pick<PersonSpot, 'job' | 'pale' | 'hunger'>, r: number): { body: string; ring: string; dash: number; gap: number } {
-  const shade = Math.min(PALE_STEPS - 1, Math.max(0, Math.round(p.pale * (PALE_STEPS - 1))));
+  const shade = shadeOf(p.pale);
   return { body: (PALE_BODIES[p.job] ?? PALE_BODIES[0])[shade], ring: PALE_RINGS[shade], ...ringDashes(hungerStep(p.hunger), r) };
 }
 
