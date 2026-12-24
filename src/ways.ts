@@ -17,7 +17,7 @@ import { ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 // Stored per hall and chunk of the map (ways/<uid>/<hall key>/<cx>_<cy>, the
 // chunks WAY_CHUNK cells across that claims are made in too), a character a
 // cell, row by row from the chunk's north-west corner: '0' nothing, '1' to
-// '5' planned road with 0 to 4 trees still standing on it, '6' road, '7'
+// '5' planned road with 0 to 4 trees and boulders still to clear off it (see wayLoad), '6' road, '7'
 // road marked to take up (it stands, and is walked, till builders have).
 
 /** How far past their border people walk off the road, in cells. */
@@ -29,14 +29,14 @@ export const WAY_CELLS = WAY_SIDE * WAY_SIDE;
 /** People walk off the road within this squared distance of the hall's middle cell: up to WALK_BEYOND cells past the border. */
 export const WAY_R2 = Math.floor((Math.sqrt(TERRITORY_R2) + WALK_BEYOND) ** 2);
 
-/** Planned road with no tree left standing on it; WAY_PLAN + k: k trees still to fell. */
+/** Planned road with nothing left standing on it; WAY_PLAN + k: k trees and boulders still to clear. */
 export const WAY_PLAN = 1;
 /** Road, trodden. */
 export const WAY_ROAD = 6;
 /** Road marked to take up: road still, until builders have taken it apart. */
 export const WAY_DOOMED = 7;
-/** Most trees a cell grows (see trees.ts). */
-const MAX_TREES = WAY_ROAD - 1 - WAY_PLAN;
+/** Most trees and boulders a cell of planned road counts. */
+export const MAX_LEFT = WAY_ROAD - 1 - WAY_PLAN;
 
 /** Index of the cell (dc, dr) in the bigger square; -1 outside it. */
 export const wayIndex = (dc: number, dr: number) => (Math.abs(dc) > WAY_R || Math.abs(dr) > WAY_R ? -1 : (dr + WAY_R) * WAY_SIDE + dc + WAY_R);
@@ -79,12 +79,24 @@ export const isWayPlan = (v: number) => v >= WAY_PLAN && v < WAY_ROAD;
 export const isWayRoad = (v: number) => v === WAY_ROAD || v === WAY_DOOMED;
 /** Work for builders on a cell: road to lay, or to take up. */
 export const isWayWork = (v: number) => isWayPlan(v) || v === WAY_DOOMED;
-/** The trees still standing on planned road (none on road). */
-export const wayTrees = (v: number) => (isWayPlan(v) ? v - WAY_PLAN : 0);
-/** One more tree felled on planned road. */
-export const wayFell = (v: number) => (isWayPlan(v) && v > WAY_PLAN ? v - 1 : v);
-/** Road planned on a cell with `trees` growing there. */
-export const wayPlanned = (trees: number) => WAY_PLAN + Math.max(0, Math.min(MAX_TREES, Math.floor(trees)));
+/** The trees and boulders still to clear off planned road (none on road). */
+export const wayLeft = (v: number) => (isWayPlan(v) ? v - WAY_PLAN : 0);
+/**
+ * What of it is trees and what boulders, by how many the land has there
+ * (less those gathered before the road was planned): trees are felled first,
+ * so the last ones left are the boulders. A few cells have one more than is
+ * counted: with none cleared yet, it is there too.
+ */
+export function wayLoad(v: number, grown: number, rocks: number): { trees: number; rocks: number } {
+  let left = wayLeft(v);
+  if (left === MAX_LEFT) left = Math.max(left, grown + rocks);
+  const stones = Math.min(left, rocks);
+  return { trees: left - stones, rocks: stones };
+}
+/** One more tree felled or boulder mined on planned road. */
+export const wayClear = (v: number) => (isWayPlan(v) && v > WAY_PLAN ? v - 1 : v);
+/** Road planned on a cell with `things` (trees and boulders) to clear there. */
+export const wayPlanned = (things: number) => WAY_PLAN + Math.max(0, Math.min(MAX_LEFT, Math.floor(things)));
 
 /** The map's chunks road is stored by: cells across, cells in one. */
 export const WAY_CHUNK = 36;
@@ -202,9 +214,9 @@ export interface WayEdit {
  * on the cells past the border that are land (`code`), not in another
  * country (`foreign`) and joined to the country, either by lying where its
  * people walk off the road or by touching (side by side) road of its own or
- * such a cell, through other cells of the drag too; each with the trees
- * growing there (`trees`, below 0 while the land there is unknown, which
- * takes no road yet) still to fell. Road of another country's that its
+ * such a cell, through other cells of the drag too; each with the trees and
+ * boulders there (`things`, below 0 while the land there is unknown, which
+ * takes no road yet) still to clear. Road of another country's that its
  * people walk along (`shared`) joins it on too. With `erase`, road there is cleared
  * instead: planned road at once, laid road too unless `takeUp`, which marks it
  * for builders to take up; drawn over again, marked road stays. `refused`
@@ -216,7 +228,7 @@ export function applyWays(
   cells: readonly { col: number; row: number }[],
   erase: boolean,
   code: (col: number, row: number) => number,
-  trees: (col: number, row: number) => number,
+  things: (col: number, row: number) => number,
   foreign: (col: number, row: number) => boolean,
   shared: (col: number, row: number) => boolean = () => false,
   takeUp = false,
@@ -255,7 +267,7 @@ export function applyWays(
   } else {
     // The cells that may take road, and from those already joined on, the rest that join on through them.
     const key = (col: number, row: number) => row * GRID_COLS + wrap(col);
-    const open = new Map<number, { col: number; row: number; trees: number }>();
+    const open = new Map<number, { col: number; row: number; things: number }>();
     const seen = new Set<number>();
     for (const { col, row } of cells) {
       if (past(col, row) && wayAtCell(out, col, row) === WAY_DOOMED) write(col, row, WAY_ROAD);
@@ -264,18 +276,18 @@ export function applyWays(
       const k = key(col, row);
       if (seen.has(k)) continue;
       seen.add(k);
-      const n = trees(col, row);
+      const n = things(col, row);
       if (n < 0 || code(col, row) === 0 || foreign(col, row)) {
         refused++;
         continue;
       }
-      open.set(k, { col: wrap(col), row, trees: n });
+      open.set(k, { col: wrap(col), row, things: n });
     }
     const joined = (col: number, row: number) => {
       const [dc, dr] = rel(col, row);
       return dc * dc + dr * dr <= WAY_R2 || wayAtCell(chunks, col, row) > 0 || shared(col, row);
     };
-    const queue: { col: number; row: number; trees: number }[] = [];
+    const queue: { col: number; row: number; things: number }[] = [];
     for (const cell of open.values()) {
       const { col, row } = cell;
       if (joined(col, row) || joined(col + 1, row) || joined(col - 1, row) || joined(col, row + 1) || joined(col, row - 1)) queue.push(cell);
@@ -283,8 +295,8 @@ export function applyWays(
     const taken = new Set<number>();
     for (const cell of queue) taken.add(key(cell.col, cell.row));
     while (queue.length) {
-      const { col, row, trees } = queue.pop()!;
-      write(col, row, wayPlanned(trees));
+      const { col, row, things } = queue.pop()!;
+      write(col, row, wayPlanned(things));
       added++;
       for (const [c, r] of [
         [col + 1, row],

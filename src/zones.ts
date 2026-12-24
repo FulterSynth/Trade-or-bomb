@@ -193,6 +193,13 @@ export function treeMask(grid: ZoneGrid | null | undefined): Uint8Array {
   return mask;
 }
 
+/**
+ * Whether a cell of a kind is open ground still, with the boulders and the
+ * planted trees on it: nothing marked there, or only road planned, whose
+ * builders clear it first (and bring what they clear off home).
+ */
+export const openGround = (kind: number) => kind === 0 || kind === ROAD_PLAN;
+
 /** Whether trees still stand on cell `i` until felled, by a mask from treeMask. */
 export const keepsTrees = (mask: Uint8Array, i: number) => mask.length === 0 || mask[i] === 1;
 

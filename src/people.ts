@@ -191,10 +191,12 @@ import {
   wayAt,
   wayCells,
   type WayChunks,
-  wayFell,
+  wayClear,
+  wayLoad,
+  MAX_LEFT,
   wayIndex,
   wayOf,
-  wayTrees,
+  wayLeft,
   zoneOf,
 } from './ways';
 import {
@@ -234,6 +236,8 @@ import {
   ROAD,
   FIELD_TO_SOW,
   keepsTrees,
+  openGround,
+  ROAD_PLAN,
   type Layout,
   layoutOf,
   sawReach,
@@ -847,6 +851,8 @@ export interface Woods {
   /** A sapling was dug from the wild trees on a cell of the hall's reach where `trees` stand. */
   dug?(index: number, trees: number): void;
 }
+/** Nothing to clear off a cell of road. */
+const NOTHING_LEFT = { trees: 0, rocks: 0 };
 const NO_WOODS: Woods = { grown: () => 0, felled: () => {} };
 
 /**
@@ -1035,10 +1041,14 @@ export class Town {
   private wayChunks = new Map<number, Uint8Array>();
   private waysSeen: WayChunks | null | undefined = undefined;
   private wayPlanned: number[] = [];
-  /** Planned road past the border: who works on which cell of it (felling its trees, then laying it), seconds of work done on the tree being felled on a cell, and seconds of laying done on a cell. */
+  /** Planned road past the border: who works on which cell of it (clearing its trees and boulders, then laying it), seconds of work done on the tree or boulder being cleared on a cell, and seconds of laying done on a cell. */
   private wayChops = new Map<number, number>();
   private wayChopDone = new Map<number, number>();
   private wayLaid = new Map<number, number>();
+  /** Cells of planned road that had one thing more to clear than is counted (see wayLoad), that one cleared. */
+  private wayExtra = new Set<number>();
+  /** Trees and boulders the land has on cells of road further out, as last looked up. */
+  private farLand = new Map<number, [number, number]>();
   /** Road further out than the bigger square: its cells' numbers by where they are (see farKey), and where each is (by number past WAY_CELLS). Numbers are never reused, so walks under way keep theirs. */
   private farIndex = new Map<number, number>();
   private farAt: Point[] = [];
@@ -1291,8 +1301,8 @@ export class Town {
       }
       // What is sown there next goes with the field.
       if (this.crops.next[i] && !isField(kind)) this.crops.next[i] = 0;
-      if (kind !== 0 && this.grove.wood[i]) {
-        // Built over, or marked for something: the tree planted there is gone.
+      if (!openGround(kind) && this.grove.wood[i]) {
+        // Built over, or marked for something but road: the tree planted there is gone.
         this.grove.wood[i] = 0;
         this.grove.growth[i] = 0;
         this.groveDirty = true;
@@ -1399,11 +1409,11 @@ export class Town {
       const flat = land >= 1 && land <= 3;
       const v = this.ways[w];
       if (isWayRoad(v)) cost[w] = land ? COST_ROAD : 0;
-      else if (v) cost[w] = !land ? 0 : !flat ? COST_SLOPE : wayTrees(v) ? COST_WOOD : COST_PLAN;
+      else if (v) cost[w] = !land ? 0 : !flat ? COST_SLOPE : wayLeft(v) ? COST_WOOD : COST_PLAN;
       else cost[w] = !flat ? 0 : this.outGrown[w] ? COST_OUT_WOOD : COST_OUT;
     }
     // Further from the border people go only by road: laid over land, where nobody else's country was.
-    const road = (v: number) => (isWayRoad(v) ? COST_ROAD : v ? (wayTrees(v) ? COST_WOOD : COST_PLAN) : 0);
+    const road = (v: number) => (isWayRoad(v) ? COST_ROAD : v ? (wayLeft(v) ? COST_WOOD : COST_PLAN) : 0);
     for (const w of CORNER_CELLS) cost[w] = this.outForeign[w] ? (raiding && this.outCode[w] >= 1 && this.outCode[w] <= 3 ? COST_OUT : 0) : road(this.ways[w]);
     const end = WAY_CELLS + this.farAt.length;
     for (let w = WAY_CELLS; w < end; w++) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
@@ -1533,6 +1543,7 @@ export class Town {
     for (let w = 0; w < end; w++) if (isWayWork(this.ways[w])) this.wayPlanned.push(w);
     for (const [w] of this.wayChops) if (!isWayWork(this.ways[w])) this.wayChops.delete(w);
     for (const [w] of this.wayChopDone) if (!isWayWork(this.ways[w])) this.wayChopDone.delete(w);
+    for (const w of this.wayExtra) if (!isWayPlan(this.ways[w])) this.wayExtra.delete(w);
     for (const [w] of this.wayLaid) if (!isWayWork(this.ways[w])) this.wayLaid.delete(w);
     this.walkStale = true;
     this.version++;
@@ -1594,7 +1605,53 @@ export class Town {
     const v = this.ways[w];
     // Off the road, where people walk past the border: the woods there, less those felled.
     if (!v) return w < WAY_CELLS && WAY_REGION[w] === BEYOND ? this.treesAt(WAY_TO_REACH[w]) : 0;
-    return wayTrees(v);
+    return this.wayLoadAt(w).trees;
+  }
+
+  /** The trees and boulders left to clear off planned road past the border. */
+  private wayLoadAt(w: number): { trees: number; rocks: number } {
+    const v = this.ways[w];
+    if (!wayLeft(v)) return NOTHING_LEFT;
+    let grown: number;
+    let rocks: number;
+    if (w < WAY_CELLS && WAY_REGION[w] === BEYOND) {
+      const g = WAY_TO_REACH[w];
+      grown = this.wood[g];
+      rocks = Math.max(0, this.rawRocks[g] - this.minedNow(g));
+    } else {
+      let land = this.farLand.get(w);
+      if (!land) {
+        const [dc, dr] = this.wayCell(w);
+        const col = wrapCol(this.hall.col + dc);
+        const row = this.hall.row + dr;
+        land = [this.woods.grown(col, row), this.woods.rocks?.(col, row) ?? 0];
+        // None at all: the land there is still loading.
+        if (land[0] || land[1]) this.farLand.set(w, land);
+      }
+      [grown, rocks] = land;
+    }
+    const load = wayLoad(v, grown, rocks);
+    // One more than is counted, and cleared already.
+    if (this.wayExtra.has(w) && load.trees + load.rocks > MAX_LEFT) {
+      if (load.trees) load.trees--;
+      else load.rocks--;
+    }
+    return load;
+  }
+
+  /** How long the tree or boulder cleared next off planned road takes. */
+  private wayClearTime(w: number): number {
+    return this.treesAtWay(w) > 0 ? CHOP_TREE : MINE_STONE;
+  }
+
+  /** A tree or a boulder was cleared off planned road. */
+  private clearedWay(w: number): void {
+    const { trees, rocks } = this.wayLoadAt(w);
+    if (trees + rocks > MAX_LEFT) this.wayExtra.add(w);
+    else {
+      this.wayExtra.delete(w);
+      this.setWay(w, wayClear(this.ways[w]));
+    }
   }
 
   /** The ground as it is now: the zones, the trees standing and the things kept in the warehouses (things lying loose people walk through, pushing them aside). */
@@ -1653,7 +1710,7 @@ export class Town {
     this.groveTaken = grove;
     this.grove = grove ? copyGrove(grove) : noGrove();
     const zones = this.data.zones;
-    if (zones) for (let i = 0; i < ZONE_CELLS; i++) if (zones[i]) this.grove.wood[i] = 0;
+    if (zones) for (let i = 0; i < ZONE_CELLS; i++) if (!openGround(zones[i])) this.grove.wood[i] = 0;
     this.listGrove();
   }
 
@@ -1729,6 +1786,7 @@ export class Town {
       this.wood[i] = standing(this.rawGrown[i], dc, dr, keeps, felled ? felled[i] : 0);
     }
     if (land) {
+      this.farLand.clear();
       // Past the border: the land and its trees, as people walk there.
       for (const w of BEYOND_CELLS) {
         const [dc, dr] = wayAt(w);
@@ -1815,6 +1873,23 @@ export class Town {
     return this.treesAt(i) > 0 || this.ripeTree(i);
   }
 
+  /** Whether a young planted tree stands in the way of planned road: its builders dig it up. */
+  private sproutAt(i: number): boolean {
+    return i < ZONE_CELLS && this.grove.wood[i] > 0 && this.grove.growth[i] < 1 && this.data.zones?.[i] === ROAD_PLAN;
+  }
+
+  /** Whether there is a sapling to dig up on a cell. */
+  private diggable(i: number): boolean {
+    return this.saplingsAt(i) > 0 || this.sproutAt(i);
+  }
+
+  /** A planted tree is gone from a cell for good. */
+  private uproot(i: number): void {
+    this.grove.wood[i] = 0;
+    this.grove.growth[i] = 0;
+    this.groveChanged();
+  }
+
   /** The log the tree felled next on a cell gives. */
   private logAt(i: number): number {
     return this.treesAt(i) > 0 ? this.woodAt(i) : logOf(this.grove.wood[i]);
@@ -1831,7 +1906,7 @@ export class Town {
 
   /**
    * Boulders lying on a cell of the hall's reach now, the ones just mined
-   * here aside: none where the country marked anything (as for wild wheat),
+   * here aside: none where the country marked anything but road to lay,
    * and past the border none where road is planned or laid or where another
    * country is.
    */
@@ -1841,7 +1916,7 @@ export class Town {
     if (isOut(i)) {
       const w = reachWay(i);
       if (this.ways[w] || this.outForeign[w]) return 0;
-    } else if (this.data.zones && this.data.zones[i] !== 0) return 0;
+    } else if (this.data.zones && !openGround(this.data.zones[i])) return 0;
     return Math.max(0, raw - this.minedNow(i));
   }
 
@@ -2230,22 +2305,26 @@ export class Town {
       const [dc, dr] = reachAt(i);
       fell(mapCell(dc, dr), done, trees);
     }
-    for (const [w, done] of this.wayChopDone) {
-      const trees = this.treesAtWay(w);
-      if (done <= 0 || trees <= 0) continue;
-      const [dc, dr] = this.wayCell(w);
-      fell(mapCell(dc, dr), done, trees);
-    }
     // So does a boulder being mined.
     let m = 0;
+    const mine = (cell: number, done: number, rocks: number) => {
+      const it = (this.shown.mines[m++] ??= { share: 0, rocks: 0 });
+      it.share = Math.min(1, done / MINE_STONE);
+      it.rocks = rocks;
+      mining.set(cell, it);
+    };
+    for (const [w, done] of this.wayChopDone) {
+      const { trees, rocks } = this.wayLoadAt(w);
+      if (done <= 0) continue;
+      const [dc, dr] = this.wayCell(w);
+      if (trees > 0) fell(mapCell(dc, dr), done, trees);
+      else if (rocks > 0) mine(mapCell(dc, dr), done, rocks);
+    }
     for (const [i, done] of this.mineDone) {
       const rocks = this.rocksAt(i);
       if (done <= 0 || rocks <= 0) continue;
       const [dc, dr] = reachAt(i);
-      const it = (this.shown.mines[m++] ??= { share: 0, rocks: 0 });
-      it.share = Math.min(1, done / MINE_STONE);
-      it.rocks = rocks;
-      mining.set(mapCell(dc, dr), it);
+      mine(mapCell(dc, dr), done, rocks);
     }
     // The dead, where they lie.
     const dead = this.shown.dead;
@@ -2763,7 +2842,10 @@ export class Town {
     const doomed = (w: number) => this.ways[w] === WAY_DOOMED;
     const cells = this.wayPlanned.filter((w) => dist[w] < Infinity).sort((a, b) => Number(doomed(a)) - Number(doomed(b)) || (doomed(a) ? dist[b] - dist[a] : dist[a] - dist[b]));
     if (!cells.length) return null;
+    const loads = cells.map((w) => this.wayLoadAt(w));
     return {
+      rocks: Uint8Array.from(loads, (l) => l.rocks),
+      extra: Uint8Array.from(loads, (l) => (l.trees + l.rocks > MAX_LEFT ? 1 : 0)),
       cells: cells.map((w) => this.wayCell(w)),
       values: Uint8Array.from(cells, (w) => this.ways[w]),
       home: new Uint8Array(cells.length).fill(1),
@@ -2794,7 +2876,7 @@ export class Town {
   private awayRocks(): Uint8Array {
     const out = this.rawRocks.slice();
     const zones = this.data.zones;
-    if (zones) for (let i = 0; i < ZONE_CELLS; i++) if (zones[i]) out[i] = 0;
+    if (zones) for (let i = 0; i < ZONE_CELLS; i++) if (!openGround(zones[i])) out[i] = 0;
     for (let g = ZONE_CELLS; g < REACH_CELLS; g++) {
       const w = reachWay(g);
       if (this.ways[w] || this.outForeign[w]) out[g] = 0;
@@ -3115,6 +3197,7 @@ export class Town {
     this.wayChops.clear();
     this.wayChopDone.clear();
     this.wayLaid.clear();
+    this.wayExtra.clear();
     for (const p of this.people) {
       p.from = -1;
       p.to = -1;
@@ -3550,7 +3633,7 @@ export class Town {
       growth: this.sown.filter((i) => !this.crops.units[i]).map((i) => [i, r(this.crops.growth[i])]),
       spots: this.looseSpots(),
       felling: [...this.chopDone].filter(([i, done]) => done > 0 && this.fellable(i)).map(([i, done]) => [i, r(done)]),
-      outFelling: [...this.wayChopDone].filter(([w, done]) => done > 0 && this.treesAtWay(w) > 0).map(([w, done]) => [...this.wayCell(w), r(done)]),
+      outFelling: [...this.wayChopDone].filter(([w, done]) => done > 0 && wayLeft(this.ways[w]) > 0).map(([w, done]) => [...this.wayCell(w), r(done)]),
       outLaid: [...this.wayLaid].filter(([, done]) => done > 0).map(([w, done]) => [...this.wayCell(w), r(done)]),
       mining: [...this.mineDone].filter(([i, done]) => done > 0 && this.rocksAt(i) > 0).map(([i, done]) => [i, r(done)]),
       ...(this.groveOn
@@ -3630,11 +3713,11 @@ export class Town {
     };
     for (const [dc, dr, done] of saved.outFelling ?? []) {
       const w = outCell(dc, dr);
-      if (w >= 0 && isWayPlan(this.ways[w]) && this.treesAtWay(w) > 0) this.wayChopDone.set(w, Math.max(this.wayChopDone.get(w) ?? 0, below(done, CHOP_TREE)));
+      if (w >= 0 && wayLeft(this.ways[w]) > 0) this.wayChopDone.set(w, Math.max(this.wayChopDone.get(w) ?? 0, below(done, this.wayClearTime(w))));
     }
     for (const [dc, dr, done] of saved.outLaid ?? []) {
       const w = outCell(dc, dr);
-      if (w >= 0 && isWayWork(this.ways[w]) && this.treesAtWay(w) <= 0) this.wayLaid.set(w, Math.max(this.wayLaid.get(w) ?? 0, below(done, this.wayWorkTime(w))));
+      if (w >= 0 && isWayWork(this.ways[w]) && wayLeft(this.ways[w]) <= 0) this.wayLaid.set(w, Math.max(this.wayLaid.get(w) ?? 0, below(done, this.wayWorkTime(w))));
     }
     const crops = saved.crops ? decodeCrops(saved.crops) : null;
     if (crops) for (const [i, g] of saved.growth ?? []) if (!crops.units[i]) crops.growth[i] = Math.max(crops.growth[i], Math.min(g, 0.999));
@@ -4045,30 +4128,33 @@ export class Town {
         break;
       }
       case 'fellWay': {
-        if (this.treesAtWay(d.cell) <= 0 || this.wayChops.get(d.cell) !== p.id) {
-          // Felled already (or let go): on to the next.
+        if (wayLeft(this.ways[d.cell]) <= 0 || this.wayChops.get(d.cell) !== p.id) {
+          // Cleared already (or let go): on to the next.
           if (this.wayChops.get(d.cell) === p.id) this.wayChops.delete(d.cell);
           this.think(p);
           break;
         }
         const done = (this.wayChopDone.get(d.cell) ?? 0) + h;
-        if (done < CHOP_TREE - 1e-6) {
+        if (done < this.wayClearTime(d.cell) - 1e-6) {
           this.wayChopDone.set(d.cell, done);
           break;
         }
-        // The log is carried back, onto open ground of the country, however far out the road goes.
+        // The log or the stone is carried back, onto open ground of the country, however far out the road goes.
         const [wdc, wdr] = this.wayCell(d.cell);
-        const wood = this.woodOf(wdc, wdr, this.treesAtWay(d.cell) - 1);
+        const { trees, rocks } = this.wayLoadAt(d.cell);
+        const col = wrapCol(this.hall.col + wdc);
+        const row = this.hall.row + wdr;
+        const thing = trees > 0 ? this.woodOf(wdc, wdr, trees - 1) : stoneOf(col, row, this.code(col, row), rocks - 1);
         this.wayChopDone.delete(d.cell);
         this.wayChops.delete(d.cell);
-        this.setWay(d.cell, wayFell(this.ways[d.cell]));
-        p.load = wood;
+        this.clearedWay(d.cell);
+        p.load = thing;
         this.groundStale = true;
         this.think(p);
         break;
       }
       case 'buildWay': {
-        if (!isWayWork(this.ways[d.cell]) || this.treesAtWay(d.cell) > 0 || this.wayChops.get(d.cell) !== p.id) {
+        if (!isWayWork(this.ways[d.cell]) || wayLeft(this.ways[d.cell]) > 0 || this.wayChops.get(d.cell) !== p.id) {
           // Laid already, taken away, or let go: on to the next.
           if (this.wayChops.get(d.cell) === p.id) this.wayChops.delete(d.cell);
           this.think(p);
@@ -4149,13 +4235,17 @@ export class Town {
         break;
       }
       case 'dig':
-        if (this.digs.get(d.cell) !== p.id || p.load || this.saplingsAt(d.cell) <= 0) {
+        if (this.digs.get(d.cell) !== p.id || p.load || !this.diggable(d.cell)) {
           if (this.digs.get(d.cell) === p.id) this.digs.delete(d.cell);
           this.think(p);
         } else if (this.clock >= d.until) {
           // A sapling cut from a wild tree, a third of its crown with it: a forester takes it to plant by the sawmill, a gatherer puts it down for the carriers.
           this.digs.delete(d.cell);
-          p.load = this.digUp(d.cell);
+          if (this.sproutAt(d.cell)) {
+            // A young planted tree in the way of a road.
+            p.load = saplingOf(this.grove.wood[d.cell]);
+            this.uproot(d.cell);
+          } else p.load = this.digUp(d.cell);
           if (this.marks?.[d.cell] === SAPLINGS_MARK && this.saplingsAt(d.cell) <= 0) this.markDone(d.cell);
           this.think(p);
         }
@@ -4210,13 +4300,14 @@ export class Town {
 
   /** Someone felled the tree they were at: counted (by the owner's browser), and they pick up its log to put it down. */
   private fell(p: Person, cell: number): void {
-    // A grown tree the foresters planted (no wild one left there) gives its sapling back: one of its wood is planted where it stood.
+    // A grown tree the foresters planted (no wild one left there) gives its sapling back: one of its wood is planted where it stood, unless road goes there.
     const planted = this.treesAt(cell) <= 0 && this.ripeTree(cell);
     const wood = this.logAt(cell);
     if (this.postOf(p)?.kind === 'sawmill') this.countMade(p.farm, wood);
     this.chops.delete(cell);
     this.chopDone.delete(cell);
-    if (planted) {
+    if (planted && this.data.zones?.[cell] === ROAD_PLAN) this.uproot(cell);
+    else if (planted) {
       this.grove.growth[cell] = 0;
       this.groveChanged();
     } else {
@@ -4896,7 +4987,7 @@ export class Town {
       case 'fellWay':
       case 'buildWay':
         p.speed = 0;
-        if (this.wayChops.get(then.cell) === p.id && (then.kind === 'fellWay' ? this.treesAtWay(then.cell) > 0 : isWayWork(this.ways[then.cell])))
+        if (this.wayChops.get(then.cell) === p.id && (then.kind === 'fellWay' ? wayLeft(this.ways[then.cell]) > 0 : isWayWork(this.ways[then.cell])))
           p.doing = { kind: then.kind, cell: then.cell };
         else {
           if (this.wayChops.get(then.cell) === p.id) this.wayChops.delete(then.cell);
@@ -4959,7 +5050,7 @@ export class Town {
         break;
       case 'dig':
         p.speed = 0;
-        if (this.digs.get(then.cell) === p.id && !p.load && this.saplingsAt(then.cell) > 0) p.doing = { kind: 'dig', cell: then.cell, until: this.clock + DIG_SAPLING };
+        if (this.digs.get(then.cell) === p.id && !p.load && this.diggable(then.cell)) p.doing = { kind: 'dig', cell: then.cell, until: this.clock + DIG_SAPLING };
         else {
           if (this.digs.get(then.cell) === p.id) this.digs.delete(then.cell);
           this.think(p);
@@ -5437,7 +5528,7 @@ export class Town {
 
   /**
    * A builder off to road planned past the border, to the nearest cell of it
-   * nobody else is at: to fell the trees on it, then to lay it. With none to
+   * nobody else is at: to fell the trees and mine the boulders on it, then to lay it. With none to
    * lay, to road there marked to take up (see takeUpWay). False when there is
    * neither.
    */
@@ -5461,7 +5552,7 @@ export class Town {
     if (best < 0) best = this.takeUpWay(p);
     if (best < 0) return false;
     this.wayChops.set(best, p.id);
-    const then: Then = this.treesAtWay(best) > 0 ? { kind: 'fellWay', cell: best } : { kind: 'buildWay', cell: best };
+    const then: Then = wayLeft(this.ways[best]) > 0 ? { kind: 'fellWay', cell: best } : { kind: 'buildWay', cell: best };
     if (this.goWay(p, best, jitter(this.wayMid(best), this.rand, 0.3), then)) return true;
     // No way there: left alone for a while.
     this.wayChops.delete(best);
@@ -7001,12 +7092,17 @@ export class Town {
     return best;
   }
 
+  /** Boulders on a cell its builders are to mine before they build there. */
+  private rocksInWay(i: number): number {
+    return this.canMine ? this.rocksAt(i) : 0;
+  }
+
   /** A tree on a site's ground that nobody else is felling, nearest the person; -1 when there is none. */
   private treeOn(site: Site, p: Person): number {
     let best = -1;
     let bestD = Infinity;
     for (const i of site.cells) {
-      if (this.treesAt(i) <= 0 || this.skipping(i)) continue;
+      if (!this.fellable(i) || this.skipping(i)) continue;
       const by = this.chops.get(i);
       if (by !== undefined && by !== p.id) continue;
       const [x, y] = middle(i);
@@ -7027,15 +7123,15 @@ export class Town {
     return -1;
   }
 
-  /** Whether there are trees still standing or things still lying on a site's ground (others may be at them). */
+  /** Whether there are trees still standing, boulders or things still lying on a site's ground (others may be at them). */
   private uncleared(site: Site): boolean {
-    for (const i of site.cells) if ((this.treesAt(i) > 0 || (!site.keepThings && this.stock.extra(i) > 0)) && !this.skipping(i)) return true;
+    for (const i of site.cells) if ((this.fellable(i) || this.sproutAt(i) || this.rocksInWay(i) > 0 || (!site.keepThings && this.stock.extra(i) > 0)) && !this.skipping(i)) return true;
     return false;
   }
 
   /**
    * Sets off to work on a site just taken: first its ground is cleared (its
-   * trees felled, and their logs and whatever else lies there put down
+   * trees felled and boulders mined, and their logs, stones and whatever else lies there put down
    * nearby), then it is built, tilled or sown. False (and the site left for
    * a while) when there is nothing to do there or it cannot be reached.
    */
@@ -7046,6 +7142,18 @@ export class Town {
       if (this.go(p, tree, jitter(middle(tree), this.rand, 0.3), { kind: 'chop', cell: tree })) return true;
       this.chops.delete(tree);
       this.skipCells.set(tree, this.clock + SKIP_SECONDS);
+      return this.leaveSite(p, site);
+    }
+    for (const i of site.cells) {
+      const sprout = this.sproutAt(i);
+      if (this.skipping(i) || (!sprout && this.rocksInWay(i) <= 0)) continue;
+      const claims = sprout ? this.digs : this.mines;
+      const by = claims.get(i);
+      if (by !== undefined && by !== p.id) continue;
+      claims.set(i, p.id);
+      if (this.go(p, i, jitter(middle(i), this.rand, 0.3), { kind: sprout ? 'dig' : 'mine', cell: i })) return true;
+      claims.delete(i);
+      this.skipCells.set(i, this.clock + SKIP_SECONDS);
       return this.leaveSite(p, site);
     }
     const thing = this.thingOn(site);
@@ -7503,7 +7611,7 @@ function validState(s: TownState): boolean {
     (!Array.isArray(s.mining) || !s.mining.every((q) => Array.isArray(q) && q.length === 2 && Number.isInteger(q[0]) && ok(q[0], 0, REACH_CELLS - 1) && ok(q[1], 0, MINE_STONE)))
   )
     return false;
-  return out(s.outFelling, CHOP_TREE) && out(s.outLaid, BUILD_ROAD);
+  return out(s.outFelling, MINE_STONE) && out(s.outLaid, BUILD_ROAD);
 }
 
 /** Where a cell past the bigger square is (dc, dr from the hall), as one number. */

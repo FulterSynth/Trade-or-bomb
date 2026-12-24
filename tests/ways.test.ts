@@ -35,13 +35,13 @@ import {
   wayAtCell,
   type WayChunks,
   wayCells,
-  wayFell,
+  wayClear,
   wayIndex,
   wayMiddle,
   wayOf,
   wayPlanned,
   wayReach,
-  wayTrees,
+  wayLeft,
   zoneOf,
 } from '../src/ways';
 import { ZONE_CELLS } from '../src/zones';
@@ -109,7 +109,7 @@ describe('road past the border', () => {
     expect(wayAtCell(ways, 1000, 484)).toBe(0);
     expect(wayAtCell(ways, 1000, 400)).toBe(WAY_PLAN);
     // The trees growing on a cell are there to fell.
-    expect(wayTrees(wayAtCell(ways, 1000, 450))).toBe(2);
+    expect(wayLeft(wayAtCell(ways, 1000, 450))).toBe(2);
     expect(wayAtCell(ways, 1001, 450)).toBe(0);
     expect([...edit.changed].sort()).toEqual([...ways.keys()].sort());
     expect(new Set([...wayCells(ways)].map(([col, row]) => chunkId(col, row))).size).toBe(ways.size);
@@ -186,14 +186,14 @@ describe('road past the border', () => {
 
   it('counts the trees still standing on it, and is stored a character a cell', () => {
     expect(wayPlanned(0)).toBe(WAY_PLAN);
-    expect(wayTrees(wayPlanned(3))).toBe(3);
-    expect(wayTrees(wayPlanned(9))).toBe(4);
-    expect(wayTrees(wayFell(wayFell(wayPlanned(3))))).toBe(1);
-    expect(wayFell(WAY_PLAN)).toBe(WAY_PLAN);
-    expect(isWayPlan(wayFell(WAY_PLAN))).toBe(true);
-    expect(wayTrees(WAY_ROAD)).toBe(0);
-    expect(wayFell(WAY_ROAD)).toBe(WAY_ROAD);
-    expect(wayTrees(0)).toBe(0);
+    expect(wayLeft(wayPlanned(3))).toBe(3);
+    expect(wayLeft(wayPlanned(9))).toBe(4);
+    expect(wayLeft(wayClear(wayClear(wayPlanned(3))))).toBe(1);
+    expect(wayClear(WAY_PLAN)).toBe(WAY_PLAN);
+    expect(isWayPlan(wayClear(WAY_PLAN))).toBe(true);
+    expect(wayLeft(WAY_ROAD)).toBe(0);
+    expect(wayClear(WAY_ROAD)).toBe(WAY_ROAD);
+    expect(wayLeft(0)).toBe(0);
 
     const chunk = new Uint8Array(CHUNK_CELLS);
     chunk[0] = wayPlanned(2);
