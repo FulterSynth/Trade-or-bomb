@@ -1,3 +1,4 @@
+import { type Block, keepOn, keepOut, type Stance, type Walls } from './herd-bounds';
 import { middleOf, type Pasture } from './pasture';
 
 // Animals do not walk through each other, just as people do not (see
@@ -11,6 +12,9 @@ export interface Trunk {
   back: number;
   front: number;
   r: number;
+  /** How far behind its middle its tail ends, and how far ahead of it and to each side its antlers do. */
+  tail?: number;
+  crown?: readonly [number, number];
 }
 
 /** One animal in view: where it means to be. `makeRoom` moves it off that. */
@@ -22,7 +26,12 @@ export interface Body {
   turn: number;
   trunk: Trunk;
   /** The pasture whose fence keeps it, with its hall's cell; null in the open. Only animals on the same side of a fence meet. */
-  field: { pasture: Pasture; col: number; row: number } | null;
+  field: { pasture: Pasture; col: number; row: number; farm?: Walls | null } | null;
+  /** Whether it is on its way in or out of there, or with somebody; and whether it keeps to its side of the openings in the farm's wall. */
+  passing?: boolean;
+  stays?: boolean;
+  /** The buildings its body keeps out of. */
+  blocks?: readonly Block[];
 }
 
 /** How far they keep apart (cells), and how much more room there is to be before they go back onto their way. */
@@ -40,6 +49,8 @@ const STANDING = 0.02;
 /** After this long out of sight (seconds) they are sorted out at once, unseen. */
 const LONG_AGO = 1;
 const SETTLING = 40;
+/** How often a body is looked over from end to end for what sticks out. */
+const ROUNDS = 12;
 
 interface Aside {
   ox: number;
@@ -52,6 +63,8 @@ interface Aside {
   /** How much it gives way: those on the move more. */
   gives: number;
   seen: number;
+  /** Whether all of it is on its side of the openings in the farm's wall, where it is to keep. */
+  whole?: boolean;
 }
 
 /** The point of a pasture nearest to where one is pushed: off its fence, and off its feeders but for one on its way past them (`over`). */
@@ -173,7 +186,10 @@ export class HerdRoom {
             t.oy -= py * (1 - share);
           }
         }
-        for (const { body, side } of all) this.hold(body, side);
+        for (const { body, side } of all) {
+          this.hold(body, side);
+          if (!body.passing) this.fence(body, side, 2);
+        }
       }
     }
     for (const { body, side, near, ox, oy } of all) {
@@ -189,10 +205,43 @@ export class HerdRoom {
         side.oy = oy + ((side.oy - oy) * PACE_ASIDE * step) / far;
       }
       this.hold(body, side, true);
+      this.bound(body, side, fresh ? Infinity : PACE_ASIDE * step, fresh ? Infinity : TURNING * step);
       body.x += side.ox;
       body.y += side.oy;
     }
     for (const [name, side] of this.aside) if (now - side.seen > LONG_AGO) this.aside.delete(name);
+  }
+
+  /** All of one on its own on the pasture, and none of it through the fence or a wall. */
+  private fence(body: Body, side: Aside, rounds: number): void {
+    if (!body.field) return;
+    const at: Stance = { x: body.x + side.ox, y: body.y + side.oy, turn: side.turn, trunk: body.trunk };
+    const { pasture, farm, col, row } = body.field;
+    if (keepOn(at, pasture, farm ?? null, col, row, body.stays && side.whole ? 'side' : 'all', rounds)) this.put(body, side, at);
+  }
+
+  private put(body: Body, side: Aside, at: Stance): void {
+    side.ox = at.x - body.x;
+    side.oy = at.y - body.y;
+    body.turn = side.turn = at.turn;
+  }
+
+  /** Where one ends up between the fence, the walls and the buildings: no part of it sticks out through them. It gives way no faster than `far` and `round` but where it would. */
+  private bound(body: Body, side: Aside, far: number, round: number): void {
+    const { field, blocks } = body;
+    const from = { x: body.x + side.ox, y: body.y + side.oy, turn: side.turn };
+    const at: Stance = { ...from, trunk: body.trunk };
+    // On its way through the gate, or only as far as its side of the wall goes: there it comes at a walk.
+    if (field && (body.passing || body.stays)) keepOn(at, field.pasture, field.farm ?? null, field.col, field.row, !body.passing ? 'side' : field.pasture.gate ? 'gate' : 'all', ROUNDS);
+    else if (!field && blocks?.length) keepOut(at, blocks, ROUNDS);
+    const d = Math.hypot(at.x - from.x, at.y - from.y);
+    const share = Math.min(1, d ? far / d : 1, at.turn === from.turn ? 1 : round / Math.abs(at.turn - from.turn));
+    at.x = from.x + (at.x - from.x) * share;
+    at.y = from.y + (at.y - from.y) * share;
+    at.turn = from.turn + (at.turn - from.turn) * share;
+    side.whole = share === 1;
+    this.put(body, side, at);
+    if (!body.passing) this.fence(body, side, ROUNDS);
   }
 
   /** No further aside than it may, and within its fence (off its feeders too, but where it is `over` them). */
