@@ -11,7 +11,7 @@ import { GameUi, type MapView } from './game-ui';
 import { attachMapInput } from './input';
 import { type LandMask, loadLandMask } from './land';
 import { Overlay } from './overlay';
-import { MapRenderer, type Palette, type Rgb } from './renderer';
+import { FINGER_NEAR, MapRenderer, type Palette, type Rgb, TAP_NEAR } from './renderer';
 import type { World3D } from './world3d';
 import { wrapDx } from './territory';
 import { watchUpdates } from './update';
@@ -599,11 +599,14 @@ async function main(): Promise<void> {
       mouse = null;
       updateHover();
     },
-    tap(x, y) {
+    tap(x, y, finger) {
       const cell = cellUnder(x, y);
       if (ui.tap(cell, x, y)) return;
       // An animal, unless a person stands there: what can be done with it shows beside it.
-      const animal = painter.tapPerson(x, y) ? null : painter.animalAt(x, y);
+      // A finger need not hit it exactly, unless it hit something else.
+      let near = painter.animalAt(x, y, finger ? FINGER_NEAR : TAP_NEAR);
+      if (near && near.off > TAP_NEAR && ui.holds(cell, near.animal)) near = null;
+      const animal = painter.tapPerson(x, y, near?.off) ? null : (near?.animal ?? null);
       const other = animal && animal.key !== ui.animal?.key ? animal : null;
       ui.animal = other && ui.animalActions(other).length ? other : null;
       if (animal && (ui.animal || !other)) {

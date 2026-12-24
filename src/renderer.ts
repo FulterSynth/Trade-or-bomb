@@ -598,8 +598,9 @@ export type AnimalId = { key: string; species: number; kin: number } & ({ wild: 
 /** To be killed, or to be lured. */
 type AnimalMark = 'kill' | 'lure';
 const wildKey = (sx: number, sy: number, k: number) => `wild/${sx}/${sy}/${k}`;
-/** How near its body a tap picks an animal (CSS pixels). */
-const TAP_NEAR = 7;
+/** How near its body a tap picks an animal (CSS pixels): with a mouse or whatever else is there, and with a finger, which hides what it aims at. */
+export const TAP_NEAR = 7;
+export const FINGER_NEAR = 22;
 
 /** Cells drawn past the edges of the screen when the camera leans: what stands there may rise into view. */
 const SOLID_MARGIN = 3;
@@ -2796,24 +2797,28 @@ export class MapRenderer {
     else drawNight(this.ctx, area, shades.map(nightColor), lamps);
   }
 
-  /** A tap at (x, y) in CSS pixels: whoever stands there has their happiness and exact health shown over them, till the next tap. */
-  tapPerson(x: number, y: number): boolean {
+  /**
+   * A tap at (x, y) in CSS pixels: whoever stands there has their happiness and
+   * exact health shown over them, till the next tap. With an animal `rival`
+   * pixels from the tap too, only one who is no farther from it.
+   */
+  tapPerson(x: number, y: number, rival = Infinity): boolean {
     let best = Infinity;
     this.tapped = null;
     for (const p of this.tappable) {
       const d = Math.hypot(p.x - x, p.y - y);
       // A little round them too: people are small for a finger.
-      if (d > Math.max(p.r + 3, 11) || d >= best) continue;
+      if (d > Math.max(p.r + 3, 11) || d - p.r > rival || d >= best) continue;
       best = d;
       this.tapped = { hall: p.hall, id: p.id };
     }
     return best < Infinity;
   }
 
-  /** The animal at (x, y) in CSS pixels, if one is there: the nearest whose body, or a finger's breadth round it, is. */
-  animalAt(x: number, y: number): AnimalId | null {
+  /** The animal at (x, y) in CSS pixels, or the nearest whose body is within `reach` of it, and how far that is (under 0 on the body itself). */
+  animalAt(x: number, y: number, reach: number): { animal: AnimalId; off: number } | null {
     let best: AnimalId | null = null;
-    let bestD = TAP_NEAR;
+    let bestD = reach;
     for (const b of this.beastSpots) {
       // To the line along its middle.
       const [cos, sin] = [Math.cos(b.turn), Math.sin(b.turn)];
@@ -2825,7 +2830,7 @@ export class MapRenderer {
       bestD = d;
       best = b;
     }
-    return best;
+    return best && { animal: best, off: bestD };
   }
 
   /** Where an animal was just drawn (CSS pixels, with how far it reaches, and cells), by its key; null while it is not in view. */

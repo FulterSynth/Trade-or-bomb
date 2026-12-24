@@ -10,7 +10,8 @@ export interface MapInputHandlers {
   wheel(x: number, y: number, deltaPixels: number, isPinch: boolean): void;
   hover(x: number, y: number): void;
   leave(): void;
-  tap(x: number, y: number): void;
+  /** A tap, by a finger or by the exact tip of a mouse or a pen. */
+  tap(x: number, y: number, finger: boolean): void;
   interact(): void;
   /** True while a one-finger (or left-button) drag picks an area instead of moving the map. */
   selecting(): boolean;
@@ -120,7 +121,7 @@ export function attachMapInput(el: HTMLElement, h: MapInputHandlers): void {
       picking = false;
       h.select(cancelled ? 'cancel' : 'end', p.x, p.y);
     } else if (pointers.size === 0 && !cancelled && !moved && !panOnly) {
-      h.tap(p.x, p.y);
+      h.tap(p.x, p.y, e.pointerType === 'touch');
     }
     if (pointers.size === 2) startPinch();
   };
