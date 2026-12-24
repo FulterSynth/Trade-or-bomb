@@ -59,3 +59,10 @@ export function clockText(hour: number): string {
   const tens = Math.floor(mod(hour, 24) * 6 + 1e-6) % 144;
   return `${String(Math.floor(tens / 6)).padStart(2, '0')}:${tens % 6}0`;
 }
+
+/** Real seconds people have left to work in at an hour of the day before they go to bed (at night, those of a whole day), or, where nobody sleeps, before midnight; never less than a real hour. */
+export function workLeft(hour: number, nights: boolean): number {
+  const all = nights ? BED_HOUR - RISE_HOUR : 24;
+  const left = !nights ? 24 - hour : hour < RISE_HOUR || hour >= BED_HOUR ? all : BED_HOUR - hour;
+  return Math.max(3600, left * HOUR);
+}

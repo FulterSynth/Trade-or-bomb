@@ -1,0 +1,365 @@
+import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, FLOUR, FOODS, GRAIN, isWood, LOG, MEAT, POTATO, STRAW, WHEAT, WOOD, WOODS } from './items';
+import type { WorkKind } from './zones';
+
+// Demand and supply, and the bosses of working buildings.
+//
+// What a country needs of each thing is reckoned from those who use it, from
+// now to the end of its day (see daytime.ts): its people eat, its bakeries ask
+// for flour, its mills for wheat, its builders for logs, its trade warehouses
+// for what they offer, its animals for straw; and a little is to be kept in
+// store besides. What is there already is taken off, and what is left is to be
+// made. It goes from the end of each chain back to its start: food still to
+// bake asks for flour, flour still to grind for wheat. Food may be of any
+// kind: what can be baked at once comes first, evenly for variety, and the
+// rest is asked of whatever else the country can bring in.
+//
+// A boss (начальник) is one of the workers of a building, put in charge of it
+// by the player. They go on working there, and set how much it is to make by
+// its share of the demand, take on people with no job when its own workers
+// would not manage in time, and let those go again when they are needed no
+// more. Whom the player put to work they never touch. The player's own numbers
+// for the building are a limit to them, or wait while the plan is theirs alone
+// (see allowed in plans.ts); what is switched off is never made.
+//
+// Nothing of this is stored but who has a boss (in the plan of the building,
+// see plans.ts): it is worked out alike by the people walking about (people.ts)
+// and for the time nobody was watching (offline.ts).
+
+/** Who asks for a thing: another working building (by its north-west cell), or one of these. */
+export type Asker = 'people' | 'store' | 'build' | 'trade' | 'feed' | 'sow' | number;
+export interface Ask {
+  who: Asker;
+  n: number;
+}
+
+/** The demand for a kind of thing (WOOD: logs of any wood) and its supply. */
+export interface Good {
+  kind: number;
+  asks: Ask[];
+  /** All that is asked for, what there is of it, and what is still to be made. */
+  need: number;
+  have: number;
+  left: number;
+}
+
+/** A built working building, as the market sees it. */
+export interface Shop {
+  anchor: number;
+  kind: WorkKind;
+  boss: boolean;
+  /** What it can make as it is now (its ovens aside). */
+  makes: readonly number[];
+  /** How many more of a kind its player's own plan lets it make (0: switched off), with a boss or without. */
+  allows: (kind: number) => number;
+  /** The most people of use there: 0 where an oven or millstones are still to be built. */
+  slots: number;
+  /** Whether there is work besides what it makes (beds to till, animals to feed). */
+  chores: boolean;
+}
+
+export interface MarketInput {
+  /** Those who eat, how many of them are hungry now, and meals each takes in a day (0: nobody needs food). */
+  people: number;
+  hungry: number;
+  meals: number;
+  /** How much of the day is left (0–1), and how many seconds of it people are up and working (see workLeft). */
+  rest: number;
+  work: number;
+  /** What there is of each kind of thing for the country's own use. */
+  have: readonly number[];
+  /** What building sites and trade are short of: a kind (or WOOD) and how many. */
+  sites: readonly (readonly [number, number])[];
+  trade: readonly (readonly [number, number])[];
+  /** Bundles of straw (or sheaves) its animals eat in a day, and potatoes farms have yet to plant. */
+  feed: number;
+  sow: number;
+  shops: readonly Shop[];
+}
+
+/** What one working building is to do. */
+export interface Task {
+  /** How many more of each thing it can make, and all of them. */
+  left: Map<number, number>;
+  total: number;
+  /** People it takes to make them in time (0: nothing to do, or nothing to make it of). */
+  hands: number;
+  /** The kind of thing it stands for want of (0: none), and whether its oven or millstones are missing. */
+  lacks: number;
+  unbuilt: boolean;
+}
+
+export interface Market {
+  goods: Map<number, Good>;
+  tasks: Map<number, Task>;
+}
+
+/** What each dish is baked of. */
+const DISHES: readonly (readonly [dish: number, raw: number])[] = [
+  [BREAD, FLOUR],
+  [BAKED_FISH, FISH],
+  [BAKED_POTATO, POTATO],
+  [BAKED_MEAT, MEAT],
+];
+/** Days of food kept ready to eat, and days' worth kept of what it is made of. */
+const FOOD_KEPT = 1;
+const RAW_KEPT = 0.5;
+/** Logs kept for whatever is built next. */
+export const LOGS_KEPT = 12;
+/** The most of one thing asked for (as much as a plan can be). */
+const MOST = 9999;
+/** From how many things on there can be too many of a kind. */
+const GLUT = 30;
+
+/** Seconds of one worker's work a thing takes, the walks for it included. */
+const secondsOf = (kind: number): number =>
+  kind === FLOUR ? 85 : FOODS.includes(kind) ? 120 : kind === FISH || isWood(kind) ? 215 : kind === GRAIN ? 75 : kind === MEAT ? 30 : 45;
+
+/** What a building makes a kind of; for grain a mill takes sheaves too. */
+const rawOf = (kind: number): readonly number[] => (kind === FLOUR ? [GRAIN, WHEAT] : kind === GRAIN ? [WHEAT] : DISHES.filter(([dish]) => dish === kind).map(([, raw]) => raw));
+
+/**
+ * Shares `n` things out, one at a time, to whoever has fewest of those who
+ * can take more (`room` for each): how many each gets.
+ */
+export function shareOut(n: number, room: readonly number[]): number[] {
+  const got = room.map(() => 0);
+  let left = Math.min(MOST, Math.max(0, Math.ceil(n - 1e-9)));
+  for (;;) {
+    const open = room.flatMap((r, k) => (r > got[k] ? [k] : []));
+    if (!open.length || left <= 0) return got;
+    // All of them at once as far as the one with least room goes, then what is left over one by one.
+    const step = Math.floor(Math.min(left / open.length, ...open.map((k) => Math.ceil(room[k] - got[k]))));
+    if (step >= 1) for (const k of open) got[k] += step;
+    else for (const k of open.slice(0, left)) got[k]++;
+    left -= step >= 1 ? step * open.length : Math.min(left, open.length);
+  }
+}
+
+/** Demand and supply in a country now, and what each of its working buildings is to do about it. */
+export function marketOf(m: MarketInput): Market {
+  const goods = new Map<number, Good>();
+  const tasks = new Map<number, Task>(m.shops.map((s) => [s.anchor, { left: new Map(), total: 0, hands: 0, lacks: 0, unbuilt: false }]));
+  const have = (kind: number) => m.have[kind] ?? 0;
+  const can = (s: Shop, kind: number) => s.makes.includes(kind) && s.allows(kind) > 0;
+  const makers = (kind: number) => m.shops.filter((s) => can(s, kind));
+  const trade = (kind: number) => m.trade.reduce((n, [k, short]) => n + (k === kind ? short : 0), 0);
+
+  /** The demand for a thing set down, and what is left to make of it shared out among the buildings that can. */
+  const settle = (kind: number, asks: Ask[], there = have(kind)): Good => {
+    const kept = asks.map((a) => ({ who: a.who, n: Math.min(MOST, Math.ceil(a.n - 1e-9)) })).filter((a) => a.n > 0);
+    const need = kept.reduce((n, a) => n + a.n, 0);
+    const good: Good = { kind, asks: kept, need, have: there, left: Math.max(0, need - there) };
+    goods.set(kind, good);
+    return good;
+  };
+  const give = (kind: number, n: number): void => {
+    const all = makers(kind);
+    // Those with an oven (or millstones) first: one without any makes nothing for now.
+    const ready = all.filter((s) => s.slots > 0);
+    const shops = ready.length ? ready : all;
+    shareOut(n, shops.map((s) => s.allows(kind))).forEach((k, i) => tasks.get(shops[i].anchor)!.left.set(kind, k));
+  };
+  /** What the buildings asked to make `kind` ask for in turn. */
+  const askedBy = (kind: number): Ask[] => m.shops.flatMap((s) => (tasks.get(s.anchor)!.left.get(kind) ? [{ who: s.anchor, n: tasks.get(s.anchor)!.left.get(kind)! }] : []));
+
+  // Food: meals to the end of the day and for a day after, of any kind.
+  const daily = m.people * m.meals;
+  const eaten = daily * m.rest + m.hungry;
+  const wanted = Math.ceil(eaten + daily * FOOD_KEPT);
+  const ready = FOODS.reduce((n, dish) => n + have(dish), 0);
+  const short = Math.max(0, wanted - ready);
+  const raw = (kind: number) => Math.max(0, have(kind) - (kind === POTATO ? m.sow : 0) - trade(kind));
+  const grows = (kind: number): boolean => (kind === FLOUR ? makers(FLOUR).length > 0 && (have(GRAIN) + have(WHEAT) > 0 || makers(WHEAT).length > 0) : makers(kind).length > 0);
+  const baked = DISHES.filter(([dish]) => makers(dish).length > 0);
+  const now = shareOut(short, baked.map(([, from]) => raw(from)));
+  const more = short - now.reduce((n, k) => n + k, 0);
+  const sources = baked.map(([, from]) => (grows(from) ? Infinity : 0));
+  const later = shareOut(more, sources);
+  const bake = new Map(baked.map(([dish], k) => [dish, now[k] + later[k]]));
+  // Nothing in the country makes any food, or what it is made of: bread is what is missing.
+  const nowhere = short - [...bake.values()].reduce((n, k) => n + k, 0);
+  if (nowhere > 0) bake.set(BREAD, (bake.get(BREAD) ?? 0) + nowhere);
+  for (const [dish, from] of DISHES) {
+    const making = bake.get(dish) ?? 0;
+    const all = short > 0 ? making + have(dish) : ready ? (have(dish) * wanted) / ready : 0;
+    const eat = wanted ? Math.round((all * eaten) / wanted) : 0;
+    const good = settle(dish, [{ who: 'people', n: eat }, { who: 'store', n: Math.ceil(all) - eat }, { who: 'trade', n: trade(dish) }]);
+    give(dish, good.left);
+    // What it is baked of: as much, and some to go on with the next day.
+    const asks = askedBy(dish);
+    const sown: Ask[] = from === POTATO ? [{ who: 'sow', n: m.sow }] : [];
+    const stock = asks.length || (wanted && all > 0 && makers(dish).length) ? (daily * RAW_KEPT * all) / Math.max(1, wanted) : 0;
+    const of = settle(from, [...asks, ...sown, { who: 'trade', n: trade(from) }, { who: 'store', n: stock }]);
+    give(from, of.left);
+  }
+
+  // Flour of grain or of sheaves; where sheaves are threshed, of grain first.
+  const threshers = makers(GRAIN).filter((s) => s.slots > 0);
+  const mills = askedBy(FLOUR);
+  const milled = mills.reduce((n, a) => n + a.n, 0);
+  const some = milled ? (goods.get(FLOUR)?.need ?? 0) * 0.25 : 0;
+  // Animals eat straw, which comes with the grain, or sheaves.
+  const feed = m.feed * Math.max(0.25, m.rest);
+  if (threshers.length || have(GRAIN) || trade(GRAIN)) {
+    const straw = settle(STRAW, [{ who: 'feed', n: feed }, { who: 'trade', n: trade(STRAW) }]);
+    const grain = settle(GRAIN, [...(threshers.length ? mills : clip(mills, have(GRAIN))), { who: 'trade', n: trade(GRAIN) }, { who: 'store', n: threshers.length ? some : 0 }]);
+    give(GRAIN, Math.max(grain.left, threshers.length ? straw.left : 0));
+    const thresh = askedBy(GRAIN);
+    settle(WHEAT, [...(threshers.length ? thresh : over(mills, have(GRAIN))), { who: 'feed', n: threshers.length ? 0 : Math.max(0, feed - have(STRAW)) }, { who: 'trade', n: trade(WHEAT) }, { who: 'store', n: some }]);
+  } else {
+    if (have(STRAW) || trade(STRAW)) settle(STRAW, [{ who: 'feed', n: Math.min(feed, have(STRAW)) }, { who: 'trade', n: trade(STRAW) }]);
+    settle(WHEAT, [...mills, { who: 'feed', n: Math.max(0, feed - have(STRAW)) }, { who: 'trade', n: trade(WHEAT) }, { who: 'store', n: some }]);
+  }
+  give(WHEAT, goods.get(WHEAT)!.left);
+
+  // Logs: some of a wood of their own, the rest of any.
+  const own = WOODS.map((wood) => m.sites.reduce((n, [k, c]) => n + (k === wood ? c : 0), 0) + trade(wood));
+  const any = m.sites.reduce((n, [k, c]) => n + (k === WOOD ? c : 0), 0);
+  const saws = makersOfWood(m.shops);
+  const spare = WOODS.reduce((n, wood, k) => n + Math.max(0, have(wood) - own[k]), 0);
+  const keep = saws ? LOGS_KEPT : 0;
+  const rest = Math.max(0, any + keep - spare);
+  const split = shareOut(rest, WOODS.map((wood) => (makers(wood).length ? Infinity : 0)));
+  const built = m.sites.reduce((n, [k, c]) => n + (k === WOOD || isWood(k) ? c : 0), 0);
+  const logs = settle(WOOD, [{ who: 'build', n: built }, { who: 'trade', n: WOODS.reduce((n, wood) => n + trade(wood), 0) }, { who: 'store', n: keep }], WOODS.reduce((n, wood) => n + have(wood), 0));
+  logs.left = 0;
+  WOODS.forEach((wood, k) => {
+    const left = Math.max(0, own[k] - have(wood)) + split[k];
+    logs.left += left;
+    give(wood, left);
+  });
+  // Of any wood, and nobody to fell any: still missing.
+  logs.left += rest - split.reduce((n, k) => n + k, 0);
+
+  for (const s of m.shops) {
+    const task = tasks.get(s.anchor)!;
+    let work = 0;
+    let could = 0;
+    let lacks = 0;
+    let most = 0;
+    for (const [kind, n] of task.left) {
+      if (!n) continue;
+      task.total += n;
+      const from = rawOf(kind);
+      const can = from.length ? Math.min(n, from.reduce((all, k) => all + have(k), 0)) : n;
+      work += can * secondsOf(kind);
+      could += can;
+      if (!can && n > most) {
+        most = n;
+        lacks = from[from.length - 1];
+      }
+    }
+    task.unbuilt = task.total > 0 && !s.slots;
+    if (!could && task.total > 0) task.lacks = lacks;
+    task.hands = Math.min(s.slots, Math.max(Math.ceil(work / Math.max(1, m.work)), could || s.chores ? 1 : 0));
+  }
+  return { goods, tasks };
+}
+
+const makersOfWood = (shops: readonly Shop[]) => shops.some((s) => s.kind === 'sawmill' && s.makes.some(isWood));
+
+/** The first `n` of what is asked for, by whom; and all but those. */
+function clip(asks: readonly Ask[], n: number): Ask[] {
+  return asks.map(({ who, n: k }) => {
+    const got = Math.min(k, Math.max(0, n));
+    n -= got;
+    return { who, n: got };
+  });
+}
+function over(asks: readonly Ask[], n: number): Ask[] {
+  return clip(asks, n).map((a, k) => ({ who: a.who, n: asks[k].n - a.n }));
+}
+
+/** Whether there is far more of a thing than anybody asks for, and none is to be made. */
+export const isGlut = (good: Good | undefined): boolean => !!good && !good.left && good.have >= GLUT && good.have > 2 * good.need;
+
+/** The good a kind of thing is counted with: logs of every wood together. */
+export const goodOf = (market: Market, kind: number): Good | undefined => market.goods.get(isWood(kind) ? WOOD : kind);
+
+/** What is wrong at a working building, for the sign over it: a thing missing, no oven, too few people, or too much of what it makes. */
+export type Trouble = { why: 'input'; kind: number } | { why: 'oven' } | { why: 'hands'; n: number } | { why: 'glut'; kind: number };
+export function troubleOf(market: Market, shop: Shop, hands: number): Trouble | null {
+  const task = market.tasks.get(shop.anchor);
+  if (!task) return null;
+  if (task.unbuilt) return { why: 'oven' };
+  if (task.lacks) return { why: 'input', kind: task.lacks };
+  if (task.total > 0 && hands < task.hands) return { why: 'hands', n: task.hands - hands };
+  if (task.total > 0) return null;
+  const much = shop.makes.find((kind) => isGlut(goodOf(market, kind)));
+  return much ? { why: 'glut', kind: isWood(much) ? LOG : much } : null;
+}
+
+// ---- Bosses and those they take on ----
+
+/** How long (seconds) a boss keeps people taken on after there is no more work for them, so that nobody comes and goes all the time. */
+export const KEEP_HIRED = 600;
+
+/** Working buildings in the order people are taken on for them: what feeds the country first, from the oven back. */
+const RANK: Record<WorkKind, number> = { bakery: 0, mill: 1, farm: 2, port: 3, sawmill: 4 };
+export const byRank = (a: { kind: WorkKind; anchor: number }, b: { kind: WorkKind; anchor: number }) => RANK[a.kind] - RANK[b.kind] || a.anchor - b.anchor;
+
+/** People taken on for each building with a boss: how many, and since when some of them are not needed (null: all are). */
+export type Hired = Map<number, { n: number; since: number | null }>;
+
+export interface Crew {
+  /** Jobs with those taken on among the workers: [unemployed, transport, building, workers, steward]. */
+  jobs: [number, number, number, number, number];
+  /** People each working building gets of all these. */
+  wants: Map<number, number>;
+  /** Buildings with somebody to be their boss, and how many each took on. */
+  bosses: Set<number>;
+  hired: Map<number, number>;
+  /** How many more each boss would take on if anybody were free. */
+  missing: Map<number, number>;
+}
+
+/**
+ * Has the bosses take people on. `jobs` as the player shared them out, `posts`
+ * the working buildings with the workers the player wants there, in the order
+ * they are filled. A boss is one of the workers of the building; where the
+ * player put nobody, someone with no job. `hired` is kept from one time to the
+ * next.
+ */
+export function crewOf(
+  jobs: readonly [number, number, number, number, number],
+  posts: readonly { anchor: number; kind: WorkKind; want: number; boss: boolean }[],
+  tasks: ReadonlyMap<number, Task> | null,
+  hired: Hired,
+  t: number,
+): Crew {
+  let [free, , , work] = jobs;
+  const wants = new Map<number, number>();
+  let spare = work;
+  for (const p of posts) {
+    const got = Math.min(p.want, spare);
+    spare -= got;
+    wants.set(p.anchor, got);
+  }
+  const ranked = posts.filter((p) => p.boss).sort(byRank);
+  for (const p of ranked) {
+    const own = wants.get(p.anchor)!;
+    const need = Math.max(own ? 0 : 1, (tasks?.get(p.anchor)?.hands ?? 0) - own);
+    const was = hired.get(p.anchor);
+    if (!was || need >= was.n) hired.set(p.anchor, { n: need, since: null });
+    else if (was.since === null) was.since = t;
+    else if (t - was.since >= KEEP_HIRED) hired.set(p.anchor, { n: need, since: null });
+  }
+  for (const anchor of [...hired.keys()]) if (!ranked.some((p) => p.anchor === anchor)) hired.delete(anchor);
+  const got = new Map<number, number>();
+  // One each in turn, those with nobody first, so that no building is left empty while another has many.
+  const turns = [...ranked.filter((p) => !wants.get(p.anchor)), ...ranked.filter((p) => wants.get(p.anchor))];
+  for (let more = true; more && free > 0; ) {
+    more = false;
+    for (const { anchor } of turns) {
+      if (free <= 0 || (got.get(anchor) ?? 0) >= hired.get(anchor)!.n) continue;
+      free--;
+      work++;
+      got.set(anchor, (got.get(anchor) ?? 0) + 1);
+      wants.set(anchor, wants.get(anchor)! + 1);
+      more = true;
+    }
+  }
+  const missing = new Map(ranked.map(({ anchor }) => [anchor, hired.get(anchor)!.n - (got.get(anchor) ?? 0)] as const).filter(([, n]) => n > 0));
+  const bosses = new Set(ranked.filter((p) => wants.get(p.anchor)! > 0).map((p) => p.anchor));
+  return { jobs: [free, jobs[1], jobs[2], work, jobs[4]], wants, bosses, hired: got, missing };
+}

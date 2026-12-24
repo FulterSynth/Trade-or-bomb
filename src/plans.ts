@@ -22,11 +22,21 @@ export const WEEK_DAYS = 7;
 /** The most a plan can be. */
 export const PLAN_MOST = 9999;
 
+/** How a boss takes the player's own numbers. */
+export const LIMITED = 1;
+export const ALONE = 2;
+export type BossWay = typeof LIMITED | typeof ALONE;
+
 /** What the player set for a working building: whether for a week (or a day), and the most of each kind of thing. */
 export interface Plan {
   week: boolean;
   max: ReadonlyMap<number, number>;
+  /** Whether it has a boss, who sets how much is made by the demand (see market.ts): never over `max` (LIMITED), or by themselves, whatever `max` says but for what is switched off (ALONE). Left out for none. */
+  boss?: BossWay;
 }
+
+/** What says in a stored plan that the building has a boss: no kind of thing has this number (see items.ts), and the server takes it as it takes theirs. */
+const BOSS_MARK = 99;
 
 /** What each working building (by its north-west cell) made of each kind of thing: on day `day`, and in the week of that day so far. */
 export interface Tally {
@@ -96,6 +106,10 @@ export function planLeft(plan: Plan | undefined, t: Tally, day: number, anchor: 
   return max === undefined ? Infinity : Math.max(0, max - madeBy(t, day, anchor, kind, plan!.week));
 }
 
+/** How many more things of `kind` the player lets a building make, with its boss or without: a boss whose plan is their own is held by nothing but what is switched off. */
+export const allowed = (plan: Plan | undefined, t: Tally, day: number, anchor: number, kind: number): number =>
+  plan?.boss === ALONE ? (plan.max.get(kind) === 0 ? 0 : Infinity) : planLeft(plan, t, day, anchor, kind);
+
 /** What a building of a kind can make whatever is round it; a farm's depends on its beds and what is built in it (see GameUi.planKinds). */
 export function productsOf(kind: Building['kind']): readonly number[] {
   if (kind === 'mill') return [FLOUR];
@@ -105,20 +119,22 @@ export function productsOf(kind: Building['kind']): readonly number[] {
   return kind === 'farm' ? [GRAIN, MEAT] : [];
 }
 
-/** A plan in the database's form (plans/<uid>/<hall key>/s/a<cell>): 'd' or 'w', then '.<kind>-<most>' for each thing; null for one that says nothing. */
+/** A plan in the database's form (plans/<uid>/<hall key>/s/a<cell>): 'd' or 'w', then '.<kind>-<most>' for each thing, and '.99-1' or '.99-2' with a boss; null for one that says nothing. */
 export function encodePlanOf(plan: Plan): string | null {
-  if (!plan.week && !plan.max.size) return null;
-  return (plan.week ? 'w' : 'd') + [...plan.max].map(([kind, n]) => `.${kind}-${n}`).join('');
+  if (!plan.week && !plan.max.size && !plan.boss) return null;
+  return (plan.week ? 'w' : 'd') + [...plan.max].map(([kind, n]) => `.${kind}-${n}`).join('') + (plan.boss ? `.${BOSS_MARK}-${plan.boss}` : '');
 }
 
 export function decodePlanOf(text: unknown): Plan | null {
   if (typeof text !== 'string' || !/^[dw](\.\d{1,2}-\d{1,4})*$/.test(text)) return null;
   const max = new Map<number, number>();
+  let boss: BossWay | undefined;
   for (const part of text.split('.').slice(1)) {
     const [kind, n] = part.split('-').map(Number);
-    max.set(kind, n);
+    if (kind === BOSS_MARK) boss = n === ALONE ? ALONE : LIMITED;
+    else max.set(kind, n);
   }
-  return { week: text[0] === 'w', max };
+  return { week: text[0] === 'w', max, ...(boss ? { boss } : {}) };
 }
 
 /** All of a hall's plans, by building. */

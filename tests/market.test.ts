@@ -1,0 +1,285 @@
+import { describe, expect, it } from 'vitest';
+import { DAY } from '../src/daytime';
+import { feedFrom, founders } from '../src/folk';
+import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, type Items, LOG, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
+import { type Crew, crewOf, type Hired, KEEP_HIRED, type MarketInput, marketOf, type Shop, shareOut, type Task, troubleOf } from '../src/market';
+import { type Away, catchUp } from '../src/offline';
+import { STEWARD, Town, type TownData } from '../src/people';
+import { ALONE, allowed, countMade, dayAt, decodePlanOf, encodePlanOf, leftOfPeriod, LIMITED, madeBy, noTally, type Plan } from '../src/plans';
+import { cellIndex } from '../src/routes';
+import { NO_STORES, type StoreData } from '../src/stores';
+import { applyWork, type FreeWork, workAnchor, type ZoneGrid, zoneIndex } from '../src/zones';
+import { awayStores } from './fit';
+
+// Demand and supply, and the bosses of working buildings.
+
+const shop = (anchor: number, kind: Shop['kind'], makes: number[], more: Partial<Shop> = {}): Shop => ({ anchor, kind, boss: true, makes, allows: () => Infinity, slots: 2, chores: false, ...more });
+const BAKES = FOODS;
+const things = (...list: [number, number][]) => {
+  const out: number[] = [];
+  for (const [kind, n] of list) out[kind] = n;
+  return out;
+};
+const input = (more: Partial<MarketInput>): MarketInput => ({ people: 0, hungry: 0, meals: 1, rest: 0.5, work: 9600, have: [], sites: [], trade: [], feed: 0, sow: 0, shops: [], ...more });
+
+describe('sharing out', () => {
+  it('goes evenly, and past those with no more room', () => {
+    expect(shareOut(7, [Infinity, Infinity, Infinity])).toEqual([3, 2, 2]);
+    expect(shareOut(10, [1, Infinity, 3])).toEqual([1, 6, 3]);
+    expect(shareOut(10, [1, 2])).toEqual([1, 2]);
+    expect(shareOut(5, [])).toEqual([]);
+    expect(shareOut(5, [0, 0])).toEqual([0, 0]);
+  });
+});
+
+describe('demand', () => {
+  it('goes from the eaters back to the field', () => {
+    const farm = shop(1, 'farm', [WHEAT]);
+    const m = marketOf(input({ people: 10, have: things([BREAD, 3], [FLOUR, 2], [WHEAT, 1]), shops: [farm, shop(2, 'mill', [FLOUR]), shop(3, 'bakery', [...BAKES]), shop(4, 'bakery', [...BAKES])] }));
+    // Five meals to the end of the day and ten kept; three are there.
+    expect(m.goods.get(BREAD)).toMatchObject({ need: 15, have: 3, left: 12, asks: [{ who: 'people', n: 5 }, { who: 'store', n: 10 }] });
+    const flour = m.goods.get(FLOUR)!;
+    expect(flour.asks).toEqual([{ who: 3, n: 6 }, { who: 4, n: 6 }, { who: 'store', n: 5 }]);
+    expect(flour.left).toBe(15);
+    expect(m.goods.get(WHEAT)!.asks[0]).toEqual({ who: 2, n: 15 });
+    expect(m.tasks.get(1)!.left.get(WHEAT)).toBe(m.goods.get(WHEAT)!.left);
+    for (const g of m.goods.values()) expect(g.need).toBe(g.asks.reduce((n, a) => n + a.n, 0));
+  });
+
+  it('for food is met by whatever there is to bake, evenly', () => {
+    const m = marketOf(input({ people: 10, rest: 0, have: things([FLOUR, 20], [FISH, 3]), shops: [shop(3, 'bakery', [...BAKES])] }));
+    expect(m.tasks.get(3)!.left.get(BAKED_FISH)).toBe(3);
+    expect(m.tasks.get(3)!.left.get(BREAD)).toBe(7);
+  });
+
+  it('leaves out what is switched off, and asks no more of a building than its player lets it', () => {
+    const off = shop(3, 'bakery', [...BAKES], { allows: (kind) => (kind === BREAD ? 0 : Infinity) });
+    const few = shop(4, 'bakery', [...BAKES], { boss: false, allows: () => 2 });
+    const m = marketOf(input({ people: 10, rest: 0, have: things([FLOUR, 50]), shops: [off, few, shop(5, 'bakery', [...BAKES])] }));
+    expect([3, 4, 5].map((k) => m.tasks.get(k)!.left.get(BREAD) ?? 0)).toEqual([0, 2, 8]);
+  });
+
+  it('for straw is met by threshing', () => {
+    const m = marketOf(input({ feed: 20, rest: 0.5, have: things([WHEAT, 4]), shops: [shop(1, 'farm', [WHEAT, GRAIN])] }));
+    expect(m.goods.get(STRAW)).toMatchObject({ need: 10, left: 10 });
+    expect(m.tasks.get(1)!.left.get(GRAIN)).toBe(10);
+    expect(m.goods.get(WHEAT)!.left).toBe(6);
+  });
+
+  it('for logs is of any wood but where one is asked for', () => {
+    const m = marketOf(input({ sites: [[WOOD, 6], [PALM_LOG, 2]], have: things([LOG, 1]), shops: [shop(1, 'sawmill', [LOG, PALM_LOG], { slots: 999 })] }));
+    const logs = m.goods.get(WOOD)!;
+    expect([logs.need, logs.have, logs.left]).toEqual([20, 1, 19]);
+    expect(m.tasks.get(1)!.left.get(LOG)! + m.tasks.get(1)!.left.get(PALM_LOG)!).toBe(19);
+    expect(m.tasks.get(1)!.left.get(PALM_LOG)).toBeGreaterThan(m.tasks.get(1)!.left.get(LOG)!);
+  });
+
+  it('with nobody to meet it is still seen', () => {
+    const m = marketOf(input({ people: 10, rest: 0 }));
+    expect(m.goods.get(BREAD)!.left).toBe(10);
+    expect(m.goods.get(FLOUR)!.need).toBe(0);
+  });
+});
+
+describe('what is wrong at a building', () => {
+  const at = (have: number[], more: Partial<Shop> = {}, hands = 1) => {
+    const s = shop(3, 'bakery', [...BAKES], more);
+    return troubleOf(marketOf(input({ people: 10, have, shops: [s] })), s, hands);
+  };
+  it('is told in turn', () => {
+    expect(at(things([FLOUR, 50]))).toBeNull();
+    expect(at(things([FLOUR, 50]), {}, 0)).toEqual({ why: 'hands', n: 1 });
+    expect(at(things())).toEqual({ why: 'input', kind: FLOUR });
+    expect(at(things([FLOUR, 50]), { slots: 0 })).toEqual({ why: 'oven' });
+    expect(at(things([BREAD, 90]))).toEqual({ why: 'glut', kind: BREAD });
+    expect(at(things([BREAD, 20]))).toBeNull();
+  });
+});
+
+describe('a boss', () => {
+  const task = (hands: number): Task => ({ left: new Map(), total: hands, hands, lacks: 0, unbuilt: false });
+  const post = (anchor: number, want: number, boss = true) => ({ anchor, kind: 'mill' as const, want, boss });
+  const crew = (jobs: Crew['jobs'], posts: ReturnType<typeof post>[], hands: [number, number][], hired: Hired = new Map(), t = 0) => crewOf(jobs, posts, new Map(hands.map(([a, n]) => [a, task(n)])), hired, t);
+
+  it('takes on only those with no job, and one of the workers is it', () => {
+    const c = crew([2, 1, 1, 1, 0], [post(1, 1), post(2, 0, false)], [[1, 5]]);
+    expect(c.jobs).toEqual([0, 1, 1, 3, 0]);
+    expect(c.wants.get(1)).toBe(3);
+    expect(c.missing.get(1)).toBe(2);
+    expect([...c.bosses]).toEqual([1]);
+    // Nobody free: no more than the player's own.
+    expect(crew([0, 3, 3, 1, 0], [post(1, 1)], [[1, 5]]).wants.get(1)).toBe(1);
+    expect(crew([0, 3, 3, 0, 0], [post(1, 0)], [[1, 5]]).bosses.size).toBe(0);
+  });
+
+  it('is found in an empty building before others get more', () => {
+    const c = crew([2, 0, 0, 1, 0], [post(1, 1), post(2, 0)], [[1, 5], [2, 0]]);
+    expect([c.wants.get(1), c.wants.get(2)]).toEqual([2, 1]);
+  });
+
+  it('lets people go only when they were not needed for a while', () => {
+    const hired: Hired = new Map();
+    const n = (hands: number, t: number) => crew([5, 0, 0, 1, 0], [post(1, 1)], [[1, hands]], hired, t).hired.get(1) ?? 0;
+    expect(n(4, 0)).toBe(3);
+    expect(n(1, 10)).toBe(3);
+    expect(n(4, 20)).toBe(3);
+    expect(n(1, 30)).toBe(3);
+    expect(n(1, 29 + KEEP_HIRED)).toBe(3);
+    expect(n(1, 30 + KEEP_HIRED)).toBe(0);
+  });
+
+  it('is kept in the plan, with how they take the player\'s numbers', () => {
+    const p: Plan = { week: false, max: new Map([[BREAD, 5], [BAKED_FISH, 0]]), boss: LIMITED };
+    expect(encodePlanOf(p)).toBe('d.11-5.15-0.99-1');
+    expect(decodePlanOf(encodePlanOf(p))).toEqual(p);
+    expect(decodePlanOf('d.99-2')).toEqual({ week: false, max: new Map(), boss: ALONE });
+    const t = noTally();
+    countMade(t, 9, 1, BREAD, 2);
+    expect(allowed(p, t, 9, 1, BREAD)).toBe(3);
+    expect(allowed({ ...p, boss: ALONE }, t, 9, 1, BREAD)).toBe(Infinity);
+    expect(allowed({ ...p, boss: ALONE }, t, 9, 1, BAKED_FISH)).toBe(0);
+  });
+});
+
+const hall = { key: '27_13', col: 1000, row: 500 };
+const ANCHOR = zoneIndex(hall, 1003, 503);
+const T0 = (() => {
+  const t = 1_800_000_000;
+  return Math.round(t + leftOfPeriod(hall.col, t, true) + 600);
+})();
+const at = (dc: number, dr: number) => cellIndex(dc, dr);
+function place(kind: FreeWork): ZoneGrid {
+  const zones = applyWork(null, hall, 1003, 503, 3, 2, 2, () => 1, kind)!;
+  zones[ANCHOR] = workAnchor(kind, true, 2);
+  return zones;
+}
+function lying(...what: [number, number, number, number][]): Items {
+  const items = noItems();
+  for (const [kind, n, dc, dr] of what) setThings(items, at(dc, dr), kind, n);
+  return items;
+}
+const OVENS = { ovens: new Map([[ANCHOR, 'p777000']]) };
+const fedFolk = () => {
+  const f = founders(T0 - 4000);
+  feedFrom(f, null, T0 - 4000);
+  return f;
+};
+
+describe('a building with a boss while watched', () => {
+  function run(plan: Plan | undefined, items: Items, staff = 0, work = 0) {
+    const state = { zones: place('bakery'), items, plan, now: T0 * 1000 };
+    let plans = { plans: new Map(plan ? [[ANCHOR, plan]] : []), made: null };
+    const folk = fedFolk();
+    const data = (): TownData => ({
+      zones: state.zones,
+      jobs: { work },
+      founded: (T0 - 4000) * 1000,
+      folk,
+      meals: { first: folk.first, fed: folk.fed! } as TownData['meals'],
+      staff: new Map([[ANCHOR, staff]]),
+      items: state.items,
+      mixed: true,
+      stores: { ...NO_STORES, ...OVENS } as StoreData,
+      plans,
+    });
+    const town = new Town(hall, true, () => 1, () => {}, undefined, { onItems: (next) => void (state.items = next.slice()) });
+    town.sync(data(), 0);
+    return {
+      town,
+      state,
+      set(next: Plan) {
+        plans = { plans: new Map([[ANCHOR, next]]), made: null };
+        town.sync(data(), 0);
+      },
+      go(seconds: number) {
+        for (let k = 0; k < seconds * 5; k++) town.advance((state.now += 200));
+      },
+      made: () => madeBy(town.tally, dayAt(hall.col, state.now / 1000), ANCHOR, BREAD, false),
+    };
+  }
+  const flour = () => lying([FLOUR, 3, 1, 3], [FLOUR, 3, 1, 4], [FLOUR, 3, 1, 5], [FLOUR, 3, 0, 5], [FLOUR, 3, 0, 6], [FLOUR, 3, 1, 6], [FLOUR, 3, 0, 7]);
+
+  it('has someone with no job come, bakes for the demand and no more', () => {
+    const { town, go, made } = run({ week: false, max: new Map(), boss: LIMITED }, flour());
+    go(60);
+    expect(town.bossAt(ANCHOR)).toMatchObject({ seated: true, hired: 1, missing: 0 });
+    expect(town.bossed).toBe(1);
+    expect(town.view(T0 * 1000 + 60_000).walkers.filter((w) => w.job === STEWARD).length).toBe(1);
+    go(2400);
+    // Four people: 4/3 meals each to the end of the day, and as many kept.
+    const goal = town.marketNow!.goods.get(BREAD)!;
+    expect(goal.left).toBe(0);
+    expect(made()).toBeGreaterThanOrEqual(10);
+    // What is there now is what is kept; the rest was eaten, a meal each at the most.
+    const kept = town.bread;
+    expect(kept).toBeGreaterThanOrEqual(10);
+    expect(kept).toBeLessThanOrEqual(12);
+    expect(made() - kept).toBeLessThanOrEqual(4);
+    expect(totalOf(town.itemsNow(), FLOUR)).toBeGreaterThan(5);
+  }, 60_000);
+
+  it('keeps to the number of the player, or to its own, as they say', () => {
+    const { go, made, set } = run({ week: false, max: new Map([[BREAD, 2]]), boss: LIMITED }, flour(), 1, 1);
+    go(900);
+    expect(made()).toBe(2);
+    set({ week: false, max: new Map([[BREAD, 2]]), boss: ALONE });
+    go(600);
+    expect(made()).toBeGreaterThan(3);
+  }, 60_000);
+
+  it('is not there without one, and demand is still reckoned', () => {
+    const { town, go } = run(undefined, flour());
+    go(20);
+    expect(town.bossAt(ANCHOR)).toBeNull();
+    expect(town.bossed).toBe(0);
+    expect(town.posts()[0].trouble).toEqual({ why: 'hands', n: 1 });
+  });
+});
+
+describe('a building with a boss while nobody watches', () => {
+  function away(plan: Plan | undefined, seconds: number, more: Partial<Away> = {}) {
+    return catchUp(
+      {
+        zones: place('bakery'),
+        felled: null,
+        items: lying([FLOUR, 27, 1, 3], [FLOUR, 27, 1, 4], [FLOUR, 27, 0, 5]),
+        staff: null,
+        jobs: { work: 0 },
+        people: 4,
+        seed: 1,
+        flat: () => true,
+        door: at(0, 2),
+        mixed: true,
+        start: T0,
+        folk: fedFolk(),
+        key: hall.key,
+        ruins: true,
+        stores: { ...awayStores(), ...OVENS },
+        plans: { col: hall.col, plans: plan ? [[ANCHOR, plan]] : [], made: noTally() },
+        grown: new Uint8Array(33 * 33 * 5),
+        ...more,
+      },
+      seconds,
+    );
+  }
+  const boss: Plan = { week: false, max: new Map(), boss: LIMITED };
+
+  it('feeds the country, and does not use up all there is', () => {
+    const { report, items } = away(boss, 2 * DAY);
+    expect(report.diedHunger).toBe(0);
+    expect(report.ate).toBeGreaterThan(8);
+    expect(totalOf(items, BREAD)).toBeGreaterThan(2);
+    expect(totalOf(items, BREAD)).toBeLessThan(14);
+    expect(totalOf(items, FLOUR)).toBeGreaterThan(40);
+    // With no boss and nobody put to work there, they starve.
+    expect(away(undefined, 2 * DAY).report.diedHunger).toBeGreaterThan(0);
+  });
+
+  it('works by night and day, and with the steward', () => {
+    const night = { col: hall.col, from: 0 };
+    expect(away(boss, 2 * DAY, { night }).report.diedHunger).toBe(0);
+    const { report, items } = away(boss, 2 * DAY, { night, jobs: { steward: 1 } });
+    expect(report.diedHunger).toBe(0);
+    expect(totalOf(items, FLOUR)).toBeGreaterThan(40);
+  });
+});
