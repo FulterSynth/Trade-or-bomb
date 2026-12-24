@@ -186,6 +186,8 @@ const PASTURE_MODE = 19;
 const FEEDER_MODE = 20;
 /** Picking the pasture an animal is lured onto. */
 const LURE_MODE = 21;
+/** From this many pixels a cell on, a finger can aim at a single one. */
+const AIM_ZOOM = 28;
 /** The sides a door can be on, as the door button says them (in the order of DOORS). */
 const DOOR_SIDES = ['північ', 'схід', 'південь', 'захід'];
 const DOOR_ARROWS = ['↑', '→', '↓', '←'];
@@ -1374,6 +1376,18 @@ export class GameUi {
         : { label: 'Забити', primary: true, run: () => this.orderAnimal(hall, animal, { kind: HUNT, ...wild, at: this.game.now() }) },
       order?.kind === LURE ? { label: 'Не заманювати', run: () => this.callOffAnimal(hall, order) } : { label: 'Заманити', run: () => this.startLure(hall, animal) },
     ];
+  }
+
+  /** Whether a finger on this cell means what is there rather than the animal it only came near: a building (not the pasture the animal is on), or, once cells are big enough to aim at, a tree or a rock. */
+  holds(cell: Cell | null, animal: AnimalId): boolean {
+    if (!cell) return false;
+    if (hallAt(this.game.halls.values(), cell.col, cell.row)) return true;
+    const place = this.placeAt(cell);
+    if (place) {
+      const home = !animal.wild && animal.hall === place.hall.key && animal.anchor === place.anchor;
+      return !home || !isPasture(this.game.zonesOf(place.hall)?.[zoneIndex(place.hall, cell.col, cell.row)] ?? 0);
+    }
+    return this.view.zoom() >= AIM_ZOOM && this.resourceAt(cell) !== null;
   }
 
   /** The animal picked is gone from the map: so is what was to be done with it. */
