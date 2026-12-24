@@ -2478,6 +2478,11 @@ button.place-row.fold-row:focus-visible {
   color: #7a5600;
 }
 
+/* The words first, the picture at the right end. */
+.place-row.alert.icon-right {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
 .place-action:disabled {
   opacity: 0.45;
   cursor: default;

@@ -38,7 +38,7 @@ import {
   WORKERS,
 } from './people';
 import type { OfflineReport } from './offline';
-import { type Ask, type Asker, type Good, goodOf, isGlut, signOf, type Trouble } from './market';
+import { type Ask, type Asker, type Good, isGlut, signOf, type Trouble } from './market';
 import { ALONE, chainOf, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf } from './plans';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, sellerStep, settled, type TownDeal, tradeWay } from './trade';
 import { runOfflineAsync } from './offline-runner';
@@ -590,11 +590,15 @@ interface Alert {
   title: string;
   text: string;
   yellow?: boolean;
+  /** Its picture stands at the right end of the row. */
+  iconRight?: boolean;
 }
 
-const alertRow = (a: Alert): string =>
-  `<div class="place-row alert${a.yellow ? ' warn' : ''}"><span class="job-icon" style="--job:${a.color}" aria-hidden="true">${a.icon}</span>` +
-  `<div class="place-text"><strong>${a.title}</strong>${a.text ? `<span>${a.text}</span>` : ''}</div></div>`;
+const alertRow = (a: Alert): string => {
+  const icon = `<span class="job-icon" style="--job:${a.color}" aria-hidden="true">${a.icon}</span>`;
+  const words = `<div class="place-text"><strong>${a.title}</strong>${a.text ? `<span>${a.text}</span>` : ''}</div>`;
+  return `<div class="place-row alert${a.yellow ? ' warn' : ''}${a.iconRight ? ' icon-right' : ''}">${a.iconRight ? words + icon : icon + words}</div>`;
+};
 
 const actButton = (act: string, label: string, look = 'secondary', off = false): string =>
   `<button type="button" class="button ${look} place-action" data-act="${act}"${off ? ' disabled' : ''}>${label}</button>`;
@@ -3886,9 +3890,8 @@ export class GameUi {
     }
     const look = ITEM_LOOKS[trouble.kind];
     if (trouble.why === 'input') return [{ color: look.color, icon: look.icon, title: sign.text, text: SOURCE_OF[trouble.kind] ?? '' }];
-    const good = town?.marketNow ? goodOf(town.marketNow, trouble.kind) : undefined;
-    const text = good ? `Є ${good.have}, а ${good.need ? `треба лише ${good.need}` : 'поки нікому не треба'}.${boss ? '' : ' Людям звідси можна дати іншу роботу.'}` : '';
-    return [{ color: look.color, icon: look.icon, title: sign.text, text, yellow: true }];
+    // Too much of a thing: the numbers stand right under it.
+    return [{ color: look.color, icon: look.icon, title: sign.text, text: '', yellow: true, iconRight: true }];
   }
 
   /** A thing a building makes: how much of it the country has and, where that is reckoned (see market.ts), how much it needs to the end of the day. */
