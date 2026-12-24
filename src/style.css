@@ -80,7 +80,7 @@ body {
 }
 
 .brand,
-.pop,
+.counters,
 .hint,
 .banner,
 .info,
@@ -171,9 +171,49 @@ body {
   margin: 0;
 }
 
-/* Folds the hint on a phone; elsewhere there is room for all of it. */
+/* A hint or a message is one short line; the rest of it opens at a tap. */
 .note-more {
   display: none;
+}
+
+.notes .foldable {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 8px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.notes .foldable[hidden] {
+  display: none;
+}
+
+.foldable:not(.open) .note-rest {
+  display: none;
+}
+
+.foldable .note-more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ui-chip);
+  color: var(--ui-text);
+  cursor: pointer;
+}
+
+.note-more:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}
+
+.open .note-more svg {
+  transform: rotate(180deg);
 }
 
 .banner.warning {
@@ -195,30 +235,44 @@ body {
   display: none;
 }
 
-/* The population counter under the brand: a tap opens the town hall. */
+/* What the player's country has, in one strip: its people, how many of them live in homes, the food, how happy they are, and the time. A tap opens the town hall (or the window of happiness). */
+.counters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  padding: 4px 6px;
+  border-radius: 20px;
+  pointer-events: auto;
+}
+
+/* In the game its name says nothing new. */
+body:not(.has-country) .counters,
+body.has-country .brand {
+  display: none;
+}
+
 .pop {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 16px 6px 8px;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 0;
   border-radius: 999px;
+  background: none;
   color: var(--ui-text);
-  font: 800 18px/1 'Nunito', system-ui, sans-serif;
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
-  pointer-events: auto;
+}
+
+.pop:hover {
+  background: var(--ui-chip);
 }
 
 .pop:focus-visible {
   outline: 3px solid var(--map-sea);
   outline-offset: 2px;
-}
-
-/* Under it: how many of the people live in homes (the rest live in the town hall), how happy they are, and the bread they have. */
-.pop.housed {
-  gap: 6px;
-  padding: 4px 13px 4px 6px;
-  font-size: 15px;
 }
 
 /* The time of day in the player's country: a sun by day, a moon while people sleep. */
@@ -254,16 +308,38 @@ body {
   position: fixed;
   left: max(16px, env(safe-area-inset-left));
   bottom: max(16px, env(safe-area-inset-bottom));
-  min-width: 220px;
-  max-width: calc(100% - 32px - 56px);
-  padding: 12px 16px;
-  border-radius: 18px;
+  max-width: min(420px, calc(100% - 32px - 56px));
+  padding: 9px 14px;
+  border-radius: 16px;
   pointer-events: none;
 }
 
+/* With a tool in hand it only covers the land being marked. */
+body.zoning .info {
+  display: none;
+}
+
+/* The card of a cell that was tapped opens at a tap: its land, where it is, and the time there. */
+.info.tapped {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.info .fold-icon {
+  margin-left: auto;
+}
+
+.info:not(.tapped) .fold-icon,
+.info:not(.tapped.open) :is(.info-coords, .info-cell) {
+  display: none;
+}
+
+.info.open .fold-icon {
+  transform: rotate(180deg);
+}
+
 .info[hidden],
-.status[hidden],
-.badge[hidden] {
+.status[hidden] {
   display: none;
 }
 
@@ -295,17 +371,6 @@ body {
   background: var(--map-tundra);
 }
 
-/* The cell tapped: a quiet tag, as its frame on the map is. */
-.badge {
-  margin-left: auto;
-  padding: 2px 10px;
-  border-radius: 999px;
-  background: var(--ui-chip);
-  color: var(--ui-muted, var(--ui-text));
-  font-size: 12px;
-  font-weight: 800;
-}
-
 .info-detail {
   margin-top: 2px;
   font-weight: 700;
@@ -316,15 +381,6 @@ body {
   display: none;
 }
 
-/* Nobody's: past every border. */
-.info-owner.nobody {
-  color: var(--ui-muted);
-}
-
-.info-owner.nobody .owner-dot {
-  box-shadow: inset 0 0 0 2px var(--ui-border);
-}
-
 .info-coords {
   margin-top: 4px;
   font-weight: 700;
@@ -333,8 +389,8 @@ body {
 }
 
 .info-owner {
-  margin-top: 8px;
-  padding-top: 8px;
+  margin-top: 5px;
+  padding-top: 5px;
   border-top: 1px solid var(--ui-border);
   display: flex;
   align-items: center;
@@ -382,6 +438,28 @@ body {
 
 .zoom button[hidden] {
   display: none;
+}
+
+/* Closer and farther, in one: the wheel does it too. */
+.zoom-steps {
+  display: grid;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  background: var(--ui-bg);
+  box-shadow: var(--ui-shadow);
+}
+
+.zoom .zoom-steps button {
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* On a touch screen two fingers do. */
+@media (hover: none) and (pointer: coarse) {
+  .zoom-steps {
+    display: none;
+  }
 }
 
 .zoom button:hover {
@@ -952,10 +1030,17 @@ body.zoning #map {
   scroll-snap-type: x mandatory;
 }
 
+.build-price small {
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .build-item {
   flex: none;
   width: 172px;
   display: grid;
+  align-content: start;
   justify-items: start;
   gap: 4px;
   padding: 10px 10px 12px;
@@ -1037,19 +1122,6 @@ body.zoning #map {
   color: var(--ui-muted);
 }
 
-.build-empty {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  margin: 0;
-  padding: 24px;
-  border: 2px dashed color-mix(in srgb, var(--cat-ring, #18324a) 45%, transparent);
-  border-radius: 16px;
-  color: var(--ui-muted);
-  font-weight: 700;
-  text-align: center;
-}
-
 .toast {
   position: fixed;
   left: 50%;
@@ -1118,6 +1190,35 @@ body.zoning #map {
   color: var(--ui-text);
   font: 700 13px/1 'Nunito', system-ui, sans-serif;
   cursor: pointer;
+}
+
+/* On a phone it is a round button that opens the rest. */
+.player .player-more {
+  display: none;
+}
+
+@media (max-width: 640px), (max-height: 500px) {
+  .player {
+    z-index: 3;
+    padding: 0;
+  }
+
+  .player.open {
+    padding-right: 6px;
+  }
+
+  .player .player-more {
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    background: none;
+  }
+
+  .player:not(.open) > :not(.player-more) {
+    display: none;
+  }
 }
 
 /* The opening screen: it stays until the map, the countries and the player's own people are ready. */
@@ -1430,10 +1531,6 @@ body.has-banner .hint {
     font-size: 13px;
   }
 
-  .info {
-    min-width: 0;
-  }
-
   body.has-country .info {
     bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px);
   }
@@ -1444,11 +1541,38 @@ body.has-banner .hint {
   }
 }
 
-/* On a phone the map comes first: a hint is one short line beside the counters, the rest of it opens at a tap. */
+/* Between a phone and a wide screen a hint goes under the counters. */
+@media (max-width: 1140px) {
+  body.has-country .banner {
+    top: calc(max(16px, env(safe-area-inset-top)) + var(--counters, 40px) + 10px);
+  }
+}
+
+/* On a phone the map comes first: a hint is one short line under the counters. */
 @media (max-width: 640px), (max-height: 500px) {
+  .hud-left {
+    right: calc(max(16px, env(safe-area-inset-right)) + 48px);
+  }
+
+  .counters {
+    gap: 0;
+    padding: 4px;
+  }
+
+  .pop {
+    gap: 4px;
+    padding: 5px 4px;
+    font-size: 14px;
+  }
+
+  .pop svg {
+    width: 18px;
+    height: 18px;
+  }
+
   .notes {
     position: fixed;
-    top: calc(max(16px, env(safe-area-inset-top)) + 50px);
+    top: calc(max(16px, env(safe-area-inset-top)) + var(--counters, 40px) + 10px);
     right: max(16px, env(safe-area-inset-right));
     left: max(16px, env(safe-area-inset-left));
     z-index: 11;
@@ -1457,10 +1581,6 @@ body.has-banner .hint {
     align-items: flex-end;
     gap: 8px;
     pointer-events: none;
-  }
-
-  body.has-country .notes {
-    left: calc(max(16px, env(safe-area-inset-left)) + 100px);
   }
 
   /* Over a window a message goes to the bottom, off its title and its ✕. */
@@ -1498,63 +1618,10 @@ body.has-banner .hint {
     color: var(--ui-error);
   }
 
-  .notes .foldable {
-    padding-right: 6px;
-    pointer-events: auto;
-    cursor: pointer;
-  }
-
   .note-text {
     flex: 1;
   }
 
-  .foldable:not(.open) .note-rest {
-    display: none;
-  }
-
-  .foldable .note-more {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: var(--ui-chip);
-    color: var(--ui-text);
-    cursor: pointer;
-  }
-
-  .note-more:focus-visible {
-    outline: 3px solid var(--map-sea);
-    outline-offset: 2px;
-  }
-
-  .open .note-more svg {
-    transform: rotate(180deg);
-  }
-
-  /* With a tool in hand the card of a cell only covers the land being marked. */
-  body.zoning .info {
-    display: none;
-  }
-
-  /* What stands there and whose it is; coordinates open at a tap. */
-  body.has-country .info {
-    padding: 9px 14px;
-    pointer-events: auto;
-    cursor: pointer;
-  }
-
-  body.has-country .info:not(.open) :is(.badge, .info-coords, .info-cell) {
-    display: none;
-  }
-
-  body.has-country .info-owner {
-    margin-top: 5px;
-    padding-top: 5px;
-  }
 }
 
 @media (max-width: 520px) {
@@ -1604,8 +1671,27 @@ body.has-banner .hint {
   }
 }
 
+/* A narrow phone: smaller counters, to stay in one row. */
+@media (max-width: 375px) {
+  .pop {
+    gap: 3px;
+    padding: 5px 3px;
+    font-size: 13px;
+  }
+
+  .pop svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
 /* The narrowest phones: the whole dock still fits, and never meets the zoom buttons. */
 @media (max-width: 350px) {
+  /* The map shows day and night too. */
+  .clock {
+    display: none;
+  }
+
   .dock {
     gap: 4px;
     padding: 6px;
@@ -1878,6 +1964,10 @@ div.post.post-note:hover {
   font-weight: 800;
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+
+.hall-country:empty {
+  display: none;
 }
 
 .hall-country {
@@ -2369,6 +2459,20 @@ button.place-row.fold-row:focus-visible {
 
 .place-row.alert strong {
   color: var(--ui-error);
+}
+
+/* Something there is too much of: as its yellow sign on the map. */
+.place-row.alert.warn {
+  background: #fdf1cf;
+}
+
+.place-row.alert.warn strong {
+  color: #7a5600;
+}
+
+/* The words first, the picture at the right end. */
+.place-row.alert.icon-right {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .place-action:disabled {
@@ -3058,6 +3162,17 @@ body.cutscene .toast {
   gap: 6px;
 }
 
+.more-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.more-button .fold-icon {
+  width: 16px;
+  height: 16px;
+}
+
 /* Pulls a building down (asks first). */
 .place-action.raze {
   color: var(--ui-error);
@@ -3079,8 +3194,7 @@ body.cutscene .toast {
   box-shadow: inset 0 0 0 2px #e0533d;
 }
 
-/* A production plan in the panel at the top of a working building's window: a row a thing, the most of it, made and left. */
-/* Its two parts, what there is and the plan: each folds away by the arrow at its end. */
+/* Its parts: what it makes and of what, «Докладніше» and the plan; the last two fold away. */
 .head-part {
   display: grid;
   gap: 8px;
@@ -3339,20 +3453,121 @@ button.plan-period:focus-visible {
   color: var(--ui-muted);
 }
 
-/* Demand and supply of a thing: asked for, there, missing (or left over), and under them who asks for how much. */
-.market-row {
+/* What a building makes: how much of it there is and how much is needed. */
+.good-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) repeat(3, 54px);
+  grid-template-columns: auto minmax(0, 1fr) repeat(2, 58px);
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+}
+
+.plan-count.short b {
+  color: #d5393e;
+}
+
+.plan-count.much b {
+  color: #b87900;
+}
+
+.good-from {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* How the plan goes, while it is folded away. */
+.plan-brief {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-brief .job-icon {
+  width: 24px;
+  height: 24px;
+}
+
+.plan-brief .job-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.head-fold .head-name:has(+ .plan-brief) {
+  margin-right: auto;
+}
+
+.part-title {
+  margin: 4px 0 -4px;
+  font-size: 16px;
+  font-weight: 800;
+}
+
+/* The town hall: a few numbers of its people, and how they live, for those who ask. */
+.hall-facts {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+}
+
+.hall-facts:empty {
+  display: none;
+}
+
+.hall-fact {
+  padding: 5px 12px;
+}
+
+.hall-rules summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  font-weight: 800;
+  font-size: 15px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.hall-rules summary::-webkit-details-marker {
+  display: none;
+}
+
+.hall-rules summary:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.hall-rules[open] .fold-icon {
+  transform: rotate(180deg);
+}
+
+.hall-rules p {
+  margin: 8px 0 0;
+  color: var(--ui-muted);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.hall-rules strong {
+  color: var(--ui-text);
 }
 
 .market-asks {
   display: flex;
   flex-wrap: wrap;
-  grid-column: 1 / -1;
+  align-items: center;
   gap: 6px;
-  padding-bottom: 6px;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .market-ask {
@@ -3410,10 +3625,6 @@ button.plan-period:focus-visible {
   .plan-amount {
     grid-column: 1 / 3;
     justify-self: start;
-  }
-
-  .market-row {
-    grid-template-columns: auto minmax(0, 1fr) repeat(3, 48px);
   }
 }
 

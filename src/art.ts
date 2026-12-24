@@ -6,7 +6,7 @@ import { hexToRgb } from './colors';
 import { CELL_PARTS } from './config';
 import { HEALTH, shownHealth } from './folk';
 import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, GRAIN, MEAT, STRAW, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
-import type { Trouble } from './market';
+import type { TroubleSign } from './market';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -3181,93 +3181,118 @@ const PILE_FITS: readonly { upright: number; across: number; length: number; siz
   { upright: Math.PI / 2, across: 0.14, length: 0.25 }, // straw
 ];
 
-/** A working building's workers on screen: the middle of its top edge, the workers there now and those wanted, and whether its work waits. */
+/** What stands over a working building on screen (`x`, `y` the middle of its top edge). */
 export interface BadgeSpot {
   x: number;
   y: number;
-  workers: number;
-  want: number;
-  stalled: boolean;
-  /** What is wrong there by demand and supply (see market.ts), for the sign over the tag. */
-  trouble?: Trouble | null;
+  /** The building's cell under it. */
+  col: number;
+  row: number;
+  /** The workers there now and those wanted, where they are shown. */
+  crew: { workers: number; want: number } | null;
+  /** What is wrong there, in words (see market.ts signOf). */
+  sign: TroubleSign | null;
+}
+
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 /**
- * Small white tags over working buildings: a worker figure in the workers'
- * colour and how many work there now, in orange while workers are still
- * missing; red with a "!" when the work waits for room to put things down.
+ * Over working buildings: a small white tag with a worker figure and how many
+ * work there (in orange while workers are still missing), and a sign in words
+ * where something is wrong. Where the words would lie over the sign of
+ * another building they move to a side or up, and with no room there, or
+ * without `words` (zoomed out), a sign is only its round picture. Gives back
+ * where each building's sign is (null for none).
  */
-export function drawBadges(ctx: CanvasRenderingContext2D, badges: BadgeSpot[], scale: number): void {
-  if (!badges.length) return;
-  const h = 17 * scale;
-  ctx.font = `800 ${11.5 * scale}px Nunito, system-ui, sans-serif`;
+export function drawBadges(ctx: CanvasRenderingContext2D, badges: readonly BadgeSpot[], scale: number, words: boolean): (Box | null)[] {
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
-  for (const b of badges) {
-    const text = String(b.workers);
-    const tw = ctx.measureText(text).width;
-    const w = h + tw + (b.stalled ? 14 * scale : 6 * scale);
-    const x = b.x - w / 2;
-    const y = b.y - h / 2;
-    ctx.beginPath();
-    roundRect(ctx, x, y + 1.5 * scale, w, h, h / 2);
-    ctx.fillStyle = 'rgba(30, 36, 44, 0.22)';
-    ctx.fill();
-    ctx.beginPath();
-    roundRect(ctx, x, y, w, h, h / 2);
-    ctx.fillStyle = b.stalled ? '#df4549' : '#ffffff';
-    ctx.fill();
-    // The worker: a head and shoulders in the workers' colour.
-    const fx = x + h / 2 + 1 * scale;
-    ctx.fillStyle = b.stalled ? '#ffffff' : JOB_COLORS[3];
-    ctx.beginPath();
-    ctx.arc(fx, y + h * 0.36, h * 0.16, 0, Math.PI * 2);
-    ctx.moveTo(fx - h * 0.27, y + h * 0.82);
-    ctx.arc(fx, y + h * 0.82, h * 0.27, Math.PI, 0);
-    ctx.fill();
-    ctx.fillStyle = b.stalled ? '#ffffff' : b.workers < b.want ? '#d9661a' : '#24303c';
-    ctx.fillText(text, x + h + 1 * scale, y + h / 2 + 0.5 * scale);
-    if (b.stalled) ctx.fillText('!', x + h + tw + 5 * scale, y + h / 2 + 0.5 * scale);
-    if (b.trouble) troubleSign(ctx, b.x, y - 14 * scale, scale, b.trouble);
-  }
+  const r = 12 * scale;
+  // A sign goes over the tag with the workers. Each takes at least the room of its picture.
+  const tops = badges.map((b) => b.y - (b.crew ? 21 * scale : 0));
+  const taken: (Box | null)[] = badges.map((b, k) => (b.sign ? { x: b.x - r, y: tops[k] - r, w: 2 * r, h: 2 * r } : null));
+  badges.forEach((b, k) => {
+    if (b.crew) crewTag(ctx, b.x, b.y, scale, b.crew);
+    if (!b.sign) return;
+    ctx.font = `800 ${12.5 * scale}px Nunito, system-ui, sans-serif`;
+    const w = 2 * r + ctx.measureText(b.sign.text).width + 10 * scale;
+    const at = (x: number, y = tops[k]): Box => ({ x, y: y - r, w, h: 2 * r });
+    const spots = words ? [at(b.x - w / 2), at(b.x - r), at(b.x + r - w), at(b.x - w / 2, tops[k] - 26 * scale)] : [];
+    const box = spots.find((o) => !taken.some((t, n) => t && n !== k && o.x < t.x + t.w && t.x < o.x + o.w && o.y < t.y + t.h && t.y < o.y + o.h));
+    if (box) taken[k] = box;
+    troubleSign(ctx, taken[k]!, scale, b.sign, !!box);
+  });
+  return taken;
+}
+
+/** A worker figure and how many work there. */
+function crewTag(ctx: CanvasRenderingContext2D, mx: number, my: number, scale: number, crew: { workers: number; want: number }): void {
+  const h = 17 * scale;
+  ctx.font = `800 ${11.5 * scale}px Nunito, system-ui, sans-serif`;
+  // How many are wanted, too, while some are missing.
+  const text = crew.workers < crew.want ? `${crew.workers}/${crew.want}` : String(crew.workers);
+  const w = h + ctx.measureText(text).width + 6 * scale;
+  const x = mx - w / 2;
+  const y = my - h / 2;
+  ctx.beginPath();
+  roundRect(ctx, x, y + 1.5 * scale, w, h, h / 2);
+  ctx.fillStyle = 'rgba(30, 36, 44, 0.22)';
+  ctx.fill();
+  ctx.beginPath();
+  roundRect(ctx, x, y, w, h, h / 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  workerFigure(ctx, x + h / 2 + 1 * scale, y + h * 0.82, h * 0.27, JOB_COLORS[3]);
+  ctx.fillStyle = crew.workers < crew.want ? '#d9661a' : '#24303c';
+  ctx.fillText(text, x + h + 1 * scale, y + h / 2 + 0.5 * scale);
+}
+
+/** A head and shoulders `r` across, standing on `y`. */
+function workerFigure(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string): void {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x, y - 1.7 * r, r * 0.6, 0, Math.PI * 2);
+  ctx.moveTo(x - r, y);
+  ctx.arc(x, y, r, Math.PI, 0);
+  ctx.fill();
 }
 
 /**
- * The sign over a working building's tag, a white disc in a ring: red with
- * the thing it stands for want of, with a worker and a plus for too few
- * people, or a "!" for no oven; yellow with a thing there is too much of.
+ * The sign over a working building, white with a red border (yellow for too
+ * much of a thing): a picture of what it is about and the words, or only the
+ * picture in a ring.
  */
-function troubleSign(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number, trouble: Trouble): void {
-  const r = 12 * scale;
-  const color = trouble.why === 'glut' ? '#f0b323' : '#df4549';
-  const disc = (dy: number, radius: number, fill: string) => {
+function troubleSign(ctx: CanvasRenderingContext2D, box: Box, scale: number, sign: TroubleSign, words: boolean): void {
+  const { h } = box;
+  const my = box.y + h / 2;
+  const color = sign.yellow ? '#f0b323' : '#df4549';
+  const pill = (dy: number, inset: number, fill: string) => {
     ctx.beginPath();
-    ctx.arc(x, y + dy, radius, 0, Math.PI * 2);
+    roundRect(ctx, box.x + inset, box.y + inset + dy, box.w - 2 * inset, h - 2 * inset, h / 2);
     ctx.fillStyle = fill;
     ctx.fill();
   };
-  disc(1.5 * scale, r, 'rgba(30, 36, 44, 0.22)');
-  disc(0, r, color);
-  disc(0, r - 2.6 * scale, '#ffffff');
-  if (trouble.why === 'input' || trouble.why === 'glut') {
-    drawThings(ctx, [{ kind: trouble.kind, x, y, angle: PILE_FITS[lookIndex(trouble.kind)].upright }], 50 * scale, false);
-    return;
-  }
-  ctx.fillStyle = color;
-  if (trouble.why === 'oven') {
+  pill(1.5 * scale, 0, 'rgba(30, 36, 44, 0.22)');
+  pill(0, 0, color);
+  pill(0, 2.4 * scale, '#ffffff');
+  const x = box.x + h / 2 + (words ? 1 * scale : 0);
+  if (sign.thing) drawThings(ctx, [{ kind: sign.thing, x, y: my, angle: PILE_FITS[lookIndex(sign.thing)].upright }], 50 * scale, false);
+  else if (sign.people) workerFigure(ctx, x, my + 6 * scale, 5 * scale, color);
+  else {
+    ctx.fillStyle = color;
     ctx.textAlign = 'center';
-    ctx.fillText('!', x, y + 0.5 * scale);
+    ctx.fillText('!', x, my + 0.5 * scale);
     ctx.textAlign = 'left';
-    return;
   }
-  const fx = x - 2.6 * scale;
-  ctx.beginPath();
-  ctx.arc(fx, y - 2.6 * scale, 2.5 * scale, 0, Math.PI * 2);
-  ctx.moveTo(fx - 4.2 * scale, y + 5 * scale);
-  ctx.arc(fx, y + 5 * scale, 4.2 * scale, Math.PI, 0);
-  ctx.fill();
-  ctx.fillRect(x + 2.2 * scale, y - 1.8 * scale, 5 * scale, 1.6 * scale);
-  ctx.fillRect(x + 3.9 * scale, y - 3.5 * scale, 1.6 * scale, 5 * scale);
+  if (words) {
+    ctx.fillStyle = '#24303c';
+    ctx.fillText(sign.text, box.x + h + 1 * scale, my + 0.5 * scale);
+  }
 }
 
 /** What a trade warehouse offers, over it: `x`, `y` the middle of its north edge (device pixels); for each offer the payment, what is given for it, and how many such deals can be made now. */
@@ -3286,8 +3311,8 @@ export interface SignSpot {
  * there are no goods for it. `u` is the size of a thing's picture. Gives back
  * where each board is.
  */
-export function drawSigns(ctx: CanvasRenderingContext2D, signs: readonly SignSpot[], u: number): { x: number; y: number; w: number; h: number }[] {
-  const boards: { x: number; y: number; w: number; h: number }[] = [];
+export function drawSigns(ctx: CanvasRenderingContext2D, signs: readonly SignSpot[], u: number): Box[] {
+  const boards: Box[] = [];
   if (!signs.length) return boards;
   const h = u * 1.25;
   const pad = u * 0.3;

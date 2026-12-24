@@ -6,7 +6,7 @@ import { BAKED_FISH, BREAD, FISH, FLOUR, GRAIN, type Items, LOG, MEAT, noItems, 
 import { type Away, catchUp } from '../src/offline';
 import { hydrateAway } from '../src/offline.worker';
 import { Town, type TownData } from '../src/people';
-import { chainOf, madeByAll, countMade, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, leftOfPeriod, madeBy, noTally, type Plan, planLeft } from '../src/plans';
+import { chainOf, madeByAll, countMade, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, leftOfPeriod, LIMITED, madeBy, noTally, type Plan, planLeft } from '../src/plans';
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
 import { applyWork, FEEDER, FIELD_SOWN, type FreeWork, PASTURE, workAnchor, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
@@ -262,6 +262,12 @@ describe('a planned building while nobody watches', () => {
     expect(away(place('bakery'), plan(false, [BREAD, 4]), 2 * DAY + 3600, { items: store }).report.bread).toBe(12);
     expect(away(place('bakery'), plan(true, [BREAD, 4]), 2 * DAY + 3600, { items: store }).report.bread).toBe(4);
     expect(away(place('bakery'), undefined, 2 * DAY + 3600, { items: store }).report.bread).toBeGreaterThan(12);
+  });
+
+  it('starts afresh on a new day whatever else happens right at midnight', () => {
+    // A boss of a building looks round every five minutes, at midnight too.
+    const plans: Away['plans'] = { col: hall.col, plans: [[ANCHOR, plan(false, [BREAD, 4])], [ANCHOR + 1, { ...plan(false), boss: LIMITED }]], made: noTally() };
+    expect(away(place('bakery'), undefined, 2 * DAY + 3600, { items: store, plans }).report.bread).toBe(12);
   });
 
   it('counts what was made before, and with the people asleep at night', () => {

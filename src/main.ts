@@ -42,7 +42,6 @@ const infoKind = byId('info-kind');
 const infoCoords = byId('info-coords');
 const infoCell = byId('info-cell');
 const infoDetail = byId('info-detail');
-const infoBadge = byId('info-badge');
 const infoOwner = byId('info-owner');
 const infoOwnerDot = byId('info-owner-dot');
 const infoOwnerName = byId('info-owner-name');
@@ -334,7 +333,7 @@ async function main(): Promise<void> {
     cellBar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }
 
-  // On a phone the card is folded to what stands there and whose it is: a tap opens the rest.
+  // The card is folded to what stands there and whose it is: a tap opens the rest.
   info.addEventListener('click', () => info.classList.toggle('open'));
 
   function updateInfo(): void {
@@ -347,29 +346,28 @@ async function main(): Promise<void> {
     const biome = land.biome(cell);
     const mountain = land.isMountain(cell);
     const { lat, lon } = cellCenter(cell);
-    info.hidden = false;
-    info.dataset.kind = BIOME_KEYS[biome];
-    // What is on the cell (the land itself when nothing is), more about it, and whose it is.
+    // What is on the cell (the land itself when nothing is), and more about it.
     const ground = mountain ? MOUNTAIN_NAMES[biome] : BIOME_NAMES[biome];
     const about = ui.cellInfo(cell);
+    // Bare land under the pointer says nothing new: the map shows it. Tapped, it does.
+    const tapped = sameCell(cell, selected);
+    info.hidden = !about.what && !tapped;
+    if (info.hidden) return;
+    info.dataset.kind = BIOME_KEYS[biome];
     infoKind.textContent = about.what ?? ground;
-    const detail = about.what ? [about.detail, ground].filter(Boolean).join(' · ') : about.detail;
-    infoDetail.hidden = !detail;
-    infoDetail.textContent = detail ?? '';
-    infoCoords.textContent = `${formatLatLon(lat, lon)} · ${clockText(hourAt(cell.col, game.now() / 1000))}`;
+    infoDetail.hidden = !about.detail;
+    infoDetail.textContent = about.detail ?? '';
+    // The rest opens at a tap on the card, for a cell that was tapped.
+    info.classList.toggle('tapped', tapped);
+    infoCoords.textContent = `${about.what ? `${ground} · ` : ''}${formatLatLon(lat, lon)} · ${clockText(hourAt(cell.col, game.now() / 1000))}`;
     infoCell.textContent = `Клітинка ${cell.col} : ${cell.row}`;
-    infoBadge.hidden = !sameCell(cell, selected);
-    const owner = about.owner;
-    infoOwner.classList.toggle('nobody', owner === null);
-    if (owner) {
-      infoOwnerDot.style.background = owner.inner;
-      infoOwnerDot.style.boxShadow = `inset 0 0 0 3px ${owner.color}`;
-      infoOwnerName.textContent = `${owner.name} (${owner.nick})`;
-    } else {
-      infoOwnerDot.style.background = 'transparent';
-      infoOwnerDot.style.boxShadow = '';
-      infoOwnerName.textContent = 'Нічия';
-    }
+    // Whose it is, when it is another player's.
+    const owner = about.owner?.mine ? null : about.owner;
+    infoOwner.hidden = !owner;
+    if (!owner) return;
+    infoOwnerDot.style.background = owner.inner;
+    infoOwnerDot.style.boxShadow = `inset 0 0 0 3px ${owner.color}`;
+    infoOwnerName.textContent = `${owner.name} (${owner.nick})`;
   }
 
   // Night goes round the map slowly: a still map is drawn again now and then for it.

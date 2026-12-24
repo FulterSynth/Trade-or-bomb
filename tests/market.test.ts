@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DAY } from '../src/daytime';
 import { feedFrom, founders } from '../src/folk';
-import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, type Items, LOG, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
-import { type Crew, crewOf, type Hired, KEEP_HIRED, type MarketInput, marketOf, type Shop, shareOut, type Task, troubleOf } from '../src/market';
+import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, ITEM_OF, type Items, KNOWN_ITEMS, LOG, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
+import { type Crew, crewOf, type Hired, KEEP_HIRED, type MarketInput, marketOf, type Shop, shareOut, signOf, type Task, troubleOf } from '../src/market';
 import { type Away, catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { BOSS } from '../src/work';
@@ -94,6 +94,20 @@ describe('what is wrong at a building', () => {
     expect(at(things([FLOUR, 50]), { slots: 0 })).toEqual({ why: 'oven' });
     expect(at(things([BREAD, 90]))).toEqual({ why: 'glut', kind: BREAD });
     expect(at(things([BREAD, 20]))).toBeNull();
+  });
+  it('is said in words by the sign over it', () => {
+    const says = (trouble: Parameters<typeof signOf>[0]['trouble'], more = {}) => signOf({ kind: 'bakery', stalled: false, trouble, ...more });
+    expect(says(null)).toBeNull();
+    expect(says({ why: 'input', kind: FLOUR })).toMatchObject({ text: 'Бракує борошна', thing: FLOUR, yellow: false });
+    expect(says({ why: 'glut', kind: BREAD })).toMatchObject({ text: 'Забагато хліба', thing: BREAD, yellow: true });
+    // Logs of every wood are counted together.
+    expect(says({ why: 'glut', kind: LOG })?.text).toBe('Забагато колод');
+    expect(says({ why: 'hands', n: 2 })).toMatchObject({ text: 'Бракує людей: 2', people: true });
+    expect(says({ why: 'oven' })?.text).toBe('Немає печі');
+    expect(says({ why: 'oven' }, { kind: 'mill' })?.text).toBe('Немає жорен');
+    // No room to put things down comes first.
+    expect(says({ why: 'glut', kind: BREAD }, { stalled: true })?.text).toBe('Немає місця');
+    for (const kind of [...KNOWN_ITEMS, WOOD]) expect(ITEM_OF[kind]).toBeTruthy();
   });
 });
 

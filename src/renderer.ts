@@ -77,6 +77,7 @@ import { HerdWalk, type Paddock } from './herd-walk';
 import { markedPasture, type Pasture, type PastureCell, pastureOf } from './pasture';
 import { builtStoreys } from './storeys';
 import { GROUND_STACK, type Items, itemSpot, looseSpot, PILE, STACK, STORE_STACK, STRAW, WHEAT } from './items';
+import { signOf } from './market';
 import { SITE_GROUND, STORE_GROUND } from './stock';
 import { Camera, type FlatView } from './camera';
 import { CROP_KIND, emptySolids, type Solids } from './solids';
@@ -154,6 +155,8 @@ export type Rgb = [number, number, number];
 /** A town hall to draw, with its country's colours and zones. */
 export interface HallDraw {
   key: string;
+  /** The player's own. */
+  mine?: boolean;
   col: number;
   row: number;
   /** Outer colour: the border's outer side, the hall's roof, the flag's upper half. */
@@ -313,8 +316,9 @@ export const PEOPLE_MIN_ZOOM = 2.5;
 const ANIMALS_MIN_ZOOM = 9;
 /** Hours either side of midnight when the lamps in homes are out: everyone sleeps (see daytime.ts). */
 const LAMPS_OUT = [23, 5];
-/** From this zoom (CSS pixels per cell) on, working buildings carry a tag with their workers. */
+/** From this zoom (CSS pixels per cell) on, working buildings carry a sign where something is wrong; closer in, it says so in words. */
 const BADGES_MIN_ZOOM = 7;
+const BADGE_WORDS_ZOOM = 10;
 /** How dark the lines between cells are, and the fainter ones that divide each cell in parts. */
 const GRID_DARK = 0.11;
 const FINE_DARK = 0.027;
@@ -655,8 +659,8 @@ export class MapRenderer {
   /** The pastures of the countries drawn, with what they were worked out from (see pasturesOf). */
   private readonly pastures = new Map<string, { by: unknown[]; list: FarmPasture[] }>();
   /** The animals as last drawn that can be picked: where (CSS pixels, and cells), and how much ground they take up. */
-  /** Where the boards of trade warehouses were last drawn (CSS pixels). */
-  private boards: { x: number; y: number; w: number; h: number; sign: SignSpot }[] = [];
+  /** Where the signs over working buildings and the boards of trade warehouses were last drawn (CSS pixels), and the building's cell under each. */
+  private boards: { x: number; y: number; w: number; h: number; col: number; row: number }[] = [];
   private beastSpots: (AnimalId & { x: number; y: number; r: number; col: number; row: number; turn: number; trunk: Trunk; mark?: AnimalMark })[] = [];
   /** The animal picked (its key): a ring shows round it. It may have another key once it was drawn (another of its herd is gone), or none (it is gone itself). */
   pickedAnimal: string | null = null;
@@ -953,7 +957,7 @@ export class MapRenderer {
     const marked = this.beastSpots.filter((b) => b.mark || b.key === this.pickedAnimal);
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
-    const badges = views.size && camera.zoom >= BADGES_MIN_ZOOM ? this.badgeSpots(halls, views, zoom, scale, near, Y) : [];
+    const badges = views.size && camera.zoom >= BADGES_MIN_ZOOM ? this.badgeSpots(halls, views, [hover, selected], zoom, scale, near, Y) : [];
     const signs = scene.signs?.length && camera.zoom >= BADGES_MIN_ZOOM ? this.signSpots(scene.signs, zoom, scale, near, Y) : [];
     const signSize = Math.max(11, Math.min(26, camera.zoom * 0.5)) * scale;
     const felling = views.size && camera.zoom >= TREES_MIN_ZOOM ? this.fellingSpots(views, zoom, near, Y) : [];
@@ -963,7 +967,7 @@ export class MapRenderer {
       // Tags and marks, on the plain canvas over it, only when they change.
       const still = !scene.area && !scene.logistics && !scene.reach && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
       const top: unknown[] | null = still
-        ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.workers, b.want, b.stalled, b.trouble?.why, b.trouble && 'kind' in b.trouble ? b.trouble.kind : 0]), ...signs.flatMap((s) => [s.x, s.y, ...s.offers.flatMap((o) => [o.gk, o.gn, o.wk, o.wn, o.deals])]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
+        ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.crew?.workers, b.crew?.want, b.sign?.text]), ...signs.flatMap((s) => [s.x, s.y, ...s.offers.flatMap((o) => [o.gk, o.gn, o.wk, o.wn, o.deals])]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
         : null;
       const known = this.topKey;
       this.drewTop = !top || !known || top.length !== known.length || top.some((v, i) => v !== known[i]);
@@ -971,8 +975,11 @@ export class MapRenderer {
       if (!this.drewTop) return;
       clear();
     }
-    drawBadges(ctx, badges, scale);
-    this.boards = drawSigns(ctx, signs, signSize).map((b, k) => ({ x: b.x / scale, y: b.y / scale, w: b.w / scale, h: b.h / scale, sign: signs[k] }));
+    const tags = drawBadges(ctx, badges, scale, camera.zoom >= BADGE_WORDS_ZOOM);
+    const boards = drawSigns(ctx, signs, signSize);
+    this.boards = [...tags.map((box, k) => ({ box, at: badges[k] })), ...boards.map((box, k) => ({ box, at: signs[k] }))].flatMap(({ box: b, at }) =>
+      b ? [{ x: b.x / scale, y: b.y / scale, w: b.w / scale, h: b.h / scale, col: at.col, row: at.row }] : [],
+    );
     for (const f of felling) drawFelling(ctx, f.x, f.y, zoom, scale, f.share, f.stone);
     for (const b of marked) drawAnimalMark(ctx, b.x * scale, b.y * scale, b.r * scale, scale, b.key === this.pickedAnimal, b.mark);
     if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
@@ -2852,11 +2859,11 @@ export class MapRenderer {
     return best < Infinity;
   }
 
-  /** The cell of the trade warehouse whose board is at (x, y) in CSS pixels; null when there is none. */
+  /** The cell of the building whose sign, or of the trade warehouse whose board, is at (x, y) in CSS pixels; null when there is none. */
   boardAt(x: number, y: number): { col: number; row: number } | null {
     // The one drawn last lies on top.
     const b = this.boards.filter((o) => x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h).pop();
-    return b ? { col: b.sign.col, row: b.sign.row } : null;
+    return b ? { col: b.col, row: b.row } : null;
   }
 
   /** The animal at (x, y) in CSS pixels, or the nearest whose body is within `reach` of it, and how far that is (under 0 on the body itself). */
@@ -2893,8 +2900,8 @@ export class MapRenderer {
     return out;
   }
 
-  /** A tag over each working building in view: its workers now and those wanted. */
-  private badgeSpots(halls: HallDraw[], views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): BadgeSpot[] {
+  /** What stands over each working building in view: a sign where something is wrong (in the player's own country), and its workers where some are missing or it is pointed at (`cells`). */
+  private badgeSpots(halls: HallDraw[], views: Map<string, TownView>, cells: readonly (Cell | null)[], zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): BadgeSpot[] {
     const badges: BadgeSpot[] = [];
     const { vw: width, vh: height } = this;
     for (const hall of halls) {
@@ -2906,7 +2913,13 @@ export class MapRenderer {
         const x = near(hall.col) + (dc + post.w / 2) * zoom;
         const y = Y(hall.row) + dr * zoom + 0.06 * zoom;
         if (x < -40 * scale || y < -20 * scale || x > width + 40 * scale || y > height + 20 * scale) continue;
-        badges.push({ x, y, workers: Math.min(post.workers, post.want), want: post.want, stalled: post.stalled, trouble: post.trouble });
+        const [col, row] = [hall.col + dc, hall.row + dr];
+        // What is wrong in another country is not the player's to put right.
+        const sign = hall.mine ? signOf(post) : null;
+        const workers = Math.min(post.workers, post.want);
+        const pointed = cells.some((c) => c && wrapDx(c.col - col) >= 0 && wrapDx(c.col - col) < post.w && c.row >= row && c.row < row + post.h);
+        const crew = pointed || workers < post.want ? { workers, want: post.want } : null;
+        if (sign || crew) badges.push({ x, y, col, row, crew, sign });
       }
     }
     return badges;
