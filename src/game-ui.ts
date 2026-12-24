@@ -528,6 +528,17 @@ const PASTURE_PROBLEMS: Record<PastureProblem, string> = {
 const STORE_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M4 9.5l8-5 8 5V20H4z"/><path d="M8 20v-6.5h8V20"/></svg>';
 /** The arrow of a section that opens and closes. */
+const HEAD_FOLDS_KEY = 'head-folds';
+
+function readHeadFolds(): { goods: boolean; plan: boolean } {
+  try {
+    const kept = JSON.parse(localStorage.getItem(HEAD_FOLDS_KEY) ?? '{}');
+    return { goods: kept?.goods === true, plan: kept?.plan === true };
+  } catch {
+    return { goods: false, plan: false };
+  }
+}
+
 const FOLD_ICON =
   '<svg class="fold-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg>';
 /** Each kind of thing: its icon and colour in the windows. */
@@ -846,6 +857,8 @@ export class GameUi {
   private readonly robbedSeen = new Set<string>();
   /** Sections of the town hall window opened: the working buildings (under «Робітники») and the warehouses. */
   private readonly folds = { work: false, stores: false };
+  /** The parts of the panel at the top of a working building's window folded away, for all of them alike; remembered. */
+  private readonly headFolds = readHeadFolds();
   /**
    * The rectangle being dragged out, and whether it clears the zone (it
    * started on a cell that has it); for road, every cell the drag went over.
@@ -3215,7 +3228,11 @@ export class GameUi {
     if (done) rows.push(`<div class="place-row"><span class="job-icon" style="--job:#4f9e40" aria-hidden="true">${PLAN_ICON}</span><div class="place-text"><span>${done}</span></div></div>`);
     else if (full && tied) alerts.push([STORE_COLOR, STORE_ICON, 'Робота стоїть: на прив\'язаному складі немає місця. Розширте його або прив\'яжіть ще один.']);
     else if (full) alerts.push([JOB_COLORS[TRANSPORT], TRUCK_ICON, 'Робота стоїть: біля будівлі немає місця. Потрібні транспортувальники.']);
-    if (chips.length || plan) rows.unshift(`<div class="store-head"><div class="store-goods">${chips.join('')}</div>${plan}</div>`);
+    const goods = chips.length
+      ? `<div class="head-part"><button type="button" class="head-fold" data-act="fold-goods" aria-expanded="${!this.headFolds.goods}"><span class="head-name">Що є</span>${FOLD_ICON}</button>` +
+        `${this.headFolds.goods ? '' : `<div class="store-goods">${chips.join('')}</div>`}</div>`
+      : '';
+    if (goods || plan) rows.unshift(`<div class="store-head">${goods}${plan}</div>`);
     rows.push(this.slotsRow(hall, b, town, mine));
     for (const [color, icon, text] of alerts)
       rows.push(`<div class="place-row alert"><span class="job-icon" style="--job:${color}" aria-hidden="true">${icon}</span><div class="place-text"><span>${text}</span></div></div>`);
@@ -3297,8 +3314,9 @@ export class GameUi {
       );
     });
     return (
-      `<div class="plan"><div class="plan-head">${mine ? `<button type="button" class="plan-period" data-act="plan-period" title="${title}">${name}<span aria-hidden="true">⇄</span></button>` : `<span class="plan-period">${name}</span>`}` +
-      `<span class="plan-left">ще ${left}</span></div>${rows.join('')}</div>`
+      `<div class="head-part plan"><div class="plan-head">${mine ? `<button type="button" class="plan-period" data-act="plan-period" title="${title}">${name}<span aria-hidden="true">⇄</span></button>` : `<span class="plan-period">${name}</span>`}` +
+      `<button type="button" class="head-fold" data-act="fold-plan" aria-expanded="${!this.headFolds.plan}" aria-label="План: ${this.headFolds.plan ? 'розкрити' : 'скрити'}"><span class="plan-left">ще ${left}</span>${FOLD_ICON}</button></div>` +
+      `${this.headFolds.plan ? '' : rows.join('')}</div>`
     );
   }
 
@@ -4246,6 +4264,18 @@ export class GameUi {
   private placeAction(hall: Hall, b: Building, act: string): void {
     if (act.startsWith('plan-')) {
       this.planAction(hall, b, act);
+      return;
+    }
+    if (act === 'fold-goods' || act === 'fold-plan') {
+      const part = act === 'fold-goods' ? 'goods' : 'plan';
+      this.headFolds[part] = !this.headFolds[part];
+      try {
+        localStorage.setItem(HEAD_FOLDS_KEY, JSON.stringify(this.headFolds));
+      } catch {
+        // Not remembered, then.
+      }
+      this.slideUntil = 0;
+      this.showPlace();
       return;
     }
     if (act.startsWith('floor-')) {

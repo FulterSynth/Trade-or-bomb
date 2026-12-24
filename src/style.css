@@ -2818,18 +2818,40 @@ body.cutscene .toast {
 }
 
 /* A production plan in the panel at the top of a working building's window: a row a thing, the most of it, made and left. */
-.plan {
+/* Its two parts, what there is and the plan: each folds away by the arrow at its end. */
+.head-part {
   display: grid;
   gap: 8px;
 }
 
-.store-goods + .plan {
+.head-part + .head-part {
   padding-top: 12px;
   border-top: 1px solid var(--ui-border);
 }
 
-.store-goods:empty {
-  display: none;
+.head-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ui-text);
+  font: 800 15px/1.2 'Nunito', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.head-fold:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.plan-head .head-fold {
+  flex: 1;
+  justify-content: flex-end;
 }
 
 .plan-head {
