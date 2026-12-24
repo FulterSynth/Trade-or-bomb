@@ -1243,7 +1243,7 @@ const THING_LOOKS: Record<number, { shape: ThingShape; color: string }> = {
   14: { shape: 'sack', color: '#b08a5a' },
   15: { shape: 'fish', color: '#c98f4a' },
   19: { shape: 'sack', color: '#c9a060' },
-  20: { shape: 'loaf', color: '#c9524c' },
+  20: { shape: 'loaf', color: '#e2505a' },
   21: { shape: 'loaf', color: '#9a5428' },
   22: { shape: 'sack', color: '#dba94f' },
   23: { shape: 'sheaf', color: '#f0dc8c' },

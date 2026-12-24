@@ -576,10 +576,14 @@ const BAKED_POTATO_ICON =
 const BAKED_FISH_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.5 12c2.6-3.6 6-5.4 9.6-5.4 3.4 0 6 1.7 7.6 3.9L22 7.8v8.4l-2.3-2.7c-1.6 2.2-4.2 3.9-7.6 3.9-3.6 0-7-1.8-9.6-5.4z"/>' +
   '<path d="M10 9l-1.2 6M13.4 8.6l-1.2 6.6M16.6 9.6l-1 4.8" stroke="#f3c77a" stroke-width="1.3" stroke-linecap="round" opacity=".85"/></svg>';
-const MEAT_SHAPE =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M13.6 3.6c4.4-1 7.6 2.2 6.8 6.6-.8 4.2-4.6 7.2-8.4 6.8-1.2-.1-2.2-.5-3-1.2l-2.2 2.2a2 2 0 1 1-2.5 2.5 2 2 0 1 1-1-3.3 2 2 0 0 1 1.7-.5l2.2-2.2c-1.9-3.9 1.5-9.9 6.4-10.9z"/>';
-const MEAT_ICON = `${MEAT_SHAPE}<circle cx="15" cy="9" r="2.1" fill="#fff" opacity=".65"/></svg>`;
-const BAKED_MEAT_ICON = `${MEAT_SHAPE}<path d="M11.4 8.8l4.6 4.6M14 6.8l4 4" stroke="#f3c77a" stroke-width="1.5" stroke-linecap="round" opacity=".9"/></svg>`;
+/** A steak, white on its badge, its details in the badge's colour: raw, with streaks of fat; roasted, with grill marks. */
+const STEAK_SHAPE =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.6 13C2 6.4 8 4 14 4.4c5.4.4 8.6 4.6 7.2 9.2-1.2 3.8-5 3-8.6 4.4C8 19.8 3 18.6 2.6 13z"/>';
+const MEAT_ICON =
+  `${STEAK_SHAPE}<path d="M4.8 9.8C6.8 6.8 10.4 6.3 14 6.6c3.2.3 5.3 2 5.5 4.6" stroke="#d9404f" stroke-width="1.9" stroke-linecap="round" fill="none" opacity=".9"/>` +
+  '<circle cx="7.7" cy="13.6" r="1.9" fill="#d9404f" opacity=".9"/><path d="M12.2 11.2l4.2 1M11.8 15l3-.9" stroke="#d9404f" stroke-width="1.2" stroke-linecap="round" opacity=".7"/></svg>';
+const BAKED_MEAT_ICON =
+  `${STEAK_SHAPE}<path d="M9.2 7.6l-2.4 8M13.6 7.2l-2.6 8.4M17.8 8l-1.9 6" stroke="#8a4a22" stroke-width="1.8" stroke-linecap="round"/></svg>`;
 const PLAN_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const FENCE_ICON =
@@ -609,7 +613,7 @@ const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
   [BAKED_FISH]: { icon: BAKED_FISH_ICON, color: '#b5763a' },
   [POTATO]: { icon: POTATO_ICON, color: '#a7875a' },
   [BAKED_POTATO]: { icon: BAKED_POTATO_ICON, color: '#8c5a2c' },
-  [MEAT]: { icon: MEAT_ICON, color: '#b8443f' },
+  [MEAT]: { icon: MEAT_ICON, color: '#d9404f' },
   [BAKED_MEAT]: { icon: BAKED_MEAT_ICON, color: '#8a4a22' },
   [GRAIN]: { icon: SEED_ICON, color: '#c9973c' },
   [STRAW]: { icon: STRAW_ICON, color: STRAW_COLOR },

@@ -2700,9 +2700,9 @@ const FISH_LOOK = { fill: '#9bb4c4', edge: '#4d6a7c', detail: '#5f7f93' };
 const BAKED_FISH_LOOK = { fill: '#c98a45', edge: '#7a4a1e', detail: '#8c5426' };
 const POTATO_LOOK = { fill: '#c4a272', edge: '#7a5c34', detail: '#e6d2a6' };
 const BAKED_POTATO_LOOK = { fill: '#8c5a2c', edge: '#4f3015', detail: '#f3d27a' };
-/** A joint of meat on its bone: red with a paler streak of fat; roasted: brown and shiny. */
-const MEAT_LOOK = { fill: '#c9524c', edge: '#7e2a2a', detail: '#f3e8d8' };
-const BAKED_MEAT_LOOK = { fill: '#9a5428', edge: '#5a2d12', detail: '#f3e8d8' };
+/** Raw meat: a fresh cut, pinkish red with pale fat; roasted: the same cut browned, its fat golden, with grill marks. */
+const MEAT_LOOK = { fill: '#e2505a', edge: '#8e2434', detail: '#ffe9e2' };
+const BAKED_MEAT_LOOK = { fill: '#9a5428', edge: '#4f260f', detail: '#eebb72' };
 /** A sack of grain: sacking the colour of ripe wheat, tied at the neck; a bundle of straw: a pale yellow block with two bands round it. */
 const GRAIN_LOOK = { fill: '#dba94f', edge: '#7f5a1f', detail: '#8f6a2c' };
 const STRAW_LOOK = { fill: '#f0dc8c', edge: '#a3853a', detail: '#c0793a' };
@@ -2832,21 +2832,38 @@ function loaf(crust: Path2D, cuts: Path2D, x: number, y: number, ux: number, uy:
   }
 }
 
-/** A joint of meat lying along (ux, uy) round (x, y), `u` a cell: the meat (`body`), and its bone sticking out behind (`bone`). */
-function joint(body: Path2D, bone: Path2D, x: number, y: number, ux: number, uy: number, u: number): void {
-  const a = Math.atan2(uy, ux);
-  const mx = x + ux * 0.03 * u;
-  const my = y + uy * 0.03 * u;
-  body.moveTo(mx + ux * 0.08 * u, my + uy * 0.08 * u);
-  body.ellipse(mx, my, 0.08 * u, 0.062 * u, a, 0, Math.PI * 2);
-  capsule(bone, x - ux * 0.075 * u, y - uy * 0.075 * u, ux, uy, 0.09 * u, 0.034 * u);
-  // The two knobs at the bone's end.
-  for (const side of [-1, 1]) {
-    const kx = x - ux * 0.115 * u - uy * side * 0.018 * u;
-    const ky = y - uy * 0.115 * u + ux * side * 0.018 * u;
-    bone.moveTo(kx + 0.02 * u, ky);
-    bone.arc(kx, ky, 0.02 * u, 0, Math.PI * 2);
+/** A steak lying along (ux, uy) round (x, y), `u` a cell: the cut (`body`), and on it the fat along one side and the round of bone (`fat`); raw, two streaks of fat too, roasted, grill marks across it instead (lines in `body`, drawn as its edge is). */
+function steak(body: Path2D, fat: Path2D, x: number, y: number, ux: number, uy: number, u: number, baked: boolean): void {
+  // A point `along` its length and `side` across it, in cells.
+  const at = (along: number, side: number): [number, number] => [x + (ux * along - uy * side) * u, y + (uy * along + ux * side) * u];
+  body.moveTo(...at(-0.1, 0.01));
+  body.bezierCurveTo(...at(-0.11, -0.07), ...at(-0.03, -0.08), ...at(0.03, -0.074));
+  body.bezierCurveTo(...at(0.09, -0.068), ...at(0.12, -0.02), ...at(0.1, 0.025));
+  body.bezierCurveTo(...at(0.085, 0.062), ...at(0.04, 0.05), ...at(0, 0.062));
+  body.bezierCurveTo(...at(-0.05, 0.078), ...at(-0.095, 0.06), ...at(-0.1, 0.01));
+  body.closePath();
+  // The rim of fat, thick in the middle and running out at both ends.
+  fat.moveTo(...at(-0.088, -0.018));
+  fat.bezierCurveTo(...at(-0.08, -0.064), ...at(-0.03, -0.068), ...at(0.03, -0.063));
+  fat.bezierCurveTo(...at(0.075, -0.058), ...at(0.098, -0.025), ...at(0.09, 0.012));
+  fat.bezierCurveTo(...at(0.075, -0.022), ...at(0.055, -0.034), ...at(0.02, -0.037));
+  fat.bezierCurveTo(...at(-0.03, -0.042), ...at(-0.06, -0.04), ...at(-0.088, -0.018));
+  fat.closePath();
+  if (baked) {
+    for (const along of [-0.018, 0.022, 0.06]) {
+      body.moveTo(...at(along + 0.012, -0.022));
+      body.lineTo(...at(along - 0.012, 0.038));
+    }
   }
+  const a = Math.atan2(uy, ux);
+  for (const [along, side, len, turn] of baked ? [] : [[0.035, 0.008, 0.03, 0.35], [-0.005, 0.034, 0.026, -0.3]]) {
+    const [cx, cy] = at(along, side);
+    fat.moveTo(cx + Math.cos(a + turn) * len * u, cy + Math.sin(a + turn) * len * u);
+    fat.ellipse(cx, cy, len * u, 0.007 * u, a + turn, 0, Math.PI * 2);
+  }
+  const [bx, by] = at(-0.055, 0.012);
+  fat.moveTo(bx + 0.019 * u, by);
+  fat.arc(bx, by, 0.019 * u, 0, Math.PI * 2);
 }
 
 /** A fish lying along (ux, uy) round (x, y), `u` a cell: its body, and its tail behind it. */
@@ -3078,8 +3095,8 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
     else if (it.kind === BAKED_FISH) fish(bodies[13], details[13], it.x, it.y, ux, uy, sz);
     else if (it.kind === POTATO) potato(bodies[14], details[14], it.x, it.y, ux, uy, sz, false);
     else if (it.kind === BAKED_POTATO) potato(bodies[15], details[15], it.x, it.y, ux, uy, sz, true);
-    else if (it.kind === MEAT) joint(bodies[16], details[16], it.x, it.y, ux, uy, sz);
-    else if (it.kind === BAKED_MEAT) joint(bodies[17], details[17], it.x, it.y, ux, uy, sz);
+    else if (it.kind === MEAT) steak(bodies[16], details[16], it.x, it.y, ux, uy, sz, false);
+    else if (it.kind === BAKED_MEAT) steak(bodies[17], details[17], it.x, it.y, ux, uy, sz, true);
     else if (it.kind === GRAIN) sack(bodies[18], details[18], it.x, it.y, it.angle, sz);
     else if (it.kind === STRAW) bundle(bodies[19], details[19], it.x, it.y, ux, uy, sz);
     else if (isStone(it.kind)) {
@@ -3121,7 +3138,7 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
     }
     ctx.fillStyle = look.detail;
     ctx.fill(details[k]);
-    if (k === 9 || k === 12 || k === 13 || (k >= 16 && k < 19)) ctx.stroke(details[k]);
+    if (k === 9 || k === 12 || k === 13 || k === 18) ctx.stroke(details[k]);
   });
 }
 
@@ -3152,8 +3169,8 @@ const PILE_FITS: readonly { upright: number; across: number; length: number; siz
   { upright: -Math.PI / 2, across: 0.1, length: 0.3, size: 0.8 }, // baked fish
   { upright: Math.PI / 2, across: 0.13, length: 0.17 }, // potato
   { upright: Math.PI / 2, across: 0.13, length: 0.17 }, // baked potato
-  { upright: Math.PI / 2, across: 0.13, length: 0.24, size: 0.9 }, // meat
-  { upright: Math.PI / 2, across: 0.13, length: 0.24, size: 0.9 }, // roast meat
+  { upright: Math.PI / 2, across: 0.14, length: 0.2 }, // meat
+  { upright: Math.PI / 2, across: 0.14, length: 0.2 }, // roast meat
   { upright: Math.PI / 2, across: 0.14, length: 0.22 }, // grain
   { upright: Math.PI / 2, across: 0.14, length: 0.25 }, // straw
 ];
@@ -3488,7 +3505,11 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
   const potatoEyes = new Path2D();
   const bakedPotatoes = new Path2D();
   const potatoSplits = new Path2D();
-  const meats = [MEAT_LOOK, BAKED_MEAT_LOOK, GRAIN_LOOK, STRAW_LOOK].map((look) => ({ look, body: new Path2D(), bone: new Path2D() }));
+  const steaks = new Path2D();
+  const steakFat = new Path2D();
+  const bakedSteaks = new Path2D();
+  const bakedFat = new Path2D();
+  const bundles = [GRAIN_LOOK, STRAW_LOOK].map((look) => ({ look, body: new Path2D(), tie: new Path2D() }));
   for (const p of people) {
     const s = r * p.size;
     const y = p.y - liftOf(p, s, time);
@@ -3515,11 +3536,10 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
     else if (p.load === BAKED_FISH) fish(bakedFishes, bakedTails, p.x + 0.4 * s, y - 1.0 * s, 1, 0.2, 10 * s);
     else if (p.load === POTATO) potato(potatoes, potatoEyes, p.x + 0.4 * s, y - 1.0 * s, 1, 0.1, 13 * s, false);
     else if (p.load === BAKED_POTATO) potato(bakedPotatoes, potatoSplits, p.x + 0.4 * s, y - 1.0 * s, 1, 0.1, 13 * s, true);
-    else if (p.load === MEAT || p.load === BAKED_MEAT) {
-      const { body, bone } = meats[p.load === MEAT ? 0 : 1];
-      joint(body, bone, p.x + 0.4 * s, y - 1.0 * s, 1, -0.2, 11 * s);
-    } else if (p.load === GRAIN) sack(meats[2].body, meats[2].bone, p.x + 0.4 * s, y - 1.0 * s, -0.3, 11 * s);
-    else if (p.load === STRAW) bundle(meats[3].body, meats[3].bone, p.x + 0.1 * s, y - 1.0 * s, 1, -0.1, 11 * s);
+    else if (p.load === MEAT) steak(steaks, steakFat, p.x + 0.4 * s, y - 1.0 * s, 1, -0.2, 11 * s, false);
+    else if (p.load === BAKED_MEAT) steak(bakedSteaks, bakedFat, p.x + 0.4 * s, y - 1.0 * s, 1, -0.2, 11 * s, true);
+    else if (p.load === GRAIN) sack(bundles[0].body, bundles[0].tie, p.x + 0.4 * s, y - 1.0 * s, -0.3, 11 * s);
+    else if (p.load === STRAW) bundle(bundles[1].body, bundles[1].tie, p.x + 0.1 * s, y - 1.0 * s, 1, -0.1, 11 * s);
     else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
   }
   ctx.lineWidth = Math.max(1, r * 0.25);
@@ -3594,6 +3614,8 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
   for (const [body, detail, look] of [
     [potatoes, potatoEyes, POTATO_LOOK],
     [bakedPotatoes, potatoSplits, BAKED_POTATO_LOOK],
+    [steaks, steakFat, MEAT_LOOK],
+    [bakedSteaks, bakedFat, BAKED_MEAT_LOOK],
   ] as const) {
     ctx.strokeStyle = look.edge;
     ctx.fillStyle = look.fill;
@@ -3602,11 +3624,11 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
     ctx.fillStyle = look.detail;
     ctx.fill(detail);
   }
-  for (const { look, body, bone } of meats) {
+  for (const { look, body, tie } of bundles) {
     ctx.strokeStyle = look.edge;
     ctx.fillStyle = look.detail;
-    ctx.fill(bone);
-    ctx.stroke(bone);
+    ctx.fill(tie);
+    ctx.stroke(tie);
     ctx.fillStyle = look.fill;
     ctx.fill(body);
     ctx.stroke(body);
