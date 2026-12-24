@@ -829,7 +829,7 @@ export interface TownState {
   herds?: string;
   /** What the working buildings made (see plans.ts), in the database's form. */
   made?: string;
-  /** Per person: x, y, the way they face (dx, dy), job, job given, what they carry, the building they are in (or NOWHERE), the workplace whose slot they fill, their number, the animal with them, how much more it carries, the wild one they lead and the pen it is of (pages from before people were born and died kept them in order instead). */
+  /** Per person: x, y, the way they face (dx, dy), job, job given, what they carry, the building they are in (or NOWHERE), the workplace whose slot they fill, their number, the animal with them, how much more it carries, the wild one they lead, the pen it is of and the home they live in, or HALL (some pages before kept no home; pages from before people were born and died kept them in order instead). */
   people: number[][];
   /** Work under way on the ground: share done by site. */
   sites: [string, number][];
@@ -1105,6 +1105,8 @@ export class Town {
   private unsettled = true;
   /** People of a country founded a while ago are spread out to their work once, when the page opens, instead of all starting in the town hall. */
   private scatterDue = true;
+  /** Those who came just now and are not among `people` yet (see reconcile): the places they took indoors are taken. */
+  private readonly coming: Person[] = [];
   /** The owner's browser: what the page last kept, to carry on from (undefined: not looked at yet). */
   private resumeData: TownState | null | undefined = undefined;
   /** Per person (by id) each step: how far inside a building, and how much they are held up by others (1: not at all). */
@@ -3372,7 +3374,8 @@ export class Town {
         this.think(p);
       }
     }
-    if (this.scatterDue && this.data.ready !== false) {
+    // (Not while they are still held back, see above: nobody is here yet.)
+    if (this.scatterDue && !holding && this.data.ready !== false) {
       this.scatterDue = false;
       const founded = this.data.founded;
       if (founded === null || nowMs - founded > 60_000) this.scatter();
@@ -3586,6 +3589,7 @@ export class Town {
       q.wound = wound;
       q.death = death;
       out.push(q);
+      this.coming.push(q);
       changed = true;
     }
     while (j < before.length) {
@@ -3593,6 +3597,7 @@ export class Town {
       changed = true;
     }
     this.people = out;
+    this.coming.length = 0;
     this.folkDue = next;
     return changed;
   }
@@ -3600,6 +3605,9 @@ export class Town {
   /** Someone no longer listed leaves without a trace: whatever they were at is let go. */
   private gone(p: Person): void {
     this.release(p);
+    // Their place indoors is free for someone else.
+    p.place = NOWHERE;
+    p.spot = -1;
     for (const [cell, id] of this.plants) if (id === p.id) this.plants.delete(cell);
     for (const [cell, id] of this.digs) if (id === p.id) this.digs.delete(cell);
   }
@@ -3661,7 +3669,7 @@ export class Town {
       v: 1,
       at: Math.round(this.lastMs),
       founded: this.data.founded,
-      people: this.people.map((p) => [r(p.x), r(p.y), r(p.dx), r(p.dy), p.job, p.want, p.load, p.doing.kind === 'inside' ? p.doing.building : NOWHERE, p.farm, p.id, p.beast, p.more, p.lead, p.pen]),
+      people: this.people.map((p) => [r(p.x), r(p.y), r(p.dx), r(p.dy), p.job, p.want, p.load, p.doing.kind === 'inside' ? p.doing.building : NOWHERE, p.farm, p.id, p.beast, p.more, p.lead, p.pen, p.home]),
       ...(this.herdsOn ? { herds: encodeHerds(this.herds, this.nowSec * 1000) } : {}),
       ...(this.data.plans ? { made: encodeTally(this.made) } : {}),
       sites: [...this.sites].filter(([, site]) => site.progress > 0).map(([key, site]) => [key, r(site.progress)]),
@@ -3804,7 +3812,7 @@ export class Town {
   }
 
   /** Someone is back where the page left them, as they were, and carries on from there in a moment. */
-  private putBack(p: Person, [x, y, dx, dy, job, want, load, place, farm, , beast = 0, more = 0, lead = 0, pen = -1]: number[]): void {
+  private putBack(p: Person, [x, y, dx, dy, job, want, load, place, farm, , beast = 0, more = 0, lead = 0, pen = -1, home = place]: number[]): void {
     p.x = x;
     p.y = y;
     const len = Math.hypot(dx, dy);
@@ -3820,6 +3828,8 @@ export class Town {
     p.more = load ? more : 0;
     p.lead = lead;
     p.pen = pen;
+    // They keep the home they had (see house); pages from before it was kept tell it by the home they were in.
+    if (home >= 0 && this.building(home)?.kind === 'home') p.home = home;
     if (place === HALL || (place >= 0 && this.building(place))) {
       [p.x, p.y] = this.takeSpot(p, place);
       p.doing = { kind: 'inside', building: place, until: this.clock + 0.3 + this.rand() * 2 };
@@ -5424,6 +5434,7 @@ export class Town {
   private takeSpot(p: Person, building: number): Point {
     const used = new Set<number>();
     for (const q of this.people) if (q !== p && q.place === building) used.add(q.spot);
+    for (const q of this.coming) if (q !== p && q.place === building) used.add(q.spot);
     let k = 0;
     while (used.has(k)) k++;
     p.place = building;
@@ -7793,8 +7804,9 @@ function validState(s: TownState): boolean {
   if (!Array.isArray(s.people) || !Array.isArray(s.sites) || typeof s.items !== 'string') return false;
   // People may be out on the road, anywhere on the map.
   for (const q of s.people) {
-    if (!Array.isArray(q) || (q.length !== 9 && q.length !== 10 && q.length !== 14)) return false;
-    if (q.length === 14 && !([q[10], q[12]].every((v) => v === 0 || isSpecies(v)) && Number.isInteger(q[11]) && ok(q[11], 0, 20) && Number.isInteger(q[13]) && ok(q[13], -1, ZONE_CELLS - 1))) return false;
+    if (!Array.isArray(q) || (q.length !== 9 && q.length !== 10 && q.length !== 14 && q.length !== 15)) return false;
+    if (q.length === 15 && !(Number.isInteger(q[14]) && ok(q[14], NOWHERE, ZONE_CELLS - 1))) return false;
+    if (q.length >= 14 && !([q[10], q[12]].every((v) => v === 0 || isSpecies(v)) && Number.isInteger(q[11]) && ok(q[11], 0, 20) && Number.isInteger(q[13]) && ok(q[13], -1, ZONE_CELLS - 1))) return false;
     if (q.length >= 10 && !(Number.isInteger(q[9]) && q[9] >= 0)) return false;
     const [x, y, dx, dy, job, want, load, place, farm] = q;
     if (!ok(x, -GRID_COLS, GRID_COLS) || !ok(y, -GRID_ROWS, GRID_ROWS) || !ok(dx, -1.01, 1.01) || !ok(dy, -1.01, 1.01)) return false;

@@ -6219,9 +6219,10 @@ export class GameUi {
     const taken = bossed.reduce((n, k) => n + k, 0);
     this.hallJobs.forEach(({ job, input, meter, value }) => {
       // Those the bosses and the steward took on are at their new jobs, no more without one.
-      value.textContent = bossed[job] ? `${counts[job]}+${bossed[job]}` : String(counts[job] - (job === 0 ? taken : 0));
+      const own = job === UNEMPLOYED ? Math.max(0, counts[job] - taken) : counts[job];
+      value.textContent = bossed[job] ? `${own}+${bossed[job]}` : String(own);
       // Share of the adults the sliders hand out (the steward and the soldiers are not among them), same as the slider's max.
-      meter?.style.setProperty('--fill', String(freeAdults ? Math.min(1, counts[job] / freeAdults) : 0));
+      meter?.style.setProperty('--fill', String(freeAdults ? Math.min(1, own / freeAdults) : 0));
       if (!input) return;
       input.max = String(freeAdults);
       input.disabled = !mine;
