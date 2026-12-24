@@ -528,6 +528,10 @@ const PASTURE_PROBLEMS: Record<PastureProblem, string> = {
 const STORE_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M4 9.5l8-5 8 5V20H4z"/><path d="M8 20v-6.5h8V20"/></svg>';
 /** The arrow of a section that opens and closes. */
+/** From one step of a production chain to the next. */
+const CHAIN_ARROW =
+  '<svg class="chain-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h17M14 6l6 6-6 6"/></svg>';
+
 const HEAD_FOLDS_KEY = 'head-folds';
 
 function readHeadFolds(): { goods: boolean; plan: boolean } {
@@ -3279,23 +3283,34 @@ export class GameUi {
     return tally ? madeBy(tally, dayAt(hall.col, this.game.now() / 1000), b.anchor, kind, week) : 0;
   }
 
-  /** Under a planned thing, what it is made from (see chainOf): how much of each the plan takes, how much the whole country made in its day or week, and how much there is. */
-  private chainRows(hall: Hall, town: Town | null, kind: number, max: number, week: boolean): string {
+  /**
+   * Under a planned thing, the chain it comes from (see chainOf), from the
+   * first step to the thing itself with an arrow between: how much of each the
+   * plan takes, how much was made in its day or week (of the steps by the
+   * whole country, of the thing by this building) and how much there is.
+   */
+  private chainRows(hall: Hall, town: Town | null, kind: number, max: number, madeOfIt: number, week: boolean): string {
     const tally = town?.tally ?? this.game.plansOf(hall)?.made;
     const { kept, loose } = town?.stores() ?? { kept: [], loose: [] };
     const have = (k: number) => (kept[k] ?? 0) + (loose[k] ?? 0);
     const today = dayAt(hall.col, this.game.now() / 1000);
-    const made = (k: number) => (tally ? madeByAll(tally, today, k, week) : 0);
+    const made = (k: number) => (k === kind ? madeOfIt : tally ? madeByAll(tally, today, k, week) : 0);
     const threshed =
       have(GRAIN) > 0 || made(GRAIN) > 0 || layoutOf(this.game.zonesOf(hall)).buildings.some((x) => x.kind === 'farm' && !x.planned && bakingOvens(this.ovensOf(hall, x)).length > 0);
-    const count = (n: number, what: string) => `<span class="plan-count"><b>${n}</b><small>${what}</small></span>`;
-    return chainOf(kind, threshed)
-      .map(
-        (k) =>
-          `<div class="plan-row plan-from" style="--job:${ITEM_LOOKS[k].color}" title="${ITEM_TITLES[k]}: по всій країні"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[k].icon}</span>` +
-          `<span class="plan-name">${ITEM_TITLES[k]}</span>${count(max, 'треба')}${count(made(k), 'зроблено')}${count(have(k), 'є')}</div>`,
-      )
-      .join('');
+    const from = chainOf(kind, threshed);
+    if (!from.length) return '';
+    const steps = [...from.reverse(), kind];
+    const line = (what: string, n: (k: number) => number) => `<small>${what}</small>${steps.map((k) => `<b>${n(k)}</b>`).join('')}`;
+    return (
+      `<div class="plan-chain" style="--steps:${steps.length}" role="group" aria-label="${steps.map((k) => ITEM_TITLES[k]).join(' → ')}"><span></span>` +
+      steps
+        .map(
+          (k, n) =>
+            `<span class="chain-step" style="--job:${ITEM_LOOKS[k].color}">${n ? CHAIN_ARROW : ''}<span class="job-icon" aria-hidden="true">${ITEM_LOOKS[k].icon}</span><span class="chain-name">${ITEM_TITLES[k]}</span></span>`,
+        )
+        .join('') +
+      `${line('треба', () => max)}${line('зроблено', made)}${line('є', have)}</div>`
+    );
   }
 
   /**
@@ -3330,7 +3345,7 @@ export class GameUi {
         `<span class="plan-name">${thing}</span><span class="plan-amount">${amount}</span>` +
         `<span class="plan-count"><b>${made}</b><small>зроблено</small></span>` +
         `<span class="plan-count"><b>${max === undefined ? '∞' : Math.max(0, max - made)}</b><small>лишилось</small></span></div>` +
-        (max ? this.chainRows(hall, town, kind, max, week) : '')
+        (max ? this.chainRows(hall, town, kind, max, made, week) : '')
       );
     });
     return (
