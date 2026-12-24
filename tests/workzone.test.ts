@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ovensFor } from './fit';
 import { REACH_CELLS } from '../src/gather';
 import { FLOUR, type Items, noItems, STACK, setThings, totalOf, WHEAT } from '../src/items';
 import { catchUp } from '../src/offline';
@@ -89,7 +90,7 @@ describe('the work zone of a working building', () => {
       return n;
     };
     let kept = start();
-    const data = (): TownData => ({ zones, jobs: { work: 2 }, founded: T0 - 3_600_000, staff: new Map([[anchor, 2]]), items: kept, mixed: true, stores: { ...NO_STORES, fields } });
+    const data = (): TownData => ({ zones, jobs: { work: 2 }, founded: T0 - 3_600_000, staff: new Map([[anchor, 2]]), items: kept, mixed: true, stores: { ...NO_STORES, fields, ovens: ovensFor(zones) } });
     const town = new Town(hall, true, FLAT, () => {}, undefined, { onItems: (next) => (kept = next.slice()) });
     town.sync(data(), 0);
     let now = T0;
@@ -109,7 +110,7 @@ describe('the work zone of a working building', () => {
         flat: () => true,
         door: cellIndex(0, 2),
         mixed: true,
-        stores: { ids: new Uint8Array(1089), quotas: new Map(), fields },
+        stores: { ids: new Uint8Array(1089), quotas: new Map(), fields, ovens: ovensFor(zones) },
       },
       3600,
     );

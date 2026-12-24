@@ -1,6 +1,8 @@
 // What people's work takes, shared by the people walking about (people.ts)
 // and the reckoning of what they did while nobody was watching (offline.ts).
 
+import { GRAIN } from './items';
+
 /** Jobs, in the order of the town hall window: 0 unemployed, 1 transport, 2 building, 3 workers, 4 steward. */
 export type Job = 0 | 1 | 2 | 3 | 4;
 export const UNEMPLOYED = 0;
@@ -37,6 +39,8 @@ export const BAKE_BREAD = 90;
 export const CATCH_FISH = 180;
 /** Seconds the same sack takes of grain already threshed. */
 export const GRIND_GRAIN = 30;
+/** Seconds of the work of a miller on a sheaf or a sack of grain (`load`) at the millstones, or of a baker at the oven. */
+export const craftSeconds = (kind: 'mill' | 'bakery', load: number): number => (kind === 'bakery' ? BAKE_BREAD : load === GRAIN ? GRIND_GRAIN : GRIND_WHEAT);
 /** Seconds of one worker's work at a farm's thresher to make a sheaf into a sack of grain and a bundle of straw. */
 export const THRESH = 45;
 /** Seconds of one herder's work to take hold of a wild animal once it is run down, and to slaughter one in a pasture (see animals.ts). */

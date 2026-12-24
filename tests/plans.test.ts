@@ -186,7 +186,7 @@ describe('a planned building while watched', () => {
   });
 
   it('goes on the next day', () => {
-    const one = run({ zones: place('mill'), plan: plan(false, [FLOUR, 1]), items: lying([WHEAT, 3, 1, 3], [WHEAT, 3, 1, 4]) });
+    const one = run({ zones: place('mill'), plan: plan(false, [FLOUR, 1]), items: lying([WHEAT, 3, 1, 3], [WHEAT, 3, 1, 4]), stores: { ovens: new Map([[ANCHOR, 'p700000']]) } });
     one.go(400);
     expect(one.made(FLOUR)).toBe(1);
     one.go(DAY - 600 - 400 + 400);

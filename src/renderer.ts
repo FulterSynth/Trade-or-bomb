@@ -63,8 +63,8 @@ import {
 } from './art';
 import { ANIMAL_REACH, animalSize, animalTrunk, drawPastures, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
 import { type Caught, drivenOff, herdRange, herdsIn, leftOf, llamaLook, restAt, shownFeed, wander } from './animals';
-import { drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat } from './oven-art';
-import { floorsIn, ovensIn } from './ovens';
+import { drawMilling, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
+import { fittingIn, floorsIn, ovensIn } from './ovens';
 import { type Body, HerdRoom } from './herd-room';
 import { HerdWalk, type Paddock } from './herd-walk';
 import { markedPasture, type Pasture, type PastureCell, pastureOf } from './pasture';
@@ -172,7 +172,7 @@ export interface HallDraw {
   windows?: Map<number, string> | null;
   /** The storeys of its homes, by north-west cell (see storeys.ts). */
   storeys?: Map<number, string> | null;
-  /** The ovens of its bakeries and what its farms are fitted out with, by north-west cell (see ovens.ts). */
+  /** The ovens of its bakeries, the millstones of its mills and what its farms are fitted out with, by north-west cell (see ovens.ts). */
   ovens?: Map<number, string> | null;
   /** Which farm each of its fields and pasture cells is tied to (see FieldTies). */
   ties?: FieldTies | null;
@@ -265,7 +265,7 @@ export interface Scene {
   roofs: boolean;
   /** The storey of a home its window shows (see storeys.ts): its hall, its north-west cell, and the storey (1 the ground floor). */
   floor?: { hall: string; anchor: number; floor: number } | null;
-  /** The bakery or farm picked, or whose insides are being built: its roof is off and an arrow shows the working side of each oven or thresher; `ghost`: what is being placed on a cell of it (`what`: an oven or thresher if not given). */
+  /** The bakery, mill or farm picked, or whose insides are being built: its roof is off and an arrow shows the working side of each oven, millstones or thresher; `ghost`: what is being placed on a cell of it (`what`: one of those if not given). */
   bakery?: { hall: string; anchor: number; ghost?: { k: number; side: number; valid: boolean; what?: 'oven' | 'floor' } | null } | null;
   /** The wild animals a country caught lately (see animals.ts): their herds are that many fewer. */
   caught?(hall: HallDraw): readonly Caught[] | null;
@@ -2332,10 +2332,10 @@ export class MapRenderer {
           });
           return { x: fx, y: fy, floor, progress: view?.progress.get(i) ?? 0, things: [...brought, ...(feeds.get(i) ?? [])], fence };
         });
-        farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos, open: this.shownBakery(hall.key, b.anchor), floors, gaps: mine?.gaps, ovens: ruin ? [] : ovensIn(b, hall.ovens).map((oven) => ({ ...fitting(oven.k), oven, thresher: true })) });
+        farms.push({ x, y, w: b.w, h: b.h, progress, material, door: doorOf(b), doorPos: b.doorPos, open: this.shownBakery(hall.key, b.anchor), floors, gaps: mine?.gaps, ovens: ruin ? [] : ovensIn(b, hall.ovens).map((oven) => ({ ...fitting(oven.k), oven, what: 'thresher' })) });
       } else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material });
       else {
-        const ovens = ruin ? [] : ovensIn(b, hall.ovens).map((oven) => ({ x, y, bakery: b, oven, progress: view?.progress.get(b.cells[oven.k]) ?? 0, stones: lying(b.cells[oven.k]) }));
+        const ovens = ruin ? [] : ovensIn(b, hall.ovens).map((oven) => ({ x, y, bakery: b, oven, what: fittingIn(b.kind), progress: view?.progress.get(b.cells[oven.k]) ?? 0, stones: lying(b.cells[oven.k]) }));
         workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos, ovens, open: this.shownBakery(hall.key, b.anchor) });
       }
     }
@@ -2432,7 +2432,7 @@ export class MapRenderer {
     return this.bakery?.hall === hall && this.bakery.anchor === anchor;
   }
 
-  /** The fires in the ovens people bake at, and the drums of the threshers at work, where their roofs are off: under those people. */
+  /** The fires in the ovens people bake at, the millstones at work and the drums of the threshers, where their roofs are off: under those people. */
   private drawFires(halls: HallDraw[], views: Map<string, TownView>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number, now: number, roofs: boolean): void {
     if (zoom < 10 * scale) return;
     for (const hall of halls) {
@@ -2443,11 +2443,13 @@ export class MapRenderer {
         const at = { x: near(hall.col) + b.dc * zoom, y: Y(hall.row) + b.dr * zoom, bakery: b };
         for (const oven of ovensIn(b, hall.ovens)) {
           if (!post.baking.includes(oven.k)) continue;
-          if (b.kind === 'farm') {
-            const step = drumStep(oven.k, now / 1000);
+          if (b.kind !== 'bakery') {
+            const mill = b.kind === 'mill';
+            const step = (mill ? stoneStep : drumStep)(oven.k, now / 1000);
+            const draw = mill ? drawMilling : drawThreshing;
             const [mx, my] = [((oven.k % b.w) + 0.5) * zoom, (Math.floor(oven.k / b.w) + 0.5) * zoom];
-            if (!this.chip) drawThreshing(this.ctx, at, oven, zoom, step);
-            else this.chip.sprites.draw(`thresh/${b.w}x${b.h}/${b.door}/${b.doorPos}/${oven.k}/${oven.side}/${step}`, at.x + mx, at.y + my, zoom, () => around(0.75 * zoom), (ctx) => drawThreshing(ctx, { x: -mx, y: -my, bakery: b }, oven, zoom, step));
+            if (!this.chip) draw(this.ctx, at, oven, zoom, step);
+            else this.chip.sprites.draw(`${mill ? 'grind' : 'thresh'}/${b.w}x${b.h}/${b.door}/${b.doorPos}/${oven.k}/${oven.side}/${step}`, at.x + mx, at.y + my, zoom, () => around(0.75 * zoom), (ctx) => draw(ctx, { x: -mx, y: -my, bakery: b }, oven, zoom, step));
             continue;
           }
           const beat = fireBeat(oven.k, now / 1000);
@@ -2498,7 +2500,7 @@ export class MapRenderer {
     if (!ghost) return;
     ctx.globalAlpha = 0.85;
     const what = ghost.what ?? 'oven';
-    if (what === 'oven') drawOvens(ctx, [{ ...at, oven: { k: ghost.k, side: ghost.side, state: 'built' }, progress: 0, stones: [], thresher: b.kind === 'farm' }], zoom, scale);
+    if (what === 'oven') drawOvens(ctx, [{ ...at, oven: { k: ghost.k, side: ghost.side, state: 'built' }, progress: 0, stones: [], what: fittingIn(b.kind) }], zoom, scale);
     ctx.globalAlpha = 1;
     this.drawGhost({ col: hall.col + b.dc + (ghost.k % b.w), row: hall.row + b.dr + Math.floor(ghost.k / b.w), w: 1, h: 1, valid: ghost.valid }, zoom, scale, near, Y);
     if (what === 'oven') drawOvenArrow(ctx, at, ghost.k, ghost.side, zoom, scale, ghost.valid);

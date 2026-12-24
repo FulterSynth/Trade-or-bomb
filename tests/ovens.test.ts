@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { REACH_CELLS, UNBUILD } from '../src/gather';
-import { ANY_STONE, BREAD, FLOUR, type Items, noItems, SANDSTONE, setThings, STONE, totalOf } from '../src/items';
+import { ANY_STONE, BREAD, FLOUR, GRAIN, type Items, noItems, SANDSTONE, setThings, STONE, totalOf, WHEAT } from '../src/items';
 import { catchUp } from '../src/offline';
 import { bakerSpot, decodeOvens, encodeOvens, entryCells, frontCell, type Oven, ovenProblem, ovensIn, ovensStand, readOvens, roomForOven, sideFor, wayInside } from '../src/ovens';
 import { setCrowd, Town, type TownData } from '../src/people';
@@ -9,10 +9,10 @@ import { DAY, HOUR } from '../src/daytime';
 import { cellIndex } from '../src/routes';
 import { planSites } from '../src/sites';
 import { decodeStores, NO_STORES, type StoreData } from '../src/stores';
-import { BAKE_BREAD } from '../src/work';
-import { applyWork, layoutOf, type ZoneGrid, zoneIndex } from '../src/zones';
+import { BAKE_BREAD, GRIND_GRAIN, GRIND_WHEAT } from '../src/work';
+import { applyWork, layoutOf, workAnchor, type ZoneGrid, zoneIndex } from '../src/zones';
 
-// Ovens built in bakeries: a cell each, turned any way, a baker at the working side.
+// Ovens built in bakeries, and millstones in mills: a cell each, turned any way, a baker or a miller at the working side.
 
 const hall = { key: '27_13', col: 1000, row: 500 };
 const T0 = 1_800_000_000_000;
@@ -269,6 +269,76 @@ describe('baking', () => {
     const two = away([built(0, 2), built(1, 2)]);
     expect(two).toBeGreaterThan(one + 2);
     expect(two).toBeLessThanOrEqual((2 * SECONDS) / BAKE_BREAD);
+  });
+});
+
+describe('millstones', () => {
+  afterEach(() => setCrowd(null));
+  const SECONDS = 600;
+  const mill = (w: number, h: number): ZoneGrid => {
+    const zones = applyWork(null, hall, 1003, 503, w, h, 2, FLAT, 'mill')!;
+    zones[ANCHOR] = workAnchor('mill', true, 2);
+    return zones;
+  };
+  const wheat = () => lying([WHEAT, 27, 1, 7], [WHEAT, 27, 2, 7]);
+
+  it('are built in a mill of two stones, and grind once they stand', () => {
+    const zones = mill(2, 2);
+    const sites = planSites(zones, layoutOf(zones), 0, () => false, () => 0, 1, [], null, null, null, null, new Map([[ANCHOR, 'p3000']]));
+    expect(sites).toMatchObject([{ kind: 'oven', anchor: ANCHOR, need: [ANY_STONE], each: 2, shop: ANCHOR }]);
+    const t = run(zones, kept(2, 2, { k: 0, side: 2, state: 'plan' }), lying([STONE, 2, -5, 4], [WHEAT, 3, 1, 7]), { build: 1, work: 1 }, 1);
+    t.go(500);
+    expect(ovensIn(t.b, t.state.stores.ovens)).toEqual([built(0, 2)]);
+    expect(totalOf(t.state.items, STONE)).toBe(0);
+    expect(totalOf(t.state.items, FLOUR)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('are what a mill grinds with, one miller at a time at each, watched or not', () => {
+    const live = (stones: Oven[], items = wheat()) => {
+      setCrowd(8);
+      const t = run(mill(3, 3), stones.length ? kept(3, 3, ...stones) : new Map(), items, { work: 8 }, 8);
+      let most = 0;
+      t.go(SECONDS, () => (most = Math.max(most, t.town.view(t.state.now).posts[0].baking?.length ?? 0)));
+      return { flour: totalOf(t.state.items, FLOUR), most };
+    };
+    const away = (stones: Oven[]) =>
+      totalOf(
+        catchUp(
+          {
+            zones: mill(3, 3),
+            felled: null,
+            items: wheat(),
+            staff: new Map([[ANCHOR, 8]]),
+            jobs: { work: 8 },
+            people: 8,
+            seed: 7,
+            grown: new Uint8Array(REACH_CELLS),
+            flat: () => true,
+            door: cellIndex(0, 2),
+            mixed: true,
+            stores: { ids: new Uint8Array(1089), quotas: new Map(), ovens: stones.length ? kept(3, 3, ...stones) : new Map() },
+          },
+          SECONDS,
+        ).items,
+        FLOUR,
+      );
+    expect(live([])).toEqual({ flour: 0, most: 0 });
+    expect(live([{ k: 0, side: 2, state: 'down' }]).flour).toBe(0);
+    expect(away([])).toBe(0);
+    const one = live([built(0, 2)]);
+    expect(one.most).toBe(1);
+    const two = live([built(0, 2), built(1, 2)]);
+    expect(two.most).toBe(2);
+    for (const [a, b] of [[one.flour, two.flour], [away([built(0, 2)]), away([built(0, 2), built(1, 2)])]]) {
+      expect(a).toBeGreaterThanOrEqual(6);
+      expect(a).toBeLessThanOrEqual(SECONDS / GRIND_WHEAT);
+      expect(b).toBeGreaterThan(a + 3);
+      expect(b).toBeLessThanOrEqual((2 * SECONDS) / GRIND_WHEAT);
+    }
+    // Threshed grain is still ground quicker than sheaves.
+    const grain = live([built(0, 2)], lying([GRAIN, 27, 1, 7], [GRAIN, 27, 2, 7])).flour;
+    expect(grain).toBeGreaterThan(one.flour + 3);
+    expect(grain).toBeLessThanOrEqual(SECONDS / GRIND_GRAIN);
   });
 });
 
