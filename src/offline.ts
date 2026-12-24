@@ -94,12 +94,11 @@ import { feedersOf, type Pasture, pastureOf } from './pasture';
 import { encodeStoreys, storeysOf } from './storeys';
 import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
-import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
 import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
 import { owed, owing, type TownDeal } from './trade';
-import { crewOf, type Hired, marketOf, type Shop, type Task as ShopTask } from './market';
-import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, type Plan, planLeft, productsOf, type Tally } from './plans';
+import { type Chores, choresOf, crewOf, type Hired, marketOf, type Shop, type Task as ShopTask } from './market';
+import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
 import {
   allJobCounts,
   ARMY,
@@ -164,8 +163,6 @@ import {
 export const MAX_AWAY = 7 * 24 * 3600;
 /** Seconds to pick something up, and to put it down. */
 const HANDLE = 1;
-/** How often the town hall steward re-evaluates workforce distribution while away (seconds). */
-const STEWARD_EVERY = 15 * 60;
 /** How often the bosses of working buildings look at demand and supply again (seconds; see market.ts). */
 const BOSS_EVERY = 5 * 60;
 /** Chunk of building work per agent step so multiple builders share a site smoothly (seconds). */
@@ -210,8 +207,8 @@ export interface OfflineReport {
   saplingsPlanted: number;
   salvaged: number;
   stewardActive: boolean;
-  stewardSwitches: number;
-  stewardFocuses: StewardFocus[];
+  /** The most people with no job the steward (and the bosses) had taken on at once. */
+  stewardHired: number;
   /** Warehouse IDs that filled up while bound to a workplace and stalled its yard. */
   blockedStores: number[];
   fell: boolean;
@@ -666,8 +663,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     saplingsPlanted: 0,
     salvaged: 0,
     stewardActive: false,
-    stewardSwitches: 0,
-    stewardFocuses: [],
+    stewardHired: 0,
     blockedStores: [],
     fell: false,
   };
@@ -753,7 +749,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const orders = (away.herds?.orders ?? []).map((o) => ({ ...o }));
   const wildAnimals = away.herds?.wild ?? [];
   // What the working buildings made, and are to make at most.
-  const made = away.plans ? copyTally(away.plans.made) : null;
+  // Counted where the server keeps no plans too, for the steward.
+  const made = away.plans ? copyTally(away.plans.made) : away.jobs?.steward ? noTally() : null;
   const quotas = new Map(away.plans?.plans ?? []);
   // The buildings with a boss (see market.ts): how many of each thing they are to have made today, and whom the bosses took on.
   const bossy = made ? [...quotas].filter(([, plan]) => plan.boss).map(([anchor]) => anchor) : [];
@@ -761,11 +758,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const hired: Hired = new Map();
   let shopTasks: ReadonlyMap<number, ShopTask> | null = null;
   let bossNextAt = 0;
-  const dayNow = (now: number) => dayAt(away.plans!.col, start + now);
+  const dayNow = (now: number) => dayAt(away.plans?.col ?? 0, start + now);
   const count = (anchor: number, kind: number, now: number, n = 1) => {
     if (!made) return;
     countMade(made, dayNow(now), anchor, kind, n);
-    changed.made = true;
+    if (away.plans) changed.made = true;
   };
   /** How many more things of `kind` a building is to make, by what it made already. */
   const planned = (anchor: number, kind: number, now: number): number => {
@@ -964,13 +961,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const agents: Agent[] = [];
   const heap = new AgentHeap();
   const stewardWants = !!away.jobs?.steward;
-  let activeSteward = false;
-  let lastStewardSig = '';
-  const focusSeen = new Set<StewardFocus>();
-  let stewardNextAt = 0;
-  let stewardDirty = true;
+  let jobsDirty = true;
 
-  // Workforce targets (from player sliders or from the steward).
+  // Workforce targets (from player sliders, with those the bosses and the steward take on).
   let wantJobs: JobCounts = allJobCounts(adults, away.jobs);
   let wantStaff = new Map<number, number>();
 
@@ -1056,8 +1049,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
     walkNet.rebuild(zones, away.flat, trees, away.door);
     replan(Math.max(living, plannedFor));
-    if (!activeSteward) buildStaffFromPlayer();
-    stewardDirty = true;
+    buildStaffFromPlayer();
+    jobsDirty = true;
   };
 
   /** The nearest wild wheat (or, for `seed` POTATO, wild potatoes) with tufts left and no trees standing there. */
@@ -1461,14 +1454,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   };
 
   /** Demand and supply now, and what the buildings with a boss are to make by it, as Town.reckon. */
-  const reckon = (now: number) => {
+  const reckon = (now: number, steward: boolean) => {
     bossNextAt = now + BOSS_EVERY;
     const shops: Shop[] = [];
     let feed = 0;
     let sow = 0;
     for (const b of layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, doomed)) continue;
-      const boss = bossy.includes(b.anchor);
       const baking = b.kind === 'port' || b.kind === 'sawmill' ? 0 : bakingOvens(ovensIn(b, ovens)).length;
       let makes: readonly number[] = productsOf(b.kind);
       let chores = false;
@@ -1503,7 +1495,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       shops.push({
         anchor: b.anchor,
         kind: b.kind,
-        boss,
+        led: steward || bossy.includes(b.anchor),
         makes,
         allows: (kind) => (made ? allowed(quotas.get(b.anchor), made, dayNow(now), b.anchor, kind) : Infinity),
         slots: needsOven(b.kind) ? baking * BAKERS_AN_OVEN : MAX_SLOTS,
@@ -1530,154 +1522,47 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     shopTasks = market.tasks;
     goals.clear();
     for (const s of shops) {
-      if (!s.boss) continue;
+      if (!s.led) continue;
       const goal = new Map<number, number>();
       for (const [kind, n] of market.tasks.get(s.anchor)!.left) goal.set(kind, madeBy(made!, dayNow(now), s.anchor, kind, false) + n);
       goals.set(s.anchor, goal);
     }
   };
 
-  /** Evaluates town state for the Steward and updates `wantJobs` / `wantStaff` dynamically. */
-  const evaluateSteward = (now: number) => {
-    stewardDirty = false;
-    activeSteward = stewardWants && adults >= 1;
-    if (bossy.length) reckon(now);
-    if (!activeSteward) {
-      wantJobs = allJobCounts(adults, away.jobs);
-      buildStaffFromPlayer();
-      if (goals.size) {
-        const posts = layout.buildings
-          .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, doomed))
-          .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: wantStaff.get(b.anchor) ?? 0, boss: goals.has(b.anchor) }));
-        const crew = crewOf(wantJobs, posts, shopTasks, hired, now);
-        wantJobs = crew.jobs;
-        wantStaff = crew.wants;
-      }
-      return;
-    }
-    report.stewardActive = true;
-    // Soldiers are not the steward's to send to work.
-    const soldiers = allJobCounts(adults, away.jobs)[ARMY];
-    const hasStoreRoom = stores.some((s) => stock.count(s) + heldRoom[s] < STORE_STACK);
-    let looseCount = 0;
-    for (const c of loose) looseCount += stock.count(c);
-    const totalFood = counts[BREAD] + counts[BAKED_FISH] + counts[BAKED_POTATO] + counts[BAKED_MEAT];
-    const totalLogs = counts[LOG] + counts[5] + counts[6];
-    const totalStone = counts[STONE] + counts[12];
-    const hasSeed = (seed: number) => counts[seed] > 0 || wildNear(away.door, seed) >= 0;
-    const workplaces: StewardWorkplace[] = [];
-
-    for (const b of layout.buildings) {
-      if (!isWorkplace(b.kind) || b.planned || isDoomed(b, doomed)) continue;
-      if (b.kind === 'port') {
-        const room = yardSpot(b, FISH) >= 0;
-        workplaces.push({ anchor: b.anchor, kind: 'port', active: room && planned(b.anchor, FISH, now) > 0, yardFull: !room, urgency: 2, slots: MAX_SLOTS });
-      } else if (b.kind === 'bakery') {
-        // Flour, raw fish and potatoes all go into the oven.
-        let room = false;
-        let hasFlour = false;
-        const baking = bakingOvens(ovensIn(b, ovens)).length;
-        for (const [input, output] of WORKSHOP_RECIPES.bakery) {
-          if (!(counts[input] > 0 && stock.freeCount(input, (i) => !stock.fromInput(b, i)) > 0) || (input === POTATO && !potatoesSpare()) || planned(b.anchor, output, now) <= 0) continue;
-          hasFlour = true;
-          if (yardSpot(b, output) >= 0) room = true;
-        }
-        if (!hasFlour) room = yardSpot(b, BREAD) >= 0;
-        const active = room && hasFlour && baking > 0;
-        workplaces.push({ anchor: b.anchor, kind: 'bakery', active, yardFull: !room && baking > 0, urgency: hasFlour ? 3 : 0, slots: Math.min(MAX_SLOTS, baking * BAKERS_AN_OVEN) });
-      } else if (b.kind === 'mill') {
-        const room = yardSpot(b, FLOUR) >= 0;
-        const hasWheat = [GRAIN, WHEAT].some((kind) => counts[kind] > 0 && stock.freeCount(kind, (i) => !stock.fromInput(b, i)) > 0);
-        const grinding = bakingOvens(ovensIn(b, ovens)).length;
-        const active = room && hasWheat && grinding > 0 && planned(b.anchor, FLOUR, now) > 0;
-        workplaces.push({ anchor: b.anchor, kind: 'mill', active, yardFull: !room && grinding > 0, urgency: hasWheat ? 2 : 0, slots: Math.min(MAX_SLOTS, grinding * BAKERS_AN_OVEN) });
-      } else if (b.kind === 'farm') {
-        const fields = farmFields.get(b.anchor) ?? [];
-        const hasRipe = fields.some((i) => crops.units[i] > (busyCrops.get(i) ?? 0) && zones[i] === FIELD_SOWN && planned(b.anchor, cutAt(crops, i, crops.units[i] - (busyCrops.get(i) ?? 0)), now) > 0);
-        const hasTill = sites.some((s) => s.kind === 'field' && s.farm === b.anchor);
-        const hasSow = [SEED, POTATO].some((seed) => fields.some((i) => bedSeed(i) === seed && plantsShort(i) + (busySow.get(i) ?? 0) > 0) && hasSeed(seed));
-        const room = yardSpot(b, WHEAT) >= 0 || !hasRipe;
-        const hasHerd = !!herdWork(b.anchor, now) || agents.some((q) => q.task?.kind === 'herd' && q.task.pen === b.anchor);
-        workplaces.push({ anchor: b.anchor, kind: 'farm', active: (hasRipe && room) || hasTill || hasSow || hasHerd || canThresh(b, now), yardFull: hasRipe && !room, urgency: hasRipe ? 3 : hasSow ? 2 : 1, slots: MAX_SLOTS });
-      } else if (b.kind === 'sawmill') {
-        const reach = sawReaches.get(b.anchor) ?? [];
-        const room = WOODS.some((w) => yardSpot(b, w) >= 0);
-        const tied = stock.needFrom(b) !== null;
-        const hasTrees = reach.some((i) => (trees(i) > 0 || ripe(i)) && planned(b.anchor, trees(i) > 0 ? woodAt(i) : logOf(grove!.wood[i]), now) > 0 && (room || (!tied && stock.inYard(b, i))));
-        const hasPlant = !!grove && reach.some((i) => plantSpot(b, i));
-        workplaces.push({ anchor: b.anchor, kind: 'sawmill', active: hasTrees || hasPlant, yardFull: !room && !hasTrees, urgency: hasTrees ? 2 : 1, slots: MAX_SLOTS });
-      }
-    }
-
-    // Where there is a boss, no more people than they have work for (one at the least: the boss).
-    for (const w of workplaces) if (goals.has(w.anchor)) w.slots = Math.min(w.slots ?? MAX_SLOTS, Math.max(1, shopTasks?.get(w.anchor)?.hands ?? 1));
-
-    let foodSites = 0;
-    let homeSites = 0;
-    let otherSites = 0;
-    let needLogs = false;
-    let needStone = false;
-    for (const s of sites) {
-      if (s.kind === 'field' || s.kind === 'sow') continue;
-      const hasTreeOrExtra = s.cells.some((c) => trees(c) > 0 || (!s.keepThings && stock.extraKind(c) > 0));
-      let missing = false;
-      for (let k = 0; k < s.cells.length; k++) {
-        const c = s.cells[k];
-        if (!stock.waiting(c)) continue;
-        const w = stock.want[c];
-        if (stock.freeNear(middle(c)[0], middle(c)[1], w) < 0) {
-          missing = true;
-          if (w === 16 || isWood(w)) needLogs = true;
-          if (w === 18 || isStone(w)) needStone = true;
-        }
-      }
-      if (!hasTreeOrExtra && missing) continue;
-      if (s.kind === 'farm' || s.kind === 'mill' || s.kind === 'bakery' || s.kind === 'port' || s.kind === 'oven') foodSites++;
-      else if (s.kind === 'home') homeSites++;
-      else otherSites++;
-    }
-    if (ways && wayPlan.some((k) => isWayWork(ways.values[k]))) otherSites++;
-
-    let gatherCells = 0;
-    let salvageCells = 0;
+  /** What the city has to do besides its working buildings, for its steward, as Town.choresNow. */
+  const choresNow = (): Chores => {
+    let lying = 0;
+    if (stores.some((s) => stock.count(s) + heldRoom[s] < STORE_STACK)) for (const c of loose) lying += stock.count(c);
+    const going = sites.filter((s) => s.farm < 0 && !stock.stuck(s.cells, trees)).length;
+    const way = ways && wayPlan.some((k) => isWayWork(ways.values[k])) ? 1 : 0;
+    let marks = 0;
     for (const i of marked) {
       while (gather![i] && doneHere(i)) markDone(i);
-      const gk = gather![i];
-      if (!gk || (away.reach && !away.reach[i]) || (gk === STONE && !away.rocks)) continue;
-      if (gk === SEED && !wildReady(i)) continue;
-      gatherCells++;
-      if (gk === SALVAGE) salvageCells++;
+      const kind = gather![i];
+      if (!kind || (away.reach && !away.reach[i]) || (kind === STONE && !away.rocks) || (kind === SEED && !wildReady(i))) continue;
+      marks++;
     }
+    return choresOf(adults - wantJobs[ARMY], lying, deals.length > 0, going + way, marks);
+  };
 
-    const plan = planSteward({
-      adults: adults - soldiers,
-      living,
-      hungry,
-      food: totalFood,
-      logs: totalLogs,
-      stone: totalStone,
-      hasStoreRoom,
-      looseItems: looseCount,
-      workplaces,
-      foodSites,
-      homeSites,
-      otherSites,
-      needLogs,
-      needStone,
-      gatherCells,
-      salvageCells,
-    });
-    const used = plan.carriers + plan.builders + plan.workers;
-    wantJobs = [Math.max(0, adults - 1 - soldiers - used), plan.carriers, plan.builders, plan.workers, 1, soldiers];
-    wantStaff = plan.staff;
-    const sig = `${wantJobs.join(',')}|${[...wantStaff.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => `${k}:${v}`).join(';')}`;
-    if (lastStewardSig && sig !== lastStewardSig) report.stewardSwitches++;
-    lastStewardSig = sig;
-    if (plan.focus !== 'balanced' && !focusSeen.has(plan.focus)) {
-      focusSeen.add(plan.focus);
-      report.stewardFocuses.push(plan.focus);
+  /** Shares the people out: as the player did, with those the bosses and the steward take on. */
+  const shareJobs = (now: number) => {
+    jobsDirty = false;
+    wantJobs = allJobCounts(adults, away.jobs);
+    buildStaffFromPlayer();
+    const steward = wantJobs[STEWARD] > 0;
+    if (!steward && !bossy.length) return;
+    reckon(now, steward);
+    const posts = layout.buildings
+      .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, doomed))
+      .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: wantStaff.get(b.anchor) ?? 0, boss: bossy.includes(b.anchor) }));
+    const crew = crewOf(wantJobs, posts, shopTasks, hired, now, steward ? choresNow() : null);
+    if (steward) {
+      report.stewardActive = true;
+      report.stewardHired = Math.max(report.stewardHired, wantJobs[UNEMPLOYED] - crew.jobs[UNEMPLOYED]);
     }
-    stewardNextAt = now + STEWARD_EVERY;
+    wantJobs = crew.jobs;
+    wantStaff = crew.wants;
   };
 
   const lifeMap = new Map<number, number>();
@@ -2725,8 +2610,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const live = (now: number): void => {
     if (!folk) return;
     const prevAdults = adults;
-    const prevLiving = living;
-    const prevChildren = living - adults;
     const count = () => {
       const c = censusUntil(folk, key, now);
       living = c.living;
@@ -2772,7 +2655,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         changed.meals = true;
         count();
         wake(now - start, WORKERS, undefined, 2);
-        if (stewardWants) stewardDirty = true;
       }
     }
 
@@ -2803,8 +2685,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       replan(Math.min(housing.room, living + Math.max(2, Math.floor(living / 4))));
       wake(now - start, BUILDING, undefined, 4);
     }
-    if (adults !== prevAdults || (stewardWants && (living !== prevLiving || living - adults !== prevChildren))) {
-      stewardDirty = true;
+    if (adults !== prevAdults) {
+      jobsDirty = true;
     }
   };
 
@@ -2871,7 +2753,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       changed.herds = true;
       if (!born && !grown && wantsFeed(pen, foreign, it.feeders) === short) continue;
       wake(now, WORKERS, anchor);
-      if (stewardWants) stewardDirty = true;
     }
     if (sownCells.size) {
       let ripened = false;
@@ -2892,7 +2773,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
       if (ripened) {
         wake(now, WORKERS);
-        if (stewardWants) stewardDirty = true;
       }
     }
     if (grove && groveCells.size) {
@@ -2908,7 +2788,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
       if (ripened) {
         wake(now, WORKERS);
-        if (stewardWants) stewardDirty = true;
       }
     }
   };
@@ -2917,7 +2796,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   refresh();
   live(start);
   if (fell === null) {
-    evaluateSteward(0);
+    shareJobs(0);
     syncAgents(0);
     for (const a of agents) {
       if (labours(a.job) && !toBed(a, 0) && !assignTask(a, 0)) {
@@ -2936,13 +2815,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   while (fell === null && t < total && events < MAX_EVENTS) {
     if (dirty) {
       refresh();
-      evaluateSteward(t);
+      shareJobs(t);
       syncAgents(t);
       wake(t, WORKERS);
       wake(t, BUILDING, undefined, Math.max(4, sites.length * 2));
       if (loose.size && stores.length) wake(t, TRANSPORT, undefined, Math.min(loose.size * 2, 16));
-    } else if (stewardDirty) {
-      evaluateSteward(t);
+    } else if (jobsDirty) {
+      shareJobs(t);
       syncAgents(t);
     }
 
@@ -2952,7 +2831,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (a.task !== null) finishTask(a, t);
       if (dirty) {
         refresh();
-        evaluateSteward(t);
+        shareJobs(t);
         syncAgents(t);
         wake(t, WORKERS);
         wake(t, BUILDING, undefined, Math.max(4, sites.length * 2));
@@ -2975,10 +2854,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const nextCrop = nextCropAt(t);
     const nextGrove = nextGroveAt(t);
     const nextPen = nextPenAt(t);
-    const nextSteward = activeSteward && (Number.isFinite(nextAgent) || Number.isFinite(nextCrop) || Number.isFinite(nextGrove) || Number.isFinite(nextPen)) ? stewardNextAt : Infinity;
-
-    const nextBoss = bossy.length ? bossNextAt : Infinity;
-    const nextEvent = Math.min(nextAgent, nextLife, nextCrop, nextGrove, nextPen, nextPlan, nextSteward, nextBoss);
+    const nextBoss = bossy.length || stewardWants ? bossNextAt : Infinity;
+    const nextEvent = Math.min(nextAgent, nextLife, nextCrop, nextGrove, nextPen, nextPlan, nextBoss);
     if (!Number.isFinite(nextEvent)) break;
 
     const nextT = Math.min(total, Math.max(t, nextEvent));
@@ -2990,7 +2867,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
     if (nextPlan <= t) {
       // A new day: what was not to be made any more is again.
-      stewardDirty = true;
+      jobsDirty = true;
       wake(t, WORKERS);
       nextPlan = nextPlanAt(t);
     }
@@ -2998,16 +2875,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (folk && nextLife <= t + 1e-6) {
       live(start + t);
       if (fell !== null) break;
-      if (stewardDirty) {
-        evaluateSteward(t);
+      if (jobsDirty) {
+        shareJobs(t);
         syncAgents(t);
       }
     }
 
-    if (nextBoss <= t) stewardDirty = true;
-    if (activeSteward && t >= stewardNextAt - 1e-6) {
-      stewardDirty = true;
-    }
+    if (nextBoss <= t) jobsDirty = true;
 
     if (away.onProgress && (events & 255) === 0) {
       const wall = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -3053,7 +2927,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     grove,
     dug: grove ? dug : null,
     herds: away.herds ? { pens: new Map([...pens].map(([anchor, { pen }]) => [anchor, pen])), caught, orders } : null,
-    made,
+    made: away.plans ? made : null,
     folk,
     fell,
     changed,
