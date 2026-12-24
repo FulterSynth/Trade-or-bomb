@@ -1,4 +1,5 @@
 import type { Point } from './buildings';
+import { MEAT } from './items';
 import { gatePoint, graze, middleOf, type Pasture, wayAcross } from './pasture';
 
 // Animals change hands: a herder brings a wild one to the pasture, a carrier
@@ -40,7 +41,10 @@ export interface Paddock {
   door: Point;
   /** How deep it is night there (see restAt). */
   rest: number;
+  /** Where those stand that are to be slaughtered: they wait there. */
+  marks?: readonly Mark[];
 }
+type Mark = { x: number; y: number };
 
 /** Someone who may have an animal with them (see Walker). */
 export interface Handler {
@@ -50,7 +54,9 @@ export interface Handler {
   inside: number;
   beast?: number;
   lead?: number;
-  prey?: { x: number; y: number; turn: number; species: number; sx: number; sy: number } | null;
+  /** What they carry. */
+  load?: number;
+  prey?: { x: number; y: number; turn: number; species: number; sx: number; sy: number; k?: number } | null;
 }
 
 /** An animal as it is to be drawn, from the hall's centre cell's corner. */
@@ -67,6 +73,23 @@ export interface Led {
   pasture: Pasture | null;
   /** Who has it with them; null when it is on its own. */
   by: number | null;
+  /** The farm whose pasture it lives on, while it is there on its own; and whether it is to be slaughtered. */
+  pen: number | null;
+  marked: boolean;
+}
+
+/** Where a wild one is and which way it looks. */
+export interface Place {
+  x: number;
+  y: number;
+  turn: number;
+}
+/** A wild herd as last drawn: how many there were, which of them somebody was after, and where each was. */
+interface Seen {
+  left: number;
+  hunted: ReadonlySet<number>;
+  at: Map<number, Place>;
+  now: number;
 }
 
 interface One {
@@ -83,6 +106,8 @@ interface Penned extends One {
   slot: number;
   /** How far it has grown; null: grown up. */
   young: number | null;
+  /** Where it waits to be slaughtered. */
+  mark?: Mark | null;
 }
 interface Trail extends One {
   /** The way it still has to go to them; null once it is by their side. */
@@ -145,8 +170,13 @@ function towards(one: One, to: Point, step: number): number {
 export class HerdWalk {
   private readonly towns = new Map<string, Town>();
   private names = 0;
-  /** Wild ones their herder let go of, by herd: they walk back to it (see wild). */
-  private readonly freed = new Map<string, Point>();
+  /** Wild ones their herder let go of, by herd: they walk back to it (see herd). */
+  private readonly freed = new Map<string, { k?: number; at: Point }>();
+  /** Those caught or killed, by herd: gone from it, though it may be counted a little later (another player's herds are). */
+  private readonly taken = new Map<string, { k?: number; until: number }[]>();
+  private readonly herds = new Map<string, Seen>();
+  /** Told when one of a herd (its number `gone`) is no more, and the one numbered `last` has that number now. */
+  onRenumbered: ((herd: string, gone: number, last: number) => void) | null = null;
   private readonly strays = new Map<string, One & { seen: number }>();
 
   /** The animals of one town (`key`) at a moment (seconds): on its pastures, and with its people. `col`, `row`: its hall's cell. */
@@ -204,7 +234,13 @@ export class HerdWalk {
     }
     // Wild ones let go of go back to their herd.
     for (const [id, prey] of town.prey) {
-      if (!fromWild.has(id) && !having.get(id)?.prey) this.freed.set(`${prey.sx}/${prey.sy}`, [col + prey.x, row + prey.y]);
+      const w = having.get(id);
+      if (w?.prey) continue;
+      const herd = `${prey.sx}/${prey.sy}`;
+      const killed = w?.load === MEAT;
+      if (killed) leave({ name: `${key}/prey/${id}`, x: prey.x, y: prey.y, turn: prey.turn, species: prey.species, speed: 0, alpha: 1 });
+      if (killed || fromWild.has(id)) this.taken.set(herd, [...(this.taken.get(herd) ?? []), { k: prey.k, until: now + WAITS }]);
+      else this.freed.set(herd, { k: prey.k, at: [col + prey.x, row + prey.y] });
     }
     town.prey = new Map(people.flatMap((w) => (w.prey ? [[w.id, w.prey] as const] : [])));
 
@@ -219,7 +255,7 @@ export class HerdWalk {
       for (const m of town.pens.get(pad.anchor)!.list) {
         m.alpha = Math.min(1, m.alpha + h / FADE);
         goAbout(pad, m, now, h);
-        out.push({ name: m.name, x: m.x, y: m.y, turn: m.turn, species: m.species, grown: m.young ?? 1, alpha: m.alpha, pasture: cellOf(pad.pasture, m.x, m.y) >= 0 ? pad.pasture : null, by: null });
+        out.push({ name: m.name, x: m.x, y: m.y, turn: m.turn, species: m.species, grown: m.young ?? 1, alpha: m.alpha, pasture: cellOf(pad.pasture, m.x, m.y) >= 0 ? pad.pasture : null, by: null, pen: pad.anchor, marked: !!m.mark });
       }
     }
     for (const [id, trail] of town.trails) {
@@ -227,10 +263,10 @@ export class HerdWalk {
       trail.alpha = Math.min(1, trail.alpha + h / FADE);
       follow(trail, w, w.inside > 0.4 && !pads.some((p) => within(p.farm, w.x, w.y)), h);
       const on = pads.find((p) => cellOf(p.pasture, trail.x, trail.y) >= 0);
-      out.push({ name: trail.name, x: trail.x, y: trail.y, turn: trail.turn, species: trail.species, grown: 1, alpha: trail.alpha, pasture: on?.pasture ?? null, by: id });
+      out.push({ name: trail.name, x: trail.x, y: trail.y, turn: trail.turn, species: trail.species, grown: 1, alpha: trail.alpha, pasture: on?.pasture ?? null, by: id, pen: null, marked: false });
     }
     town.going = town.going.filter((g) => (g.alpha -= h / FADE) > 0);
-    for (const g of town.going) out.push({ name: g.name, x: g.x, y: g.y, turn: g.turn, species: g.species, grown: g.grown, alpha: g.alpha, pasture: null, by: null });
+    for (const g of town.going) out.push({ name: g.name, x: g.x, y: g.y, turn: g.turn, species: g.species, grown: g.grown, alpha: g.alpha, pasture: null, by: null, pen: null, marked: false });
     return out;
   }
 
@@ -264,11 +300,24 @@ export class HerdWalk {
       pen.list.push({ ...one, speed: 0, alpha: 0 });
     }
     young().forEach((m, k) => (m.young = pad.young[k]));
-    // Slaughtered: the one nearest to somebody there.
+    // Slaughtered: the one picked for it.
+    const marks = pad.marks ?? [];
+    const same = (a: Mark, b: Mark) => a.x === b.x && a.y === b.y;
+    const done = pen.list.filter((m) => m.mark && !marks.some((at) => same(at, m.mark!)));
+    for (const m of done) {
+      if (grown().length > pad.grown) drop(m);
+      else m.mark = null;
+    }
+    // Or the one nearest to somebody there.
     while (grown().length > pad.grown && now >= pen.over) {
       const there = people.filter((w) => cellOf(pad.pasture, w.x, w.y) >= 0);
       const off = (m: Penned) => Math.min(...there.map((w) => Math.hypot(w.x - m.x, w.y - m.y)));
       drop(grown().reduce((a, b) => (off(b) < off(a) ? b : a)));
+    }
+    for (const at of marks) {
+      if (pen.list.some((m) => m.mark && same(m.mark, at))) continue;
+      const free = grown().filter((m) => !m.mark);
+      if (free.length) free.reduce((a, b) => (Math.hypot(b.x - at.x, b.y - at.y) < Math.hypot(a.x - at.x, a.y - at.y) ? b : a)).mark = at;
     }
     if (grown().length >= pad.grown) {
       pen.lacks = now;
@@ -280,21 +329,55 @@ export class HerdWalk {
     while (grown().length < pad.grown) pen.list.push({ ...place(freeSlot(pen), null), alpha: 0 });
   }
 
-  /** Where the k-th of a wild herd's `loose` ones is, which means to be at (x, y): there, or on its way back after it got away from a herder. */
-  wild(herd: string, k: number, loose: number, x: number, y: number, turn: number, now: number): { x: number; y: number; turn: number } {
-    const id = `${herd}/${k}`;
-    const from = k === loose - 1 ? this.freed.get(herd) : undefined;
-    if (from) {
-      this.freed.delete(herd);
-      this.strays.set(id, { name: id, x: from[0], y: from[1], turn, species: 0, speed: 0, alpha: 1, seen: now });
+  /**
+   * The wild ones of a herd nobody is after, by their numbers, each where it
+   * means to be (`place`), or on its way back there: after it got away from
+   * a herder, or when it took the number of one that is gone (see
+   * renumbered in animals.ts). `left`: how many it is counted to have still.
+   */
+  herd(id: string, left: number, hunted: ReadonlySet<number>, place: (k: number) => Place, now: number): (Place & { k: number })[] {
+    const before = this.herds.get(id);
+    const known = before && Math.abs(now - before.now) <= LONG_AGO ? before : null;
+    let taken = (this.taken.get(id) ?? []).filter((it) => now < it.until);
+    if (known && left < known.left) {
+      taken = taken.slice(known.left - left);
+      const gone = [...known.hunted].find((k) => !hunted.has(k) && k < left);
+      const last = known.at.get(known.left - 1);
+      if (gone !== undefined && last) this.stray(`${id}/${gone}`, last, now);
+      if (gone !== undefined) this.onRenumbered?.(id, gone, known.left - 1);
     }
-    const stray = this.strays.get(id);
-    if (!stray) return { x, y, turn };
+    if (taken.length) this.taken.set(id, taken);
+    else this.taken.delete(id);
+    const freed = this.freed.get(id);
+    if (freed) {
+      this.freed.delete(id);
+      this.stray(`${id}/${freed.k ?? left - 1}`, { x: freed.at[0], y: freed.at[1], turn: 0 }, now);
+    }
+    const out: (Place & { k: number })[] = [];
+    for (let k = 0; k < left; k++) {
+      if (hunted.has(k) || taken.some((it) => (it.k ?? left - 1) === k)) continue;
+      out.push({ ...this.wild(`${id}/${k}`, place(k), now), k });
+    }
+    this.herds.set(id, { left, hunted: new Set(hunted), at: new Map(out.map((it) => [it.k, it])), now });
+    if (this.herds.size > 300) for (const [key, h] of this.herds) if (Math.abs(now - h.now) > LONG_AGO) this.herds.delete(key);
+    return out;
+  }
+
+  /** One that is to walk back to its place in its herd from here. */
+  private stray(name: string, { x, y, turn }: Place, now: number): void {
+    this.strays.set(name, { name, x, y, turn, species: 0, speed: 0, alpha: 1, seen: now });
+  }
+
+  /** Where one is that means to be at a place: there, or on its way. */
+  private wild(name: string, to: Place, now: number): Place {
+    const stray = this.strays.get(name);
+    if (!stray) return to;
     const h = now - stray.seen;
     stray.seen = now;
-    if (!(h >= 0 && h <= LONG_AGO) || Math.hypot(x - stray.x, y - stray.y) > 2 * COMING_LOST || towards(stray, [x, y], pace(stray, Math.hypot(x - stray.x, y - stray.y), h)) > 0) {
-      this.strays.delete(id);
-      return { x, y, turn };
+    const far = Math.hypot(to.x - stray.x, to.y - stray.y);
+    if (!(h >= 0 && h <= LONG_AGO) || far > 2 * COMING_LOST || towards(stray, [to.x, to.y], pace(stray, far, h)) > 0) {
+      this.strays.delete(name);
+      return to;
     }
     return { x: stray.x, y: stray.y, turn: stray.turn };
   }
@@ -315,7 +398,7 @@ function pace(one: One, far: number, h: number): number {
 
 /** One on a pasture goes about it as graze has it; from anywhere else it walks there. */
 function goAbout(pad: Paddock, m: Penned, now: number, h: number): void {
-  const to = graze(pad.pasture, m.slot, now, pad.rest);
+  const to = m.mark ? { ...m.mark, turn: m.turn } : graze(pad.pasture, m.slot, now, pad.rest);
   let left = pace(m, Math.hypot(to.x - m.x, to.y - m.y), h);
   for (let n = 0; n < 4 && left > 0; n++) {
     const next = nextStep(pad, m.x, m.y, [to.x, to.y]);

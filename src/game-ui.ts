@@ -12,7 +12,7 @@ import type { Country, Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
-import type { HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, RuinDraw, Scene } from './renderer';
+import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor, PICK_UP } from './salvage';
 import { UNBUILD_CELL, UNBUILD_ROAD } from './work';
@@ -41,7 +41,7 @@ import { runOfflineAsync } from './offline-runner';
 import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
 import { paintAnimal } from './animal-art';
-import { animalNames, animalsText, CAMEL, eats, headOf, HORSE, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, shownFeed, SPECIES } from './animals';
+import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, eats, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, shownFeed, SPECIES } from './animals';
 import { amountOf, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { countryMood, type CountryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
@@ -184,6 +184,8 @@ const OVEN_MODE = 18;
 /** Marking a farm's pasture, inside it and round it, and the feeders on it. */
 const PASTURE_MODE = 19;
 const FEEDER_MODE = 20;
+/** Picking the pasture an animal is lured onto. */
+const LURE_MODE = 21;
 /** The sides a door can be on, as the door button says them (in the order of DOORS). */
 const DOOR_SIDES = ['північ', 'схід', 'південь', 'захід'];
 const DOOR_ARROWS = ['↑', '→', '↓', '←'];
@@ -199,7 +201,7 @@ const SHOP_NAMES: Record<Workshop, { title: string; acc: string; it: string; rea
 const CHOP_MINUTES = `${CHOP_TREE / 60} хв`;
 const MINE_MINUTES = `${MINE_STONE / 60} хв`;
 const ROAD_MINUTES = `${BUILD_ROAD / 60} хв`;
-type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20;
+type Mode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21;
 /** Tools where a tap puts a building down (and drags move the map). */
 const placing = (mode: Mode) => mode === FARM_MODE || mode === SAWMILL_MODE || mode === MILL_MODE || mode === BAKERY_MODE || mode === PORT_MODE;
 /** Tools that mark a farm's pasture. */
@@ -665,6 +667,8 @@ function foodKindsText(foods: { bread: number; fish: number; potatoes: number; m
 
 /** What the game UI needs from the map view. */
 export interface MapView {
+  /** Where an animal was just drawn (see MapRenderer.animalSpot); null while it is not in view. */
+  animalSpot(key: string): ReturnType<MapRenderer['animalSpot']>;
   /** CSS pixels per cell. */
   zoom(): number;
   /** The point of the map under a screen point, in cells (whole numbers at cell corners; x may be off by whole turns of the world). */
@@ -814,6 +818,8 @@ export class GameUi {
   private logisticsOn = false;
   /** Active map-pick binding target (workplace anchor or warehouse id). */
   private bindPick: { key: string; anchor: number; storeId: number; returnAnchor: number } | null = null;
+  /** The animal picked on the map, if one is: what can be done with it shows beside it. */
+  animal: AnimalId | null = null;
   /** Everyone's people, walking about. */
   private readonly sim: Sim;
   /** What lies in each hall's player's ruins where its people reach it, and what it was worked out from (see lootOf). */
@@ -1223,6 +1229,10 @@ export class GameUi {
       if (cell) this.handleBindTap(cell);
       return true;
     }
+    if (this.zoneMode === LURE_MODE) {
+      if (cell) this.lureTap(cell);
+      return true;
+    }
     if (this.zoneMode === DOOR_MODE) {
       if (cell) this.doorTap(x, y);
       return true;
@@ -1326,6 +1336,200 @@ export class GameUi {
     }
     actions.push(...this.raidActions(cell));
     return actions;
+  }
+
+  /** What can be done with an animal on the map, as buttons beside it: any is killed for its meat, a wild one is lured onto a pasture. None with another player's. */
+  animalActions(animal: AnimalId): CellAction[] {
+    const hall = this.game.myHall;
+    if (!hall || !this.game.herdsReady || this.choosing || this.cutscene || this.game.status !== 'ready' || this.zoneMode) return [];
+    if (!animal.wild) {
+      if (animal.hall !== hall.key) return [];
+      const order = this.butcherOrder(hall, animal);
+      return [
+        order ? { label: 'Не забивати', run: () => this.callOffAnimal(hall, order) } : { label: 'Забити', primary: true, run: () => this.butcher(hall, animal) },
+        { label: 'Ферма', run: () => this.openPlace(hall, animal.anchor) },
+      ];
+    }
+    const { wild } = animal;
+    const order = this.sim.peek(hall.key)?.animalOrders.find((o) => isAbout(o, wild));
+    return [
+      order?.kind === HUNT
+        ? { label: 'Не забивати', run: () => this.callOffAnimal(hall, order) }
+        : { label: 'Забити', primary: true, run: () => this.orderAnimal(hall, animal, { kind: HUNT, ...wild, at: this.game.now() }) },
+      order?.kind === LURE ? { label: 'Не заманювати', run: () => this.callOffAnimal(hall, order) } : { label: 'Заманити', run: () => this.startLure(hall, animal) },
+    ];
+  }
+
+  /** The animal picked is gone from the map: so is what was to be done with it. */
+  dropAnimal(): void {
+    this.animal = null;
+    if (this.zoneMode === LURE_MODE) this.setZoneMode(0);
+  }
+
+  /** The order to slaughter one of a pasture's, found by where it stands waiting. */
+  private butcherOrder(hall: Hall, animal: AnimalId & { wild: null }): AnimalOrder | null {
+    const spot = this.view.animalSpot(animal.key);
+    if (spot?.mark !== 'kill') return null;
+    const off = (o: AnimalOrder) => (o.kind === BUTCHER ? Math.hypot(hall.col + o.x - spot.col, hall.row + o.y - spot.row) : Infinity);
+    const its = (this.sim.peek(hall.key)?.animalOrders ?? []).filter((o) => o.kind === BUTCHER && o.pen === animal.anchor);
+    return its.length ? its.reduce((a, b) => (off(b) < off(a) ? b : a)) : null;
+  }
+
+  private butcher(hall: Hall, animal: AnimalId & { wild: null }): void {
+    const spot = this.view.animalSpot(animal.key);
+    if (!spot) return;
+    if (!animal.grown) {
+      this.toast('Ця ще мала: забивають лише дорослих.', true);
+      return;
+    }
+    // As exactly as it is stored.
+    const part = (v: number) => Math.round(v * 32) / 32;
+    this.orderAnimal(hall, animal, { kind: BUTCHER, pen: animal.anchor, x: part(spot.col - hall.col), y: part(spot.row - hall.row), at: this.game.now() });
+  }
+
+  /** The player's people are to do something with an animal: said at once if they cannot, or not yet. */
+  private orderAnimal(hall: Hall, animal: AnimalId, order: AnimalOrder): boolean {
+    const town = this.sim.peek(hall.key);
+    if (!town?.caughtUp || !this.game.runs(hall)) {
+      this.toast('Зачекайте, поки місто оживе.', true);
+      return false;
+    }
+    if (animal.wild && !this.canReach(town, animal)) return false;
+    town.orderAnimal(order);
+    const { acc } = animalNames(animal.species, animal.kin);
+    const lacksFeed = order.kind === LURE && !this.haveOf()(STRAW) && !this.haveOf()(WHEAT);
+    if (!this.staffed(hall)) this.toast('Нікому: додайте людям роботу «Робітники» в ратуші, і хтось піде.', true, 5600);
+    else if (lacksFeed) this.toast(`Нема чим заманити ${acc}: потрібна солома або сніп пшениці. Щойно з'явиться, робітник піде.`, true, 5600);
+    else if (this.nightIn(hall)) this.toast('Зараз ніч, люди сплять. Робітник піде вранці.', false, 4500);
+    else this.toast(order.kind === LURE ? `Робітник візьме корм і приведе ${acc} на пасовище.` : order.kind === HUNT ? `Робітник піде по ${acc} і принесе м'ясо.` : `Робітник заб'є ${acc}, м'ясо винесуть з ферми.`, false, 4500);
+    this.view.refresh();
+    return true;
+  }
+
+  private callOffAnimal(hall: Hall, order: AnimalOrder): void {
+    this.sim.peek(hall.key)?.callOff(order);
+    this.view.refresh();
+  }
+
+  /** Whether anybody works at all, or may once it is their turn. */
+  private staffed(hall: Hall): boolean {
+    return ((this.pendingJobs ?? this.game.countryOf(hall)?.jobs)?.work ?? 0) > 0;
+  }
+
+  /** Whether people can get to a wild one; the player is told why not. */
+  private canReach(town: Town, animal: AnimalId): boolean {
+    const trouble = animal.wild && town.herdTrouble(animal.wild.sx, animal.wild.sy);
+    if (!trouble) return true;
+    this.toast(
+      trouble === 'far' ? `Задалеко: ваші люди ходять лише до ${WALK_BEYOND} клітинок за кордон і лише там, де є шлях.` : trouble === 'foreign' ? 'Це стадо на землі іншої країни.' : 'Це стадо вже йде звідси.',
+      true,
+    );
+    return false;
+  }
+
+  /** The player's pastures a wild one can be lured onto, each with why it cannot (null: it can). */
+  private lurePlaces(hall: Hall, animal: AnimalId): { b: Building; cells: { col: number; row: number }[]; head: number; room: number; trouble: string | null }[] {
+    const town = this.sim.peek(hall.key);
+    const grid = this.game.zonesOf(hall);
+    if (!town || !grid) return [];
+    const layout = layoutOf(grid);
+    const own = town.animalOrders.find((o) => animal.wild && isAbout(o, animal.wild));
+    return layout.buildings.flatMap((b) => {
+      const place = b.kind === 'farm' && !b.planned ? town.lurePlace(b.anchor) : null;
+      if (!place) return [];
+      const cells = markedPasture(grid, layout, b, this.fieldTies(hall), this.game.storesOf(hall)?.ovens).filter((c) => !c.planned).map((c) => ({ col: hall.col + c.dc, row: hall.row + c.dr }));
+      const picked = this.game.herdsOf(hall)?.plans.get(b.anchor)?.species ?? 0;
+      const head = place.head - (own?.kind === LURE && own.pen === b.anchor ? 1 : 0);
+      const trouble =
+        picked && picked !== animal.species ? `Тут пасуться ${animalNames(picked, llamaLook(hall.col, hall.row)).few}: на одному пасовищі живе один вид.` : head >= place.room ? 'На цьому пасовищі немає місця.' : null;
+      return [{ b, cells, head, room: place.room, trouble }];
+    });
+  }
+
+  /** «Заманити»: an arrow goes from the animal to the pasture the player picks next. */
+  private startLure(hall: Hall, animal: AnimalId): void {
+    const town = this.sim.peek(hall.key);
+    if (!town || !this.canReach(town, animal)) return;
+    const places = this.lurePlaces(hall, animal);
+    if (!places.length) {
+      this.toast('Нема куди: спершу збудуйте пасовище. Натисніть на ферму, тоді «Будувати».', true, 5600);
+      return;
+    }
+    if (places.every((p) => p.trouble)) {
+      this.toast(places.length === 1 ? places[0].trouble! : `Жодне пасовище не підходить: потрібне вільне місце і той самий вид.`, true, 5600);
+      return;
+    }
+    this.setZoneMode(LURE_MODE);
+  }
+
+  /** The pasture tapped while luring: the animal is to be brought there. */
+  private lureTap(cell: Cell): void {
+    const hall = this.game.myHall;
+    const animal = this.animal;
+    if (!hall || !animal?.wild) {
+      this.setZoneMode(0);
+      return;
+    }
+    const place = this.lurePlaceAt(hall, animal, cell);
+    if (!place) {
+      this.toast('Натисніть на підсвічене пасовище.');
+      return;
+    }
+    if (place.trouble) {
+      this.toast(place.trouble, true);
+      return;
+    }
+    const { wild } = animal;
+    const go = () => {
+      this.setZoneMode(0);
+      this.orderAnimal(hall, animal, { kind: LURE, ...wild, pen: place.b.anchor, at: this.game.now() });
+    };
+    if (this.game.herdsOf(hall)?.plans.get(place.b.anchor)) {
+      go();
+      return;
+    }
+    // Nothing was picked for this pasture yet: it keeps these from now on.
+    this.game.setPen(hall, place.b.anchor, { species: animal.species, keep: PAIR }).then(go, (error) => {
+      console.error(error);
+      this.toast('Сервер не зберіг пасовище. Спробуйте ще раз.', true);
+    });
+  }
+
+  private lurePlaceAt(hall: Hall, animal: AnimalId, cell: Cell) {
+    const i = zoneIndex(hall, cell.col, cell.row);
+    return this.lurePlaces(hall, animal).find((p) => p.b.cells.includes(i) || p.cells.some((c) => zoneIndex(hall, c.col, c.row) === i)) ?? null;
+  }
+
+  /** The arrow from the animal picked to the pasture under the pointer (or, with none there, the pointer, or the nearest that will do), and every pasture lit up; once it is to be lured, the arrow alone. */
+  private lureOverlay(hover: Cell | null): LogisticsOverlay | null {
+    const hall = this.game.myHall;
+    const animal = this.animal;
+    const from = animal && this.view.animalSpot(animal.key);
+    if (!hall || !animal?.wild || !from) return null;
+    const { wild } = animal;
+    const middle = (cells: { col: number; row: number }[]) => ({ col: cells.reduce((n, c) => n + c.col + 0.5, 0) / cells.length, row: cells.reduce((n, c) => n + c.row + 0.5, 0) / cells.length });
+    // From the ring round it, so that the animal stays to be seen.
+    const arrow = (to: { col: number; row: number }, kind: LogisticsLink['kind']): LogisticsLink => {
+      const [dx, dy] = [to.col - from.col, to.row - from.row];
+      const off = Math.min(1, (from.r + 7) / this.view.zoom() / (Math.hypot(dx, dy) || 1));
+      return { fromCol: from.col + dx * off, fromRow: from.row + dy * off, toCol: to.col, toRow: to.row, kind };
+    };
+    const places = this.lurePlaces(hall, animal);
+    if (this.zoneMode !== LURE_MODE) {
+      const order = this.sim.peek(hall.key)?.animalOrders.find((o) => isAbout(o, wild));
+      const place = order?.kind === LURE ? places.find((p) => p.b.anchor === order.pen) : null;
+      return place ? { links: [arrow(middle(place.cells), 'preview')], stores: [], buildings: [] } : null;
+    }
+    const under = hover && this.lurePlaceAt(hall, animal, hover);
+    const fits = places.filter((p) => !p.trouble);
+    const far = (p: { cells: { col: number; row: number }[] }) => Math.hypot(middle(p.cells).col - from.col, middle(p.cells).row - from.row);
+    const nearest = fits.length ? fits.reduce((a, b) => (far(b) < far(a) ? b : a)) : null;
+    const to = under && !under.trouble ? middle(under.cells) : hover ? { col: hover.col + 0.5, row: hover.row + 0.5 } : nearest && middle(nearest.cells);
+    return {
+      links: to ? [arrow(to, 'preview')] : [],
+      stores: places.map((p) => ({ ...middle(p.cells), cells: p.cells, label: p.trouble && p.head < p.room ? 'Інший вид' : `${p.head}/${p.room}`, fill: p.trouble ? 1 : 0, target: true, hovered: p.b.anchor === under?.b.anchor && !p.trouble })),
+      buildings: [],
+    };
   }
 
   /**
@@ -1537,6 +1741,10 @@ export class GameUi {
       caught: (hall) => {
         const own = this.game.halls.get(hall.key);
         return this.sim.peek(hall.key)?.caughtLately ?? (own && this.game.herdsOf(own)?.state?.caught) ?? null;
+      },
+      orders: (draw) => {
+        const hall = this.game.halls.get(draw.key);
+        return this.sim.peek(draw.key)?.animalOrders ?? (hall && this.game.herdsOf(hall)?.state?.orders) ?? null;
       },
       ruinBodies: (ruin) => {
         const now = this.game.now();
@@ -1818,7 +2026,7 @@ export class GameUi {
     // Placing a farm or sawmill takes taps (to put it down), and moving a door or picking a bind target takes taps: drags move the map.
     // A mill or a bakery of any size is drawn out on the map, as a zone is.
     if (this.anySize()) return true;
-    return this.zoneMode !== 0 && !placing(this.zoneMode) && this.zoneMode !== DOOR_MODE && this.zoneMode !== OVEN_MODE && !pickingBind(this.zoneMode);
+    return this.zoneMode !== 0 && !placing(this.zoneMode) && this.zoneMode !== DOOR_MODE && this.zoneMode !== OVEN_MODE && this.zoneMode !== LURE_MODE && !pickingBind(this.zoneMode);
   }
 
   /** A drag (or a tap) on the map starts marking a zone from a cell. */
@@ -2282,7 +2490,7 @@ export class GameUi {
     for (const button of this.zoneButtons) button.setAttribute('aria-pressed', String(Number(button.dataset.zone) === kind));
     // Road, farms and fields have no button of their own in the dock (they come from windows), so every tool gets a way out.
     this.doneButton.hidden = kind === 0;
-    const cancel = placing(kind) || kind === OVEN_MODE;
+    const cancel = placing(kind) || kind === OVEN_MODE || kind === LURE_MODE;
     this.doneButton.lastChild!.textContent = cancel ? ' Скасувати' : ' Готово';
     this.doneButton.classList.toggle('cancel', cancel);
     document.body.classList.toggle('laying-road', kind === ROAD);
@@ -3526,7 +3734,7 @@ export class GameUi {
       const feed = shownFeed(pen);
       chips.push(chip(STRAW_COLOR, FEEDER_ICON, 'У годівницях', feed.straw + feed.sheaves, head > 0 && !isFed(pen)));
       if (head) chips.push(chip(STRAW_COLOR, FEEDER_ICON, 'Корму на', hoursText(pen.feed / eats(pen, pen.foreign)), !isFed(pen)));
-      if (isMeatAnimal(plan.species)) chips.push(chip(ITEM_LOOKS[MEAT].color, ITEM_LOOKS[MEAT].icon, "М'яса тут", pen.meat));
+      if (isMeatAnimal(plan.species) || pen.meat) chips.push(chip(ITEM_LOOKS[MEAT].color, ITEM_LOOKS[MEAT].icon, "М'яса тут", pen.meat));
       chips.push(chip('#5b9e47', PAW_ICON, 'Диких поблизу', wild, !head && !wild));
       if (built.length && !feeders) alerts.push([PASTURE_COLOR, FEEDER_ICON, `Їсти нізвідки: ${mine ? 'поставте годівницю в «Будувати».' : 'годівниці немає.'}`]);
       else if (head && !isFed(pen)) alerts.push([STRAW_COLOR, STRAW_ICON, have(STRAW) || have(WHEAT) ? 'Тварини голодні: робітники ще не принесли корм.' : 'Тварини голодні: не ростуть, не плодяться і не возять. Їм потрібна солома з молотарки або снопи пшениці.']);
@@ -5066,6 +5274,9 @@ export class GameUi {
         text = `Креслення дороги: ${added} ${cellsWord(added)}.${off} Будівельники прокладуть її, ${ROAD_MINUTES} на клітинку.`;
       } else if (drag) text = 'Прибираєте дорогу.';
       else text = `Дорога: проведіть по своїй землі, щоб накреслити шлях, а від неї чи від своєї дороги хоч через усю мапу. Будівельники прокладуть дорогу за кресленням, ${ROAD_MINUTES} на клітинку. Почніть на дорозі, щоб стерти.`;
+    } else if (this.zoneMode === LURE_MODE) {
+      const a = this.animal;
+      text = `Куди заманити ${a ? animalNames(a.species, a.kin).acc : 'тварину'}? Натисніть на підсвічене пасовище.`;
     } else if (this.zoneMode === BIND_OUT_MODE) {
       const hall = this.bindPick ? this.game.halls.get(this.bindPick.key) : null;
       const b = hall && this.bindPick ? this.buildingOf(hall, this.bindPick.anchor) : null;
@@ -6148,6 +6359,8 @@ export class GameUi {
   /** Builds the dashed logistics lines, warehouse fill pills, and building highlights for the current map state. */
   private logisticsOverlay(hover: Cell | null, selected: Cell | null): LogisticsOverlay | null {
     if (this.choosing || this.cutscene) return null;
+    const lure = this.animal && (!this.zoneMode || this.zoneMode === LURE_MODE) ? this.lureOverlay(hover) : null;
+    if (lure) return lure;
     const links: LogisticsLink[] = [];
     const stores: LogisticsStoreBadge[] = [];
     const buildings: LogisticsBuildingMark[] = [];

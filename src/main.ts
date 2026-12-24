@@ -294,8 +294,9 @@ async function main(): Promise<void> {
   /** The buttons beside the picked cell: rebuilt when what can be done there changes, and kept beside it as the map moves. */
   let barKey = '';
   function updateBar(): void {
-    const actions = selected && !ui.modalOpen ? ui.cellActions(selected) : [];
-    const key = selected ? `${selected.col}:${selected.row}:${actions.map((a) => a.label).join('|')}` : '';
+    const { animal } = ui;
+    const actions = ui.modalOpen ? [] : animal ? ui.animalActions(animal) : selected ? ui.cellActions(selected) : [];
+    const key = animal ? `${animal.key}:${actions.map((a) => a.label).join('|')}` : selected ? `${selected.col}:${selected.row}:${actions.map((a) => a.label).join('|')}` : '';
     if (key !== barKey) {
       barKey = key;
       cellBar.replaceChildren(
@@ -317,10 +318,12 @@ async function main(): Promise<void> {
     placeBar();
   }
   function placeBar(): void {
-    if (cellBar.hidden || !selected) return;
-    // Right of the cell, or left of it near the right edge of the screen; kept on screen.
-    const left = camera.worldToScreen(selected.col, selected.row + 0.5);
-    const size = camera.zoom;
+    if (cellBar.hidden) return;
+    const spot = ui.animal && painter.animalSpot(ui.animal.key);
+    if (!spot && !selected) return;
+    // Right of the cell or the animal, or left of it near the right edge of the screen; kept on screen.
+    const left = spot ? { x: spot.x - spot.r, y: spot.y } : camera.worldToScreen(selected!.col, selected!.row + 0.5);
+    const size = spot ? 2 * spot.r : camera.zoom;
     const w = cellBar.offsetWidth;
     const h = cellBar.offsetHeight;
     const gap = 8;
@@ -479,10 +482,22 @@ async function main(): Promise<void> {
     // While an oven is being placed its own cell is what is picked.
     const markers = ui.markers();
     painter.labels = markers;
+    painter.pickedAnimal = ui.animal?.key ?? null;
     painter.render(camera, hover, ui.placingOven ? null : selected, palette, ui.scene(hover, selected));
     if (world?.render(camera, painter.solids, performance.now() / 1000)) painter.onRedraw();
     if (painter.drewTop) overlay.draw(camera, markers);
-    placeBar();
+    // Gone, led off or out of sight: nothing is picked any more.
+    const { pickedAnimal } = painter;
+    const picked = ui.animal && pickedAnimal ? painter.animalSpot(pickedAnimal) : null;
+    if (picked) ui.animal = picked;
+    else if (ui.animal) {
+      ui.dropAnimal();
+      updateInfo();
+      wantMore = true;
+    }
+    // What can be done with an animal changes as soon as it was picked for something.
+    if (ui.animal) updateBar();
+    else placeBar();
   }
 
   function zoomBy(factor: number, x = camera.width / 2, y = camera.height / 2): void {
@@ -512,6 +527,7 @@ async function main(): Promise<void> {
   window.setTimeout(hideHint, 9000);
 
   const view: MapView = {
+    animalSpot: (key) => painter.animalSpot(key),
     zoom: () => camera.zoom,
     worldAt: (x, y) => camera.screenToWorld(x, y),
     refresh() {
@@ -586,7 +602,16 @@ async function main(): Promise<void> {
     tap(x, y) {
       const cell = cellUnder(x, y);
       if (ui.tap(cell, x, y)) return;
-      painter.tapPerson(x, y);
+      // An animal, unless a person stands there: what can be done with it shows beside it.
+      const animal = painter.tapPerson(x, y) ? null : painter.animalAt(x, y);
+      const other = animal && animal.key !== ui.animal?.key ? animal : null;
+      ui.animal = other && ui.animalActions(other).length ? other : null;
+      if (animal && (ui.animal || !other)) {
+        selected = null;
+        updateInfo();
+        requestFrame();
+        return;
+      }
       selected = cell && !sameCell(cell, selected) ? cell : null;
       updateInfo();
       requestFrame();
@@ -701,6 +726,7 @@ async function main(): Promise<void> {
         break;
       case 'Escape':
         selected = null;
+        ui.animal = null;
         updateInfo();
         break;
       default:

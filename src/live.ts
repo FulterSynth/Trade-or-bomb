@@ -35,7 +35,7 @@ export interface LivePerson {
   more?: number;
   lead?: number;
   /** The wild one they are after, running (see Prey in people.ts). */
-  prey?: { x: number; y: number; turn: number; species: number; sx: number; sy: number } | null;
+  prey?: { x: number; y: number; turn: number; species: number; sx: number; sy: number; k?: number } | null;
 }
 
 /** What the owner's browser showed at a moment. */
@@ -67,12 +67,15 @@ export function encodeLive(frame: Omit<LiveFrame, 'items'>): string {
   for (const w of frame.people) p.push(w.id, q(w.x), q(w.y), w.job, w.load, (w.work ? 1 : 0) + 2 * Math.round(Math.min(1, Math.max(0, w.inside)) * 8));
   const b = frame.people.filter((w) => w.beast || w.lead).flatMap((w) => [w.id, w.beast ?? 0, w.more ?? 0, w.lead ?? 0]);
   const y = frame.people.flatMap((w) => (w.prey ? [w.id, w.prey.species, q(w.prey.x), q(w.prey.y), Math.round(w.prey.turn * 32), w.prey.sx, w.prey.sy] : []));
+  const which = frame.people.flatMap((w) => (w.prey?.k === undefined ? [] : [w.id, w.prey.k]));
   return JSON.stringify({
     t: Math.round(frame.t),
     p,
     // Those with animals (pages from before there were any pass over it).
     ...(b.length ? { b } : {}),
     ...(y.length ? { y } : {}),
+    // Which of its herd each of these is.
+    ...(which.length ? { k: which } : {}),
     h: frame.homes.flatMap(([a, w, h, s]) => [a, w, h, share(s)]),
     g: frame.progress.flatMap(([c, s]) => [c, share(s)]),
     w: frame.ways.flatMap(([c, s]) => [c, share(s)]),
@@ -110,7 +113,9 @@ export function decodeLive(text: unknown): LiveFrame | null {
   if (!p || !h || !g || !w || !f || !m) return null;
   const herders = new Map(groups(ints(raw.b ?? [], 4) ?? [], 4, (k) => k / 4).map((k) => [(raw.b as number[])[k * 4], (raw.b as number[]).slice(k * 4 + 1, k * 4 + 4)]));
   const y = ints(raw.y ?? [], 7) ?? [];
-  const prey = new Map(groups(y, 7, (k) => [y[k], { species: y[k + 1], x: y[k + 2] / SCALE, y: y[k + 3] / SCALE, turn: y[k + 4] / 32, sx: y[k + 5], sy: y[k + 6] }] as const));
+  const nth = ints(raw.k ?? [], 2) ?? [];
+  const which = new Map(groups(nth, 2, (k) => [nth[k], nth[k + 1]] as const));
+  const prey = new Map(groups(y, 7, (k) => [y[k], { species: y[k + 1], x: y[k + 2] / SCALE, y: y[k + 3] / SCALE, turn: y[k + 4] / 32, sx: y[k + 5], sy: y[k + 6], ...(which.has(y[k]) ? { k: which.get(y[k])! } : {}) }] as const));
   const itemsText = typeof raw.i === 'string' ? raw.i : '';
   return {
     t: raw.t,

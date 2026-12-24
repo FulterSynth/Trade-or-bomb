@@ -62,8 +62,8 @@ import {
   TUNDRA,
   PILE_SIZE,
 } from './art';
-import { ANIMAL_REACH, animalSize, animalTrunk, drawPastures, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
-import { type Caught, drivenOff, herdRange, herdsIn, leftOf, llamaLook, restAt, shownFeed, wander } from './animals';
+import { ANIMAL_REACH, animalSize, animalTrunk, drawAnimalMark, drawPastures, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
+import { type AnimalOrder, BUTCHER, type Caught, drivenOff, herdRange, herdsIn, leftOf, isAbout, llamaLook, LURE, restAt, shownFeed, wander } from './animals';
 import { drawMilling, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
 import { fittingIn, floorsIn, ovensIn } from './ovens';
 import { type Body, HerdRoom, type Trunk } from './herd-room';
@@ -273,6 +273,8 @@ export interface Scene {
   bakery?: { hall: string; anchor: number; ghost?: { k: number; side: number; valid: boolean; what?: 'oven' | 'floor' } | null } | null;
   /** The wild animals a country caught lately (see animals.ts): their herds are that many fewer. */
   caught?(hall: HallDraw): readonly Caught[] | null;
+  /** What a country's player wants done with single animals (see animals.ts). */
+  orders?(hall: HallDraw): readonly AnimalOrder[] | null;
   /** Full-detail land tiles to load even out of view (under the player's own country, whose people work on). */
   keep: number[];
   /** The people, building sites and founding jeep of a country at `now` (milliseconds), stepped forward to then. */
@@ -586,7 +588,18 @@ interface Beast {
   field?: Body['field'];
   /** The ground its body takes up (see herd-room.ts). */
   trunk?: Trunk;
+  /** What a tap on it picks (none for those with somebody), and what the player wants done with it. */
+  who?: AnimalId;
+  mark?: AnimalMark;
 }
+
+/** One animal the player can pick on the map: a wild one by its herd's square and number in it, or one on a farm's pasture (by the hall and the farm), and whether that is grown up. */
+export type AnimalId = { key: string; species: number; kin: number } & ({ wild: { sx: number; sy: number; k: number } } | { wild: null; hall: string; anchor: number; grown: boolean });
+/** To be killed, or to be lured. */
+type AnimalMark = 'kill' | 'lure';
+const wildKey = (sx: number, sy: number, k: number) => `wild/${sx}/${sy}/${k}`;
+/** How near its body a tap picks an animal (CSS pixels). */
+const TAP_NEAR = 7;
 
 /** Cells drawn past the edges of the screen when the camera leans: what stands there may rise into view. */
 const SOLID_MARGIN = 3;
@@ -622,6 +635,10 @@ export class MapRenderer {
   /** Where the animals that go with people are, by country and person: each follows a little behind. */
   /** The pastures of the countries drawn, with what they were worked out from (see pasturesOf). */
   private readonly pastures = new Map<string, { by: unknown[]; list: FarmPasture[] }>();
+  /** The animals as last drawn that can be picked: where (CSS pixels, and cells), and how much ground they take up. */
+  private beastSpots: (AnimalId & { x: number; y: number; r: number; col: number; row: number; turn: number; trunk: Trunk; mark?: AnimalMark })[] = [];
+  /** The animal picked (its key): a ring shows round it. It may have another key once it was drawn (another of its herd is gone), or none (it is gone itself). */
+  pickedAnimal: string | null = null;
   /** How the animals in view keep out of each other. */
   private readonly herdRoom = new HerdRoom();
   private readonly herdWalk = new HerdWalk();
@@ -696,6 +713,10 @@ export class MapRenderer {
     private readonly top: HTMLCanvasElement,
     private readonly land: LandMask,
   ) {
+    this.herdWalk.onRenumbered = (herd, gone, last) => {
+      if (this.pickedAnimal === `wild/${herd}/${gone}`) this.pickedAnimal = null;
+      else if (this.pickedAnimal === `wild/${herd}/${last}`) this.pickedAnimal = `wild/${herd}/${gone}`;
+    };
     const ctx = canvas.getContext('2d', { alpha: false });
     const over = top.getContext('2d');
     if (!ctx || !over) throw new Error('Canvas 2D is not available');
@@ -901,9 +922,14 @@ export class MapRenderer {
       const roofs = scene.roofs ? this.roofsOf(halls, views) : [];
       const beasts = this.beasts(camera, halls, ruins, views, scene).filter((b) => showsUnder(roofs, b));
       this.drawAnimals(beasts, zoom, scale, near, Y);
+      this.beastSpots = beasts.flatMap((b) => (b.who && b.trunk ? [{ ...b.who, x: near(b.x) / scale, y: Y(b.y) / scale, r: (Math.max(b.trunk.front, -b.trunk.back) + b.trunk.r) * (zoom / scale), col: b.x, row: b.y, turn: b.turn, trunk: b.trunk, mark: b.mark }] : []));
       if (!this.solid) this.coverAnimals(roofsOver(roofs, beasts), camera, zoom, near, Y);
     }
-    else if (this.solid) this.solids.beasts = [];
+    else {
+      this.beastSpots = [];
+      if (this.solid) this.solids.beasts = [];
+    }
+    const marked = this.beastSpots.filter((b) => b.mark || b.key === this.pickedAnimal);
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
     const badges = views.size && camera.zoom >= BADGES_MIN_ZOOM ? this.badgeSpots(halls, views, zoom, scale, near, Y) : [];
@@ -912,7 +938,7 @@ export class MapRenderer {
       chip.gpu.setAlpha(1);
       this.dropPatches(chip);
       // Tags and marks, on the plain canvas over it, only when they change.
-      const still = !scene.area && !scene.logistics && !scene.reach && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag;
+      const still = !scene.area && !scene.logistics && !scene.reach && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
       const top: unknown[] | null = still
         ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.workers, b.want, b.stalled]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
         : null;
@@ -924,6 +950,7 @@ export class MapRenderer {
     }
     drawBadges(ctx, badges, scale);
     for (const f of felling) drawFelling(ctx, f.x, f.y, zoom, scale, f.share, f.stone);
+    for (const b of marked) drawAnimalMark(ctx, b.x * scale, b.y * scale, b.r * scale, scale, b.key === this.pickedAnimal, b.mark);
     if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
     if (scene.logistics) {
       this.drawLogistics(scene.logistics, zoom, scale, near, Y, now);
@@ -2532,17 +2559,25 @@ export class MapRenderer {
     const byte = (col: number, row: number) => this.land.byte(col, row);
     const t = scene.now / 1000;
     const [halfW, halfH] = [camera.width / camera.zoom / 2 + 2, camera.height / camera.zoom / 2 + 2];
+    const ordersOf = new Map(halls.map((hall) => [hall, scene.orders?.(hall) ?? []]));
+    const wanted = [...ordersOf.values()].flat();
+    /** A wild one as a tap picks it, and what is to be done with it. */
+    const wildOne = (species: number, kin: number, wild: { sx: number; sy: number; k: number }): Pick<Beast, 'who' | 'mark'> => {
+      const order = wanted.find((o) => isAbout(o, wild));
+      return { who: { key: wildKey(wild.sx, wild.sy, wild.k), species, kin, wild }, mark: order && (order.kind === LURE ? 'lure' : 'kill') };
+    };
     // Those of the countries: on their pastures and with their people, each in its own body (see herd-walk.ts).
     for (const hall of halls) {
       const view = views.get(hall.key);
       if (!view) continue;
       const kin = llamaLook(hall.col, hall.row);
+      const orders = ordersOf.get(hall) ?? [];
       const farms = this.pasturesOf(hall);
       const rest = restAt(hourAt(hall.col, t));
       const pads = view.posts.flatMap(({ anchor, pen }): Paddock[] => {
         const mine = pen?.species ? farms.find((g) => g.farm.anchor === anchor) : undefined;
         if (!pen || !mine?.pasture) return [];
-        return [{ anchor, species: pen.species, grown: Math.max(0, pen.adults - pen.out), young: pen.young, pasture: mine.pasture, farm: mine.farm, door: doorwayOf(mine.farm), rest }];
+        return [{ anchor, species: pen.species, grown: Math.max(0, pen.adults - pen.out), young: pen.young, pasture: mine.pasture, farm: mine.farm, door: doorwayOf(mine.farm), rest, marks: orders.flatMap((o) => (o.kind === BUTCHER && o.pen === anchor ? [o] : [])) }];
       });
       const people = new Map(view.walkers.map((w) => [w.id, w]));
       for (const one of this.herdWalk.town(hall.key, hall.col, hall.row, pads, view.walkers, t)) {
@@ -2550,16 +2585,16 @@ export class MapRenderer {
         const alpha = one.alpha * (w ? w.alpha : 1);
         if (alpha <= 0.02) continue;
         const field = one.pasture && { pasture: one.pasture, col: hall.col, row: hall.row };
-        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, field });
+        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, field, ...(one.pen === null ? {} : { who: { key: one.name, species: one.species, kin, wild: null, hall: hall.key, anchor: one.pen, grown: one.grown >= 1 }, mark: one.marked ? 'kill' : undefined }) });
       }
       for (const { id, prey } of view.walkers) {
-        if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${hall.key}/prey/${id}` });
+        if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${hall.key}/prey/${id}`, ...(prey.k === undefined ? {} : wildOne(prey.species, kin, { sx: prey.sx, sy: prey.sy, k: prey.k })) });
       }
     }
     // The wild ones, but where a country drove them off or caught them.
     const caught = halls.map((hall) => scene.caught?.(hall) ?? null);
-    const hunted = new Map<string, number>();
-    for (const view of views.values()) for (const { prey } of view.walkers) if (prey) hunted.set(`${prey.sx}/${prey.sy}`, (hunted.get(`${prey.sx}/${prey.sy}`) ?? 0) + 1);
+    const hunted = new Map<string, (number | undefined)[]>();
+    for (const view of views.values()) for (const { prey } of view.walkers) if (prey) hunted.set(`${prey.sx}/${prey.sy}`, [...(hunted.get(`${prey.sx}/${prey.sy}`) ?? []), prey.k]);
     for (const herd of herdsIn(Math.floor(camera.x - halfW), Math.floor(camera.y - halfH), Math.ceil(camera.x + halfW), Math.ceil(camera.y + halfH), byte)) {
       const gone = (hall: HallDraw) => drivenOff(herd, hall, hall.zones, wrapDx(herd.col - hall.col));
       if (halls.some(gone) || ruins.some((ruin) => decayOf((scene.now - ruin.fell) / 1000) < RUINS && gone(ruin))) continue;
@@ -2569,11 +2604,13 @@ export class MapRenderer {
       const rest = restAt(hourAt(herd.col, t));
       const kin = llamaLook(herd.col, herd.row);
       // Those somebody runs after are drawn with them.
-      const loose = left - (hunted.get(`${herd.sx}/${herd.sy}`) ?? 0);
-      for (let k = 0; k < loose; k++) {
+      const after = new Set((hunted.get(`${herd.sx}/${herd.sy}`) ?? []).map((k, n) => k ?? left - 1 - n));
+      const place = (k: number) => {
         const at = wander(herd.sx, herd.sy, k, t, reach, rest);
-        const is = this.herdWalk.wild(`${herd.sx}/${herd.sy}`, k, loose, herd.col + 0.5 + at.x, herd.row + 0.5 + at.y, at.turn, t);
-        out.push({ ...is, species: herd.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${herd.sx}/${herd.sy}/${k}` });
+        return { x: herd.col + 0.5 + at.x, y: herd.row + 0.5 + at.y, turn: at.turn };
+      };
+      for (const { k, x, y, turn } of this.herdWalk.herd(`${herd.sx}/${herd.sy}`, left, after, place, t)) {
+        out.push({ x, y, turn, species: herd.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${herd.sx}/${herd.sy}/${k}`, ...wildOne(herd.species, kin, { sx: herd.sx, sy: herd.sy, k }) });
       }
     }
     // Out of each other's way, those under a roof too; not the ones fading in or out at a door.
@@ -2760,7 +2797,7 @@ export class MapRenderer {
   }
 
   /** A tap at (x, y) in CSS pixels: whoever stands there has their happiness and exact health shown over them, till the next tap. */
-  tapPerson(x: number, y: number): void {
+  tapPerson(x: number, y: number): boolean {
     let best = Infinity;
     this.tapped = null;
     for (const p of this.tappable) {
@@ -2770,6 +2807,30 @@ export class MapRenderer {
       best = d;
       this.tapped = { hall: p.hall, id: p.id };
     }
+    return best < Infinity;
+  }
+
+  /** The animal at (x, y) in CSS pixels, if one is there: the nearest whose body, or a finger's breadth round it, is. */
+  animalAt(x: number, y: number): AnimalId | null {
+    let best: AnimalId | null = null;
+    let bestD = TAP_NEAR;
+    for (const b of this.beastSpots) {
+      // To the line along its middle.
+      const [cos, sin] = [Math.cos(b.turn), Math.sin(b.turn)];
+      const zoom = b.r / (Math.max(b.trunk.front, -b.trunk.back) + b.trunk.r);
+      const [dx, dy] = [(x - b.x) / zoom, (y - b.y) / zoom];
+      const along = Math.max(b.trunk.back, Math.min(b.trunk.front, dx * cos + dy * sin));
+      const d = (Math.hypot(dx - along * cos, dy - along * sin) - b.trunk.r) * zoom;
+      if (d >= bestD) continue;
+      bestD = d;
+      best = b;
+    }
+    return best;
+  }
+
+  /** Where an animal was just drawn (CSS pixels, with how far it reaches, and cells), by its key; null while it is not in view. */
+  animalSpot(key: string): (AnimalId & { x: number; y: number; r: number; col: number; row: number; mark?: AnimalMark }) | null {
+    return this.beastSpots.find((b) => b.key === key) ?? null;
   }
 
   /** A tag over each working building in view: its workers now and those wanted. */

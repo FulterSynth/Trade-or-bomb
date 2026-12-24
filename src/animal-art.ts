@@ -56,6 +56,44 @@ export function animalTrunk(species: number, kin: number, size: number): Trunk {
   return { back: (-(long - wide) / 2) * s, front: (neck + 0.02 + (head - wide) / 2) * s, r: (wide / 2) * s };
 }
 
+/** Round an animal picked on the map a ring, and by one to be killed (a red cross) or lured (a green arrow) its sign; `r` is how far it reaches, in device pixels. */
+export function drawAnimalMark(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, scale: number, picked: boolean, mark?: 'kill' | 'lure'): void {
+  const color = mark === 'kill' ? '#d93b3b' : mark === 'lure' ? '#2f9e4f' : '#2f8be6';
+  ctx.save();
+  if (picked) {
+    ctx.beginPath();
+    ctx.arc(x, y, r + 3 * scale, 0, Math.PI * 2);
+    ctx.lineWidth = 4.5 * scale;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.stroke();
+    ctx.lineWidth = 2.2 * scale;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+  if (mark) {
+    const s = 7 * scale;
+    ctx.translate(x + (r + 3 * scale) * Math.SQRT1_2, y - (r + 3 * scale) * Math.SQRT1_2);
+    ctx.beginPath();
+    ctx.arc(0, 0, s, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = 1.6 * scale;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.lineWidth = 2 * scale;
+    ctx.beginPath();
+    const a = 0.4 * s;
+    const lines = mark === 'kill' ? [[-a, -a, a, a], [a, -a, -a, a]] : [[-a, 0, a, 0], [0, -a, a, 0], [0, a, a, 0]];
+    for (const [x0, y0, x1, y1] of lines) {
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /** One animal round (0, 0), looking along +x, `u` device pixels a cell. */
 export function paintAnimal(ctx: CanvasRenderingContext2D, species: number, kin: number, size: number, u: number): void {
   const look = lookOf(species, kin);
