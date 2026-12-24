@@ -1203,7 +1203,7 @@ export class MapRenderer {
         looks(hall);
         if (layer === 'floor') deps.push(hall.stores);
         else {
-          deps.push(hall.gather, this.floor?.hall === hall.key ? `${this.floor.anchor}/${this.floor.floor}` : '', this.bakery?.hall === hall.key ? this.bakery.anchor : -1);
+          deps.push(this.marksOver(hall, nearCol(hall.col, mid), col0, row0, col1, row1), this.floor?.hall === hall.key ? `${this.floor.anchor}/${this.floor.floor}` : '', this.bakery?.hall === hall.key ? this.bakery.anchor : -1);
           // Homes go by the land under them, known in full once it has loaded.
           for (const dc of [-RADIUS, RADIUS]) for (const dr of [-RADIUS, RADIUS]) deps.push(this.land.isDetailed(hall.col + dc, Math.min(GRID_ROWS - 1, Math.max(0, hall.row + dr))));
         }
@@ -1252,6 +1252,28 @@ export class MapRenderer {
       [this.ctx, this.vw, this.vh] = before;
     },
   };
+
+  /**
+   * What the player marked to gather or pull down on the cells a picture
+   * shows (and as far round them as buildings reach), as one number; -1 with
+   * no marks at all. A marked tree felled takes its mark off, which makes a
+   * new list of the marks: only the pictures it shows in are painted again.
+   */
+  private marksOver({ gather, row }: HallDraw, at: number, col0: number, row0: number, col1: number, row1: number): number {
+    if (!gather) return -1;
+    let sum = 0;
+    const c0 = Math.max(-WAY_R, Math.floor(col0 - at) - BUILDING_REACH);
+    const c1 = Math.min(WAY_R, Math.ceil(col1 - at) + DRAWN_PAST);
+    const r0 = Math.max(-WAY_R, Math.floor(row0 - row) - BUILDING_REACH);
+    const r1 = Math.min(WAY_R, Math.ceil(row1 - row) + DRAWN_PAST);
+    for (let dr = r0; dr <= r1; dr++) {
+      for (let dc = c0; dc <= c1; dc++) {
+        const g = reachIndex(dc, dr);
+        if (g >= 0 && gather[g]) sum = Math.imul(sum ^ gather[g] ^ (g << 4), 0x01000193);
+      }
+    }
+    return sum;
+  }
 
   /** What changes by itself in a town (see townSums) on the cells a picture shows, as one number; `at`: the hall's column as the picture counts them. */
   private sumOver(sums: TownSums, layer: 'floor' | 'roofs', hall: HallDraw, at: number, col0: number, row0: number, col1: number, row1: number): number {
