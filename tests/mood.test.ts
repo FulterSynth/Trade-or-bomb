@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FULL, founders, HEALTH, LIE, STARVE } from '../src/folk';
-import { countryMood, moodOf, soulsOf, starvedLately } from '../src/mood';
+import { cityMood, countryMood, moodOf, soulsOf, starvedLately } from '../src/mood';
 
 const NOW = 1_800_000_000;
 const all = { kinds: 4, starved: false };
@@ -34,12 +34,12 @@ describe('a person’s happiness', () => {
   });
 });
 
-describe('a country’s happiness', () => {
+describe('a city’s happiness', () => {
   it('is its people’s average, the sum of what it comes from', () => {
-    const m = countryMood([{ home: true, fed: NOW + 1 }, { home: false, fed: NOW + 1 }, { home: false, fed: NOW - STARVE / 2 }], all, NOW);
+    const m = cityMood([{ home: true, fed: NOW + 1 }, { home: false, fed: NOW + 1 }, { home: false, fed: NOW - STARVE / 2 }], all, NOW);
     expect(m).toMatchObject({ people: 3, housed: 1, full: 2, hungry: 1, whole: 2, happy: 2, soso: 0, sad: 1 });
     expect(Object.values(m.points).reduce((a, b) => a + b)).toBe(m.total);
-    expect(countryMood([], all, NOW).total).toBe(0);
+    expect(cityMood([], all, NOW).total).toBe(0);
   });
 
   it('counts the living only, and mourns those who starved while they lie there', () => {
@@ -55,5 +55,20 @@ describe('a country’s happiness', () => {
 
   it('does not mourn those who died of old age', () => {
     expect(starvedLately({ first: 0, born: [NOW - 100 * 3600, NOW - 71 * 3600 * 1.15], fed: [NOW + 9, NOW + 9] }, 'k', NOW)).toBe(false);
+  });
+});
+
+describe('a country’s happiness', () => {
+  it('is the average of everyone in its cities, not of the cities', () => {
+    const big = cityMood(Array.from({ length: 9 }, () => ({ home: true, fed: NOW + 1 })), all, NOW);
+    const small = cityMood([{ home: false, fed: NOW - STARVE }], { kinds: 0, starved: true }, NOW);
+    expect([big.total, small.total]).toEqual([100, 0]);
+    expect(countryMood([big, small])).toEqual({ people: 10, total: 90, happy: 9, soso: 0, sad: 1 });
+  });
+
+  it('is that of its only city, and 0 with nobody', () => {
+    const only = cityMood([{ home: true, fed: NOW + 1 }, { home: false, fed: NOW - STARVE / 2 }], all, NOW);
+    expect(countryMood([only]).total).toBe(only.total);
+    expect(countryMood([]).total).toBe(0);
   });
 });
