@@ -179,7 +179,7 @@ describe('a planned building while watched', () => {
     expect(one.made(FLOUR, true)).toBe(2);
   });
 
-  it('cuts no more sheaves than planned, and slaughters by whole animals', () => {
+  it('cuts no more sheaves than planned, and carries out just as much meat', () => {
     const crops = noCrops();
     const bed = at(6, 6);
     crops.units[bed] = 18;
@@ -190,9 +190,17 @@ describe('a planned building while watched', () => {
     expect(made(WHEAT)).toBe(2);
     const pen = (): Pen => ({ ...newPen(COW), adults: 6, feed: 27 });
     const grass: [number, number, number][] = [[6, 3, PASTURE], [7, 3, PASTURE], [8, 3, PASTURE], [7, 4, FEEDER]];
-    const cows = run({ zones: place('farm', grass), plan: plan(false, [MEAT, 13]), pen: pen(), staff: 2 });
+    const cows = run({ zones: place('farm', grass), plan: plan(false, [MEAT, 7]), pen: pen(), staff: 2 });
     cows.go(900);
-    expect(cows.made(MEAT)).toBe(12);
+    // Two cows give 12: five wait at the pasture, and no third one is slaughtered.
+    expect(cows.made(MEAT)).toBe(7);
+    expect(totalOf(cows.state.items, MEAT)).toBe(7);
+    const kept = () => cows.town.penAt(ANCHOR)!;
+    expect([kept().adults, kept().meat]).toEqual([4, 5]);
+    cows.set(plan(false, [MEAT, 9]));
+    cows.go(200);
+    expect(cows.made(MEAT)).toBe(9);
+    expect(kept().meat).toBe(3);
   });
 
   it('fells only the logs planned', () => {
@@ -258,6 +266,18 @@ describe('a planned building while nobody watches', () => {
     const stores = { ...awayStores(), ...OVENS, fields: new Map([[a, ANCHOR], [b, ANCHOR]]) };
     const { report } = away(zones, plan(false, [WHEAT, 5], [POTATO, 1], [GRAIN, 2]), 2 * 3600, { crops, stores });
     expect([report.wheat, report.potato, report.grain]).toEqual([5, 1, 2]);
+  });
+
+  it('carries out just as much meat, and the rest of it on the next day', () => {
+    const zones = place('farm', [[6, 3, PASTURE], [7, 3, PASTURE], [8, 3, PASTURE], [7, 4, FEEDER]]);
+    const after = (seconds: number) =>
+      away(zones, plan(false, [MEAT, 7]), seconds, { herds: { pens: [[ANCHOR, { species: COW, keep: 2 }, { ...newPen(COW), adults: 6 }, false]], caught: [], wild: [], land: 0 } });
+    const today = after(3 * 3600);
+    expect([today.report.meat, totalOf(today.items, MEAT), today.herds!.pens.get(ANCHOR)!.meat]).toEqual([7, 7, 5]);
+    expect(madeBy(today.made!, TODAY, ANCHOR, MEAT, false)).toBe(7);
+    // 5 left over and 2 of a third cow.
+    const next = after(DAY + 3600);
+    expect([next.report.meat, next.herds!.pens.get(ANCHOR)!.meat, next.herds!.pens.get(ANCHOR)!.adults]).toEqual([14, 4, 3]);
   });
 
   it('is told apart by wood, and goes through the worker', () => {

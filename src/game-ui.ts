@@ -3328,16 +3328,10 @@ export class GameUi {
       const max = plan.max.get(kind);
       if (max === undefined) return '';
       const left = max - this.madeHere(hall, b, town, kind, plan.week);
-      if (left > 0 && left >= (kind === MEAT ? this.meatOf(hall, b) : 1)) return '';
+      if (left > 0) return '';
     }
     if ([...plan.max.values()].every((n) => n === 0)) return 'У плані всюди 0, тому тут нічого не виробляють.';
     return `План на ${plan.week ? 'тиждень' : 'день'} виконано. Далі виробляють з початку нового ${plan.week ? 'тижня' : 'дня'}.`;
-  }
-
-  /** How much meat one animal of a farm's pasture gives: its plan goes by whole animals. */
-  private meatOf(hall: Hall, b: Building): number {
-    const species = this.game.herdsOf(hall)?.plans.get(b.anchor)?.species;
-    return (species && SPECIES[species].meat) || 1;
   }
 
   /** Stores a changed production plan of one of the player's buildings. */
@@ -3359,11 +3353,10 @@ export class GameUi {
     const m = /^plan-(minus|plus)-(\d+)$/.exec(act);
     if (m) {
       const kind = Number(m[2]);
-      const step = kind === MEAT ? this.meatOf(hall, b) : 1;
       this.setPlan(hall, b, (max) => {
         const now = max.get(kind);
-        if (m[1] === 'plus') max.set(kind, Math.min(PLAN_MOST, (now ?? 0) + step));
-        else if (now) max.set(kind, Math.max(0, now - step));
+        if (m[1] === 'plus') max.set(kind, Math.min(PLAN_MOST, (now ?? 0) + 1));
+        else if (now) max.set(kind, now - 1);
         else max.delete(kind);
       });
     }
@@ -3375,10 +3368,8 @@ export class GameUi {
   private planTyped(hall: Hall, b: Building, input: HTMLInputElement): void {
     const kind = Number(input.dataset.plan);
     const text = input.value.replace(/\D/g, '');
-    // Meat to the whole animal.
-    const step = kind === MEAT ? this.meatOf(hall, b) : 1;
     this.setPlan(hall, b, (max) => {
-      if (text) max.set(kind, Math.min(PLAN_MOST, Math.ceil(Number(text) / step) * step));
+      if (text) max.set(kind, Math.min(PLAN_MOST, Number(text)));
       else max.delete(kind);
     });
     // Shown a moment later: the tap that ended the typing may be on a button that a redrawn window would take away.

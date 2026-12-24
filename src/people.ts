@@ -1927,7 +1927,7 @@ export class Town {
 
   /** A sawmill's yard is full of logs while there are trees left to fell; a mill's or bakery's is full of what it makes while there is more to make it of. Of a building tied to a warehouse, that one is full (a farm's too, with wheat to cut). */
   private stalled(b: Building): boolean {
-    if (b.kind === 'farm' && (this.herds.pens.get(b.anchor)?.meat ?? 0) > 0 && this.stock.yardOf(b, MEAT, this.blockFn) < 0) return true;
+    if (b.kind === 'farm' && (this.herds.pens.get(b.anchor)?.meat ?? 0) > 0 && this.planned(b.anchor, MEAT) > 0 && this.stock.yardOf(b, MEAT, this.blockFn) < 0) return true;
     if (b.kind === 'farm') return this.stock.carries(b, WHEAT) && (this.fields.get(b.anchor) ?? []).some((i) => this.crops.units[i] > 0) && !this.harvestRoom(b);
     if (isWorkshop(b.kind)) {
       const recipes = WORKSHOP_RECIPES[b.kind];
@@ -6384,10 +6384,10 @@ export class Town {
       if (!plan || !toKill(pen, plan)) return;
       pen.adults--;
       pen.meat += SPECIES[pen.species].meat;
-      this.countMade(anchor, MEAT, SPECIES[pen.species].meat);
     } else if (act === 'meat') {
-      if (pen.meat <= 0 || p.load) return;
+      if (pen.meat <= 0 || p.load || this.planned(anchor, MEAT) <= 0) return;
       pen.meat--;
+      this.countMade(anchor, MEAT);
       p.load = MEAT;
     }
     this.herdsDirty = true;
@@ -6415,7 +6415,7 @@ export class Town {
     const enter = (act: PenAct, stay: number) => this.toPasture(p, b, { kind: 'enter', building: b.anchor, stay, act });
     const others = this.people.filter((q) => q !== p && q.farm === b.anchor && q.job === WORKERS);
     const at = (act: PenAct) => others.filter((q) => q.doing.kind === 'walk' && 'act' in q.doing.then && q.doing.then.act === act).length;
-    if (pen.meat > at('meat')) {
+    if (Math.min(pen.meat, this.planned(b.anchor, MEAT)) > at('meat')) {
       const yard = this.stock.yardOf(b, MEAT, this.blockFn, (i) => !this.skipping(i));
       if (yard >= 0) {
         this.holdFor(p, yard, MEAT);
@@ -6436,7 +6436,7 @@ export class Town {
         this.skipCells.set(from, this.clock + SKIP_SECONDS);
       }
     }
-    if (toKill(pen, plan) && !at('kill') && this.planned(b.anchor, MEAT) >= SPECIES[pen.species].meat && enter('kill', SLAUGHTER)) return true;
+    if (toKill(pen, plan) && !at('kill') && this.planned(b.anchor, MEAT) > 0 && enter('kill', SLAUGHTER)) return true;
     // Nobody hurt goes for a muskox.
     if (pen.species === MUSKOX && healthAt(p.fed, p.wound, this.nowSec) < CAREFUL) return false;
     const led = this.people.filter((q) => q !== p && q.pen === b.anchor && !q.beast && (q.lead || q.doing.kind === 'catch' || (q.doing.kind === 'walk' && q.doing.then.kind === 'catch'))).length;
