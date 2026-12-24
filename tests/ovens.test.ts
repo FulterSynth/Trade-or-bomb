@@ -358,8 +358,6 @@ describe('at night', () => {
       nights: true,
       stores: { ...NO_STORES, ovens: kept(2, 2, built(0, 2), { k: 1, side: 2, state: 'plan' }) },
       gather: null,
-      // Told how much to bake, they do not stop at what is enough.
-      plans: { plans: new Map([[ANCHOR, { week: true, max: new Map([[BREAD, 999]]) }]]), made: null },
     };
     let items = data.items!;
     const town = new Town(hall, true, FLAT, () => {}, undefined, { onItems: (next) => void (items = next.slice()) });

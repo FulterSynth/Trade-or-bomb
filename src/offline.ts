@@ -98,8 +98,8 @@ import { planSteward, type StewardFocus, type StewardWorkplace } from './steward
 import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
 import { owed, owing, type TownDeal } from './trade';
-import { crewOf, type Halts, haltGlut, type Hired, marketOf, type Shop, type Task as ShopTask } from './market';
-import { allowed, copyTally, countMade, dayAt, isOrdered, leftOfPeriod, madeBy, type Plan, planLeft, productsOf, type Tally } from './plans';
+import { crewOf, type Hired, marketOf, type Shop, type Task as ShopTask } from './market';
+import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, type Plan, planLeft, productsOf, type Tally } from './plans';
 import {
   allJobCounts,
   BUILD_ROAD,
@@ -758,9 +758,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const hired: Hired = new Map();
   let shopTasks: ReadonlyMap<number, ShopTask> | null = null;
   let bossNextAt = 0;
-  // What the buildings stopped making, there being too much of it, and those with something to make again.
-  const halts: Halts = new Map();
-  const again = new Set<number>();
   const dayNow = (now: number) => dayAt(away.plans!.col, start + now);
   const count = (anchor: number, kind: number, now: number, n = 1) => {
     if (!made) return;
@@ -771,7 +768,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const planned = (anchor: number, kind: number, now: number): number => {
     const goal = goals.get(anchor);
     if (goal && made) return Math.max(0, (goal.get(kind) ?? 0) - madeBy(made, dayNow(now), anchor, kind, false));
-    if (halts.get(anchor)?.has(kind)) return 0;
     return made && quotas.has(anchor) ? planLeft(quotas.get(anchor), made, dayNow(now), anchor, kind) : Infinity;
   };
   /** The same less what is being made there now: whether another may be started on. */
@@ -1461,9 +1457,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return { oven, from, until: from + work };
   };
 
-  /** Whether demand and supply are looked at every now and then. */
-  const watched = (): boolean => !!made && layout.buildings.some((b) => isWorkplace(b.kind) && !b.planned);
-  /** Demand and supply now, and what the buildings are to make by it, or no more of, as Town.reckon. */
+  /** Demand and supply now, and what the buildings with a boss are to make by it, as Town.reckon. */
   const reckon = (now: number) => {
     bossNextAt = now + BOSS_EVERY;
     const shops: Shop[] = [];
@@ -1538,14 +1532,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       for (const [kind, n] of market.tasks.get(s.anchor)!.left) goal.set(kind, madeBy(made!, dayNow(now), s.anchor, kind, false) + n);
       goals.set(s.anchor, goal);
     }
-    for (const anchor of haltGlut(halts, market, shops, (a, kind) => isOrdered(quotas.get(a), kind))) again.add(anchor);
   };
 
   /** Evaluates town state for the Steward and updates `wantJobs` / `wantStaff` dynamically. */
   const evaluateSteward = (now: number) => {
     stewardDirty = false;
     activeSteward = stewardWants && adults >= 1;
-    if (watched() && (bossy.length || now >= bossNextAt - 1e-6)) reckon(now);
+    if (bossy.length) reckon(now);
     if (!activeSteward) {
       wantJobs = allJobCounts(adults, away.jobs);
       buildStaffFromPlayer();
@@ -1815,8 +1808,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
     // Their boss may have more for them to make now.
     for (const anchor of goals.keys()) wake(now, WORKERS, anchor);
-    for (const anchor of again) wake(now, WORKERS, anchor);
-    again.clear();
   };
 
   /** Picks and reserves the next real task for individual agent `a` at time `now`. Returns true if scheduled. */
@@ -2239,7 +2230,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const room = fits.length > 0;
         // Tied to a warehouse, only trees whose logs there is room for in it are felled.
         const tied = stock.needFrom(b) !== null;
-        const cuts = quotas.has(b.anchor) || halts.has(b.anchor) ? WOODS.filter((w) => open(b.anchor, w, now)) : null;
+        const cuts = quotas.has(b.anchor) ? WOODS.filter((w) => open(b.anchor, w, now)) : null;
         const logOn = (i: number) => (trees(i) > (busyTrees.get(i) ?? 0) ? woodAt(i, busyTrees.get(i) ?? 0) : logOf(grove!.wood[i]));
         const cx = b.dc + b.w / 2;
         const cy = b.dr + b.h / 2;
@@ -2981,7 +2972,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const nextPen = nextPenAt(t);
     const nextSteward = activeSteward && (Number.isFinite(nextAgent) || Number.isFinite(nextCrop) || Number.isFinite(nextGrove) || Number.isFinite(nextPen)) ? stewardNextAt : Infinity;
 
-    const nextBoss = watched() ? bossNextAt : Infinity;
+    const nextBoss = bossy.length ? bossNextAt : Infinity;
     const nextEvent = Math.min(nextAgent, nextLife, nextCrop, nextGrove, nextPen, nextPlan, nextSteward, nextBoss);
     if (!Number.isFinite(nextEvent)) break;
 

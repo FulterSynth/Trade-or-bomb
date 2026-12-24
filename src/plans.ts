@@ -110,9 +110,6 @@ export function planLeft(plan: Plan | undefined, t: Tally, day: number, anchor: 
 export const allowed = (plan: Plan | undefined, t: Tally, day: number, anchor: number, kind: number): number =>
   plan?.boss === ALONE ? (plan.max.get(kind) === 0 ? 0 : Infinity) : planLeft(plan, t, day, anchor, kind);
 
-/** Whether the player set how many things of `kind` a building is to make, for its boss or for its workers to go by. */
-export const isOrdered = (plan: Plan | undefined, kind: number): boolean => !!plan?.max.get(kind) && plan.boss !== ALONE;
-
 /** What a building of a kind can make whatever is round it; a farm's depends on its beds and what is built in it (see GameUi.planKinds). */
 export function productsOf(kind: Building['kind']): readonly number[] {
   if (kind === 'mill') return [FLOUR];
