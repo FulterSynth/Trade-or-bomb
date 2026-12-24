@@ -3274,10 +3274,87 @@ export function drawArea(
   ctx.stroke();
 }
 
+/** One little arrow of a link: its middle, the way it points, and how much of its full size it is. */
+export interface LinkArrow {
+  x: number;
+  y: number;
+  ux: number;
+  uy: number;
+  size: number;
+}
+
+/** A link's arrows, in CSS pixels: from one to the next, an arrow's length, and what is left free at the link's ends. */
+const LINK_STEP = 16;
+const LINK_ARROW = 11;
+const LINK_ENDS = 5;
+
+/**
+ * The arrows a link is made of, along its curve from (x1, y1) to (x2, y2)
+ * bent towards (mx, my), all pointing to its end. `march` is how far they
+ * have moved along it; they grow out of its start and shrink into its end.
+ * A link too short for a row of them is one arrow.
+ */
+export function linkArrows(x1: number, y1: number, mx: number, my: number, x2: number, y2: number, scale: number, march = 0): LinkArrow[] {
+  const dist = Math.hypot(x2 - x1, y2 - y1);
+  if (!(dist > 0)) return [];
+  // The bend is slight, so that the share of the way is the curve's own parameter.
+  const at = (s: number, size: number): LinkArrow => {
+    const t = s / dist;
+    const dx = (1 - t) * (mx - x1) + t * (x2 - mx);
+    const dy = (1 - t) * (my - y1) + t * (y2 - my);
+    const len = Math.hypot(dx, dy) || 1;
+    return {
+      x: (1 - t) * (1 - t) * x1 + 2 * t * (1 - t) * mx + t * t * x2,
+      y: (1 - t) * (1 - t) * y1 + 2 * t * (1 - t) * my + t * t * y2,
+      ux: dx / len,
+      uy: dy / len,
+      size,
+    };
+  };
+  const step = LINK_STEP * scale;
+  const half = (LINK_ARROW / 2) * scale;
+  const from = LINK_ENDS * scale;
+  const to = dist - LINK_ENDS * scale;
+  if (to - from < step + 2 * half) return [at(dist / 2, Math.min(1, dist / (2 * half)))];
+  const out: LinkArrow[] = [];
+  for (let s = from + (march % step); s < to; s += step) {
+    const size = Math.min(1, (s - from) / half, (to - s) / half);
+    if (size > 0.15) out.push(at(s, size));
+  }
+  return out;
+}
+
+/** Draws a link's arrows, each a short shaft with a head, edged white to be seen over any land. */
+export function drawLinkArrows(ctx: CanvasRenderingContext2D, arrows: LinkArrow[], scale: number, color: string): void {
+  if (!arrows.length) return;
+  const path = new Path2D();
+  for (const a of arrows) {
+    const k = a.size * scale;
+    // Along the arrow, and to its side.
+    const p = (along: number, side: number): [number, number] => [a.x + (a.ux * along - a.uy * side) * k, a.y + (a.uy * along + a.ux * side) * k];
+    path.moveTo(...p(LINK_ARROW / 2, 0));
+    path.lineTo(...p(-0.5, 4.6));
+    path.lineTo(...p(-0.5, 1.4));
+    path.lineTo(...p(-LINK_ARROW / 2, 1.4));
+    path.lineTo(...p(-LINK_ARROW / 2, -1.4));
+    path.lineTo(...p(-0.5, -1.4));
+    path.lineTo(...p(-0.5, -4.6));
+    path.closePath();
+  }
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3 * scale;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.stroke(path);
+  ctx.fillStyle = color;
+  ctx.fill(path);
+  ctx.restore();
+}
+
 /**
  * Lines from a building to each patch of cells it works (a farm to its
- * fields, wherever they are): dashed, from its middle to the patch's cell
- * nearest it, as warehouse ties are drawn.
+ * fields, wherever they are): rows of little arrows, from its middle to the
+ * patch's cell nearest it, as warehouse ties are drawn.
  */
 function drawLinks(ctx: CanvasRenderingContext2D, cells: { x: number; y: number; col: number; row: number }[], b: { x: number; y: number; w: number; h: number }, u: number, scale: number, color: string): void {
   if (!cells.length) return;
@@ -3313,26 +3390,13 @@ function drawLinks(ctx: CanvasRenderingContext2D, cells: { x: number; y: number;
     if (bestD > Math.max(b.w, b.h) * u * 0.75 + u) ends.push([cells[best].x + u / 2, cells[best].y + u / 2]);
   }
   if (!ends.length) return;
-  ctx.lineCap = 'round';
-  for (const [stroke, width, dash] of [
-    ['rgba(255, 255, 255, 0.85)', 4, false],
-    [color, 2.2, true],
-  ] as const) {
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = width * scale;
-    ctx.setLineDash(dash ? [7 * scale, 5 * scale] : []);
-    ctx.beginPath();
-    for (const [ex, ey] of ends) ctx.moveTo(bx, by), ctx.lineTo(ex, ey);
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
+  drawLinkArrows(ctx, ends.flatMap(([ex, ey]) => linkArrows(bx, by, (bx + ex) / 2, (by + ey) / 2, ex, ey, scale)), scale, color);
   ctx.fillStyle = color;
   for (const [ex, ey] of ends) {
     ctx.beginPath();
     ctx.arc(ex, ey, 3.2 * scale, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.lineCap = 'butt';
 }
 
 /** Colours of people by job (unemployed, transport, building, workers, steward); the town hall window uses the same. */

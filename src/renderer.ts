@@ -8,6 +8,8 @@ import {
   CORNER_SW,
   css,
   drawArea,
+  drawLinkArrows,
+  linkArrows,
   drawBadges,
   drawFarms,
   drawFelling,
@@ -194,7 +196,7 @@ export interface RuinDraw extends HallDraw {
   fell: number;
 }
 
-/** A dashed logistics link drawn on the map (building ⇢ warehouse, source ⇢ workshop, or live pick preview). */
+/** A logistics link, a row of little arrows, drawn on the map (building ⇢ warehouse, source ⇢ workshop, or live pick preview). */
 export interface LogisticsLink {
   fromCol: number;
   fromRow: number;
@@ -226,7 +228,7 @@ export interface LogisticsBuildingMark {
   label?: string;
 }
 
-/** Dashed logistics lines, warehouse fill badges, and building highlights drawn on the top overlay. */
+/** Logistics links, warehouse fill badges, and building highlights drawn on the top overlay. */
 export interface LogisticsOverlay {
   links: LogisticsLink[];
   stores: LogisticsStoreBadge[];
@@ -2904,7 +2906,7 @@ export class MapRenderer {
     drawArea(this.ctx, cells, { x: near(b.col), y: Y(b.row), w: b.w, h: b.h }, zoom, scale, area.color, area.links);
   }
 
-  /** Dashed logistics links, warehouse capacity badges, and building frames. */
+  /** Logistics links, warehouse capacity badges, and building frames. */
   private drawLogistics(
     log: LogisticsOverlay,
     zoom: number,
@@ -2949,8 +2951,8 @@ export class MapRenderer {
       ctx.setLineDash([]);
     }
 
-    // 3. Animated dashed links with direction arrows.
-    const dashOffset = -(now / 1000) * 28 * scale;
+    // 3. Links: rows of little arrows marching from one end to the other.
+    const march = (now / 1000) * 28 * scale;
     for (const link of log.links) {
       const x1 = near(link.fromCol);
       const y1 = Y(link.fromRow);
@@ -2967,24 +2969,7 @@ export class MapRenderer {
       const my = (y1 + y2) / 2 + (dx / dist) * bend;
 
       ctx.save();
-      ctx.lineCap = 'round';
-      // White halo for contrast over any terrain.
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.quadraticCurveTo(mx, my, x2, y2);
-      ctx.lineWidth = 5 * scale;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
-      ctx.stroke();
-      // Animated marching dashes.
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.quadraticCurveTo(mx, my, x2, y2);
-      ctx.setLineDash([8 * scale, 6 * scale]);
-      ctx.lineDashOffset = dashOffset;
-      ctx.lineWidth = 2.6 * scale;
-      ctx.strokeStyle = color;
-      ctx.stroke();
-      ctx.setLineDash([]);
+      drawLinkArrows(ctx, linkArrows(x1, y1, mx, my, x2, y2, scale, march), scale, color);
 
       // Endpoint circles.
       ctx.fillStyle = '#ffffff';
@@ -2992,26 +2977,6 @@ export class MapRenderer {
       ctx.lineWidth = 2 * scale;
       ctx.beginPath();
       ctx.arc(x1, y1, 4.2 * scale, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      // Directional arrowhead near destination along tangent of quadratic curve.
-      const tx = x2 - mx;
-      const ty = y2 - my;
-      const tLen = Math.hypot(tx, ty) || 1;
-      const ux = tx / tLen;
-      const uy = ty / tLen;
-      const tipX = x2 - ux * Math.min(8 * scale, dist * 0.2);
-      const tipY = y2 - uy * Math.min(8 * scale, dist * 0.2);
-      const head = 7.5 * scale;
-      ctx.fillStyle = color;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.6 * scale;
-      ctx.beginPath();
-      ctx.moveTo(tipX, tipY);
-      ctx.lineTo(tipX - ux * head - uy * head * 0.58, tipY - uy * head + ux * head * 0.58);
-      ctx.lineTo(tipX - ux * head + uy * head * 0.58, tipY - uy * head - ux * head * 0.58);
-      ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.restore();
