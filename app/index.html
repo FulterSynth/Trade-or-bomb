@@ -2,7 +2,7 @@
 <html lang="uk">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
     <title>Trade or Bomb</title>
     <meta name="description" content="Онлайн-стратегія на одній великій мапі Землі." />
     <meta name="theme-color" content="#74c3d5" />
@@ -69,11 +69,19 @@
       </button>
     </div>
 
-    <div class="banner" id="banner" hidden>
-      <p class="banner-text" role="status"><span id="banner-brief"></span><span class="banner-rest" id="banner-rest"></span></p>
-      <button type="button" class="banner-more" id="banner-more" aria-expanded="false" aria-label="Уся підказка">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5l6 6 6-6" /></svg>
-      </button>
+    <div class="notes">
+      <div class="banner" id="banner" hidden>
+        <p class="note-text" role="status"><span class="note-brief"></span><span class="note-rest"></span></p>
+        <button type="button" class="note-more" aria-expanded="false" aria-label="Показати все">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5l6 6 6-6" /></svg>
+        </button>
+      </div>
+      <div class="toast" id="toast" hidden>
+        <p class="note-text" role="status"><span class="note-brief"></span><span class="note-rest"></span></p>
+        <button type="button" class="note-more" aria-expanded="false" aria-label="Показати все">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5l6 6 6-6" /></svg>
+        </button>
+      </div>
     </div>
 
     <p class="hint" id="hint">
@@ -419,8 +427,6 @@
         </div>
       </section>
     </div>
-
-    <div class="toast" id="toast" role="status" hidden></div>
 
     <div class="cut" id="cut" hidden>
       <div class="cut-bar cut-top">
