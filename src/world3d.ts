@@ -8,6 +8,7 @@ import { windowsOf, type WindowPlan } from './windows';
 import { Trees3D } from './trees3d';
 import { textureOf, skinned, markCurved, type Skin } from './textures3d';
 import { LOG, logWalls, stoneWalls } from './walls3d';
+import { BOSS, STEWARD } from './work';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // The world in 3D: buildings, trees, boulders and people stand on the flat
@@ -20,7 +21,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 /** How tall one storey is, in cells. */
 export const STOREY_H = 0.36;
 
-const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9'];
+const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9', '#8a5a3c'];
 /** Walls, roofs and doors of each look of home (colours as in art.ts). */
 const HOME_LOOKS: Record<number, { wall: string; roof: string; door: string; roofKind: RoofKind; glass: string } & Skins> = {
   1: { wall: '#e9d8b4', roof: '#d9a957', door: '#4a3020', roofKind: 'hip', glass: '#3d4f5e', walls: 'plaster', top: 'thatch' },
@@ -493,6 +494,7 @@ export class World3D {
   private readonly animals: THREE.InstancedMesh;
   private readonly beastTurn = new THREE.Quaternion();
   private readonly bodies: THREE.InstancedMesh;
+  private readonly bossHalves: THREE.InstancedMesh;
   /** The band round each, in their country's colour: whole, or broken the more the hungrier they are. */
   private readonly bands: THREE.InstancedMesh[];
   private readonly shades: THREE.InstancedMesh;
@@ -537,10 +539,12 @@ export class World3D {
     // People are balls, as round as the flat map drew them: a ball of one
     // radius (scaled to each), the band round its middle, its shade below.
     this.bodies = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 18, 12), new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_PEOPLE);
+    // Half a ball over the brown one of a building's boss, a hair bigger (see updatePeople).
+    this.bossHalves = new THREE.InstancedMesh(new THREE.SphereGeometry(1.012, 18, 8, 0, 2 * Math.PI, 0, Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_PEOPLE);
     this.bands = Array.from({ length: HUNGER_STEPS }, (_, step) => new THREE.InstancedMesh(bandGeometry(step), new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_PEOPLE));
     this.shades = new THREE.InstancedMesh(footGeometry, roundShade(), MAX_PEOPLE);
     this.animals = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 14, 10), new THREE.MeshLambertMaterial({ color: 0xffffff }), MAX_ANIMALS * 2);
-    for (const m of [this.shades, this.bodies, this.animals, ...this.bands]) {
+    for (const m of [this.shades, this.bodies, this.bossHalves, this.animals, ...this.bands]) {
       m.castShadow = false;
       m.count = 0;
       m.frustumCulled = false;
@@ -1073,6 +1077,11 @@ export class World3D {
     const white = new THREE.Color('#f6f7f8');
     // Carried things lie across the screen, however the map is turned.
     this.turn.setFromAxisAngle(this.up, -eye.yawNow);
+    // The purple half of a boss is the upper left one on the screen: its pole points there.
+    const [sinY, cosY, sinP, cosP] = [Math.sin(eye.yawNow), Math.cos(eye.yawNow), Math.sin(eye.pitchNow), Math.cos(eye.pitchNow)];
+    const pole = new THREE.Vector3(-cosY + sinY * sinP, cosP, -sinY - cosY * sinP).normalize();
+    const leaning = new THREE.Quaternion().setFromUnitVectors(this.up, pole);
+    let bosses = 0;
     for (let i = 0; i < n; i++) {
       const p = people[i];
       if (p.alpha < 0.3) continue;
@@ -1087,6 +1096,13 @@ export class World3D {
       this.bodies.setMatrixAt(k, this.matrix);
       this.color.set(JOB_COLORS[p.job] ?? JOB_COLORS[0]).lerp(white, p.pale);
       this.bodies.setColorAt(k, this.color);
+      if (p.job === BOSS) {
+        this.matrix.compose(this.at, leaning, this.scale);
+        this.bossHalves.setMatrixAt(bosses, this.matrix);
+        this.color.set(JOB_COLORS[STEWARD]).lerp(white, p.pale);
+        this.bossHalves.setColorAt(bosses++, this.color);
+        this.matrix.compose(this.at, this.still, this.scale);
+      }
       const step = hungerStep(p.hunger);
       const band = this.bands[step];
       band.setMatrixAt(bands[step], this.matrix);
@@ -1145,10 +1161,11 @@ export class World3D {
     }
     this.animals.count = a;
     this.bodies.count = k;
+    this.bossHalves.count = bosses;
     this.shades.count = k;
     this.bands.forEach((m, step) => (m.count = bands[step]));
     for (const [shape, m] of this.loads) m.count = loads.get(shape) ?? 0;
-    for (const m of [this.bodies, this.shades, this.animals, ...this.bands, ...this.loads.values()]) {
+    for (const m of [this.bodies, this.bossHalves, this.shades, this.animals, ...this.bands, ...this.loads.values()]) {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
     }

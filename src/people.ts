@@ -222,6 +222,7 @@ import {
   PACE,
   population,
   SOW_FIELD,
+  BOSS,
   STEWARD,
   TRANSPORT,
   UNEMPLOYED,
@@ -406,7 +407,7 @@ const RESUME_SLACK_MS = 10_000;
 export interface Walker {
   x: number;
   y: number;
-  job: Job;
+  job: Job | typeof BOSS;
   /** What they carry (a kind of thing, 0 nothing). */
   load: number;
   /** Building, working a field or felling a tree. */
@@ -2282,7 +2283,7 @@ export class Town {
       w.health = healthAt(p.fed, p.wound, now);
       w.x = p.x + p.ox + p.cx;
       w.y = p.y + p.oy + p.cy;
-      w.job = this.isBoss(p) ? STEWARD : p.job;
+      w.job = this.isBoss(p) ? BOSS : p.job;
       w.load = p.load;
       w.beast = p.beast;
       w.more = p.more;
