@@ -3,15 +3,20 @@
 
 import { GRAIN } from './items';
 
-/** Jobs, in the order of the town hall window: 0 unemployed, 1 transport, 2 building, 3 workers, 4 steward. */
-export type Job = 0 | 1 | 2 | 3 | 4;
+/** Jobs, in the order of the town hall window: 0 unemployed, 1 transport, 2 building, 3 workers, 4 steward, 5 army. */
+export type Job = 0 | 1 | 2 | 3 | 4 | 5;
 export const UNEMPLOYED = 0;
 export const TRANSPORT = 1;
 export const BUILDING = 2;
 export const WORKERS = 3;
 export const STEWARD = 4;
+/** Soldiers: people the town hall does not take on (its window only says how many there are). */
+export const ARMY = 5;
 /** How the boss of a working building is shown (one of its workers, see market.ts): not a job of its own. */
-export const BOSS = 5;
+export const BOSS = 6;
+
+/** Whether a job has work to do about the country (carrying, building, the working buildings). */
+export const labours = (job: Job): boolean => job === TRANSPORT || job === BUILDING || job === WORKERS;
 
 /** How many people the player has put to each job (the rest are unemployed). */
 export interface Jobs {
@@ -20,7 +25,12 @@ export interface Jobs {
   work: number;
   /** Whether one adult is appointed as the town hall steward (0 or 1), who manages work offline. */
   steward?: number;
+  /** How many are soldiers (left out: none). The town hall only keeps this as it is. */
+  army?: number;
 }
+
+/** How many people do each job, by job: [unemployed, transport, building, workers, steward, army]. */
+export type JobCounts = [number, number, number, number, number, number];
 
 /** A new country's four founders. */
 export const BASE_PEOPLE = 4;
@@ -84,11 +94,12 @@ export function stewardCount(total: number, jobs: Partial<Jobs> | null | undefin
 }
 
 /**
- * How many of `total` people do each job: [unemployed, transport, building,
- * workers, steward]. When a steward is appointed, one adult takes that post
- * first, and the rest fill transport, building and workers in order.
+ * How many of `total` people do each job. When a steward is appointed, one
+ * adult takes that post first, then come the soldiers, whom the town hall's
+ * sliders do not touch, and the rest fill transport, building and workers in
+ * order.
  */
-export function allJobCounts(total: number, jobs: Partial<Jobs> | null | undefined): [number, number, number, number, number] {
+export function allJobCounts(total: number, jobs: Partial<Jobs> | null | undefined): JobCounts {
   const steward = stewardCount(total, jobs);
   let left = Math.max(0, total - steward);
   const take = (n: unknown) => {
@@ -97,10 +108,11 @@ export function allJobCounts(total: number, jobs: Partial<Jobs> | null | undefin
     left -= got;
     return got;
   };
+  const army = take(jobs?.army);
   const transport = take(jobs?.transport);
   const build = take(jobs?.build);
   const work = take(jobs?.work);
-  return [left, transport, build, work, steward];
+  return [left, transport, build, work, steward, army];
 }
 
 /**

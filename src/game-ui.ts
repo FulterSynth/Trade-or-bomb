@@ -16,8 +16,9 @@ import type { Marker } from './overlay';
 import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene, TradeSign } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
-import { UNBUILD_CELL, UNBUILD_ROAD } from './work';
+import { ARMY, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
+  allJobCounts,
   BUILD_CELL,
   BUILD_ROAD,
   BUILDING,
@@ -226,16 +227,18 @@ const AREA_COLORS: Partial<Record<Building['kind'], string>> = { farm: FIELD_COL
 const PASTURE_COLOR = '#8f6a3a';
 const STRAW_COLOR = '#c9ae4e';
 
-/** Jobs in the town hall window, in the order of JOB_COLORS; the first is whoever is left over. */
-const JOBS: { name: string; key: 'transport' | 'build' | 'work' | null; icon: string }[] = [
-  { name: 'Безробітні', key: null, icon: '<circle cx="12" cy="7.5" r="3.4"/><path d="M5.5 20.5c0-4 2.9-6.8 6.5-6.8s6.5 2.8 6.5 6.8"/>' },
+/** Jobs in the town hall window. Those without a `key` have no slider there: whoever is left over, and the soldiers. */
+const JOBS: { job: Job; name: string; key: 'transport' | 'build' | 'work' | null; icon: string }[] = [
+  { job: UNEMPLOYED, name: 'Безробітні', key: null, icon: '<circle cx="12" cy="7.5" r="3.4"/><path d="M5.5 20.5c0-4 2.9-6.8 6.5-6.8s6.5 2.8 6.5 6.8"/>' },
   {
+    job: TRANSPORT,
     name: 'Транспортування',
     key: 'transport',
     icon: '<path d="M4 8h10v8H4z"/><path d="M14 11h3.5l2.5 2.8V16h-6"/><circle cx="7.5" cy="17.5" r="1.6" fill="currentColor"/><circle cx="16.5" cy="17.5" r="1.6" fill="currentColor"/>',
   },
-  { name: 'Будівництво', key: 'build', icon: '<path d="M4 20l8.5-8.5"/><path d="M11 6.5l3-3 6.5 6.5-3 3z"/>' },
-  { name: 'Робітники', key: 'work', icon: '<path d="M4 20V11l5 3v-3l5 3V8h2V4h3v16z"/>' },
+  { job: BUILDING, name: 'Будівництво', key: 'build', icon: '<path d="M4 20l8.5-8.5"/><path d="M11 6.5l3-3 6.5 6.5-3 3z"/>' },
+  { job: WORKERS, name: 'Робітники', key: 'work', icon: '<path d="M4 20V11l5 3v-3l5 3V8h2V4h3v16z"/>' },
+  { job: ARMY, name: 'Військо', key: null, icon: '<path d="M12 3.5l7 2.6v5.2c0 4.4-2.9 7.6-7 9.2-4.1-1.6-7-4.8-7-9.2V6.1z"/>' },
 ];
 
 /** Ukrainian word for "people" after a number. */
@@ -863,7 +866,7 @@ export class GameUi {
   private readonly zoneButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-zone]')];
   private readonly hallModal = byId('hall');
   private readonly moodModal = byId('mood');
-  private readonly hallJobs: { row: HTMLElement; input: HTMLInputElement | null; meter: HTMLElement; value: HTMLElement }[] = [];
+  private readonly hallJobs: { job: Job; row: HTMLElement; input: HTMLInputElement | null; meter: HTMLElement | null; value: HTMLElement }[] = [];
   private readonly doneButton = byId<HTMLButtonElement>('mode-done');
   private readonly cutBox = byId('cut');
   private readonly cutName = byId('cut-name');
@@ -6088,18 +6091,19 @@ export class GameUi {
 
   private buildJobs(): void {
     const box = byId('hall-jobs');
-    JOBS.forEach(({ name, key, icon }, job) => {
+    JOBS.forEach(({ job, name, key, icon }) => {
       const row = document.createElement('div');
       row.className = 'job';
       row.style.setProperty('--job', JOB_COLORS[job]);
       const id = `job-${job}`;
+      // The bar shows the share the sliders hand out: soldiers have neither, as the town hall does not take them on.
+      const track = job === ARMY ? '' : '<div class="job-track"><div class="job-meter"></div></div>';
       row.innerHTML =
         '<span class="job-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" ' +
         `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></span>` +
-        `<label class="job-name" for="${id}"></label><output class="job-value" for="${id}">0</output>` +
-        '<div class="job-track"><div class="job-meter"></div></div>';
+        `<label class="job-name" for="${id}"></label><output class="job-value" for="${id}">0</output>${track}`;
       row.querySelector('label')!.textContent = name;
-      const meter = row.querySelector<HTMLElement>('.job-meter')!;
+      const meter = row.querySelector<HTMLElement>('.job-meter');
       const value = row.querySelector<HTMLElement>('.job-value')!;
       let input: HTMLInputElement | null = null;
       if (key) {
@@ -6134,7 +6138,7 @@ export class GameUi {
         list.hidden = true;
         box.append(list);
       }
-      this.hallJobs.push({ row, input, meter, value });
+      this.hallJobs.push({ job, row, input, meter, value });
     });
     byId('hall-stores-fold').addEventListener('click', () => this.toggleFold('stores'));
   }
@@ -6209,15 +6213,15 @@ export class GameUi {
     this.showPosts(hall);
     const jobs = this.jobsOf(hall);
     const steward = stewardCount(adults, jobs);
-    const freeAdults = Math.max(0, adults - steward);
-    const counts = jobCounts(adults, jobs);
+    const counts = allJobCounts(adults, jobs);
+    const freeAdults = Math.max(0, adults - steward - counts[ARMY]);
     const bossed = this.sim.peek(hall.key)?.bossed ?? [];
     const taken = bossed.reduce((n, k) => n + k, 0);
-    this.hallJobs.forEach(({ input, meter, value }, job) => {
+    this.hallJobs.forEach(({ job, input, meter, value }) => {
       // Those the bosses and the steward took on are at their new jobs, no more without one.
       value.textContent = bossed[job] ? `${counts[job]}+${bossed[job]}` : String(counts[job] - (job === 0 ? taken : 0));
-      // Share of the adults the sliders hand out (the steward is not one of them), same as the slider's max.
-      meter.style.setProperty('--fill', String(freeAdults ? Math.min(1, counts[job] / freeAdults) : 0));
+      // Share of the adults the sliders hand out (the steward and the soldiers are not among them), same as the slider's max.
+      meter?.style.setProperty('--fill', String(freeAdults ? Math.min(1, counts[job] / freeAdults) : 0));
       if (!input) return;
       input.max = String(freeAdults);
       input.disabled = !mine;
@@ -6601,7 +6605,7 @@ export class GameUi {
     this.keepTown();
   }
 
-  /** A job slider moved: at most as many people as are not busy with the other jobs (and the steward). */
+  /** A job slider moved: at most as many people as are not busy with the other jobs, the steward and the soldiers left out. */
   private jobInput(key: 'transport' | 'build' | 'work', input: HTMLInputElement): void {
     const hall = this.hallShown;
     if (!hall || hall.uid !== this.game.user?.uid) return;
@@ -6609,9 +6613,9 @@ export class GameUi {
     const total = this.peopleOf(hall).adults;
     const current = this.jobsOf(hall);
     const steward = stewardCount(total, current);
-    const pool = Math.max(0, total - steward);
-    const counts = jobCounts(total, current);
-    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3], ...(steward ? { steward: 1 } : {}) };
+    const counts = allJobCounts(total, current);
+    const pool = Math.max(0, total - steward - counts[ARMY]);
+    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3], ...(steward ? { steward: 1 } : {}), ...(current?.army ? { army: current.army } : {}) };
     const others = jobs.transport + jobs.build + jobs.work - jobs[key];
     const next = Math.max(0, Math.min(Number(input.value), pool - others));
     input.value = String(next);
@@ -6637,11 +6641,11 @@ export class GameUi {
         return;
       }
     }
-    const counts = jobCounts(total, current);
-    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3] };
+    const counts = allJobCounts(total, current);
+    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3], ...(current?.army ? { army: current.army } : {}) };
     if (!was) {
       // Free 1 adult if every grown-up is already assigned to another job.
-      const pool = Math.max(0, total - 1);
+      const pool = Math.max(0, total - 1 - counts[ARMY]);
       let over = jobs.transport + jobs.build + jobs.work - pool;
       while (over > 0) {
         if (jobs.work >= jobs.build && jobs.work >= jobs.transport && jobs.work > 0) jobs.work--;

@@ -101,6 +101,7 @@ import { type Chores, choresOf, crewOf, type Hired, marketOf, type Shop, type Ta
 import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
 import {
   allJobCounts,
+  ARMY,
   BUILD_ROAD,
   UNBUILD_ROAD,
   BUILDING,
@@ -115,6 +116,8 @@ import {
   MINE_STONE,
   PACE,
   SOW_FIELD,
+  type JobCounts,
+  labours,
   STEWARD,
   TRANSPORT,
   UNEMPLOYED,
@@ -961,7 +964,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let jobsDirty = true;
 
   // Workforce targets (from player sliders, with those the bosses and the steward take on).
-  let wantJobs: [number, number, number, number, number] = allJobCounts(adults, away.jobs);
+  let wantJobs: JobCounts = allJobCounts(adults, away.jobs);
   let wantStaff = new Map<number, number>();
 
   /** Whether a cell is marked to pull down what stands on it. */
@@ -1394,7 +1397,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
       if (a.task !== null || Number.isFinite(a.nextAt)) continue;
-      if (a.job === UNEMPLOYED || a.job === STEWARD) continue;
+      if (!labours(a.job)) continue;
       if (job !== undefined && a.job !== job) continue;
       if (post !== undefined && a.post !== post) continue;
       a.nextAt = now;
@@ -1539,7 +1542,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (!kind || (away.reach && !away.reach[i]) || (kind === STONE && !away.rocks) || (kind === SEED && !wildReady(i))) continue;
       marks++;
     }
-    return choresOf(adults, lying, deals.length > 0, going + way, marks);
+    return choresOf(adults - wantJobs[ARMY], lying, deals.length > 0, going + way, marks);
   };
 
   /** Shares the people out: as the player did, with those the bosses and the steward take on. */
@@ -1626,14 +1629,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       else free.push(a);
     }
     for (const a of free) {
-      const nextJob = ([STEWARD, TRANSPORT, BUILDING, WORKERS, UNEMPLOYED] as Job[]).find((j) => need[j] > 0) ?? UNEMPLOYED;
+      const nextJob = ([STEWARD, ARMY, TRANSPORT, BUILDING, WORKERS, UNEMPLOYED] as Job[]).find((j) => need[j] > 0) ?? UNEMPLOYED;
       need[nextJob]--;
       if (a.job !== nextJob) {
         a.job = nextJob;
         a.post = -1;
         if (nextJob === STEWARD) a.cell = away.door;
         if (a.task === null) {
-          a.nextAt = nextJob === UNEMPLOYED || nextJob === STEWARD ? Infinity : now;
+          a.nextAt = !labours(nextJob) ? Infinity : now;
           heap.update(a);
         }
       }
@@ -1684,7 +1687,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
     // Queue any idle working agents that have not been scheduled yet.
     for (const a of agents) {
-      if (a.job === UNEMPLOYED || a.job === STEWARD) {
+      if (!labours(a.job)) {
         if (a.task === null && Number.isFinite(a.nextAt)) {
           a.nextAt = Infinity;
           heap.update(a);
@@ -2796,7 +2799,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     shareJobs(0);
     syncAgents(0);
     for (const a of agents) {
-      if (a.job !== UNEMPLOYED && a.job !== STEWARD && !toBed(a, 0) && !assignTask(a, 0)) {
+      if (labours(a.job) && !toBed(a, 0) && !assignTask(a, 0)) {
         a.nextAt = Infinity;
         heap.update(a);
       }
@@ -2834,7 +2837,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         wake(t, BUILDING, undefined, Math.max(4, sites.length * 2));
         if (loose.size && stores.length) wake(t, TRANSPORT, undefined, Math.min(loose.size * 2, 16));
       }
-      if (a.alive && a.job !== UNEMPLOYED && a.job !== STEWARD) {
+      if (a.alive && labours(a.job)) {
         if (!toBed(a, t) && !assignTask(a, t)) a.nextAt = Infinity;
       } else {
         a.nextAt = Infinity;

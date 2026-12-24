@@ -205,6 +205,7 @@ import {
 } from './ways';
 import {
   allJobCounts,
+  ARMY,
   BASE_PEOPLE,
   CATCH_FISH,
   CATCH_WILD,
@@ -223,6 +224,7 @@ import {
   population,
   SOW_FIELD,
   BOSS,
+  type JobCounts,
   STEWARD,
   TRANSPORT,
   UNEMPLOYED,
@@ -254,6 +256,7 @@ import {
 
 export {
   allJobCounts,
+  ARMY,
   BASE_PEOPLE,
   BUILD_CELL,
   BUILD_ROAD,
@@ -262,6 +265,7 @@ export {
   crowdSize,
   hashString,
   type Job,
+  type JobCounts,
   jobCounts,
   type Jobs,
   MAX_PEOPLE,
@@ -3857,7 +3861,7 @@ export class Town {
    * is still wanted, and the rest are given what is short, so as few people
    * as can be have to go and change.
    */
-  private assign(counts: [number, number, number, number, number]): void {
+  private assign(counts: JobCounts): void {
     const need = counts.slice();
     const free: Person[] = [];
     for (const p of this.people) {
@@ -3867,7 +3871,7 @@ export class Town {
       else free.push(p);
     }
     for (const p of free) {
-      const job = ([STEWARD, TRANSPORT, BUILDING, WORKERS, UNEMPLOYED] as Job[]).find((j) => need[j] > 0) ?? UNEMPLOYED;
+      const job = ([STEWARD, ARMY, TRANSPORT, BUILDING, WORKERS, UNEMPLOYED] as Job[]).find((j) => need[j] > 0) ?? UNEMPLOYED;
       need[job]--;
       p.want = job;
     }
@@ -4038,7 +4042,7 @@ export class Town {
     const ways = this.wayPlanned.some((w) => isWayWork(this.ways[w])) ? 1 : 0;
     const reach = this.marked.length ? this.workable() : null;
     const marks = this.marks && reach ? this.marked.filter((i) => reach[i] && this.gatherable(i, this.marks![i])).length : 0;
-    return choresOf(this.census().adults, room ? loose : 0, this.deals.size > 0, sites + ways, marks);
+    return choresOf(this.census().adults - allJobCounts(this.census().adults, this.data.jobs)[ARMY], room ? loose : 0, this.deals.size > 0, sites + ways, marks);
   }
 
   /** Whether there is something to gather on a marked cell. */
@@ -4051,7 +4055,7 @@ export class Town {
   }
 
   /** How the people are shared out with the bosses, the steward and those they take on; null while there are none of these. */
-  private crewNow(jobs: [number, number, number, number, number]): Crew | null {
+  private crewNow(jobs: JobCounts): Crew | null {
     const staff = this.data.staff;
     const posts = this.layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, this.doomedFn))
@@ -5630,6 +5634,12 @@ export class Town {
           if (spot >= 0 && this.go(p, spot, jitter(middle(spot), this.rand), { kind: 'idle', stay: 3 + this.rand() * 3 })) return;
         }
         this.rest(p, 8 + this.rand() * 8);
+        return;
+      }
+      case ARMY: {
+        // Soldiers do no work about the country: they stand guard round the town hall, with a rest now and then.
+        const spot = r < 0.85 ? this.near(p, 0, 4) : -1;
+        if (spot < 0 || !this.go(p, spot, jitter(middle(spot), this.rand), { kind: 'idle', stay: 8 + this.rand() * 10 })) this.rest(p, 6 + this.rand() * 6);
         return;
       }
       default: {
@@ -7788,7 +7798,7 @@ function validState(s: TownState): boolean {
     if (q.length >= 10 && !(Number.isInteger(q[9]) && q[9] >= 0)) return false;
     const [x, y, dx, dy, job, want, load, place, farm] = q;
     if (!ok(x, -GRID_COLS, GRID_COLS) || !ok(y, -GRID_ROWS, GRID_ROWS) || !ok(dx, -1.01, 1.01) || !ok(dy, -1.01, 1.01)) return false;
-    if (!ok(job, 0, STEWARD) || !ok(want, 0, STEWARD) || !(load === 0 || KNOWN_ITEMS.includes(load)) || !ok(place, NOWHERE, ZONE_CELLS - 1) || !ok(farm, -1, ZONE_CELLS - 1)) return false;
+    if (!ok(job, 0, ARMY) || !ok(want, 0, ARMY) || !(load === 0 || KNOWN_ITEMS.includes(load)) || !ok(place, NOWHERE, ZONE_CELLS - 1) || !ok(farm, -1, ZONE_CELLS - 1)) return false;
     if (![job, want, load, place, farm].every(Number.isInteger)) return false;
   }
   for (const q of s.sites) if (!Array.isArray(q) || typeof q[0] !== 'string' || !ok(q[1], 0, 1)) return false;

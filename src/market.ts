@@ -1,3 +1,4 @@
+import type { JobCounts } from './work';
 import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, FLOUR, FOODS, GRAIN, isWood, ITEM_OF, LOG, MEAT, POTATO, STRAW, WHEAT, WOOD, WOODS } from './items';
 import type { WorkKind } from './zones';
 
@@ -356,8 +357,8 @@ export function choresOf(adults: number, loose: number, fetch: boolean, sites: n
 }
 
 export interface Crew {
-  /** Jobs with those taken on among the workers: [unemployed, transport, building, workers, steward]. */
-  jobs: [number, number, number, number, number];
+  /** Jobs with those taken on among the workers: [unemployed, transport, building, workers, steward, army]. */
+  jobs: JobCounts;
   /** People each working building gets of all these. */
   wants: Map<number, number>;
   /** Buildings with somebody to be their boss, and how many each took on. */
@@ -377,7 +378,7 @@ export interface Crew {
  * next.
  */
 export function crewOf(
-  jobs: readonly [number, number, number, number, number],
+  jobs: Readonly<JobCounts>,
   posts: readonly { anchor: number; kind: WorkKind; want: number; boss: boolean }[],
   tasks: ReadonlyMap<number, Task> | null,
   hired: Hired,
@@ -434,5 +435,5 @@ export function crewOf(
   const missing = new Map(ranked.map(({ anchor }) => [anchor, hired.get(anchor)!.n - (got.get(anchor) ?? 0)] as const).filter(([, n]) => n > 0));
   const bosses = new Set(ranked.filter((p) => p.boss && wants.get(p.anchor)! > 0).map((p) => p.anchor));
   const led = chores ? new Set(ranked.map((p) => p.anchor)) : bosses;
-  return { jobs: [free, carry, build, work, jobs[4]], wants, bosses, led, hired: got, missing };
+  return { jobs: [free, carry, build, work, jobs[4], jobs[5]], wants, bosses, led, hired: got, missing };
 }
