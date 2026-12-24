@@ -413,7 +413,11 @@ export function censusUntil(f: Folk, key: string, t: number): Census & { until: 
     const starving = full <= t;
     if (!starving) {
       if (full < until && full < death) until = full;
-    } else hungry++;
+    } else {
+      hungry++;
+      // Starving sooner than they grow up or grey.
+      if (death < until) until = death;
+    }
     if (t - born < GROW_UP) children++;
     else {
       adults++;

@@ -5,6 +5,7 @@ import { hexToRgb } from './colors';
 import { CELL_PARTS } from './config';
 import { HEALTH, shownHealth } from './folk';
 import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, GRAIN, MEAT, STRAW, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
+import type { Trouble } from './market';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -3186,6 +3187,8 @@ export interface BadgeSpot {
   workers: number;
   want: number;
   stalled: boolean;
+  /** What is wrong there by demand and supply (see market.ts), for the sign over the tag. */
+  trouble?: Trouble | null;
 }
 
 /**
@@ -3224,7 +3227,46 @@ export function drawBadges(ctx: CanvasRenderingContext2D, badges: BadgeSpot[], s
     ctx.fillStyle = b.stalled ? '#ffffff' : b.workers < b.want ? '#d9661a' : '#24303c';
     ctx.fillText(text, x + h + 1 * scale, y + h / 2 + 0.5 * scale);
     if (b.stalled) ctx.fillText('!', x + h + tw + 5 * scale, y + h / 2 + 0.5 * scale);
+    if (b.trouble) troubleSign(ctx, b.x, y - 14 * scale, scale, b.trouble);
   }
+}
+
+/**
+ * The sign over a working building's tag, a white disc in a ring: red with
+ * the thing it stands for want of, with a worker and a plus for too few
+ * people, or a "!" for no oven; yellow with a thing there is too much of.
+ */
+function troubleSign(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number, trouble: Trouble): void {
+  const r = 12 * scale;
+  const color = trouble.why === 'glut' ? '#f0b323' : '#df4549';
+  const disc = (dy: number, radius: number, fill: string) => {
+    ctx.beginPath();
+    ctx.arc(x, y + dy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+  };
+  disc(1.5 * scale, r, 'rgba(30, 36, 44, 0.22)');
+  disc(0, r, color);
+  disc(0, r - 2.6 * scale, '#ffffff');
+  if (trouble.why === 'input' || trouble.why === 'glut') {
+    drawThings(ctx, [{ kind: trouble.kind, x, y, angle: PILE_FITS[lookIndex(trouble.kind)].upright }], 50 * scale, false);
+    return;
+  }
+  ctx.fillStyle = color;
+  if (trouble.why === 'oven') {
+    ctx.textAlign = 'center';
+    ctx.fillText('!', x, y + 0.5 * scale);
+    ctx.textAlign = 'left';
+    return;
+  }
+  const fx = x - 2.6 * scale;
+  ctx.beginPath();
+  ctx.arc(fx, y - 2.6 * scale, 2.5 * scale, 0, Math.PI * 2);
+  ctx.moveTo(fx - 4.2 * scale, y + 5 * scale);
+  ctx.arc(fx, y + 5 * scale, 4.2 * scale, Math.PI, 0);
+  ctx.fill();
+  ctx.fillRect(x + 2.2 * scale, y - 1.8 * scale, 5 * scale, 1.6 * scale);
+  ctx.fillRect(x + 3.9 * scale, y - 3.5 * scale, 1.6 * scale, 5 * scale);
 }
 
 /** What a trade warehouse offers, over it: `x`, `y` the middle of its north edge (device pixels); for each offer the payment, what is given for it, and how many such deals can be made now. */

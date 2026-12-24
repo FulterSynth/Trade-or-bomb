@@ -963,7 +963,7 @@ export class MapRenderer {
       // Tags and marks, on the plain canvas over it, only when they change.
       const still = !scene.area && !scene.logistics && !scene.reach && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
       const top: unknown[] | null = still
-        ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.workers, b.want, b.stalled]), ...signs.flatMap((s) => [s.x, s.y, ...s.offers.flatMap((o) => [o.gk, o.gn, o.wk, o.wn, o.deals])]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
+        ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.workers, b.want, b.stalled, b.trouble?.why, b.trouble && 'kind' in b.trouble ? b.trouble.kind : 0]), ...signs.flatMap((s) => [s.x, s.y, ...s.offers.flatMap((o) => [o.gk, o.gn, o.wk, o.wn, o.deals])]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
         : null;
       const known = this.topKey;
       this.drewTop = !top || !known || top.length !== known.length || top.some((v, i) => v !== known[i]);
@@ -2906,7 +2906,7 @@ export class MapRenderer {
         const x = near(hall.col) + (dc + post.w / 2) * zoom;
         const y = Y(hall.row) + dr * zoom + 0.06 * zoom;
         if (x < -40 * scale || y < -20 * scale || x > width + 40 * scale || y > height + 20 * scale) continue;
-        badges.push({ x, y, workers: Math.min(post.workers, post.want), want: post.want, stalled: post.stalled });
+        badges.push({ x, y, workers: Math.min(post.workers, post.want), want: post.want, stalled: post.stalled, trouble: post.trouble });
       }
     }
     return badges;

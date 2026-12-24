@@ -29,6 +29,7 @@ import {
   population,
   type Post,
   Sim,
+  STEWARD,
   stewardCount,
   type Town,
   type TownData,
@@ -37,14 +38,15 @@ import {
   WORKERS,
 } from './people';
 import type { OfflineReport } from './offline';
-import { chainOf, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf } from './plans';
+import { type Asker, isGlut } from './market';
+import { ALONE, chainOf, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf } from './plans';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, sellerStep, settled, type TownDeal, tradeWay } from './trade';
 import { runOfflineAsync } from './offline-runner';
 import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
 import { paintAnimal } from './animal-art';
 import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, eats, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, shownFeed, SPECIES } from './animals';
-import { amountOf, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
+import { amountOf, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
@@ -551,17 +553,23 @@ const STORE_ICON =
 const CHAIN_ARROW =
   '<svg class="chain-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h17M14 6l6 6-6 6"/></svg>';
 
+/** Who asks for things, besides working buildings (see market.ts). */
+const ASKERS: Record<Exclude<Asker, number>, string> = { people: 'Люди', store: 'Запас', build: 'Будівництво', trade: 'Торгівля', feed: 'Тварини', sow: 'Садіння' };
+/** A person with a tie: the boss of a working building. */
+const BOSS_ICON =
+  '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="12" cy="7" r="4"/><path d="M4 21c0-5 3-8 5.6-8L12 16l2.4-3C17 13 20 16 20 21z"/></svg>';
+
 /** What a working building's window says when all it can make is switched off. */
 const PLAN_ALL_OFF = 'Тут усе вимкнено, тому нічого не виробляють.';
 
 const HEAD_FOLDS_KEY = 'head-folds';
 
-function readHeadFolds(): { goods: boolean; plan: boolean } {
+function readHeadFolds(): { goods: boolean; plan: boolean; market: boolean } {
   try {
     const kept = JSON.parse(localStorage.getItem(HEAD_FOLDS_KEY) ?? '{}');
-    return { goods: kept?.goods === true, plan: kept?.plan === true };
+    return { goods: kept?.goods === true, plan: kept?.plan === true, market: kept?.market === true };
   } catch {
-    return { goods: false, plan: false };
+    return { goods: false, plan: false, market: false };
   }
 }
 
@@ -3777,8 +3785,10 @@ export class GameUi {
       ? `<div class="head-part"><button type="button" class="head-fold" data-act="fold-goods" aria-expanded="${!this.headFolds.goods}"><span class="head-name">Що є</span>${FOLD_ICON}</button>` +
         `${this.headFolds.goods ? '' : `<div class="store-goods">${chips.join('')}</div>`}</div>`
       : '';
-    if (goods || plan) rows.unshift(`<div class="store-head">${goods}${plan}</div>`);
+    const market = mine ? this.marketRows(hall, b, town, grid) : '';
+    if (goods || plan || market) rows.unshift(`<div class="store-head">${goods}${market}${plan}</div>`);
     rows.push(this.slotsRow(hall, b, town, mine));
+    if (mine) rows.push(...this.bossRow(hall, b, town));
     for (const [color, icon, text] of alerts)
       rows.push(`<div class="place-row alert"><span class="job-icon" style="--job:${color}" aria-hidden="true">${icon}</span><div class="place-text"><span>${text}</span></div></div>`);
     rows.push(...herd);
@@ -3866,6 +3876,9 @@ export class GameUi {
     const plan = plans.plans.get(b.anchor);
     const kinds = this.planKinds(hall, b, town, grid);
     if (!kinds.length || (!mine && !plan?.max.size)) return '';
+    const boss = mine ? town?.bossAt(b.anchor) : null;
+    // The plan is the boss's alone: no numbers of the player's own to set.
+    const alone = plan?.boss === ALONE;
     const week = plan?.week ?? false;
     const name = `План на ${week ? 'тиждень' : 'день'}`;
     const minutes = Math.ceil(leftOfPeriod(hall.col, this.game.now() / 1000, week) / 60);
@@ -3875,15 +3888,19 @@ export class GameUi {
       const max = plan?.max.get(kind);
       const made = this.madeHere(hall, b, town, kind, week);
       const thing = ITEM_TITLES[kind];
-      const met = max !== undefined && made >= max;
-      const amount = mine
+      const goal = boss?.goals.get(kind) ?? 0;
+      const today = this.madeHere(hall, b, town, kind, false);
+      const met = boss ? today >= goal : max !== undefined && made >= max;
+      const amount = alone
+        ? ''
+        : mine
         ? `<button type="button" class="button secondary plan-step" data-act="plan-minus-${kind}"${max === undefined ? ' disabled' : ''} aria-label="${thing}: менше">−</button>` +
           `<input class="plan-max" data-plan="${kind}" type="text" inputmode="numeric" maxlength="4" autocomplete="off" value="${max ?? ''}" placeholder="∞" title="Порожньо: без обмеження. 0: не виробляти" aria-label="${thing}: найбільше за ${week ? 'тиждень' : 'день'}" />` +
           `<button type="button" class="button secondary plan-step" data-act="plan-plus-${kind}" aria-label="${thing}: більше">+</button>`
         : `<b class="plan-max">${max ?? '∞'}</b>`;
       const icon = `<span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>`;
       const off = max === 0;
-      const name = `<span class="plan-name">${thing}</span>`;
+      const name = `<span class="plan-name">${thing}${boss && goal && max !== 0 ? `<small title="Стільки начальник поставив на сьогодні">начальник: ${goal}</small>` : ''}</span>`;
       const lead = mine
         ? `<button type="button" class="plan-switch" role="switch" data-act="plan-switch-${kind}" aria-checked="${!off}" aria-label="${thing}: виробляти" title="${off ? 'Натисніть, щоб виробляти' : 'Натисніть, щоб не виробляти'}">${icon}</button>`
         : icon;
@@ -3891,8 +3908,8 @@ export class GameUi {
       return (
         `<div class="plan-row${met ? ' met' : ''}" style="--job:${ITEM_LOOKS[kind].color}">${lead}${name}<span class="plan-amount">${amount}</span>` +
         `<span class="plan-count"><b>${made}</b><small>зроблено</small></span>` +
-        `<span class="plan-count"><b>${max === undefined ? '∞' : Math.max(0, max - made)}</b><small>лишилось</small></span></div>` +
-        (max ? this.chainRows(hall, town, kind, max, made, week) : '')
+        `<span class="plan-count"><b>${boss ? Math.max(0, goal - today) : max === undefined ? '∞' : Math.max(0, max - made)}</b><small>лишилось</small></span></div>` +
+        (max && !alone ? this.chainRows(hall, town, kind, max, made, week) : '')
       );
     });
     return (
@@ -3902,10 +3919,84 @@ export class GameUi {
     );
   }
 
+  /** What a country calls one of its working buildings: its kind, with its number when there are more of them (as in the town hall window). */
+  private shopName(hall: Hall, anchor: number): string {
+    const all = layoutOf(this.game.zonesOf(hall)).buildings.filter((x) => isWorkplace(x.kind) && !x.planned);
+    const b = all.find((x) => x.anchor === anchor);
+    if (!b) return 'Будівля';
+    const same = all.filter((x) => x.kind === b.kind);
+    return `${BUILDING_LABELS[b.kind]}${same.length > 1 ? ` ${same.indexOf(b) + 1}` : ''}`;
+  }
+
+  /**
+   * Demand and supply of what a working building makes (see market.ts): how
+   * much is asked for to the end of the day, how much there is, what is still
+   * to be made, and who asks for how much.
+   */
+  private marketRows(hall: Hall, b: Building, town: Town | null, grid: ZoneGrid): string {
+    const market = town?.marketNow;
+    if (!market) return '';
+    const kinds = [...new Set(this.planKinds(hall, b, town, grid).map((kind) => (isWood(kind) ? WOOD : kind)))];
+    const goods = kinds.flatMap((kind) => market.goods.get(kind) ?? []);
+    if (!goods.length) return '';
+    const rows = goods.map((g) => {
+      const look = ITEM_LOOKS[g.kind === WOOD ? LOG : g.kind];
+      const count = (n: number, what: string, color = '') => `<span class="plan-count"><b${color ? ` style="color:${color}"` : ''}>${n}</b><small>${what}</small></span>`;
+      const last = g.left ? count(g.left, 'бракує', '#d5393e') : count(Math.max(0, g.have - g.need), 'зайве', isGlut(g) ? '#b87900' : '');
+      const asks = g.asks.map((a) => `<span class="market-ask">${typeof a.who === 'number' ? this.shopName(hall, a.who) : ASKERS[a.who]} <b>${a.n}</b></span>`).join('');
+      return (
+        `<div class="market-row" style="--job:${look.color}"><span class="job-icon" aria-hidden="true">${look.icon}</span><span class="plan-name">${ITEM_TITLES[g.kind]}</span>` +
+        `${count(g.need, 'попит')}${count(g.have, 'є')}${last}${asks ? `<div class="market-asks">${asks}</div>` : ''}</div>`
+      );
+    });
+    const open = !this.headFolds.market;
+    return (
+      `<div class="head-part"><button type="button" class="head-fold" data-act="fold-market" aria-expanded="${open}" title="Скільки треба до кінця дня гри, разом із запасом">` +
+      `<span class="head-name">Попит і пропозиція</span>${FOLD_ICON}</button>${open ? rows.join('') : ''}</div>`
+    );
+  }
+
+  /** A working building's boss: how it stands with them, and the buttons to appoint or dismiss them and say what the player's own numbers are to them. */
+  private bossRow(hall: Hall, b: Building, town: Town | null): string[] {
+    if (!this.game.plansReady) return [];
+    const way = this.game.plansOf(hall)?.plans.get(b.anchor)?.boss;
+    const boss = town?.bossAt(b.anchor) ?? null;
+    const task = town?.marketNow?.tasks.get(b.anchor);
+    const says: string[] = [];
+    if (!way) says.push('Начальником стане найстарший робітник. Він працює далі, а ще стежить за попитом, ставить план і наймає безробітних.');
+    else if (!boss || !task) says.push('Придивляється до попиту.');
+    else {
+      if (!boss.seated) says.push('Начальником нема кому стати: немає ні робітників, ні безробітних.');
+      else if (task.unbuilt) says.push(b.kind === 'mill' ? 'Є попит, але без жорен працювати не можна.' : 'Є попит, але без печі працювати не можна.');
+      else if (task.lacks) says.push(`Є попит, але немає сировини: ${ITEM_TITLES[task.lacks].toLowerCase()}.`);
+      else if (task.total) says.push(`Треба ще зробити: ${task.total}.`);
+      else says.push('Попит закрито, більше поки не роблять.');
+      if (boss.hired) says.push(`Найнято безробітних: ${boss.hired}.`);
+      if (boss.seated && boss.missing) says.push(`Треба ще людей: ${boss.missing}, але безробітних немає.`);
+    }
+    const limit = way
+      ? `<button type="button" class="boss-way" data-act="boss-way" title="Натисніть, щоб змінити">${way === ALONE ? 'План ставить лише начальник' : 'Ваше число в плані є межею'}<span aria-hidden="true">⇄</span></button>`
+      : '';
+    return [
+      `<div class="steward-card${way ? ' active' : ''}"><span class="job-icon" style="--job:${JOB_COLORS[STEWARD]}" aria-hidden="true">${BOSS_ICON}</span>` +
+        `<div class="steward-text"><div class="steward-head"><strong>Начальник</strong></div><p class="steward-note">${says.join(' ')}</p>${limit}</div>` +
+        `<button type="button" class="button secondary steward-toggle ${way ? 'active' : 'boss-put'}" data-act="${way ? 'boss-off' : 'boss-put'}">${way ? 'Зняти' : 'Призначити'}</button></div>`,
+    ];
+  }
+
+  private bossAction(hall: Hall, b: Building, act: string): void {
+    const old = this.game.plansOf(hall)?.plans.get(b.anchor);
+    const { boss, ...plan } = old ?? { week: false, max: new Map<number, number>() };
+    this.storePlan(hall, b, act === 'boss-off' ? plan : { ...plan, boss: act === 'boss-put' || boss === ALONE ? LIMITED : ALONE });
+    this.slideUntil = 0;
+    this.showPlace();
+  }
+
   /** What to say of a working building that made all it is to for now; '' while there is more to make. */
   private planDone(hall: Hall, b: Building, town: Town | null, grid: ZoneGrid): string {
     const plan = this.game.plansOf(hall)?.plans.get(b.anchor);
-    if (!plan?.max.size) return '';
+    // With a boss the row about them says how it stands.
+    if (!plan?.max.size || plan.boss) return '';
     for (const kind of this.planKinds(hall, b, town, grid)) {
       const max = plan.max.get(kind);
       if (max === undefined) return '';
@@ -3921,7 +4012,11 @@ export class GameUi {
     const old = this.game.plansOf(hall)?.plans.get(b.anchor);
     const max = new Map(old?.max);
     const week = change(max, old?.week ?? false) ?? old?.week ?? false;
-    const plan: Plan = { week, max };
+    const plan: Plan = { week, max, ...(old?.boss ? { boss: old.boss } : {}) };
+    this.storePlan(hall, b, plan);
+  }
+
+  private storePlan(hall: Hall, b: Building, plan: Plan): void {
     this.game.setPlan(hall, b.anchor, plan).catch((error) => {
       console.error(error);
       this.toast('Сервер не зберіг план. Спробуйте ще раз.', true);
@@ -4841,9 +4936,10 @@ export class GameUi {
    */
   private slotsRow(hall: Hall, b: Building, town: Town | null, mine: boolean): string {
     const want = this.wantedAt(hall, b);
-    const working = Math.min(want, town?.workersAt(b.anchor) ?? 0);
+    const working = Math.min(want, Math.max(0, (town?.workersAt(b.anchor) ?? 0) - (town?.bossAt(b.anchor)?.hired ?? 0)));
     const spare = this.spareWorkers(hall);
     const free = Math.max(0, spare);
+    const hired = town?.bossAt(b.anchor)?.hired ?? 0;
     let slots = '';
     for (let k = 0; k < Math.min(this.game.mostStaff, Math.max(SLOTS, want + 1)); k++) {
       const state = k < working ? 'filled' : k < want ? 'waiting' : 'empty';
@@ -4853,8 +4949,11 @@ export class GameUi {
         `<button type="button" class="slot ${state}" style="--job:${JOB_COLORS[WORKERS]}" data-act="${k < want ? 'slot-less' : 'slot-more'}"` +
         ` aria-label="Ячейка ${k + 1}: ${what}${how}"${mine ? '' : ' disabled'}>${state === 'empty' ? SLOT_PLUS : SLOT_PERSON}</button>`;
     }
+    // Those the boss took on, after the player's own.
+    for (let k = 0; k < hired; k++) slots += `<span class="slot filled" style="--job:${JOB_COLORS[STEWARD]}" role="img" aria-label="Найнятий начальником">${SLOT_PERSON}</span>`;
     let note: string;
-    if (want === 0) note = mine ? `Натисніть «+», щоб поставити робітника. Вільних робітників: ${free}.` : 'Робітників немає.';
+    if (want === 0 && hired) note = 'Усіх тут найняв начальник.';
+    else if (want === 0) note = mine ? `Натисніть «+», щоб поставити робітника. Вільних робітників: ${free}.` : 'Робітників немає.';
     else if (working < want)
       note = spare >= 0 || !mine ? `Працює ${working} з ${want}. Робітник іде.` : `Працює ${working} з ${want}. Вільних робітників не вистачає: дайте людям роботу «Робітники» в ратуші.`;
     else note = `Працює ${working} з ${want}.${mine ? ` Вільних робітників: ${free}.` : ''}`;
@@ -5065,12 +5164,16 @@ export class GameUi {
 
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
+    if (act === 'boss-put' || act === 'boss-off' || act === 'boss-way') {
+      this.bossAction(hall, b, act);
+      return;
+    }
     if (act.startsWith('plan-')) {
       this.planAction(hall, b, act);
       return;
     }
-    if (act === 'fold-goods' || act === 'fold-plan') {
-      const part = act === 'fold-goods' ? 'goods' : 'plan';
+    if (act === 'fold-goods' || act === 'fold-plan' || act === 'fold-market') {
+      const part = act === 'fold-goods' ? 'goods' : act === 'fold-plan' ? 'plan' : 'market';
       this.headFolds[part] = !this.headFolds[part];
       try {
         localStorage.setItem(HEAD_FOLDS_KEY, JSON.stringify(this.headFolds));
@@ -6000,8 +6103,10 @@ export class GameUi {
     const steward = stewardCount(adults, jobs);
     const freeAdults = Math.max(0, adults - steward);
     const counts = jobCounts(adults, jobs);
+    const bossed = this.sim.peek(hall.key)?.bossed ?? 0;
     this.hallJobs.forEach(({ input, meter, value }, job) => {
-      value.textContent = String(counts[job]);
+      // Those the bosses took on are among the workers, no more without a job.
+      value.textContent = job === WORKERS && bossed ? `${counts[job]}+${bossed}` : String(counts[job] - (job === 0 ? bossed : 0));
       // Share of the adults the sliders hand out (the steward is not one of them), same as the slider's max.
       meter.style.setProperty('--fill', String(freeAdults ? Math.min(1, counts[job] / freeAdults) : 0));
       if (!input) return;

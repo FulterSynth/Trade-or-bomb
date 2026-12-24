@@ -14,6 +14,7 @@ import {
   type Herd,
   type Herds,
   HUNT,
+  isMeatAnimal,
   isWildOrder,
   KILLING,
   layFeed,
@@ -29,7 +30,7 @@ import {
   toKill,
   wantsFeed,
 } from './animals';
-import { hourAt, sleepLeft } from './daytime';
+import { DAY, hourAt, sleepLeft, workLeft } from './daytime';
 import { clearBed, copyCrops, type Crops, cutAt, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, plantBed, PLANTS, seedOf, yieldAt } from './crops';
 import { GATHERED, gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, SALVAGE, SAPLINGS_MARK, UNBUILD } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
@@ -61,6 +62,7 @@ import {
   WOODS,
   WORKSHOP_INPUT,
   WORKSHOP_OUTPUT,
+  FOODS,
 } from './items';
 import { copyGrove, cutTree, DIG_SAPLING, GROW_TREE, type Grove, logOf, MAX_CUT, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft } from './grove';
 import {
@@ -72,6 +74,7 @@ import {
   deathOf,
   extinctAt,
   type Folk,
+  FULL,
   GROW_UP,
   housingOf,
   haveMeal,
@@ -95,7 +98,8 @@ import { planSteward, type StewardFocus, type StewardWorkplace } from './steward
 import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
 import { owed, owing, type TownDeal } from './trade';
-import { copyTally, countMade, dayAt, leftOfPeriod, type Plan, planLeft, type Tally } from './plans';
+import { crewOf, type Hired, marketOf, type Shop, type Task as ShopTask } from './market';
+import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, type Plan, planLeft, productsOf, type Tally } from './plans';
 import {
   allJobCounts,
   BUILD_ROAD,
@@ -133,6 +137,7 @@ import {
   ROAD_PLAN,
   sawReach,
   treeMask,
+  type WorkKind,
   type Workshop,
   ZONE_CELLS,
   ZONE_SIDE,
@@ -158,6 +163,8 @@ export const MAX_AWAY = 7 * 24 * 3600;
 const HANDLE = 1;
 /** How often the town hall steward re-evaluates workforce distribution while away (seconds). */
 const STEWARD_EVERY = 15 * 60;
+/** How often the bosses of working buildings look at demand and supply again (seconds; see market.ts). */
+const BOSS_EVERY = 5 * 60;
 /** Chunk of building work per agent step so multiple builders share a site smoothly (seconds). */
 const BUILD_CHUNK = 20;
 /** How far (cells) a carrier with an animal goes round for more of what they carry. */
@@ -745,6 +752,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   // What the working buildings made, and are to make at most.
   const made = away.plans ? copyTally(away.plans.made) : null;
   const quotas = new Map(away.plans?.plans ?? []);
+  // The buildings with a boss (see market.ts): how many of each thing they are to have made today, and whom the bosses took on.
+  const bossy = made ? [...quotas].filter(([, plan]) => plan.boss).map(([anchor]) => anchor) : [];
+  const goals = new Map<number, Map<number, number>>();
+  const hired: Hired = new Map();
+  let shopTasks: ReadonlyMap<number, ShopTask> | null = null;
+  let bossNextAt = 0;
   const dayNow = (now: number) => dayAt(away.plans!.col, start + now);
   const count = (anchor: number, kind: number, now: number, n = 1) => {
     if (!made) return;
@@ -752,7 +765,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     changed.made = true;
   };
   /** How many more things of `kind` a building is to make, by what it made already. */
-  const planned = (anchor: number, kind: number, now: number): number => (made && quotas.has(anchor) ? planLeft(quotas.get(anchor), made, dayNow(now), anchor, kind) : Infinity);
+  const planned = (anchor: number, kind: number, now: number): number => {
+    const goal = goals.get(anchor);
+    if (goal && made) return Math.max(0, (goal.get(kind) ?? 0) - madeBy(made, dayNow(now), anchor, kind, false));
+    return made && quotas.has(anchor) ? planLeft(quotas.get(anchor), made, dayNow(now), anchor, kind) : Infinity;
+  };
   /** The same less what is being made there now: whether another may be started on. */
   const open = (anchor: number, kind: number, now: number): boolean => {
     const left = planned(anchor, kind, now);
@@ -1394,6 +1411,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   };
   /** Wake relevant agents when an item of `kind` becomes available on cell `cell`. */
   const wakeForItem = (now: number, cell: number, kind: number) => {
+    // Food: the hungry eat it right away.
+    if (hungry && FOODS.includes(kind)) lifeAt = Math.min(lifeAt, start + now);
     if (stock.ground[cell] !== STORE_GROUND && stores.length) wake(now, TRANSPORT, undefined, 1);
     if (isWood(kind) || isStone(kind)) wake(now, BUILDING, undefined, 1);
     if (kind === WHEAT || kind === GRAIN || kind === FLOUR || kind === FISH || kind === POTATO || kind === MEAT || kind === SEED || kind === SAPLING || kind === 7 || kind === 8 || kind === 9) {
@@ -1438,13 +1457,99 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return { oven, from, until: from + work };
   };
 
+  /** Demand and supply now, and what the buildings with a boss are to make by it, as Town.reckon. */
+  const reckon = (now: number) => {
+    bossNextAt = now + BOSS_EVERY;
+    const shops: Shop[] = [];
+    let feed = 0;
+    let sow = 0;
+    for (const b of layout.buildings) {
+      if (!isWorkplace(b.kind) || b.planned || isDoomed(b, doomed)) continue;
+      const boss = bossy.includes(b.anchor);
+      const baking = b.kind === 'port' || b.kind === 'sawmill' ? 0 : bakingOvens(ovensIn(b, ovens)).length;
+      let makes: readonly number[] = productsOf(b.kind);
+      let chores = false;
+      if (b.kind === 'sawmill') {
+        const kinds = new Set<number>();
+        for (const i of sawReaches.get(b.anchor) ?? []) {
+          for (let k = trees(i) - 1; k >= 0; k--) kinds.add(woodAt(i, k));
+          if (grove?.wood[i]) kinds.add(logOf(grove.wood[i]));
+          if (kinds.size === WOODS.length) break;
+        }
+        makes = [...kinds];
+      } else if (b.kind === 'farm') {
+        const kinds = new Set<number>();
+        const posted = agents.some((q) => q.post === b.anchor && q.job === WORKERS);
+        for (const i of farmFields.get(b.anchor) ?? []) {
+          if (zones[i] === FIELD_SOWN) kinds.add(crops.potato[i] ? POTATO : WHEAT);
+          kinds.add(crops.next[i] ? POTATO : WHEAT);
+          const short = Math.max(0, plantsShort(i));
+          if (short) chores = true;
+          if (posted && bedSeed(i) === POTATO) sow += short;
+        }
+        if (baking) kinds.add(GRAIN);
+        const it = penAt(b.anchor);
+        if (it) {
+          chores = true;
+          feed += (eats(it.pen, it.foreign) * DAY) / 3600;
+          if (isMeatAnimal(it.pen.species)) kinds.add(MEAT);
+        }
+        makes = [...kinds];
+        chores ||= sites.some((s) => s.farm === b.anchor);
+      }
+      shops.push({
+        anchor: b.anchor,
+        kind: b.kind,
+        boss,
+        makes,
+        allows: (kind) => (made ? allowed(quotas.get(b.anchor), made, dayNow(now), b.anchor, kind) : Infinity),
+        slots: needsOven(b.kind) ? baking * BAKERS_AN_OVEN : MAX_SLOTS,
+        chores,
+      });
+    }
+    const have = stock.own();
+    for (const a of agents) if (a.load) have[a.load] += 1 + a.more.length;
+    const hour = away.plans ? hourAt(away.plans.col, start + now) : 0;
+    const eaters = !!folk?.fed;
+    const market = marketOf({
+      people: eaters ? living : 0,
+      hungry: eaters ? hungry : 0,
+      meals: DAY / FULL,
+      rest: 1 - hour / 24,
+      work: workLeft(hour, !!away.night),
+      have,
+      sites: stock.sitesShort(),
+      trade: [...stock.tradeShort(), ...deals.map((d) => [d.wk, owing(d)] as const)],
+      feed,
+      sow,
+      shops,
+    });
+    shopTasks = market.tasks;
+    goals.clear();
+    for (const s of shops) {
+      if (!s.boss) continue;
+      const goal = new Map<number, number>();
+      for (const [kind, n] of market.tasks.get(s.anchor)!.left) goal.set(kind, madeBy(made!, dayNow(now), s.anchor, kind, false) + n);
+      goals.set(s.anchor, goal);
+    }
+  };
+
   /** Evaluates town state for the Steward and updates `wantJobs` / `wantStaff` dynamically. */
   const evaluateSteward = (now: number) => {
     stewardDirty = false;
     activeSteward = stewardWants && adults >= 1;
+    if (bossy.length) reckon(now);
     if (!activeSteward) {
       wantJobs = allJobCounts(adults, away.jobs);
       buildStaffFromPlayer();
+      if (goals.size) {
+        const posts = layout.buildings
+          .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, doomed))
+          .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: wantStaff.get(b.anchor) ?? 0, boss: goals.has(b.anchor) }));
+        const crew = crewOf(wantJobs, posts, shopTasks, hired, now);
+        wantJobs = crew.jobs;
+        wantStaff = crew.wants;
+      }
       return;
     }
     report.stewardActive = true;
@@ -1498,6 +1603,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         workplaces.push({ anchor: b.anchor, kind: 'sawmill', active: hasTrees || hasPlant, yardFull: !room && !hasTrees, urgency: hasTrees ? 2 : 1, slots: MAX_SLOTS });
       }
     }
+
+    // Where there is a boss, no more people than they have work for (one at the least: the boss).
+    for (const w of workplaces) if (goals.has(w.anchor)) w.slots = Math.min(w.slots ?? MAX_SLOTS, Math.max(1, shopTasks?.get(w.anchor)?.hands ?? 1));
 
     let foodSites = 0;
     let homeSites = 0;
@@ -1698,6 +1806,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         heap.push(a);
       }
     }
+    // Their boss may have more for them to make now.
+    for (const anchor of goals.keys()) wake(now, WORKERS, anchor);
   };
 
   /** Picks and reserves the next real task for individual agent `a` at time `now`. Returns true if scheduled. */
@@ -2861,7 +2971,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const nextPlan = nextPlanAt(t);
     const nextSteward = activeSteward && (Number.isFinite(nextAgent) || Number.isFinite(nextCrop) || Number.isFinite(nextGrove) || Number.isFinite(nextPen)) ? stewardNextAt : Infinity;
 
-    const nextEvent = Math.min(nextAgent, nextLife, nextCrop, nextGrove, nextPen, nextPlan, nextSteward);
+    const nextBoss = bossy.length ? bossNextAt : Infinity;
+    const nextEvent = Math.min(nextAgent, nextLife, nextCrop, nextGrove, nextPen, nextPlan, nextSteward, nextBoss);
     if (!Number.isFinite(nextEvent)) break;
 
     const nextT = Math.min(total, Math.max(t, nextEvent));
@@ -2886,6 +2997,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
     }
 
+    if (nextBoss <= t) stewardDirty = true;
     if (activeSteward && t >= stewardNextAt - 1e-6) {
       stewardDirty = true;
     }

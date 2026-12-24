@@ -1089,6 +1089,39 @@ export class Stock {
     return n;
   }
 
+  /** Things of each kind there are for the country's own use: anywhere but on building sites, or in a trade warehouse for those who buy. */
+  own(): number[] {
+    const out = new Array<number>(KINDS).fill(0);
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const has = this.counts[i];
+      if (!has || this.ground[i] === SITE_GROUND) continue;
+      const sold = this.trades(i) ? this.trade.get(this.storeId[i]) : undefined;
+      for (let k = 0; k < has; k++) {
+        const kind = this.lying[i * STACK + k];
+        if (!sold?.has(kind)) out[kind]++;
+      }
+    }
+    return out;
+  }
+
+  /** What building sites still wait for: a kind of thing (or WOOD, ANY_STONE), and how many. */
+  sitesShort(): [number, number][] {
+    const out = new Map<number, number>();
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const want = this.want[i];
+      const n = want && this.ground[i] === SITE_GROUND ? this.wants[i] - this.amount(i, want) : 0;
+      if (n > 0) out.set(want, (out.get(want) ?? 0) + n);
+    }
+    return [...out];
+  }
+
+  /** What trade warehouses are short of for their offers (see lacks). */
+  tradeShort(): [number, number][] {
+    const out: [number, number][] = [];
+    for (const [id, kinds] of this.trade) for (const kind of kinds.keys()) if (this.lacks(id, kind) > 0) out.push([kind, this.lacks(id, kind)]);
+    return out;
+  }
+
   /**
    * How much nearer than another a cell counts for one more thing of `kind`:
    * `stacking` where its kind lies already, less SHARE_COST where only other
