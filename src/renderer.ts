@@ -11,6 +11,8 @@ import {
   drawLinkArrows,
   linkArrows,
   drawBadges,
+  drawSigns,
+  type SignSpot,
   drawFarms,
   drawFelling,
   drawFields,
@@ -190,6 +192,14 @@ export interface HallDraw {
   reach?: number;
 }
 
+/** A trade warehouse's board: over the cell (col, row) of its north edge, `right` cells further east; what it offers (see trade.ts) and how many deals each is good for now. */
+export interface TradeSign {
+  col: number;
+  row: number;
+  right: number;
+  offers: SignSpot['offers'];
+}
+
 /** The town hall of a country that died out, and its town, fallen into ruins (see ruins.ts). */
 export interface RuinDraw extends HallDraw {
   /** When it fell (server milliseconds). */
@@ -237,6 +247,8 @@ export interface LogisticsOverlay {
 
 /** What the game puts on the map besides the land itself. */
 export interface Scene {
+  /** The boards of trade warehouses, whoever's. */
+  signs?: readonly TradeSign[];
   halls: HallDraw[];
   /** Towns of countries that died out, falling apart. */
   ruins: RuinDraw[];
@@ -639,6 +651,8 @@ export class MapRenderer {
   /** The pastures of the countries drawn, with what they were worked out from (see pasturesOf). */
   private readonly pastures = new Map<string, { by: unknown[]; list: FarmPasture[] }>();
   /** The animals as last drawn that can be picked: where (CSS pixels, and cells), and how much ground they take up. */
+  /** Where the boards of trade warehouses were last drawn (CSS pixels). */
+  private boards: { x: number; y: number; w: number; h: number; sign: SignSpot }[] = [];
   private beastSpots: (AnimalId & { x: number; y: number; r: number; col: number; row: number; turn: number; trunk: Trunk; mark?: AnimalMark })[] = [];
   /** The animal picked (its key): a ring shows round it. It may have another key once it was drawn (another of its herd is gone), or none (it is gone itself). */
   pickedAnimal: string | null = null;
@@ -936,6 +950,8 @@ export class MapRenderer {
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
     this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
     const badges = views.size && camera.zoom >= BADGES_MIN_ZOOM ? this.badgeSpots(halls, views, zoom, scale, near, Y) : [];
+    const signs = scene.signs?.length && camera.zoom >= BADGES_MIN_ZOOM ? this.signSpots(scene.signs, zoom, scale, near, Y) : [];
+    const signSize = Math.max(11, Math.min(26, camera.zoom * 0.5)) * scale;
     const felling = views.size && camera.zoom >= TREES_MIN_ZOOM ? this.fellingSpots(views, zoom, near, Y) : [];
     if (chip) {
       chip.gpu.setAlpha(1);
@@ -943,7 +959,7 @@ export class MapRenderer {
       // Tags and marks, on the plain canvas over it, only when they change.
       const still = !scene.area && !scene.logistics && !scene.reach && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
       const top: unknown[] | null = still
-        ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.workers, b.want, b.stalled]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
+        ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.workers, b.want, b.stalled]), ...signs.flatMap((s) => [s.x, s.y, ...s.offers.flatMap((o) => [o.gk, o.gn, o.wk, o.wn, o.deals])]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
         : null;
       const known = this.topKey;
       this.drewTop = !top || !known || top.length !== known.length || top.some((v, i) => v !== known[i]);
@@ -952,6 +968,7 @@ export class MapRenderer {
       clear();
     }
     drawBadges(ctx, badges, scale);
+    this.boards = drawSigns(ctx, signs, signSize).map((b, k) => ({ x: b.x / scale, y: b.y / scale, w: b.w / scale, h: b.h / scale, sign: signs[k] }));
     for (const f of felling) drawFelling(ctx, f.x, f.y, zoom, scale, f.share, f.stone);
     for (const b of marked) drawAnimalMark(ctx, b.x * scale, b.y * scale, b.r * scale, scale, b.key === this.pickedAnimal, b.mark);
     if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
@@ -2822,6 +2839,13 @@ export class MapRenderer {
     return best < Infinity;
   }
 
+  /** The cell of the trade warehouse whose board is at (x, y) in CSS pixels; null when there is none. */
+  boardAt(x: number, y: number): { col: number; row: number } | null {
+    // The one drawn last lies on top.
+    const b = this.boards.filter((o) => x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h).pop();
+    return b ? { col: b.sign.col, row: b.sign.row } : null;
+  }
+
   /** The animal at (x, y) in CSS pixels, or the nearest whose body is within `reach` of it, and how far that is (under 0 on the body itself). */
   animalAt(x: number, y: number, reach: number): { animal: AnimalId; off: number } | null {
     let best: AnimalId | null = null;
@@ -2843,6 +2867,17 @@ export class MapRenderer {
   /** Where an animal was just drawn (CSS pixels, with how far it reaches, and cells), by its key; null while it is not in view. */
   animalSpot(key: string): (AnimalId & { x: number; y: number; r: number; col: number; row: number; mark?: AnimalMark }) | null {
     return this.beastSpots.find((b) => b.key === key) ?? null;
+  }
+
+  /** Where the boards of trade warehouses in view go: over the middle of their north edge. */
+  private signSpots(signs: readonly TradeSign[], zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): SignSpot[] {
+    const out: SignSpot[] = [];
+    for (const s of signs) {
+      const x = near(s.col) + s.right * zoom;
+      const y = Y(s.row) + 0.25 * zoom;
+      if (x > -160 * scale && y > -20 * scale && x < this.vw + 160 * scale && y < this.vh + 160 * scale) out.push({ x, y, col: s.col, row: s.row, offers: s.offers });
+    }
+    return out;
   }
 
   /** A tag over each working building in view: its workers now and those wanted. */

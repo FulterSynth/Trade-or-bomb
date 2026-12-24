@@ -602,6 +602,9 @@ async function main(): Promise<void> {
     tap(x, y, finger) {
       const cell = cellUnder(x, y);
       if (ui.tap(cell, x, y)) return;
+      // The board of a trade warehouse opens it.
+      const board = painter.boardAt(x, y);
+      if (board && ui.openAt(board)) return;
       // An animal, unless a person stands there: what can be done with it shows beside it.
       // A finger need not hit it exactly, unless it hit something else.
       let near = painter.animalAt(x, y, finger ? FINGER_NEAR : TAP_NEAR);

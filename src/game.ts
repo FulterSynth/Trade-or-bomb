@@ -1,7 +1,7 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
 import { decodeFloors, decodeOvens, encodeOvens, fitted, fittingIn, type Floor, type Oven, readOvens } from './ovens';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
-import { type Unsubscribe, onValue, push, ref, runTransaction, serverTimestamp, set, update } from 'firebase/database';
+import { type Unsubscribe, onValue, push, ref, remove, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
@@ -9,6 +9,7 @@ import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, en
 import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, MAX_CUT, OLD_MAX_CUT, planted, THIRDS } from './grove';
 import { decodeHerds, decodePlans, encodeHerds, encodePlan, type Herds, type PenPlan } from './animals';
 import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
+import { type Deal, DEALS_MOST, decodeOffers, encodeOffers, type Offer, readDeal, type SellerStep } from './trade';
 import { decodePlansOf, decodeTally, encodePlanOf, encodeTally, type Plan, type Tally } from './plans';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
@@ -241,6 +242,10 @@ export class Game {
   readonly raids = new Map<string, Map<string, Raid>>();
   /** Things stolen for each player, waiting to be laid by their town hall: by player, then id. */
   readonly loot = new Map<string, Map<string, Loot>>();
+  /** Each hall's trade warehouses with what they offer (see trade.ts), by `<owner uid>/<hall key>`; the deals made, by the seller's hall, then id; and whether the server keeps them (nobody trades until then). */
+  private readonly trade = new Map<string, { offers: ReadonlyMap<number, readonly Offer[]>; text: string }>();
+  readonly deals = new Map<string, ReadonlyMap<string, Deal>>();
+  tradeReady = false;
   /** False until the server keeps raids (rules without them yet). */
   raidsReady = false;
   /** When this browser last tried to take on or hold each hall (page milliseconds). */
@@ -698,6 +703,70 @@ export class Game {
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
+  /** A hall's trade warehouses, by their number, with what each offers; undefined where the server keeps none. The same object while nothing about them changes. */
+  tradeOf(hall: Hall): ReadonlyMap<number, readonly Offer[]> | undefined {
+    return this.tradeReady ? (this.trade.get(`${hall.uid}/${hall.key}`)?.offers ?? NO_TRADE) : undefined;
+  }
+
+  /** Makes one of the player's warehouses a trade one with these offers, or (null) an ordinary one again. */
+  async setTrade(hall: Hall, store: number, offers: readonly Offer[] | null): Promise<void> {
+    if (!this.user || !this.runs(hall) || !this.tradeReady) throw new Error('Trade is not available');
+    await set(ref(db, `trade/${hall.uid}/${hall.key}/${storeKey(store)}`), offers ? encodeOffers(offers) : null);
+  }
+
+  /** The deals a hall's country made as the buyer, whoever from. */
+  *boughtBy(hall: Hall): Iterable<Deal> {
+    for (const list of this.deals.values()) for (const d of list.values()) if (d.hall === hall.key && d.uid === hall.uid) yield d;
+  }
+
+  /** The player takes up an offer of another country's trade warehouse, `n` times over: its side answers for how many of them there are goods. */
+  async buy(seller: Hall, store: number, offer: Offer, n: number): Promise<void> {
+    const user = this.user;
+    const mine = this.myHall;
+    if (!user || !mine || !this.tradeReady) throw new Error('Trade is not available');
+    const { id, gk, gn, wk, wn } = offer;
+    await push(ref(db, `deals/${seller.key}`), { u: user.uid, h: mine.key, s: storeKey(store), o: id, gk, gn, wk, wn, n, at: serverTimestamp() });
+  }
+
+  /** The buyer wants no more of a deal than what they have begun to pay for; one that came to nothing goes from their list. */
+  async callOff(d: Deal): Promise<void> {
+    const path = `deals/${d.seller}/${d.id}`;
+    await (d.a === 0 || !this.halls.has(d.seller) ? remove(ref(db, path)) : set(ref(db, `${path}/n`), Math.min(d.n, Math.ceil(d.p / d.wn))));
+  }
+
+  /** A country's carriers paid for a deal or took goods of it: how much of either by now. The things of the country are stored first, without what was paid. */
+  async saveDeal(d: Deal, p: number, t: number): Promise<void> {
+    this.flushItems();
+    await update(ref(db, `deals/${d.seller}/${d.id}`), { ...(p > d.p ? { p } : {}), ...(t > d.t ? { t } : {}), l: serverTimestamp() });
+  }
+
+  /**
+   * The seller's side of a deal takes its next step: the things round its
+   * hall, what the warehouse still offers and the deal, in one write, so that
+   * nothing is both in the warehouse and in the deal, or in neither. `paid` is
+   * how much of the payment found a place.
+   */
+  async settleDeal(hall: Hall, d: Deal, step: SellerStep, paid: number, items: Items | null): Promise<void> {
+    if (!this.runs(hall)) throw new Error('not running');
+    const changes: Record<string, unknown> = {};
+    if (items) {
+      this.itemsOut.delete(hall.key);
+      changes[`items/${hall.uid}/${hall.key}`] = items.some((v) => v !== 0) ? encodeItems(items) : null;
+    }
+    const path = `deals/${hall.key}/${d.id}`;
+    if (step.end) changes[path] = null;
+    else {
+      if (step.a !== d.a) Object.assign(changes, { [`${path}/a`]: step.a, [`${path}/l`]: serverTimestamp() });
+      if (paid) changes[`${path}/r`] = d.r + paid;
+    }
+    const offers = this.tradeOf(hall)?.get(d.store);
+    if (step.left && offers?.some((o) => o.id === d.offer)) {
+      const next = offers.map((o) => (o.id === d.offer ? { ...o, left: Math.max(0, Math.min(DEALS_MOST, o.left + step.left)) } : o));
+      changes[`trade/${hall.uid}/${hall.key}/${storeKey(d.store)}`] = encodeOffers(next);
+    }
+    await update(ref(db), changes);
+  }
+
   /** The player's raid on a hall's country, if any. */
   raidOn(hall: Hall): Raid | null {
     const uid = this.user?.uid;
@@ -804,6 +873,14 @@ export class Game {
     if (this.plansReady && after.changed.made && after.made) {
       this.madeOut.delete(hall.key);
       changes[`plans/${hall.uid}/${hall.key}/t`] = encodeTally(after.made);
+    }
+    for (const { id, p, t } of after.deals ?? []) {
+      // What its carriers brought to other countries and took there, unless that deal was cut short meanwhile (the rest of the time away is not to be lost with it).
+      const d = [...this.boughtBy(hall)].find((o) => o.id === id);
+      if (!d || p > (d.a ?? 0) * d.wn || t > Math.floor(p / d.wn) * d.gn) continue;
+      if (p > d.p) changes[`deals/${d.seller}/${id}/p`] = p;
+      if (t > d.t) changes[`deals/${d.seller}/${id}/t`] = t;
+      changes[`deals/${d.seller}/${id}/l`] = serverTimestamp();
     }
     if (this.folkReady && after.changed.folk && after.folk) changes[`folk/${hall.uid}/${hall.key}`] = encodeFolk(after.folk);
     if (this.mealsReady && after.changed.meals && after.folk?.fed) changes[`meals/${hall.uid}/${hall.key}`] = encodeMeals(after.folk);
@@ -1021,6 +1098,12 @@ export class Game {
     if (quotas?.size) {
       const there = new Set(layoutOf(grid).buildings.filter((b) => isWorkplace(b.kind)).map((b) => b.anchor));
       for (const anchor of quotas.keys()) if (!there.has(anchor)) changes[`plans/${hall.uid}/${hall.key}/s/a${anchor}`] = null;
+    }
+    // What a trade warehouse no longer there offered.
+    const trade = this.tradeOf(hall);
+    if (trade?.size) {
+      const there = new Set(storeIds);
+      for (const id of trade.keys()) if (!there.has(id)) changes[`trade/${hall.uid}/${hall.key}/${storeKey(id)}`] = null;
     }
     // Ties of cells to a building no longer there go too, and of cells no longer a field to a farm (or a field to anything else).
     const ties = this.storesOf(hall)?.fields;
@@ -1360,6 +1443,7 @@ export class Game {
       if (this.mealsReady) parts.push('meals');
       if (this.herdsReady) parts.push('herds');
       if (this.plansReady) parts.push('plans');
+      if (this.tradeReady) parts.push('trade');
       if (this.looksReady) parts.push('looks');
       for (const part of parts) changes[`${part}/${user.uid}/${key}`] = null;
       // The things go where they lay on the new country's ground, stored once it stands (a hall in ruins keeps its things as they are).
@@ -1400,6 +1484,7 @@ export class Game {
     if (this.mealsReady) all.meals = null;
     if (this.herdsReady) all.herds = null;
     if (this.plansReady) all.plans = null;
+    if (this.tradeReady) all.trade = all.deals = null;
     if (this.staffReady) all.staff = null;
     if (this.itemsReady) all.items = null;
     if (this.clockReady) all.clock = null;
@@ -1485,6 +1570,9 @@ export class Game {
     this.herdsReady = false;
     this.plans.clear();
     this.plansReady = false;
+    this.trade.clear();
+    this.deals.clear();
+    this.tradeReady = false;
     this.herdsOut.clear();
     this.madeOut.clear();
     this.staff.clear();
@@ -2128,6 +2216,67 @@ export class Game {
         },
       ),
       onValue(
+        ref(db, 'trade'),
+        (snapshot) => {
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, Record<string, unknown>>>;
+          const before = new Map(this.trade);
+          this.trade.clear();
+          for (const [uid, halls] of Object.entries(value)) {
+            for (const [key, raw] of Object.entries(halls ?? {})) {
+              const id = `${uid}/${key}`;
+              const text = JSON.stringify(raw);
+              const old = before.get(id);
+              if (old?.text === text) {
+                this.trade.set(id, old);
+                continue;
+              }
+              const offers = new Map<number, Offer[]>();
+              for (const [store, list] of Object.entries(raw ?? {})) {
+                const read = decodeOffers(list);
+                if (read) offers.set(storeOfKey(store), read);
+              }
+              this.trade.set(id, { offers, text });
+            }
+          }
+          this.tradeReady = true;
+          this.heard.trade = true;
+          this.emit();
+        },
+        (error) => {
+          // Rules without trade yet: all warehouses are ordinary ones, as before.
+          console.warn('Trade is not available:', error);
+          if (this.user === user) {
+            this.tradeReady = false;
+            this.heard.trade = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'deals'),
+        (snapshot) => {
+          this.deals.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [hall, deals] of Object.entries(value)) {
+            const list = new Map<string, Deal>();
+            for (const [id, raw] of Object.entries(deals ?? {})) {
+              const deal = readDeal(id, hall, raw, storeOfKey);
+              if (deal) list.set(id, deal);
+            }
+            if (list.size) this.deals.set(hall, list);
+          }
+          this.heard.deals = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Deals are not available:', error);
+          if (this.user === user) {
+            this.heard.deals = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
         ref(db, 'staff'),
         (snapshot) => {
           this.staff.clear();
@@ -2431,6 +2580,11 @@ const NO_HERDS: { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } = {
 /** A country with nothing planned and nothing made. */
 const NO_PLANS: { plans: ReadonlyMap<number, Plan>; made: Tally | null } = { plans: new Map(), made: null };
 
+/** A country without trade warehouses. */
+const NO_TRADE: ReadonlyMap<number, readonly Offer[]> = new Map();
+/** The number of a warehouse by its character in the database. */
+const storeOfKey = (key: string) => parseInt(key, 36) || 0;
+
 const NOT_HEARD = {
   zones: false,
   forest: false,
@@ -2443,6 +2597,8 @@ const NOT_HEARD = {
   meals: false,
   herds: false,
   plans: false,
+  trade: false,
+  deals: false,
   staff: false,
   items: false,
   clock: false,
