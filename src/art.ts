@@ -3227,6 +3227,110 @@ export function drawBadges(ctx: CanvasRenderingContext2D, badges: BadgeSpot[], s
   }
 }
 
+/** What a trade warehouse offers, over it: `x`, `y` the middle of its north edge (device pixels); for each offer the payment, what is given for it, and how many such deals can be made now. */
+export interface SignSpot {
+  x: number;
+  y: number;
+  /** The warehouse's cell under it. */
+  col: number;
+  row: number;
+  offers: readonly { gk: number; gn: number; wk: number; wn: number; deals: number }[];
+}
+
+/**
+ * The board of a trade warehouse: a row an offer, what is to be brought, an
+ * arrow, what is given for it, and in a tag how many times over; greyed while
+ * there are no goods for it. `u` is the size of a thing's picture. Gives back
+ * where each board is.
+ */
+export function drawSigns(ctx: CanvasRenderingContext2D, signs: readonly SignSpot[], u: number): { x: number; y: number; w: number; h: number }[] {
+  const boards: { x: number; y: number; w: number; h: number }[] = [];
+  if (!signs.length) return boards;
+  const h = u * 1.25;
+  const pad = u * 0.3;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  const big = `800 ${u * 0.72}px Nunito, system-ui, sans-serif`;
+  const pic = (kind: number, x: number, y: number) => drawThings(ctx, [{ kind, x, y, angle: PILE_FITS[lookIndex(kind)].upright }], u * 3.1, false);
+  for (const s of signs) {
+    ctx.font = big;
+    const rows = s.offers.map((o) => {
+      const a = `${o.wn}`;
+      const b = `${o.gn}`;
+      const n = `×${o.deals}`;
+      const wa = ctx.measureText(a).width;
+      const wb = ctx.measureText(b).width;
+      const wn = ctx.measureText(n).width + u * 0.5;
+      return { o, a, b, n, wa, wb, wn, w: wa + wb + 2 * u * 0.95 + u * 1.15 + u * 0.35 + wn };
+    });
+    const w = Math.max(u * 1.6, ...rows.map((r) => r.w)) + 2 * pad;
+    const tall = Math.max(1, rows.length) * h + pad;
+    const x = s.x - w / 2;
+    const y = s.y - tall - u * 0.45;
+    boards.push({ x, y, w, h: tall });
+    // On two posts, a flat board with a darker lower edge, as the walls have.
+    ctx.fillStyle = '#7a5636';
+    for (const px of [x + w * 0.2, x + w * 0.8]) ctx.fillRect(px - u * 0.09, y + tall - u * 0.1, u * 0.18, u * 0.6);
+    ctx.beginPath();
+    roundRect(ctx, x, y + u * 0.14, w, tall, u * 0.32);
+    ctx.fillStyle = '#8f6a45';
+    ctx.fill();
+    ctx.beginPath();
+    roundRect(ctx, x, y, w, tall, u * 0.32);
+    ctx.fillStyle = '#fff4dc';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, u * 0.09);
+    ctx.strokeStyle = '#8f6a45';
+    ctx.stroke();
+    if (!rows.length) {
+      // Nothing offered yet: just what it is for.
+      tradeArrow(ctx, s.x, y + tall / 2 - u * 0.17, u * 0.45, 1);
+      tradeArrow(ctx, s.x, y + tall / 2 + u * 0.17, u * 0.45, -1);
+    }
+    rows.forEach((r, k) => {
+      const cy = y + pad / 2 + (k + 0.5) * h;
+      let at = s.x - w / 2 + pad;
+      ctx.globalAlpha = r.o.deals ? 1 : 0.45;
+      ctx.font = big;
+      ctx.fillStyle = '#3b2a1a';
+      ctx.fillText(r.a, at, cy + u * 0.04);
+      at += r.wa + u * 0.48;
+      pic(r.o.wk, at, cy);
+      at += u * 0.47 + u * 0.57;
+      tradeArrow(ctx, at, cy, u * 0.36, 1);
+      at += u * 0.58;
+      ctx.fillStyle = '#3b2a1a';
+      ctx.fillText(r.b, at, cy + u * 0.04);
+      at += r.wb + u * 0.48;
+      pic(r.o.gk, at, cy);
+      // How many times over, in a tag at the end of the board.
+      const tx = s.x + w / 2 - pad * 0.7 - r.wn;
+      ctx.beginPath();
+      roundRect(ctx, tx, cy - u * 0.46, r.wn, u * 0.92, u * 0.46);
+      ctx.fillStyle = r.o.deals ? '#3f8f4f' : '#8d8478';
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(r.n, tx + u * 0.25, cy + u * 0.04);
+    });
+    ctx.globalAlpha = 1;
+  }
+  return boards;
+}
+
+/** A flat arrow, `r` half its length, to the right (1) or the left (-1). */
+function tradeArrow(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, way: 1 | -1): void {
+  ctx.beginPath();
+  ctx.moveTo(x - way * r, y);
+  ctx.lineTo(x + way * r, y);
+  ctx.moveTo(x + way * r * 0.35, y - r * 0.55);
+  ctx.lineTo(x + way * r, y);
+  ctx.lineTo(x + way * r * 0.35, y + r * 0.55);
+  ctx.lineWidth = r * 0.42;
+  ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#c4732a';
+  ctx.stroke();
+}
+
 /**
  * Where a working building works: its cells washed in `color`, with a
  * white-and-dashed line round the outside of the area, and the building

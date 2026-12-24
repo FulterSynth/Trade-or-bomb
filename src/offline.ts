@@ -94,6 +94,7 @@ import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './s
 import { planSteward, type StewardFocus, type StewardWorkplace } from './steward';
 import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
+import { owed, owing, type TownDeal } from './trade';
 import { copyTally, countMade, dayAt, leftOfPeriod, type Plan, planLeft, type Tally } from './plans';
 import {
   allJobCounts,
@@ -261,6 +262,9 @@ export interface Away {
   herds?: { pens: [number, PenPlan, Pen, boolean][]; caught: Caught[]; orders?: AnimalOrder[]; wild: { herd: Herd; g: number }[]; land: number };
   /** What its working buildings are to make at most and made so far (see plans.ts), by the days of column `col` of the map. */
   plans?: { col: number; plans: [number, Plan][]; made: Tally };
+  /** What its trade warehouses are to have of each kind of thing (see trade.ts), and what was agreed with other countries: how it stands, and how long the way there is (cells). */
+  trade?: [number, [number, number][]][];
+  deals?: (Omit<TownDeal, 'way'> & { length: number })[];
   /** Optional progress callback (0–1), called occasionally during long offline runs (e.g. from a Web Worker). */
   onProgress?: (share: number) => void;
 }
@@ -293,6 +297,8 @@ export interface CaughtUp {
   storeys?: Map<number, string>;
   /** The ovens builders built or took apart while nobody watched (see ovens.ts), in order: their bakery, and their cell in it. */
   ovens?: { anchor: number; k: number; built: boolean }[];
+  /** The deals with other countries its carriers paid for or fetched goods of meanwhile: how much of either by then. */
+  deals?: { id: string; p: number; t: number }[];
   gather: GatherGrid | null;
   grove: Grove | null;
   dug: Uint8Array | null;
@@ -484,6 +490,7 @@ class WalkNet {
 
 type AgentTask =
   | { kind: 'carry'; from: number; to: number; item: number; pen: number }
+  | { kind: 'trade'; deal: string; pay: number; carry: number; pen: number }
   | { kind: 'herd'; pen: number; act: 'feed' | 'kill' | 'meat' | 'catch'; to: number; sheaf: boolean }
   | { kind: 'order'; order: AnimalOrder; to: number }
   | { kind: 'site_tree'; siteKey: string; cell: number; to: number; wood: number }
@@ -611,6 +618,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   if (away.mined) mined.set(away.mined.subarray(0, REACH_CELLS));
   const stock = new Stock();
   stock.mixing = away.mixed === true;
+  if (away.trade) stock.trade = new Map(away.trade.map(([id, kinds]) => [id, new Map(kinds)]));
+  const deals = (away.deals ?? []).map((d) => ({ ...d }));
+  const dealsMoved = new Set<string>();
   if (away.items) stock.items = away.items.slice();
   const total = Math.max(0, Math.min(seconds, MAX_AWAY));
 
@@ -1225,9 +1235,69 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (const [anchor, { pen }] of pens) {
       const n = penAt(anchor) ? helpersOf(pen) : 0;
       if (!n || (best && carryOf(best.species) >= carryOf(pen.species))) continue;
-      if (n > agents.filter((q) => q.task?.kind === 'carry' && q.task.pen === anchor).length) best = { pen: anchor, species: pen.species };
+      if (n > agents.filter((q) => (q.task?.kind === 'carry' || q.task?.kind === 'trade') && q.task.pen === anchor).length) best = { pen: anchor, species: pen.species };
     }
     return best;
+  };
+
+  /** A thing brought from another country (or back) goes into a warehouse, or down by the town hall when they are full. */
+  const bringHome = (kind: number) => {
+    const [x, y] = middle(away.door);
+    let to = stock.storeNear(x, y, kind, blocks);
+    if (to < 0) to = stock.dropNear(x, y, kind, blocks);
+    putItem(to >= 0 ? to : away.door, kind);
+  };
+
+  /** A carrier off for what was agreed with another country (see trade.ts), as Town.tradeWork; false when there is nothing to do. */
+  const tradeTask = (a: Agent, now: number): boolean => {
+    for (const d of deals) {
+      let paying = 0;
+      let fetching = 0;
+      for (const { task } of agents) {
+        if (task?.kind !== 'trade' || task.deal !== d.id) continue;
+        if (task.pay) paying += task.pay;
+        else fetching += task.carry;
+      }
+      const fetch = owed(d) > fetching;
+      // Nowhere at home to put what they would bring: it waits where it is.
+      const [hx, hy] = middle(away.door);
+      if (stock.storeNear(hx, hy, d.gk, blocks) < 0 && stock.dropNear(hx, hy, d.gk, blocks) < 0) continue;
+      if (!fetch && (owing(d) <= paying || stock.freeCount(d.wk) < d.wn - ((d.p + paying) % d.wn))) continue;
+      const beast = freeBeast();
+      const carry = beast ? carryOf(beast.species) : 1;
+      let pay = 0;
+      let first = -1;
+      const most = fetch ? 0 : Math.min(carry, owing(d) - paying);
+      while (pay < most) {
+        const [x, y] = middle(a.cell);
+        const from = stock.freeNear(x, y, d.wk);
+        if (from < 0 || !takeItem(from, d.wk)) break;
+        if (first < 0) first = from;
+        pay++;
+      }
+      if (!fetch && !pay) continue;
+      a.task = { kind: 'trade', deal: d.id, pay, carry, pen: beast ? beast.pen : -1 };
+      const there = first < 0 ? walkNet.time(a.cell, away.door, hubs) : walkNet.time(a.cell, first, hubs) + walkNet.time(first, away.door, hubs);
+      a.nextAt = now + (there + (2 * d.length) / PACE) / beastSpeed(beast?.species ?? 0, away.herds?.land ?? 0) + 4 * HANDLE;
+      heap.update(a);
+      return true;
+    }
+    return false;
+  };
+  /** A carrier sees to the trade warehouses (see Stock.restock); false when there is nothing to do. */
+  const restockTask = (a: Agent, now: number): boolean => {
+    const [x, y] = middle(a.cell);
+    const job = stock.restock(x, y, blocks);
+    // Places others are on their way to are held apart from the stock here.
+    const to = !job ? -1 : availRoom(job.to, job.kind) > 0 ? job.to : -1;
+    if (!job || to < 0 || !takeItem(job.from, job.kind)) return false;
+    a.load = job.kind;
+    a.loadFrom = job.from;
+    reserveRoom(a, to, job.kind);
+    a.task = { kind: 'carry', from: job.from, to, item: job.kind, pen: -1 };
+    a.nextAt = now + Math.max(1, walkNet.time(a.cell, job.from, hubs) + walkNet.time(job.from, to, hubs) + 2 * HANDLE);
+    heap.update(a);
+    return true;
   };
 
   /** Release any reservations held by an agent (on death, cancellation, or end of offline time). */
@@ -1236,6 +1306,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const task = a.task;
     if (task) {
       switch (task.kind) {
+        case 'trade': {
+          // They are not there yet: the payment comes back.
+          const d = deals.find((o) => o.id === task.deal);
+          for (let n = 0; d && n < task.pay; n++) bringHome(d.wk);
+          break;
+        }
         case 'site_tree':
           dec(busyTrees, task.cell);
           break;
@@ -1621,7 +1697,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const walk = (from: number, to: number) => walkNet.time(from, to, hubs);
 
     if (a.job === TRANSPORT) {
-      if (!stores.length || !loose.size) return false;
+      if (deals.length && tradeTask(a, now)) return true;
+      if (stock.trade.size && a.id % 2 && restockTask(a, now)) return true;
+      if (!stores.length || !loose.size) return restockTask(a, now);
       let bestFrom = -1;
       let bestTo = -1;
       let bestKind = 0;
@@ -1648,7 +1726,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           }
         }
       }
-      if (bestFrom < 0) return false;
+      if (bestFrom < 0) return restockTask(a, now);
       const item = takeItem(bestFrom, bestKind);
       if (!item) return false;
       a.load = item;
@@ -2207,6 +2285,17 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           changed.herds = true;
           wake(now, WORKERS, task.pen);
         }
+        break;
+      }
+      case 'trade': {
+        const d = deals.find((o) => o.id === task.deal)!;
+        d.p += task.pay;
+        const took = Math.min(task.carry, owed(d));
+        d.t += took;
+        dealsMoved.add(d.id);
+        for (let n = 0; n < took; n++) bringHome(d.gk);
+        a.cell = away.door;
+        wake(now, TRANSPORT, undefined, 2);
         break;
       }
       case 'carry':
@@ -2798,6 +2887,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     changed,
     ...(storeysChanged ? { storeys } : {}),
     ...(ovensDone.length ? { ovens: ovensDone } : {}),
+    ...(dealsMoved.size ? { deals: deals.filter((d) => dealsMoved.has(d.id)).map(({ id, p, t }) => ({ id, p, t })) } : {}),
     seconds: finalSeconds,
     away: total,
     report,

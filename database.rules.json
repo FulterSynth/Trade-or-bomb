@@ -348,6 +348,76 @@
         }
       }
     },
+    "trade": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$uid": {
+        "$hall": {
+          ".write": "auth != null && (auth.uid === $uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())",
+          "$store": {
+            ".validate": "$store.matches(/^[1-9a-z]$/) && newData.isString() && newData.val().length <= 200 && newData.val().matches(/^t(;[0-9a-z]{1,8}[.][0-9]{1,2}[.][0-9]{1,2}[.][0-9]{1,2}[.][0-9]{1,2}[.][0-9]{1,3})*$/)"
+          }
+        }
+      }
+    },
+    "deals": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$hall": {
+        "$id": {
+          ".write": "auth != null && ((!data.exists() && newData.child('u').val() === auth.uid) || (data.exists() && ((root.child('halls/' + $hall + '/uid').val() === auth.uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) || ((data.child('u').val() === auth.uid || (root.child('halls/' + data.child('h').val() + '/uid').val() === auth.uid || (root.child('host/' + data.child('h').val() + '/uid').val() === auth.uid && root.child('host/' + data.child('h').val() + '/until').val() > now))) && (newData.exists() || data.child('a').val() === 0 || (!root.child('halls/' + $hall).exists() || root.child('halls/' + $hall + '/fell').exists()))))))",
+          ".validate": "newData.hasChildren(['u', 'h', 's', 'o', 'gk', 'gn', 'wk', 'wn', 'n', 'at']) && (data.exists() || (newData.child('h').val() === root.child('countries/' + newData.child('u').val() + '/capital').val() && root.child('halls/' + $hall).exists() && !(!root.child('halls/' + $hall).exists() || root.child('halls/' + $hall + '/fell').exists()) && root.child('halls/' + $hall + '/uid').val() !== newData.child('u').val() && !newData.child('a').exists() && !newData.child('p').exists() && !newData.child('t').exists() && !newData.child('r').exists()))",
+          "u": {
+            ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())"
+          },
+          "h": {
+            ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())"
+          },
+          "s": {
+            ".validate": "newData.isString() && newData.val().matches(/^[1-9a-z]$/) && (!data.exists() || newData.val() === data.val())"
+          },
+          "o": {
+            ".validate": "newData.isString() && newData.val().length <= 8 && (!data.exists() || newData.val() === data.val())"
+          },
+          "gk": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 23 && (!data.exists() || newData.val() === data.val())"
+          },
+          "gn": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 99 && (!data.exists() || newData.val() === data.val())"
+          },
+          "wk": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 23 && (!data.exists() || newData.val() === data.val())"
+          },
+          "wn": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 1 && newData.val() <= 99 && (!data.exists() || newData.val() === data.val())"
+          },
+          "n": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= 999 && (!data.exists() || newData.val() <= data.val())"
+          },
+          "a": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && newData.val() <= 999 && (newData.val() === data.val() || ((root.child('halls/' + $hall + '/uid').val() === auth.uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && (!data.exists() || newData.val() < data.val()))) && (!newData.parent().child('p').exists() || newData.val() * newData.parent().child('wn').val() >= newData.parent().child('p').val())"
+          },
+          "p": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && (newData.val() === data.val() || ((newData.parent().child('u').val() === auth.uid || (root.child('halls/' + newData.parent().child('h').val() + '/uid').val() === auth.uid || (root.child('host/' + newData.parent().child('h').val() + '/uid').val() === auth.uid && root.child('host/' + newData.parent().child('h').val() + '/until').val() > now))) && (!data.exists() || newData.val() > data.val()) && newData.parent().child('a').exists() && newData.val() <= newData.parent().child('a').val() * newData.parent().child('wn').val()))"
+          },
+          "t": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && (newData.val() === data.val() || ((newData.parent().child('u').val() === auth.uid || (root.child('halls/' + newData.parent().child('h').val() + '/uid').val() === auth.uid || (root.child('host/' + newData.parent().child('h').val() + '/uid').val() === auth.uid && root.child('host/' + newData.parent().child('h').val() + '/until').val() > now))) && (!data.exists() || newData.val() > data.val()) && newData.parent().child('p').exists() && newData.val() * newData.parent().child('wn').val() <= (newData.parent().child('p').val() - newData.parent().child('p').val() % newData.parent().child('wn').val()) * newData.parent().child('gn').val()))"
+          },
+          "r": {
+            ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() >= 0 && (newData.val() === data.val() || ((root.child('halls/' + $hall + '/uid').val() === auth.uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && (!data.exists() || newData.val() > data.val()) && newData.parent().child('p').exists() && newData.val() <= newData.parent().child('p').val()))"
+          },
+          "at": {
+            ".validate": "newData.isNumber() && (newData.val() === now || newData.val() === data.val()) && (!data.exists() || newData.val() === data.val())"
+          },
+          "l": {
+            ".validate": "newData.isNumber() && newData.val() <= now"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
     "live": {
       ".read": "auth != null",
       ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",

@@ -53,6 +53,8 @@ export interface WorkerAway {
   night?: Away['night'];
   herds?: Away['herds'];
   plans?: Away['plans'];
+  trade?: Away['trade'];
+  deals?: Away['deals'];
 }
 
 export type WorkerRequest = { id: number; away: WorkerAway; seconds: number };
@@ -137,6 +139,8 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
     night: w.night,
     herds: w.herds,
     plans: w.plans,
+    trade: w.trade,
+    deals: w.deals,
     onProgress,
   };
 }

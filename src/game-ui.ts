@@ -12,7 +12,7 @@ import type { Country, Game } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker } from './overlay';
-import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene } from './renderer';
+import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene, TradeSign } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor, PICK_UP } from './salvage';
 import { UNBUILD_CELL, UNBUILD_ROAD } from './work';
@@ -37,6 +37,7 @@ import {
 } from './people';
 import type { OfflineReport } from './offline';
 import { chainOf, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf } from './plans';
+import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, sellerStep, settled, type TownDeal, tradeWay } from './trade';
 import { runOfflineAsync } from './offline-runner';
 import type { StewardFocus } from './steward';
 import { BAKE_BREAD, CATCH_FISH, GRIND_WHEAT } from './work';
@@ -640,6 +641,10 @@ function priceHtml(cost: [number, number][]): string {
   const items = cost.map(([kind, n]) => `<span class="price-item" style="--item:${ITEM_LOOKS[kind].color}">${ITEM_LOOKS[kind].icon}${n}</span>`);
   return `<span class="build-price" aria-label="Ціна: ${costText(cost)}">${items.join('')}</span>`;
 }
+/** Trade: two arrows one over the other; and the arrow between what is given and what is got. */
+const TRADE_COLOR = '#c4732a';
+const TRADE_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5h15M15 4.5l4 4-4 4M20 15.5H5M9 11.5l-4 4 4 4"/></svg>';
+const ARROW_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13.5 6.5L19 12l-5.5 5.5"/></svg>';
 const TRUCK_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
   '<path d="M4 8h10v8H4z"/><path d="M14 11h3.5l2.5 2.8V16h-6"/><circle cx="7.5" cy="17.5" r="1.6" fill="currentColor"/><circle cx="16.5" cy="17.5" r="1.6" fill="currentColor"/></svg>';
@@ -765,6 +770,12 @@ const GAIT: Record<number, string> = {
 
 /** The least time between two things a raid takes (seconds); each waits until the thieves picked the last one up. */
 export const STEAL_EVERY = 15;
+/** An offer of a trade warehouse as the player puts it together: `id` '' for a new one, `pick` which of its two things is being picked. */
+interface OfferDraft extends Offer {
+  pick: 'g' | 'w' | null;
+}
+/** Least time (milliseconds) between looking for the way to a trade warehouse again after something was built. */
+const WAY_AGAIN = 10_000;
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const NO_TILES: number[] = [];
@@ -904,7 +915,7 @@ export class GameUi {
   private storeIdCache = new Map<string, { zones: ZoneGrid | null; stores: StoreData | null; ids: Uint8Array }>();
   /** The home or farm whose window is open: its hall and north-west cell. */
   /** The building whose window is open (by its north-west cell), whether its seed chooser shows (`herd`: that of its animals), and whether a warehouse's split of its room shows; or (`res`) a cell with trees or wild wheat. */
-  private placeShown: { key: string; anchor: number; choose?: boolean; herd?: boolean; split?: boolean; res?: boolean; windows?: boolean; raze?: boolean; build?: boolean; pick?: number } | null = null;
+  private placeShown: { key: string; anchor: number; choose?: boolean; herd?: boolean; split?: boolean; res?: boolean; windows?: boolean; raze?: boolean; build?: boolean; pick?: number; offer?: OfferDraft; count?: Map<string, number> } | null = null;
   /** The storey of a home looked into with the roofs off (see Scene.floor), until the roofs go back on. */
   private floorPick: { hall: string; anchor: number; floor: number } | null = null;
   /** The place window is left as it is until then (performance.now()): a slider in it is being moved. */
@@ -912,6 +923,15 @@ export class GameUi {
   /** A raid's write is on its way: the next waits for it. */
   private raidBusy = false;
   /** What each hall's town was told of its player's raid, kept while it stays the same. */
+  /** Whether the warehouse being marked is to be one for trade. */
+  private storeTrade = false;
+  /** One step of a deal at a time is stored (see runDeals); the ways to where countries trade, and what their towns were last told of their deals; deals the player was told about already. */
+  private dealBusy = false;
+  private readonly tradeWays = new Map<string, { from: unknown[]; at: number; way: TownDeal['way'] }>();
+  private readonly dealData = new Map<string, readonly TownDeal[]>();
+  private readonly dealsTold = new Set<string>();
+  /** The boards over trade warehouses, worked out a few times a second. */
+  private signs: { at: number; list: readonly TradeSign[] } = { at: -Infinity, list: [] };
   private readonly raidData = new Map<string, { cell: number; waiting: number }>();
   /** Things stolen that thieves picked up here, not to be picked up twice while the database catches up. */
   private readonly lootTaken = new Set<string>();
@@ -1040,6 +1060,11 @@ export class GameUi {
       // Something picked up in the player's ruins: what lies there now.
       loot: (_key, ruinKey, items) => this.game.saveRuinItems(ruinKey, items),
       steal: (key) => this.stealOne(key),
+      deal: (key, id, paid, taken) => {
+        const hall = hallOf(key);
+        const deal = hall && [...this.game.boughtBy(hall)].find((d) => d.id === id);
+        if (deal) this.game.saveDeal(deal, paid, taken).catch((error) => console.error(error));
+      },
       // While time away is lived through, the town takes up what its people just stored, as it would between frames.
       data: (key) => {
         const hall = hallOf(key);
@@ -1222,7 +1247,10 @@ export class GameUi {
   start(): void {
     this.game.subscribe(() => this.sync());
     this.sync();
-    window.setInterval(() => this.runRaids(), 3000);
+    window.setInterval(() => {
+      this.runRaids();
+      this.runDeals();
+    }, 3000);
   }
 
   /** Signed in, connected, and without a country yet (or theirs died out): the next tap picks a place. */
@@ -1322,7 +1350,7 @@ export class GameUi {
         if (b && isWorkplace(b.kind) && !b.planned && !this.razed(place.hall, b)) {
           const downKind = b.kind === 'farm' ? 'mill' : b.kind === 'mill' ? 'bakery' : null;
           const hasTarget =
-            storeCells(this.storeIdsOf(place.hall)).size > 0 ||
+            [...storeCells(this.storeIdsOf(place.hall)).keys()].some((id) => !this.game.tradeOf(place.hall)?.has(id)) ||
             (downKind !== null && layoutOf(this.game.zonesOf(place.hall)).buildings.some((x) => !x.planned && x.kind === downKind));
           if (hasTarget) actions.push({ label: 'Прив\'язати', run: () => this.startBindOut(place.hall, b.anchor, -1) });
         }
@@ -1673,10 +1701,166 @@ export class GameUi {
     return [{ label: 'Вкрасти', primary: true, run: () => (near ? this.raid(hall, i) : this.toast(`Задалеко: ваші люди ходять лише до ${WALK_BEYOND} клітинок за кордон.`, true)) }];
   }
 
+  /** What the trade warehouse a cell belongs to offers; undefined for an ordinary one. */
+  private offersOf(hall: Hall, cell: number): readonly Offer[] | undefined {
+    return this.game.tradeOf(hall)?.get(this.storeIdsOf(hall)[cell]);
+  }
+
+  /** The boards over all trade warehouses: what is exchanged for what there, and how many such deals can be made now. */
+  private tradeSigns(): readonly TradeSign[] {
+    const now = performance.now();
+    if (now - this.signs.at < 400) return this.signs.list;
+    const list: TradeSign[] = [];
+    for (const hall of this.game.halls.values()) {
+      const trade = this.game.tradeOf(hall);
+      if (!trade?.size) continue;
+      const cells = storeCells(this.storeIdsOf(hall));
+      const town = this.sim.peek(hall.key);
+      for (const [id, offers] of trade) {
+        const own = cells.get(id);
+        if (!own) continue;
+        const north = Math.floor(own[0] / ZONE_SIDE);
+        const row = own.filter((i) => Math.floor(i / ZONE_SIDE) === north);
+        list.push({
+          ...zoneCell(hall, row[0]),
+          right: ((row[row.length - 1] % ZONE_SIDE) - (row[0] % ZONE_SIDE) + 1) / 2,
+          offers: offers.map(({ gk, gn, wk, wn, ...o }) => ({ gk, gn, wk, wn, deals: dealsLeft({ gk, gn, wk, wn, ...o }, town?.goodsIn(id, gk) ?? 0) })),
+        });
+      }
+    }
+    this.signs = { at: now, list };
+    return list;
+  }
+
+  /**
+   * Deals with the countries this browser runs: the seller's side of each
+   * takes its next step (see sellerStep), its things and the deal stored in
+   * one write; one step at a time. And the player hears how theirs went.
+   */
+  private runDeals(): void {
+    const { game } = this;
+    if (!game.tradeReady || game.status !== 'ready' || document.hidden) return;
+    const me = game.user?.uid;
+    const now = game.now();
+    for (const list of game.deals.values()) {
+      for (const d of list.values()) {
+        if (d.uid !== me) continue;
+        const seller = game.halls.get(d.seller);
+        const done = settled(d) || !seller;
+        if (!done || this.dealsTold.has(d.id)) continue;
+        this.dealsTold.add(d.id);
+        const from = seller && game.countryOf(seller)?.name;
+        if (d.a) this.toast(settled(d) ? `Обмін${from ? ` з «${from}»` : ''} завершено: ваші ${itemsText(d.gk, d.a * d.gn)}.` : 'Країна, з якою ви торгували, загинула.', !settled(d), 5200);
+        else if (d.n) this.toast(`${from ? `«${from}»` : 'Продавець'} вже не має товару на цей обмін.`, true, 5200);
+        // Nothing came of it: off the list.
+        if (!d.a || !seller) game.callOff(d).catch((error) => console.error(error));
+      }
+    }
+    if (this.dealBusy) return;
+    for (const [key, list] of game.deals) {
+      const hall = game.halls.get(key);
+      const town = this.sim.peek(key);
+      if (!hall || !town?.caughtUp || !game.runs(hall)) continue;
+      for (const d of list.values()) {
+        const buyer = game.halls.get(d.hall);
+        const offer = game.tradeOf(hall)?.get(d.store)?.find((o) => o.id === d.offer);
+        const step = sellerStep(d, offer, town.goodsIn(d.store, d.gk), now, !buyer);
+        if (!step || (step.take && !town.giveOut(d.store, d.gk, step.take))) continue;
+        const back = town.takeIn(d.store, d.gk, step.back);
+        const paid = town.takeIn(d.store, d.wk, step.pay);
+        if (step.take && hall.uid === me && buyer) {
+          this.toast(`«${game.countryOf(buyer)?.name ?? ''}» купує у вас: ${itemsText(d.gk, step.take)} за ${itemsText(d.wk, step.a * d.wn)}.`, false, 6000);
+        }
+        this.dealBusy = true;
+        game
+          .settleDeal(hall, d, step, paid, step.take || back || paid ? town.itemsNow() : null)
+          .catch((error) => {
+            console.error(error);
+            // Not stored: everything is as it was.
+            town.takeIn(d.store, d.gk, step.take);
+            if (back) town.giveOut(d.store, d.gk, back);
+            if (paid) town.giveOut(d.store, d.wk, paid);
+          })
+          .finally(() => (this.dealBusy = false));
+        return;
+      }
+    }
+  }
+
+  /** What a hall's carriers are to pay for and fetch from other countries (see TownData.deals): the same array while nothing about it changes. */
+  private dealsFor(hall: Hall): readonly TownDeal[] | null {
+    if (!this.game.tradeReady || !this.game.runs(hall)) return null;
+    const out: TownDeal[] = [];
+    for (const { id, seller, store, gk, gn, wk, wn, a, p, t } of this.game.boughtBy(hall)) {
+      const there = this.game.halls.get(seller) ?? this.game.ruins.get(seller);
+      if (!a || !there || settled({ gn, wn, a, p, t })) continue;
+      out.push({ id, gk, gn, wk, wn, a, p, t, way: this.wayToTrade(hall, there, store) });
+    }
+    const old = this.dealData.get(hall.key);
+    const same = (x: TownDeal, y: TownDeal | undefined) => !!y && x.id === y.id && x.a === y.a && x.p === y.p && x.t === y.t && x.way === y.way;
+    if (old && old.length === out.length && out.every((d, k) => same(d, old[k]))) return old;
+    this.dealData.set(hall.key, out);
+    return out;
+  }
+
+  /**
+   * The way a country's carriers go to a trade warehouse of another (see
+   * tradeWay): over open land and road, round buildings, not across the land
+   * of anyone else but by their road. Looked for again when something is
+   * built, not too often. Without stands when there is no way.
+   */
+  private wayToTrade(hall: Hall, seller: Hall, store: number): TownDeal['way'] {
+    const { game } = this;
+    const key = `${hall.key}>${seller.key}/${store}`;
+    const from: unknown[] = [hall.col, hall.row, game.hallsVersion, this.land.version, game.zonesOf(hall), game.zonesOf(seller), game.storesOf(seller), game.waysOf(hall), game.waysOf(seller)];
+    const old = this.tradeWays.get(key);
+    const now = performance.now();
+    if (old && (now - old.at < WAY_AGAIN || old.from.every((v, k) => v === from[k]))) return old.way;
+    const near = [...game.halls.values()].filter((o) => game.countryOf(o));
+    const ground = (col: number, row: number): number => {
+      let road = false;
+      let cost = 1;
+      for (const o of near) {
+        const dc = wrapDx(col - o.col);
+        const dr = row - o.row;
+        if (Math.abs(dc) <= 2 && Math.abs(dr) <= 2 && onHallFootprint({ col, row }, o)) return 0;
+        if (!road && isWayRoad(wayAtCell(game.waysOf(o), col, row))) road = true;
+        if (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS || !inLand(o, col, row)) continue;
+        const grid = game.zonesOf(o);
+        const i = zoneIndex(o, col, row);
+        const zone = grid && i >= 0 ? grid[i] : 0;
+        if (zone === ROAD) road = true;
+        else if (o.key !== hall.key && o.key !== seller.key) return 0;
+        else if (zone === WAREHOUSE || isField(zone)) cost = 2;
+        else if (isPasture(zone) || (grid && layoutOf(grid).at[i] >= 0)) return 0;
+      }
+      if (road) return 0.5;
+      const code = this.lookup.code(col, row);
+      return code >= 1 && code <= 3 ? cost : 0;
+    };
+    const cells = storeCells(this.storeIdsOf(seller)).get(store);
+    const spots: [number, number][] = [];
+    if (cells) {
+      const own = new Set(cells);
+      for (const i of cells) {
+        const { col, row } = zoneCell(seller, i);
+        for (const [dc, dr] of [[0, 1], [1, 0], [-1, 0], [0, -1]]) if (!own.has(zoneIndex(seller, col + dc, row + dr))) spots.push([wrapCol(col + dc), row + dr]);
+      }
+      // Hemmed in all round: onto its own ground.
+      if (!spots.some(([c, r]) => ground(c, r) > 0)) for (const i of cells) spots.push([zoneCell(seller, i).col, zoneCell(seller, i).row]);
+    } else for (let dc = -3; dc <= 3; dc++) spots.push([wrapCol(seller.col + dc), seller.row + 3]);
+    const found = tradeWay(spots, hall, ground, wrapCol, (a, b) => wrapDx(b - a));
+    const on = new Set(found?.cells.map(([c, r]) => `${c},${r}`));
+    const way: TownDeal['way'] = found ? { cells: found.cells, stands: spots.filter(([c, r]) => on.has(`${c},${r}`)), length: found.length } : { cells: [], stands: [], length: 0 };
+    const kept = old && JSON.stringify(old.way) === JSON.stringify(way) ? old.way : way;
+    this.tradeWays.set(key, { from, at: now, way: kept });
+    return kept;
+  }
+
   /** The button that opens a building's window: what the building is. */
   private placeLabel(hall: Hall, anchor: number): string {
     const grid = this.game.zonesOf(hall);
-    if (grid?.[anchor] === WAREHOUSE) return 'Склад';
+    if (grid?.[anchor] === WAREHOUSE) return this.offersOf(hall, anchor) ? 'Склад торгівлі' : 'Склад';
     const b = this.buildingOf(hall, anchor);
     return b ? (BUILDING_LABELS[b.kind] ?? 'Відкрити') : 'Відкрити';
   }
@@ -1757,6 +1941,7 @@ export class GameUi {
       area: mode === AREA_MODE ? this.areaCells(this.areaOf, drag) : mode === DOOR_MODE ? this.doorArea() : mode === OVEN_MODE || grazing(mode) ? this.ovenArea() : mode === 0 ? this.areaCells(this.workplaceShown(selected)) : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : null,
       logistics: this.logisticsOverlay(hover, selected),
       roofs: this.roofs,
+      signs: this.tradeSigns(),
       floor: this.floorShown(),
       bakery: this.bakeryShown(selected),
       keep: this.keepTiles(),
@@ -1893,6 +2078,8 @@ export class GameUi {
       gather: this.game.gatherOf(hall),
       loot: this.lootOf(hall),
       raid: this.raidOf(hall),
+      trade: this.game.tradeOf(hall) ?? null,
+      deals: this.dealsFor(hall),
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
       nights: true,
@@ -2176,6 +2363,9 @@ export class GameUi {
     const stores = store && !drag.erase;
     const extended = stores && this.storeTarget > 0;
     const numbered = store ? this.storeIdsAfter(hall, after) : null;
+    // The new warehouse, when it is to be one for trade: its number, and a cell of it.
+    const known = new Set(this.storeIdsOf(hall));
+    const market = stores && !extended && this.storeTrade && numbered ? numbered.ids.findIndex((id) => id > 0 && !known.has(id)) : -1;
     // Plots newly marked for homes: the homes going up there are of the material picked.
     const plots: number[] = [];
     if (homes) for (let i = 0; i < after.length; i++) if (after[i] === RESIDENTIAL && before?.[i] !== RESIDENTIAL) plots.push(i);
@@ -2187,6 +2377,7 @@ export class GameUi {
           this.toast(`Домівки тут зводитимуть ${MATERIAL_OF[this.material]}, по ${itemsText(MATERIAL_ITEMS[this.material], 1)} на клітинку, а ${MATERIAL_ITEMS[this.material] === STONE || MATERIAL_ITEMS[this.material] === SANDSTONE ? 'такого каміння' : 'таких колод'} у країні немає.`, true, 5600);
         else if (homes && !this.material && this.shortOf(hall, [[WOOD, 1]])) this.toast('Домівки зводять з колод, по колоді на клітинку, а колод у країні немає: позначте дерева кнопкою видобутку.', true, 5600);
         if (extended) this.toast(`Склад розширено: тепер у ньому ${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}.`, false, 4200);
+        else if (market >= 0) this.openMarket(hall, numbered!.ids[market], market);
         else if (stores) this.needCarriers(hall);
       },
       (error) => {
@@ -2504,7 +2695,10 @@ export class GameUi {
   }
 
   private setZoneMode(kind: Mode): void {
-    if (kind !== STORE_MODE) this.storeTarget = 0;
+    if (kind !== STORE_MODE) {
+      this.storeTarget = 0;
+      this.storeTrade = false;
+    }
     if (kind === this.zoneMode) return;
     this.zoneMode = kind;
     this.dragZone = null;
@@ -2685,10 +2879,34 @@ export class GameUi {
 
   /** Shows the material chips over the dock while something is placed that is built of a material. */
   private updateMaterials(): void {
-    const show = this.game.looksReady && this.placingKind() !== null;
+    const store = this.zoneMode === STORE_MODE && !this.storeTarget && this.game.tradeReady;
+    const show = store || (this.game.looksReady && this.placingKind() !== null);
     this.materialBar.hidden = !show;
+    this.materialBar.setAttribute('aria-label', store ? 'Який склад' : 'З чого будувати');
     document.body.classList.toggle('picking-material', show);
-    if (show) this.materialChips(this.materialBar);
+    if (store) this.storeChips(this.materialBar);
+    else if (show) this.materialChips(this.materialBar);
+  }
+
+  /** Marking a new warehouse: an ordinary one, or one for trade. */
+  private storeChips(into: HTMLElement): void {
+    into.replaceChildren(
+      ...[false, true].map((trade) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'material-chip store-chip';
+        chip.setAttribute('role', 'radio');
+        chip.setAttribute('aria-checked', String(trade === this.storeTrade));
+        chip.style.setProperty('--item', trade ? TRADE_COLOR : STORE_COLOR);
+        chip.innerHTML = `<span class="material-icon" aria-hidden="true">${trade ? TRADE_ICON : STORE_ICON}</span><span class="material-name">${trade ? 'Склад торгівлі' : 'Склад'}</span>`;
+        chip.addEventListener('click', () => {
+          this.storeTrade = trade;
+          this.updateMaterials();
+          this.updateBanner();
+        });
+        return chip;
+      }),
+    );
   }
 
   /** What the building being placed costs in the material picked, for the banner. */
@@ -3966,6 +4184,13 @@ export class GameUi {
 
   // Home and farm windows
 
+  /** Opens the window of what stands on a cell; false when it has none, or something else is going on. */
+  openAt(cell: Cell): boolean {
+    const place = this.choosing || this.cutscene || this.game.status !== 'ready' || this.zoneMode ? null : this.placeAt(cell);
+    if (place) this.openPlace(place.hall, place.anchor);
+    return !!place;
+  }
+
   private openPlace(hall: Hall, anchor: number, res = false): void {
     this.setZoneMode(0);
     this.placeShown = { key: hall.key, anchor, res };
@@ -4097,7 +4322,7 @@ export class GameUi {
     const body = this.placeBody;
     // Nor while a number is typed into a plan.
     const typing = document.activeElement;
-    if (this.placeShown && typing instanceof HTMLInputElement && typing.dataset.plan && body.contains(typing)) return;
+    if (this.placeShown && typing instanceof HTMLInputElement && (typing.dataset.plan || typing.dataset.num) && body.contains(typing)) return;
     const key = `${this.placeShown?.key}/${this.placeShown?.anchor}|${className}|${html}`;
     if (body.dataset.html === key) return;
     body.dataset.html = key;
@@ -4164,7 +4389,9 @@ export class GameUi {
       held += use.count[kind] ?? 0;
       kept += mixed ? (quotas?.get(kind) ?? 0) : quotaCells(quotas?.get(kind) ?? 0) * STORE_STACK;
     }
-    this.placeTitle.textContent = numbers.length > 1 ? `Склад ${numbers.indexOf(id) + 1}` : 'Склад';
+    const offers = this.game.tradeOf(hall)?.get(id);
+    const name = offers ? 'Склад торгівлі' : 'Склад';
+    this.placeTitle.textContent = numbers.length > 1 ? `${name} ${numbers.indexOf(id) + 1}` : name;
     this.placeSub.textContent = mine ? `${held} / ${room}` : `${held} / ${room} · ${country.name} (${country.nick})`;
     const bar = KNOWN_ITEMS.map((kind) => {
       const n = use.count[kind] ?? 0;
@@ -4190,7 +4417,8 @@ export class GameUi {
       });
       return;
     }
-    const tied = this.tiedBuildingsOf(hall, id);
+    if (offers) rows.push(...(mine ? this.ownOffers(hall, id, offers, town) : this.foreignOffers(hall, id, offers, town)));
+    const tied = offers ? [] : this.tiedBuildingsOf(hall, id);
     if (tied.length) {
       const chips = tied
         .map((t) =>
@@ -4210,7 +4438,7 @@ export class GameUi {
           '<div class="place-text"><strong>Нікому носити</strong><span>Дайте людям роботу «Транспортування» в ратуші.</span></div></div>',
       );
     }
-    if (split) {
+    if (split && !offers) {
       for (const kind of KNOWN_ITEMS) {
         const q = quotas?.get(kind) ?? 0;
         const look = ITEM_LOOKS[kind];
@@ -4225,8 +4453,8 @@ export class GameUi {
       rows.push(`<div class="quota-free" data-free>Під будь-що: ${free} ${placesWord(free)}</div>`);
     }
     {
-      const splitBtn = `<button type="button" class="button secondary place-action${split ? ' on' : ''}" data-act="split" aria-expanded="${split}">Розподіл</button>`;
-      const bindBtn = mine && this.game.bindReady
+      const splitBtn = offers ? '' : `<button type="button" class="button secondary place-action${split ? ' on' : ''}" data-act="split" aria-expanded="${split}">Розподіл</button>`;
+      const bindBtn = mine && this.game.bindReady && !offers
         ? '<button type="button" class="button secondary place-action" data-act="bind-building">Прив\'язати</button>'
         : '';
       const own = mine
@@ -4234,7 +4462,9 @@ export class GameUi {
           '<button type="button" class="button secondary place-action" data-act="new">Новий склад</button>'
         : '';
       const razeBtn = mine ? '<button type="button" class="button secondary place-action raze" data-act="raze">Знести</button>' : '';
-      rows.push(`<div class="place-actions store-actions">${own}${bindBtn}${splitBtn}${razeBtn}</div>`);
+      // An ordinary warehouse can be given over to trade, and back.
+      const tradeBtn = mine && this.game.tradeReady ? `<button type="button" class="button secondary place-action" data-act="${offers ? 'trade-off' : 'trade-on'}">${offers ? 'Звичайний склад' : 'Для торгівлі'}</button>` : '';
+      if (own || bindBtn || splitBtn || razeBtn || tradeBtn) rows.push(`<div class="place-actions store-actions">${own}${tradeBtn}${bindBtn}${splitBtn}${razeBtn}</div>`);
     }
     this.setPlaceBody('place-body farm', rows.join(''), (body) => {
       for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
@@ -4244,7 +4474,205 @@ export class GameUi {
         input.addEventListener('input', () => this.quotaSlide(body, hall, id, input, use.cells));
         input.addEventListener('change', () => this.quotaSet(hall, id, input));
       }
+      for (const input of body.querySelectorAll<HTMLInputElement>('input[data-num]')) {
+        input.addEventListener('focus', () => input.select());
+        input.addEventListener('change', () => this.tradeTyped(input));
+        input.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter') input.blur();
+        });
+      }
     });
+  }
+
+  /** A new warehouse for trade was marked: its window opens, to say what is exchanged there. */
+  private openMarket(hall: Hall, id: number, cell: number): void {
+    this.game.setTrade(hall, id, []).then(
+      () => {
+        this.openPlace(hall, cell);
+        if (this.placeShown) this.placeShown.offer = this.newOffer(hall);
+        this.showPlace();
+      },
+      (error) => this.tradeFailed(error),
+    );
+  }
+  private tradeFailed(error: unknown): void {
+    console.error(error);
+    this.toast('Сервер не зберіг обмін. Спробуйте ще раз.', true);
+  }
+
+  /** A new offer to start from: of what the country has most of, for something it has least of. */
+  private newOffer(hall: Hall): OfferDraft {
+    const { kept } = this.sim.peek(hall.key)?.stores() ?? { kept: [] };
+    const goods = [LOG, STONE, WHEAT, FLOUR, BREAD];
+    const gk = goods.reduce((best, k) => ((kept[k] ?? 0) > (kept[best] ?? 0) ? k : best));
+    return { id: '', gk, gn: 1, wk: gk === STONE ? LOG : STONE, wn: 1, left: 10, pick: null };
+  }
+
+  /** So many of a kind, as a picture and a number. */
+  private thingChip(kind: number, n: number): string {
+    return `<span class="trade-thing" style="--job:${ITEM_LOOKS[kind].color}" title="${itemsText(kind, n)}"><b>${n}</b><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span></span>`;
+  }
+
+  /** A number with − and +, that can be typed too: `what` names it for tradeAction and tradeTyped. */
+  private stepper(what: string, n: number, most: number, label: string): string {
+    return (
+      `<span class="trade-step"><button type="button" class="button secondary plan-step" data-act="num-${what}-less" aria-label="${label}: менше"${n <= 1 ? ' disabled' : ''}>−</button>` +
+      `<input class="plan-max" data-num="${what}" data-most="${most}" type="text" inputmode="numeric" maxlength="3" autocomplete="off" value="${n}" aria-label="${label}" />` +
+      `<button type="button" class="button secondary plan-step" data-act="num-${what}-more" aria-label="${label}: більше"${n >= most ? ' disabled' : ''}>+</button></span>`
+    );
+  }
+
+  /** The player's own trade warehouse: what it offers, and the offer being put together. */
+  private ownOffers(hall: Hall, id: number, offers: readonly Offer[], town: Town | null): string[] {
+    const draft = this.placeShown?.offer;
+    const rows = offers.map((o) => {
+      const now = dealsLeft(o, town?.goodsIn(id, o.gk) ?? 0);
+      const note = !o.left ? 'Усе продано' : now < o.left ? `Товару зараз на ${now}` : '';
+      return (
+        `<div class="trade-row${o.left ? '' : ' off'}">${this.thingChip(o.wk, o.wn)}<span class="trade-arrow" aria-label="на">${ARROW_ICON}</span>${this.thingChip(o.gk, o.gn)}` +
+        `<b class="trade-left" title="Скільки ще сділок">×${o.left}</b>` +
+        `<span class="trade-buttons"><button type="button" class="button secondary" data-act="offer-edit-${o.id}">Змінити</button><button type="button" class="button secondary" data-act="offer-drop-${o.id}" aria-label="Прибрати обмін">✕</button></span>` +
+        `${note ? `<small class="trade-note">${note}</small>` : ''}</div>`
+      );
+    });
+    if (draft) {
+      const thing = (side: 'g' | 'w', kind: number, n: number, title: string) =>
+        `<div class="trade-side"><strong>${title}</strong><button type="button" class="trade-kind" data-act="pick-${side}" aria-expanded="${draft.pick === side}" style="--job:${ITEM_LOOKS[kind].color}"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span><span>${ITEM_TITLES[kind]}</span></button>${this.stepper(side, n, OFFER_MOST, title)}</div>`;
+      const grid = draft.pick
+        ? `<div class="trade-kinds">${KNOWN_ITEMS.map((k) => `<button type="button" class="trade-pick${k === (draft.pick === 'g' ? draft.gk : draft.wk) ? ' on' : ''}" data-act="kind-${k}" style="--job:${ITEM_LOOKS[k].color}" title="${ITEM_TITLES[k]}" aria-label="${ITEM_TITLES[k]}"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[k].icon}</span></button>`).join('')}</div>`
+        : '';
+      rows.push(
+        `<div class="trade-form"><div class="trade-sides">${thing('w', draft.wk, draft.wn, 'Беру')}<span class="trade-arrow" aria-hidden="true">${ARROW_ICON}</span>${thing('g', draft.gk, draft.gn, 'Даю')}</div>${grid}` +
+          `<div class="trade-times"><strong>Скільки разів</strong>${this.stepper('left', draft.left, DEALS_MOST, 'Скільки разів')}</div>` +
+          `<div class="place-actions"><button type="button" class="button primary place-action" data-act="offer-save">${draft.id ? 'Зберегти' : 'Виставити'}</button><button type="button" class="button secondary place-action" data-act="offer-cancel">Скасувати</button></div></div>`,
+      );
+    } else if (offers.length < MAX_OFFERS) rows.push('<button type="button" class="button secondary place-action" data-act="offer-new">Додати обмін</button>');
+    // What is on its way: agreed already, and waiting for the buyers' carriers.
+    for (const d of this.game.deals.get(hall.key)?.values() ?? []) {
+      if (d.store !== id || !d.a) continue;
+      const by = this.game.halls.get(d.hall);
+      rows.push(this.dealRow(d, by ? (this.game.countryOf(by)?.name ?? '') : '', false));
+    }
+    return rows;
+  }
+
+  /** How a deal goes: what is brought and taken, of how much. */
+  private dealRow(d: Deal, who: string, mine: boolean): string {
+    const text = d.a === null ? 'Домовляємось…' : `Принесено ${d.p} з ${d.a * d.wn}, забрано ${d.t} з ${d.a * d.gn}`;
+    const off = mine && d.a !== null && Math.ceil(d.p / d.wn) < Math.min(d.a, d.n);
+    return (
+      `<div class="trade-row deal">${this.thingChip(d.wk, (d.a ?? d.n) * d.wn)}<span class="trade-arrow" aria-hidden="true">${ARROW_ICON}</span>${this.thingChip(d.gk, (d.a ?? d.n) * d.gn)}` +
+      `${off ? `<span class="trade-buttons"><button type="button" class="button secondary" data-act="deal-off-${d.id}">Скасувати</button></span>` : ''}` +
+      `<small class="trade-note">${who ? `${who}: ` : ''}${text}</small></div>`
+    );
+  }
+
+  /** Another country's trade warehouse: its offers, each to be taken up so many times, and the player's deals there. */
+  private foreignOffers(hall: Hall, id: number, offers: readonly Offer[], town: Town | null): string[] {
+    const me = this.game.myHall;
+    const rows: string[] = [];
+    if (!offers.length) rows.push('<div class="trade-empty">Тут ще нічого не міняють.</div>');
+    const way = me ? this.wayToTrade(me, hall, id) : null;
+    const have = this.haveOf();
+    for (const o of offers) {
+      const most = dealsLeft(o, town?.goodsIn(id, o.gk) ?? 0);
+      const n = Math.max(1, Math.min(most, this.placeShown?.count?.get(o.id) ?? 1));
+      const can = me && way?.stands.length && most > 0;
+      const note = most <= 0 ? 'Товару зараз немає' : can ? `Віддасте ${itemsText(o.wk, n * o.wn)}, отримаєте ${itemsText(o.gk, n * o.gn)}. У вас ${have(o.wk)}.` : '';
+      rows.push(
+        `<div class="trade-row${most > 0 ? '' : ' off'}">${this.thingChip(o.wk, o.wn)}<span class="trade-arrow" aria-label="на">${ARROW_ICON}</span>${this.thingChip(o.gk, o.gn)}<b class="trade-left" title="Скільки сділок можна зробити">×${most}</b>` +
+          `${can ? `<span class="trade-buttons">${this.stepper(`buy:${o.id}`, n, most, 'Скільки разів')}<button type="button" class="button primary" data-act="buy-${o.id}">Купити</button></span>` : ''}` +
+          `${note ? `<small class="trade-note${can && have(o.wk) < o.wn ? ' short' : ''}">${note}</small>` : ''}</div>`,
+      );
+    }
+    if (me && offers.length && !way?.stands.length) rows.push('<div class="trade-empty">Ваші люди сюди не дійдуть: задалеко, або шлях перегороджує вода чи гори.</div>');
+    else if (me && offers.length && !(this.sim.peek(me.key)?.carriers ?? 0)) rows.push('<div class="trade-empty">Купують транспортувальники, а їх у вас немає: дайте людям роботу «Транспортування» в ратуші.</div>');
+    for (const d of this.game.deals.get(hall.key)?.values() ?? []) if (d.uid === this.game.user?.uid && d.store === id && d.a !== 0 && d.n && !settled(d)) rows.push(this.dealRow(d, '', true));
+    return rows;
+  }
+
+  /** A button of a trade warehouse's window; false when the button is not about trade. */
+  private tradeAction(hall: Hall, id: number, act: string): boolean {
+    const shown = this.placeShown;
+    if (!shown) return false;
+    const mine = hall.uid === this.game.user?.uid;
+    const offers = this.game.tradeOf(hall)?.get(id) ?? [];
+    const save = (list: readonly Offer[] | null) => this.game.setTrade(hall, id, list).then(() => this.showPlace(), (error) => this.tradeFailed(error));
+    const [verb, arg = '', way = ''] = act.split('-');
+    if (verb === 'num') this.setTradeNumber(arg, this.tradeNumber(arg) + (way === 'more' ? 1 : -1), Infinity);
+    else if (verb === 'buy') {
+      const offer = offers.find((o) => o.id === arg);
+      const most = offer ? dealsLeft(offer, this.sim.peek(hall.key)?.goodsIn(id, offer.gk) ?? 0) : 0;
+      const n = Math.min(most, this.tradeNumber(`buy:${arg}`));
+      if (offer && n > 0)
+        this.game.buy(hall, id, offer, n).then(
+          () => {
+            shown.count?.delete(arg);
+            const short = this.haveOf()(offer.wk) < offer.wn;
+            this.toast(short ? `Домовляємось. Бракує оплати: транспортувальники підуть, щойно у вас буде ${itemsText(offer.wk, offer.wn)}.` : 'Домовляємось: транспортувальники понесуть оплату й заберуть товар.', short, 5000);
+            this.showPlace();
+          },
+          (error) => this.tradeFailed(error),
+        );
+    } else if (verb === 'deal') {
+      const deal = this.game.deals.get(hall.key)?.get(act.slice(9));
+      if (deal) this.game.callOff(deal).then(() => this.showPlace(), (error) => this.tradeFailed(error));
+    } else if (!mine) return false;
+    else if (verb === 'trade') {
+      shown.offer = undefined;
+      save(arg === 'on' ? [] : null);
+    } else if (act === 'offer-new') shown.offer = this.newOffer(hall);
+    else if (act === 'offer-cancel') shown.offer = undefined;
+    else if (act === 'offer-save') {
+      const draft = shown.offer;
+      if (!draft) return true;
+      const { pick: _, ...o } = draft;
+      const old = offers.find((x) => x.id === o.id);
+      // Other terms make it another offer: who agreed to the old ones keeps them.
+      const same = old && old.gk === o.gk && old.gn === o.gn && old.wk === o.wk && old.wn === o.wn;
+      const next = same ? o : { ...o, id: Math.floor(Math.random() * 36 ** 6).toString(36) };
+      shown.offer = undefined;
+      save(old ? offers.map((x) => (x.id === o.id ? next : x)) : [...offers, next].slice(0, MAX_OFFERS));
+    } else if (verb === 'offer' && arg === 'edit') {
+      const o = offers.find((x) => x.id === way);
+      if (o) shown.offer = { ...o, left: Math.max(1, o.left), pick: null };
+    } else if (verb === 'offer' && arg === 'drop') save(offers.filter((x) => x.id !== way));
+    else if (verb === 'pick' && shown.offer) shown.offer.pick = shown.offer.pick === arg ? null : (arg as 'g' | 'w');
+    else if (verb === 'kind' && shown.offer?.pick) {
+      const o = shown.offer;
+      const [here, there] = o.pick === 'g' ? (['gk', 'wk'] as const) : (['wk', 'gk'] as const);
+      // The same thing on both sides makes no exchange: they change places.
+      if (o[there] === Number(arg)) o[there] = o[here];
+      o[here] = Number(arg);
+      o.pick = null;
+    } else return false;
+    this.showPlace();
+    return true;
+  }
+
+  /** The numbers set in a trade warehouse's window: of the offer being put together ('g', 'w', 'left'), or how many times one is to be taken up ('buy:<its id>'). */
+  private tradeNumber(what: string): number {
+    const shown = this.placeShown;
+    if (what.startsWith('buy:')) return shown?.count?.get(what.slice(4)) ?? 1;
+    const o = shown?.offer;
+    return !o ? 1 : what === 'g' ? o.gn : what === 'w' ? o.wn : o.left;
+  }
+  private setTradeNumber(what: string, n: number, most: number): void {
+    const shown = this.placeShown;
+    if (!shown) return;
+    if (what.startsWith('buy:')) {
+      (shown.count ??= new Map()).set(what.slice(4), Math.max(1, Math.min(most, n)));
+      return;
+    }
+    const o = shown.offer;
+    if (!o) return;
+    if (what === 'left') o.left = Math.max(1, Math.min(DEALS_MOST, n));
+    else o[what === 'g' ? 'gn' : 'wn'] = Math.max(1, Math.min(OFFER_MOST, n));
+  }
+  private tradeTyped(input: HTMLInputElement): void {
+    this.setTradeNumber(input.dataset.num ?? '', Number.parseInt(input.value, 10) || 1, Number(input.dataset.most) || 1);
+    input.blur();
+    this.showPlace();
   }
 
   /**
@@ -4303,6 +4731,7 @@ export class GameUi {
       this.showPlace();
       return;
     }
+    if (this.tradeAction(hall, id, act)) return;
     if (hall.uid !== this.game.user?.uid) return;
     if (act === 'raze' || act === 'raze-no') {
       if (this.placeShown) this.placeShown.raze = act === 'raze';
@@ -5324,7 +5753,9 @@ export class GameUi {
       text =
         this.storeTarget && hall
           ? `Розширення складу (${this.storeSize(hall, this.storeTarget)} ${cellsWord(this.storeSize(hall, this.storeTarget))}): проведіть від його краю по вільній рівній землі. Почніть на складі, щоб стерти.`
-          : 'Новий склад: проведіть по вільній рівній землі. Почніть на складі, щоб стерти.';
+          : this.storeTrade
+            ? 'Новий склад торгівлі: проведіть по вільній рівній землі, тоді вкажіть, що на що міняєте.'
+            : 'Новий склад: проведіть по вільній рівній землі. Почніть на складі, щоб стерти.';
     } else if (this.zoneMode === SOW_MODE) {
       text = this.sowPotato
         ? `Посадити картоплю: проведіть по обробленому полю ферми. Робітники посадять до ${PLANTS} картоплин на грядку, вона достигне за ${growText()}. Число на грядці: скільки картоплі вона дасть. Почніть на засадженому, щоб скасувати.`
@@ -5609,7 +6040,7 @@ export class GameUi {
         stores.push(
           `<button type="button" class="post" data-anchor="${cells[0]}" style="--job:${STORE_COLOR}">` +
             `<span class="job-icon" aria-hidden="true">${STORE_ICON}</span>` +
-            `<span class="post-name">Склад${list.length > 1 ? ` ${k + 1}` : ''}<small>${kinds.length ? kinds.join(', ') : 'порожній'}</small></span><span></span>` +
+            `<span class="post-name">${this.game.tradeOf(hall)?.has(id) ? 'Склад торгівлі' : 'Склад'}${list.length > 1 ? ` ${k + 1}` : ''}<small>${kinds.length ? kinds.join(', ') : 'порожній'}</small></span><span></span>` +
             `<span class="post-count" aria-label="Зайнято ${n} з ${use.cells * STORE_STACK}">${n}/${use.cells * STORE_STACK}</span></button>`,
         );
       });
@@ -6339,6 +6770,10 @@ export class GameUi {
       }
       const downKind = src.kind === 'farm' ? 'mill' : src.kind === 'mill' ? 'bakery' : null;
       const storeId = i >= 0 ? ids[i] : 0;
+      if (storeId > 0 && this.game.tradeOf(hall)?.has(storeId)) {
+        this.toast('До складу торгівлі не прив\'язують: на ньому лише те, що ви продаєте.', true);
+        return;
+      }
       if (storeId > 0) {
         const cur = outBindsOf(pick.anchor, binds);
         const had = cur.includes(storeId);

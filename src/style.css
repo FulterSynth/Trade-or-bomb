@@ -3201,3 +3201,171 @@ button.plan-period:focus-visible {
   text-align: center;
   font-size: 18px;
 }
+
+/* Trade warehouses: what is given for what, and how many times over (see trade.ts). */
+.store-chip .material-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.store-chip {
+  padding-right: 14px;
+}
+
+.trade-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: var(--ui-chip);
+}
+
+.trade-row.off .trade-thing,
+.trade-row.off .trade-left {
+  opacity: 0.5;
+}
+
+.trade-thing {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trade-arrow {
+  display: inline-grid;
+  color: #c4732a;
+}
+
+.trade-left {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #3f8f4f;
+  color: #ffffff;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trade-row.off .trade-left {
+  background: #8d8478;
+}
+
+.trade-buttons,
+.trade-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trade-buttons {
+  margin-left: auto;
+}
+
+.trade-buttons > .button {
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+.trade-step .plan-max {
+  width: 44px;
+}
+
+.trade-note {
+  flex-basis: 100%;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.trade-note.short {
+  color: #c8412c;
+}
+
+.trade-empty {
+  color: var(--ui-muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.trade-form {
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--ui-chip);
+}
+
+.trade-sides {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.trade-side {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.trade-side strong,
+.trade-times strong {
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.trade-kind {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 10px 6px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ui-solid);
+  box-shadow: inset 0 0 0 1px var(--ui-border);
+  color: var(--ui-text);
+  font: 800 13px/1.15 'Nunito', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.trade-kind[aria-expanded='true'],
+.trade-pick.on {
+  box-shadow: inset 0 0 0 2px var(--job);
+}
+
+.trade-kinds {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  gap: 6px;
+}
+
+.trade-pick {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--ui-solid);
+  cursor: pointer;
+}
+
+.trade-kind:focus-visible,
+.trade-pick:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}
+
+.trade-times {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

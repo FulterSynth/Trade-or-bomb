@@ -159,6 +159,7 @@ import { besideFeeder, feedersOf, gatePoint, middleOf, type Pasture, pastureOf, 
 import { builtStoreys } from './storeys';
 import { type CellChange, isDoomed, keyOfSite, planSites, siteChanges, type SiteKind, type SitePlan, woodOfLogs } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachOf, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
+import { goodsFor, type Offer, owed, owing, type TownDeal } from './trade';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND, THING_RADIUS } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
@@ -303,7 +304,7 @@ export const HALL = -1;
 /** Not inside any building. */
 const NOWHERE = -2;
 /** What people do standing at their work (they move about a little while at it). */
-const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'salvage', 'steal', 'plant', 'setTree', 'dig', 'catch', 'fellWay', 'buildWay']);
+const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'salvage', 'steal', 'trade', 'plant', 'setTree', 'dig', 'catch', 'fellWay', 'buildWay']);
 /** Work left for the night as far along as it is: whoever comes back to it carries on. */
 const LEFT_AT_NIGHT = new Set(['build', 'chop', 'mine', 'fellWay', 'buildWay', 'tend']);
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
@@ -536,6 +537,7 @@ type Then =
   | { kind: 'gather'; cell: number }
   | { kind: 'salvage'; cell: number }
   | { kind: 'steal'; cell: number }
+  | { kind: 'trade' }
   | { kind: 'plant'; cell: number }
   | { kind: 'setTree'; cell: number }
   | { kind: 'dig'; cell: number }
@@ -571,6 +573,7 @@ type Doing =
   | { kind: 'gather'; cell: number; until: number }
   | { kind: 'salvage'; cell: number; until: number }
   | { kind: 'steal'; cell: number; until: number }
+  | { kind: 'trade'; until: number }
   | { kind: 'plant'; cell: number; until: number }
   | { kind: 'setTree'; cell: number; until: number }
   | { kind: 'dig'; cell: number; until: number }
@@ -635,8 +638,10 @@ interface Person {
   more: number;
   lead: number;
   pen: number;
-  /** What a farm's worker carries (or fetches) a sheaf, straw or grain for: the thresher, the animals or the beds; '' for none of these. */
-  aim: '' | 'thresh' | 'feed' | 'sow' | 'lure';
+  /** What a farm's worker carries (or fetches) a sheaf, straw or grain for: the thresher, the animals or the beds; '' for none of these. 'pay': a carrier's payment for a deal. */
+  aim: '' | 'thresh' | 'feed' | 'sow' | 'lure' | 'pay';
+  /** The deal with another country a carrier is off for (see trade.ts), '' for none. */
+  deal: string;
   /** What the player wants done with an animal that they are seeing to (see animals.ts). */
   order: AnimalOrder | null;
   /** The wild animal they are after. */
@@ -726,6 +731,10 @@ export interface TownData {
    * too), and how many things the robbed country has set out there for them.
    */
   raid?: { cell: number; waiting: number } | null;
+  /** The warehouses kept for trade and what each offers (see trade.ts), by their number. Kept the same object while nothing about them changes. */
+  trade?: ReadonlyMap<number, readonly Offer[]> | null;
+  /** What was agreed with other countries that the country's carriers are to pay for and fetch. Kept the same array while nothing about it changes. */
+  deals?: readonly TownDeal[] | null;
   /** Whether the server keeps ruins (see ruins.ts): a country left with nobody falls then, instead of getting four settlers. */
   ruins?: boolean;
   /** Whether people sleep at night (see daytime.ts). */
@@ -778,6 +787,8 @@ export interface TownHooks {
   onLoot?: (ruinKey: string, items: Items) => void;
   /** A thief of the player's picked up one of the things set out for them on the cell they rob (see raids.ts): its kind, or 0 when none is left. */
   onSteal?: () => number;
+  /** A carrier was at another country's trade warehouse: how much was paid for that deal and taken by now, all told. */
+  onDeal?: (id: string, paid: number, taken: number) => void;
   /** Builders put one more storey on the home at `anchor` (`by` 1), or took its top one off (-1; see storeys.ts). */
   onStorey?: (anchor: number, by: 1 | -1) => void;
   /** Builders built the oven on cell `k` of the bakery at `anchor` (`built`), or took it apart (see ovens.ts). */
@@ -950,6 +961,11 @@ export class Town {
   private raidCell = -1;
   private raidWaiting = 0;
   private raidSeen: TownData['raid'] = undefined;
+  /** What the country's carriers are to pay for and fetch from others (see TownData.deals), as it stands here; until when each is left alone (it could not be reached); and the ways there, kept till everyone out on them is back. */
+  private deals = new Map<string, TownDeal>();
+  private dealsSeen: TownData['deals'] = undefined;
+  private readonly dealSkip = new Map<string, number>();
+  private readonly dealWays = new Map<string, TownDeal['way']>();
   /** Sown beds someone is on the way to sow another seed in, by who. */
   private plantings = new Map<number, number>();
   private cropsTaken: Crops | null | undefined = undefined;
@@ -1117,6 +1133,46 @@ export class Town {
     return kind;
   }
 
+  /** How many things of `kind` lie in one of the trade warehouses for those who buy. */
+  goodsIn(store: number, kind: number): number {
+    return this.stock.inStore(store, kind);
+  }
+
+  /** Goods of a deal leave a trade warehouse: all `n` of them, or none and false when there are not as many (or this browser does not run the country). */
+  giveOut(store: number, kind: number, n: number): boolean {
+    if (!this.caught || this.stock.inStore(store, kind) < n) return false;
+    for (let i = 0; i < ZONE_CELLS && n > 0; i++) {
+      if (this.stock.ground[i] !== STORE_GROUND || this.stock.storeId[i] !== store) continue;
+      while (n > 0 && this.stock.free(i, kind) > 0 && this.stock.take(i, kind)) {
+        n--;
+        this.moved(i);
+      }
+    }
+    return true;
+  }
+
+  /** What was paid, or what a buyer did not come for, is put in a trade warehouse; beside it when that is full. How many of the `n` found a place. */
+  takeIn(store: number, kind: number, n: number): number {
+    if (!this.caught) return 0;
+    let done = 0;
+    let [x, y] = this.ground.door.out;
+    for (let i = 0; i < ZONE_CELLS && done < n; i++) {
+      if (this.stock.ground[i] !== STORE_GROUND || this.stock.storeId[i] !== store) continue;
+      [x, y] = middle(i);
+      while (done < n && this.stock.count(i) + this.stock.incoming[i] < this.stock.cap(i) && this.stock.put(i, kind)) {
+        done++;
+        this.moved(i);
+      }
+    }
+    while (done < n) {
+      const to = this.stock.dropNear(x, y, kind, this.blockFn);
+      if (to < 0 || !this.stock.put(to, kind)) break;
+      done++;
+      this.moved(to);
+    }
+    return done;
+  }
+
   /** What lies round the hall now, to store. */
   itemsNow(): Items {
     return this.stock.items.slice();
@@ -1158,6 +1214,8 @@ export class Town {
       }
       this.raidWaiting = cell >= 0 ? (data.raid?.waiting ?? 0) : 0;
     }
+    const tradeMoved = (data.trade ?? null) !== (before.trade ?? null);
+    if (tradeMoved) this.stock.trade = new Map([...(data.trade ?? [])].map(([id, offers]) => [id, goodsFor(offers)]));
     if (data.gather !== this.marksSeen) {
       this.marksSeen = data.gather;
       const doomed = this.doomedKey();
@@ -1178,8 +1236,9 @@ export class Town {
     }
     if (data.roads !== this.roadsSeen) {
       this.roadsSeen = data.roads;
-      this.takeShared(data.roads ?? null);
+      this.takeShared();
     }
+    this.takeDeals();
     const land = landVersion !== this.landVersion || (data.land ?? null) !== (before.land ?? null);
     // A door moved along its wall: people go in elsewhere and the cell kept clear before it changes, as when the zones change.
     const doorsMoved = data.stores !== this.storesSeen && !sameDoors(this.storesSeen?.doors, data.stores?.doors);
@@ -1190,7 +1249,7 @@ export class Town {
     // And the ovens of a bakery.
     const ovensChanged = data.stores !== this.storesSeen && !sameDoors(this.storesSeen?.ovens, data.stores?.ovens);
     const zonesChanged = data.zones !== before.zones || land || doorsMoved || tiesMoved || storeysChanged || ovensChanged;
-    if (zonesChanged || data.stores !== this.storesSeen) {
+    if (zonesChanged || tradeMoved || data.stores !== this.storesSeen) {
       this.storesSeen = data.stores;
       const stores = data.stores ?? NO_STORES;
       placeDoors(layoutOf(data.zones).buildings, stores.doors);
@@ -1316,7 +1375,7 @@ export class Town {
     const inner = this.ground.cost;
     const shared = this.shared;
     // Another country's road on an older neighbour's land within the territory: walked as road.
-    for (const w of INSIDE_CELLS) cost[w] = shared[w] && !inner[WAY_TO_ZONE[w]] ? COST_ROAD : inner[WAY_TO_ZONE[w]];
+    for (const w of INSIDE_CELLS) cost[w] = shared[w] && !inner[WAY_TO_ZONE[w]] ? (shared[w] === 1 ? COST_ROAD : COST_OUT) : inner[WAY_TO_ZONE[w]];
     // On a raid, thieves cross the territory's land an older neighbour holds, where it is open flat land.
     const land = this.data.land;
     if (this.raidCell >= 0 && land) {
@@ -1349,15 +1408,26 @@ export class Town {
     const end = WAY_CELLS + this.farAt.length;
     for (let w = WAY_CELLS; w < end; w++) cost[w] = this.outForeign[w] ? 0 : road(this.ways[w]);
     // Other countries' built road, in their land or past it: walked as road.
-    for (const w of BEYOND_CELLS) if (shared[w]) cost[w] = COST_ROAD;
-    for (const w of CORNER_CELLS) if (shared[w]) cost[w] = COST_ROAD;
-    for (let w = WAY_CELLS; w < end; w++) if (shared[w]) cost[w] = COST_ROAD;
+    // And the ways to where they trade (see takeShared), where there is no road.
+    const share = (w: number) => {
+      if (shared[w] === 1) cost[w] = COST_ROAD;
+      else if (shared[w] && !cost[w]) cost[w] = COST_OUT;
+    };
+    for (const w of BEYOND_CELLS) share(w);
+    for (const w of CORNER_CELLS) share(w);
+    for (let w = WAY_CELLS; w < end; w++) share(w);
   }
 
-  /** Other countries' built road as it is now (see TownData.roads): by cell past the border, made where needed; walks are planned again on it. */
-  private takeShared(roads: TownData['roads']): void {
+  /** Other countries' built road as it is now (see TownData.roads): by cell past the border, made where needed (1); and the ways to the warehouses its people trade at (2). Walks are planned again on it. */
+  private takeShared(): void {
     this.shared.fill(0);
-    for (const [col, row] of roads ?? []) {
+    for (const { cells } of this.dealWays.values()) this.share(cells, 2);
+    this.share(this.data.roads ?? [], 1);
+    this.walkStale = true;
+    this.version++;
+  }
+  private share(cells: readonly (readonly [number, number])[], as: number): void {
+    for (const [col, row] of cells) {
       const dc = wrapDx(col - this.hall.col);
       const dr = row - this.hall.row;
       // Within the territory only on land that is not the country's.
@@ -1367,10 +1437,31 @@ export class Town {
       }
       // The node first (it may grow the arrays), then the mark into the array as it is now.
       const w = this.wayNode(dc, dr);
-      this.shared[w] = 1;
+      this.shared[w] = as;
     }
-    this.walkStale = true;
-    this.version++;
+  }
+
+  /** What was agreed with other countries as the database has it now: what was paid and taken here meanwhile stands. */
+  private takeDeals(): void {
+    let moved = false;
+    if (this.data.deals !== this.dealsSeen) {
+      this.dealsSeen = this.data.deals;
+      const now = new Map<string, TownDeal>();
+      for (const d of this.data.deals ?? []) {
+        const old = this.deals.get(d.id);
+        now.set(d.id, { ...d, p: Math.max(d.p, old?.p ?? 0), t: Math.max(d.t, old?.t ?? 0) });
+        if (this.dealWays.get(d.id) === d.way) continue;
+        this.dealWays.set(d.id, d.way);
+        moved = true;
+      }
+      this.deals = now;
+    }
+    // Ways nobody needs any more go once everyone is back.
+    if (this.dealWays.size > this.deals.size && !this.people.some((p) => p.x * p.x + p.y * p.y > TERRITORY_R2)) {
+      for (const id of [...this.dealWays.keys()]) if (!this.deals.has(id)) this.dealWays.delete(id);
+      moved = true;
+    }
+    if (moved) this.takeShared();
   }
 
   /** Road past the border as the database has it now: taken up, unless it is what this browser has already. */
@@ -2782,7 +2873,18 @@ export class Town {
       night: this.awayNight(),
       herds: this.awayHerds(),
       plans: this.awayPlans(),
+      trade: this.awayTrade(),
+      deals: this.awayDeals(),
     };
+  }
+
+  /** What the trade warehouses are to have, and what was agreed with other countries, for the time away reckoning. */
+  private awayTrade(): Away['trade'] {
+    return this.stock.trade.size ? [...this.stock.trade].map(([id, kinds]) => [id, [...kinds]]) : undefined;
+  }
+  private awayDeals(): Away['deals'] {
+    const out = [...this.deals.values()].filter((d) => d.way.stands.length && (owing(d) || owed(d)));
+    return out.length ? out.map(({ way, ...d }) => ({ ...d, length: way.length })) : undefined;
   }
 
   /** The animals, for the time away reckoning (undefined while there are none to look after). */
@@ -2894,6 +2996,8 @@ export class Town {
         night: this.awayNight(),
         herds: this.awayHerds(),
         plans: this.awayPlans(),
+        trade: this.awayTrade(),
+        deals: this.awayDeals(),
       },
       seconds,
     );
@@ -2985,6 +3089,11 @@ export class Town {
       }
       after.wayChunks = chunks;
       this.planWays();
+    }
+    for (const { id, p, t } of after.deals ?? []) {
+      // Stored with the rest of the catching up.
+      const d = this.deals.get(id);
+      if (d) [d.p, d.t] = [Math.max(d.p, p), Math.max(d.t, t)];
     }
     this.stock.items = after.items;
     // What the player picked to sow while the time away was being worked out stands.
@@ -3772,6 +3881,7 @@ export class Town {
       src: -1,
       beast: 0,
       aim: '',
+      deal: '',
       order: null,
       chase: null,
       more: 0,
@@ -4000,6 +4110,9 @@ export class Town {
         if (d.cell !== this.raidCell) this.think(p);
         else if (this.clock >= d.until) this.steal(p);
         break;
+      case 'trade':
+        if (this.clock >= d.until) this.trade(p);
+        break;
       case 'salvage':
         if (this.salvages.get(d.cell) !== p.id || lootOn(this.loot, d.cell) <= 0) {
           if (this.salvages.get(d.cell) === p.id) this.salvages.delete(d.cell);
@@ -4165,6 +4278,113 @@ export class Town {
       p.load = kind;
     }
     this.think(p);
+  }
+
+  /**
+   * A carrier off for what was agreed with another country (see trade.ts):
+   * to fetch what is paid for already, or with payment from home, once there
+   * is enough of it for one more deal. False when there is nothing to do.
+   */
+  private tradeWork(p: Person): boolean {
+    if (!this.owner || !this.deals.size) return false;
+    for (const d of this.deals.values()) {
+      if (!d.way.stands.length || (this.dealSkip.get(d.id) ?? 0) > this.clock) continue;
+      let paying = 0;
+      let fetching = 0;
+      for (const q of this.people) {
+        if (q === p || q.deal !== d.id) continue;
+        if (q.aim === 'pay') paying += q.load ? q.more + 1 : 1;
+        else fetching += carryOf(q.beast);
+      }
+      if (owed(d) > fetching) {
+        if (this.goTrade(p, d)) return true;
+        continue;
+      }
+      if (owing(d) <= paying) continue;
+      const short = d.wn - ((d.p + paying) % d.wn);
+      if (this.stock.freeCount(d.wk) < short) continue;
+      const from = this.stock.freeNear(p.x, p.y, d.wk, (i) => this.skipping(i));
+      if (from < 0 || !this.claimFor(p, from, d.wk)) continue;
+      p.aim = 'pay';
+      p.deal = d.id;
+      if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
+      p.aim = '';
+      p.deal = '';
+      this.release(p);
+      this.skipCells.set(from, this.clock + SKIP_SECONDS);
+    }
+    return false;
+  }
+
+  /** How much more payment for a deal a carrier can take along, with what they have and others bring. */
+  private payRoom(p: Person): number {
+    const d = this.deals.get(p.deal);
+    if (!d) return 0;
+    let paying = p.more + 1;
+    for (const q of this.people) if (q !== p && q.deal === d.id && q.aim === 'pay') paying += q.load ? q.more + 1 : 1;
+    return owing(d) - paying;
+  }
+
+  /** Sets a carrier walking to the warehouse a deal was made at; false (and it is left alone for a while) when there is no way. */
+  private goTrade(p: Person, d: TownDeal): boolean {
+    const { stands } = d.way;
+    const [col, row] = stands[p.id % stands.length];
+    const w = this.wayNode(wrapDx(col - this.hall.col), row - this.hall.row);
+    p.deal = d.id;
+    if (this.goWay(p, w, jitter(this.wayMid(w), this.rand, 0.4), { kind: 'trade' })) return true;
+    p.deal = '';
+    this.dealSkip.set(d.id, this.clock + SKIP_SECONDS);
+    return false;
+  }
+
+  /** With the payment in hand, off to where it is due; false when it is not any more (they take it back home then). */
+  private payWith(p: Person): boolean {
+    const d = this.deals.get(p.deal);
+    return !!d && p.load === d.wk && owing(d) > 0 && this.goTrade(p, d);
+  }
+
+  /** A carrier at another country's warehouse hands over what they brought, and takes what is paid for by now. */
+  private trade(p: Person): void {
+    const d = this.deals.get(p.deal);
+    if (d && this.owner) {
+      let gave = 0;
+      if (p.aim === 'pay' && p.load === d.wk) {
+        gave = Math.min(p.more + 1, owing(d));
+        d.p += gave;
+        if (gave > p.more) {
+          p.load = 0;
+          p.more = 0;
+          p.src = -1;
+        } else p.more -= gave;
+      }
+      const took = p.load ? 0 : Math.min(carryOf(p.beast), owed(d));
+      if (took) {
+        d.t += took;
+        p.load = d.gk;
+        p.more = took - 1;
+        p.src = -1;
+      }
+      if (gave || took) this.hooks.onDeal?.(d.id, d.p, d.t);
+      p.loops++;
+    }
+    p.aim = '';
+    p.deal = '';
+    this.think(p);
+  }
+
+  /**
+   * A carrier with nothing lying about to fetch sees to the country's trade
+   * warehouses: brings there what they offer, and takes what was paid there
+   * to the other warehouses (see Stock.restock).
+   */
+  private restock(p: Person): boolean {
+    const job = this.stock.restock(p.x, p.y, this.blockFn, (i) => this.skipping(i));
+    if (!job || !this.claimFor(p, job.from, job.kind)) return false;
+    this.holdFor(p, job.to, job.kind);
+    if (this.goNextTo(p, job.from, { kind: 'pickup', cell: job.from })) return true;
+    this.release(p);
+    this.skipCells.set(job.from, this.clock + SKIP_SECONDS);
+    return false;
   }
 
   /** Someone picked up a thing lying in the player's ruins: gone from there at once (stored by the owner's browser), and they carry it off to put it down in their country. */
@@ -4717,6 +4937,10 @@ export class Town {
         if (then.cell === this.raidCell) p.doing = { kind: 'steal', cell: then.cell, until: this.clock + PICK_UP };
         else this.think(p);
         break;
+      case 'trade':
+        p.speed = 0;
+        p.doing = { kind: 'trade', until: this.clock + PICK_UP };
+        break;
       case 'salvage':
         p.speed = 0;
         if (lootOn(this.loot, then.cell) > 0 && this.salvages.get(then.cell) === p.id) p.doing = { kind: 'salvage', cell: then.cell, until: this.clock + PICK_UP };
@@ -4780,7 +5004,7 @@ export class Town {
             p.src = cell;
           }
           if (p.beast && p.job === TRANSPORT) {
-            let room = this.storeRoom(p) - 1 - p.more;
+            let room = p.aim === 'pay' ? this.payRoom(p) : this.storeRoom(p) - 1 - p.more;
             while (room-- > 0 && p.more + 1 < carryOf(p.beast) && this.stock.free(cell, kind) > 0 && this.stock.take(cell, kind, p.x, p.y)) p.more++;
           }
           this.moved(cell);
@@ -5015,13 +5239,17 @@ export class Town {
       if (p.aim === 'feed' && (p.load === WHEAT || p.load === STRAW) && p.job === WORKERS && this.data.ready !== false && this.feedWith(p)) return;
       // Food for a wild one the player wants lured: off to it.
       if (p.aim === 'lure' && p.job === WORKERS && this.lureWith(p)) return;
+      // Payment for something another country sells: off with it (or back where it came from).
+      if (p.aim === 'pay' && this.payWith(p)) return;
+      p.deal = '';
       p.order = null;
       // A carrier's animal takes more of the same before they go home with it.
-      if (p.beast && p.job === TRANSPORT && this.haulMore(p)) return;
+      if (p.beast && p.job === TRANSPORT && p.aim !== 'pay' && this.haulMore(p)) return;
       this.deliver(p);
       return;
     }
     p.aim = '';
+    p.deal = '';
     p.order = null;
     // Places held for a plan that came to nothing are let go.
     this.unclaimFor(p);
@@ -5062,7 +5290,8 @@ export class Town {
           this.rest(p, 4 + this.rand() * 4);
           return;
         }
-        if (this.stealWork(p) || this.haul(p)) return;
+        // Every other one sees to the trade warehouses before what lies about.
+        if (this.stealWork(p) || this.tradeWork(p) || (p.id % 2 ? this.restock(p) || this.haul(p) : this.haul(p) || this.restock(p))) return;
         // Nothing to carry: a rest, or a look around.
         if (r < 0.4) this.rest(p, 4 + this.rand() * 4);
         else this.stroll(p, 3);
@@ -7142,6 +7371,8 @@ export interface SimHooks {
   /** Something was picked up in the ruins of a country that died out, by the people of a hall (see salvage.ts): what lies there now. */
   loot?: (hallKey: string, ruinKey: string, items: Items) => void;
   steal?: (hallKey: string) => number;
+  /** A carrier of a hall's country paid for a deal or took goods of it: how much of either by now. */
+  deal?: (hallKey: string, id: string, paid: number, taken: number) => void;
 }
 
 /** Every country's town, made the first time it is needed. */
@@ -7194,6 +7425,7 @@ export class Sim {
           onGather: (marks) => hooks.gather?.(hall.key, marks),
           onLoot: (ruinKey, items) => hooks.loot?.(hall.key, ruinKey, items),
           onSteal: () => hooks.steal?.(hall.key) ?? 0,
+          onDeal: (id, paid, taken) => hooks.deal?.(hall.key, id, paid, taken),
           onStorey: (anchor, by) => hooks.storey?.(hall.key, anchor, by),
           onOven: (anchor, k, built) => hooks.oven?.(hall.key, anchor, k, built),
         },

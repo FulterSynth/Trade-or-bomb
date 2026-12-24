@@ -95,6 +95,12 @@ export class Stock {
    * is whole cells.
    */
   mixing = false;
+  /**
+   * The warehouses kept for trade (see trade.ts): what each is to have of
+   * each kind of thing for its offers. It takes nothing else, and what is in
+   * it for them is left alone by the country's own people.
+   */
+  trade: ReadonlyMap<number, ReadonlyMap<number, number>> = new Map();
   /** What each warehouse holds, worked out when first needed after a change. */
   private use: Map<number, StoreUse> | null = null;
 
@@ -438,7 +444,8 @@ export class Stock {
     this.inputBinds.clear();
     this.inputBuildings.clear();
     if (!binds.size) return;
-    const there = new Set(ids);
+    // A warehouse kept for trade is tied to nothing.
+    const there = new Set([...ids].filter((id) => !this.trade.has(id)));
     const byAnchor = new Map<number, Building>();
     for (const b of buildings) if (!b.planned) byAnchor.set(b.anchor, b);
     for (const b of buildings) {
@@ -566,6 +573,83 @@ export class Stock {
     if (!isWorkplace(b.kind) || b.planned) return null;
     const set = this.outBinds.get(b.anchor);
     return set?.size ? set : null;
+  }
+
+  /** Whether cell `i` belongs to a warehouse kept for trade. */
+  trades(i: number): boolean {
+    return this.trade.size > 0 && this.ground[i] === STORE_GROUND && this.trade.has(this.storeId[i]);
+  }
+
+  /** Whether what `want` asks for is kept on cell `i` for those who come to buy. */
+  private onSale(i: number, want: number): boolean {
+    if (!this.trades(i)) return false;
+    for (const kind of this.trade.get(this.storeId[i])!.keys()) if (accepts(want, kind) && this.amount(i, kind) > 0) return true;
+    return false;
+  }
+
+  /** How many more things of `kind` a trade warehouse is to have, counting those on their way there: what its offers give, each kind up to its share of the room. */
+  private lacks(id: number, kind: number): number {
+    const kinds = this.trade.get(id);
+    const goal = kinds?.get(kind);
+    if (!kinds || !goal) return 0;
+    const use = this.storeUse(id);
+    return Math.max(0, Math.min(goal, Math.floor((use.cells * STORE_STACK) / kinds.size)) - (use.places[kind] ?? 0));
+  }
+
+  /**
+   * What a carrier can do for the trade warehouses with nothing else to
+   * carry: bring there from the other warehouses what the offers give, or take
+   * from there what is not for sale (what was paid) to the other warehouses.
+   * The nearest to (x, y); null when there is nothing.
+   */
+  restock(x: number, y: number, trees: (i: number) => number, skip: (i: number) => boolean = () => false): { from: number; to: number; kind: number } | null {
+    if (!this.trade.size) return null;
+    const short: [number, number][] = [];
+    const over = new Map<number, Set<number>>();
+    for (const [id, kinds] of this.trade) {
+      for (const kind of kinds.keys()) if (this.lacks(id, kind) > 0) short.push([id, kind]);
+      const { count } = this.storeUse(id);
+      let out: Set<number> | undefined;
+      count.forEach((n, kind) => {
+        if (n && !kinds.has(kind)) (out ??= new Set()).add(kind);
+      });
+      if (out) over.set(id, out);
+    }
+    if (!short.length && !over.size) return null;
+    let best: { from: number; to: number; kind: number } | null = null;
+    let bestD = Infinity;
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (!this.counts[i] || this.ground[i] !== STORE_GROUND || skip(i)) continue;
+      const [mx, my] = middle(i);
+      const d = Math.hypot(mx - x, my - y);
+      if (d >= bestD) continue;
+      const id = this.storeId[i];
+      const mine = this.trade.has(id);
+      for (const kind of this.kindsAt(i)) {
+        if (this.free(i, kind) <= 0) continue;
+        let to = -1;
+        if (mine) {
+          if (over.get(id)?.has(kind)) to = this.nearest(mx, my, kind, trees, (j) => this.ground[j] === STORE_GROUND && !this.trades(j) && this.admits(j, null) && !skip(j), 1.2);
+        } else {
+          for (const [there, k] of short) {
+            if (k === kind) to = this.nearest(mx, my, kind, trees, (j) => this.ground[j] === STORE_GROUND && this.storeId[j] === there && !skip(j), 1.2);
+            if (to >= 0) break;
+          }
+        }
+        if (to < 0) continue;
+        best = { from: i, to, kind };
+        bestD = d;
+        break;
+      }
+    }
+    return best;
+  }
+
+  /** Things of `kind` in a warehouse that nobody is on the way to take. */
+  inStore(id: number, kind: number): number {
+    let n = 0;
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.counts[i] && this.ground[i] === STORE_GROUND && this.storeId[i] === id) n += this.free(i, kind);
+    return n;
   }
 
   /** What a warehouse holds now (counting what is on its way there). */
@@ -709,6 +793,10 @@ export class Stock {
   /** How many more things of `kind` a cell takes, counting those on their way there; none where `trees` stand. A building site's cell takes only its own thing. */
   room(i: number, kind: number, trees: number): number {
     if (!this.ground[i] || trees > 0) return 0;
+    if (this.trades(i)) {
+      const most = Math.min(this.cap(i) - this.counts[i] - this.incoming[i], this.lacks(this.storeId[i], kind));
+      return most > 0 && (this.shares(i) || this.onlyOf(i, kind)) ? most : 0;
+    }
     const has = this.counts[i];
     const left = this.cap(i) - has - this.incoming[i];
     if (this.shares(i)) return left > 0 ? Math.min(left, this.moreOf(this.storeId[i], kind)) : 0;
@@ -961,12 +1049,12 @@ export class Stock {
     this.use = null;
   }
 
-  /** The cell with a thing of `kind` (or any log, for WOOD; any sapling, for SAPLING) nobody has come for, anywhere (warehouses too, not building sites), nearest (x, y); -1 when there is none. */
-  freeNear(x: number, y: number, kind: number, skip: (i: number) => boolean = () => false): number {
+  /** The cell with a thing of `kind` (or any log, for WOOD; any sapling, for SAPLING) nobody has come for, anywhere (warehouses too, not building sites; nor, without `sale`, what a trade warehouse keeps for those who buy), nearest (x, y); -1 when there is none. */
+  freeNear(x: number, y: number, kind: number, skip: (i: number) => boolean = () => false, sale = false): number {
     let best = -1;
     let bestD = Infinity;
     for (let i = 0; i < ZONE_CELLS; i++) {
-      if (!this.counts[i] || this.ground[i] === SITE_GROUND || this.free(i, kind) <= 0 || skip(i)) continue;
+      if (!this.counts[i] || this.ground[i] === SITE_GROUND || this.free(i, kind) <= 0 || skip(i) || (!sale && this.onSale(i, kind))) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - x, my - y);
       if (d < bestD) {
@@ -977,12 +1065,12 @@ export class Stock {
     return best;
   }
 
-  /** The food (a loaf of bread or a fish, see FOODS) nearest (x, y) that nobody has come for, outside building sites: its cell and kind, or null. */
-  foodNear(x: number, y: number): { cell: number; kind: number } | null {
+  /** The food (a loaf of bread or a fish, see FOODS) nearest (x, y) that nobody has come for, outside building sites: its cell and kind, or null. What is kept for trade is eaten only when there is no other (rather than starve). */
+  foodNear(x: number, y: number, sale = false): { cell: number; kind: number } | null {
     let best: { cell: number; kind: number } | null = null;
     let bestD = Infinity;
     for (const kind of FOODS) {
-      const cell = this.freeNear(x, y, kind);
+      const cell = this.freeNear(x, y, kind, undefined, sale);
       if (cell < 0) continue;
       const [mx, my] = middle(cell);
       const d = Math.hypot(mx - x, my - y);
@@ -991,13 +1079,13 @@ export class Stock {
         best = { cell, kind };
       }
     }
-    return best;
+    return best ?? (this.trade.size && !sale ? this.foodNear(x, y, true) : null);
   }
 
-  /** Things of `kind` (or logs of any wood, for WOOD) lying anywhere but on building sites that nobody has come for. */
+  /** Things of `kind` (or logs of any wood, for WOOD) lying anywhere but on building sites, or in a trade warehouse for those who buy, that nobody has come for. */
   freeCount(kind: number, skip: (i: number) => boolean = () => false): number {
     let n = 0;
-    for (let i = 0; i < ZONE_CELLS; i++) if (this.counts[i] && this.ground[i] !== SITE_GROUND && !skip(i)) n += this.free(i, kind);
+    for (let i = 0; i < ZONE_CELLS; i++) if (this.counts[i] && this.ground[i] !== SITE_GROUND && !skip(i) && !this.onSale(i, kind)) n += this.free(i, kind);
     return n;
   }
 
