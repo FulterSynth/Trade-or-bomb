@@ -274,8 +274,8 @@ export interface Scene {
   ghost: { col: number; row: number; w: number; h: number; valid: boolean; door?: number; doorPos?: number; limits?: { side: number; at: number }[] } | null;
   /** Where fields may go while they are being marked: a rectangle of cells shown dashed. */
   reach: CellRect | null;
-  /** What is known of what lies under the ground (see underground.ts), while a survey or a mine is being placed: each cell's kind (0 water; `bad`: no place for a mine), and the circles surveyed, to be, or being picked, by their middle and how far round it they reach. */
-  under?: { cells: { col: number; row: number; kind: number; bad: boolean }[]; circles: { col: number; row: number; r: number; state: 'done' | 'plan' | 'pick' | 'bad' }[] } | null;
+  /** What is known of what lies under the ground (see underground.ts), while a survey or a mine is being placed: each cell's kind (0 water; `bad`: no place for a mine), and the squares surveyed, to be, or being picked, by their middle cell and how many cells round it they reach. */
+  under?: { cells: { col: number; row: number; kind: number; bad: boolean }[]; squares: { col: number; row: number; r: number; state: 'done' | 'plan' | 'pick' | 'bad' }[] } | null;
   /** How much wheat the land there would give, per cell, while fields are marked or sown: sheaves a cell, and fertility (1: ordinary). */
   fertility?: { col: number; row: number; sheaves: number; value: number }[] | null;
   /** Where a building works: its cells, its colour, and the building itself; with `links`: a line from it to each patch of its cells (a farm to its fields). */
@@ -3157,17 +3157,18 @@ export class MapRenderer {
     ctx.setLineDash([]);
   }
 
-  /** What lies under the ground where it is known, and the circles surveyed (thin), to be surveyed (dashed) and being picked. */
+  /** What lies under the ground where it is known, and the squares surveyed (thin), to be surveyed (dashed) and being picked. */
   private drawUnder(under: NonNullable<Scene['under']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
     const { ctx } = this;
     const signs = under.cells.map((c) => ({ x: near(c.col) + zoom / 2, y: Y(c.row) + zoom / 2, kind: c.kind, bad: c.bad })).filter((s) => s.x > -zoom && s.y > -zoom && s.x < this.vw + zoom && s.y < this.vh + zoom);
     drawGroundSigns(ctx, signs, zoom, scale);
-    for (const c of under.circles) {
-      const x = near(c.col) + zoom / 2;
-      const y = Y(c.row) + zoom / 2;
+    for (const c of under.squares) {
+      const x = near(c.col) - c.r * zoom;
+      const y = Y(c.row) - c.r * zoom;
+      const side = (2 * c.r + 1) * zoom;
       const color = c.state === 'bad' ? '#df4549' : '#3d4753';
       ctx.beginPath();
-      ctx.arc(x, y, (c.r + 0.5) * zoom, 0, 2 * Math.PI);
+      roundRect(ctx, x, y, side, side, Math.min(0.2 * zoom, 8 * scale));
       if (c.state === 'pick' || c.state === 'bad') {
         ctx.fillStyle = c.state === 'bad' ? 'rgba(223, 69, 73, 0.16)' : 'rgba(61, 71, 83, 0.16)';
         ctx.fill();
@@ -3183,9 +3184,10 @@ export class MapRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
       if (c.state === 'done') continue;
-      // Where they drill.
+      // The cell where they drill.
+      const spot = Math.max(8 * scale, 0.4 * zoom);
       ctx.beginPath();
-      ctx.arc(x, y, Math.max(4 * scale, 0.16 * zoom), 0, 2 * Math.PI);
+      roundRect(ctx, x + (side - spot) / 2, y + (side - spot) / 2, spot, spot, 0.2 * spot);
       ctx.fillStyle = color;
       ctx.fill();
       ctx.lineWidth = 2 * scale;

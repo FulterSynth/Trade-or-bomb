@@ -16,7 +16,7 @@ import { noise, wrapCol } from './trees';
 // is kept as the ovens are (stores/<uid>/<hall>/v/a<anchor>, see ovens.ts).
 //
 // The player finds out with a survey: someone drills in the middle of a
-// circle, and what lies under all of it is known from then on (kept in
+// square, and what lies under all of it is known from then on (kept in
 // stores/<uid>/<hall>/x/a<cell>, by the cell of the middle).
 
 /** How far round its middle a survey tells what lies below, in cells. */
@@ -87,5 +87,5 @@ export function digNext(under: readonly number[], open: (kind: number) => boolea
 /** The share of a mine's cells with water under them (0–1): how likely each block dug there lets it in. */
 export const wetShare = (under: readonly number[]): number => (under.length ? under.filter((kind) => kind === WATER).length / under.length : 0);
 
-/** Whether a survey round cell (col, row) tells what lies under one `dc`, `dr` cells from it. */
-export const surveyed = (dc: number, dr: number): boolean => dc * dc + dr * dr <= (SURVEY_RADIUS + 0.5) ** 2;
+/** Whether a survey round cell (col, row) tells what lies under one `dc`, `dr` cells from it: a square of cells, as everything on the map. */
+export const surveyed = (dc: number, dr: number): boolean => Math.max(Math.abs(dc), Math.abs(dr)) <= SURVEY_RADIUS;

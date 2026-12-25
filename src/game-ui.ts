@@ -3422,14 +3422,14 @@ export class GameUi {
     if (!hall) return null;
     const mine = this.zoneMode === MINE_MODE;
     const cells = [...this.knownGround(hall).values()].map((c) => ({ ...c, bad: mine && !c.kind }));
-    const circles: NonNullable<Scene['under']>['circles'] = [];
-    for (const [cell, done] of this.game.storesOf(hall)?.surveys ?? []) if (!mine || done) circles.push({ ...zoneCell(hall, cell), r: SURVEY_RADIUS, state: done ? 'done' : 'plan' });
+    const squares: NonNullable<Scene['under']>['squares'] = [];
+    for (const [cell, done] of this.game.storesOf(hall)?.surveys ?? []) if (!mine || done) squares.push({ ...zoneCell(hall, cell), r: SURVEY_RADIUS, state: done ? 'done' : 'plan' });
     const at = mine ? null : (this.surveyAt ?? hover);
     if (at) {
       const state = this.surveyState(at);
-      if (state !== 'plan') circles.push({ col: at.col, row: at.row, r: SURVEY_RADIUS, state: state === 'free' ? 'pick' : 'bad' });
+      if (state !== 'plan') squares.push({ col: at.col, row: at.row, r: SURVEY_RADIUS, state: state === 'free' ? 'pick' : 'bad' });
     }
-    return { cells, circles };
+    return { cells, squares };
   }
 
   /** Whether the ground can be surveyed round a cell (the one picked): 'free' it can, 'plan' it is to be already, 'done' it was, 'no' nobody can drill there. */
@@ -6366,10 +6366,10 @@ export class GameUi {
       const state = this.surveyState();
       warning = state === 'no';
       if (state === 'no') text = 'Тут не пробурити.\nПотрібна вільна рівна земля своєї країни.';
-      else if (state === 'plan') text = 'Тут розвідку вже позначено.\nКоли людина пробурить, у колі з’являться знаки.';
+      else if (state === 'plan') text = 'Тут розвідку вже позначено.\nКоли людина пробурить, у квадраті з’являться знаки.';
       else if (state === 'done') text = 'Тут уже розвідано. Оберіть інше місце.';
       else if (state) text = `Натисніть «Розвідати» або оберіть інше місце.\nВільна людина буритиме тут ${SURVEY_SECONDS / 60} хвилин, і стане видно, що під землею в усьому колі.`;
-      else text = 'Геологічна розвідка: натисніть, де бурити.\nСтане видно, що під землею в колі: камінь, вугілля, залізна руда чи вода.';
+      else text = 'Геологічна розвідка: натисніть, де бурити.\nСтане видно, що під землею у квадраті: камінь, вугілля, залізна руда чи вода.';
     } else if (this.zoneMode === LURE_MODE) {
       const a = this.animal;
       text = `Куди заманити ${a ? animalNames(a.species, a.kin).acc : 'тварину'}? Натисніть на підсвічене пасовище.`;
