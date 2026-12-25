@@ -1159,21 +1159,17 @@ body.zoning #map {
   background: var(--ui-error);
 }
 
-/* The country's log, on the right under the player: a line each, or folded into a button. */
+/* The country's log: its button on the right under the player, and the lines of its window. */
 
 .log {
   position: fixed;
   top: calc(max(16px, env(safe-area-inset-top)) + 58px);
   right: max(16px, env(safe-area-inset-right));
   z-index: 3;
-  display: grid;
-  justify-items: end;
-  gap: 6px;
   pointer-events: none;
 }
 
 .log[hidden],
-.log-list[hidden],
 .log-open b[hidden] {
   display: none;
 }
@@ -1181,7 +1177,6 @@ body.zoning #map {
 .log-list {
   display: grid;
   gap: 6px;
-  width: min(290px, calc(100vw - 32px));
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1197,15 +1192,20 @@ body.zoning #map {
   border-radius: 14px;
   background: var(--ui-bg);
   font-weight: 700;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
 
-.log-line.none {
-  display: block;
-  padding: 8px 12px;
+.log-day,
+.log-none {
   color: var(--ui-muted);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.log-day:not(:first-child) {
+  margin-top: 8px;
 }
 
 .log-line.bad {
@@ -1214,9 +1214,8 @@ body.zoning #map {
 }
 
 .log-line time {
-  align-self: start;
   color: var(--ui-muted);
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .log-open {
