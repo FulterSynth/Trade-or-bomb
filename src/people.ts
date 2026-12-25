@@ -15,7 +15,7 @@ import {
 } from './buildings';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
-import { type Alarm, garrisons, GUARD_NEAR, RUN, type Watch, withArmy } from './army';
+import { type Alarm, commanded, garrisons, GUARD_NEAR, type Muster, mustered, musterOf, RUN, type Watch, withArmy } from './army';
 import { encodeLive, framesAt, type LiveFrame, type LivePerson, LIVE_DELAY, LIVE_STALE } from './live';
 import {
   clearBed,
@@ -225,6 +225,7 @@ import {
   population,
   SOW_FIELD,
   BOSS,
+  COMMANDER,
   type JobCounts,
   STEWARD,
   TRANSPORT,
@@ -414,7 +415,7 @@ const RESUME_SLACK_MS = 10_000;
 export interface Walker {
   x: number;
   y: number;
-  job: Job | typeof BOSS;
+  job: Job | typeof BOSS | typeof COMMANDER;
   /** What they carry (a kind of thing, 0 nothing). */
   load: number;
   /** Building, working a field or felling a tree. */
@@ -994,6 +995,11 @@ export class Town {
   private homeward = -1;
   /** The soldiers each barracks wants, and the jobs with them among them (see army.ts). */
   private garrison: ReadonlyMap<number, number> = new Map();
+  /** The barracks with a commander, how many each took on, for how many thieves, and who the commanders are. */
+  private commanders: readonly number[] = [];
+  private recruits: ReadonlyMap<number, number> = new Map();
+  private readonly muster: Muster = { thieves: 0, since: null };
+  private readonly leaders = new Map<number, number>();
   private jobs: TownData['jobs'] = null;
   /** The barracks each soldier belongs to. */
   private readonly quarters = new Map<number, number>();
@@ -2330,7 +2336,7 @@ export class Town {
       w.health = healthAt(p.fed, p.wound, now);
       w.x = p.x + p.ox + p.cx;
       w.y = p.y + p.oy + p.cy;
-      w.job = this.isBoss(p) ? BOSS : p.job;
+      w.job = this.isBoss(p) ? BOSS : this.isCommander(p) ? COMMANDER : p.job;
       w.load = p.load;
       w.beast = p.beast;
       w.more = p.more;
@@ -3395,7 +3401,10 @@ export class Town {
     this.garrison = garrisons(this.layout, this.data.staff, this.doomedFn);
     this.jobs = withArmy(this.data.jobs, this.garrison);
     // Only the grown-ups take jobs.
-    const jobs = allJobCounts(this.census().adults, this.jobs);
+    const own = allJobCounts(this.census().adults, this.jobs);
+    this.commanders = commanded(this.layout, this.data.plans?.plans, this.doomedFn);
+    this.recruits = musterOf(own, this.garrison, this.commanders, this.data.alarms?.length ?? 0, this.muster, this.clock);
+    const jobs = mustered(own, this.recruits);
     this.reckon(nowMs);
     this.crew = this.crewNow(jobs);
     this.assign(this.crew?.jobs ?? jobs);
@@ -3995,6 +4004,21 @@ export class Town {
     return (who !== undefined && this.people.find((p) => p.id === who && p.job === ARMY)) || null;
   }
 
+  /** Soldiers the player's own wishes for the barracks make, those the commanders took on left out. */
+  private get ownSoldiers(): number {
+    return allJobCounts(this.census().adults, this.jobs)[ARMY];
+  }
+
+  /** Whether someone is the commander of their barracks. */
+  private isCommander(p: Person): boolean {
+    return p.job === ARMY && this.leaders.size > 0 && this.leaders.get(this.quarters.get(p.id) ?? -1) === p.id;
+  }
+
+  /** How many soldiers a barracks' commander took on; null where there is no commander. */
+  commanderAt(anchor: number): { hired: number } | null {
+    return this.commanders.includes(anchor) ? { hired: this.recruits.get(anchor) ?? 0 } : null;
+  }
+
   /** The cell a soldier is called to, or -1. */
   private calledTo(p: Person): number {
     if (p.job !== ARMY || !this.guards.size) return -1;
@@ -4006,8 +4030,17 @@ export class Town {
   private standGuard(): void {
     const soldiers = this.people.filter((p) => p.job === ARMY);
     this.quarters.clear();
+    this.leaders.clear();
     let k = 0;
-    for (const [anchor, n] of this.garrison) for (let j = 0; j < n && k < soldiers.length; j++) this.quarters.set(soldiers[k++].id, anchor);
+    const post = (anchor: number, n: number) => {
+      for (let j = 0; j < n && k < soldiers.length; j++, k++) {
+        this.quarters.set(soldiers[k].id, anchor);
+        // The oldest of a barracks with a commander is the one (people are kept in the order they were born).
+        if (this.commanders.includes(anchor) && !this.leaders.has(anchor)) this.leaders.set(anchor, soldiers[k].id);
+      }
+    };
+    for (const [anchor, n] of this.garrison) post(anchor, Math.min(n, this.ownSoldiers - k));
+    for (const [anchor, n] of this.recruits) post(anchor, n);
     const alarms = this.data.alarms ?? [];
     const called = new Set<number>();
     for (const [id, who] of this.guards) {
@@ -4207,7 +4240,7 @@ export class Town {
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, this.doomedFn))
       .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: staff?.get(b.anchor) ?? (b.worked ? 1 : 0), boss: this.hasBoss(b.anchor) }));
     const chores = jobs[STEWARD] ? this.chores : null;
-    if (!chores && !posts.some((post) => post.boss)) {
+    if (!chores && !this.recruits.size && !posts.some((post) => post.boss)) {
       this.hired.clear();
       this.idling.clear();
       return null;
@@ -4245,7 +4278,7 @@ export class Town {
     return { steward, seated: this.crew?.bosses.has(anchor) ?? false, hired: this.crew?.hired.get(anchor) ?? 0, missing: this.crew?.missing.get(anchor) ?? 0, goals: this.goals.get(anchor) ?? new Map() };
   }
 
-  /** People the bosses and the steward took on from those with no job, for each job. */
+  /** People the bosses, the steward and the commanders took on from those with no job, for each job. */
   get bossed(): number[] {
     const own = allJobCounts(this.census().adults, this.jobs);
     return own.map((n, job) => (this.crew && job !== UNEMPLOYED ? Math.max(0, this.crew.jobs[job] - n) : 0));

@@ -8,7 +8,7 @@ import { windowsOf, type WindowPlan } from './windows';
 import { Trees3D } from './trees3d';
 import { textureOf, skinned, markCurved, type Skin } from './textures3d';
 import { LOG, logWalls, stoneWalls } from './walls3d';
-import { BOSS, STEWARD } from './work';
+import { BOSS, COMMANDER, STEWARD } from './work';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // The world in 3D: buildings, trees, boulders and people stand on the flat
@@ -21,7 +21,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 /** How tall one storey is, in cells. */
 export const STOREY_H = 0.36;
 
-const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9', '#b02a30', '#8a5a3c'];
+const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9', '#b02a30', '#8a5a3c', '#b02a30'];
 /** Walls, roofs and doors of each look of home (colours as in art.ts). */
 const HOME_LOOKS: Record<number, { wall: string; roof: string; door: string; roofKind: RoofKind; glass: string } & Skins> = {
   1: { wall: '#e9d8b4', roof: '#d9a957', door: '#4a3020', roofKind: 'hip', glass: '#3d4f5e', walls: 'plaster', top: 'thatch' },
@@ -1102,7 +1102,7 @@ export class World3D {
       this.bodies.setMatrixAt(k, this.matrix);
       this.color.set(JOB_COLORS[p.job] ?? JOB_COLORS[0]).lerp(white, p.pale);
       this.bodies.setColorAt(k, this.color);
-      if (p.job === BOSS) {
+      if (p.job === BOSS || p.job === COMMANDER) {
         this.matrix.compose(this.at, leaning, this.scale);
         this.bossHalves.setMatrixAt(bosses, this.matrix);
         this.color.set(JOB_COLORS[STEWARD]).lerp(white, p.pale);

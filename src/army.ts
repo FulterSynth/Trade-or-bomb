@@ -3,9 +3,18 @@
 // raids (see raids in people.ts and game-ui.ts): one of them runs to each
 // robbed cell, nothing more is given away while they are at it, and once
 // the thieves come they are driven off.
+//
+// A commander (командир) is one of the soldiers of a barracks, its oldest, as
+// a boss is of a working building's workers (see market.ts), and is kept the
+// same way, in the building's plan. They take on people with no job by
+// themselves: enough for a soldier to each thief, whom they let go again some
+// time after the last thief is gone. Where the player wants no soldiers at
+// all, somebody they took on is the commander.
 
+import { KEEP_HIRED } from './market';
+import type { Plan } from './plans';
 import { isDoomed } from './sites';
-import type { Jobs } from './work';
+import { ARMY, type JobCounts, type Jobs, UNEMPLOYED } from './work';
 import type { Layout } from './zones';
 
 /** How near a robbed cell (cells) its guard stands, and how near it thieves must come to be driven off. */
@@ -38,6 +47,65 @@ export function withArmy(jobs: Partial<Jobs> | null, posts: ReadonlyMap<number, 
   let army = 0;
   for (const n of posts.values()) army += n;
   return army ? { ...jobs, army } : jobs;
+}
+
+/** The barracks with a commander, those marked to pull down left out. */
+export function commanded(layout: Layout, plans: ReadonlyMap<number, Plan> | null | undefined, doomed: ((i: number) => boolean) | null): number[] {
+  if (!plans?.size) return [];
+  return layout.buildings.filter((b) => b.kind === 'barracks' && !b.planned && plans.get(b.anchor)?.boss && !isDoomed(b, doomed)).map((b) => b.anchor);
+}
+
+/** How many thieves the commanders keep soldiers for, and since when (seconds) there have been fewer. */
+export interface Muster {
+  thieves: number;
+  since: number | null;
+}
+
+/**
+ * How many people with no job the commanders take on, by barracks. `jobs` as
+ * the player shared them out, `posts` the soldiers the player wants in each
+ * barracks, in the order they are filled; `kept` goes from one time to the next.
+ */
+export function musterOf(jobs: Readonly<JobCounts>, posts: ReadonlyMap<number, number>, commanders: readonly number[], thieves: number, kept: Muster, t: number): Map<number, number> {
+  const out = new Map<number, number>();
+  if (!commanders.length || thieves >= kept.thieves) {
+    kept.thieves = commanders.length ? thieves : 0;
+    kept.since = null;
+  } else if (kept.since === null) kept.since = t;
+  else if (t - kept.since >= KEEP_HIRED) {
+    kept.thieves = thieves;
+    kept.since = null;
+  }
+  let free = jobs[UNEMPLOYED];
+  const take = (anchor: number) => {
+    free--;
+    out.set(anchor, (out.get(anchor) ?? 0) + 1);
+  };
+  // A commander first in each barracks where the player has nobody.
+  let left = jobs[ARMY];
+  const manned = new Set<number>();
+  for (const [anchor, n] of posts) {
+    if (left > 0) manned.add(anchor);
+    left -= n;
+  }
+  let soldiers = jobs[ARMY];
+  for (const anchor of commanders) {
+    if (manned.has(anchor) || free <= 0) continue;
+    take(anchor);
+    soldiers++;
+  }
+  for (let k = 0; commanders.length && free > 0 && soldiers < kept.thieves; k++, soldiers++) take(commanders[k % commanders.length]);
+  return out;
+}
+
+/** The jobs with those the commanders took on among the soldiers. */
+export function mustered(jobs: Readonly<JobCounts>, hired: ReadonlyMap<number, number>): JobCounts {
+  const out: JobCounts = [...jobs];
+  for (const n of hired.values()) {
+    out[UNEMPLOYED] -= n;
+    out[ARMY] += n;
+  }
+  return out;
 }
 
 /** What a guard makes of a raid: nobody is there to stop it, someone runs there, or they stand by the cell. */

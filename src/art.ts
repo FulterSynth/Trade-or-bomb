@@ -1,4 +1,4 @@
-import { BOSS, STEWARD } from './work';
+import { BOSS, COMMANDER, STEWARD } from './work';
 import { drawFloors, EARTH, type FloorSpot } from './animal-art';
 import { drawOvens, type OvenSpot } from './oven-art';
 import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, TABLE_RADIUS, WALL_THICK, workBox } from './buildings';
@@ -3589,9 +3589,9 @@ function drawLinks(ctx: CanvasRenderingContext2D, cells: { x: number; y: number;
   }
 }
 
-/** Colours of people by job (unemployed, transport, building, workers, steward, army, and the boss of a working building: a worker, half of them in BOSS_COLOR); the town hall window uses the same. */
-export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9', '#b02a30', '#8a5a3c'] as const;
-/** The upper left half of a building's boss, over the brown of a worker. */
+/** Colours of people by job (unemployed, transport, building, workers, steward, army, the boss of a working building and the commander of a barracks: a worker and a soldier, half of them in BOSS_COLOR); the town hall window uses the same. */
+export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9', '#b02a30', '#8a5a3c', '#b02a30'] as const;
+/** The upper left half of a building's boss, over the brown of a worker, and of a commander, over a soldier's red. */
 const BOSS_COLOR = JOB_COLORS[STEWARD];
 
 /** A person on screen (device pixels), with what they are doing. */
@@ -3712,7 +3712,7 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     ctx.fill(dots);
   }
   for (const p of people) {
-    if (p.job !== BOSS) continue;
+    if (p.job !== BOSS && p.job !== COMMANDER) continue;
     const s = r * p.size;
     drawBossHalf(ctx, p.x, p.y - liftOf(p, s, time), s, p.pale);
   }
