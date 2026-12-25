@@ -23,7 +23,7 @@ export interface LogEntry {
 
 /** Entries kept, and for how long they are shown and stored (milliseconds). */
 export const LOG_KEPT = 30;
-export const LOG_SHOWN_MS = 24 * 3600_000;
+export const LOG_SHOWN_MS = 3 * 24 * 3600_000;
 
 /** An entry's name: when the raid began first, so that entries lie in order; one for each kind of thing a raid took. */
 export const entryId = (at: number, who: string, what: Happening, kind: number): string => `${Math.max(0, Math.floor(at)).toString(36).padStart(9, '0')}-${what}${kind.toString(36)}-${who}`;

@@ -2064,7 +2064,7 @@ export class Game {
           const all = Object.entries((snapshot.val() ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1));
           all.forEach(([id, raw], k) => {
             const entry = readEntry(id, raw);
-            if (!entry || k < all.length - LOG_KEPT || this.now() - entry.t > 3 * LOG_SHOWN_MS) old[id] = null;
+            if (!entry || k < all.length - LOG_KEPT || this.now() - entry.t > LOG_SHOWN_MS) old[id] = null;
             else list.push(entry);
           });
           this.log = list;

@@ -808,8 +808,16 @@ function keep(name: string, value: string): void {
   }
 }
 
-/** Lines of the country's log shown. */
-const LOG_LINES = 4;
+/** The day `t` was, as the log heads it. */
+function dayName(t: number, now: number): string {
+  const day = new Date(t).toDateString();
+  const today = new Date(now);
+  if (day === today.toDateString()) return 'Сьогодні';
+  today.setDate(today.getDate() - 1);
+  if (day === today.toDateString()) return 'Вчора';
+  return new Date(t).toLocaleDateString('uk', { day: 'numeric', month: 'long' });
+}
+
 /** What is being pulled down, as the question before it names it. */
 const RAZE_WHAT: Record<string, string> = { home: 'будинок', farm: 'ферму', sawmill: 'лісопилку', mill: 'млин', bakery: 'пекарню', port: 'рибацький пірс', barracks: 'казарму' };
 const BUILDING_LABELS: Record<string, string> = {
@@ -1326,11 +1334,16 @@ export class GameUi {
         }
       }
     }, 250);
-    this.logOpen.addEventListener('click', () => this.toggleLog(!this.logShown));
+    this.logOpen.addEventListener('click', () => {
+      this.setZoneMode(0);
+      this.openModal(this.logModal);
+      this.showLog();
+    });
+    byId('log-close').addEventListener('click', () => this.closeModal(this.logModal));
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
     byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
     this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
-    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal]) {
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal === this.hallModal) this.closeHall();
@@ -1363,7 +1376,7 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
@@ -1768,26 +1781,18 @@ export class GameUi {
   // The country's log (see events.ts)
 
   private readonly logBox = byId('log');
+  private readonly logModal = byId('log-window');
   private readonly logList = byId('log-list');
   private readonly logOpen = byId<HTMLButtonElement>('log-open');
-  private logShown = (stored('log-open') ?? (window.matchMedia('(max-width: 640px), (max-height: 500px)').matches ? '0' : '1')) === '1';
   private logSeen = Number(stored('log-seen')) || 0;
 
-  /** The log opens and folds at a tap on its button. */
-  private toggleLog(open: boolean): void {
-    this.logShown = open;
-    keep('log-open', open ? '1' : '0');
-    this.showLog();
-  }
-
-  /** The button of the log, on the right while the player has a country, with how many things are new; open, the last of them are under it, a line each. */
+  /** The button of the log, on the right while the player has a country, with how many things are new; its window lists them by day, the newest first. */
   private showLog(): void {
     const now = this.game.now();
     const list = this.game.myHall ? this.game.log.filter((e) => now - e.t < LOG_SHOWN_MS).sort((a, b) => b.t - a.t) : [];
     this.logBox.hidden = !this.game.myHall;
-    this.logList.hidden = !this.logShown;
-    this.logOpen.setAttribute('aria-expanded', String(this.logShown));
-    if (this.logShown && list.length && list[0].t > this.logSeen) {
+    const open = !this.logModal.hidden;
+    if (open && list.length && list[0].t > this.logSeen) {
       this.logSeen = list[0].t;
       keep('log-seen', String(this.logSeen));
     }
@@ -1795,31 +1800,36 @@ export class GameUi {
     const badge = this.logOpen.querySelector<HTMLElement>('b')!;
     badge.hidden = !fresh;
     badge.textContent = String(fresh);
-    const lines = list.slice(0, LOG_LINES).map((e) => ({
+    if (!open) return;
+    const lines = list.map((e) => ({
+      day: dayName(e.t, now),
       bad: e.what === STOLEN,
       icon: ITEM_LOOKS[e.kind] ?? ITEM_LOOKS[LOG],
       text: entryText(e, this.game.countries.get(e.who)?.nick ?? 'Хтось', ITEM_ACC[e.kind] ?? 'щось'),
       time: new Date(e.t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
     }));
-    const key = JSON.stringify(lines.map((l) => [l.text, l.time]));
+    const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.time]));
     if (this.logList.dataset.key === key) return;
     this.logList.dataset.key = key;
+    const note = (className: string, text: string): HTMLElement => {
+      const line = document.createElement('li');
+      line.className = className;
+      line.textContent = text;
+      return line;
+    };
     if (!lines.length) {
-      const none = document.createElement('li');
-      none.className = 'log-line none';
-      none.textContent = 'Поки ніхто нічого не крав.';
-      this.logList.replaceChildren(none);
+      this.logList.replaceChildren(note('log-none', 'Поки нічого не сталося.'));
       return;
     }
     this.logList.replaceChildren(
-      ...lines.map(({ bad, icon, text, time }) => {
+      ...lines.flatMap(({ day, bad, icon, text, time }, k) => {
         const line = document.createElement('li');
         line.className = `log-line${bad ? ' bad' : ''}`;
         line.style.setProperty('--job', icon.color);
         line.innerHTML = `<span class="job-icon" aria-hidden="true">${icon.icon}</span><span class="log-text"></span><time></time>`;
         line.querySelector('.log-text')!.textContent = text;
         line.querySelector('time')!.textContent = time;
-        return line;
+        return day === lines[k - 1]?.day ? [line] : [note('log-day', day), line];
       }),
     );
   }
@@ -2070,6 +2080,7 @@ export class GameUi {
     else if (!this.placeModal.hidden) this.closePlace();
     else if (!this.hallModal.hidden) this.closeHall();
     else if (!this.moodModal.hidden) this.closeModal(this.moodModal);
+    else if (!this.logModal.hidden) this.closeModal(this.logModal);
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
     else if (!this.sheet.hidden && !this.founding) this.closeSheet();
     else if (this.dragZone) {
@@ -6001,6 +6012,7 @@ export class GameUi {
       this.closeModal(this.buildModal);
       this.closeModal(this.wipeModal);
       this.closeModal(this.moodModal);
+      this.closeModal(this.logModal);
       this.closeHall();
     }
 
@@ -6059,6 +6071,7 @@ export class GameUi {
     if (mine === null) {
       this.closeModal(this.buildModal);
       this.closeModal(this.moodModal);
+      this.closeModal(this.logModal);
       this.setZoneMode(0);
     }
     if (this.hallShown) {
