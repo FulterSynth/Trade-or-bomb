@@ -103,7 +103,7 @@ import { type Gpu, packed, type Surface, type Tex, wipe } from './gpu';
 import { gpuBodies, gpuPeople, gpuPlants, gpuThings } from './gpu-art';
 import { drawNight, gpuNight, type Lamp, nightColor } from './night';
 import { around, Sprites } from './sprites';
-import { nearCol, TOWN_TILE, type TownLayer, type TownPainter, TownTiles } from './town-tiles';
+import { nearCol, type TownLayer, type TownPainter, TownTiles } from './town-tiles';
 import { TreeLayer, WOOD_SHADE, WOOD_TINTS } from './forest';
 import type { Cell } from './grid';
 import { LandMask } from './land';
@@ -345,6 +345,8 @@ const MAX_PIECES = 600;
 const ATLAS_ACROSS = 16;
 /** Time per frame for painting pictures; the rest wait for the next frame and show a coarser one meanwhile. */
 const BUDGET_MS = 6;
+/** And for working out the rounded edges on them (see gpuCorners). */
+const CORNERS_MS = 3;
 /** The coarsest sampling: one sample per this many cells along each side. */
 const MAX_STEP = 512;
 /** Mountains above this share of the height levels are white with snow. */
@@ -563,6 +565,8 @@ function townSums(hall: HallDraw, view: TownView): TownSums {
   }
   return { floor, roofs, ways };
 }
+
+const byKey = (a: HallDraw, b: HallDraw) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
 /** How far a building reaches past its north-west cell, and what is drawn past its cell, at most (cells): pictures show what is that near them. */
 const BUILDING_REACH = 5;
@@ -1102,12 +1106,19 @@ export class MapRenderer {
     const across = GRID_COLS / PIECE;
     const from = `${this.land.version}/${this.colorsKey}`;
     const round = zoom * 0.35;
+    const until = performance.now() + CORNERS_MS;
+    let waiting = false;
     for (let ty = Math.max(0, Math.floor((camera.y - halfH) / PIECE)); ty * PIECE < Math.min(GRID_ROWS, camera.y + halfH); ty++) {
       for (let tx = Math.floor((camera.x - halfW) / PIECE); tx * PIECE < camera.x + halfW; tx++) {
         const wrapped = ((tx % across) + across) % across;
         const piece = this.pieces.get(`1/${wrapped}/${ty}`);
         if (!piece) continue;
-        if (piece.corners?.from !== from) piece.corners = { from, list: this.edgeCorners(wrapped * PIECE, ty * PIECE, piece.w, piece.h) };
+        if (piece.corners?.from !== from) {
+          // Working them out is slow too: once out of time, the old ones (or none) will do until the next frame.
+          if (performance.now() > until) waiting = true;
+          else piece.corners = { from, list: this.edgeCorners(wrapped * PIECE, ty * PIECE, piece.w, piece.h) };
+        }
+        if (!piece.corners) continue;
         const shift = (tx - wrapped) * PIECE;
         for (const c of piece.corners.list) {
           const x = X(c.col + shift);
@@ -1117,6 +1128,7 @@ export class MapRenderer {
         }
       }
     }
+    if (waiting) this.later();
   }
 
   /**
@@ -1188,7 +1200,7 @@ export class MapRenderer {
       let any = false;
       if (layer === 'halls') {
         if (zoom < HALLS_MIN_ZOOM * this.scaleNow) return null;
-        for (const hall of this.roadHalls) {
+        for (const hall of [...this.roadHalls].sort(byKey)) {
           if (!reaches(hall, HALF + 1)) continue;
           any = true;
           deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, this.views.get(hall.key)?.door ?? this.doorOf(hall));
@@ -1196,7 +1208,8 @@ export class MapRenderer {
         return any ? deps : null;
       }
       const looks = (hall: HallDraw) => deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, hall.zones, hall.land, hall.ways, hall.looks, hall.storeys, hall.ovens, hall.ties, hall.doors);
-      for (const hall of this.roadHalls) {
+      // Always in the same order, whichever is nearest to the camera.
+      for (const hall of [...this.roadHalls].sort(byKey)) {
         const own = reaches(hall, RADIUS + 1 + DRAWN_PAST);
         if (!own && !(hall.ways?.size && reaches(hall, (hall.reach ?? 0) + 1 + DRAWN_PAST)) && !(layer === 'roofs' && hall.gather && reaches(hall, WAY_R + 1))) continue;
         any = true;
@@ -1207,8 +1220,7 @@ export class MapRenderer {
           // Homes go by the land under them, known in full once it has loaded.
           for (const dc of [-RADIUS, RADIUS]) for (const dr of [-RADIUS, RADIUS]) deps.push(this.land.isDetailed(hall.col + dc, Math.min(GRID_ROWS - 1, Math.max(0, hall.row + dr))));
         }
-        const sums = this.sums.get(hall.key);
-        if (sums) deps.push(this.sumOver(sums, layer, hall, nearCol(hall.col, mid), col0, row0, col1, row1));
+        deps.push(this.sums.has(hall.key));
       }
       if (layer === 'floor') {
         this.roadRuins.forEach((ruin, k) => {
@@ -1220,7 +1232,16 @@ export class MapRenderer {
       }
       return any ? deps : null;
     },
-    paint: (ctx, layer, zoom, left, top) => {
+    work: (layer, col0, row0, col1, row1) => {
+      let work = 0;
+      if (layer === 'halls') return work;
+      for (const hall of this.roadHalls) {
+        const sums = this.sums.get(hall.key);
+        if (sums) work = (work + Math.imul(hall.col | 1, this.sumOver(sums, layer, hall, nearCol(hall.col, (col0 + col1) / 2), col0, row0, col1, row1))) | 0;
+      }
+      return work;
+    },
+    paint: (ctx, layer, zoom, left, top, side) => {
       const { scene } = this;
       if (!scene) return;
       const scale = this.scaleNow;
@@ -1228,9 +1249,9 @@ export class MapRenderer {
       const margin = Math.ceil(2.5 * zoom + 12 * scale);
       const before = [this.ctx, this.vw, this.vh] as const;
       this.ctx = ctx;
-      this.vw = this.vh = TOWN_TILE + 2 * margin;
+      this.vw = this.vh = side + 2 * margin;
       ctx.translate(-margin, -margin);
-      const mid = (left + TOWN_TILE / 2) / zoom;
+      const mid = (left + side / 2) / zoom;
       const near = (col: number) => nearCol(col, mid) * zoom - left + margin;
       const Y = (row: number) => row * zoom - top + margin;
       const halls = this.roadHalls;
@@ -1578,12 +1599,16 @@ export class MapRenderer {
           if (!piece) {
             if (!this.standIn(step, tx, ty, start, X, Y, false)) {
               // Nothing to stand in (zooming out over land not seen yet): a coarser
-              // picture, which covers four of these for the price of one.
-              const s = step * 2;
-              const ptx = tx >> 1;
-              const pty = ty >> 1;
+              // picture, which covers four of these for the price of one, or
+              // sixteen where even those take too long.
+              const k = budget > -BUDGET_MS || step * 4 > MAX_STEP ? 1 : 2;
+              const s = step << k;
+              const ptx = tx >> k;
+              const pty = ty >> k;
+              const painted = performance.now();
               if (s > MAX_STEP) piece = this.paint(step, tx, ty, ...size(step, tx, ty));
               else if (!this.pieces.has(`${s}/${ptx}/${pty}`)) this.paint(s, ptx, pty, ...size(s, ptx, pty));
+              budget -= performance.now() - painted;
             }
           }
         }

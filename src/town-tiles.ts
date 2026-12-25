@@ -6,7 +6,8 @@ import { type Gpu, type Tex, wipe } from './gpu';
 // (zones, roads, beds, buildings, borders) is painted with the plain canvas,
 // by the same art as ever, into square pictures; those are kept on the chip
 // and laid on the map every frame, so that moving it costs next to nothing.
-// A picture is painted again only when something in it changed. While the map
+// A picture is painted again only when something in it changed, and while
+// work goes on just the part of it where that shows. While the map
 // zooms, pictures painted a little before are stretched, and once it rests
 // they are painted at just its size, so that it is as sharp as ever.
 
@@ -17,6 +18,9 @@ const LARGER = 1.25;
 const SMALLER = 1 / 1.6;
 /** Pictures kept beyond those on screen, and clear ones kept to paint on. */
 const SPARE = 16;
+/** Work going on in a town changes a picture a part at a time: parts along each side of it, and device pixels along each side of one. */
+const PARTS = 4;
+const PART = TOWN_TILE / PARTS;
 
 /** The layers of a town, one over the other: what lies on the ground; roofs and borders over the things lying about; and town halls. */
 export type TownLayer = 'floor' | 'roofs' | 'halls';
@@ -24,16 +28,21 @@ export const TOWN_LAYERS: readonly TownLayer[] = ['floor', 'roofs', 'halls'];
 
 /** Who paints the towns (see renderer.ts). */
 export interface TownPainter {
-  /** All that a layer over these cells is painted from, to tell when it changes; null where nothing of it is. */
+  /** All that a layer over these cells is painted from, but for `work`, to tell when it changes; null where nothing of it is. */
   deps(layer: TownLayer, zoom: number, col0: number, row0: number, col1: number, row1: number): unknown[] | null;
-  /** Paints a layer on a canvas TOWN_TILE pixels square whose corner is (left, top), in device pixels from the map's own corner at `zoom` of them a cell. */
-  paint(ctx: CanvasRenderingContext2D, layer: TownLayer, zoom: number, left: number, top: number): void;
+  /** What changes there by itself, little by little (beds growing, work under way), as one number. */
+  work(layer: TownLayer, col0: number, row0: number, col1: number, row1: number): number;
+  /** Paints a layer on a canvas `side` pixels square whose corner is (left, top), in device pixels from the map's own corner at `zoom` of them a cell. */
+  paint(ctx: CanvasRenderingContext2D, layer: TownLayer, zoom: number, left: number, top: number, side: number): void;
 }
 
 interface Tile {
   /** Null where nothing is. */
   picture: Tex | null;
   deps: unknown[] | null;
+  /** The work it was painted from: all over it, and by its parts, row by row. */
+  work: number;
+  parts: number[];
   used: number;
 }
 
@@ -57,7 +66,8 @@ export class TownTiles {
   private last: Sheet | null = null;
   private seen: Seen[] = [];
   private spare: Tex[] = [];
-  private easel: CanvasRenderingContext2D | null = null;
+  /** Canvases to paint on, by their side. */
+  private readonly easels = new Map<number, CanvasRenderingContext2D>();
   private frame = 0;
 
   constructor(
@@ -103,7 +113,7 @@ export class TownTiles {
     }
     seen.sort((a, b) => a.d - b.d);
     this.seen = seen;
-    const todo: { key: string; layer: TownLayer; tx: number; ty: number; deps: unknown[]; tile: Tile | undefined }[] = [];
+    const todo: { key: string; layer: TownLayer; tx: number; ty: number; deps: unknown[]; work: number; tile: Tile | undefined }[] = [];
     for (const { tx, ty } of seen) {
       for (const layer of TOWN_LAYERS) {
         const key = `${layer}/${tx}/${ty}`;
@@ -111,28 +121,33 @@ export class TownTiles {
         if (tile) tile.used = this.frame;
         const deps = this.painter.deps(layer, z, tx * n, ty * n, (tx + 1) * n, (ty + 1) * n);
         if (deps) {
-          if (!tile || !same(tile.deps, deps)) todo.push({ key, layer, tx, ty, deps, tile });
+          const work = this.painter.work(layer, tx * n, ty * n, (tx + 1) * n, (ty + 1) * n);
+          if (!tile || tile.work !== work || !same(tile.deps, deps)) todo.push({ key, layer, tx, ty, deps, work, tile });
         } else if (!tile || tile.picture) {
           if (tile?.picture) this.give(tile.picture);
-          sheet.tiles.set(key, { picture: null, deps: null, used: this.frame });
+          sheet.tiles.set(key, { picture: null, deps: null, work: 0, parts: [], used: this.frame });
         }
       }
     }
     // Those not there at all before those only out of date.
     todo.sort((a, b) => Number(a.tile !== undefined) - Number(b.tile !== undefined));
     let done = 0;
-    for (const { key, layer, tx, ty, deps, tile } of todo) {
+    for (const { key, layer, tx, ty, deps, work, tile } of todo) {
       if (done && performance.now() > until) break;
       done++;
+      const parts = this.partsOf(layer, tx, ty, n);
       const picture = tile?.picture ?? this.spare.pop() ?? this.gpu.texture(TOWN_TILE, TOWN_TILE);
-      this.easel ??= easel();
-      const ctx = this.easel;
-      ctx.save();
-      wipe(ctx, TOWN_TILE, TOWN_TILE);
-      this.painter.paint(ctx, layer, z, tx * TOWN_TILE, ty * TOWN_TILE);
-      ctx.restore();
-      this.gpu.put(picture, ctx.canvas, 0, 0, TOWN_TILE, TOWN_TILE);
-      sheet.tiles.set(key, { picture, deps, used: this.frame });
+      // Only work went on: just the square it shows in is painted again.
+      const { x, y, side } = tile?.picture && same(tile.deps, deps) ? squareOf(parts, tile.parts) : { x: 0, y: 0, side: TOWN_TILE };
+      if (side) {
+        const ctx = this.easelOf(side);
+        ctx.save();
+        wipe(ctx, side, side);
+        this.painter.paint(ctx, layer, z, tx * TOWN_TILE + x, ty * TOWN_TILE + y, side);
+        ctx.restore();
+        this.gpu.put(picture, ctx.canvas, x, y, side, side);
+      }
+      sheet.tiles.set(key, { picture, deps, work, parts, used: this.frame });
     }
     sheet.whole = todo.slice(done).every((t) => t.tile !== undefined);
     if (sheet.whole) {
@@ -141,6 +156,22 @@ export class TownTiles {
     }
     this.evict(sheet);
     return done < todo.length;
+  }
+
+  /** The work in each part of a picture (n cells wide), row by row. */
+  private partsOf(layer: TownLayer, tx: number, ty: number, n: number): number[] {
+    const m = n / PARTS;
+    return Array.from({ length: PARTS * PARTS }, (_, k) => {
+      const col = tx * n + (k % PARTS) * m;
+      const row = ty * n + Math.floor(k / PARTS) * m;
+      return this.painter.work(layer, col, row, col + m, row + m);
+    });
+  }
+
+  private easelOf(side: number): CanvasRenderingContext2D {
+    let ctx = this.easels.get(side);
+    if (!ctx) this.easels.set(side, (ctx = easel(side)));
+    return ctx;
   }
 
   /**
@@ -207,9 +238,23 @@ export class TownTiles {
   }
 }
 
-function easel(): CanvasRenderingContext2D {
+/** The square of a picture (one, two or all of its parts wide, in device pixels) with all the parts that changed; `side` 0 with none. */
+export function squareOf(now: readonly number[], before: readonly number[]): { x: number; y: number; side: number } {
+  let [x0, y0, x1, y1] = [PARTS, PARTS, -1, -1];
+  now.forEach((v, k) => {
+    if (v === before[k]) return;
+    const [x, y] = [k % PARTS, Math.floor(k / PARTS)];
+    [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
+  });
+  if (x1 < 0) return { x: 0, y: 0, side: 0 };
+  const wide = Math.max(x1 - x0, y1 - y0) + 1;
+  if (wide > 2) return { x: 0, y: 0, side: TOWN_TILE };
+  return { x: Math.min(x0, PARTS - wide) * PART, y: Math.min(y0, PARTS - wide) * PART, side: wide * PART };
+}
+
+function easel(side: number): CanvasRenderingContext2D {
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = TOWN_TILE;
+  canvas.width = canvas.height = side;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D is not available');
   return ctx;

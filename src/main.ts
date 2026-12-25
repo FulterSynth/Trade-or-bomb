@@ -11,6 +11,7 @@ import { GameUi, type MapView } from './game-ui';
 import { attachMapInput } from './input';
 import { type LandMask, loadLandMask } from './land';
 import { Overlay } from './overlay';
+import { Pace } from './pace';
 import { FINGER_NEAR, MapRenderer, type Palette, type Rgb, TAP_NEAR } from './renderer';
 import type { World3D } from './world3d';
 import { wrapDx } from './territory';
@@ -246,9 +247,9 @@ async function main(): Promise<void> {
     else wantMore = true;
   };
   let wantMore = false;
-  /** The frame asked for is only for people walking; when the last one was drawn. */
+  /** The frame asked for is only for people walking. */
   let peopleOnly = false;
-  let lastDraw = 0;
+  const pace = new Pace();
 
   // Render scale. When frames come slowly while the map moves, the map is
   // drawn with fewer pixels (weak phones keep up instead of stuttering);
@@ -257,14 +258,19 @@ async function main(): Promise<void> {
   let quality = 0;
   let slowFrames = 0;
   let smoothFrames = 0;
+  /** Smooth frames it takes to go up a step: more each time that turned out too much, so that it does not go up and down all the time (all is painted anew each time). */
+  let smoothNeeded = 300;
+  let raised = false;
   let prevFrameAt = 0;
   /** The camera moved since the last frame: only frames of a movement tell how fast drawing is. */
   let moving = false;
   let cssSize = { width: 1, height: 1, dpr: 1 };
+  /** Device pixels of the map per CSS pixel at a step of QUALITY: never blurrier than one, so that on an ordinary screen all steps are the same. */
+  const ratioAt = (step: number) => Math.max(Math.min(cssSize.dpr, 1), cssSize.dpr * QUALITY[step]);
   const applyPixelRatio = () => {
-    const { width, height, dpr } = cssSize;
-    painter.resize(width, height, Math.max(Math.min(dpr, 1), dpr * QUALITY[quality]));
-    world?.resize(width, height, Math.max(Math.min(dpr, 1), dpr * QUALITY[quality]));
+    const { width, height } = cssSize;
+    painter.resize(width, height, ratioAt(quality));
+    world?.resize(width, height, ratioAt(quality));
   };
   const measureFrame = (now: number) => {
     const ms = now - prevFrameAt;
@@ -275,10 +281,13 @@ async function main(): Promise<void> {
     if (!counts) return;
     slowFrames = ms > 26 ? slowFrames + 1 : Math.max(0, slowFrames - 2);
     smoothFrames = ms < 19 ? smoothFrames + 1 : 0;
-    if (slowFrames >= 24 && quality < QUALITY.length - 1) {
+    if (slowFrames >= 24 && quality < QUALITY.length - 1 && ratioAt(quality + 1) < ratioAt(quality)) {
       quality++;
-    } else if (smoothFrames >= 300 && quality > 0) {
+      if (raised) smoothNeeded = Math.min(30_000, smoothNeeded * 4);
+      raised = false;
+    } else if (smoothFrames >= smoothNeeded && quality > 0) {
       quality--;
+      raised = true;
     } else return;
     slowFrames = 0;
     smoothFrames = 0;
@@ -399,13 +408,14 @@ async function main(): Promise<void> {
 
   function frame(now: number): void {
     frameId = 0;
-    // Only people move: on screens faster than 60 Hz every other refresh is enough.
-    if (peopleOnly && now - lastDraw < 12) {
+    pace.tick(now);
+    // Only people move: on quick screens not every refresh is needed.
+    if (peopleOnly && pace.skips()) {
       frameId = requestAnimationFrame(frame);
       return;
     }
     peopleOnly = false;
-    lastDraw = now;
+    pace.drawn();
     inFrame = true;
     wantMore = false;
     measureFrame(now);
