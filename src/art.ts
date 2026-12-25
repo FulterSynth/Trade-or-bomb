@@ -3253,6 +3253,20 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
   });
 }
 
+/**
+ * A thing alone, as on the map, for an icon in the windows: its middle at
+ * (x, y) and `long` pixels from end to end. Sacks and saplings stand up,
+ * loaves, potatoes, meat and blocks lie level, and long things lie aslant,
+ * which leaves them the most room in a square.
+ */
+export function drawThingIcon(ctx: CanvasRenderingContext2D, kind: number, x: number, y: number, long: number): void {
+  const { upright, length } = PILE_FITS[lookIndex(kind)];
+  const stands = kind === FLOUR || kind === GRAIN || kind === SEED || isSapling(kind);
+  const level = kind === BREAD || kind === POTATO || kind === BAKED_POTATO || kind === MEAT || kind === BAKED_MEAT || isBlock(kind);
+  const aslant = kind === WHEAT ? (3 * Math.PI) / 4 : Math.sign(upright) * (Math.PI / 4);
+  drawThings(ctx, [{ kind, x, y, angle: stands ? upright : level ? 0 : aslant }], long / length, false);
+}
+
 /** How the one on top of a pile sits above the two below, by how wide they are across. */
 const PILE_LIFT = 0.85;
 
