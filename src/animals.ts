@@ -6,7 +6,7 @@ import { hash, unit, wrapCol } from './trees';
 import { ZONE_CELLS } from './zones';
 
 // Animals: two kinds for each land, one kept for meat and one that helps
-// carry. Wild ones live in small herds, the same for everyone and worked out
+// carry. Wild ones live in herds, the same for everyone and worked out
 // from where the land is, as trees are (nothing of them is stored but which
 // were caught lately). They keep together in their herd, sleep at night and
 // run from people; a muskox may turn on them. A farm's workers catch them,
@@ -53,6 +53,8 @@ export interface Species {
   wind: number;
   /** Bundles of straw or sheaves a grown one eats in an hour (a young one half that; twice as much out of its own land). */
   feed: number;
+  /** How many a wild herd of them has: from, to. */
+  herd: readonly [number, number];
   title: string;
   one: string;
   few: string;
@@ -63,15 +65,15 @@ export interface Species {
 
 /** Every kind of animal, by its number (0 is none). */
 export const SPECIES: readonly Species[] = [
-  { id: 0, land: -1, meat: 0, kill: 0, carry: 0, grow: 1, breed: 1, flee: 0, wind: 0, feed: 0, title: '', one: '', few: '', many: '', acc: '' },
-  { id: COW, land: GRASSLAND, meat: 6, kill: 6, carry: 0, grow: 8, breed: 4, flee: 0.9, wind: 3, feed: 0.3, title: 'Корова', one: 'корова', few: 'корови', many: 'корів', acc: 'корову' },
-  { id: HORSE, land: GRASSLAND, meat: 0, kill: 5, carry: 4, grow: 8, breed: 4, flee: 2.6, wind: 10, feed: 0.25, title: 'Кінь', one: 'кінь', few: 'коні', many: 'коней', acc: 'коня' },
-  { id: GOAT, land: DESERT, meat: 2, kill: 2, carry: 0, grow: 3, breed: 2, flee: 2.4, wind: 8, feed: 0.1, title: 'Коза', one: 'коза', few: 'кози', many: 'кіз', acc: 'козу' },
-  { id: CAMEL, land: DESERT, meat: 0, kill: 6, carry: 8, grow: 10, breed: 5, flee: 1.3, wind: 5, feed: 0.1, title: 'Верблюд', one: 'верблюд', few: 'верблюди', many: 'верблюдів', acc: 'верблюда' },
-  { id: MUSKOX, land: TUNDRA, meat: 9, kill: 9, carry: 0, grow: 12, breed: 6, flee: 0.5, wind: 2, feed: 0.25, title: 'Вівцебик', one: 'вівцебик', few: 'вівцебики', many: 'вівцебиків', acc: 'вівцебика' },
-  { id: REINDEER, land: TUNDRA, meat: 0, kill: 4, carry: 4, grow: 7, breed: 3.5, flee: 2.2, wind: 8, feed: 0.15, title: 'Північний олень', one: 'північний олень', few: 'північні олені', many: 'північних оленів', acc: 'північного оленя' },
-  { id: SHEEP, land: MOUNTAINS, meat: 4, kill: 4, carry: 0, grow: 6, breed: 3, flee: 1.5, wind: 5, feed: 0.18, title: 'Вівця', one: 'вівця', few: 'вівці', many: 'овець', acc: 'вівцю' },
-  { id: LLAMA, land: MOUNTAINS, meat: 0, kill: 3, carry: 3, grow: 6, breed: 3, flee: 1.4, wind: 5, feed: 0.12, title: 'Лама', one: 'лама', few: 'лами', many: 'лам', acc: 'ламу' },
+  { id: 0, land: -1, meat: 0, kill: 0, carry: 0, grow: 1, breed: 1, flee: 0, wind: 0, feed: 0, herd: [0, 0], title: '', one: '', few: '', many: '', acc: '' },
+  { id: COW, land: GRASSLAND, meat: 6, kill: 6, carry: 0, grow: 8, breed: 4, flee: 0.9, wind: 3, feed: 0.3, herd: [4, 10], title: 'Корова', one: 'корова', few: 'корови', many: 'корів', acc: 'корову' },
+  { id: HORSE, land: GRASSLAND, meat: 0, kill: 5, carry: 4, grow: 8, breed: 4, flee: 2.6, wind: 10, feed: 0.25, herd: [3, 8], title: 'Кінь', one: 'кінь', few: 'коні', many: 'коней', acc: 'коня' },
+  { id: GOAT, land: DESERT, meat: 2, kill: 2, carry: 0, grow: 3, breed: 2, flee: 2.4, wind: 8, feed: 0.1, herd: [4, 10], title: 'Коза', one: 'коза', few: 'кози', many: 'кіз', acc: 'козу' },
+  { id: CAMEL, land: DESERT, meat: 0, kill: 6, carry: 8, grow: 10, breed: 5, flee: 1.3, wind: 5, feed: 0.1, herd: [2, 6], title: 'Верблюд', one: 'верблюд', few: 'верблюди', many: 'верблюдів', acc: 'верблюда' },
+  { id: MUSKOX, land: TUNDRA, meat: 9, kill: 9, carry: 0, grow: 12, breed: 6, flee: 0.5, wind: 2, feed: 0.25, herd: [4, 10], title: 'Вівцебик', one: 'вівцебик', few: 'вівцебики', many: 'вівцебиків', acc: 'вівцебика' },
+  { id: REINDEER, land: TUNDRA, meat: 0, kill: 4, carry: 4, grow: 7, breed: 3.5, flee: 2.2, wind: 8, feed: 0.15, herd: [6, 14], title: 'Північний олень', one: 'північний олень', few: 'північні олені', many: 'північних оленів', acc: 'північного оленя' },
+  { id: SHEEP, land: MOUNTAINS, meat: 4, kill: 4, carry: 0, grow: 6, breed: 3, flee: 1.5, wind: 5, feed: 0.18, herd: [5, 12], title: 'Вівця', one: 'вівця', few: 'вівці', many: 'овець', acc: 'вівцю' },
+  { id: LLAMA, land: MOUNTAINS, meat: 0, kill: 3, carry: 3, grow: 6, breed: 3, flee: 1.4, wind: 5, feed: 0.12, herd: [3, 8], title: 'Лама', one: 'лама', few: 'лами', many: 'лам', acc: 'ламу' },
 ];
 export const isSpecies = (id: number) => Number.isInteger(id) && id >= COW && id <= LLAMA;
 /** Whether it is kept for its meat (else for carrying). */
@@ -173,7 +175,9 @@ export function herdOf(sx: number, sy: number, byteAt: (col: number, row: number
   const row = sy * HERD_SQUARE + 1 + ((at >>> 8) % (HERD_SQUARE - 2));
   const land = landOf(byteAt(col, row));
   if (land < 0) return null;
-  return { sx, sy, col, row, species: speciesOf(land)[(at >>> 16) & 1], size: 2 + ((at >>> 20) % 3) };
+  const species = speciesOf(land)[(at >>> 16) & 1];
+  const [from, to] = SPECIES[species].herd;
+  return { sx, sy, col, row, species, size: from + ((at >>> 20) % (to - from + 1)) };
 }
 
 /** Every herd whose cell is in a rectangle of the map (inclusive; columns may run past the map's edge, and are given as they run). */
@@ -194,10 +198,20 @@ export function herdsIn(col0: number, row0: number, col1: number, row1: number, 
 /** Seconds a herd stays about one place before it goes on together, and one of its animals before it moves among the others. */
 const HERD_LEG = 40;
 const LEG = 13;
-/** How far from its cell a herd goes, and how far from its middle its animals keep, by day and asleep (cells). */
+/** Seconds each sets off after the one before, and the most the last of a large herd is behind the first. */
+const AFTER = 1.1;
+const LAST_AFTER = 4.4;
+/** How far from its cell a herd goes, and how far from its middle the animals of a herd of FEW keep, by day and asleep (cells). */
 export const HERD_REACH = 2.4;
 const FLOCK = 0.75;
-const ASLEEP = 0.34;
+const FEW = 4;
+/** They take no less room than this, times the root of how many they are, where the herd hardly goes from its cell. */
+const CRAMPED = 0.22;
+/** How far from its middle the animals of a herd of `size` keep: a larger one takes more ground. */
+export const flockOf = (size: number, reach: number): number => Math.max(Math.min(FLOCK, reach) * Math.sqrt(Math.max(1, size / FEW)), Math.min(FLOCK, CRAMPED * Math.sqrt(size)));
+/** How far apart they lie down, as a share of the room a small herd has, and how many places one tries for it. */
+const BEDS_APART = 0.65;
+const BED_TRIES = 12;
 
 /** Seconds herds take to gather for the night, and to rise from it. */
 const SETTLES = 240;
@@ -225,14 +239,38 @@ function between(spot: (n: number) => [number, number], seconds: number, leg: nu
   return [ax + (bx - ax) * g, ay + (by - ay) * g];
 }
 
+let lastBeds: { sx: number; sy: number; size: number; far: number; beds: [number, number][] } | null = null;
+/** Where those of a herd lie for the night, from the middle of it: anywhere within `far` cells with room between them, not in any order. Those of the herd last asked about are kept. */
+function bedsOf(sx: number, sy: number, size: number, far: number): [number, number][] {
+  if (lastBeds && lastBeds.sx === sx && lastBeds.sy === sy && lastBeds.size === size && lastBeds.far === far) return lastBeds.beds;
+  const apart = (far * BEDS_APART) / Math.sqrt(Math.max(1, size / FEW));
+  const beds: [number, number][] = [];
+  for (let m = 0; m < size; m++) {
+    const own = hash(sx, sy, 7000 + m);
+    let best: [number, number] = [0, 0];
+    let most = -1;
+    for (let n = 0; n < BED_TRIES && most < apart; n++) {
+      const h = hash(own, n, 23);
+      const a = unit(h) * Math.PI * 2;
+      const r = Math.sqrt(unit(hash(h, n, 5))) * far;
+      const at: [number, number] = [Math.cos(a) * r, Math.sin(a) * r];
+      const room = Math.min(Infinity, ...beds.map(([x, y]) => Math.hypot(x - at[0], y - at[1])));
+      if (room > most) [most, best] = [room, at];
+    }
+    beds.push(best);
+  }
+  lastBeds = { sx, sy, size, far, beds };
+  return beds;
+}
+
 /**
- * Where the k-th animal of a herd is at a moment (seconds), from the middle
+ * Where the k-th animal of a herd of `size` (when none was caught) is at a moment (seconds), from the middle
  * of the herd's cell, and where it looks (radians). The herd goes from one
  * place within `reach` cells to the next all together, its animals grazing
  * round its middle, each a little behind or ahead; for the night (`rest`,
  * see restAt) they gather close and lie down. The same in every browser.
  */
-export function wander(sx: number, sy: number, k: number, seconds: number, reach: number, rest = 0): { x: number; y: number; turn: number } {
+export function wander(sx: number, sy: number, k: number, seconds: number, reach: number, rest = 0, size = FEW): { x: number; y: number; turn: number } {
   const place = (seed: number, far: number) => (n: number): [number, number] => {
     const h = hash(hash(sx, sy, seed), n, 17);
     const a = unit(h) * Math.PI * 2;
@@ -242,9 +280,10 @@ export function wander(sx: number, sy: number, k: number, seconds: number, reach
   const own = hash(sx, sy, 5000 + k);
   // Each sets off a little after the one before.
   const t = seconds + unit(hash(sx, sy, 40)) * HERD_LEG;
-  const flock = Math.min(FLOCK, reach);
+  const flock = flockOf(size, reach);
+  const after = Math.min(AFTER, LAST_AFTER / Math.max(1, size - 1));
   const at = (s: number): [number, number] => {
-    const [hx, hy] = between(place(4000, reach), s - k * 1.1, HERD_LEG, 0.35);
+    const [hx, hy] = between(place(4000, reach), s - k * after, HERD_LEG, 0.35);
     const [ox, oy] = between(place(6000 + k, flock), s + unit(own) * LEG, LEG, 0.4);
     return [hx + ox, hy + oy];
   };
@@ -253,13 +292,12 @@ export function wander(sx: number, sy: number, k: number, seconds: number, reach
   const moving = Math.hypot(x - px, y - py) > 0.004;
   const grazing = unit(hash(own, Math.floor(t / LEG), 2)) * Math.PI * 2;
   if (rest <= 0) return { x, y, turn: moving ? Math.atan2(y - py, x - px) : grazing };
-  // Asleep in a ring, close by one another, where the herd is for that night.
+  // Asleep close by one another, each lying its own way, where the herd is for that night.
   const night = place(4500, reach * 0.6)(0);
-  const a = (k / 4) * Math.PI * 2 + unit(hash(sx, sy, 9));
-  const bed = Math.min(ASLEEP, reach);
+  const [ox, oy] = bedsOf(sx, sy, Math.max(size, k + 1), flock)[k];
   const g = smooth(rest);
-  const [bx, by] = [night[0] + Math.cos(a) * bed, night[1] + Math.sin(a) * bed];
-  return { x: x + (bx - x) * g, y: y + (by - y) * g, turn: rest >= 1 ? a + Math.PI / 2 : Math.atan2(by - y, bx - x) };
+  const [bx, by] = [night[0] + ox, night[1] + oy];
+  return { x: x + (bx - x) * g, y: y + (by - y) * g, turn: rest >= 1 ? unit(hash(own, 1, 29)) * Math.PI * 2 : Math.atan2(by - y, bx - x) };
 }
 
 // ---- Running one down ----
@@ -469,19 +507,22 @@ const num = (v: number, scale = 1) => Math.max(0, Math.round(v * scale)).toStrin
 const ORDERED = 1_000_000;
 /** Pens (and nowhere) fit in this many, and a herd's animals in the other; where one stood is kept to this part of a cell, from this many cells west and north of the hall. */
 const PENS = 10_000;
+/** Written HEADS at a time: how many times that is above the square's row, where pages from when no herd had more see a row no map has. */
 const HEADS = 8;
+const ROWS = 8192;
 const SPOT = 32;
 const SPOTS = 4096;
 const FAR_SIDE = 40;
 const orderRow = (o: AnimalOrder): [number, number, number] =>
   o.kind === BUTCHER
     ? [ORDERED * o.kind + o.pen, Math.round((o.x + FAR_SIDE) * SPOT) * SPOTS + Math.round((o.y + FAR_SIDE) * SPOT), o.at]
-    : [ORDERED * o.kind + o.sx, (o.sy * HEADS + o.k) * PENS + (o.kind === LURE ? o.pen : 0), o.at];
+    : [ORDERED * o.kind + o.sx, ((Math.floor(o.k / HEADS) * ROWS + o.sy) * HEADS + (o.k % HEADS)) * PENS + (o.kind === LURE ? o.pen : 0), o.at];
 function orderOf([a, b]: number[], at: number): AnimalOrder | null {
   const kind = Math.floor(a / ORDERED);
   const first = a % ORDERED;
   if (kind === BUTCHER) return first < ZONE_CELLS ? { kind, pen: first, x: Math.floor(b / SPOTS) / SPOT - FAR_SIDE, y: (b % SPOTS) / SPOT - FAR_SIDE, at } : null;
-  const wild = { sx: first, sy: Math.floor(b / PENS / HEADS), k: Math.floor(b / PENS) % HEADS, at };
+  const row = Math.floor(b / PENS / HEADS);
+  const wild = { sx: first, sy: row % ROWS, k: Math.floor(row / ROWS) * HEADS + (Math.floor(b / PENS) % HEADS), at };
   if (kind === HUNT) return { kind, ...wild };
   return kind === LURE && b % PENS < ZONE_CELLS ? { kind, ...wild, pen: b % PENS } : null;
 }

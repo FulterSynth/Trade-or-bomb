@@ -7349,7 +7349,7 @@ export class Town {
     else while (k >= 0 && taken(k)) k--;
     if (k < 0) return;
     const lured = order?.kind === LURE;
-    const at = wander(herd.sx, herd.sy, k, now, this.herdReach(herd), restAt(hourAt(herd.col, now)));
+    const at = wander(herd.sx, herd.sy, k, now, this.herdReach(herd), restAt(hourAt(herd.col, now)), herd.size);
     const [x, y] = reachMiddle(g);
     p.chase = { x: x + at.x, y: y + at.y, turn: at.turn, species: herd.species, sx: herd.sx, sy: herd.sy, k, g, lured, wind: SPECIES[herd.species].wind, angry: !lured && herd.species === MUSKOX && this.rand() < TURNS_ON, since: this.clock, held: 0 };
   }

@@ -68,7 +68,7 @@ import {
   PILE_SIZE,
 } from './art';
 import { ANIMAL_REACH, animalSize, animalTrunk, drawAnimalMark, drawPastures, feederInside, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
-import { type AnimalOrder, BUTCHER, type Caught, drivenOff, herdRange, herdsIn, leftOf, isAbout, llamaLook, LURE, restAt, shownFeed, wander } from './animals';
+import { type AnimalOrder, BUTCHER, type Caught, drivenOff, HERD_REACH, herdRange, herdsIn, leftOf, isAbout, llamaLook, LURE, restAt, shownFeed, wander } from './animals';
 import { drawMilling, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
 import { fittingIn, floorsIn, ovensIn } from './ovens';
 import type { Block } from './herd-bounds';
@@ -2692,7 +2692,9 @@ export class MapRenderer {
     const caught = halls.map((hall) => scene.caught?.(hall) ?? null);
     const hunted = new Map<string, (number | undefined)[]>();
     for (const view of views.values()) for (const { prey } of view.walkers) if (prey) hunted.set(`${prey.sx}/${prey.sy}`, [...(hunted.get(`${prey.sx}/${prey.sy}`) ?? []), prey.k]);
-    for (const herd of herdsIn(Math.floor(camera.x - halfW), Math.floor(camera.y - halfH), Math.ceil(camera.x + halfW), Math.ceil(camera.y + halfH), byte)) {
+    // Those whose cell is out of view too, when some of a large herd may be in it.
+    const [wideW, wideH] = [halfW + HERD_REACH, halfH + HERD_REACH];
+    for (const herd of herdsIn(Math.floor(camera.x - wideW), Math.floor(camera.y - wideH), Math.ceil(camera.x + wideW), Math.ceil(camera.y + wideH), byte)) {
       const gone = (hall: HallDraw) => drivenOff(herd, hall, hall.zones, wrapDx(herd.col - hall.col));
       if (halls.some(gone) || ruins.some((ruin) => decayOf((scene.now - ruin.fell) / 1000) < RUINS && gone(ruin))) continue;
       const left = Math.min(...caught.map((list) => leftOf(herd, list, scene.now)), herd.size);
@@ -2703,7 +2705,7 @@ export class MapRenderer {
       // Those somebody runs after are drawn with them.
       const after = new Set((hunted.get(`${herd.sx}/${herd.sy}`) ?? []).map((k, n) => k ?? left - 1 - n));
       const place = (k: number) => {
-        const at = wander(herd.sx, herd.sy, k, t, reach, rest);
+        const at = wander(herd.sx, herd.sy, k, t, reach, rest, herd.size);
         return { x: herd.col + 0.5 + at.x, y: herd.row + 0.5 + at.y, turn: at.turn };
       };
       for (const { k, x, y, turn } of this.herdWalk.herd(`${herd.sx}/${herd.sy}`, left, after, place, t)) {

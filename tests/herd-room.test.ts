@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { animalTrunk } from '../src/animal-art';
-import { CAMEL, COW, GOAT, HORSE, LLAMA, MUSKOX, REINDEER, SHEEP, wander } from '../src/animals';
+import { CAMEL, COW, GOAT, HORSE, LLAMA, MUSKOX, REINDEER, SHEEP, SPECIES, wander } from '../src/animals';
 import { type Body, gapOf, HerdRoom, keptIn } from '../src/herd-room';
 import { graze, type Pasture } from '../src/pasture';
 
@@ -80,15 +80,17 @@ describe('animals keep out of each other', () => {
       let sum = 0;
       let n = 0;
       for (let s = 0; s < 60; s += 1 / 15) {
-        const herd = [0, 1, 2, 3].map((k) => {
-          const at = wander(31, 44, k, 5000 + s, 2.4, rest);
+        const size = SPECIES[species].herd[1];
+        const herd = Array.from({ length: size }, (_, k) => {
+          const at = wander(31, 44, k, 5000 + s, 2.4, rest, size);
           return body(`${k}`, at.x, at.y, at.turn, species);
         });
         room.makeRoom(herd, 5000 + s);
-        sum += worst(herd) > 0.04 ? 1 : 0;
-        n++;
+        sum += met(herd);
+        n += size;
       }
-      expect(sum / n).toBeLessThan(0.1);
+      // Hardly ever, for each of them: a larger herd has more to brush by.
+      expect(sum / n).toBeLessThan(0.025);
     }
   });
 

@@ -250,10 +250,13 @@ export function graze(p: Pasture, k: number, seconds: number, rest: number): Gra
     const r = 0.06 + 0.12 * unit(hash(h, 5, 9));
     return [x + Math.cos(a) * r, y + Math.sin(a) * r];
   };
-  // At night round the middle of their cell, head to tail.
-  const round = ((Math.floor(k / pens.length) % 3) / 3) * Math.PI * 2 + unit(hash(p.farm, home, 5)) * Math.PI * 2;
+  // At night side by side across their cell, one a little ahead of another, looking either way.
+  const lie = unit(hash(p.farm, home, 5)) * Math.PI * 2;
+  const row = (((Math.floor(k / pens.length) + 1) % 3) - 1) * 0.23;
+  const ahead = (unit(hash(own, 3, 11)) - 0.5) * 0.16;
   const [hx, hy] = middleOf(p.cells[home]);
-  const bed: Point = [hx + Math.cos(round) * 0.21, hy + Math.sin(round) * 0.21];
+  const bed: Point = [hx - Math.sin(lie) * row + Math.cos(lie) * ahead, hy + Math.cos(lie) * row + Math.sin(lie) * ahead];
+  const asleep = lie + (unit(hash(own, 4, 11)) - 0.5) * 0.5 + (hash(own, 6, 11) & 1 ? Math.PI : 0);
   const spot = (leg: number): { n: number; at: Point; eats: boolean } => {
     const h = hash(own, leg, 31);
     if (feeders.length && (leg + k) % MEAL === 0) {
@@ -307,7 +310,7 @@ export function graze(p: Pasture, k: number, seconds: number, rest: number): Gra
   if (rest > 0) {
     const g = rest * rest * (3 - 2 * rest);
     [x, y] = [x + (bed[0] - x) * g, y + (bed[1] - y) * g];
-    if (rest >= 1) turn = round + Math.PI / 2;
+    if (rest >= 1) turn = asleep;
   }
   return { x, y, turn, stays: s >= 1 || rest >= 1 || cells.every((n) => p.cells[n].k >= 0 === p.cells[b.n].k >= 0) };
 }

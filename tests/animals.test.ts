@@ -155,15 +155,19 @@ describe('the eight animals', () => {
 });
 
 describe('wild herds', () => {
-  it('are the same every time, small, and of the land they stand on', () => {
+  it('are the same every time, and of the land they stand on', () => {
     const byte = (col: number) => 1 + (Math.floor(col / 40) % 4);
     const herds = herdsIn(600, 300, 1000, 500, byte);
     expect(herds).toEqual(herdsIn(600, 300, 1000, 500, byte));
     expect(herds.length).toBeGreaterThan(100);
     for (const h of herds) {
       expect(SPECIES[h.species].land).toBe(landOf(byte(h.col)));
-      expect(h.size).toBeGreaterThanOrEqual(2);
-      expect(h.size).toBeLessThanOrEqual(4);
+    }
+    // Each kind in herds of its own size, from the smallest to the largest there may be.
+    const wide = herdsIn(600, 300, 6000, 3000, byte);
+    for (const { id, herd: [from, to] } of SPECIES.slice(1)) {
+      const sizes = wide.filter((h) => h.species === id).map((h) => h.size);
+      expect([id, Math.min(...sizes), Math.max(...sizes)]).toEqual([id, from, to]);
     }
     expect(herdsIn(600, 300, 1000, 500, () => 0)).toEqual([]);
   });
@@ -276,6 +280,8 @@ describe('what the player wants done with one animal', () => {
     const orders: AnimalOrder[] = [
       { kind: HUNT, sx: 299, sy: 149, k: 3, at: T0 },
       { kind: LURE, sx: 7, sy: 9, k: 0, pen: 1088, at: T0 },
+      { kind: LURE, sx: 9599, sy: 4799, k: 13, pen: 1088, at: T0 },
+      { kind: HUNT, sx: 7, sy: 9, k: 8, at: T0 },
       { kind: BUTCHER, pen: 700, x: -7.25, y: 12.03125, at: T0 },
     ];
     const text = encodeHerds({ ...noHerds(), caught: [{ sx: 7, sy: 9, at: T0 }], orders }, T0);
