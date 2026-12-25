@@ -59,8 +59,9 @@ import { doorNear, frontOf } from './buildings';
 import { clearPasture, markedPasture, markFeeders, markPasture, PASTURE_LOGS, PASTURE_MOST, type PastureCell, type PastureGround, type PastureProblem } from './pasture';
 import { doorCells } from './stock';
 import { stretch } from './stretch';
+import { paintThingIcons, rockIcon, thingIcon, treeIcon, WILD_POTATO_ICON, WILD_WHEAT_ICON } from './thing-icons';
 import { inputBindsOf, type InputBind, newStoreId, outBindsOf, ownsInputSlots, quotaCells, sameInputBind, storeCells, storeIds, type StoreData } from './stores';
-import { BROADLEAF, standing, type Tree, treeCount, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
+import { BROADLEAF, standing, type Tree, treeCount, type TreeKind, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, builtRoads, chunkCorner, isWayPlan, isWayRoad, WALK_BEYOND, WAY_CHUNK, WAY_DOOMED, WAY_R, wayAtCell, type WayEdit, wayLoad, wayReach } from './ways';
 import { type Hall, type MapLookup, hallAt, inLand, landMask, ownerOf, placementProblem, wrapDx } from './territory';
 import {
@@ -521,20 +522,10 @@ const SAWMILL_ART =
   '<g fill="#e7c48d"><circle cx="38" cy="36" r="1.5"/><circle cx="38" cy="40.6" r="1.5"/></g>' +
   '</svg>';
 
-/** Small icons for the rows of the place windows: a tree, logs, a field in furrows, a lorry. */
-const TREE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><circle cx="12" cy="9" r="6.5"/><rect x="10.8" y="14" width="2.4" height="7" rx="1"/></svg>';
-const LOG_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="3" y="6" width="15" height="5" rx="2.5"/><rect x="6" y="13" width="15" height="5" rx="2.5"/></svg>';
+/** Small icons for the rows of the place windows: a tree as on the map, a field in furrows, a lorry. */
+const TREE_ICON = treeIcon(BROADLEAF);
 const FIELD_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
-const SEED_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><ellipse cx="12" cy="6.8" rx="3" ry="4.4" transform="rotate(18 12 6.8)"/>' +
-  '<ellipse cx="6.8" cy="15.6" rx="3" ry="4.4" transform="rotate(-38 6.8 15.6)"/><ellipse cx="16.8" cy="16" rx="3" ry="4.4" transform="rotate(52 16.8 16)"/></svg>';
-const STONE_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3.5 17.6l2.2-6.4 4.6-4.6 5.6.9 3.9 4.6.7 5.2-3.2 2.4H6.2z"/></svg>';
-const WHEAT_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="11.1" y="9" width="1.8" height="13" rx="0.9"/><ellipse cx="12" cy="4.4" rx="1.8" ry="2.6"/>' +
-  '<ellipse cx="9.4" cy="8.2" rx="1.6" ry="2.5" transform="rotate(-32 9.4 8.2)"/><ellipse cx="14.6" cy="8.2" rx="1.6" ry="2.5" transform="rotate(32 14.6 8.2)"/>' +
-  '<ellipse cx="9.4" cy="12.6" rx="1.6" ry="2.5" transform="rotate(-32 9.4 12.6)"/><ellipse cx="14.6" cy="12.6" rx="1.6" ry="2.5" transform="rotate(32 14.6 12.6)"/></svg>';
 const OVEN_ICON =
   '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20v-8a8 8 0 0 1 16 0v8z" /><path d="M9 20v-3.5a3 3 0 0 1 6 0V20" /></svg>';
 const MILLSTONES_ICON =
@@ -643,34 +634,6 @@ const actButton = (act: string, label: string, look = 'secondary', off = false):
 
 const FOLD_ICON =
   '<svg class="fold-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg>';
-/** Each kind of thing: its icon and colour in the windows. */
-const SAPLING_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M11 21v-7.2C7.6 13.6 5 11.4 4.6 7.6 8.4 7.6 11 10 11.4 12.6 11.8 8.4 14.6 5.4 19.4 5c-.2 4.8-3 7.8-6.4 8.4V21z"/><rect x="6" y="20" width="12" height="2" rx="1"/></svg>';
-const FLOUR_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8.6 3.5h6.8l-1.3 3.2c3.6 1.4 5.9 4.6 5.9 8.4 0 3.6-3 5.4-8 5.4s-8-1.8-8-5.4c0-3.8 2.3-7 5.9-8.4z"/><rect x="8.4" y="6.6" width="7.2" height="1.6" rx=".8" fill="#fff" opacity=".7"/></svg>';
-const BREAD_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3 13.2C3 9 7 6 12 6s9 3 9 7.2c0 2.9-2.2 4.8-5 4.8H8c-2.8 0-5-1.9-5-4.8z"/>' +
-  '<path d="M8.4 9.4l-1.6 3.2M12.8 9l-1.6 3.6M17 9.6l-1.4 3" stroke="#fff" stroke-width="1.5" stroke-linecap="round" opacity=".75"/></svg>';
-const FISH_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.5 12c2.6-3.6 6-5.4 9.6-5.4 3.4 0 6 1.7 7.6 3.9L22 7.8v8.4l-2.3-2.7c-1.6 2.2-4.2 3.9-7.6 3.9-3.6 0-7-1.8-9.6-5.4z"/>' +
-  '<circle cx="7.4" cy="11" r="1.2" fill="#fff" opacity=".85"/></svg>';
-const POTATO_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M5.2 8.4C7 5 12.4 4.2 16.6 5.8c3.6 1.4 4.8 4.8 3.4 8.2-1.6 3.8-6.4 5.6-10.8 4.6C4.6 17.6 3.4 11.8 5.2 8.4z"/>' +
-  '<circle cx="9" cy="9.6" r=".9" fill="#fff" opacity=".6"/><circle cx="14.6" cy="9" r=".8" fill="#fff" opacity=".6"/><circle cx="12" cy="14.4" r=".9" fill="#fff" opacity=".6"/></svg>';
-const BAKED_POTATO_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M5.2 8.4C7 5 12.4 4.2 16.6 5.8c3.6 1.4 4.8 4.8 3.4 8.2-1.6 3.8-6.4 5.6-10.8 4.6C4.6 17.6 3.4 11.8 5.2 8.4z"/>' +
-  '<path d="M7.6 12.6c2-1.8 6.4-2.6 9.2-1.2" stroke="#f6dc8a" stroke-width="2.2" stroke-linecap="round" fill="none"/></svg>';
-const BAKED_FISH_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.5 12c2.6-3.6 6-5.4 9.6-5.4 3.4 0 6 1.7 7.6 3.9L22 7.8v8.4l-2.3-2.7c-1.6 2.2-4.2 3.9-7.6 3.9-3.6 0-7-1.8-9.6-5.4z"/>' +
-  '<path d="M10 9l-1.2 6M13.4 8.6l-1.2 6.6M16.6 9.6l-1 4.8" stroke="#f3c77a" stroke-width="1.3" stroke-linecap="round" opacity=".85"/></svg>';
-/** A steak, white on its badge, its details in the badge's colour: raw, with streaks of fat; roasted, with grill marks. */
-const STEAK_SHAPE =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.6 13C2 6.4 8 4 14 4.4c5.4.4 8.6 4.6 7.2 9.2-1.2 3.8-5 3-8.6 4.4C8 19.8 3 18.6 2.6 13z"/>';
-const MEAT_ICON =
-  `${STEAK_SHAPE}<path d="M4.8 9.8C6.8 6.8 10.4 6.3 14 6.6c3.2.3 5.3 2 5.5 4.6" stroke="#d9404f" stroke-width="1.9" stroke-linecap="round" fill="none" opacity=".9"/>` +
-  '<circle cx="7.7" cy="13.6" r="1.9" fill="#d9404f" opacity=".9"/><path d="M12.2 11.2l4.2 1M11.8 15l3-.9" stroke="#d9404f" stroke-width="1.2" stroke-linecap="round" opacity=".7"/></svg>';
-const BAKED_MEAT_ICON =
-  `${STEAK_SHAPE}<path d="M9.2 7.6l-2.4 8M13.6 7.2l-2.6 8.4M17.8 8l-1.9 6" stroke="#8a4a22" stroke-width="1.8" stroke-linecap="round"/></svg>`;
 const PLAN_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const FENCE_ICON =
@@ -679,35 +642,34 @@ const WATER_ICON =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c3.4 4.4 5.6 7.5 5.6 11a5.6 5.6 0 0 1-11.2 0C6.4 10.500 8.600 7.400 12 3z" fill="currentColor"/></svg>';
 const FEEDER_ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18l-2.5 7h-13zM7 18v2.5M17 18v2.5"/><path d="M7 7.5l1.5-3M12 7.5v-4M17 7.5l-1.5-3"/></svg>';
-const STRAW_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 3c1.5 5 1.5 13 0 18M12 3v18M17 3c-1.5 5-1.5 13 0 18"/><path d="M6.5 12h11" stroke-width="3"/></svg>';
 const PAW_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><ellipse cx="12" cy="15.5" rx="5" ry="4.3"/><circle cx="5.8" cy="10.5" r="2"/><circle cx="9.7" cy="6.8" r="2.1"/><circle cx="14.3" cy="6.8" r="2.1"/><circle cx="18.2" cy="10.5" r="2"/></svg>';
+/** Each kind of thing: its icon, as it looks on the map, and its colour in the windows. */
 const ITEM_LOOKS: Record<number, { icon: string; color: string }> = {
-  [LOG]: { icon: LOG_ICON, color: '#8a5a34' },
-  [FIR_LOG]: { icon: LOG_ICON, color: '#b8733c' },
-  [PALM_LOG]: { icon: LOG_ICON, color: '#9d9479' },
-  [WOOD]: { icon: LOG_ICON, color: '#8a5a34' },
-  [SEED]: { icon: SEED_ICON, color: '#b0924a' },
-  [WHEAT]: { icon: WHEAT_ICON, color: '#dca12a' },
-  [STONE]: { icon: STONE_ICON, color: '#8b8780' },
-  [SANDSTONE]: { icon: STONE_ICON, color: '#c19a5f' },
-  [ANY_STONE]: { icon: STONE_ICON, color: '#8b8780' },
-  [COAL]: { icon: STONE_ICON, color: '#35353c' },
-  [IRON_ORE]: { icon: STONE_ICON, color: '#a4522f' },
-  [OAK_SAPLING]: { icon: SAPLING_ICON, color: '#5f9e46' },
-  [FIR_SAPLING]: { icon: SAPLING_ICON, color: '#3f8350' },
-  [PALM_SAPLING]: { icon: SAPLING_ICON, color: '#7cb94f' },
-  [FLOUR]: { icon: FLOUR_ICON, color: '#b59a6a' },
-  [BREAD]: { icon: BREAD_ICON, color: '#c9813a' },
-  [FISH]: { icon: FISH_ICON, color: '#6f8fa3' },
-  [BAKED_FISH]: { icon: BAKED_FISH_ICON, color: '#b5763a' },
-  [POTATO]: { icon: POTATO_ICON, color: '#a7875a' },
-  [BAKED_POTATO]: { icon: BAKED_POTATO_ICON, color: '#8c5a2c' },
-  [MEAT]: { icon: MEAT_ICON, color: '#d9404f' },
-  [BAKED_MEAT]: { icon: BAKED_MEAT_ICON, color: '#8a4a22' },
-  [GRAIN]: { icon: SEED_ICON, color: '#c9973c' },
-  [STRAW]: { icon: STRAW_ICON, color: STRAW_COLOR },
+  [LOG]: { icon: thingIcon(LOG), color: '#8a5a34' },
+  [FIR_LOG]: { icon: thingIcon(FIR_LOG), color: '#b8733c' },
+  [PALM_LOG]: { icon: thingIcon(PALM_LOG), color: '#9d9479' },
+  [WOOD]: { icon: thingIcon(WOOD), color: '#8a5a34' },
+  [SEED]: { icon: thingIcon(SEED), color: '#b0924a' },
+  [WHEAT]: { icon: thingIcon(WHEAT), color: '#dca12a' },
+  [STONE]: { icon: thingIcon(STONE), color: '#8b8780' },
+  [SANDSTONE]: { icon: thingIcon(SANDSTONE), color: '#c19a5f' },
+  [ANY_STONE]: { icon: thingIcon(ANY_STONE), color: '#8b8780' },
+  [COAL]: { icon: thingIcon(COAL), color: '#35353c' },
+  [IRON_ORE]: { icon: thingIcon(IRON_ORE), color: '#a4522f' },
+  [OAK_SAPLING]: { icon: thingIcon(OAK_SAPLING), color: '#5f9e46' },
+  [FIR_SAPLING]: { icon: thingIcon(FIR_SAPLING), color: '#3f8350' },
+  [PALM_SAPLING]: { icon: thingIcon(PALM_SAPLING), color: '#7cb94f' },
+  [FLOUR]: { icon: thingIcon(FLOUR), color: '#b59a6a' },
+  [BREAD]: { icon: thingIcon(BREAD), color: '#c9813a' },
+  [FISH]: { icon: thingIcon(FISH), color: '#6f8fa3' },
+  [BAKED_FISH]: { icon: thingIcon(BAKED_FISH), color: '#b5763a' },
+  [POTATO]: { icon: thingIcon(POTATO), color: '#a7875a' },
+  [BAKED_POTATO]: { icon: thingIcon(BAKED_POTATO), color: '#8c5a2c' },
+  [MEAT]: { icon: thingIcon(MEAT), color: '#d9404f' },
+  [BAKED_MEAT]: { icon: thingIcon(BAKED_MEAT), color: '#8a4a22' },
+  [GRAIN]: { icon: thingIcon(GRAIN), color: '#c9973c' },
+  [STRAW]: { icon: thingIcon(STRAW), color: STRAW_COLOR },
 };
 
 /** How many of a pasture's cells have a feeder. */
@@ -755,7 +717,7 @@ const moodIcon = (inner: string) =>
 const MOOD_ICONS = {
   city: moodIcon('<path d="M4 20V10h6v10M10 20V5h7v15M3 20h18M13.5 9v.01M13.5 13v.01M7 14v.01"/>'),
   home: moodIcon('<path d="M4 11.5L12 5l8 6.5"/><path d="M6.5 10.5V19h11v-8.5"/>'),
-  full: BREAD_ICON,
+  full: thingIcon(BREAD),
   health: moodIcon('<path d="M12 19.5C6 15.4 3.8 12.4 3.8 9.3A4.1 4.1 0 0 1 12 7.8a4.1 4.1 0 0 1 8.2 1.5c0 3.1-2.2 6.1-8.2 10.2z" fill="currentColor"/>'),
   food: moodIcon('<path d="M7 4v16M4.5 4v4.5a2.5 2.5 0 0 0 5 0V4M17 20v-7M17 13c-2 0-3-1.8-3-4.5S15.2 4 17 4z"/>'),
   hunger: moodIcon('<path d="M4.5 11h15a7.5 7.5 0 0 1-15 0z"/><path d="M9 20h6"/>'),
@@ -1080,6 +1042,8 @@ export class GameUi {
     private readonly land: LandMask,
     private readonly view: MapView,
   ) {
+    paintThingIcons();
+    byId('food-icon').innerHTML = thingIcon(BREAD);
     this.lookup = {
       code: (col, row) => land.byte(col, row) % CODES,
       isDetailed: (col, row) => land.isDetailed(col, row),
@@ -4133,15 +4097,15 @@ export class GameUi {
           title: 'Затоплено',
           text: post.workers || post.want ? `Робітники відкачують воду: ${Math.floor((post.pumped ?? 0) * 100)}%.` : 'Додайте робітників, щоб відкачати воду.',
         });
-      rest.push(chip(ITEM_LOOKS[ANY_STONE].color, STONE_ICON, `Добутого ${by}`, yard, full));
+      rest.push(chip(ITEM_LOOKS[ANY_STONE].color, ITEM_LOOKS[ANY_STONE].icon, `Добутого ${by}`, yard, full));
     } else if (b.kind === 'sawmill') {
       const zone = markedZone(b, stores?.fields).length;
       if (!zone && mine) alerts.push({ color: '#5b9e47', icon: TREE_ICON, title: 'Немає робочої зони', text: 'Натисніть «Робоча зона» і позначте, де рубати й садити дерева.' });
       const trees = this.treesAround(hall, grid, b.anchor);
       const { growing, grown } = town?.plantedAround(b.anchor) ?? { growing: 0, grown: 0 };
       chips.push(chip('#5b9e47', TREE_ICON, 'Дерев у зоні', trees, !trees && !growing));
-      rest.push(chip('#8a5a34', LOG_ICON, `Колод ${by}`, yard, full));
-      if (growing + grown) rest.push(chip('#5f9e46', SAPLING_ICON, 'Посаджено', growing + grown));
+      rest.push(chip('#8a5a34', ITEM_LOOKS[LOG].icon, `Колод ${by}`, yard, full));
+      if (growing + grown) rest.push(chip('#5f9e46', ITEM_LOOKS[OAK_SAPLING].icon, 'Посаджено', growing + grown));
     } else {
       const fieldsHere = fieldsOf(grid, b.anchor, stores?.fields);
       const count = (kind: number) => fieldsHere.filter((i) => grid[i] === kind).length;
@@ -4161,14 +4125,14 @@ export class GameUi {
       if (sows) chips.push(chip(FIELD_COLOR, FIELD_ICON, 'Грядок', fieldsHere.length, !fieldsHere.length), chip(crop.color, crop.icon, 'Достигло', ripe));
       if (sows && wheat) {
         const none = !seed && !have(GRAIN) && !(town?.wildCount ?? 0);
-        (none ? chips : rest).push(chip(ITEM_LOOKS[SEED].color, SEED_ICON, 'Насіння', seed, none));
+        (none ? chips : rest).push(chip(ITEM_LOOKS[SEED].color, ITEM_LOOKS[SEED].icon, 'Насіння', seed, none));
       }
       if (potatoes && !have(POTATO) && !(town?.wildOf(POTATO) ?? 0) && mine && beds.some((i) => grid[i] === FIELD_TO_SOW && crops?.next[i]))
-        alerts.push({ color: ITEM_LOOKS[POTATO].color, icon: POTATO_ICON, title: 'Нічого садити', text: 'Картоплі немає ні на складах, ні дикої у вашій країні.' });
+        alerts.push({ color: ITEM_LOOKS[POTATO].color, icon: ITEM_LOOKS[POTATO].icon, title: 'Нічого садити', text: 'Картоплі немає ні на складах, ні дикої у вашій країні.' });
       const out = [...(wheat ? [WHEAT] : []), ...(potatoes ? [POTATO] : [])];
       if (sows) rest.push(chip(crop.color, crop.icon, `${!potatoes ? 'Снопів' : !wheat ? 'Картоплі' : 'Урожаю'} ${by}`, town?.yardCount(b.anchor, out) ?? 0, full));
       const threshers = this.ovensOf(hall, b);
-      if (threshers.length || have(STRAW)) rest.push(chip(STRAW_COLOR, STRAW_ICON, 'Соломи є', have(STRAW)));
+      if (threshers.length || have(STRAW)) rest.push(chip(STRAW_COLOR, ITEM_LOOKS[STRAW].icon, 'Соломи є', have(STRAW)));
       if (threshers.length && !bakingOvens(threshers).length) alerts.push({ color: PASTURE_COLOR, icon: THRESHER_ICON, title: 'Молотарка ще будується', text: '' });
       if (!fieldsHere.length && !cells.length && mine)
         alerts.push({ color: FIELD_COLOR, icon: FIELD_ICON, title: 'Немає грядок', text: 'Натисніть «Вскопати» і позначте їх. Пасовище для тварин є в «Будувати».' });
@@ -4529,10 +4493,10 @@ export class GameUi {
       if (head < PAIR) chips.push(chip('#5b9e47', PAW_ICON, 'Диких поблизу', wild, !wild));
       if (built.length && !feeders) alerts.push({ color: PASTURE_COLOR, icon: FEEDER_ICON, title: 'Немає годівниці', text: `Їсти нізвідки${mine ? ': поставте її в «Будувати»' : ''}.` });
       else if (head && !isFed(pen))
-        alerts.push({ color: STRAW_COLOR, icon: STRAW_ICON, title: 'Тварини голодні', text: have(STRAW) || have(WHEAT) ? 'Робітники ще не принесли корм.' : 'Їм потрібна солома з молотарки або снопи пшениці.' });
+        alerts.push({ color: STRAW_COLOR, icon: ITEM_LOOKS[STRAW].icon, title: 'Тварини голодні', text: have(STRAW) || have(WHEAT) ? 'Робітники ще не принесли корм.' : 'Їм потрібна солома з молотарки або снопи пшениці.' });
       if (head > room && built.length) alerts.push({ color: PASTURE_COLOR, icon: FENCE_ICON, title: 'Тваринам тісно', text: 'Нових не ловлять і приплоду немає.' });
       if (head < PAIR && !wild) alerts.push({ color: PASTURE_COLOR, icon: PAW_ICON, title: 'Ловити нікого', text: `Диких ${names.many} поблизу зараз немає. Зачекайте або оберіть інших тварин.` });
-      if (pen.foreign) alerts.push({ color: STRAW_COLOR, icon: STRAW_ICON, title: 'Чужий біом', text: 'Тут вони їдять удвічі більше.', yellow: true });
+      if (pen.foreign) alerts.push({ color: STRAW_COLOR, icon: ITEM_LOOKS[STRAW].icon, title: 'Чужий біом', text: 'Тут вони їдять удвічі більше.', yellow: true });
     }
     return [
       '<h3 class="part-title">Пасовище</h3>',
@@ -5327,8 +5291,8 @@ export class GameUi {
     const { kept, loose } = town?.stores() ?? { kept: [], loose: [] };
     const rows = ['<div class="place-row"><div class="place-text"><strong>Чим засіяти?</strong><span>Оберіть, що садити. Кількість рахується з усіх складів.</span></div></div>'];
     for (const seed of [
-      { kind: SEED, crop: 'Пшениця', icon: WHEAT_ICON, color: ITEM_LOOKS[WHEAT].color },
-      { kind: POTATO, crop: 'Картопля', icon: POTATO_ICON, color: ITEM_LOOKS[POTATO].color },
+      { kind: SEED, crop: 'Пшениця', icon: ITEM_LOOKS[WHEAT].icon, color: ITEM_LOOKS[WHEAT].color },
+      { kind: POTATO, crop: 'Картопля', icon: ITEM_LOOKS[POTATO].icon, color: ITEM_LOOKS[POTATO].color },
     ]) {
       const stored = kept[seed.kind] ?? 0;
       const lying = loose[seed.kind] ?? 0;
@@ -5937,7 +5901,7 @@ export class GameUi {
     if (res.trees > 0) {
       const [dc, dr] = reachAt(i);
       rows.push(
-        `<div class="place-row"><span class="job-icon" style="--job:#5b9e47" aria-hidden="true">${TREE_ICON}</span>` +
+        `<div class="place-row"><span class="job-icon" style="--job:#5b9e47" aria-hidden="true">${treeIcon(this.treeKindAt(hall.col + dc, hall.row + dr, 0))}</span>` +
           `<div class="place-text"><strong>Тут ${this.treesText(hall.col + dc, hall.row + dr, res.trees)}</strong>` +
           `<span>Одне дерево дає одну колоду. Робітник рубає його ${CHOP_MINUTES}.${this.game.woodsReady ? '' : ' Поки сервер гри не оновлено, усі колоди дубові.'}</span></div></div>`,
       );
@@ -5951,20 +5915,20 @@ export class GameUi {
       for (let k = 0; k < res.rocks; k++) if (rockIsSand(col, hall.row + dr, code, k)) sand++;
       const what = sand === res.rocks ? ' (пісковик)' : sand > 0 ? ` (пісковикових ${sand}, звичайних ${res.rocks - sand})` : '';
       rows.push(
-        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[sand * 2 > res.rocks ? SANDSTONE : STONE].color}" aria-hidden="true">${STONE_ICON}</span>` +
+        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[sand * 2 > res.rocks ? SANDSTONE : STONE].color}" aria-hidden="true">${rockIcon(sand * 2 > res.rocks ? SANDSTONE : STONE)}</span>` +
           `<div class="place-text"><strong>Валунів тут: ${res.rocks}${what}</strong>` +
           `<span>Один валун дає один камінь. Робітник видобуває його ${MINE_MINUTES}.${mountain ? ' У гори люди не заходять: добувають біля краю.' : ''}${this.game.stoneReady ? '' : ' Поки сервер гри не оновлено, каміння не добувають.'}</span></div></div>`,
       );
     }
     if (res.wild && res.potato) {
       rows.push(
-        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[POTATO].color}" aria-hidden="true">${ITEM_LOOKS[POTATO].icon}</span>` +
+        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[POTATO].color}" aria-hidden="true">${WILD_POTATO_ICON}</span>` +
           `<div class="place-text"><strong>Дика картопля: ${res.tufts} ${bushWord(res.tufts)}</strong>` +
           `<span>${res.ready ? '' : 'Спершу зрубають дерево. '}Сиру не їдять: її печуть у пекарні або садять на фермі.</span></div></div>`,
       );
     } else if (res.wild) {
       rows.push(
-        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[WHEAT].color}" aria-hidden="true">${WHEAT_ICON}</span>` +
+        `<div class="place-row"><span class="job-icon" style="--job:${ITEM_LOOKS[WHEAT].color}" aria-hidden="true">${WILD_WHEAT_ICON}</span>` +
           `<div class="place-text"><strong>Дика пшениця: ${res.tufts} ${tuftsWord(res.tufts)}</strong>` +
           `<span>${res.ready ? '' : 'Спершу зрубають дерево. '}Кожен кущик дає одну насінину і зникає.</span></div></div>`,
       );
@@ -6200,14 +6164,18 @@ export class GameUi {
   /** "2 ялини, 1 дуб": the trees standing on a cell of the map (the first `n` it grows), by kind. */
 
   private treesText(col: number, row: number, n: number): string {
-    const c = wrapCol(col);
-    const byte = this.land.isDetailed(c, row) ? this.land.byte(c, row) : this.lookup.code(c, row);
     const counts = new Map<number, number>();
     for (let k = 0; k < n; k++) {
-      const wood = woodOfTree(treeKindOf(c, row, byte, k));
+      const wood = woodOfTree(this.treeKindAt(col, row, k));
       counts.set(wood, (counts.get(wood) ?? 0) + 1);
     }
     return [...counts].map(([wood, m]) => `${m} ${treeWord(wood, m)}`).join(', ');
+  }
+
+  /** Of what kind the `k`-th tree of a cell of the map is. */
+  private treeKindAt(col: number, row: number, k: number): TreeKind {
+    const c = wrapCol(col);
+    return treeKindOf(c, row, this.land.isDetailed(c, row) ? this.land.byte(c, row) : this.lookup.code(c, row), k);
   }
 
   /** Keeps the banner in step with the zoom; call when the camera moves. */
