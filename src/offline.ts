@@ -770,6 +770,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   };
   /** How many more things of `kind` a building is to make, by what it made already. */
   const planned = (anchor: number, kind: number, now: number): number => {
+    // Seed cut off a bed is to sow it again, whatever is asked for: with none cut nothing would ever grow there again.
+    if (kind === SEED) return Infinity;
     const goal = goals.get(anchor);
     if (goal && made) return Math.max(0, (goal.get(kind) ?? 0) - madeBy(made, dayNow(now), anchor, kind, false));
     return made && quotas.has(anchor) ? planLeft(quotas.get(anchor), made, dayNow(now), anchor, kind) : Infinity;
@@ -1496,7 +1498,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         }
         if (baking) kinds.add(GRAIN);
         ripeNow = new Set([MEAT]);
-        for (const i of farmFields.get(b.anchor) ?? []) if (crops.units[i] > 0) ripeNow.add(WHEAT), crops.potato[i] && ripeNow.add(POTATO);
+        for (const i of farmFields.get(b.anchor) ?? []) {
+          if (!crops.units[i]) continue;
+          const kind = cutAt(crops, i);
+          // Nothing left on a bed but its seed: to be cut, so that it is sown again.
+          if (kind === SEED) chores = true;
+          else ripeNow.add(kind);
+        }
         const it = penAt(b.anchor);
         if (it) {
           chores = true;

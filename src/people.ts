@@ -4176,7 +4176,11 @@ export class Town {
         const pen = this.penState(b);
         if (pen && isMeatAnimal(pen.species)) kinds.add(MEAT);
         makes = [...kinds];
-        chores = !!pen || [...this.sites.values()].some((site) => site.farm === b.anchor && !site.doneAt);
+        // Beds to till or to sow, and those with nothing left on them but their seed, to be cut so that they are sown again.
+        chores =
+          !!pen ||
+          [...this.sites.values()].some((site) => site.farm === b.anchor && !site.doneAt) ||
+          !!this.fields.get(b.anchor)?.some((i) => this.crops.units[i] > 0 && cutAt(this.crops, i) === SEED);
       }
       const ripe = this.ripeAt(b);
       out.push({
@@ -4199,7 +4203,7 @@ export class Town {
     if (b.kind === 'sawmill') return new Set(sawReach(this.data.zones, b, this.data.stores?.fields).some((i) => this.fellable(i)) ? WOODS : []);
     if (b.kind !== 'farm') return null;
     const out = new Set<number>([MEAT]);
-    for (const i of this.fields.get(b.anchor) ?? []) if (this.crops.units[i] > 0) out.add(WHEAT), this.crops.potato[i] && out.add(POTATO);
+    for (const i of this.fields.get(b.anchor) ?? []) if (this.crops.units[i] > 0) out.add(cutAt(this.crops, i));
     return out;
   }
 
@@ -6777,6 +6781,8 @@ export class Town {
 
   /** How many more things of `kind` a building is to make, by what it made already (Infinity: as many as it can). */
   private planned(anchor: number, kind: number): number {
+    // Seed cut off a bed is to sow it again, whatever is asked for: with none cut nothing would ever grow there again.
+    if (kind === SEED) return Infinity;
     const plan = this.data.plans?.plans.get(anchor);
     // By the boss or the steward, whose plan has the player's own in it.
     const goals = this.crew?.led.has(anchor) ? this.goals.get(anchor) : undefined;

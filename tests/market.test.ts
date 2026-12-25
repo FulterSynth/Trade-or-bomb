@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { type Crops, decodeCrops, noCrops } from '../src/crops';
 import { DAY } from '../src/daytime';
 import { feedFrom, founders } from '../src/folk';
 import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, ITEM_OF, type Items, KNOWN_ITEMS, LOG, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
@@ -9,7 +10,7 @@ import { BOSS } from '../src/work';
 import { ALONE, allowed, countMade, dayAt, decodePlanOf, encodePlanOf, leftOfPeriod, LIMITED, madeBy, noTally, type Plan } from '../src/plans';
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
-import { applyWork, type FreeWork, workAnchor, type ZoneGrid, zoneIndex } from '../src/zones';
+import { applyWork, FIELD_SOWN, type FreeWork, workAnchor, type ZoneGrid, zoneIndex } from '../src/zones';
 import { awayStores } from './fit';
 
 // Demand and supply, and the bosses of working buildings.
@@ -406,5 +407,111 @@ describe('a building with a boss while nobody watches', () => {
     const { report, items } = away(boss, 2 * DAY, { night, jobs: { steward: 1 } });
     expect(report.diedHunger).toBe(0);
     expect(totalOf(items, FLOUR)).toBeGreaterThan(40);
+  });
+});
+
+describe('a farm with a boss, or led by the steward', () => {
+  const BED = at(6, 6);
+  const boss: Plan = { week: false, max: new Map(), boss: LIMITED };
+  const ties = new Map([[BED, ANCHOR]]);
+  /** A bed its sheaves are cut off already: nothing but the seed of its nine plants is left on it. */
+  function seedLeft() {
+    const zones = place('farm');
+    zones[BED] = FIELD_SOWN;
+    const crops = noCrops();
+    crops.units[BED] = crops.plants[BED] = 9;
+    return { zones, crops };
+  }
+
+  it.each([['boss', boss, {}], ['steward', undefined, { steward: 1 }]] as const)('cuts the seed and sows the bed again while watched: %s', (_, plan, jobs) => {
+    const { zones, crops } = seedLeft();
+    const folk = fedFolk();
+    let grid = zones;
+    let items = noItems();
+    let kept: Crops = crops;
+    let version = 0;
+    const data = (): TownData => ({
+      zones: grid,
+      jobs,
+      founded: (T0 - 4000) * 1000,
+      folk,
+      meals: { first: folk.first, fed: folk.fed! } as TownData['meals'],
+      staff: new Map(),
+      items,
+      crops: kept,
+      mixed: true,
+      stores: { ...NO_STORES, fields: ties } as StoreData,
+      plans: { plans: new Map(plan ? [[ANCHOR, plan]] : []), made: null },
+    });
+    const town: Town = new Town(
+      hall,
+      true,
+      () => 1,
+      (changes) => {
+        grid = grid.slice();
+        for (const { index, to } of changes) grid[index] = to;
+        town.sync(data(), ++version);
+      },
+      undefined,
+      { onItems: (next) => void (items = next.slice()), onCrops: (text) => void (kept = decodeCrops(text)!) },
+    );
+    town.sync(data(), version);
+    let now = T0 * 1000;
+    let sownAgain = false;
+    for (let k = 0; k < 1200 * 5 && !sownAgain; k++) {
+      town.advance((now += 200));
+      sownAgain = grid[BED] === FIELD_SOWN && kept.units[BED] === 0 && kept.plants[BED] > 0;
+    }
+    expect(sownAgain).toBe(true);
+  }, 60_000);
+
+  it('keeps the country fed from its beds, harvest after harvest, while nobody watches', () => {
+    let zones: ZoneGrid = place('farm');
+    const shops = [ANCHOR];
+    for (const [kind, col] of [['mill', 995], ['bakery', 990]] as const) {
+      zones = applyWork(zones, hall, col, 503, 2, 2, 2, () => 1, kind)!;
+      const anchor = zoneIndex(hall, col, 503);
+      zones[anchor] = workAnchor(kind, true, 2);
+      shops.push(anchor);
+    }
+    const crops = noCrops();
+    const fields = new Map<number, number>();
+    for (let dc = 5; dc < 9; dc++) {
+      const bed = at(dc, 7);
+      zones[bed] = FIELD_SOWN;
+      crops.plants[bed] = 9;
+      crops.growth[bed] = (dc - 5) / 4;
+      fields.set(bed, ANCHOR);
+    }
+    const ovens = new Map(shops.slice(1).map((anchor) => [anchor, 'p7000']));
+    const days = (plan: Plan | undefined, jobs: Away['jobs']) =>
+      catchUp(
+        {
+          zones,
+          felled: null,
+          items: lying([BREAD, 9, 0, 4]),
+          staff: null,
+          jobs,
+          people: 4,
+          seed: 1,
+          flat: () => true,
+          door: at(0, 2),
+          mixed: true,
+          start: T0,
+          folk: fedFolk(),
+          key: hall.key,
+          ruins: true,
+          crops,
+          stores: { ...awayStores(), fields, ovens },
+          plans: { col: hall.col, plans: plan ? shops.map((anchor) => [anchor, plan]) : [], made: noTally() },
+          grown: new Uint8Array(33 * 33 * 5),
+        },
+        10 * DAY,
+      ).report;
+    for (const report of [days(boss, {}), days(undefined, { steward: 1 })]) {
+      expect(report.diedHunger).toBe(0);
+      // More than all that stood on the beds at first.
+      expect(report.wheat).toBeGreaterThan(36);
+    }
   });
 });
