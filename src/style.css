@@ -1194,15 +1194,20 @@ body.zoning #map {
 
 /* The country's log: its button on the right under the player, and the lines of its window. */
 
-.log {
+.side {
   position: fixed;
   top: calc(max(16px, env(safe-area-inset-top)) + 58px);
   right: max(16px, env(safe-area-inset-right));
   z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
   pointer-events: none;
 }
 
 .log[hidden],
+.log-open[hidden],
 .log-open b[hidden] {
   display: none;
 }
@@ -1719,6 +1724,11 @@ body.has-banner .hint {
     pointer-events: none;
   }
 
+  /* Until a country is founded there is always a hint: the guide's button waits under it. */
+  body.has-banner:not(.has-country) .side {
+    top: calc(max(16px, env(safe-area-inset-top)) + var(--counters, 40px) + var(--notes, 52px) + 18px);
+  }
+
   /* Over a window a message goes to the bottom, off its title and its ✕. */
   body:has(.modal:not([hidden])) .notes {
     top: auto;
@@ -1862,6 +1872,19 @@ body.has-banner .hint {
 }
 
 /* A phone on its side: the zoom buttons reach the top, the hint stops short of them. */
+/* A screen this low has room only side by side. */
+@media (max-height: 500px) {
+  .side {
+    flex-direction: row-reverse;
+    align-items: center;
+  }
+
+  body.has-banner:not(.has-country) .side {
+    top: max(14px, env(safe-area-inset-top));
+    right: calc(max(16px, env(safe-area-inset-right)) + 48px);
+  }
+}
+
 @media (max-height: 500px) {
   body.has-country .notes {
     right: calc(max(16px, env(safe-area-inset-right)) + 56px);
@@ -2834,7 +2857,7 @@ body.cutscene .dock,
 body.cutscene .survey-hint,
 body.cutscene .zoom,
 body.cutscene .player,
-body.cutscene .log,
+body.cutscene .side,
 body.cutscene .info,
 body.cutscene .hint,
 body.cutscene .banner,
@@ -3936,4 +3959,223 @@ button.plan-period:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+/* The guide: pictures of the map with a line under each. */
+.guide-card {
+  width: min(960px, 100%);
+  height: min(760px, 100%);
+  grid-template-rows: auto 1fr;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.guide-card .build-head {
+  gap: 12px;
+}
+
+.guide-card .sheet-title {
+  flex: 1;
+}
+
+.guide-back[hidden] {
+  display: none;
+}
+
+.guide-body {
+  min-height: 0;
+  margin: 0 -20px;
+  padding: 2px 20px 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.guide-topics,
+.guide-steps,
+.guide-list {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.guide-topics {
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 44%), 1fr));
+}
+
+.guide-steps {
+  grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr));
+}
+
+.guide-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr));
+  gap: 8px 14px;
+}
+
+.guide-steps + .guide-list {
+  margin-top: 18px;
+}
+
+.guide-topic,
+.guide-step {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 18px;
+  overflow: hidden;
+  background: var(--ui-solid);
+  color: var(--ui-text);
+  font: inherit;
+  text-align: left;
+}
+
+.guide-topic {
+  box-shadow: 0 3px 0 var(--ui-border);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.guide-topic:hover {
+  transform: translateY(-2px);
+}
+
+.guide-topic:active {
+  transform: translateY(1px);
+}
+
+.guide-topic:focus-visible {
+  outline: 3px solid var(--ui-accent);
+  outline-offset: 2px;
+}
+
+.guide-picture {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  background: var(--map-grass);
+}
+
+.guide-name {
+  padding: 10px 12px 12px;
+  font-weight: 800;
+  font-size: 15px;
+  line-height: 1.2;
+}
+
+.guide-text {
+  margin: 0;
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.guide-step .guide-text {
+  padding: 10px 14px 12px;
+}
+
+/* The buttons to press, one after another. */
+.guide-press {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: auto 0 0;
+  padding: 0 12px 12px;
+  color: var(--ui-muted);
+}
+
+.guide-then {
+  display: grid;
+}
+
+.guide-chip {
+  display: inline-grid;
+  place-items: center;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--ui-chip);
+  color: var(--ui-text);
+  font-weight: 800;
+  font-size: 13px;
+  line-height: 1.1;
+}
+
+.guide-chip.coloured {
+  background: color-mix(in srgb, var(--chip) 16%, var(--ui-solid));
+  box-shadow: inset 0 0 0 2px var(--chip);
+}
+
+.guide-chip.icon {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+}
+
+.guide-chip.icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.guide-entry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.guide-entry .guide-picture {
+  flex: none;
+  width: 84px;
+  border-radius: 12px;
+}
+
+.guide-entry strong {
+  display: block;
+  font-weight: 800;
+}
+
+.guide-entry .guide-text {
+  font-size: 14px;
+}
+
+.guide-next {
+  display: block;
+  width: 100%;
+  margin-top: 18px;
+}
+
+@media (max-width: 640px), (max-height: 500px) {
+  #guide {
+    padding: 0;
+  }
+
+  .guide-card {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    padding: max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+    border-radius: 0;
+  }
+
+  .guide-body {
+    margin: 0 -16px;
+    padding: 2px 16px max(16px, env(safe-area-inset-bottom));
+  }
+
+  .guide-topics {
+    gap: 10px;
+  }
+
+  .guide-name {
+    font-size: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guide-topic {
+    transition: none;
+  }
 }

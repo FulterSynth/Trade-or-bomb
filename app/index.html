@@ -86,6 +86,7 @@
       </div>
     </div>
 
+    <div class="side">
     <aside class="log" id="log" aria-label="Журнал" hidden>
       <button type="button" class="log-open" id="log-open" title="Журнал" aria-haspopup="dialog">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" /></svg>
@@ -93,6 +94,11 @@
         <b hidden></b>
       </button>
     </aside>
+    <button type="button" class="log-open" id="guide-open" title="Гайд" aria-haspopup="dialog" hidden>
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.8C10.2 5.5 7.6 5 4 5v13c3.6 0 6.2 0.5 8 1.8 1.8-1.300 4.4-1.8 8-1.8V5c-3.6 0-6.2 0.5-8 1.8zM12 6.8v13" /></svg>
+      <span>Гайд</span>
+    </button>
+    </div>
 
     <p class="hint" id="hint">
       Тягніть мапу, щоб рухатися. Коліщатко або два пальці наближають. Натисніть на клітинку, щоб її обрати.
@@ -428,6 +434,23 @@
           </button>
         </header>
         <ol class="log-list" id="log-list"></ol>
+      </section>
+    </div>
+
+    <div class="modal" id="guide" hidden>
+      <section class="hall-card guide-card" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+        <header class="build-head">
+          <button type="button" class="icon-button guide-back" aria-label="Усі теми" hidden>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M14.5 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+          <h2 class="sheet-title" id="guide-title">Гайд</h2>
+          <button type="button" class="icon-button" id="guide-close" aria-label="Закрити">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="guide-body"></div>
       </section>
     </div>
 
