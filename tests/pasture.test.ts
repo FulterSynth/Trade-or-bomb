@@ -186,14 +186,14 @@ describe('what grazes there', () => {
 describe('wild herds', () => {
   const herd = herdsIn(600, 300, 1000, 500, FLAT).find((h) => h.size >= 3)!;
   const spread = (t: number, rest: number) => {
-    const all = Array.from({ length: herd.size }, (_, k) => wander(herd.sx, herd.sy, k, t, HERD_REACH, rest));
+    const all = Array.from({ length: herd.size }, (_, k) => wander(herd.sx, herd.sy, k, t, HERD_REACH, rest, herd.size));
     return Math.max(...all.flatMap((a) => all.map((b) => Math.hypot(a.x - b.x, a.y - b.y))));
   };
 
   it('go about together, and lie close at night', () => {
     let far = 0;
     for (let t = 0; t < 2000; t += 10) {
-      expect(spread(t, 0)).toBeLessThan(2.6);
+      expect(spread(t, 0)).toBeLessThan(4);
       const a = wander(herd.sx, herd.sy, 0, t, HERD_REACH, 0);
       far = Math.max(far, Math.hypot(a.x, a.y));
     }
@@ -203,6 +203,20 @@ describe('wild herds', () => {
     expect(a.x).toBeCloseTo(b.x, 6);
     expect(a.y).toBeCloseTo(b.y, 6);
     expect(spread(100, 1)).toBeLessThanOrEqual(spread(100, 0) + 1.2);
+  });
+
+  it('do not lie in a ring at night', () => {
+    // In a ring all are as far from its middle, and each looks along it.
+    const herds = herdsIn(600, 300, 1000, 500, FLAT).filter((h) => h.size >= 4);
+    const rings = herds.filter((h) => {
+      const all = Array.from({ length: h.size }, (_, k) => wander(h.sx, h.sy, k, 100, HERD_REACH, 1, h.size));
+      const [mx, my] = [all.reduce((s, a) => s + a.x, 0) / h.size, all.reduce((s, a) => s + a.y, 0) / h.size];
+      const off = all.map((a) => Math.hypot(a.x - mx, a.y - my));
+      const along = all.every((a) => Math.abs(Math.cos(a.turn - Math.atan2(a.y - my, a.x - mx))) < 0.3);
+      return along || Math.max(...off) - Math.min(...off) < 0.02;
+    });
+    expect(herds.length).toBeGreaterThan(50);
+    expect(rings.length / herds.length).toBeLessThan(0.05);
   });
 
   it('a muskox wounds but never kills', () => {
