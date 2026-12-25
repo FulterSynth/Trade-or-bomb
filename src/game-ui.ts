@@ -5405,13 +5405,23 @@ export class GameUi {
       const says = !put ? 'Командира немає, натисніть, щоб поставити найстаршого солдата' : `${seated ? 'Командир: найстарший солдат' : 'Чекає на командира'}, натисніть, щоб зняти`;
       corner = `<div class="slots-boss"><strong>Командир</strong><div class="slots">${cell(!put ? 'empty' : seated ? 'filled' : 'waiting', ' boss army', put ? 'boss-off' : 'boss-put', says, put ? BOSS_ICON : SLOT_PLUS)}</div></div>`;
     }
-    const note = mine ? `Безробітних: ${this.idlers(hall)}. ${commander ? 'Командир сам набирає їх: по солдату на кожного злодія.' : 'Один солдат відганяє одного злодія.'}` : '';
+    const note = mine ? `Безробітних: ${this.idlers(hall)}. ${commander ? 'Командир сам набирає їх: двох, щоб мінялися на варті, і по солдату на кожного злодія.' : 'Один солдат відганяє одного злодія.'}` : '';
+    const turns = mine ? this.watchNote(hall) : '';
     const rows = [
       '<div class="place-row slots-row"><div class="place-text"><div class="slots-top"><div><strong>Військо</strong>' +
-        `<div class="slots" role="group" aria-label="Солдати">${slots}</div></div>${corner}</div>${note ? `<span>${note}</span>` : ''}</div></div>`,
+        `<div class="slots" role="group" aria-label="Солдати">${slots}</div></div>${corner}</div>${turns ? `<span>${turns}</span>` : ''}${note ? `<span>${note}</span>` : ''}</div></div>`,
     ];
     if (mine) rows.push(...this.buttonRows([], [actButton('door', 'Вхід'), ...(this.game.windowsReady ? [actButton('windows', 'Вікна')] : []), ...this.razeButton(hall, b)]));
     return rows;
+  }
+
+  /** How many of a country's soldiers are on watch, and how many sleep; one alone has nobody to relieve them. */
+  private watchNote(hall: Hall): string {
+    const watch = this.sim.peek(hall.key)?.watch;
+    const all = watch ? watch.up + watch.asleep : 0;
+    if (!watch || !all) return '';
+    if (all === 1) return `Вночі єдиний солдат спить${watch.asleep ? ', варти немає' : ''}. Наберіть другого, щоб мінялися.`;
+    return `На варті: ${watch.up}. Сплять: ${watch.asleep}.`;
   }
 
   /** Soldiers wanted in each barracks of a hall's country (see army.ts). */
@@ -5634,7 +5644,7 @@ export class GameUi {
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
     if (act === 'boss-put' || act === 'boss-off' || act === 'boss-way') {
-      if (act === 'boss-put' && b.kind === 'barracks') this.toast('Командиром стає найстарший солдат.\nКоли хтось краде, він сам набирає безробітних: по солдату на кожного злодія.', false, 6000);
+      if (act === 'boss-put' && b.kind === 'barracks') this.toast('Командиром стає найстарший солдат.\nВін сам набирає безробітних: двох, щоб мінялися на варті, і по солдату на кожного злодія.', false, 6000);
       else if (act === 'boss-put') this.toast('Начальником стає найстарший робітник.\nВін працює далі, а ще ставить план за попитом і наймає безробітних та робітників, яким нічого робити.', false, 6000);
       this.bossAction(hall, b, act);
       return;
@@ -6601,7 +6611,7 @@ export class GameUi {
             ['Їжа', `Кожен їсть раз на ${FULL / 3600} год. Без їжі біла обводка людини стає пунктирною, а здоров'я спадає від ${HEALTH} до 0 за ${STARVE / 3600} год: на нулі людина помирає. Ситі одужують: ${HEAL} здоров'я за годину, у домівці ${HEAL_HOME}.`] as [string, string],
           ]
         : []),
-      ['День і ніч', `Година гри триває ${HOUR / 60} хвилин, а доба ${DAY / 3600} години. З ${BED_HOUR}:00 до ${RISE_HOUR}:00 люди сплять, крім першого дня країни.`],
+      ['День і ніч', `Година гри триває ${HOUR / 60} хвилин, а доба ${DAY / 3600} години. З ${BED_HOUR}:00 до ${RISE_HOUR}:00 люди сплять, крім першого дня країни. Поки людина не спить, її сонливість росте, а в ліжку спадає. Солдати сплять по черзі, щоб хтось завжди був на варті.`],
       ...(born
         ? [
             [
@@ -6847,12 +6857,14 @@ export class GameUi {
     const home = town.housedIds.has(id);
     const lot = this.lotOf(hall);
     const { total, points } = moodOf({ home, fed, wound }, lot, now);
-    const lines = [
+    const lines: PersonNote['lines'] = [
       { points: points.home, text: home ? 'має домівку' : 'без домівки' },
       { points: points.full, text: points.full ? 'не голодує' : 'хоче їсти' },
       { points: points.health, text: `здоров'я ${shownHealth(healthAt(fed, wound, now))} зі ${HEALTH}` },
       { points: points.food, text: `різна їжа: ${lot.kinds} з ${FOOD_KINDS}` },
     ];
+    const sleep = town.sleepOf(id);
+    if (sleep) lines.push({ points: null, text: sleep.asleep ? 'спить' : `сонливість ${Math.min(100, Math.round(sleep.sleepy * 100))}%` });
     if (points.hunger) lines.push({ points: points.hunger, text: 'голод' });
     if (points.starved) lines.push({ points: points.starved, text: 'хтось помер з голоду' });
     return { title: `Щастя ${total}%`, lines };

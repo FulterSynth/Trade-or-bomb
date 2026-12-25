@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { drivesOff, musterOf } from '../src/army';
+import { drivesOff, type Guard, musterOf, restNow } from '../src/army';
 import { KEEP_HIRED } from '../src/market';
 import { LIMITED } from '../src/plans';
 import { CHASED, DRIVEN, entryId, entryText, readEntry, STOLEN } from '../src/events';
@@ -79,9 +79,9 @@ describe('barracks', () => {
 describe('a commander', () => {
   const jobsOf = (free: number, army: number): JobCounts => [free, 0, 0, 0, 0, army];
 
-  it('takes on somebody to be one, a soldier for each thief, and lets them go later', () => {
+  it('takes on two to take turns, a soldier for each thief, and lets them go later', () => {
     const kept = { thieves: 0, since: null };
-    expect([...musterOf(jobsOf(5, 0), new Map(), [7], 0, kept, 0)]).toEqual([[7, 1]]);
+    expect([...musterOf(jobsOf(5, 0), new Map(), [7], 0, kept, 0)]).toEqual([[7, 2]]);
     expect([...musterOf(jobsOf(5, 2), new Map([[7, 2]]), [7], 0, kept, 0)]).toEqual([]);
     expect([...musterOf(jobsOf(5, 2), new Map([[7, 2]]), [7], 4, kept, 1)]).toEqual([[7, 2]]);
     // Never more than there are with no job.
@@ -100,9 +100,9 @@ describe('a commander', () => {
     town.sync(data(over), 0);
     let now = run(town, T0, 60);
     const jobs = () => town.view(now).walkers.map((w) => w.job).sort();
-    expect(jobs()).toEqual([UNEMPLOYED, UNEMPLOYED, UNEMPLOYED, COMMANDER]);
-    expect(town.commanderAt(anchor)).toEqual({ hired: 1 });
-    expect(town.bossed[ARMY]).toBe(1);
+    expect(jobs()).toEqual([UNEMPLOYED, UNEMPLOYED, ARMY, COMMANDER]);
+    expect(town.commanderAt(anchor)).toEqual({ hired: 2 });
+    expect(town.bossed[ARMY]).toBe(2);
     town.sync(data({ ...over, alarms: ['a', 'b'].map((id, k) => ({ id, cell: 16 * ZONE_SIDE + 5 + 3 * k })) }), 0);
     now = run(town, now, 60);
     expect(['a', 'b'].map((id) => town.watchOf(id))).toEqual(['there', 'there']);
@@ -112,11 +112,11 @@ describe('a commander', () => {
     expect(jobs()).toEqual([UNEMPLOYED, UNEMPLOYED, UNEMPLOYED, UNEMPLOYED]);
   });
 
-  it('stays while the player is away, and nobody else is taken on', () => {
+  it('stays while the player is away, with one to relieve them', () => {
     const { grid, anchor } = built();
     const plans = { col: hall.col, plans: [[anchor, { week: false, max: new Map(), boss: LIMITED }]] as [number, { week: boolean; max: Map<number, number>; boss: typeof LIMITED }][], made: { day: 0, made: new Map() } };
     const { agents } = catchUp({ zones: grid, items: noItems(), felled: null, staff: null, jobs: null, people: 4, seed: 7, grown: new Uint8Array(REACH_CELLS), flat: () => true, door: cellIndex(0, 2), stores: { ids: storeIds(grid, null), quotas: new Map() }, plans }, 3600);
-    expect(agents.map((a) => a.job).sort()).toEqual([UNEMPLOYED, UNEMPLOYED, UNEMPLOYED, ARMY]);
+    expect(agents.map((a) => a.job).sort()).toEqual([UNEMPLOYED, UNEMPLOYED, ARMY, ARMY]);
   });
 });
 
@@ -151,22 +151,71 @@ describe('soldiers against thieves', () => {
     expect(town.watchOf('a')).toBe('none');
   });
 
-  it('they are woken at night', () => {
+  it('one alone sleeps through the night, two are there at any time', () => {
     const { grid, anchor } = built();
     // A quarter of a game day apart, so that one of them is night.
-    const woken = [0, 1, 2, 3].map((k) => {
+    const over24 = (soldiers: number) => [0, 1, 2, 3].map((k) => {
       const t0 = T0 + k * 3600_000;
       const town = new Town(hall, true, code);
-      const over = { zones: grid, staff: new Map([[anchor, 1]]), nights: true, founded: T0 - 10 * 86400_000 };
+      const over = { zones: grid, staff: new Map([[anchor, soldiers]]), nights: true, founded: T0 - 10 * 86400_000 };
       town.sync(data(over), 0);
       const now = run(town, t0, 120);
-      const asleep = town.sleeping;
+      const asleep = town.watch.up === 0;
       town.sync(data({ ...over, alarms: [{ id: 'a', cell }] }), 0);
       run(town, now, 60);
       return { asleep, watch: town.watchOf('a') };
     });
-    expect(woken.some((w) => w.asleep > 0)).toBe(true);
-    for (const w of woken) expect(w.watch).toBe('there');
+    const alone = over24(1);
+    expect(alone.some((w) => w.asleep)).toBe(true);
+    for (const w of alone) expect(w.watch).toBe(w.asleep ? 'none' : 'there');
+    for (const w of over24(2)) expect(w).toEqual({ asleep: false, watch: 'there' });
+  });
+
+  it('two relieve one another day and night, and neither goes short of sleep', () => {
+    const { grid, anchor } = built();
+    const town = new Town(hall, true, code);
+    town.sync(data({ zones: grid, staff: new Map([[anchor, 2]]), nights: true, founded: T0 - 10 * 86400_000 }), 0);
+    let now = run(town, T0, 120);
+    const ids = town.view(now).walkers.filter((w) => w.job === ARMY).map((w) => w.id);
+    const slept = new Map(ids.map((id) => [id, 0]));
+    // Two days and nights.
+    for (let k = 0; k < 8 * 60; k++) {
+      now = run(town, now, 60);
+      expect(town.watch.up).toBeGreaterThan(0);
+      for (const id of ids) {
+        const { sleepy, asleep } = town.sleepOf(id)!;
+        expect(sleepy).toBeLessThan(1.01);
+        if (asleep) slept.set(id, slept.get(id)! + 1);
+      }
+    }
+    for (const n of slept.values()) expect(n).toBeGreaterThan(8 * 60 * 0.2);
+  });
+
+  it('carry on with their turns once the page is opened again', () => {
+    const { grid, anchor } = built();
+    const over = data({ zones: grid, staff: new Map([[anchor, 2]]), nights: true, founded: T0 - 10 * 86400_000, items: null, ready: true });
+    const town = new Town(hall, true, code);
+    town.sync(over, 0);
+    let now = run(town, T0, 60);
+    while (!town.watch.asleep || now < T0 + 4 * 3600_000) now = run(town, now, 60);
+    const before = town.snapshot().map((p) => town.sleepOf(p.id)!);
+    const saved = town.state()!;
+    const again = new Town(hall, true, code, () => {}, undefined, { saved: () => saved });
+    again.sync({ ...over, clock: now }, 0);
+    run(again, now, 3);
+    expect(again.watch).toEqual(town.watch);
+    again.snapshot().forEach((p, k) => expect(again.sleepOf(p.id)!.sleepy).toBeCloseTo(before[k].sleepy, 1));
+  });
+
+  it('never all sleep, the sleepiest first, and those called are left up', () => {
+    const g = (id: number, sleepy: number, more: Partial<Guard> = {}): Guard => ({ id, sleepy, called: false, abed: false, ...more });
+    expect([...restNow([g(1, 0.6), g(2, 0.9)])]).toEqual([2]);
+    expect([...restNow([g(1, 0.9), g(2, 0.3, { abed: true })])]).toEqual([2]);
+    expect([...restNow([g(1, 0.9), g(2, 0, { abed: true })])]).toEqual([1]);
+    expect([...restNow([g(1, 0.4), g(2, 0.9, { called: true })])]).toEqual([]);
+    for (let n = 2; n < 12; n++) expect(restNow(Array.from({ length: n }, (_, k) => g(k, 1))).size).toBeLessThan(n);
+    // Worn out: asleep whatever calls them.
+    expect([...restNow([g(1, 0.1), g(2, 1.5, { called: true })])]).toEqual([2]);
   });
 
   it('thieves are driven off once they come, or had the time to come unseen', () => {

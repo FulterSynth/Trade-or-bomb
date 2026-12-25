@@ -4,14 +4,21 @@
 // robbed cell, nothing more is given away while they are at it, and once
 // the thieves come they are driven off.
 //
+// Soldiers take turns on watch: two or more of them never all sleep at once.
+// While some are up the sleepiest go to bed, by day as well as by night, and
+// once rested they relieve the others (see restNow). Those on watch wake the
+// rest when there are more thieves than of them. A soldier alone has nobody
+// to relieve them and sleeps at night like everyone: nobody hears thieves then.
+//
 // A commander (командир) is one of the soldiers of a barracks, its oldest, as
 // a boss is of a working building's workers (see market.ts), and is kept the
 // same way, in the building's plan. They take on people with no job by
 // themselves: enough for a soldier to each thief, whom they let go again some
-// time after the last thief is gone. Where the player wants no soldiers at
+// time after the last thief is gone, and always for two to take turns. Where the player wants no soldiers at
 // all, somebody they took on is the commander.
 
 import { KEEP_HIRED } from './market';
+import { WORN_OUT } from './daytime';
 import type { Plan } from './plans';
 import { isDoomed } from './sites';
 import { ARMY, type JobCounts, type Jobs, UNEMPLOYED } from './work';
@@ -24,6 +31,31 @@ export const THIEF_NEAR = 4;
 export const RUN = 1.6;
 /** A guard drives off thieves nobody saw come (their country is not shown here) once they had the time to: this many seconds, and one more for each cell of the way. */
 export const UNSEEN = 20;
+
+/** Soldiers a commander has at least: one on watch and one to relieve them. */
+export const TURNS = 2;
+/** From this sleepiness on (see daytime.ts) a soldier goes to bed while others are on watch. */
+export const OFF_WATCH = 0.5;
+
+/** A soldier as the watch sees them: how sleepy they are, whether they are called to a robbed cell, and whether they sleep. */
+export interface Guard {
+  id: number;
+  sleepy: number;
+  called: boolean;
+  abed: boolean;
+}
+
+/** Which soldiers taking turns sleep now: about a third of them at a time, as many as leave everyone their sleep, and never all. */
+export function restNow(soldiers: readonly Guard[]): Set<number> {
+  const worn = soldiers.filter((g) => g.sleepy >= WORN_OUT);
+  const able = soldiers.filter((g) => !g.called && g.sleepy < WORN_OUT);
+  // Those asleep sleep on till rested; the sleepiest first where that is too many.
+  const sleepiest = (a: Guard, b: Guard) => b.sleepy - a.sleepy || a.id - b.id;
+  const asleep = able.filter((g) => g.abed && g.sleepy > 0).sort(sleepiest);
+  const next = able.filter((g) => !g.abed && g.sleepy >= OFF_WATCH).sort(sleepiest);
+  const beds = Math.min(soldiers.length - 1, Math.floor(soldiers.length / 3) + 1);
+  return new Set([...worn, ...[...asleep, ...next].slice(0, Math.max(0, beds - worn.length))].map((g) => g.id));
+}
 
 /** A country robbed: who robs it, and the cell of its square they take from. */
 export interface Alarm {
@@ -94,7 +126,7 @@ export function musterOf(jobs: Readonly<JobCounts>, posts: ReadonlyMap<number, n
     take(anchor);
     soldiers++;
   }
-  for (let k = 0; commanders.length && free > 0 && soldiers < kept.thieves; k++, soldiers++) take(commanders[k % commanders.length]);
+  for (let k = 0; commanders.length && free > 0 && soldiers < Math.max(TURNS, kept.thieves); k++, soldiers++) take(commanders[k % commanders.length]);
   return out;
 }
 

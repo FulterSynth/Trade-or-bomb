@@ -15,7 +15,7 @@ import {
 } from './buildings';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
-import { type Alarm, commanded, garrisons, GUARD_NEAR, type Muster, mustered, musterOf, RUN, type Watch, withArmy } from './army';
+import { type Alarm, commanded, garrisons, GUARD_NEAR, type Muster, mustered, musterOf, restNow, RUN, type Watch, withArmy } from './army';
 import { encodeLive, framesAt, type LiveFrame, type LivePerson, LIVE_DELAY, LIVE_STALE } from './live';
 import {
   clearBed,
@@ -132,7 +132,7 @@ import {
   sizeAt,
   FULL,
 } from './folk';
-import { DAY, hourAt, sleepLeft, upUntil, workLeft } from './daytime';
+import { DAY, hourAt, sleepier, sleepinessAt, sleepLeft, upUntil, workLeft, WORN_OUT } from './daytime';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type Away, type CaughtUp, catchUp, MAX_AWAY, type OfflineAgent, type OfflineReport } from './offline';
 import type { WorkerAway } from './offline.worker';
@@ -310,7 +310,8 @@ export type { CellChange } from './sites';
 // coming from their right go first, and wait for whoever is coming out of a
 // door before they go in. At night, by their country's own time (see
 // daytime.ts), they leave their work as far along as it is, put down what they
-// carry and sleep in their homes till morning.
+// carry and sleep in their homes till morning; soldiers take turns at it (see
+// army.ts).
 //
 // Every player's browser runs its own copy, so people only look the same
 // for everyone in broad strokes; what lasts (a finished building, a laid
@@ -434,6 +435,9 @@ export interface Walker {
   pale: number;
   /** How hungry (0 full, up to 1 as they starve, see hungerAt): their ring is drawn broken, the more the hungrier. */
   hunger: number;
+  /** How sleepy (0 rested, 1 time to sleep, see daytime.ts), and whether they are asleep in bed. */
+  sleepy: number;
+  asleep: boolean;
   /** Their number (see folk.ts), and how many hit points they have (0 to HEALTH, see healthAt): those not whole have a bar over them. */
   id: number;
   health: number;
@@ -694,6 +698,8 @@ interface Person {
   death: number;
   /** Not whole when they last ate: how they heal (see folk.ts). */
   wound?: Wound;
+  /** How sleepy they are (see daytime.ts). */
+  sleepy: number;
   /** Their place in the list of people this step. */
   k: number;
 }
@@ -849,7 +855,7 @@ export interface TownState {
   herds?: string;
   /** What the working buildings made (see plans.ts), in the database's form. */
   made?: string;
-  /** Per person: x, y, the way they face (dx, dy), job, job given, what they carry, the building they are in (or NOWHERE), the workplace whose slot they fill, their number, the animal with them, how much more it carries, the wild one they lead, the pen it is of and the home they live in, or HALL (some pages before kept no home; pages from before people were born and died kept them in order instead). */
+  /** Per person: x, y, the way they face (dx, dy), job, job given, what they carry, the building they are in (or NOWHERE), the workplace whose slot they fill, their number, the animal with them, how much more it carries, the wild one they lead, the pen it is of, the home they live in, or HALL, how sleepy they are and 1 if they are a soldier asleep between two watches (some pages before kept no sleepiness, and some no home; pages from before people were born and died kept them in order instead). */
   people: number[][];
   /** Work under way on the ground: share done by site. */
   sites: [string, number][];
@@ -1028,6 +1034,9 @@ export class Town {
   /** Which soldier is off to guard each robbed cell, by who robs it, and until when a cell none of them could reach is left. */
   private readonly guards = new Map<string, number>();
   private readonly guardSkip = new Map<string, number>();
+  /** The soldiers who take turns on watch, while there are two or more, and those of them who sleep now (see restNow). */
+  private readonly turns = new Set<number>();
+  private abed: ReadonlySet<number> = new Set();
   /** What the country's carriers are to pay for and fetch from others (see TownData.deals), as it stands here; until when each is left alone (it could not be reached); and the ways there, kept till everyone out on them is back. */
   private deals = new Map<string, TownDeal>();
   private dealsSeen: TownData['deals'] = undefined;
@@ -2268,6 +2277,7 @@ export class Town {
     if (!this.owner && this.liveNow(nowMs)) {
       this.warmed = true;
       this.settle(nowMs);
+      this.restAll(this.nowSec);
       return;
     }
     // Someone else's country, once its things are in: its people have been about their work all along, not just come out of the town hall.
@@ -2353,12 +2363,14 @@ export class Town {
     for (let k = 0; k < n; k++) {
       const p = this.people[k];
       const moving = (p.doing.kind === 'walk' || p.doing.kind === 'catch') && p.speed > 0.05;
-      const w = (walkers[k] ??= { x: 0, y: 0, job: p.job, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0, id: -1, health: HEALTH, beast: 0, more: 0, lead: 0 });
+      const w = (walkers[k] ??= { x: 0, y: 0, job: p.job, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0, sleepy: 0, asleep: false, id: -1, health: HEALTH, beast: 0, more: 0, lead: 0 });
       // Children are smaller, and everyone whitens with age.
       const age = now - p.born;
       w.size = age < GROW_UP ? sizeAt(age) : 1;
       w.pale = p.born > -Infinity ? palenessAt(age, p.life) : 0;
       w.hunger = hungerAt(p.fed, now);
+      w.sleepy = p.sleepy;
+      w.asleep = this.inBed(p);
       w.id = p.id;
       w.health = healthAt(p.fed, p.wound, now);
       w.x = p.x + p.ox + p.cx;
@@ -2501,7 +2513,7 @@ export class Town {
       alpha.set(from.id, fade);
       const p = byId.get(from.id);
       const age = p ? now - p.born : Infinity;
-      const w = (out[n++] ??= { x: 0, y: 0, job: 0, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0, id: -1, health: HEALTH, beast: 0, more: 0, lead: 0 });
+      const w = (out[n++] ??= { x: 0, y: 0, job: 0, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0, sleepy: 0, asleep: false, id: -1, health: HEALTH, beast: 0, more: 0, lead: 0 });
       w.x = x;
       w.y = y;
       w.job = (s < 0.5 ? from.job : to.job) as Job;
@@ -2517,6 +2529,8 @@ export class Town {
       w.size = p && age < GROW_UP ? sizeAt(age) : 1;
       w.pale = p && p.born > -Infinity ? palenessAt(age, p.life) : 0;
       w.hunger = p ? hungerAt(p.fed, now) : 0;
+      w.sleepy = p?.sleepy ?? 0;
+      w.asleep = !!p && w.inside > 0.5 && this.asleep(p, now);
       w.id = from.id;
       w.health = p ? healthAt(p.fed, p.wound, now) : HEALTH;
       w.bob = speed > 0.1 ? Math.abs(Math.sin(nowMs / 1000 * Math.PI * 2.4 * PACE)) * Math.min(1, speed / PACE) : 0;
@@ -3117,6 +3131,7 @@ export class Town {
 
   /** Moves live people onto the cells their offline agents ended up on at `at` (server seconds), for seamless continuation: whoever sleeps then, into bed. */
   private placeAgents(agents: OfflineAgent[] | undefined, at: number): void {
+    this.restAll(at);
     if (!agents?.length) return;
     const byId = new Map<number, OfflineAgent>();
     for (const a of agents) byId.set(a.id, a);
@@ -3769,7 +3784,7 @@ export class Town {
       v: 1,
       at: Math.round(this.lastMs),
       founded: this.data.founded,
-      people: this.people.map((p) => [r(p.x), r(p.y), r(p.dx), r(p.dy), p.job, p.want, p.load, p.doing.kind === 'inside' ? p.doing.building : NOWHERE, p.farm, p.id, p.beast, p.more, p.lead, p.pen, p.home]),
+      people: this.people.map((p) => [r(p.x), r(p.y), r(p.dx), r(p.dy), p.job, p.want, p.load, p.doing.kind === 'inside' ? p.doing.building : NOWHERE, p.farm, p.id, p.beast, p.more, p.lead, p.pen, p.home, r(p.sleepy), this.abed.has(p.id) ? 1 : 0]),
       ...(this.herdsOn ? { herds: encodeHerds(this.herds, this.nowSec * 1000) } : {}),
       ...(this.data.plans ? { made: encodeTally(this.made) } : {}),
       sites: [...this.sites].filter(([, site]) => site.progress > 0).map(([key, site]) => [key, r(site.progress)]),
@@ -3916,7 +3931,7 @@ export class Town {
   }
 
   /** Someone is back where the page left them, as they were, and carries on from there in a moment. */
-  private putBack(p: Person, [x, y, dx, dy, job, want, load, place, farm, , beast = 0, more = 0, lead = 0, pen = -1, home = place]: number[]): void {
+  private putBack(p: Person, [x, y, dx, dy, job, want, load, place, farm, , beast = 0, more = 0, lead = 0, pen = -1, home = place, sleepy = p.sleepy, abed = 0]: number[]): void {
     p.x = x;
     p.y = y;
     const len = Math.hypot(dx, dy);
@@ -3932,6 +3947,8 @@ export class Town {
     p.more = load ? more : 0;
     p.lead = lead;
     p.pen = pen;
+    p.sleepy = sleepy;
+    if (abed) this.abed = new Set([...this.abed, p.id]);
     // They keep the home they had (see house); pages from before it was kept tell it by the home they were in.
     if (home >= 0 && this.building(home)?.kind === 'home') p.home = home;
     if (place === HALL || (place >= 0 && this.building(place))) {
@@ -4074,7 +4091,34 @@ export class Town {
     return -1;
   }
 
-  /** Says which barracks each soldier belongs to, and sends the nearest free one, awake or not, to each cell being robbed. */
+  /** How many of the country's soldiers are up, and how many sleep. */
+  get watch(): { up: number; asleep: number } {
+    const out = { up: 0, asleep: 0 };
+    for (const p of this.people) if (p.job === ARMY) out[this.asleep(p) ? 'asleep' : 'up']++;
+    return out;
+  }
+
+  /** Says which soldiers sleep now, while there are enough of them to take turns; whoever joins them asleep sleeps on. */
+  private changeWatch(soldiers: readonly Person[]): void {
+    if (soldiers.length < 2 || !this.sleepOn(this.nowSec)) {
+      // One alone sleeps at night, and right away when worn out.
+      this.turns.clear();
+      const worn = soldiers.filter((p) => this.sleepOn(this.nowSec) && (p.sleepy >= WORN_OUT || (this.abed.has(p.id) && p.sleepy > 0 && this.calledTo(p) < 0)));
+      if (worn.length || this.abed.size) this.abed = new Set(worn.map((p) => p.id));
+      return;
+    }
+    const guards = soldiers.map((p) => ({
+      id: p.id,
+      sleepy: p.sleepy,
+      called: this.calledTo(p) >= 0,
+      abed: this.abed.has(p.id) || (!this.turns.has(p.id) && this.asleep(p)),
+    }));
+    this.turns.clear();
+    for (const p of soldiers) this.turns.add(p.id);
+    this.abed = restNow(guards);
+  }
+
+  /** Says which barracks each soldier belongs to, and sends the nearest free one to each cell being robbed: one who is up, or else one those on watch wake. */
   private standGuard(): void {
     const soldiers = this.people.filter((p) => p.job === ARMY);
     this.quarters.clear();
@@ -4092,17 +4136,21 @@ export class Town {
     const alarms = this.data.alarms ?? [];
     const called = new Set<number>();
     for (const [id, who] of this.guards) {
-      if (alarms.some((a) => a.id === id) && soldiers.some((p) => p.id === who)) called.add(who);
+      if (alarms.some((a) => a.id === id) && soldiers.some((p) => p.id === who && p.sleepy < WORN_OUT)) called.add(who);
       else this.guards.delete(id);
     }
+    this.changeWatch(soldiers);
+    const heard = soldiers.some((p) => !this.asleep(p));
     for (const a of alarms) {
+      if (!heard) break;
       if (this.guards.has(a.id) || (this.guardSkip.get(a.id) ?? 0) > this.clock) continue;
       const [x, y] = middle(a.cell);
       let best: Person | null = null;
       let bestD = Infinity;
       for (const p of soldiers) {
-        const d = (p.x - x) ** 2 + (p.y - y) ** 2;
-        if (d >= bestD || called.has(p.id)) continue;
+        // Any of those up comes before any asleep.
+        const d = (p.x - x) ** 2 + (p.y - y) ** 2 + (this.asleep(p) ? 1e9 : 0);
+        if (d >= bestD || called.has(p.id) || p.sleepy >= (this.asleep(p) ? 1 : WORN_OUT)) continue;
         best = p;
         bestD = d;
       }
@@ -4428,6 +4476,7 @@ export class Town {
       life: Infinity,
       fed: Infinity,
       death: Infinity,
+      sleepy: this.usualSleepiness(id, this.nowSec),
       k: this.people.length,
     };
     const saved = this.resumeRow(id);
@@ -4512,12 +4561,42 @@ export class Town {
 
   /** Whether it is time for a person to sleep at `t` (server seconds; see daytime.ts). */
   private asleep(p: Person, t = this.nowSec): boolean {
-    return this.data.nights === true && this.calledTo(p) < 0 && t >= upUntil(this.data.founded) && sleepLeft(p.id, hourAt(this.hall.col, t)) > 0;
+    if (!this.sleepOn(t) || this.calledTo(p) >= 0) return false;
+    if (p.job === ARMY && (this.abed.has(p.id) || this.turns.has(p.id))) return this.abed.has(p.id);
+    return sleepLeft(p.id, hourAt(this.hall.col, t)) > 0;
+  }
+
+  /** Whether people here sleep at all at `t` (server seconds): not on their country's first day. */
+  private sleepOn(t: number): boolean {
+    return this.data.nights === true && t >= upUntil(this.data.founded);
+  }
+
+  /** Whether a person is asleep in their bed now. */
+  private inBed(p: Person): boolean {
+    return p.doing.kind === 'inside' && p.doing.building === p.home && this.asleep(p);
+  }
+
+  /** How sleepy person `id` is at `t` (server seconds) if they have slept every night. */
+  private usualSleepiness(id: number, t: number): number {
+    return this.sleepOn(t) ? sleepinessAt(id, hourAt(this.hall.col, t)) : 0;
+  }
+
+  /** Nobody saw how people slept till `t` (server seconds): as every night, and the soldiers begin their turns anew. */
+  private restAll(t: number): void {
+    for (const p of this.people) p.sleepy = this.usualSleepiness(p.id, t);
+    this.turns.clear();
+    this.abed = new Set();
+  }
+
+  /** How sleepy someone is, and whether they are asleep in bed; null where nobody sleeps, or they are not here. */
+  sleepOf(id: number): { sleepy: number; asleep: boolean } | null {
+    const p = this.people.find((q) => q.id === id);
+    return p && this.sleepOn(this.nowSec) ? { sleepy: p.sleepy, asleep: this.inBed(p) } : null;
   }
 
   /** How many people are asleep in their beds now. */
   get sleeping(): number {
-    return this.people.reduce((n, p) => n + (p.doing.kind === 'inside' && p.doing.building === p.home && this.asleep(p) ? 1 : 0), 0);
+    return this.people.reduce((n, p) => n + (this.inBed(p) ? 1 : 0), 0);
   }
 
   /** Puts a person to bed where they live, without walking there. */
@@ -4531,6 +4610,7 @@ export class Town {
 
   private step(p: Person, h: number): void {
     if (p.alpha < 1) p.alpha = Math.min(1, p.alpha + h * 1.5);
+    p.sleepy = this.sleepOn(this.nowSec) ? sleepier(p.sleepy, h, this.inBed(p)) : 0;
     if (!p.load && LEFT_AT_NIGHT.has(p.doing.kind) && this.asleep(p)) {
       // Off to bed: the work stays as far along as it is.
       this.release(p);
@@ -8193,8 +8273,9 @@ function validState(s: TownState): boolean {
   if (!Array.isArray(s.people) || !Array.isArray(s.sites) || typeof s.items !== 'string') return false;
   // People may be out on the road, anywhere on the map.
   for (const q of s.people) {
-    if (!Array.isArray(q) || (q.length !== 9 && q.length !== 10 && q.length !== 14 && q.length !== 15)) return false;
-    if (q.length === 15 && !(Number.isInteger(q[14]) && ok(q[14], NOWHERE, ZONE_CELLS - 1))) return false;
+    if (!Array.isArray(q) || (q.length !== 9 && q.length !== 10 && q.length !== 14 && q.length !== 15 && q.length !== 17)) return false;
+    if (q.length === 17 && !(ok(q[15], 0, WORN_OUT) && (q[16] === 0 || q[16] === 1))) return false;
+    if (q.length >= 15 && !(Number.isInteger(q[14]) && ok(q[14], NOWHERE, ZONE_CELLS - 1))) return false;
     if (q.length >= 14 && !([q[10], q[12]].every((v) => v === 0 || isSpecies(v)) && Number.isInteger(q[11]) && ok(q[11], 0, 20) && Number.isInteger(q[13]) && ok(q[13], -1, ZONE_CELLS - 1))) return false;
     if (q.length >= 10 && !(Number.isInteger(q[9]) && q[9] >= 0)) return false;
     const [x, y, dx, dy, job, want, load, place, farm] = q;

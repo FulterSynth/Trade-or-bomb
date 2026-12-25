@@ -3704,6 +3704,8 @@ export interface PersonSpot {
   flag?: [Rgb, Rgb];
   /** Their hit points, 0 to HEALTH. Left out: whole. */
   health?: number;
+  /** How many a "z" shows over them: one for the drowsy, two for the sleeping. Left out: none. */
+  zs?: number;
 }
 
 /** `a` mixed toward `b` by `k` (0–1), as a CSS colour. */
@@ -4054,8 +4056,33 @@ const HEALTH_LOW = 30;
  */
 export function drawHealth(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: number, scale: number, fade = 1): void {
   const marks = marksOn(ctx);
-  for (const p of people) healthMarks(marks, p, r, scale, fade);
+  for (const p of people) {
+    healthMarks(marks, p, r, scale, fade);
+    sleepMarks(marks, p, r, scale, fade);
+  }
   ctx.globalAlpha = 1;
+}
+
+/** The "z" up and to the right of someone drowsy, and a smaller one above it when they sleep; nothing where people are too small. */
+export function sleepMarks(marks: Marks, p: PersonSpot, r: number, scale: number, fade: number): void {
+  if (!p.zs || r < HEALTH_BAR_FROM * scale) return;
+  const alpha = fade * p.alpha;
+  let x = p.x + 0.8 * r;
+  let y = p.y - 0.7 * r;
+  for (let k = 0; k < p.zs; k++) {
+    const size = Math.max(5 * scale, r) * (k ? 0.7 : 1);
+    const pen = Math.max(1.1 * scale, size * 0.2);
+    // A dark one a little wider under the white, to be seen on any ground.
+    for (const [edge, color] of [[0.6 * scale, '#1b2430'], [0, '#ffffff']] as const) {
+      const bar = (bx: number, by: number, w: number, h: number) => marks.rect(bx - edge, by - edge, w + 2 * edge, h + 2 * edge, color, alpha);
+      bar(x, y - size, size, pen);
+      bar(x, y - pen, size, pen);
+      const steps = 6;
+      for (let j = 0; j < steps; j++) bar(x + ((size - pen) * (steps - 1 - j)) / (steps - 1), y - size + (size * j) / steps, pen, size / steps);
+    }
+    x += size * 1.2;
+    y -= size * 1.25;
+  }
 }
 
 /** The health of one of them (see drawHealth). */
@@ -4080,10 +4107,10 @@ export function healthMarks(marks: Marks, p: PersonSpot, r: number, scale: numbe
   marks.rect(p.x - w / 2, y - h / 2, (w * hp) / HEALTH, h, hp < HEALTH_LOW ? '#e5383b' : hp < HEALTH_FAIR ? '#f5c518' : '#43b649', alpha);
 }
 
-/** What is written over a person tapped on: a heading, and under it lines with points gained (or lost) and what for. */
+/** What is written over a person tapped on: a heading, and under it lines with points gained (or lost) and what for (null: something that gives and takes none). */
 export interface PersonNote {
   title: string;
-  lines: { points: number; text: string }[];
+  lines: { points: number | null; text: string }[];
 }
 
 /** Points as they are written: +5, 0, −5. */
@@ -4119,9 +4146,9 @@ export function drawPersonTag(ctx: CanvasRenderingContext2D, p: PersonSpot, r: n
   ctx.font = body;
   for (const { points, text } of note.lines) {
     at += line;
-    ctx.fillStyle = points > 0 ? '#7fdc84' : points < 0 ? '#ff8f8f' : '#aab3bd';
-    ctx.fillText(pointsText(points), x + pad, at);
-    ctx.fillStyle = points ? '#ffffff' : '#aab3bd';
+    ctx.fillStyle = points === null ? '#aab3bd' : points > 0 ? '#7fdc84' : points < 0 ? '#ff8f8f' : '#aab3bd';
+    ctx.fillText(points === null ? 'z z' : pointsText(points), x + pad, at);
+    ctx.fillStyle = points || points === null ? '#ffffff' : '#aab3bd';
     ctx.fillText(text, x + pad + column, at);
   }
   ctx.textBaseline = 'alphabetic';
