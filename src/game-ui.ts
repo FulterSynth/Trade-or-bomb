@@ -55,6 +55,7 @@ import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf, givesBack, isDoomed } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
 import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, GATHERED, isOut, REACH_CELLS, reachAt, reachOf, SAPLINGS_MARK, UNBUILD } from './gather';
+import { GuideWindow } from './guide-ui';
 import { doorNear, frontOf } from './buildings';
 import { clearPasture, markedPasture, markFeeders, markPasture, PASTURE_LOGS, PASTURE_MOST, type PastureCell, type PastureGround, type PastureProblem } from './pasture';
 import { doorCells } from './stock';
@@ -1297,6 +1298,8 @@ export class GameUi {
     // Hints go under the counters, in as many rows as those take.
     const counters = this.popButton.parentElement!;
     new ResizeObserver(() => document.body.style.setProperty('--counters', `${counters.offsetHeight || 40}px`)).observe(counters);
+    const notes = document.querySelector<HTMLElement>('.notes')!;
+    new ResizeObserver(() => document.body.style.setProperty('--notes', `${notes.offsetHeight}px`)).observe(this.banner);
     for (const button of [this.popButton, this.clockButton, this.housedButton, this.foodButton]) {
       button.addEventListener('click', () => {
         const hall = this.game.myHall;
@@ -1349,14 +1352,21 @@ export class GameUi {
       this.showLog();
     });
     byId('log-close').addEventListener('click', () => this.closeModal(this.logModal));
+    this.guideOpen.addEventListener('click', () => {
+      this.setZoneMode(0);
+      this.openModal(this.guideModal);
+      this.guide.showTopics();
+    });
+    byId('guide-close').addEventListener('click', () => this.closeGuide());
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
     byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
     this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
-    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal]) {
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.guideModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal === this.hallModal) this.closeHall();
         else if (modal === this.placeModal) this.closePlace();
+        else if (modal === this.guideModal) this.closeGuide();
         else this.closeModal(modal);
       });
     }
@@ -1385,7 +1395,7 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.guideModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
@@ -1803,6 +1813,15 @@ export class GameUi {
   private readonly logList = byId('log-list');
   private readonly logOpen = byId<HTMLButtonElement>('log-open');
   private logSeen = Number(stored('log-seen')) || 0;
+  private readonly guideModal = byId('guide');
+  private readonly guideOpen = byId<HTMLButtonElement>('guide-open');
+  private readonly guide = new GuideWindow(this.guideModal);
+
+  private closeGuide(): void {
+    this.closeModal(this.guideModal);
+    this.guide.clear();
+  }
+
   /** Since when beds or ovens are missing, and for which country (its hall) that is. */
   private lackTimes: LackTimes = readLackTimes(stored('log-lacks'));
   private lackHall = stored('log-lacks-hall');
@@ -2126,6 +2145,7 @@ export class GameUi {
     else if (!this.hallModal.hidden) this.closeHall();
     else if (!this.moodModal.hidden) this.closeModal(this.moodModal);
     else if (!this.logModal.hidden) this.closeModal(this.logModal);
+    else if (!this.guideModal.hidden) this.closeGuide();
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
     else if (!this.sheet.hidden && !this.founding) this.closeSheet();
     else if (this.dragZone) {
@@ -6199,8 +6219,11 @@ export class GameUi {
       this.closeModal(this.wipeModal);
       this.closeModal(this.moodModal);
       this.closeModal(this.logModal);
+      this.closeGuide();
       this.closeHall();
     }
+    // Whoever has no country yet reads it too.
+    this.guideOpen.hidden = uid === null;
 
     const mine = game.myHall;
     this.halls = [];
