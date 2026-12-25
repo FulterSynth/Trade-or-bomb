@@ -2,6 +2,8 @@ import { catchUp, type Away, type AwayWays, type CaughtUp } from './offline';
 import { reachOf } from './gather';
 import { LOG } from './items';
 import { stoneOf } from './rocks';
+import { underMine } from './underground';
+import { wrapDx } from './territory';
 import { treeKindOf, woodOfTree, wrapCol } from './trees';
 import type { Crops } from './crops';
 import type { Folk } from './folk';
@@ -33,7 +35,7 @@ export interface WorkerAway {
   fert?: Float32Array;
   wild?: Uint8Array;
   potato?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: [number, [number, number][]][]; binds?: [number, number][]; doors?: [number, number][]; fields?: [number, number][]; storeys?: [number, string][]; ovens?: [number, string][] };
+  stores?: { ids: Uint8Array; quotas: [number, [number, number][]][]; binds?: [number, number][]; doors?: [number, number][]; fields?: [number, number][]; storeys?: [number, string][]; ovens?: [number, string][]; surveys?: [number, boolean][] };
   gather?: GatherGrid | null;
   loot?: Loot | null;
   ways?: AwayWays | null;
@@ -91,6 +93,7 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
       fields: w.stores.fields ? new Map(w.stores.fields) : undefined,
       storeys: w.stores.storeys ? new Map(w.stores.storeys) : undefined,
       ovens: w.stores.ovens ? new Map(w.stores.ovens) : undefined,
+      surveys: w.stores.surveys ? new Map(w.stores.surveys) : undefined,
     };
   }
   return {
@@ -127,6 +130,7 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
       const row = w.hallRow + dr;
       return stoneOf(col, row, codeOf(dc, dr), Math.max(0, k));
     },
+    underAt: (b, dry) => underMine(hall, b, (col, row) => codeOf(wrapDx(col - w.hallCol), row - w.hallRow), dry),
     mixed: w.mixed,
     looks: w.looks ?? null,
     grove: w.grove,

@@ -1,4 +1,5 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
+import { SURVEY_DONE, SURVEY_PLANNED } from './underground';
 import { decodeFloors, decodeOvens, encodeOvens, fitted, fittingIn, type Floor, type Oven, readOvens } from './ovens';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { increment, limitToLast, orderByKey, query, type Unsubscribe, onValue, push, ref, remove, runTransaction, serverTimestamp, set, update } from 'firebase/database';
@@ -251,6 +252,8 @@ export class Game {
   raidsReady = false;
   /** Whether the server keeps barracks and the country's log (the rules have features/barracks, take zones up to EXTRA_CHARS' last, and events): until then none can be planned. */
   barracksReady = false;
+  /** Whether the server keeps mines and what they dig (the rules have features/mines, take zones up to EXTRA_CHARS' last, and coal and iron ore wherever things are kept): until then none can be planned. */
+  minesReady = false;
   /** What happened to the player's country lately (see events.ts), the oldest first. */
   log: readonly LogEntry[] = [];
   /** When this browser last tried to take on or hold each hall (page milliseconds). */
@@ -942,6 +945,11 @@ export class Game {
     if (ovens.length) void (async () => {
       for (const { anchor, k, built } of ovens) await this.ovenBuilt(hall, anchor, k, built);
     })().catch((error) => console.error(error));
+    // Mines that were flooded or pumped dry, and the ground surveyed.
+    if (this.minesReady) {
+      for (const [anchor, state] of after.mines ?? []) changes[`stores/${hall.uid}/${hall.key}/v/a${anchor}`] = state;
+      for (const cell of after.surveyed ?? []) changes[`stores/${hall.uid}/${hall.key}/x/a${cell}`] = SURVEY_DONE;
+    }
     if (this.clockReady) changes[`clock/${hall.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
     update(ref(db), changes).catch((error) => console.error(error));
@@ -1107,7 +1115,7 @@ export class Game {
     // So do the ovens of a bakery, or what a farm was fitted out with, no longer there.
     const ovens = this.storesOf(hall)?.ovens;
     if (ovens?.size) {
-      const bakeries = new Set(layoutOf(grid).buildings.filter((b) => fittingIn(b.kind)).map((b) => b.anchor));
+      const bakeries = new Set(layoutOf(grid).buildings.filter((b) => fittingIn(b.kind) || b.kind === 'mine').map((b) => b.anchor));
       for (const anchor of ovens.keys()) if (!bakeries.has(anchor)) changes[`${base}/v/a${anchor}`] = null;
     }
     // And what was picked for the pasture of a farm no longer there.
@@ -1266,6 +1274,19 @@ export class Game {
     } catch (error) {
       if (!storedOver(error)) throw error;
     }
+  }
+
+  /** A mine of one of the player's countries was flooded, or pumped dry (see underground.ts): stored at once. */
+  async setMine(hall: Hall, anchor: number, state: string): Promise<void> {
+    if (!this.runs(hall) || !this.minesReady) return;
+    await set(ref(db, `stores/${hall.uid}/${hall.key}/v/a${anchor}`), state);
+  }
+
+  /** The ground round cell `cell` of one of the player's countries is to be surveyed (false), is known (true), or is not to be after all (null). */
+  async setSurvey(hall: Hall, cell: number, done: boolean | null): Promise<void> {
+    if (!this.runs(hall)) throw new Error('Not your town hall');
+    if (!this.minesReady) throw new Error('Surveys are not available yet');
+    await set(ref(db, `stores/${hall.uid}/${hall.key}/x/a${cell}`), done === null ? null : done ? SURVEY_DONE : SURVEY_PLANNED);
   }
 
   /** Sets the windows in the walls of one of the player's buildings (see windows.ts); null: none, or a home's as its people choose. */
@@ -1542,6 +1563,7 @@ export class Game {
     this.loot.clear();
     this.raidsReady = false;
     this.barracksReady = false;
+    this.minesReady = false;
     this.log = [];
     this.hostTried.clear();
     for (const sub of this.liveSubs.values()) sub.off();
@@ -2037,6 +2059,21 @@ export class Game {
           console.warn('Three saplings a tree are not available:', error);
           if (this.user === user) {
             this.saplingsReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep mines, coal and iron ore.
+        ref(db, 'features/mines'),
+        () => {
+          this.minesReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Mines are not available:', error);
+          if (this.user === user) {
+            this.minesReady = false;
             this.emit();
           }
         },

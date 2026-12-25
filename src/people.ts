@@ -93,7 +93,7 @@ import {
 } from './animals';
 import { type Chores, choresOf, type Crew, crewOf, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
-import { accepts, amountOn, decodeItems, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
+import { accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -111,6 +111,7 @@ import {
   GROW_UP,
   housingOf,
   haveMeal,
+  kill,
   HEALTH,
   healthAt,
   hungerAt,
@@ -170,6 +171,7 @@ import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND, THING_RADIUS 
 import { NO_STORES, type StoreData, storeIds } from './stores';
 import { wrapDx } from './territory';
 import { rocksLeft, stoneOf } from './rocks';
+import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, underMine, wetShare } from './underground';
 import { CLEARING, standing, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import {
   anyWay,
@@ -209,6 +211,7 @@ import {
   ARMY,
   BASE_PEOPLE,
   CATCH_FISH,
+  DIG_MINE,
   CATCH_WILD,
   SLAUGHTER,
   BUILD_ROAD,
@@ -321,9 +324,9 @@ export const HALL = -1;
 /** Not inside any building. */
 const NOWHERE = -2;
 /** What people do standing at their work (they move about a little while at it). */
-const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'salvage', 'steal', 'trade', 'plant', 'setTree', 'dig', 'catch', 'fellWay', 'buildWay']);
+const WORKING = new Set(['build', 'tend', 'chop', 'mine', 'harvest', 'gather', 'salvage', 'steal', 'trade', 'plant', 'setTree', 'dig', 'catch', 'fellWay', 'buildWay', 'drill', 'pump']);
 /** Work left for the night as far along as it is: whoever comes back to it carries on. */
-const LEFT_AT_NIGHT = new Set(['build', 'chop', 'mine', 'fellWay', 'buildWay', 'tend']);
+const LEFT_AT_NIGHT = new Set(['build', 'chop', 'mine', 'fellWay', 'buildWay', 'tend', 'drill', 'pump']);
 /** How big people are, in cells: the same out of doors, indoors and in the jeep. */
 export const PERSON_RADIUS = 0.115;
 /** Seconds a thief waits at the robbed cell with nothing set out there before they give it a rest. */
@@ -498,6 +501,9 @@ export interface Post {
   boss?: boolean;
   hired?: number;
   trouble?: Trouble | null;
+  /** Whether a mine is under water, and how far it is pumped dry (0–1; see underground.ts). */
+  flooded?: boolean;
+  pumped?: number;
   /** What a farm's pasture holds (see animals.ts), and how many of its animals are out with carriers; none while its player picked no kind for it. */
   pen?: Pen & { out: number };
 }
@@ -573,7 +579,9 @@ type Then =
   | { kind: 'mount'; pen: number }
   | { kind: 'stable' }
   | { kind: 'fellWay'; cell: number }
-  | { kind: 'buildWay'; cell: number };
+  | { kind: 'buildWay'; cell: number }
+  | { kind: 'drill'; cell: number }
+  | { kind: 'pump'; building: number };
 
 interface Walk {
   kind: 'walk';
@@ -608,6 +616,8 @@ type Doing =
   | { kind: 'catch'; cell: number; until: number }
   | { kind: 'fellWay'; cell: number }
   | { kind: 'buildWay'; cell: number }
+  | { kind: 'drill'; cell: number }
+  | { kind: 'pump'; building: number }
   | { kind: 'build'; site: string };
 
 interface Person {
@@ -825,6 +835,10 @@ export interface TownHooks {
   onStorey?: (anchor: number, by: 1 | -1) => void;
   /** Builders built the oven on cell `k` of the bakery at `anchor` (`built`), or took it apart (see ovens.ts). */
   onOven?: (anchor: number, k: number, built: boolean) => void;
+  /** Water broke into the mine at `anchor` (FLOODED) and `drowned` people died down there, or its workers pumped it dry (DRAINED; see underground.ts). */
+  onMine?: (anchor: number, state: string, drowned: number) => void;
+  /** The ground round a cell is surveyed (see underground.ts). */
+  onSurvey?: (cell: number) => void;
 }
 
 /**
@@ -863,6 +877,9 @@ export interface TownState {
   outFelling?: [number, number, number][];
   /** Boulders being mined: per cell of the hall's reach (see gather.ts), seconds of work done on the one being mined there. */
   mining?: [number, number][];
+  /** Mines being pumped dry (by north-west cell) and ground being surveyed (by the cell drilled at): seconds of work done. */
+  pumping?: [number, number][];
+  drilling?: [number, number][];
   /** Road being laid past the border: the cell (dc, dr from the hall) and seconds of work done on it. */
   outLaid?: [number, number, number][];
   /** What the foresters planted, in the database's form; and, closer than that keeps it, how far along each tree growing is. */
@@ -966,6 +983,11 @@ export class Town {
   /** Boulder cells someone is mining (or on the way to), by who; seconds of work done on the boulder being mined on a cell (kept when they leave it). */
   private mines = new Map<number, number>();
   private mineDone = new Map<number, number>();
+  /** Work done on mines being pumped dry and on surveys (seconds), and what became of either here before the database has it. */
+  private pumpDone = new Map<number, number>();
+  private drillDone = new Map<number, number>();
+  private readonly mineHere = new Map<number, string>();
+  private readonly surveyedHere = new Set<number>();
   /** Per cell of the hall's reach, 1 where people can work (see workable), and the version of the ways it was worked out for. */
   private reachable = new Uint8Array(REACH_CELLS);
   private reachVersion = -1;
@@ -1347,6 +1369,10 @@ export class Town {
     // And the ovens of a bakery.
     const ovensChanged = data.stores !== this.storesSeen && !sameDoors(this.storesSeen?.ovens, data.stores?.ovens);
     const zonesChanged = data.zones !== before.zones || land || doorsMoved || tiesMoved || storeysChanged || ovensChanged;
+    if (data.stores !== this.storesSeen) {
+      this.mineHere.clear();
+      this.surveyedHere.clear();
+    }
     if (zonesChanged || tradeMoved || data.stores !== this.storesSeen) {
       this.storesSeen = data.stores;
       const stores = data.stores ?? NO_STORES;
@@ -2206,6 +2232,7 @@ export class Town {
       const recipes = WORKSHOP_RECIPES[b.kind];
       // Without an oven a bakery stands for want of that, not of room; so does a mill without millstones.
       if (needsOven(b.kind) && !this.ovens(b).length) return false;
+      if (b.kind === 'mine') return this.mineState(b.anchor) !== FLOODED && this.kindsUnder(b).every((kind) => this.stock.yardOf(b, kind, this.blockFn) < 0);
       if (!recipes.length) return this.stock.yardOf(b, WORKSHOP_OUTPUT[b.kind], this.blockFn) < 0;
       // Full when nothing there is to work has room for what is made of it, and something there is.
       let any = false;
@@ -2416,6 +2443,13 @@ export class Town {
       if (done <= 0 || rocks <= 0) continue;
       const [dc, dr] = reachAt(i);
       mine(mapCell(dc, dr), done, rocks);
+    }
+    // And the ground being surveyed.
+    for (const [i, done] of this.drillDone) {
+      if (done <= 0 || !this.toSurvey(i)) continue;
+      const [dc, dr] = cellAt(i);
+      const cell = mapCell(dc, dr);
+      if (!mining.has(cell)) mining.set(cell, { share: Math.min(1, done / SURVEY_SECONDS), rocks: 0 });
     }
     // The dead, where they lie.
     const dead = this.shown.dead;
@@ -2706,7 +2740,7 @@ export class Town {
       const want = isDoomed(b, this.doomedFn) ? 0 : (staff?.get(b.anchor) ?? (b.worked ? 1 : 0)) + hired;
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = want > 0 && this.stalled(b);
-      const post: Post = { anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor), ...(boss ? { boss } : {}), ...(boss || hired ? { hired } : {}), trouble: this.troubleAt(b.anchor) };
+      const post: Post = { anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor), ...(boss ? { boss } : {}), ...(boss || hired ? { hired } : {}), trouble: this.troubleAt(b.anchor), ...(b.kind === 'mine' && this.mineState(b.anchor) === FLOODED ? { flooded: true, pumped: Math.min(1, (this.pumpDone.get(b.anchor) ?? 0) / PUMP_SECONDS) } : {}) };
       if ((post.working && needsOven(b.kind)) || b.kind === 'farm') {
         // An oven burns, and millstones turn, while somebody stands at them with what comes out; a farm's thresher goes while somebody threshes.
         const baked = needsOven(b.kind) ? outputsOf(b.kind) : [GRAIN];
@@ -3030,7 +3064,7 @@ export class Town {
       fert: this.fert.slice(),
       wild: this.awayWild(),
       potato: this.potato.slice(),
-      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], doors: [...(this.data.stores?.doors ?? new Map()).entries()], fields: [...(this.data.stores?.fields ?? new Map()).entries()], storeys: [...(this.data.stores?.storeys ?? new Map()).entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()] },
+      stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], doors: [...(this.data.stores?.doors ?? new Map()).entries()], fields: [...(this.data.stores?.fields ?? new Map()).entries()], storeys: [...(this.data.stores?.storeys ?? new Map()).entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()], surveys: [...(this.data.stores?.surveys ?? new Map()).entries()] },
       gather: this.marks ? this.marks.slice() : null,
       loot: this.loot ? copyLoot(this.loot) : null,
       ways,
@@ -3149,7 +3183,8 @@ export class Town {
         fert: this.fert,
         wild: this.awayWild(),
       potato: this.potato.slice(),
-        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, doors: this.data.stores?.doors, fields: this.data.stores?.fields, storeys: this.data.stores?.storeys, ovens: this.data.stores?.ovens },
+        stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, doors: this.data.stores?.doors, fields: this.data.stores?.fields, storeys: this.data.stores?.storeys, ovens: this.data.stores?.ovens, surveys: this.data.stores?.surveys },
+        underAt: (b, dry) => (dry ? this.dryUnder(b) : this.underOf(b)),
         gather: this.marks,
         loot: this.loot,
         ways,
@@ -3207,13 +3242,22 @@ export class Town {
     // Children are born from where the reckoning got to on.
     if (this.folkOn) this.bornAt = Math.max(this.bornAt, from + seconds);
     const changed = after.changed;
+    // Mines flooded or pumped dry, and ground surveyed: stored with the rest of the catching up.
+    for (const [anchor, state] of after.mines ?? []) {
+      this.mineHere.set(anchor, state);
+      this.pumpDone.delete(anchor);
+    }
+    for (const cell of after.surveyed ?? []) {
+      this.surveyedHere.add(cell);
+      this.drillDone.delete(cell);
+    }
     if ((changed.folk || changed.meals) && after.folk) {
       // Stored with the rest of the catching up; everyone comes and goes as it has it in a moment.
       this.folk = after.folk;
       this.folkDue = -Infinity;
       this.feedDue = -Infinity;
     }
-    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug && !changed.herds && !changed.made) {
+    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug && !changed.herds && !changed.made && !after.mines?.length && !after.surveyed?.length) {
       // Only children born (or settlers come): stored by themselves.
       if (changed.folk && after.folk) this.hooks.onFolk?.(encodeFolk(after.folk));
       if (changed.meals && after.folk?.fed) this.hooks.onMeals?.(encodeMeals(after.folk));
@@ -3751,6 +3795,8 @@ export class Town {
       felling: [...this.chopDone].filter(([i, done]) => done > 0 && this.fellable(i)).map(([i, done]) => [i, r(done)]),
       outFelling: [...this.wayChopDone].filter(([w, done]) => done > 0 && wayLeft(this.ways[w]) > 0).map(([w, done]) => [...this.wayCell(w), r(done)]),
       outLaid: [...this.wayLaid].filter(([, done]) => done > 0).map(([w, done]) => [...this.wayCell(w), r(done)]),
+      pumping: [...this.pumpDone].map(([i, done]) => [i, r(done)]),
+      drilling: [...this.drillDone].map(([i, done]) => [i, r(done)]),
       mining: [...this.mineDone].filter(([i, done]) => done > 0 && this.rocksAt(i) > 0).map(([i, done]) => [i, r(done)]),
       ...(this.groveOn
         ? {
@@ -3823,6 +3869,8 @@ export class Town {
     const below = (v: number, most: number) => Math.min(v, most - 0.01);
     for (const [i, done] of saved.felling ?? []) if (this.fellable(i)) this.chopDone.set(i, Math.max(this.chopDone.get(i) ?? 0, below(done, CHOP_TREE)));
     for (const [i, done] of saved.mining ?? []) if (this.rocksAt(i) > 0) this.mineDone.set(i, Math.max(this.mineDone.get(i) ?? 0, below(done, MINE_STONE)));
+    for (const [i, done] of saved.pumping ?? []) this.pumpDone.set(i, Math.max(this.pumpDone.get(i) ?? 0, below(done, PUMP_SECONDS)));
+    for (const [i, done] of saved.drilling ?? []) this.drillDone.set(i, Math.max(this.drillDone.get(i) ?? 0, below(done, SURVEY_SECONDS)));
     const outCell = (dc: number, dr: number) => {
       const w = wayIndex(dc, dr);
       return w >= 0 ? w : (this.farIndex.get(farKey(dc, dr)) ?? -1);
@@ -4210,10 +4258,11 @@ export class Town {
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, this.doomedFn)) continue;
       const plan = this.data.plans?.plans.get(b.anchor);
-      const ovens = b.kind === 'port' || b.kind === 'sawmill' ? 0 : bakingOvens(this.ovens(b)).length;
+      const ovens = b.kind === 'port' || b.kind === 'mine' || b.kind === 'sawmill' ? 0 : bakingOvens(this.ovens(b)).length;
       let makes: readonly number[] = productsOf(b.kind);
       let chores = false;
       if (b.kind === 'sawmill') makes = [...this.woodsRound(b.anchor)];
+      else if (b.kind === 'mine') makes = this.kindsUnder(b);
       else if (b.kind === 'farm') {
         const kinds = new Set<number>();
         for (const i of this.fields.get(b.anchor) ?? []) {
@@ -4576,7 +4625,8 @@ export class Town {
         // They sleep on where they live till morning, and a new job is theirs without getting up for it.
         if (d.building === p.home && this.asleep(p)) {
           if (p.want !== p.job) this.change(p);
-        } else if (!this.bakeNext(p, d)) this.leave(p, d.building);
+        } else if (this.watered(p, d.building)) this.flood(d.building);
+        else if (!this.bakeNext(p, d)) this.leave(p, d.building);
         break;
       case 'idle':
       case 'tend':
@@ -4650,6 +4700,35 @@ export class Town {
         this.wayChops.delete(d.cell);
         // Laid, or taken up.
         this.setWay(d.cell, this.ways[d.cell] === WAY_DOOMED ? 0 : WAY_ROAD);
+        this.think(p);
+        break;
+      }
+      case 'pump': {
+        // Everyone at it adds their share; what is done stays done.
+        if (p.farm !== d.building || p.want !== p.job || this.mineState(d.building) !== FLOODED) {
+          this.think(p);
+          break;
+        }
+        const done = Math.min(PUMP_SECONDS, (this.pumpDone.get(d.building) ?? 0) + h);
+        this.pumpDone.set(d.building, done);
+        if (done < PUMP_SECONDS - 1e-6 || !this.owner) break;
+        this.pumpDone.delete(d.building);
+        this.mineHere.set(d.building, DRAINED);
+        this.hooks.onMine?.(d.building, DRAINED, 0);
+        this.think(p);
+        break;
+      }
+      case 'drill': {
+        if (p.want !== p.job || !this.toSurvey(d.cell)) {
+          this.think(p);
+          break;
+        }
+        const done = Math.min(SURVEY_SECONDS, (this.drillDone.get(d.cell) ?? 0) + h);
+        this.drillDone.set(d.cell, done);
+        if (done < SURVEY_SECONDS - 1e-6 || !this.owner) break;
+        this.drillDone.delete(d.cell);
+        this.surveyedHere.add(d.cell);
+        this.hooks.onSurvey?.(d.cell);
         this.think(p);
         break;
       }
@@ -5476,6 +5555,14 @@ export class Town {
           this.think(p);
         }
         break;
+      case 'drill':
+        p.speed = 0;
+        p.doing = { kind: 'drill', cell: then.cell };
+        break;
+      case 'pump':
+        p.speed = 0;
+        p.doing = { kind: 'pump', building: then.building };
+        break;
       case 'fellWay':
       case 'buildWay':
         p.speed = 0;
@@ -5866,6 +5953,7 @@ export class Town {
         }
         // Road past the border: the trees on it felled, then it is laid.
         if (this.wayWork(p)) return;
+        if (this.surveyWork(p)) return;
         if (r < 0.7) this.rest(p, 4 + this.rand() * 6);
         else this.stroll(p, 3);
         return;
@@ -5896,7 +5984,7 @@ export class Town {
           this.shopWork(p, post, post.kind);
           return;
         }
-        if (!post && this.gatherWork(p)) return;
+        if (!post && (this.surveyWork(p) || this.gatherWork(p))) return;
         if (p.worked) {
           p.worked = false;
           this.rest(p, 8 + this.rand() * 5);
@@ -5932,6 +6020,7 @@ export class Town {
         return;
       }
       default: {
+        if (this.data.ready !== false && this.surveyWork(p)) return;
         if (r < 0.6) this.stroll(p, 6);
         else if (r < 0.76) this.rest(p, 6 + this.rand() * 6);
         else if (r < 0.88) {
@@ -6740,16 +6829,25 @@ export class Town {
     const open = this.openPlans(p, shop);
     const input = WORKSHOP_INPUT[kind];
     if (!input) {
-      const output = WORKSHOP_OUTPUT[kind];
-      const yard = this.stock.yardOf(shop, output, this.blockFn);
-      // A port: out along the deck to the hut, and fishing there; the place on the shore for the catch is held from the start.
-      if (yard >= 0 && !p.load && open(output)) {
+      const mine = kind === 'mine';
+      if (mine && this.mineState(shop.anchor) === FLOODED) {
+        // Under water: they stand at the door and pump till it is dry.
+        const [x, y] = frontOf(shop);
+        if (!this.go(p, this.doorCell(shop), [x + (this.rand() - 0.5) * 0.7, y + (this.rand() - 0.5) * 0.3], { kind: 'pump', building: shop.anchor })) this.idle(p, 3 + this.rand() * 2);
+        return;
+      }
+      const room = (made: number) => this.stock.yardOf(shop, made, this.blockFn);
+      // A mine: whichever of the things under it there is room for and its plan takes.
+      const output = mine ? digNext(this.dryUnder(shop), (made) => open(made) && room(made) >= 0, this.rand()) : WORKSHOP_OUTPUT[kind];
+      const yard = output ? room(output) : this.stalled(shop) ? -1 : 0;
+      // A port: out along the deck to the hut, and fishing there; a mine: down the shaft. The place for what they bring is held from the start.
+      if (yard >= 0 && !p.load && output && open(output)) {
         this.holdFor(p, yard, output);
-        if (this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: CATCH_FISH, use: 0, make: output })) return;
+        if (this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: mine ? DIG_MINE : CATCH_FISH, use: 0, make: output })) return;
         this.unholdFor(p);
       }
       if (yard < 0) {
-        // No room left on the shore for the catch: the fishers wait until the carriers take some away.
+        // No room left on the shore for the catch (or by the mine for what is dug): they wait until the carriers take some away.
         this.idle(p, 3 + this.rand() * 2);
         return;
       }
@@ -6828,7 +6926,7 @@ export class Town {
       return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: THRESH, use: WHEAT, make: GRAIN });
     if (!shop || !isWorkshop(shop.kind)) return false;
     const make = madeOf(shop.kind, p.load);
-    if (!make || this.planMet(p, make) || shop.kind === 'port' || !bakingOvens(this.ovens(shop)).length) return false;
+    if (!make || this.planMet(p, make) || shop.kind === 'port' || shop.kind === 'mine' || !bakingOvens(this.ovens(shop)).length) return false;
     return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: craftSeconds(shop.kind, p.load), use: p.load, make });
   }
 
@@ -6899,8 +6997,93 @@ export class Town {
       if (at.kind === 'harvest') return this.crops.units[at.cell] > 0 ? cutAt(this.crops, at.cell) : 0;
       return q.aim === 'thresh' && (q.load || q.fetch) === WHEAT ? GRAIN : 0;
     }
-    if (b.kind === 'port') return !q.load && 'make' in at ? (at.make ?? 0) : 0;
+    if (b.kind === 'port' || b.kind === 'mine') return !q.load && 'make' in at ? (at.make ?? 0) : 0;
     return isWorkshop(b.kind) ? madeOf(b.kind, q.load || q.fetch) : 0;
+  }
+
+  /** What lies under each cell of each mine, by its anchor and size (it never changes). */
+  private readonly unders = new Map<string, number[]>();
+  private underOf(b: Building, dry = false): number[] {
+    const key = `${b.anchor}/${b.w}/${b.h}/${dry}`;
+    let under = this.unders.get(key);
+    if (!under) this.unders.set(key, (under = underMine(this.hall, b, this.code, dry)));
+    return under;
+  }
+  /** What a mine digs from each of its cells: what lies under the water too. */
+  private dryUnder(b: Building): number[] {
+    return this.underOf(b, true);
+  }
+
+  /** How a mine stands: FLOODED, DRAINED, or undefined when water never broke into it. */
+  private mineState(anchor: number): string | undefined {
+    return this.mineHere.get(anchor) ?? this.data.stores?.ovens?.get(anchor);
+  }
+
+  /** Whether the block a miner has just dug in a building lets the water in: as likely as it has water under its cells, until it was pumped dry once. Only the owner's browser tells. */
+  private watered(p: Person, anchor: number): boolean {
+    if (!this.owner || !DIGS.includes(p.load)) return false;
+    const b = this.building(anchor);
+    if (b?.kind !== 'mine' || this.mineState(anchor)) return false;
+    const wet = wetShare(this.underOf(b));
+    return wet > 0 && this.rand() < wet;
+  }
+
+  /** Water breaks into a mine: everyone down there drowns. */
+  private flood(anchor: number): void {
+    const down = this.people.filter((q) => q.doing.kind === 'inside' && q.doing.building === anchor);
+    let drowned = 0;
+    for (const q of down) if (this.folk && kill(this.folk, q.id, this.nowSec)) drowned++;
+    this.mineHere.set(anchor, FLOODED);
+    // Where nobody can die they all get out.
+    if (!drowned) for (const q of down) this.leave(q, anchor);
+    else {
+      this.hooks.onMeals?.(encodeMeals(this.folk!));
+      this.folkDue = -Infinity;
+    }
+    this.hooks.onMine?.(anchor, FLOODED, drowned);
+  }
+
+  /** Whether the ground round a cell is still to be surveyed. */
+  private toSurvey(cell: number): boolean {
+    return this.data.stores?.surveys?.get(cell) === false && !this.surveyedHere.has(cell);
+  }
+
+  /** Off to the nearest place to survey nobody drills at yet; false when there is none. */
+  private surveyWork(p: Person): boolean {
+    const surveys = this.data.stores?.surveys;
+    if (!surveys?.size || !this.grown(p)) return false;
+    let best = -1;
+    let bestD = Infinity;
+    for (const cell of surveys.keys()) {
+      if (!this.toSurvey(cell) || this.skipping(cell)) continue;
+      if (this.people.some((q) => q !== p && (q.doing.kind === 'walk' ? q.doing.then : q.doing).kind === 'drill' && ((q.doing.kind === 'walk' ? q.doing.then : q.doing) as { cell: number }).cell === cell)) continue;
+      const [x, y] = middle(cell);
+      const d = Math.hypot(x - p.x, y - p.y);
+      if (d < bestD) {
+        bestD = d;
+        best = cell;
+      }
+    }
+    if (best < 0) return false;
+    if (this.goNextTo(p, best, { kind: 'drill', cell: best })) return true;
+    this.skipCells.set(best, this.clock + SKIP_SECONDS);
+    return false;
+  }
+
+  /** How far along the survey at a cell is (0–1). */
+  surveyShare(cell: number): number {
+    return Math.min(1, (this.drillDone.get(cell) ?? 0) / SURVEY_SECONDS);
+  }
+
+  /** Whether anyone can walk up to a cell to survey the ground there. */
+  canSurvey(cell: number): boolean {
+    const w = wayOf(cell);
+    return w >= 0 && this.walkCost[w] > 0 && !this.builtAt(cell);
+  }
+
+  /** The kinds of things a mine can dig up. */
+  kindsUnder(b: Building): number[] {
+    return kindsUnder(this.dryUnder(b));
   }
 
   /** The woods of the trees a sawmill can fell, standing or growing in its work zone. */
@@ -7946,6 +8129,10 @@ export interface SimHooks {
   storey?: (hallKey: string, anchor: number, by: 1 | -1) => void;
   /** Builders built an oven on cell `k` of the bakery at `anchor` in a hall's country, or took it apart. */
   oven?: (hallKey: string, anchor: number, k: number, built: boolean) => void;
+  /** Water broke into a mine and people drowned, or it was pumped dry (see TownHooks.onMine). */
+  mined?: (hallKey: string, anchor: number, state: string, drowned: number) => void;
+  /** The ground round a cell of a hall's country is surveyed. */
+  surveyed?: (hallKey: string, cell: number) => void;
   /** Trees growing on a cell of the map. */
   grown?: (col: number, row: number) => number;
   /** A tree was felled on a cell (which grows `grown`). */
@@ -8048,6 +8235,8 @@ export class Sim {
           onDeal: (id, paid, taken) => hooks.deal?.(hall.key, id, paid, taken),
           onStorey: (anchor, by) => hooks.storey?.(hall.key, anchor, by),
           onOven: (anchor, k, built) => hooks.oven?.(hall.key, anchor, k, built),
+          onMine: (anchor, state, drowned) => hooks.mined?.(hall.key, anchor, state, drowned),
+          onSurvey: (cell) => hooks.surveyed?.(hall.key, cell),
         },
       );
       town = made;

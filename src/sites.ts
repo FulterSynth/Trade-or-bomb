@@ -87,6 +87,11 @@ export const COSTS: Record<PlacedKind, [number, number][]> = {
     [WOOD, 2],
     [ANY_STONE, 2],
   ],
+  // A mine is mostly props for its shaft.
+  mine: [
+    [WOOD, 3],
+    [ANY_STONE, 1],
+  ],
 };
 
 /**
@@ -108,7 +113,7 @@ export function costOf(kind: SiteKind, w: number, h: number, material = 0): [num
  * three in four), and at least a log. A 2 × 2 mill or bakery, a 2 × 3 farm
  * and a 2 × 4 port take what they always did.
  */
-const LOG_SHARE = { mill: 1 / 4, bakery: 1 / 2, farm: 2 / 3, port: 3 / 4, sawmill: 1 / 2, barracks: 1 / 2 };
+const LOG_SHARE = { mill: 1 / 4, bakery: 1 / 2, farm: 2 / 3, port: 3 / 4, sawmill: 1 / 2, barracks: 1 / 2, mine: 3 / 4 };
 function workCost(kind: PlacedKind, cells: number): [number, number][] {
   const logs = Math.max(1, Math.ceil(cells * LOG_SHARE[kind] - 1e-9));
   const stones = cells - logs;
@@ -382,6 +387,7 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
       if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
       return site.kind === 'mill' ? [{ index: site.anchor, from: MILL_PLAN, to: MILL }] : [{ index: site.anchor, from: BAKERY_PLAN, to: BAKERY }];
     case 'barracks':
+    case 'mine':
       return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
     case 'port':
       if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];

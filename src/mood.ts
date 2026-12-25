@@ -1,4 +1,4 @@
-import { deathOf, type Folk, HEALTH, healthAt, hungerAt, LIE, lifeOf, shownHealth, type Wound } from './folk';
+import { deathOf, killed, type Folk, HEALTH, healthAt, hungerAt, LIE, lifeOf, shownHealth, type Wound } from './folk';
 
 // Happiness (Щастя). Everyone has their own, from 0 to 100: what they have
 // going for them adds to it, and trouble takes away. It is worked out from
@@ -144,6 +144,6 @@ export function starvedLately(f: Folk, key: string, t: number): boolean {
     const id = f.first + k;
     const old = born + lifeOf(key, id);
     const death = deathOf(born, old - born, f.fed?.[k], f.wounds?.get(id));
-    return death < old && death <= t && t < death + LIE;
+    return !killed(f.fed?.[k], f.wounds?.get(id)) && death < old && death <= t && t < death + LIE;
   });
 }

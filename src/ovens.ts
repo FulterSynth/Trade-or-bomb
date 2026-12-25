@@ -60,15 +60,15 @@ const STEP: readonly Point[] = [
   [-1, 0],
 ];
 
-/** The ovens as the database keeps them, or null when the text is not that. */
+/** The ovens (or how a mine stands: FLOODED or DRAINED, see underground.ts) as the database keeps them, or null when the text is not that. */
 export function readOvens(text: unknown): string | null {
-  return typeof text === 'string' && /^p[0-9a-i]{1,9}$/.test(text) ? text : null;
+  return typeof text === 'string' && /^(p[0-9a-i]{1,9}|[fd])$/.test(text) ? text : null;
 }
 
 /** The ovens a kept text tells of, for a bakery of `cells` cells. */
 export function decodeOvens(text: string | null | undefined, cells: number): Oven[] {
   const out: Oven[] = [];
-  if (!text) return out;
+  if (!text || text[0] !== 'p') return out;
   for (let k = 0; k < cells && k + 1 < text.length; k++) {
     const v = parseInt(text[k + 1], BASE);
     if (v > 0 && v <= OVENS) out.push({ k, side: (v - 1) % 4, state: STATES[Math.floor((v - 1) / 4)] });
@@ -79,7 +79,7 @@ export function decodeOvens(text: string | null | undefined, cells: number): Ove
 /** The pasture cells inside a farm of `cells` cells a kept text tells of. */
 export function decodeFloors(text: string | null | undefined, cells: number): Floor[] {
   const out: Floor[] = [];
-  for (let k = 0; text && k < cells && k + 1 < text.length; k++) {
+  for (let k = 0; text?.[0] === 'p' && k < cells && k + 1 < text.length; k++) {
     const v = parseInt(text[k + 1], BASE) - OVENS - 1;
     if (v >= 0) out.push({ k, feeder: v >= 3, state: STATES[v % 3] });
   }

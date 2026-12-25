@@ -54,6 +54,7 @@ const KIND_LOOKS: Record<string, { wall: string; roof: string; roofKind: RoofKin
   mill: { wall: '#a8a39a', roof: '#8a8f96', roofKind: 'gable', walls: 'stone', top: 'slate' },
   bakery: { wall: '#b0a89a', roof: '#c9a160', roofKind: 'gable', walls: 'stone', top: 'thatch' },
   barracks: { wall: '#a8a39a', roof: '#96303a', roofKind: 'gable', walls: 'stone', top: 'shingles' },
+  mine: { wall: '#6b5f50', roof: '#786c5c', roofKind: 'gable', walls: 'logs', top: 'shingles' },
   port: { wall: '#8a6a48', roof: '#41657a', roofKind: 'gable', walls: 'logs', top: 'shingles' },
 };
 
@@ -1280,6 +1281,8 @@ const THING_LOOKS: Record<number, { shape: ThingShape; color: string }> = {
   105: { shape: 'bush', color: '#5f9a42' },
   106: { shape: 'fullbush', color: '#4f7f35' },
   107: { shape: 'fullbush', color: '#a3a548' },
+  24: { shape: 'block', color: '#35353c' },
+  25: { shape: 'block', color: '#a4522f' },
 };
 
 type ThingShape = 'log' | 'sheaf' | 'block' | 'sack' | 'loaf' | 'fish' | 'sapling' | 'shoot' | 'young' | 'tall' | 'ripe' | 'sprout' | 'bush' | 'fullbush';
