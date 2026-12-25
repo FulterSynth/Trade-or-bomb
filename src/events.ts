@@ -39,6 +39,6 @@ export function readEntry(id: string, raw: unknown): LogEntry | null {
 /** What an entry says, `who` and `thing` (the kind of thing, as what was stolen) put in by whoever shows it. */
 export function entryText(e: Pick<LogEntry, 'what' | 'n'>, who: string, thing: string): string {
   if (e.what === STOLEN) return `${who} вкрав ${thing} ${e.n}`;
-  if (e.what === DRIVEN) return `${who} хотів вкрасти ${thing}, але його відігнало військо`;
-  return `Ви хотіли вкрасти ${thing}, але вас відігнало військо ${who}`;
+  if (e.what === DRIVEN) return `${who} намагався вкрасти ${thing}, але його зупинило військо`;
+  return `Ви намагалися вкрасти ${thing}, але вас зупинило військо ${who}`;
 }

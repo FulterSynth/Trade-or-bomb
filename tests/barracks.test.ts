@@ -131,7 +131,7 @@ describe('soldiers against thieves', () => {
 describe('the log', () => {
   it('says who stole what, and whom the army drove off', () => {
     expect(entryText({ what: STOLEN, n: 3 }, 'Петро', 'пшеницю')).toBe('Петро вкрав пшеницю 3');
-    expect(entryText({ what: DRIVEN, n: 1 }, 'Петро', 'пшеницю')).toBe('Петро хотів вкрасти пшеницю, але його відігнало військо');
+    expect(entryText({ what: DRIVEN, n: 1 }, 'Петро', 'пшеницю')).toBe('Петро намагався вкрасти пшеницю, але його зупинило військо');
     expect(entryText({ what: CHASED, n: 1 }, 'Петро', 'хліб')).toContain('Петро');
   });
 
