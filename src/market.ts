@@ -1,4 +1,5 @@
-import type { JobCounts } from './work';
+import { PLANTS } from './crops';
+import { BAKE_BREAD, type JobCounts } from './work';
 import { ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, DIGS, FISH, FLOUR, FOODS, GRAIN, IRON_ORE, isStone, isWood, ITEM_OF, LOG, MEAT, POTATO, STONES, STRAW, WHEAT, WOOD, WOODS } from './items';
 import type { WorkKind } from './zones';
 
@@ -355,6 +356,51 @@ export function signOf(post: { kind: WorkKind; stalled: boolean; flooded?: boole
   // Too many logs of one wood is too many logs, and so with stones: they are counted together.
   const of = ITEM_OF[t.why === 'glut' && isWood(t.kind) ? WOOD : t.why === 'glut' && isStone(t.kind) ? ANY_STONE : t.kind];
   return t.why === 'glut' ? sign(`Забагато ${of}`, { thing: t.kind, yellow: true }) : sign(`Бракує ${of}`, { thing: t.kind });
+}
+
+// ---- Whether there are beds and ovens enough to feed everyone ----
+
+/** What a country has to feed its people with, a day of theirs at a time. */
+export interface Larder {
+  people: number;
+  /** Meals each takes in a day (0: nobody needs food). */
+  meals: number;
+  /** Seconds of a day people are up and working. */
+  work: number;
+  /** Food ready to eat, and what there is to bake more of. */
+  ready: number;
+  raw: number;
+  /** What each bed gives to eat a harvest, those still to be tilled among them. */
+  beds: readonly number[];
+  /** Ovens, those still to be built among them. */
+  ovens: number;
+  /** Things to bake that come from elsewhere: fishermen at work, and pieces of meat a day. */
+  fishers: number;
+  meat: number;
+}
+
+/** How many more beds and ovens a country needs. */
+export interface FoodLacks {
+  beds: number;
+  ovens: number;
+}
+
+/**
+ * How many beds and ovens are missing for everyone to be fed day after day,
+ * once less than a day's food is left (a country living on what it has in
+ * store has time). A bed is cut about once a day: what is sown on it takes
+ * most of that to ripen. Whatever people eat comes out of an oven.
+ */
+export function foodLacks(l: Larder): FoodLacks {
+  const daily = l.people * l.meals;
+  const short = (made: number, there: number, each: number): number => (there < daily && made < daily ? Math.ceil((daily - made) / each - 1e-9) : 0);
+  const grown = l.beds.reduce((n, k) => n + k, 0);
+  const each = l.beds.length ? grown / l.beds.length : PLANTS;
+  const baked = l.work / BAKE_BREAD;
+  return {
+    beds: short(grown + (l.fishers * l.work) / secondsOf(FISH) + l.meat, l.ready + l.raw, each),
+    ovens: short(l.ovens * baked, l.ready, baked),
+  };
 }
 
 // ---- Bosses and those they take on ----
