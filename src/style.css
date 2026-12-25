@@ -562,26 +562,34 @@ body.zoning .info {
 /* What lies under the ground: grey, as rock. */
 .zone-button.survey-button {
   --zone: #5b6470;
-  width: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  white-space: nowrap;
-  padding: 0 16px 0 11px;
-  border-radius: 999px;
-  font: 800 15px/1 'Nunito', system-ui, sans-serif;
 }
 
-/* Where there is less room, its picture alone, as the others have. */
-@media (max-width: 860px) {
-  .zone-button.survey-button {
-    width: 48px;
-    justify-content: center;
-    padding: 0;
-  }
+/* What to do with it: a few small words over the dock. */
+.survey-hint {
+  position: fixed;
+  left: 50%;
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 74px);
+  transform: translateX(-50%);
+  z-index: 3;
+  margin: 0;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--ui-bg);
+  color: var(--ui-muted);
+  font: 700 12px/1.2 'Nunito', system-ui, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
 
-  .survey-button span {
-    display: none;
+.survey-hint[hidden] {
+  display: none;
+}
+
+/* A phone: clear of the round buttons on the right. */
+@media (max-width: 520px) {
+  .survey-hint {
+    left: 12px;
+    transform: none;
   }
 }
 
@@ -1784,7 +1792,6 @@ body.has-banner .hint {
   }
 
   .zone-button,
-  .zone-button.survey-button,
   .tool-button {
     width: 44px;
     height: 44px;
@@ -1839,7 +1846,6 @@ body.has-banner .hint {
   }
 
   .zone-button,
-  .zone-button.survey-button,
   .tool-button {
     width: 40px;
     height: 40px;
@@ -2825,6 +2831,7 @@ body.cutscene #map {
 
 body.cutscene .hud-left,
 body.cutscene .dock,
+body.cutscene .survey-hint,
 body.cutscene .zoom,
 body.cutscene .player,
 body.cutscene .log,
