@@ -904,6 +904,7 @@ const NO_TILES: number[] = [];
 export class GameUi {
   private readonly lookup: MapLookup;
   private readonly banner = byId('banner');
+  private readonly surveyHint = byId('survey-hint');
   private bannerText = '';
   private bannerMode: Mode = 0;
   private readonly popButton = byId<HTMLButtonElement>('pop');
@@ -6347,7 +6348,22 @@ export class GameUi {
     return found;
   }
 
+  /** While a survey is being placed: a few small words over the dock, no banner. Nothing once a good place is picked. */
+  private updateSurveyHint(): void {
+    let text = '';
+    if (this.zoneMode === SURVEY_MODE && this.game.status !== 'offline') {
+      const state = this.surveyState();
+      if (!state) text = 'Позначте місце для геологічної розвідки';
+      else if (state === 'no') text = 'Тут не пробурити, оберіть інше місце';
+      else if (state === 'plan') text = 'Тут розвідку вже позначено';
+      else if (state === 'done') text = 'Тут уже розвідано';
+    }
+    this.surveyHint.hidden = text === '';
+    if (this.surveyHint.textContent !== text) this.surveyHint.textContent = text;
+  }
+
   private updateBanner(): void {
+    this.updateSurveyHint();
     let text = '';
     let warning = false;
     if (this.game.status === 'offline') {
@@ -6363,13 +6379,7 @@ export class GameUi {
       } else if (drag) text = 'Прибираєте дорогу.';
       else text = `Дорога: проведіть по своїй землі, щоб накреслити шлях.\nВід неї чи від своєї дороги можна вести хоч через усю мапу. Будівельники прокладуть дорогу за кресленням, ${ROAD_MINUTES} на клітинку. Почніть на дорозі, щоб стерти.`;
     } else if (this.zoneMode === SURVEY_MODE) {
-      const state = this.surveyState();
-      warning = state === 'no';
-      if (state === 'no') text = 'Тут не пробурити.\nПотрібна вільна рівна земля своєї країни.';
-      else if (state === 'plan') text = 'Тут розвідку вже позначено.\nКоли людина пробурить, у квадраті з’являться знаки.';
-      else if (state === 'done') text = 'Тут уже розвідано. Оберіть інше місце.';
-      else if (state) text = `Натисніть «Розвідати» або оберіть інше місце.\nВільна людина буритиме тут ${SURVEY_SECONDS / 60} хвилин, і стане видно, що під землею в усьому колі.`;
-      else text = 'Геологічна розвідка: натисніть, де бурити.\nСтане видно, що під землею у квадраті: камінь, вугілля, залізна руда чи вода.';
+      // Its few words stand over the dock (see updateSurveyHint).
     } else if (this.zoneMode === LURE_MODE) {
       const a = this.animal;
       text = `Куди заманити ${a ? animalNames(a.species, a.kin).acc : 'тварину'}? Натисніть на підсвічене пасовище.`;
