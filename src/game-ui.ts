@@ -40,7 +40,7 @@ import {
   WORKERS,
 } from './people';
 import type { OfflineReport } from './offline';
-import { type Ask, type Asker, type Good, isGlut, signOf, type Trouble } from './market';
+import { type Ask, type Asker, type Good, isGlut, signOf, SPARE, type Trouble } from './market';
 import { ALONE, chainOf, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf } from './plans';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, sellerStep, settled, type TownDeal, tradeWay } from './trade';
 import { runOfflineAsync } from './offline-runner';
@@ -4021,7 +4021,7 @@ export class GameUi {
     const boss = town?.bossAt(b.anchor);
     if (trouble.why === 'hands') {
       const text = boss
-        ? `${boss.steward ? 'Керівник' : 'Начальник'} найняв би їх, але безробітних немає.`
+        ? boss.steward ? 'Керівник найняв би їх, але безробітних немає.' : 'Начальник найняв би їх, але вільних людей немає.'
         : this.spareWorkers(hall) > 0
           ? 'З ними встигнуть за день. Натисніть «+» нижче.'
           : 'Вільних робітників немає: дайте людям роботу «Робітники» в ратуші.';
@@ -4196,7 +4196,7 @@ export class GameUi {
   private bossNote(b: Building, town: Town | null): string {
     const boss = town?.bossAt(b.anchor);
     // That they would take on more is in the row at the top of the window (see troubleAlert).
-    return boss && !boss.steward && !boss.seated && town?.marketNow ? 'Начальником нема кому стати: немає ні робітників, ні безробітних.' : '';
+    return boss && !boss.steward && !boss.seated && town?.marketNow ? 'Начальником поки нема кому стати: вільних людей немає.' : '';
   }
 
   private bossAction(hall: Hall, b: Building, act: string): void {
@@ -5155,7 +5155,9 @@ export class GameUi {
     const hired = boss?.hired ?? 0;
     const working = Math.min(want, Math.max(0, (town?.workersAt(b.anchor) ?? 0) - hired));
     const spare = this.spareWorkers(hall);
-    const free = Math.max(0, spare);
+    // Lent to the bosses of other buildings for now: some of those with no building, and some of these here.
+    const free = Math.max(0, spare - (town?.lentFrom(SPARE) ?? 0));
+    const away = town?.lentFrom(b.anchor) ?? 0;
     // The boss is one of them, shown in their own cell: one of the player's workers if there is any, or else of those the boss took on.
     const own = boss?.seated && want > 0 && (working > 0 || !hired) ? 1 : 0;
     const others = boss?.seated && !own ? hired - 1 : hired;
@@ -5164,7 +5166,7 @@ export class GameUi {
     let slots = '';
     for (let k = 0; k < want - own; k++) {
       const here = k < working - own;
-      slots += cell(here ? 'filled' : 'waiting', '', 'slot-less', `Ячейка ${k + 1}: ${here ? 'працює робітник' : 'чекає на робітника'}${mine ? ', натисніть, щоб звільнити' : ''}`, SLOT_PERSON);
+      slots += cell(here ? 'filled' : 'waiting', '', 'slot-less', `Ячейка ${k + 1}: ${here ? 'працює робітник' : k < working - own + away ? 'робітник поки допомагає іншій будівлі' : 'чекає на робітника'}${mine ? ', натисніть, щоб звільнити' : ''}`, SLOT_PERSON);
     }
     // Those the boss took on, after the player's own: theirs to let go.
     for (let k = 0; k < others; k++) slots += cell('filled', '', '', boss?.steward ? 'Робітник, найнятий керівником' : 'Робітник, найнятий начальником', SLOT_PERSON);
@@ -5172,6 +5174,7 @@ export class GameUi {
       slots += cell('empty', '', 'slot-more', `Ячейка ${k + 1}: порожня${mine ? ', натисніть, щоб поставити робітника' : ''}`, SLOT_PLUS);
     const notes: string[] = [];
     if (want === 0 && !hired) notes.push(mine ? `Вільних робітників: ${free}.` : 'Робітників немає.');
+    else if (away && working + away >= want) notes.push(`Тут зараз немає роботи, тож ${away} з ${want} поки ${away === 1 ? 'допомагає' : 'допомагають'} іншій будівлі.`);
     else if (working < want)
       notes.push(spare >= 0 || !mine ? `Працює ${working} з ${want}. Робітник іде.` : `Працює ${working} з ${want}. Вільних робітників не вистачає: дайте людям роботу «Робітники» в ратуші.`);
     else if (mine) notes.push(`Вільних робітників: ${free}.`);
@@ -5436,7 +5439,7 @@ export class GameUi {
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
     if (act === 'boss-put' || act === 'boss-off' || act === 'boss-way') {
-      if (act === 'boss-put') this.toast('Начальником стає найстарший робітник.\nВін працює далі, а ще ставить план за попитом і наймає безробітних.', false, 6000);
+      if (act === 'boss-put') this.toast('Начальником стає найстарший робітник.\nВін працює далі, а ще ставить план за попитом і наймає безробітних та робітників, яким нічого робити.', false, 6000);
       this.bossAction(hall, b, act);
       return;
     }

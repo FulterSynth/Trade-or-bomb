@@ -91,7 +91,7 @@ import {
   eats,
   isMeatAnimal,
 } from './animals';
-import { type Chores, choresOf, type Crew, crewOf, type Hired, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
+import { type Chores, choresOf, type Crew, crewOf, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
 import { accepts, amountOn, decodeItems, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
@@ -1050,6 +1050,7 @@ export class Town {
   /** What the city needs besides its working buildings, while it has a steward (see market.ts). */
   private chores: Chores | null = null;
   private readonly hired: Hired = new Map();
+  private readonly idling: Idle = new Map();
   private readonly bosses = new Map<number, number>();
   /** The wild herds within the hall's reach (by cell of it), worked out for the land of `wildVersion`. */
   private wildHerds: { herd: Herd; g: number }[] = [];
@@ -4118,6 +4119,13 @@ export class Town {
   /** The working buildings that stand, for the market: what each can make as it is. */
   private shopsNow(): Shop[] {
     const out: Shop[] = [];
+    // A sapling to plant, or one to dig up; looked for once, and only where some sawmill may ask.
+    let found: boolean | null = null;
+    const sapling = (): boolean => {
+      if (found !== null) return found;
+      const reach = this.workable();
+      return (found = this.stock.freeNear(0, 0, SAPLING) >= 0 || reach.some((ok, i) => !!ok && this.saplingsAt(i) > 0));
+    };
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, this.doomedFn)) continue;
       const plan = this.data.plans?.plans.get(b.anchor);
@@ -4137,6 +4145,7 @@ export class Town {
         makes = [...kinds];
         chores = !!pen || [...this.sites.values()].some((site) => site.farm === b.anchor && !site.doneAt);
       }
+      const ripe = this.ripeAt(b);
       out.push({
         anchor: b.anchor,
         kind: b.kind,
@@ -4145,8 +4154,19 @@ export class Town {
         allows: (kind) => allowed(plan, this.made, this.day, b.anchor, kind),
         slots: needsOven(b.kind) ? ovens * BAKERS_AN_OVEN : MAX_SLOTS,
         chores,
+        ripe: (kind) => ripe === null || ripe.has(kind),
+        tends: b.kind === 'sawmill' ? this.groveOn && sapling() && sawReach(this.data.zones, b, this.data.stores?.fields).some((i) => this.plantSpot(b, i)) : b.kind === 'farm' && !!this.fields.get(b.anchor)?.some((i) => this.plantable(i)),
       });
     }
+    return out;
+  }
+
+  /** What stands round a farm or a sawmill to be brought in now; null for a building nothing grows for. */
+  private ripeAt(b: Building): Set<number> | null {
+    if (b.kind === 'sawmill') return new Set(sawReach(this.data.zones, b, this.data.stores?.fields).some((i) => this.fellable(i)) ? WOODS : []);
+    if (b.kind !== 'farm') return null;
+    const out = new Set<number>([MEAT]);
+    for (const i of this.fields.get(b.anchor) ?? []) if (this.crops.units[i] > 0) out.add(WHEAT), this.crops.potato[i] && out.add(POTATO);
     return out;
   }
 
@@ -4162,9 +4182,13 @@ export class Town {
     const now = this.lastMs;
     const sites = [...this.sites.values()].filter((site) => site.farm < 0 && !(site.doneAt && now - site.doneAt < CONFIRM_MS) && !s.stuck(site.cells, (i) => this.treesAt(i))).length;
     const ways = this.wayPlanned.some((w) => isWayWork(this.ways[w])) ? 1 : 0;
+    return choresOf(this.census().adults - allJobCounts(this.census().adults, this.jobs)[ARMY], room ? loose : 0, this.deals.size > 0, sites + ways, this.marksNow());
+  }
+
+  /** How many marked cells there is something to gather on. */
+  private marksNow(): number {
     const reach = this.marked.length ? this.workable() : null;
-    const marks = this.marks && reach ? this.marked.filter((i) => reach[i] && this.gatherable(i, this.marks![i])).length : 0;
-    return choresOf(this.census().adults - allJobCounts(this.census().adults, this.jobs)[ARMY], room ? loose : 0, this.deals.size > 0, sites + ways, marks);
+    return this.marks && reach ? this.marked.filter((i) => reach[i] && this.gatherable(i, this.marks![i])).length : 0;
   }
 
   /** Whether there is something to gather on a marked cell. */
@@ -4185,9 +4209,10 @@ export class Town {
     const chores = jobs[STEWARD] ? this.chores : null;
     if (!chores && !posts.some((post) => post.boss)) {
       this.hired.clear();
+      this.idling.clear();
       return null;
     }
-    return crewOf(jobs, posts, this.market?.tasks ?? null, this.hired, this.clock, chores);
+    return crewOf(jobs, posts, this.market?.tasks ?? null, this.hired, this.clock, chores, this.marksNow(), this.idling);
   }
 
   /** Says who the bosses are: the oldest worker of each building with one (people are kept in the order they were born). */
@@ -4224,6 +4249,11 @@ export class Town {
   get bossed(): number[] {
     const own = allJobCounts(this.census().adults, this.jobs);
     return own.map((n, job) => (this.crew && job !== UNEMPLOYED ? Math.max(0, this.crew.jobs[job] - n) : 0));
+  }
+
+  /** How many workers the player put in a building (or, for SPARE, in none) the bosses of others borrowed while there is nothing to do there. */
+  lentFrom(anchor: number): number {
+    return this.crew?.lent.get(anchor) ?? 0;
   }
 
   /** Lets go of what a person was at and has them decide again in a moment. */

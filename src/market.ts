@@ -16,9 +16,11 @@ import type { WorkKind } from './zones';
 //
 // A boss (начальник) is one of the workers of a building, put in charge of it
 // by the player. They go on working there, and set how much it is to make by
-// its share of the demand, take on people with no job when its own workers
-// would not manage in time, and let those go again when they are needed no
-// more. Whom the player put to work they never touch. The player's own numbers
+// its share of the demand, take on people when its own workers would not
+// manage in time, and let those go again when they are needed no more. They
+// take workers no building has first, then people with no job, then workers of
+// other buildings where there is nothing to do, who go back as soon as there
+// is. Whoever is at work they never touch. The player's own numbers
 // for the building are a limit to them, or wait while the plan is theirs alone
 // (see allowed in plans.ts); what is switched off is never made.
 //
@@ -62,6 +64,10 @@ export interface Shop {
   slots: number;
   /** Whether there is work besides what it makes (beds to till, animals to feed). */
   chores: boolean;
+  /** Whether what grows for it can be brought in now (all of it, if not given). */
+  ripe?: (kind: number) => boolean;
+  /** Whether its workers have something to go on with that nobody is taken on for (saplings to plant). */
+  tends?: boolean;
 }
 
 export interface MarketInput {
@@ -93,6 +99,8 @@ export interface Task {
   /** The kind of thing it stands for want of (0: none), and whether its oven or millstones are missing. */
   lacks: number;
   unbuilt: boolean;
+  /** Whether there is anything at all for its workers to do now. */
+  busy: boolean;
 }
 
 export interface Market {
@@ -145,7 +153,7 @@ export function shareOut(n: number, room: readonly number[]): number[] {
 /** Demand and supply in a country now, and what each of its working buildings is to do about it. */
 export function marketOf(m: MarketInput): Market {
   const goods = new Map<number, Good>();
-  const tasks = new Map<number, Task>(m.shops.map((s) => [s.anchor, { left: new Map(), total: 0, hands: 0, lacks: 0, unbuilt: false }]));
+  const tasks = new Map<number, Task>(m.shops.map((s) => [s.anchor, { left: new Map(), total: 0, hands: 0, lacks: 0, unbuilt: false, busy: false }]));
   const have = (kind: number) => m.have[kind] ?? 0;
   const can = (s: Shop, kind: number) => s.makes.includes(kind) && s.allows(kind) > 0;
   const makers = (kind: number) => m.shops.filter((s) => can(s, kind));
@@ -248,10 +256,10 @@ export function marketOf(m: MarketInput): Market {
       if (!n) continue;
       task.total += n;
       const from = rawOf(kind);
-      const can = from.length ? Math.min(n, from.reduce((all, k) => all + have(k), 0)) : n;
+      const can = from.length ? Math.min(n, from.reduce((all, k) => all + have(k), 0)) : s.ripe?.(kind) === false ? 0 : n;
       work += can * secondsOf(kind);
       could += can;
-      if (!can && n > most) {
+      if (!can && from.length && n > most) {
         most = n;
         lacks = from[from.length - 1];
       }
@@ -259,6 +267,9 @@ export function marketOf(m: MarketInput): Market {
     task.unbuilt = task.total > 0 && !s.slots;
     if (!could && task.total > 0) task.lacks = lacks;
     task.hands = Math.min(s.slots, Math.max(Math.ceil(work / Math.max(1, m.work)), could || s.chores ? 1 : 0));
+    // Led, they do what is asked for; left to themselves, whatever they can.
+    const free = !s.led && s.slots > 0 && s.makes.some((kind) => s.allows(kind) > 0 && (rawOf(kind).length ? rawOf(kind).some((k) => have(k) > 0) : s.ripe?.(kind) !== false));
+    task.busy = task.hands > 0 || !!s.tends || free;
   }
   return { goods, tasks };
 }
@@ -329,6 +340,11 @@ export const byRank = (a: { kind: WorkKind; anchor: number }, b: { kind: WorkKin
 /** People taken on for each building led (and for each of the steward's chores): how many, and since when some of them are not needed (null: all are). */
 export type Hired = Map<number, { n: number; since: number | null }>;
 
+/** How long (seconds) a building's workers have nothing to do before a boss of another may borrow them. */
+export const LEND_AFTER = 60;
+/** Since when the workers of each building have had nothing to do; kept from one time to the next, like `Hired`. */
+export type Idle = Map<number, number>;
+
 /** What the steward takes people on for besides the working buildings, kept with these numbers among those taken on (`Hired`). */
 export const CARRY = -1;
 export const BUILD = -2;
@@ -368,14 +384,20 @@ export interface Crew {
   led: Set<number>;
   /** How many more each would take on if anybody were free. */
   missing: Map<number, number>;
+  /** How many of the workers the player put there each building's lent to others now, and how many of those with no building (SPARE). */
+  lent: Map<number, number>;
 }
+
+/** Workers with no building of their own, among those lent (`Crew.lent`). */
+export const SPARE = -4;
 
 /**
  * Has the bosses take people on, and the steward, where `chores` says what else the city needs. `jobs` as the player shared them out, `posts`
  * the working buildings with the workers the player wants there, in the order
  * they are filled. A boss is one of the workers of the building; where the
- * player put nobody, someone with no job. `hired` is kept from one time to the
- * next.
+ * player put nobody, someone they took on. `hired` and `idle` are kept from one
+ * time to the next; `marks` is how many workers with no building have something
+ * to gather.
  */
 export function crewOf(
   jobs: Readonly<JobCounts>,
@@ -384,6 +406,8 @@ export function crewOf(
   hired: Hired,
   t: number,
   chores: Chores | null = null,
+  marks = Infinity,
+  idle: Idle = new Map(),
 ): Crew {
   let [free, carry, build, work] = jobs;
   const wants = new Map<number, number>();
@@ -411,6 +435,43 @@ export function crewOf(
     ask(GATHER, Math.max(0, chores.gather - spare));
   }
   for (const key of [...hired.keys()]) if (key < 0 ? !chores : !ranked.some((p) => p.anchor === key)) hired.delete(key);
+  // Workers a boss may borrow: those with nothing to do, but not a building's boss.
+  const lent = new Map<number, number>();
+  const loans: { from: number; n: number }[] = [];
+  for (const p of posts) {
+    const own = wants.get(p.anchor)!;
+    if (!own || !tasks || tasks.get(p.anchor)?.busy !== false) {
+      idle.delete(p.anchor);
+      continue;
+    }
+    if (!idle.has(p.anchor)) idle.set(p.anchor, t);
+    if (t - idle.get(p.anchor)! >= LEND_AFTER) loans.push({ from: p.anchor, n: own - (p.boss ? 1 : 0) });
+  }
+  let loose = Math.max(0, spare - marks);
+  const lend = (from: number) => lent.set(from, (lent.get(from) ?? 0) + 1);
+  const bossed = new Set(posts.filter((p) => p.boss).map((p) => p.anchor));
+  /** Finds somebody for a building (or a chore): whether there was anybody. */
+  const take = (key: number): boolean => {
+    const boss = bossed.has(key);
+    if (boss && loose > 0) {
+      loose--;
+      lend(SPARE);
+      return true;
+    }
+    if (free > 0) {
+      free--;
+      if (key === CARRY) carry++;
+      else if (key === BUILD) build++;
+      else work++;
+      return true;
+    }
+    const loan = boss && loans.find((l) => l.n > 0 && l.from !== key);
+    if (!loan) return false;
+    loan.n--;
+    lend(loan.from);
+    wants.set(loan.from, wants.get(loan.from)! - 1);
+    return true;
+  };
   const got = new Map<number, number>();
   // One each in turn, those with nobody first, so that no building is left empty while another has many.
   const turns = [
@@ -419,14 +480,10 @@ export function crewOf(
     ...(chores ? [...(chores.heaped && !carry ? [] : [CARRY]), BUILD, GATHER] : []),
     ...ranked.filter((p) => wants.get(p.anchor)).map((p) => p.anchor),
   ];
-  for (let more = true; more && free > 0; ) {
+  for (let more = true; more; ) {
     more = false;
     for (const key of turns) {
-      if (free <= 0 || (got.get(key) ?? 0) >= hired.get(key)!.n) continue;
-      free--;
-      if (key === CARRY) carry++;
-      else if (key === BUILD) build++;
-      else work++;
+      if ((got.get(key) ?? 0) >= hired.get(key)!.n || !take(key)) continue;
       got.set(key, (got.get(key) ?? 0) + 1);
       if (key >= 0) wants.set(key, wants.get(key)! + 1);
       more = true;
@@ -435,5 +492,5 @@ export function crewOf(
   const missing = new Map(ranked.map(({ anchor }) => [anchor, hired.get(anchor)!.n - (got.get(anchor) ?? 0)] as const).filter(([, n]) => n > 0));
   const bosses = new Set(ranked.filter((p) => p.boss && wants.get(p.anchor)! > 0).map((p) => p.anchor));
   const led = chores ? new Set(ranked.map((p) => p.anchor)) : bosses;
-  return { jobs: [free, carry, build, work, jobs[4], jobs[5]], wants, bosses, led, hired: got, missing };
+  return { jobs: [free, carry, build, work, jobs[4], jobs[5]], wants, bosses, led, hired: got, missing, lent };
 }
