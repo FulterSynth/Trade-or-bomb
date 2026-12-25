@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Camera } from '../src/camera';
 import { GRID_COLS } from '../src/config';
 import { faint, type Gpu, packed, packedCss } from '../src/gpu';
-import { nearCol, TOWN_TILE, TownTiles } from '../src/town-tiles';
+import { nearCol, squareOf, TOWN_TILE, TownTiles } from '../src/town-tiles';
 
 // What the graphics chip is given: colours, and the pictures of the towns.
 
@@ -45,13 +45,16 @@ describe('pictures of the towns', () => {
     } as unknown as Gpu;
     const painted: string[] = [];
     let state = 0;
+    /** Work on one cell. */
+    let work = 0;
     const towns = new TownTiles(gpu, {
       // One town, on the cells round (10, 10), with floor alone.
       deps: (layer, _zoom, col0, row0, col1, row1) => (layer === 'floor' && col0 <= 10 && col1 > 10 && row0 <= 10 && row1 > 10 ? [state] : null),
-      paint: (_ctx, layer, zoom, x, y) => painted.push(`${layer} ${zoom} ${x / TOWN_TILE} ${y / TOWN_TILE}`),
+      work: (_layer, col0, row0, col1, row1) => (col0 <= 10 && col1 > 10 && row0 <= 10 && row1 > 10 ? work : 0),
+      paint: (_ctx, layer, zoom, x, y, side) => painted.push(`${layer} ${zoom} ${x / TOWN_TILE} ${y / TOWN_TILE}${side < TOWN_TILE ? ` ${side}` : ''}`),
     });
     const look = (x: number, zoom: number, rests = true) => towns.update({ x, y: 10 } as Camera, 800, 800, zoom, rests, Infinity);
-    return { towns, painted, drawn, put, look, change: () => state++ };
+    return { towns, painted, drawn, put, look, change: () => state++, build: () => work++ };
   };
 
   it('are painted once, and again only when what they show changes', () => {
@@ -63,6 +66,28 @@ describe('pictures of the towns', () => {
     change();
     look(9, 16);
     expect(painted).toHaveLength(2);
+  });
+
+  it('are painted again just where work goes on', () => {
+    const { painted, look, change, build } = setUp();
+    look(10, 16);
+    build();
+    look(10, 16);
+    look(10, 16);
+    // The cell 160 pixels from the corner each way, in the second of the four parts.
+    expect(painted).toEqual(['floor 16 0 0', 'floor 16 0.25 0.25 128']);
+    build();
+    change();
+    look(10, 16);
+    expect(painted[2]).toBe('floor 16 0 0');
+  });
+
+  it('are painted whole where the work is spread out', () => {
+    const marks = (...at: number[]) => Array.from({ length: 16 }, (_, k) => (at.includes(k) ? 1 : 0));
+    expect(squareOf(marks(), marks()).side).toBe(0);
+    expect(squareOf(marks(7), marks())).toEqual({ x: 384, y: 128, side: 128 });
+    expect(squareOf(marks(15, 14), marks())).toEqual({ x: 256, y: 256, side: 256 });
+    expect(squareOf(marks(0, 2), marks())).toEqual({ x: 0, y: 0, side: 512 });
   });
 
   it('are stretched while the map zooms and painted at its size once it rests', () => {

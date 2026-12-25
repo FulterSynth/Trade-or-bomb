@@ -45,6 +45,9 @@ export const smooth = (t: number) => {
   return k * k * (3 - 2 * k);
 };
 
+/** The lattice's values last used round a place, by seed (see noise). */
+const corners: { x0: number; y0: number; a: number; b: number; c: number; d: number }[] = [];
+
 /** Smooth random values on a lattice (value noise), 0–1. */
 export function noise(x: number, y: number, seed: number): number {
   const x0 = Math.floor(x);
@@ -53,10 +56,17 @@ export function noise(x: number, y: number, seed: number): number {
   const fy = y - y0;
   const sx = fx * fx * (3 - 2 * fx);
   const sy = fy * fy * (3 - 2 * fy);
-  const a = unit(hash(x0, y0, seed));
-  const b = unit(hash(x0 + 1, y0, seed));
-  const c = unit(hash(x0, y0 + 1, seed));
-  const d = unit(hash(x0 + 1, y0 + 1, seed));
+  // The corners round the cell looked at before serve its neighbours too: land is gone over cell by cell.
+  const at = (corners[seed] ??= { x0: NaN, y0: NaN, a: 0, b: 0, c: 0, d: 0 });
+  if (at.x0 !== x0 || at.y0 !== y0) {
+    at.x0 = x0;
+    at.y0 = y0;
+    at.a = unit(hash(x0, y0, seed));
+    at.b = unit(hash(x0 + 1, y0, seed));
+    at.c = unit(hash(x0, y0 + 1, seed));
+    at.d = unit(hash(x0 + 1, y0 + 1, seed));
+  }
+  const { a, b, c, d } = at;
   return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
 }
 
