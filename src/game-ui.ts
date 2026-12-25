@@ -7749,10 +7749,8 @@ export class GameUi {
   private buildCategories(): void {
     const tabs = byId('build-tabs');
     const list = byId('build-list');
-    // Categories with nothing to build in them yet are not shown.
-    const shown = [GROWTH, INDUSTRY, ECONOMY, LOGISTICS, WAR];
-    const buttons = shown.map((i) => {
-      const { name, color, ink, ring, icon } = CATEGORIES[i];
+    // All of them, those with nothing to build in them yet too: the player wants to see what is to come.
+    const buttons = CATEGORIES.map(({ name, color, ink, ring, icon }, i) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.setAttribute('role', 'tab');
@@ -7975,14 +7973,20 @@ export class GameUi {
     const select = (index: number) => {
       current = index;
       buttons.forEach((b, i) => {
-        b.setAttribute('aria-selected', String(shown[i] === index));
-        b.tabIndex = shown[i] === index ? 0 : -1;
+        b.setAttribute('aria-selected', String(i === index));
+        b.tabIndex = i === index ? 0 : -1;
       });
       if (index === LOGISTICS) list.replaceChildren(road);
       else if (index === ECONOMY) list.replaceChildren(store);
       else if (index === GROWTH) list.replaceChildren(farmItem(), portItem());
       else if (index === WAR) list.replaceChildren(barracksItem());
-      else list.replaceChildren(...industry());
+      else if (index === INDUSTRY) list.replaceChildren(...industry());
+      else {
+        const empty = document.createElement('p');
+        empty.className = 'build-empty';
+        empty.textContent = `Будівлі категорії «${CATEGORIES[index].name}» з’являться згодом.`;
+        list.replaceChildren(empty);
+      }
       list.setAttribute('aria-label', CATEGORIES[index].name);
       list.style.setProperty('--cat-ring', CATEGORIES[index].ring);
     };
@@ -7993,7 +7997,7 @@ export class GameUi {
       e.preventDefault();
       const at = buttons.findIndex((b) => b.getAttribute('aria-selected') === 'true');
       const next = (at + step + buttons.length) % buttons.length;
-      select(shown[next]);
+      select(next);
       buttons[next].focus();
     });
     this.refreshBuildList = () => select(current);

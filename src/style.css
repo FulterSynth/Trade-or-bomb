@@ -1030,6 +1030,19 @@ body.zoning #map {
   scroll-snap-type: x mandatory;
 }
 
+.build-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 24px;
+  border: 2px dashed color-mix(in srgb, var(--cat-ring, #18324a) 45%, transparent);
+  border-radius: 16px;
+  color: var(--ui-muted);
+  font-weight: 700;
+  text-align: center;
+}
+
 .build-price small {
   color: var(--ui-muted);
   font-size: 12px;
