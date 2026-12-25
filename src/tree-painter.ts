@@ -327,7 +327,8 @@ function spokes(path: Path2D, x: number, y: number, outer: number, inner: number
   }
 }
 
-function star(path: Path2D, x: number, y: number, outer: number, inner: number, points: number, turn: number): void {
+/** A star round (x, y), its points `outer` from the middle and the dents between them `inner`: a fir from above. */
+export function star(path: Path2D, x: number, y: number, outer: number, inner: number, points: number, turn: number): void {
   for (let k = 0; k < 2 * points; k++) {
     const a = turn + (k * Math.PI) / points;
     const d = k % 2 ? inner : outer;
@@ -338,7 +339,7 @@ function star(path: Path2D, x: number, y: number, outer: number, inner: number, 
 }
 
 /** A palm frond: a leaf from (x, y) out to `length` in direction `a`, `width` wide in the middle. */
-function frond(path: Path2D, x: number, y: number, length: number, width: number, a: number): void {
+export function frond(path: Path2D, x: number, y: number, length: number, width: number, a: number): void {
   const dx = Math.cos(a);
   const dy = Math.sin(a);
   const tx = x + dx * length;

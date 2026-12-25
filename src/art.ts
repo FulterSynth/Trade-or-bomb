@@ -8,6 +8,7 @@ import { HEALTH, shownHealth } from './folk';
 import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, FISH, IRON_ORE, GRAIN, MEAT, STRAW, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { TroubleSign } from './market';
 import { oval } from './oval';
+import { frond, star as firStar } from './tree-painter';
 import type { Rgb } from './renderer';
 
 // How things on the map look, seen from straight above: flat shapes in soft
@@ -2796,10 +2797,13 @@ const COAL_LOOK = { fill: '#35353c', edge: '#131317', detail: '#73737f' };
 const IRON_ORE_LOOK = { fill: '#a4522f', edge: '#57260f', detail: '#e09a63' };
 const FIR_LOOK = { fill: '#b8733c', edge: '#7a4420', detail: '#f6e3ae' };
 const PALM_LOOK = { fill: '#9d9479', edge: '#5f5847', detail: '#dccf9f' };
-/** Saplings: leaves in the green of their tree, over a ball of earth. */
-const OAK_SAPLING_LOOK = { fill: '#67aa4f', edge: '#3f7432', detail: '#8a6542' };
-const FIR_SAPLING_LOOK = { fill: '#3f8350', edge: '#285a35', detail: '#8a6542' };
-const PALM_SAPLING_LOOK = { fill: '#8cc85f', edge: '#4f8034', detail: '#8a6542' };
+/** Saplings: little trees with the crown of a grown one of their wood, lit as it is (the heart of a palm's in `detail`). */
+const OAK_SAPLING_LOOK = { fill: '#67aa4f', edge: '#35662a', detail: '#94d073' };
+const FIR_SAPLING_LOOK = { fill: '#3f8350', edge: '#21502e', detail: '#66ad72' };
+const PALM_SAPLING_LOOK = { fill: '#7bbb57', edge: '#42702b', detail: '#8b6a42' };
+/** The trunk of a sapling, and the ball of earth round its roots with its lit top. */
+const SAPLING_BARK = '#6e4b2e';
+const SAPLING_EARTH = { fill: '#8a6542', edge: '#553a22', detail: '#a98058' };
 /** A sack of flour: pale linen tied at the neck; a loaf of bread: a golden crust with cuts across it. */
 const FLOUR_LOOK = { fill: '#f1ead8', edge: '#9c8f74', detail: '#c9b994' };
 const BREAD_LOOK = { fill: '#c9813a', edge: '#7d4a1d', detail: '#f0c98a' };
@@ -2910,17 +2914,76 @@ function capsule(path: Path2D, x: number, y: number, ux: number, uy: number, len
   path.closePath();
 }
 
-/** A sapling round (x, y), `u` a cell, its top along (ux, uy): a tuft of leaves (`leaves`) over a ball of earth (`ball`). */
-function sapling(leaves: Path2D, ball: Path2D, x: number, y: number, ux: number, uy: number, angle: number, u: number): void {
-  for (const side of [-0.7, 0, 0.7]) {
-    const lx = x + ux * 0.07 * u - uy * side * 0.06 * u;
-    const ly = y + uy * 0.07 * u + ux * side * 0.06 * u;
-    oval(leaves, lx, ly, 0.05 * u, 0.032 * u, angle + side);
+/** Saplings of one wood, as the shapes they are painted from. */
+interface SaplingShapes {
+  look: { fill: string; edge: string; detail: string };
+  trunks: Path2D;
+  balls: Path2D;
+  tops: Path2D;
+  crowns: Path2D;
+  lights: Path2D;
+}
+const saplingShapes = (kind: number): SaplingShapes => ({ look: lookOf(kind), trunks: new Path2D(), balls: new Path2D(), tops: new Path2D(), crowns: new Path2D(), lights: new Path2D() });
+
+/**
+ * A sapling of `kind` round (x, y), `u` a cell, its top along (ux, uy): the
+ * crown its tree has on the map (see TreePainter.add), small, on a short
+ * trunk that stands in a ball of earth.
+ */
+function sapling(to: SaplingShapes, kind: number, x: number, y: number, ux: number, uy: number, u: number): void {
+  // A place `up` cells towards the top and `side` to the right of it.
+  const at = (up: number, side: number): [number, number] => [x + (ux * up - uy * side) * u, y + (uy * up + ux * side) * u];
+  const disc = (path: Path2D, up: number, side: number, r: number) => {
+    const [cx, cy] = at(up, side);
+    path.moveTo(cx + r * u, cy);
+    path.arc(cx, cy, r * u, 0, Math.PI * 2);
+  };
+  const top = Math.atan2(uy, ux);
+  capsule(to.trunks, ...at(-0.02, 0), ux, uy, 0.12 * u, 0.026 * u);
+  disc(to.balls, -0.098, 0, 0.041);
+  disc(to.tops, -0.086, -0.01, 0.019);
+  const crown = 0.052;
+  const [cx, cy] = at(crown, 0);
+  if (kind === FIR_SAPLING) {
+    firStar(to.crowns, cx, cy, 0.088 * u, 0.055 * u, 7, top);
+    firStar(to.lights, ...at(crown + 0.006, -0.006), 0.048 * u, 0.029 * u, 7, top + Math.PI / 7);
+  } else if (kind === PALM_SAPLING) {
+    for (let k = 0; k < 7; k++) frond(to.crowns, cx, cy, 0.09 * u, 0.034 * u, top + (k * 2 * Math.PI) / 7);
+    disc(to.lights, crown, 0, 0.017);
+  } else {
+    disc(to.crowns, crown, 0, 0.058);
+    for (let k = 0; k < 6; k++) {
+      const a = (k * Math.PI) / 3;
+      disc(to.crowns, crown + Math.cos(a) * 0.048, Math.sin(a) * 0.048, 0.032);
+    }
+    disc(to.lights, crown + 0.021, -0.019, 0.032);
   }
-  const bx = x - ux * 0.06 * u;
-  const by = y - uy * 0.06 * u;
-  ball.moveTo(bx + 0.055 * u, by);
-  ball.arc(bx, by, 0.055 * u, 0, Math.PI * 2);
+}
+
+/** Saplings in the line width set: each part with its edge round it, the crowns over the rest. */
+function fillSaplings(ctx: CanvasRenderingContext2D, { look, trunks, balls, tops, crowns, lights }: SaplingShapes): void {
+  const line = ctx.lineWidth;
+  ctx.strokeStyle = SAPLING_EARTH.edge;
+  ctx.fillStyle = SAPLING_BARK;
+  ctx.stroke(trunks);
+  ctx.fill(trunks);
+  ctx.fillStyle = SAPLING_EARTH.fill;
+  ctx.fill(balls);
+  ctx.stroke(balls);
+  ctx.fillStyle = SAPLING_EARTH.detail;
+  ctx.fill(tops);
+  // The edge under the crown, so that it runs round all of it and not round every lobe.
+  const join = ctx.lineJoin;
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 1.6 * line;
+  ctx.strokeStyle = look.edge;
+  ctx.stroke(crowns);
+  ctx.lineJoin = join;
+  ctx.lineWidth = line;
+  ctx.fillStyle = look.fill;
+  ctx.fill(crowns);
+  ctx.fillStyle = look.detail;
+  ctx.fill(lights);
 }
 
 /** A sack of flour round (x, y), `u` a cell, turned by `angle`: a plump body (`body`) and its tied neck (`tie`). */
@@ -3193,6 +3256,7 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
   }
   const bodies = LOOKS.map(() => new Path2D());
   const details = LOOKS.map(() => new Path2D());
+  const saplings = new Map<number, SaplingShapes>();
   for (const it of list) {
     const sz = (it.size ?? 1) * u;
     const len = 0.25 * sz;
@@ -3216,9 +3280,9 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
       if (part !== 'light') block(bodies[k], it.x, it.y, it.angle, 0.22 * sz, 0.15 * sz);
       if (part !== 'unlit') block(details[k], it.x - 0.012 * sz, it.y - 0.016 * sz, it.angle, 0.13 * sz, 0.07 * sz);
     } else if (isSapling(it.kind)) {
-      // A sapling lying down: a tuft of leaves and the ball of earth round its roots.
-      const k = lookIndex(it.kind);
-      sapling(bodies[k], details[k], it.x, it.y, ux, uy, it.angle, sz);
+      let shapes = saplings.get(it.kind);
+      if (!shapes) saplings.set(it.kind, (shapes = saplingShapes(it.kind)));
+      sapling(shapes, it.kind, it.x, it.y, ux, uy, sz);
     } else if (it.kind === WHEAT) {
       sheaf(bodies[2], details[2], it.x, it.y, -ux, -uy, sz, sz >= FINE_SHEAF);
     } else {
@@ -3251,6 +3315,7 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
     ctx.fill(details[k]);
     if (k === 9 || k === 12 || k === 13 || k === 18) ctx.stroke(details[k]);
   });
+  for (const shapes of saplings.values()) fillSaplings(ctx, shapes);
 }
 
 /**
@@ -3284,9 +3349,9 @@ const PILE_FITS: readonly { upright: number; across: number; length: number; siz
   { upright: Math.PI / 2, across: 0.15, length: 0.22 }, // stone
   { upright: Math.PI / 2, across: 0.12, length: 0.25 }, // fir log
   { upright: Math.PI / 2, across: 0.12, length: 0.25 }, // palm log
-  { upright: -Math.PI / 2, across: 0.12, length: 0.24 }, // oak sapling
-  { upright: -Math.PI / 2, across: 0.12, length: 0.24 }, // fir sapling
-  { upright: -Math.PI / 2, across: 0.12, length: 0.24 }, // palm sapling
+  { upright: -Math.PI / 2, across: 0.16, length: 0.28 }, // oak sapling
+  { upright: -Math.PI / 2, across: 0.16, length: 0.28 }, // fir sapling
+  { upright: -Math.PI / 2, across: 0.16, length: 0.28 }, // palm sapling
   { upright: Math.PI / 2, across: 0.14, length: 0.22 }, // flour
   { upright: Math.PI / 2, across: 0.12, length: 0.2 }, // bread
   { upright: Math.PI / 2, across: 0.15, length: 0.22 }, // sandstone
@@ -3868,9 +3933,7 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
   const bands = new Path2D();
   const blocks = [STONE, SANDSTONE, COAL, IRON_ORE].map((kind) => ({ kind, look: lookOf(kind), body: new Path2D(), top: new Path2D() }));
   // Saplings carried, by wood: oak, fir, palm.
-  const saplings = [OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK];
-  const leaves = saplings.map(() => new Path2D());
-  const balls = new Path2D();
+  const saplings = [OAK_SAPLING, FIR_SAPLING, PALM_SAPLING].map(saplingShapes);
   const sacks = new Path2D();
   const sackTies = new Path2D();
   const loaves = new Path2D();
@@ -3907,7 +3970,7 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
     } else if (isSapling(p.load)) {
       // A sapling held up in front, its leaves on top.
       const k = p.load === FIR_SAPLING ? 1 : p.load === PALM_SAPLING ? 2 : 0;
-      sapling(leaves[k], balls, p.x + 0.55 * s, y - 1.0 * s, 0, -1, -Math.PI / 2, 9 * s);
+      sapling(saplings[k], p.load, p.x + 0.55 * s, y - 1.0 * s, 0, -1, 9 * s);
     } else if (p.load === FLOUR) sack(sacks, sackTies, p.x + 0.4 * s, y - 1.0 * s, -0.3, 11 * s);
     else if (p.load === BREAD) loaf(loaves, loafCuts, p.x + 0.4 * s, y - 1.0 * s, 1, 0, 10 * s);
     else if (p.load === FISH) fish(fishes, fishTails, p.x + 0.4 * s, y - 1.0 * s, 1, 0.2, 10 * s);
@@ -3950,14 +4013,7 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
     ctx.fillStyle = look.detail;
     ctx.fill(top);
   }
-  saplings.forEach((look, k) => {
-    ctx.strokeStyle = look.edge;
-    ctx.fillStyle = look.fill;
-    ctx.fill(leaves[k]);
-    ctx.stroke(leaves[k]);
-  });
-  ctx.fillStyle = OAK_SAPLING_LOOK.detail;
-  ctx.fill(balls);
+  for (const shapes of saplings) fillSaplings(ctx, shapes);
   ctx.strokeStyle = FLOUR_LOOK.edge;
   ctx.fillStyle = FLOUR_LOOK.fill;
   ctx.fill(sacks);
