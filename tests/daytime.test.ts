@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { GRID_COLS } from '../src/config';
-import { clockText, darkness, DAY, HOUR, hourAt, sleepLeft, upUntil } from '../src/daytime';
+import { clockText, darkness, DAY, HOUR, hourAt, sleepier, sleepinessAt, sleepLeft, upUntil, WORN_OUT } from '../src/daytime';
 import { reachIndex, REACH_CELLS } from '../src/gather';
 import { LOG, noItems, setThings, totalOf } from '../src/items';
 import { type Away, catchUp } from '../src/offline';
@@ -47,6 +47,15 @@ describe('the time of day', () => {
       expect(sleepLeft(id, 22.6)).toBeGreaterThan(6.8 * HOUR);
     }
     expect(new Set(Array.from({ length: 50 }, (_, id) => sleepLeft(id, 22) > 0)).size).toBe(2);
+  });
+
+  it('makes people sleepy by evening and rested by morning', () => {
+    for (let id = 0; id < 20; id++) {
+      expect(sleepinessAt(id, 14)).toBeCloseTo(0.5, 1);
+      expect(sleepinessAt(id, 21.4)).toBeGreaterThan(0.9);
+      expect(sleepinessAt(id, 5.4)).toBeLessThan(0.05);
+    }
+    expect(sleepier(1, 1e6, false)).toBe(WORN_OUT);
   });
 
   it('is shown to ten minutes', () => {

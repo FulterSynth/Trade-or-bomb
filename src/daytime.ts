@@ -51,6 +51,32 @@ export function sleepLeft(id: number, hour: number): number {
   return slept < night ? (night - slept) * HOUR : 0;
 }
 
+/**
+ * Sleepiness (сонливість), as hunger: 0 rested, 1 when it is time to sleep.
+ * It grows while someone is up, a whole one over the hours of a day awake,
+ * and goes away in bed, a little faster than the night is long, so that
+ * whoever went to bed late still gets up rested. Everyone but the soldiers
+ * goes by the night; those who take turns on watch (see army.ts) go by
+ * their sleepiness itself. Nobody dies of it: whoever is as sleepy as
+ * WORN_OUT falls asleep, whatever calls them.
+ */
+export const TIRED_OVER = mod(BED_HOUR - RISE_HOUR, 24) * HOUR;
+export const RESTED_OVER = 7 * HOUR;
+export const WORN_OUT = 1.5;
+/** From this sleepiness on it shows on them. */
+export const DROWSY = 0.75;
+
+/** How sleepy someone who was `was` is `seconds` later, asleep all the while or up. */
+export const sleepier = (was: number, seconds: number, asleep: boolean): number =>
+  asleep ? Math.max(0, was - seconds / RESTED_OVER) : Math.min(WORN_OUT, was + seconds / TIRED_OVER);
+
+/** How sleepy person `id` is at an hour of the day when they sleep every night. */
+export function sleepinessAt(id: number, hour: number): number {
+  const slept = mod(hour - lateness(id) - BED_HOUR, 24) * HOUR;
+  const night = mod(RISE_HOUR - BED_HOUR, 24) * HOUR;
+  return slept < night ? sleepier(1, slept, true) : sleepier(0, slept - night, false);
+}
+
 /** Until when (server seconds) nobody of a country founded at `founded` (server milliseconds; null: not known) sleeps: their first day. */
 export const upUntil = (founded: number | null): number => (founded === null ? -Infinity : founded / 1000 + DAY);
 
