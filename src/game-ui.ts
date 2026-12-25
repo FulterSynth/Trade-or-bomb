@@ -1326,8 +1326,7 @@ export class GameUi {
         }
       }
     }, 250);
-    this.logList.addEventListener('click', () => this.toggleLog(false));
-    this.logOpen.addEventListener('click', () => this.toggleLog(true));
+    this.logOpen.addEventListener('click', () => this.toggleLog(!this.logShown));
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
     byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
     this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
@@ -1774,22 +1773,21 @@ export class GameUi {
   private logShown = (stored('log-open') ?? (window.matchMedia('(max-width: 640px), (max-height: 500px)').matches ? '0' : '1')) === '1';
   private logSeen = Number(stored('log-seen')) || 0;
 
-  /** The log opens at a tap on its button, and folds back into it at a tap on it. */
+  /** The log opens and folds at a tap on its button. */
   private toggleLog(open: boolean): void {
     this.logShown = open;
     keep('log-open', open ? '1' : '0');
     this.showLog();
   }
 
-  /** The last things that happened to the country, on the right: open, a line each; folded, a button with how many are new. */
+  /** The button of the log, on the right while the player has a country, with how many things are new; open, the last of them are under it, a line each. */
   private showLog(): void {
     const now = this.game.now();
     const list = this.game.myHall ? this.game.log.filter((e) => now - e.t < LOG_SHOWN_MS).sort((a, b) => b.t - a.t) : [];
-    this.logBox.hidden = !list.length;
-    if (!list.length) return;
+    this.logBox.hidden = !this.game.myHall;
     this.logList.hidden = !this.logShown;
-    this.logOpen.hidden = this.logShown;
-    if (this.logShown && list[0].t > this.logSeen) {
+    this.logOpen.setAttribute('aria-expanded', String(this.logShown));
+    if (this.logShown && list.length && list[0].t > this.logSeen) {
       this.logSeen = list[0].t;
       keep('log-seen', String(this.logSeen));
     }
@@ -1806,6 +1804,13 @@ export class GameUi {
     const key = JSON.stringify(lines.map((l) => [l.text, l.time]));
     if (this.logList.dataset.key === key) return;
     this.logList.dataset.key = key;
+    if (!lines.length) {
+      const none = document.createElement('li');
+      none.className = 'log-line none';
+      none.textContent = 'Поки ніхто нічого не крав.';
+      this.logList.replaceChildren(none);
+      return;
+    }
     this.logList.replaceChildren(
       ...lines.map(({ bad, icon, text, time }) => {
         const line = document.createElement('li');

@@ -1168,12 +1168,12 @@ body.zoning #map {
   z-index: 3;
   display: grid;
   justify-items: end;
+  gap: 6px;
   pointer-events: none;
 }
 
 .log[hidden],
 .log-list[hidden],
-.log-open[hidden],
 .log-open b[hidden] {
   display: none;
 }
@@ -1185,8 +1185,6 @@ body.zoning #map {
   margin: 0;
   padding: 0;
   list-style: none;
-  cursor: pointer;
-  pointer-events: auto;
 }
 
 .log-line {
@@ -1204,6 +1202,12 @@ body.zoning #map {
   overflow-wrap: anywhere;
 }
 
+.log-line.none {
+  display: block;
+  padding: 8px 12px;
+  color: var(--ui-muted);
+}
+
 .log-line.bad {
   background: var(--ui-error-bg);
   color: var(--ui-error);
@@ -1217,16 +1221,17 @@ body.zoning #map {
 
 .log-open {
   position: relative;
-  width: 44px;
   height: 44px;
-  display: grid;
-  place-items: center;
-  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px 0 12px;
   border: 1px solid var(--ui-border);
-  border-radius: 50%;
+  border-radius: 999px;
   background: var(--ui-bg);
   box-shadow: var(--ui-shadow);
   color: var(--ui-text);
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
   cursor: pointer;
   pointer-events: auto;
 }
