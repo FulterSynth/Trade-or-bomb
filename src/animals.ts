@@ -1,5 +1,5 @@
 import { CELL_DEG, CODES } from './config';
-import { BED_HOUR, HOUR, RISE_HOUR } from './daytime';
+import { BED_HOUR, DAY, HOUR, RISE_HOUR } from './daytime';
 import { STORE_STACK } from './items';
 import { cellIndex } from './routes';
 import { hash, unit, wrapCol } from './trees';
@@ -421,6 +421,9 @@ export const copyHerds = (h: Herds): Herds => ({ pens: new Map([...h.pens].map((
 
 /** Straw or sheaves the animals of a pasture eat in an hour; out of their own land (`foreign`) twice as many. */
 export const eats = (p: Pen, foreign: boolean) => (p.adults + p.young.length / 2) * SPECIES[p.species].feed * (foreign ? 2 : 1);
+
+/** Pieces of meat a pasture gives in a day of the game, as fast as young ones are born there. */
+export const meatADay = (p: Pen): number => (isFed(p) ? (Math.floor(p.adults / PAIR) * SPECIES[p.species].meat * DAY) / 3600 / SPECIES[p.species].breed : 0);
 
 /** Hours of food herders keep in a pasture's feeders. */
 const FEED_AHEAD = 6;

@@ -17,7 +17,7 @@ import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, Logistic
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import { type Alarm, drivesOff, garrisons, withArmy } from './army';
-import { entryText, LOG_SHOWN_MS, STOLEN } from './events';
+import { entryText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, STOLEN } from './events';
 import { ARMY, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
   allJobCounts,
@@ -1822,28 +1822,56 @@ export class GameUi {
     this.guide.clear();
   }
 
-  /** The button of the log, on the right while the player has a country, with how many things are new; its window lists them by day, the newest first. */
+  /** Since when beds or ovens are missing, and for which country (its hall) that is. */
+  private lackTimes: LackTimes = readLackTimes(stored('log-lacks'));
+  private lackHall = stored('log-lacks-hall');
+
+  /** What the player's country lacks to feed its people now, and since when; kept in this browser. */
+  private lacksNow(now: number): { what: Lack; n: number; since: number }[] {
+    const hall = this.game.myHall;
+    const lacks = hall && this.sim.peek(hall.key)?.foodLacks;
+    if (!hall || !lacks) return [];
+    if (this.lackHall !== hall.key) {
+      this.lackTimes = {};
+      keep('log-lacks-hall', (this.lackHall = hall.key));
+    }
+    this.lackTimes = lackTimes(this.lackTimes, lacks, now);
+    keep('log-lacks', JSON.stringify(this.lackTimes));
+    return LACKS.flatMap((what) => (lacks[what] > 0 ? [{ what, n: lacks[what], since: this.lackTimes[what]!.since }] : []));
+  }
+
+  /** The button of the log, on the right while the player has a country, with how many things are new; its window has what the country lacks on top, then what happened by day, the newest first. */
   private showLog(): void {
     const now = this.game.now();
     const list = this.game.myHall ? this.game.log.filter((e) => now - e.t < LOG_SHOWN_MS).sort((a, b) => b.t - a.t) : [];
     this.logBox.hidden = !this.game.myHall;
     const open = !this.logModal.hidden;
-    if (open && list.length && list[0].t > this.logSeen) {
-      this.logSeen = list[0].t;
+    const lacks = this.lacksNow(now);
+    const newest = Math.max(0, ...list.map((e) => e.t), ...lacks.map((l) => l.since));
+    if (open && newest > this.logSeen) {
+      this.logSeen = newest;
       keep('log-seen', String(this.logSeen));
     }
-    const fresh = list.filter((e) => e.t > this.logSeen).length;
+    const fresh = list.filter((e) => e.t > this.logSeen).length + lacks.filter((l) => l.since > this.logSeen).length;
     const badge = this.logOpen.querySelector<HTMLElement>('b')!;
     badge.hidden = !fresh;
     badge.textContent = String(fresh);
     if (!open) return;
-    const lines = list.map((e) => ({
+    const lacking = lacks.map(({ what, n }) => ({
+      day: 'Зараз',
+      bad: true,
+      icon: what === 'beds' ? ITEM_LOOKS[WHEAT] : { icon: OVEN_ICON, color: AREA_COLORS.bakery! },
+      text: lackText(what, n),
+      time: '',
+    }));
+    const happened = list.map((e) => ({
       day: dayName(e.t, now),
       bad: e.what === STOLEN,
       icon: ITEM_LOOKS[e.kind] ?? ITEM_LOOKS[LOG],
       text: entryText(e, this.game.countries.get(e.who)?.nick ?? 'Хтось', ITEM_ACC[e.kind] ?? 'щось'),
       time: new Date(e.t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
     }));
+    const lines = [...lacking, ...happened];
     const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.time]));
     if (this.logList.dataset.key === key) return;
     this.logList.dataset.key = key;

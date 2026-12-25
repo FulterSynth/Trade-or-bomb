@@ -42,3 +42,47 @@ export function entryText(e: Pick<LogEntry, 'what' | 'n'>, who: string, thing: s
   if (e.what === DRIVEN) return `${who} намагався вкрасти ${thing}, але його зупинило військо`;
   return `Ви намагалися вкрасти ${thing}, але вас зупинило військо ${who}`;
 }
+
+// The log also says what the country lacks to feed its people. That is not
+// kept in the database: it is reckoned from the country as it is (see
+// foodLacks in market.ts), stands on top while it is so, and goes once there
+// is enough. This browser remembers only since when, so that the button counts
+// each as new just once.
+
+/** What may be missing: beds, or ovens. */
+export type Lack = 'beds' | 'ovens';
+export const LACKS: readonly Lack[] = ['beds', 'ovens'];
+/** Since when each is missing, and when that was last so (server milliseconds). */
+export type LackTimes = Partial<Record<Lack, { since: number; last: number }>>;
+/** One missing again this soon is the same as before, not a new one. */
+export const LACK_AGAIN_MS = 4 * 3600_000;
+
+/** The times once `lacks` are reckoned at `now`. */
+export function lackTimes(was: LackTimes, lacks: Readonly<Record<Lack, number>>, now: number): LackTimes {
+  const out: LackTimes = {};
+  for (const what of LACKS) {
+    const old = was[what];
+    const same = old && now - old.last < LACK_AGAIN_MS;
+    if (lacks[what] > 0) out[what] = { since: same ? old.since : now, last: now };
+    else if (same) out[what] = old;
+  }
+  return out;
+}
+
+/** The times as this browser kept them. */
+export function readLackTimes(text: string | null): LackTimes {
+  const out: LackTimes = {};
+  try {
+    const raw = JSON.parse(text ?? '') as Record<string, { since?: unknown; last?: unknown } | null> | null;
+    for (const what of LACKS) {
+      const it = raw?.[what];
+      if (typeof it?.since === 'number' && typeof it.last === 'number') out[what] = { since: it.since, last: it.last };
+    }
+  } catch {
+    // Nothing kept.
+  }
+  return out;
+}
+
+/** What the log says of `n` missing. */
+export const lackText = (what: Lack, n: number): string => `Бракує ${what === 'beds' ? 'грядок' : 'печей'}: ще ${n}`;

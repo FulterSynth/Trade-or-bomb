@@ -3,7 +3,8 @@ import { type Crops, decodeCrops, noCrops } from '../src/crops';
 import { DAY } from '../src/daytime';
 import { feedFrom, founders } from '../src/folk';
 import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, ITEM_OF, type Items, KNOWN_ITEMS, LOG, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
-import { BUILD, CARRY, choresOf, type Crew, crewOf, type Hired, KEEP_HIRED, LEND_AFTER, type MarketInput, marketOf, type Shop, shareOut, signOf, SPARE, type Task, troubleOf } from '../src/market';
+import { BUILD, CARRY, choresOf, type Crew, crewOf, foodLacks, type Hired, KEEP_HIRED, LEND_AFTER, type MarketInput, marketOf, type Shop, shareOut, signOf, SPARE, type Task, troubleOf } from '../src/market';
+import { LACK_AGAIN_MS, lackText, lackTimes, readLackTimes } from '../src/events';
 import { type Away, catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { BOSS } from '../src/work';
@@ -80,6 +81,42 @@ describe('demand', () => {
     const m = marketOf(input({ people: 10, rest: 0 }));
     expect(m.goods.get(BREAD)!.left).toBe(10);
     expect(m.goods.get(FLOUR)!.need).toBe(0);
+  });
+});
+
+describe('beds and ovens for everyone', () => {
+  // A day of the game: sixteen hours of ten minutes up, four thirds of a meal each.
+  const larder = (more: Partial<Parameters<typeof foodLacks>[0]>) => ({ people: 20, meals: 4 / 3, work: 9600, ready: 0, raw: 0, beds: [9, 9, 9], ovens: 1, fishers: 0, meat: 0, ...more });
+  it('are missing by what a day of beds and ovens gives', () => {
+    expect(foodLacks(larder({}))).toEqual({ beds: 0, ovens: 0 });
+    expect(foodLacks(larder({ beds: [9] }))).toEqual({ beds: 2, ovens: 0 });
+    expect(foodLacks(larder({ beds: [], ovens: 0 }))).toEqual({ beds: 3, ovens: 1 });
+    // One oven is enough for eighty people.
+    expect(foodLacks(larder({ people: 80, beds: Array(12).fill(9) }))).toEqual({ beds: 0, ovens: 0 });
+    expect(foodLacks(larder({ people: 81, beds: Array(12).fill(9) }))).toEqual({ beds: 0, ovens: 1 });
+    // Poor land takes more of them.
+    expect(foodLacks(larder({ beds: [3, 3, 3] })).beds).toBe(6);
+  });
+  it('are not while there is food for a day, or fish and meat instead', () => {
+    expect(foodLacks(larder({ beds: [], ovens: 0, ready: 27 }))).toEqual({ beds: 0, ovens: 0 });
+    // Flour still has to be baked.
+    expect(foodLacks(larder({ beds: [], ovens: 0, raw: 27 }))).toEqual({ beds: 0, ovens: 1 });
+    expect(foodLacks(larder({ beds: [], fishers: 1 })).beds).toBe(0);
+    expect(foodLacks(larder({ beds: [9], meat: 18 })).beds).toBe(0);
+    expect(foodLacks(larder({ meals: 0, beds: [], ovens: 0 }))).toEqual({ beds: 0, ovens: 0 });
+  });
+  it('are told of in the log, as new only once', () => {
+    const first = lackTimes({}, { beds: 2, ovens: 0 }, 1000);
+    expect(first).toEqual({ beds: { since: 1000, last: 1000 } });
+    const gone = lackTimes(first, { beds: 0, ovens: 1 }, 5000);
+    expect(gone.ovens).toEqual({ since: 5000, last: 5000 });
+    expect(lackTimes(gone, { beds: 1, ovens: 0 }, 9000).beds).toEqual({ since: 1000, last: 9000 });
+    const later = 5000 + LACK_AGAIN_MS;
+    expect(lackTimes(gone, { beds: 1, ovens: 0 }, later).beds).toEqual({ since: later, last: later });
+    expect(readLackTimes(JSON.stringify(first))).toEqual(first);
+    for (const text of [null, '', 'null', '7', '{"beds":3}']) expect(readLackTimes(text)).toEqual({});
+    expect(lackText('beds', 3)).toBe('Бракує грядок: ще 3');
+    expect(lackText('ovens', 1)).toBe('Бракує печей: ще 1');
   });
 });
 
@@ -332,6 +369,17 @@ describe('a building with a boss while watched', () => {
     go(900);
     expect(made()).toBe(2);
   }, 60_000);
+
+  it('and its player is told how many beds and ovens are missing', () => {
+    // Enough flour for a day and an oven that stands: nothing yet.
+    const full = run(undefined, flour());
+    full.go(20);
+    expect(full.town.foodLacks).toEqual({ beds: 0, ovens: 0 });
+    // Four people eat five meals and a third a day: a bed's worth.
+    const bare = run(undefined, noItems());
+    bare.go(20);
+    expect(bare.town.foodLacks).toEqual({ beds: 1, ovens: 0 });
+  });
 
   it('is not there without one, and demand is still reckoned', () => {
     const { town, go } = run(undefined, flour());

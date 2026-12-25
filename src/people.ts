@@ -32,7 +32,9 @@ import {
   noCrops,
   plantBed,
   PLANTS,
+  POTATO_YIELD,
   seedOf,
+  wheatOf,
   yieldAt,
 } from './crops';
 import {
@@ -89,11 +91,12 @@ import {
   wantsFeed,
   WORN,
   eats,
+  meatADay,
   isMeatAnimal,
 } from './animals';
-import { type Chores, choresOf, type Crew, crewOf, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
+import { type Chores, choresOf, type Crew, crewOf, type FoodLacks, foodLacks, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
-import { accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
+import { accepts, amountOn, decodeItems, DIGS, FISH, FLOUR, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -132,7 +135,7 @@ import {
   sizeAt,
   FULL,
 } from './folk';
-import { DAY, hourAt, sleepier, sleepinessAt, sleepLeft, upUntil, workLeft, WORN_OUT } from './daytime';
+import { DAY, hourAt, RISE_HOUR, sleepier, sleepinessAt, sleepLeft, upUntil, workLeft, WORN_OUT } from './daytime';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type Away, type CaughtUp, catchUp, MAX_AWAY, type OfflineAgent, type OfflineReport } from './offline';
 import type { WorkerAway } from './offline.worker';
@@ -1079,6 +1082,8 @@ export class Town {
    * those the bosses took on (null without any boss); who each boss is.
    */
   private market: Market | null = null;
+  /** The beds and ovens missing to feed everyone, reckoned along with it. */
+  private lacks: FoodLacks | null = null;
   private marketShops: Shop[] = [];
   private marketDay = 0;
   private marketAt = -Infinity;
@@ -4203,6 +4208,7 @@ export class Town {
   private reckon(nowMs: number): void {
     if (!this.data.zones || this.data.ready === false || !(this.owner || [...(this.data.plans?.plans.values() ?? [])].some((plan) => plan.boss) || this.stewarded)) {
       this.market = null;
+      this.lacks = null;
       this.goals.clear();
       return;
     }
@@ -4236,6 +4242,7 @@ export class Town {
       sow: this.potatoesKept(),
       shops,
     });
+    this.lacks = this.owner ? this.lacksNow(eaters ? this.people.length : 0, have) : null;
     this.goals.clear();
     for (const s of shops) {
       if (!s.led) continue;
@@ -4243,6 +4250,42 @@ export class Town {
       for (const [kind, n] of this.market.tasks.get(s.anchor)!.left) goal.set(kind, madeBy(this.made, day, s.anchor, kind, false) + n);
       this.goals.set(s.anchor, goal);
     }
+  }
+
+  /** The beds and ovens missing to feed `people`, with `have` of each thing (see market.ts). */
+  private lacksNow(people: number, have: readonly number[]): FoodLacks {
+    const count = (kinds: readonly number[]) => kinds.reduce((n, kind) => n + (have[kind] ?? 0), 0);
+    const beds: number[] = [];
+    const zones = this.data.zones;
+    for (let i = 0; zones && i < ZONE_CELLS; i++) {
+      if (!isField(zones[i]) || farmOf(this.layout, i, this.data.stores?.fields) < 0) continue;
+      // Potatoes to plant again are kept of what a bed gives.
+      const potato = zones[i] === FIELD_SOWN ? this.crops.potato[i] : this.crops.next[i];
+      beds.push(potato ? PLANTS * (POTATO_YIELD - 1) : wheatOf(PLANTS, this.fert[i]));
+    }
+    let ovens = 0;
+    let fishers = 0;
+    let meat = 0;
+    for (const b of this.layout.buildings) {
+      if (isDoomed(b, this.doomedFn)) continue;
+      if (b.kind === 'bakery') ovens += this.ovens(b).filter((o) => o.state !== 'down').length;
+      else if (b.kind === 'port' && !b.planned) fishers += this.crew?.wants.get(b.anchor) ?? this.data.staff?.get(b.anchor) ?? (b.worked ? 1 : 0);
+      else if (b.kind === 'farm' && !b.planned) {
+        const pen = this.penState(b);
+        if (pen) meat += meatADay(pen);
+      }
+    }
+    return foodLacks({
+      people,
+      meals: DAY / FULL,
+      work: workLeft(RISE_HOUR, this.data.nights === true),
+      ready: count(FOODS),
+      raw: Math.max(0, count([FLOUR, GRAIN, WHEAT, FISH, POTATO, MEAT]) - this.potatoesKept()),
+      beds,
+      ovens,
+      fishers,
+      meat,
+    });
   }
 
   /** The working buildings that stand, for the market: what each can make as it is. */
@@ -4370,6 +4413,11 @@ export class Town {
   /** Demand and supply in the country, for its player's windows (null where they are not reckoned), and what each building is to do. */
   get marketNow(): Market | null {
     return this.market;
+  }
+
+  /** The beds and ovens missing to feed everyone, for the player's log (null while that is not reckoned). */
+  get foodLacks(): FoodLacks | null {
+    return this.lacks;
   }
 
   /** How a working building's boss (or the steward, where it has none) is doing: at their post, whom they took on, how many more they would, and what each thing's plan for the day is; null where nobody leads it. */
