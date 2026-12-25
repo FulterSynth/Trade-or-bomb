@@ -1,4 +1,4 @@
-import { garrisons, withArmy } from './army';
+import { commanded, garrisons, type Muster, mustered, musterOf, withArmy } from './army';
 import {
   type AnimalOrder,
   beastSpeed,
@@ -758,6 +758,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const bossy = made ? [...quotas].filter(([, plan]) => plan.boss).map(([anchor]) => anchor) : [];
   const goals = new Map<number, Map<number, number>>();
   const hired: Hired = new Map();
+  const muster: Muster = { thieves: 0, since: null };
   const idling: Idle = new Map();
   let shopTasks: ReadonlyMap<number, ShopTask> | null = null;
   let bossNextAt = 0;
@@ -1568,7 +1569,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** Shares the people out: as the player did, with those the bosses and the steward take on. */
   const shareJobs = (now: number) => {
     jobsDirty = false;
-    wantJobs = allJobCounts(adults, wantedJobs());
+    const posts = garrisons(layout, away.staff, doomed);
+    wantJobs = allJobCounts(adults, withArmy(away.jobs, posts));
+    // Nobody steals while the country is not run: its commanders are all their barracks take on.
+    wantJobs = mustered(wantJobs, musterOf(wantJobs, posts, commanded(layout, quotas, doomed), 0, muster, now));
     buildStaffFromPlayer();
     const steward = wantJobs[STEWARD] > 0;
     if (!steward && !bossy.length) {
@@ -1577,10 +1581,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       return;
     }
     reckon(now, steward);
-    const posts = layout.buildings
+    const shops = layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, doomed))
       .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: wantStaff.get(b.anchor) ?? 0, boss: bossy.includes(b.anchor) }));
-    const crew = crewOf(wantJobs, posts, shopTasks, hired, now, steward ? choresNow() : null, marksNow(), idling);
+    const crew = crewOf(wantJobs, shops, shopTasks, hired, now, steward ? choresNow() : null, marksNow(), idling);
     if (steward) {
       report.stewardActive = true;
       report.stewardHired = Math.max(report.stewardHired, wantJobs[UNEMPLOYED] - crew.jobs[UNEMPLOYED]);

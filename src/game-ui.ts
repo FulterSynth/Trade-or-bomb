@@ -5221,15 +5221,29 @@ export class GameUi {
       left -= n;
     }
     const here = Math.min(want, Math.max(0, left));
+    // The commander is one of them, shown in their own cell: one of the player's soldiers if there is any, or else of those they took on.
+    const commander = this.sim.peek(hall.key)?.commanderAt(b.anchor) ?? null;
+    const hired = commander?.hired ?? 0;
+    const seated = !!commander && here + hired > 0;
+    const own = seated && here > 0 ? 1 : 0;
+    const others = seated && !own ? hired - 1 : hired;
+    const cell = (state: string, look: string, act: string, says: string, icon: string) =>
+      `<button type="button" class="slot ${state}${look}" style="--job:${JOB_COLORS[ARMY]}" data-act="${act}" aria-label="${says}"${mine && act ? '' : ' disabled'}>${icon}</button>`;
     let slots = '';
-    for (let k = 0; k < Math.min(this.game.mostStaff, Math.max(SLOTS, want + 1)); k++) {
-      const state = k < here ? 'filled' : k < want ? 'waiting' : 'empty';
-      const says = state === 'filled' ? 'солдат, натисніть, щоб відпустити' : state === 'waiting' ? 'чекає на людину, натисніть, щоб скасувати' : 'натисніть, щоб набрати солдата';
-      slots += `<button type="button" class="slot ${state}" style="--job:${JOB_COLORS[ARMY]}" data-act="${k < want ? 'army-less' : 'army-more'}" aria-label="${says}"${mine ? '' : ' disabled'}>${k < want ? SLOT_PERSON : SLOT_PLUS}</button>`;
+    for (let k = own; k < want; k++) slots += k < here ? cell('filled', '', 'army-less', 'солдат, натисніть, щоб відпустити', SLOT_PERSON) : cell('waiting', '', 'army-less', 'чекає на людину, натисніть, щоб скасувати', SLOT_PERSON);
+    // Those the commander took on, after the player's own: theirs to let go.
+    for (let k = 0; k < others; k++) slots += cell('filled', '', '', 'солдат, якого набрав командир', SLOT_PERSON);
+    for (let k = want; k < Math.min(this.game.mostStaff, Math.max(SLOTS + own, want + 1)); k++) slots += cell('empty', '', 'army-more', 'натисніть, щоб набрати солдата', SLOT_PLUS);
+    let corner = '';
+    if (mine && this.game.plansReady) {
+      const put = this.game.plansOf(hall)?.plans.get(b.anchor)?.boss;
+      const says = !put ? 'Командира немає, натисніть, щоб поставити найстаршого солдата' : `${seated ? 'Командир: найстарший солдат' : 'Чекає на командира'}, натисніть, щоб зняти`;
+      corner = `<div class="slots-boss"><strong>Командир</strong><div class="slots">${cell(!put ? 'empty' : seated ? 'filled' : 'waiting', ' boss army', put ? 'boss-off' : 'boss-put', says, put ? BOSS_ICON : SLOT_PLUS)}</div></div>`;
     }
-    const note = mine ? `Безробітних: ${this.idlers(hall)}. Один солдат відганяє одного злодія.` : '';
+    const note = mine ? `Безробітних: ${this.idlers(hall)}. ${commander ? 'Командир сам набирає їх: по солдату на кожного злодія.' : 'Один солдат відганяє одного злодія.'}` : '';
     const rows = [
-      `<div class="place-row slots-row"><div class="place-text"><strong>Військо</strong><div class="slots" role="group" aria-label="Солдати">${slots}</div>${note ? `<span>${note}</span>` : ''}</div></div>`,
+      '<div class="place-row slots-row"><div class="place-text"><div class="slots-top"><div><strong>Військо</strong>' +
+        `<div class="slots" role="group" aria-label="Солдати">${slots}</div></div>${corner}</div>${note ? `<span>${note}</span>` : ''}</div></div>`,
     ];
     if (mine) rows.push(...this.buttonRows([], [actButton('door', 'Вхід'), ...(this.game.windowsReady ? [actButton('windows', 'Вікна')] : []), ...this.razeButton(hall, b)]));
     return rows;
@@ -5455,7 +5469,8 @@ export class GameUi {
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
     if (act === 'boss-put' || act === 'boss-off' || act === 'boss-way') {
-      if (act === 'boss-put') this.toast('Начальником стає найстарший робітник.\nВін працює далі, а ще ставить план за попитом і наймає безробітних та робітників, яким нічого робити.', false, 6000);
+      if (act === 'boss-put' && b.kind === 'barracks') this.toast('Командиром стає найстарший солдат.\nКоли хтось краде, він сам набирає безробітних: по солдату на кожного злодія.', false, 6000);
+      else if (act === 'boss-put') this.toast('Начальником стає найстарший робітник.\nВін працює далі, а ще ставить план за попитом і наймає безробітних та робітників, яким нічого робити.', false, 6000);
       this.bossAction(hall, b, act);
       return;
     }

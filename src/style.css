@@ -2565,7 +2565,7 @@ button.place-row.fold-row:focus-visible {
   box-shadow: 0 0 0 2.5px #ffffff, 0 2px 0 2.5px rgba(0, 0, 0, 0.12);
 }
 
-/* A building's boss: a worker, half brown and half purple across. */
+/* A building's boss: a worker, half brown and half purple across; a commander is a soldier, half red. */
 .slot.boss,
 .slot.boss.waiting {
   border-color: #7b4fc9 #8a5a3c #8a5a3c #7b4fc9;
@@ -2575,6 +2575,15 @@ button.place-row.fold-row:focus-visible {
 .slot.boss.filled {
   background: linear-gradient(135deg, #7b4fc9 50%, #8a5a3c 50%);
   color: #ffffff;
+}
+
+.slot.boss.army,
+.slot.boss.army.waiting {
+  border-color: #7b4fc9 #b02a30 #b02a30 #7b4fc9;
+}
+
+.slot.boss.army.filled {
+  background: linear-gradient(135deg, #7b4fc9 50%, #b02a30 50%);
 }
 
 .slots-top {

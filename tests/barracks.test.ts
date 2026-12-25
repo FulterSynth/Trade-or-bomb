@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { drivesOff } from '../src/army';
+import { drivesOff, musterOf } from '../src/army';
+import { KEEP_HIRED } from '../src/market';
+import { LIMITED } from '../src/plans';
 import { CHASED, DRIVEN, entryId, entryText, readEntry, STOLEN } from '../src/events';
-import { LOG, STONE } from '../src/items';
+import { LOG, noItems, STONE } from '../src/items';
+import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
+import { REACH_CELLS } from '../src/gather';
+import { cellIndex } from '../src/routes';
+import { storeIds } from '../src/stores';
 import { planSites, siteChanges } from '../src/sites';
-import { ARMY } from '../src/work';
+import { ARMY, COMMANDER, type JobCounts, UNEMPLOYED } from '../src/work';
 import { applyWork, decodeZones, encodeZones, layoutOf, ZONE_KINDS, ZONE_SIDE, isPasture, FEEDER, PASTURE_PLAN } from '../src/zones';
 
 // Barracks, their soldiers, and what they do about thieves.
@@ -67,6 +73,50 @@ describe('barracks', () => {
     town.sync(data({ zones: planned(), staff: new Map([[anchor, 2]]) }), 1);
     const later = run(town, now, 60);
     expect(town.view(later).walkers.filter((w) => w.job === ARMY).length).toBe(0);
+  });
+});
+
+describe('a commander', () => {
+  const jobsOf = (free: number, army: number): JobCounts => [free, 0, 0, 0, 0, army];
+
+  it('takes on somebody to be one, a soldier for each thief, and lets them go later', () => {
+    const kept = { thieves: 0, since: null };
+    expect([...musterOf(jobsOf(5, 0), new Map(), [7], 0, kept, 0)]).toEqual([[7, 1]]);
+    expect([...musterOf(jobsOf(5, 2), new Map([[7, 2]]), [7], 0, kept, 0)]).toEqual([]);
+    expect([...musterOf(jobsOf(5, 2), new Map([[7, 2]]), [7], 4, kept, 1)]).toEqual([[7, 2]]);
+    // Never more than there are with no job.
+    expect([...musterOf(jobsOf(1, 2), new Map([[7, 2]]), [7], 4, kept, 1)]).toEqual([[7, 1]]);
+    expect([...musterOf(jobsOf(5, 2), new Map([[7, 2]]), [7], 0, kept, 10)]).toEqual([[7, 2]]);
+    expect([...musterOf(jobsOf(5, 2), new Map([[7, 2]]), [7], 0, kept, 10 + KEEP_HIRED)]).toEqual([]);
+    // No commander, nobody taken on, whoever steals.
+    expect([...musterOf(jobsOf(5, 0), new Map(), [], 4, kept, 0)]).toEqual([]);
+    expect([...musterOf(jobsOf(5, 1), new Map([[7, 1]]), [7, 9], 4, kept, 0)]).toEqual([[9, 2], [7, 1]]);
+  });
+
+  it('is one of the soldiers, and has thieves met by people who had no job', () => {
+    const { grid, anchor } = built();
+    const town = new Town(hall, true, code);
+    const over = { zones: grid, staff: null, plans: { plans: new Map([[anchor, { week: false, max: new Map(), boss: LIMITED }]]), made: null } } as Partial<TownData>;
+    town.sync(data(over), 0);
+    let now = run(town, T0, 60);
+    const jobs = () => town.view(now).walkers.map((w) => w.job).sort();
+    expect(jobs()).toEqual([UNEMPLOYED, UNEMPLOYED, UNEMPLOYED, COMMANDER]);
+    expect(town.commanderAt(anchor)).toEqual({ hired: 1 });
+    expect(town.bossed[ARMY]).toBe(1);
+    town.sync(data({ ...over, alarms: ['a', 'b'].map((id, k) => ({ id, cell: 16 * ZONE_SIDE + 5 + 3 * k })) }), 0);
+    now = run(town, now, 60);
+    expect(['a', 'b'].map((id) => town.watchOf(id))).toEqual(['there', 'there']);
+    expect(jobs()).toEqual([UNEMPLOYED, UNEMPLOYED, ARMY, COMMANDER]);
+    town.sync(data({ ...over, plans: { plans: new Map(), made: null } }), 0);
+    now = run(town, now, 60);
+    expect(jobs()).toEqual([UNEMPLOYED, UNEMPLOYED, UNEMPLOYED, UNEMPLOYED]);
+  });
+
+  it('stays while the player is away, and nobody else is taken on', () => {
+    const { grid, anchor } = built();
+    const plans = { col: hall.col, plans: [[anchor, { week: false, max: new Map(), boss: LIMITED }]] as [number, { week: boolean; max: Map<number, number>; boss: typeof LIMITED }][], made: { day: 0, made: new Map() } };
+    const { agents } = catchUp({ zones: grid, items: noItems(), felled: null, staff: null, jobs: null, people: 4, seed: 7, grown: new Uint8Array(REACH_CELLS), flat: () => true, door: cellIndex(0, 2), stores: { ids: storeIds(grid, null), quotas: new Map() }, plans }, 3600);
+    expect(agents.map((a) => a.job).sort()).toEqual([UNEMPLOYED, UNEMPLOYED, UNEMPLOYED, ARMY]);
   });
 });
 

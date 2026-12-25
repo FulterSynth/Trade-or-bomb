@@ -14,6 +14,8 @@ export const STEWARD = 4;
 export const ARMY = 5;
 /** How the boss of a working building is shown (one of its workers, see market.ts): not a job of its own. */
 export const BOSS = 6;
+/** How the commander of a barracks is shown (one of its soldiers, see army.ts): not a job of its own. */
+export const COMMANDER = 7;
 
 /** Whether a job has work to do about the country (carrying, building, the working buildings). */
 export const labours = (job: Job): boolean => job === TRANSPORT || job === BUILDING || job === WORKERS;

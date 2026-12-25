@@ -29,7 +29,7 @@ import {
 import type { Point } from './buildings';
 import { faint, type Gpu, packedCss } from './gpu';
 import { isStone } from './items';
-import { BOSS } from './work';
+import { BOSS, COMMANDER } from './work';
 import { around, type Sprites } from './sprites';
 
 // What a town is full of, as the graphics chip draws it: people, the dead,
@@ -65,7 +65,7 @@ export function gpuPeople(gpu: Gpu, sprites: Sprites, people: readonly PersonSpo
   const body = (p: PersonSpot, alpha: number) => {
     const s = r * p.size;
     gpu.disc(p.x, p.y - liftOf(p, s, time), s, faint(packedCss(personLook(p, r).body), alpha));
-    if (p.job !== BOSS) return;
+    if (p.job !== BOSS && p.job !== COMMANDER) return;
     const size = Math.round(p.size * 16) / 16;
     const pale = Math.round(p.pale * 8) / 8;
     sprites.draw(`boss/${pale}/${size}`, p.x, p.y - liftOf(p, s, time), r, () => around(s + 2), (ctx) => drawBossHalf(ctx, 0, 0, size * r, pale), alpha);
