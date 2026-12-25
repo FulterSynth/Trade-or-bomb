@@ -98,7 +98,7 @@ import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './s
 import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
 import { owed, owing, type TownDeal } from './trade';
-import { type Chores, choresOf, crewOf, type Hired, marketOf, type Shop, type Task as ShopTask } from './market';
+import { type Chores, choresOf, crewOf, type Hired, type Idle, marketOf, type Shop, type Task as ShopTask } from './market';
 import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
 import {
   allJobCounts,
@@ -758,6 +758,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const bossy = made ? [...quotas].filter(([, plan]) => plan.boss).map(([anchor]) => anchor) : [];
   const goals = new Map<number, Map<number, number>>();
   const hired: Hired = new Map();
+  const idling: Idle = new Map();
   let shopTasks: ReadonlyMap<number, ShopTask> | null = null;
   let bossNextAt = 0;
   const dayNow = (now: number) => dayAt(away.plans?.col ?? 0, start + now);
@@ -1462,11 +1463,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const shops: Shop[] = [];
     let feed = 0;
     let sow = 0;
+    let found: boolean | null = null;
+    const sapling = () => (found ??= !!grove && (stock.freeNear(0, 0, SAPLING) >= 0 || dug.some((_, i) => (!away.reach || !!away.reach[i]) && saplingsHere(i) > 0)));
     for (const b of layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, doomed)) continue;
       const baking = b.kind === 'port' || b.kind === 'sawmill' ? 0 : bakingOvens(ovensIn(b, ovens)).length;
       let makes: readonly number[] = productsOf(b.kind);
       let chores = false;
+      let ripeNow: Set<number> | null = null;
+      let tends = false;
       if (b.kind === 'sawmill') {
         const kinds = new Set<number>();
         for (const i of sawReaches.get(b.anchor) ?? []) {
@@ -1475,6 +1480,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           if (kinds.size === WOODS.length) break;
         }
         makes = [...kinds];
+        const reach = sawReaches.get(b.anchor) ?? [];
+        ripeNow = new Set(reach.some((i) => trees(i) > 0 || ripe(i)) ? WOODS : []);
+        tends = sapling() && reach.some((i) => plantSpot(b, i));
       } else if (b.kind === 'farm') {
         const kinds = new Set<number>();
         const posted = agents.some((q) => q.post === b.anchor && q.job === WORKERS);
@@ -1486,6 +1494,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           if (posted && bedSeed(i) === POTATO) sow += short;
         }
         if (baking) kinds.add(GRAIN);
+        ripeNow = new Set([MEAT]);
+        for (const i of farmFields.get(b.anchor) ?? []) if (crops.units[i] > 0) ripeNow.add(WHEAT), crops.potato[i] && ripeNow.add(POTATO);
         const it = penAt(b.anchor);
         if (it) {
           chores = true;
@@ -1503,6 +1513,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         allows: (kind) => (made ? allowed(quotas.get(b.anchor), made, dayNow(now), b.anchor, kind) : Infinity),
         slots: needsOven(b.kind) ? baking * BAKERS_AN_OVEN : MAX_SLOTS,
         chores,
+        ripe: (kind) => !ripeNow || ripeNow.has(kind),
+        tends,
       });
     }
     const have = stock.own();
@@ -1538,6 +1550,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (stores.some((s) => stock.count(s) + heldRoom[s] < STORE_STACK)) for (const c of loose) lying += stock.count(c);
     const going = sites.filter((s) => s.farm < 0 && !stock.stuck(s.cells, trees)).length;
     const way = ways && wayPlan.some((k) => isWayWork(ways.values[k])) ? 1 : 0;
+    return choresOf(adults - wantJobs[ARMY], lying, deals.length > 0, going + way, marksNow());
+  };
+
+  /** How many marked cells there is something to gather on. */
+  const marksNow = (): number => {
     let marks = 0;
     for (const i of marked) {
       while (gather![i] && doneHere(i)) markDone(i);
@@ -1545,7 +1562,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (!kind || (away.reach && !away.reach[i]) || (kind === STONE && !away.rocks) || (kind === SEED && !wildReady(i))) continue;
       marks++;
     }
-    return choresOf(adults - wantJobs[ARMY], lying, deals.length > 0, going + way, marks);
+    return marks;
   };
 
   /** Shares the people out: as the player did, with those the bosses and the steward take on. */
@@ -1563,7 +1580,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const posts = layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, doomed))
       .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: wantStaff.get(b.anchor) ?? 0, boss: bossy.includes(b.anchor) }));
-    const crew = crewOf(wantJobs, posts, shopTasks, hired, now, steward ? choresNow() : null);
+    const crew = crewOf(wantJobs, posts, shopTasks, hired, now, steward ? choresNow() : null, marksNow(), idling);
     if (steward) {
       report.stewardActive = true;
       report.stewardHired = Math.max(report.stewardHired, wantJobs[UNEMPLOYED] - crew.jobs[UNEMPLOYED]);

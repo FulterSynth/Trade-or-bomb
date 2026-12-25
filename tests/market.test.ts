@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DAY } from '../src/daytime';
 import { feedFrom, founders } from '../src/folk';
 import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, ITEM_OF, type Items, KNOWN_ITEMS, LOG, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
-import { BUILD, CARRY, choresOf, type Crew, crewOf, type Hired, KEEP_HIRED, type MarketInput, marketOf, type Shop, shareOut, signOf, type Task, troubleOf } from '../src/market';
+import { BUILD, CARRY, choresOf, type Crew, crewOf, type Hired, KEEP_HIRED, LEND_AFTER, type MarketInput, marketOf, type Shop, shareOut, signOf, SPARE, type Task, troubleOf } from '../src/market';
 import { type Away, catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { BOSS } from '../src/work';
@@ -82,6 +82,25 @@ describe('demand', () => {
   });
 });
 
+describe('whether there is anything to do', () => {
+  const busy = (s: Shop, have: number[] = []) => marketOf(input({ people: 10, have, shops: [s] })).tasks.get(s.anchor)!;
+  it('goes by what there is to work with, and by the demand where somebody leads', () => {
+    const own = { led: false };
+    expect(busy(shop(1, 'bakery', [...BAKES], own)).busy).toBe(false);
+    expect(busy(shop(1, 'bakery', [...BAKES], own), things([FLOUR, 1])).busy).toBe(true);
+    expect(busy(shop(1, 'bakery', [...BAKES], { ...own, allows: () => 0 }), things([FLOUR, 1])).busy).toBe(false);
+    // Left to themselves they bake on; a boss has them stop.
+    expect(busy(shop(1, 'bakery', [...BAKES], own), things([FLOUR, 9], [BREAD, 90])).busy).toBe(true);
+    expect(busy(shop(1, 'bakery', [...BAKES]), things([FLOUR, 9], [BREAD, 90])).busy).toBe(false);
+    // A field still growing needs nobody, unless there is something to till or plant.
+    const green = { ripe: () => false };
+    expect(busy(shop(1, 'farm', [WHEAT], { ...own, ...green }))).toMatchObject({ busy: false, hands: 0, lacks: 0 });
+    expect(busy(shop(1, 'farm', [WHEAT], { ...own, ...green, chores: true }))).toMatchObject({ busy: true, hands: 1 });
+    expect(busy(shop(1, 'sawmill', [LOG], { ...green, tends: true }))).toMatchObject({ busy: true, hands: 0 });
+    expect(busy(shop(1, 'port', [FISH], own)).busy).toBe(true);
+  });
+});
+
 describe('what is wrong at a building', () => {
   const at = (have: number[], more: Partial<Shop> = {}, hands = 1) => {
     const s = shop(3, 'bakery', [...BAKES], more);
@@ -112,7 +131,7 @@ describe('what is wrong at a building', () => {
 });
 
 describe('a boss', () => {
-  const task = (hands: number): Task => ({ left: new Map(), total: hands, hands, lacks: 0, unbuilt: false });
+  const task = (hands: number): Task => ({ left: new Map(), total: hands, hands, lacks: 0, unbuilt: false, busy: hands > 0 });
   const post = (anchor: number, want: number, boss = true) => ({ anchor, kind: 'mill' as const, want, boss });
   const crew = (jobs: Crew['jobs'], posts: ReturnType<typeof post>[], hands: [number, number][], hired: Hired = new Map(), t = 0) => crewOf(jobs, posts, new Map(hands.map(([a, n]) => [a, task(n)])), hired, t);
 
@@ -141,6 +160,26 @@ describe('a boss', () => {
     expect(n(1, 30)).toBe(3);
     expect(n(1, 29 + KEEP_HIRED)).toBe(3);
     expect(n(1, 30 + KEEP_HIRED)).toBe(0);
+  });
+
+  it('borrows workers who have nothing to do, and gives them back', () => {
+    const idle = new Map<number, number>();
+    const hired: Hired = new Map();
+    const at = (jobs: Crew['jobs'], hands: [number, number][], t: number, marks = 0) =>
+      crewOf(jobs, [post(1, 1), post(2, 2, false), post(3, 1)], new Map(hands.map(([a, n]) => [a, task(n)])), hired, t, null, marks, idle);
+    const jobs: Crew['jobs'] = [1, 1, 1, 6, 0, 0];
+    // Two of six workers have no building: they come first, then the one with no job.
+    let c = at(jobs, [[1, 5], [2, 1], [3, 0]], 0);
+    expect(c.jobs).toEqual([0, 1, 1, 7, 0, 0]);
+    expect([c.wants.get(1), c.wants.get(2), c.lent.get(SPARE), c.missing.get(1)]).toEqual([4, 2, 2, 1]);
+    // While they gather what is marked they are left to it.
+    expect(at(jobs, [[1, 5], [2, 1], [3, 0]], 0, 9).lent.size).toBe(0);
+    // Nothing to do in building 2 for a while: one goes to help. The boss of building 3 stays.
+    expect(at(jobs, [[1, 5], [2, 0], [3, 0]], 10).wants.get(2)).toBe(2);
+    c = at(jobs, [[1, 5], [2, 0], [3, 0]], 10 + LEND_AFTER);
+    expect([c.wants.get(1), c.wants.get(2), c.wants.get(3), c.lent.get(2)]).toEqual([5, 1, 1, 1]);
+    // Work again: back at once.
+    expect(at(jobs, [[1, 5], [2, 1], [3, 0]], 11 + LEND_AFTER).wants.get(2)).toBe(2);
   });
 
   it('or the steward takes on people for the whole city, and no more than there is work for', () => {
@@ -262,6 +301,16 @@ describe('a building with a boss while watched', () => {
     expect(made()).toBeGreaterThan(3);
   }, 60_000);
 
+  it('has a worker with no building and nothing to do come', () => {
+    const { town, go, made } = run({ week: false, max: new Map(), boss: LIMITED }, flour(), 0, 4);
+    go(60);
+    expect(town.bossAt(ANCHOR)).toMatchObject({ seated: true, hired: 1, missing: 0 });
+    expect(town.lentFrom(SPARE)).toBe(1);
+    expect(town.bossed[3]).toBe(0);
+    go(600);
+    expect(made()).toBeGreaterThan(2);
+  }, 60_000);
+
   it('is led by the steward from the town hall where it has none', () => {
     const { town, go, made } = run(undefined, flour(), 0, 0, 1);
     go(60);
@@ -329,6 +378,14 @@ describe('a building with a boss while nobody watches', () => {
     expect(totalOf(items, FLOUR)).toBeGreaterThan(40);
     // With no boss and nobody put to work there, they starve.
     expect(away(undefined, 2 * DAY).report.diedHunger).toBeGreaterThan(0);
+  });
+
+  it('takes a worker with nothing to do too', () => {
+    const { report } = away(boss, 2 * DAY, { jobs: { work: 4 }, staff: new Map() });
+    expect(report.diedHunger).toBe(0);
+    expect(report.bread).toBeGreaterThan(8);
+    // With everybody at a job of their own there is nobody to take.
+    expect(away(boss, 2 * DAY, { jobs: { transport: 4 } }).report.bread).toBe(0);
   });
 
   it('is led by the steward where it has none, who takes only those with no job', () => {
