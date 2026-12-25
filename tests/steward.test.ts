@@ -149,6 +149,44 @@ describe('discrete-event offline simulation with steward', () => {
     expect(playerStaff.size).toBe(0);
   });
 
+  it('goes on when every grown-up dies and only a child is left', () => {
+    // Four grown-ups who starve in an hour, and a child who grows up half an hour after that and is full for four hours.
+    const folk: Folk = founders(NOW - 10 * HOUR);
+    folk.born.push(NOW - 1.5 * HOUR);
+    folk.fed = [0, 1, 2, 3].map(() => NOW - 2 * HOUR).concat(NOW + 4 * HOUR);
+    folk.floor = NOW;
+    const zones: ZoneGrid = new Uint8Array(ZONE_CELLS);
+    const away = (seconds: number) =>
+      catchUp(
+        {
+          zones,
+          felled: null,
+          items: noItems(),
+          staff: new Map(),
+          jobs: { transport: 0, build: 0, work: 0, steward: 1 },
+          people: 5,
+          seed: 7,
+          grown: new Uint8Array(REACH_CELLS),
+          flat: () => true,
+          door: cellIndex(0, 2),
+          stores: { ids: storeIds(zones, null), quotas: new Map() },
+          mixed: true,
+          folk,
+          key: hall.key,
+          start: NOW,
+          ruins: true,
+        },
+        seconds,
+      );
+    // The child grows up and is the steward then.
+    const grown = away(3 * HOUR);
+    expect(grown.fell).toBeNull();
+    expect(censusOf(grown.folk!, hall.key, NOW + 3 * HOUR)).toMatchObject({ living: 1, adults: 1 });
+    expect(grown.agents.filter((a) => a.job === STEWARD).length).toBe(1);
+    // With nothing to eat they die too, and the country falls.
+    expect(away(24 * HOUR).fell).toBe(NOW + 7 * HOUR);
+  });
+
   it('WorkerAway hydration reproduces offline simulation identically without closures', () => {
     const zones: ZoneGrid = new Uint8Array(ZONE_CELLS);
     const millAt = cellIndex(3, 2);

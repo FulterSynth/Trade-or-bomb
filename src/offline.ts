@@ -1554,7 +1554,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     wantJobs = allJobCounts(adults, wantedJobs());
     buildStaffFromPlayer();
     const steward = wantJobs[STEWARD] > 0;
-    if (!steward && !bossy.length) return;
+    if (!steward && !bossy.length) {
+      // Nobody leads now (a steward was wanted, but no grown-up lives): asked for again once somebody grows up. A time gone by here would be the next event for ever.
+      bossNextAt = Infinity;
+      return;
+    }
     reckon(now, steward);
     const posts = layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, doomed))
