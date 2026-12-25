@@ -98,7 +98,7 @@ import {
   TERRITORY_RADIUS,
 } from './config';
 import { Atlas, GpuAtlas } from './atlas';
-import { darkness, hourAt } from './daytime';
+import { darkness, DROWSY, hourAt } from './daytime';
 import { type Gpu, packed, type Surface, type Tex, wipe } from './gpu';
 import { gpuBodies, gpuPeople, gpuPlants, gpuThings } from './gpu-art';
 import { drawNight, gpuNight, type Lamp, nightColor } from './night';
@@ -2822,7 +2822,7 @@ export class MapRenderer {
           this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });
           continue;
         }
-        const spot: PersonSpot = { x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, flag: [hall.color, hall.inner], health: w.health };
+        const spot: PersonSpot = { x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, flag: [hall.color, hall.inner], health: w.health, zs: w.asleep ? 2 : w.sleepy >= DROWSY ? 1 : 0 };
         people.push(spot);
         if (r < HEALTH_BAR_FROM * scale || alpha < 0.5) continue;
         this.tappable.push({ hall: hall.key, id: w.id, x: spot.x / scale, y: spot.y / scale, r: (r * w.size) / scale });

@@ -16,6 +16,7 @@ import {
   drawThings,
   flagMarks,
   healthMarks,
+  sleepMarks,
   liftOf,
   personLook,
   personShade,
@@ -95,7 +96,10 @@ export function gpuPeople(gpu: Gpu, sprites: Sprites, people: readonly PersonSpo
     body(p, alpha);
     load(p, alpha);
   }
-  for (const p of people) healthMarks(marks, p, r, scale, fade);
+  for (const p of people) {
+    healthMarks(marks, p, r, scale, fade);
+    sleepMarks(marks, p, r, scale, fade);
+  }
 }
 
 /** The dead where they lie. */
