@@ -1218,6 +1218,8 @@ export class Stock {
         best = i;
       }
     }
+    // A mine may stand among trees or rocks that leave its yard no room: what it digs is taken to the nearest warehouse then.
+    if (best < 0 && b.kind === 'mine' && !need) return this.nearest(fx, fy, kind, trees, (i) => this.ground[i] === STORE_GROUND && this.admits(i, need) && accept(i), 1.2);
     return best;
   }
 

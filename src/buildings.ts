@@ -14,7 +14,7 @@ export interface Box {
 
 /** A building on a hall's grid, as far as walls and doors go: its north-west cell (relative to the hall's centre cell) and its size in cells. */
 export interface Footprint {
-  kind: 'home' | 'shop' | 'farm' | 'sawmill' | 'mill' | 'bakery' | 'port' | 'barracks';
+  kind: 'home' | 'shop' | 'farm' | 'sawmill' | 'mill' | 'bakery' | 'port' | 'barracks' | 'mine';
   dc: number;
   dr: number;
   w: number;
@@ -178,6 +178,16 @@ export function bedOf(w: number, h: number, k: number): [number, number, number,
   return [cx + 0.41, cy + (cy > 0 ? 0.02 : h === 1 ? 0.24 : 0.2), 0.18, 0.17];
 }
 
+/** How wide a mine's shaft is, in cells: the way down, open in the middle of its roof. */
+export const SHAFT = 0.42;
+/** The middle of a mine's shaft, where its miners go down. */
+export const shaftOf = (b: { dc: number; dr: number; w: number; h: number }): Point => [b.dc + b.w / 2, b.dr + b.h / 2];
+/** How much of somebody at (x, y) is still above the ground in a mine (0–1): on the ladder they sink out of sight, down in it they are gone. */
+export function aboveShaft(b: { dc: number; dr: number; w: number; h: number }, x: number, y: number): number {
+  const [sx, sy] = shaftOf(b);
+  return Math.min(1, Math.max(0, (Math.hypot(x - sx, y - sy) - 0.06) / (SHAFT / 2 - 0.06)));
+}
+
 /** The k-th place inside a building: in a home, below that person's bed (one bed a cell, so on the storeys above they share the cell and not the place). */
 export function spotIn(b: Footprint, k: number): Point {
   if (b.kind === 'home') {
@@ -192,6 +202,7 @@ export function spotIn(b: Footprint, k: number): Point {
     const [x, y] = k < SHOP_SPOTS.length ? SHOP_SPOTS[k] : crowd(SHOP_SPOTS[k % SHOP_SPOTS.length], k, 0.03);
     return [b.dc + x, b.dr + y];
   }
+  if (b.kind === 'mine') return shaftOf(b);
   const box = boxOf(b);
   const [u, v] = FARM_SPOTS[k % FARM_SPOTS.length];
   const [x, y] = [b.dc + box.x + u * box.w, b.dr + box.y + v * box.h];

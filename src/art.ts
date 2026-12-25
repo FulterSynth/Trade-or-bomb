@@ -1,11 +1,11 @@
 import { BOSS, COMMANDER, STEWARD } from './work';
 import { drawFloors, EARTH, type FloorSpot } from './animal-art';
 import { drawOvens, type OvenSpot } from './oven-art';
-import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, TABLE_RADIUS, WALL_THICK, workBox } from './buildings';
+import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, SHAFT, TABLE_RADIUS, WALL_THICK, workBox } from './buildings';
 import { hexToRgb } from './colors';
 import { CELL_PARTS } from './config';
 import { HEALTH, shownHealth } from './folk';
-import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, GRAIN, MEAT, STRAW, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
+import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, FISH, IRON_ORE, GRAIN, MEAT, STRAW, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { TroubleSign } from './market';
 import { oval } from './oval';
 import type { Rgb } from './renderer';
@@ -1694,7 +1694,7 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
 export interface WorkshopSpot {
   x: number;
   y: number;
-  kind: 'mill' | 'bakery' | 'port' | 'barracks';
+  kind: 'mill' | 'bakery' | 'port' | 'barracks' | 'mine';
   w: number;
   h: number;
   /** A port: the side of the shore it is fastened to. */
@@ -1710,13 +1710,16 @@ export interface WorkshopSpot {
   open?: boolean;
   /** A bakery's ovens or a mill's millstones, shown with its roof off (see oven-art.ts). */
   ovens?: OvenSpot[];
+  /** A mine under water. */
+  flooded?: boolean;
 }
 
 /** The old look (of no one material) of a mill, a bakery and barracks: being built, seen from far, the roof and its darker half, the walls, their shaded side, the floor and the door. */
-const SHOP_COLORS: Record<'mill' | 'bakery' | 'barracks', { frame: string; rising: string; far: string; roof: string; dark: string; wall: string; side: string; floor: string; door: string }> = {
+const SHOP_COLORS: Record<'mill' | 'bakery' | 'barracks' | 'mine', { frame: string; rising: string; far: string; roof: string; dark: string; wall: string; side: string; floor: string; door: string }> = {
   mill: { frame: '#5f625f', rising: 'rgba(150, 150, 140, 0.6)', far: '#a9a69c', roof: '#8a8a82', dark: '#6f6f68', wall: '#8f8c83', side: '#6d6c66', floor: '#e9e1cf', door: '#4f3a2b' },
   bakery: { frame: '#7a3a26', rising: 'rgba(184, 92, 64, 0.55)', far: '#c0583a', roof: '#d0654a', dark: '#ae4b33', wall: '#a84a30', side: '#7a3a26', floor: '#efe2c8', door: '#5c3b22' },
   barracks: { frame: '#5e1c22', rising: 'rgba(140, 45, 50, 0.55)', far: '#8e2a30', roof: '#96303a', dark: '#76222b', wall: '#7f3a35', side: '#5a2523', floor: '#e6d8c2', door: '#43201a' },
+  mine: { frame: '#4a4238', rising: 'rgba(95, 86, 74, 0.55)', far: '#6d6355', roof: '#786c5c', dark: '#5f5548', wall: '#6b5f50', side: '#463e34', floor: '#b7a68c', door: '#2f261d' },
 };
 
 /** Cells across and down of a sawmill. */
@@ -1772,10 +1775,83 @@ export function drawWorkshops(
   }
 }
 
+/** A mine's shaft, in the middle of it: a square hole in a frame of beams, getting darker down, and the ladder its miners take; from `far` only the hole. */
+function drawShaft(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: number, far: boolean): void {
+  const s = SHAFT * u;
+  const x = m.x + (m.w * u - s) / 2;
+  const y = m.y + (m.h * u - s) / 2;
+  ctx.fillStyle = m.flooded ? '#2f7fb8' : '#17120e';
+  if (far) {
+    ctx.fillRect(x, y, s, s);
+    return;
+  }
+  const beam = 0.055 * u;
+  // The beams round it, lit from above, then the walls of the shaft going down into the dark.
+  ctx.fillStyle = '#5c3b22';
+  ctx.fillRect(x - beam, y - beam, s + 2 * beam, s + 2 * beam);
+  ctx.fillStyle = '#a5743f';
+  ctx.fillRect(x - beam, y - beam, s + 2 * beam, 0.6 * beam);
+  ctx.fillRect(x - beam, y - beam, 0.6 * beam, s + 2 * beam);
+  for (const [k, fill] of ['#5d4c3b', '#3f3328', '#281f18', '#17120e'].entries()) {
+    const off = 0.03 * u * k;
+    ctx.fillStyle = fill;
+    ctx.fillRect(x + off, y + 1.5 * off, s - 2 * off, s - 2 * off);
+  }
+  // The ladder, against the north wall, its rungs closer together the further down.
+  const wide = 0.13 * u;
+  const lx = x + s / 2 - wide / 2;
+  ctx.fillStyle = '#d9a55c';
+  const rail = Math.max(1, 0.022 * u);
+  ctx.fillRect(lx, y - 0.5 * beam, rail, 0.72 * s);
+  ctx.fillRect(lx + wide - rail, y - 0.5 * beam, rail, 0.72 * s);
+  for (const at of [0.06, 0.24, 0.4, 0.53, 0.63]) ctx.fillRect(lx, y + at * s, wide, rail);
+  if (!m.flooded) return;
+  // Under water nearly to the top, the ladder going down into it.
+  ctx.fillStyle = 'rgba(47, 127, 184, 0.88)';
+  ctx.fillRect(x, y + 0.1 * s, s, 0.9 * s);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  for (const [dx, dy, w] of [[0.12, 0.36, 0.3], [0.56, 0.52, 0.3], [0.2, 0.74, 0.36]]) ctx.fillRect(x + dx * s, y + dy * s, w * s, rail);
+}
+
+/** A sign of what lies under a cell of the ground: its middle, and the kind of thing (0 for water). */
+export interface GroundSign {
+  x: number;
+  y: number;
+  kind: number;
+  /** Water where a mine is being placed: the cell is red. */
+  bad: boolean;
+}
+
+/** What lies under the ground, over each cell it is known of: a pale plate with the thing on it, a blue one with a drop for water. */
+export function drawGroundSigns(ctx: CanvasRenderingContext2D, signs: readonly GroundSign[], u: number, scale: number): void {
+  if (!signs.length) return;
+  const plate = (list: readonly GroundSign[], half: number, fill: string) => {
+    ctx.fillStyle = fill;
+    for (const s of list) ctx.fillRect(s.x - half, s.y - half, 2 * half, 2 * half);
+  };
+  const water = signs.filter((s) => !s.kind);
+  plate(signs.filter((s) => s.bad), 0.5 * u, 'rgba(223, 69, 73, 0.42)');
+  plate(signs.filter((s) => s.kind), 0.34 * u, 'rgba(250, 246, 236, 0.72)');
+  plate(water, 0.34 * u, 'rgba(47, 127, 184, 0.92)');
+  if (u < 9 * scale) return;
+  drawItems(ctx, [], signs.filter((s) => s.kind).map((s) => ({ x: s.x, y: s.y, kind: s.kind, angle: 0, size: 1.9 })), u, scale);
+  ctx.fillStyle = '#ffffff';
+  for (const s of water) {
+    const r = 0.13 * u;
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y - 0.24 * u);
+    ctx.quadraticCurveTo(s.x + r, s.y - 0.06 * u, s.x + r, s.y + 0.07 * u);
+    ctx.arc(s.x, s.y + 0.07 * u, r, 0, Math.PI);
+    ctx.quadraticCurveTo(s.x - r, s.y - 0.06 * u, s.x, s.y - 0.24 * u);
+    ctx.fill();
+  }
+}
+
 /**
  * A mill, a bakery or barracks of any size (1 × 1 to 3 × 3), the door on any
  * side: a plain house of its material over its cells, a bakery's with a loaf
- * hung over the door, a shield over that of barracks. Nothing stands in it or on it.
+ * hung over the door, a shield over that of barracks, a mine open in the
+ * middle where its shaft goes down. Nothing else stands in it or on it.
  */
 function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: number, scale: number, open: boolean): void {
   const look = SHOP_COLORS[m.kind as keyof typeof SHOP_COLORS];
@@ -1796,6 +1872,7 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   if (far) {
     ctx.fillStyle = st?.far ?? look.far;
     ctx.fillRect(x, y, w, d);
+    if (m.kind === 'mine') drawShaft(ctx, m, u, true);
     return;
   }
   if (open) {
@@ -1820,6 +1897,7 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
     else ctx.moveTo(x + w / 2, y), ctx.lineTo(x + w / 2, y + d);
     ctx.stroke();
   }
+  if (m.kind === 'mine') drawShaft(ctx, m, u, false);
   // The door, where it was put along its wall (the middle unless moved), kept off the corners.
   const at = (door % 2 ? m.y : m.x) + doorAlong(m.w, m.h, door, m.doorPos) * u;
   if (open) {
@@ -1835,7 +1913,7 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   ctx.strokeStyle = st ? 'rgba(0, 0, 0, 0.45)' : '#f4efe6';
   ctx.lineWidth = Math.max(1, 0.025 * u);
   ctx.strokeRect(dx, dy, ww, hh);
-  if (m.kind === 'mill') return;
+  if (m.kind === 'mill' || m.kind === 'mine') return;
   // Over the door: a loaf hung at a bakery, a shield at barracks.
   const [ax, ay] = [dx + ww / 2, dy + hh / 2];
   const lx = door === 1 ? x + w - 0.2 * u : door === 3 ? x + 0.2 * u : ax;
@@ -2713,6 +2791,9 @@ const SEED_LOOK = { fill: '#d8b765', edge: '#8a6526', detail: '#f3e2a6' };
 const STONE_LOOK = { fill: '#b3aea6', edge: '#625d57', detail: '#dcd7ce' };
 /** A block of sandstone: yellowish, as the desert's boulders. */
 const SANDSTONE_LOOK = { fill: '#d4b27c', edge: '#7c5d34', detail: '#ecd6a8' };
+/** Coal: nearly black, its broken faces shining; iron ore: rusty rock. */
+const COAL_LOOK = { fill: '#35353c', edge: '#131317', detail: '#73737f' };
+const IRON_ORE_LOOK = { fill: '#a4522f', edge: '#57260f', detail: '#e09a63' };
 const FIR_LOOK = { fill: '#b8733c', edge: '#7a4420', detail: '#f6e3ae' };
 const PALM_LOOK = { fill: '#9d9479', edge: '#5f5847', detail: '#dccf9f' };
 /** Saplings: leaves in the green of their tree, over a ball of earth. */
@@ -2734,7 +2815,7 @@ const BAKED_MEAT_LOOK = { fill: '#9a5428', edge: '#4f260f', detail: '#eebb72' };
 /** A sack of grain: sacking the colour of ripe wheat, tied at the neck; a bundle of straw: a pale yellow block with two bands round it. */
 const GRAIN_LOOK = { fill: '#dba94f', edge: '#7f5a1f', detail: '#8f6a2c' };
 const STRAW_LOOK = { fill: '#f0dc8c', edge: '#a3853a', detail: '#c0793a' };
-const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK, BAKED_FISH_LOOK, POTATO_LOOK, BAKED_POTATO_LOOK, MEAT_LOOK, BAKED_MEAT_LOOK, GRAIN_LOOK, STRAW_LOOK];
+const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK, BAKED_FISH_LOOK, POTATO_LOOK, BAKED_POTATO_LOOK, MEAT_LOOK, BAKED_MEAT_LOOK, GRAIN_LOOK, STRAW_LOOK, COAL_LOOK, IRON_ORE_LOOK];
 /** Which of LOOKS a kind of thing has. */
 const lookIndex = (kind: number) =>
   kind === SEED
@@ -2775,7 +2856,13 @@ const lookIndex = (kind: number) =>
                                       ? 18
                                       : kind === STRAW
                                         ? 19
-                                        : 0;
+                                        : kind === COAL
+                                          ? 20
+                                          : kind === IRON_ORE
+                                            ? 21
+                                            : 0;
+/** Whether a thing is a block of something dug or broken off a rock. */
+const isBlock = (kind: number) => isStone(kind) || kind === COAL || kind === IRON_ORE;
 const lookOf = (kind: number) => LOOKS[lookIndex(kind)];
 
 /** A block of stone: `w` long and `h` wide with its corners knocked off, its middle at (x, y), turned by `angle`. */
@@ -3123,8 +3210,8 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
     else if (it.kind === BAKED_MEAT) steak(bodies[17], details[17], it.x, it.y, ux, uy, sz, true);
     else if (it.kind === GRAIN) sack(bodies[18], details[18], it.x, it.y, it.angle, sz);
     else if (it.kind === STRAW) bundle(bodies[19], details[19], it.x, it.y, ux, uy, sz);
-    else if (isStone(it.kind)) {
-      // A block of stone (or sandstone), its top lit whichever way it lies.
+    else if (isBlock(it.kind)) {
+      // A block of stone (or sandstone, coal, iron ore), its top lit whichever way it lies.
       const k = lookIndex(it.kind);
       if (part !== 'light') block(bodies[k], it.x, it.y, it.angle, 0.22 * sz, 0.15 * sz);
       if (part !== 'unlit') block(details[k], it.x - 0.012 * sz, it.y - 0.016 * sz, it.angle, 0.13 * sz, 0.07 * sz);
@@ -3197,6 +3284,8 @@ const PILE_FITS: readonly { upright: number; across: number; length: number; siz
   { upright: Math.PI / 2, across: 0.14, length: 0.2 }, // roast meat
   { upright: Math.PI / 2, across: 0.14, length: 0.22 }, // grain
   { upright: Math.PI / 2, across: 0.14, length: 0.25 }, // straw
+  { upright: Math.PI / 2, across: 0.15, length: 0.22 }, // coal
+  { upright: Math.PI / 2, across: 0.15, length: 0.22 }, // iron ore
 ];
 
 /** What stands over a working building on screen (`x`, `y` the middle of its top edge). */
@@ -3761,10 +3850,7 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
   const seeds = new Path2D();
   const sheaves = new Path2D();
   const bands = new Path2D();
-  const stones = new Path2D();
-  const stoneTops = new Path2D();
-  const sandstones = new Path2D();
-  const sandstoneTops = new Path2D();
+  const blocks = [STONE, SANDSTONE, COAL, IRON_ORE].map((kind) => ({ kind, look: lookOf(kind), body: new Path2D(), top: new Path2D() }));
   // Saplings carried, by wood: oak, fir, palm.
   const saplings = [OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK];
   const leaves = saplings.map(() => new Path2D());
@@ -3792,11 +3878,11 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
     if (p.load === SEED) grains(seeds, p.x + 0.8 * s, y - 0.9 * s, 0.4, 9 * s);
     else if (p.load === WHEAT) {
       sheaf(sheaves, bands, p.x, y - 0.9 * s, 1, 0, 9 * s, 9 * s >= FINE_SHEAF);
-    } else if (isStone(p.load)) {
-      // A block of stone (or sandstone) carried on the shoulder.
-      const sand = p.load === SANDSTONE;
-      block(sand ? sandstones : stones, p.x + 0.3 * s, y - 0.95 * s, 0, 1.7 * s, 1.15 * s);
-      block(sand ? sandstoneTops : stoneTops, p.x + 0.2 * s, y - 1.08 * s, 0, 1.0 * s, 0.5 * s);
+    } else if (isBlock(p.load)) {
+      // A block of stone (or sandstone, coal, iron ore) carried on the shoulder.
+      const { body, top } = blocks.find((b) => b.kind === p.load)!;
+      block(body, p.x + 0.3 * s, y - 0.95 * s, 0, 1.7 * s, 1.15 * s);
+      block(top, p.x + 0.2 * s, y - 1.08 * s, 0, 1.0 * s, 0.5 * s);
     } else if (isWood(p.load)) {
       const k = p.load === FIR_LOG ? 1 : p.load === PALM_LOG ? 2 : 0;
       roundRect(logs[k], p.x - 1.1 * s, y - 1.15 * s, 2.3 * s, 0.62 * s, 0.31 * s);
@@ -3840,18 +3926,14 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
   fillSheaves(ctx, sheaves);
   ctx.fillStyle = WHEAT_LOOK.detail;
   ctx.fill(bands);
-  ctx.strokeStyle = STONE_LOOK.edge;
-  ctx.fillStyle = STONE_LOOK.fill;
-  ctx.fill(stones);
-  ctx.stroke(stones);
-  ctx.fillStyle = STONE_LOOK.detail;
-  ctx.fill(stoneTops);
-  ctx.strokeStyle = SANDSTONE_LOOK.edge;
-  ctx.fillStyle = SANDSTONE_LOOK.fill;
-  ctx.fill(sandstones);
-  ctx.stroke(sandstones);
-  ctx.fillStyle = SANDSTONE_LOOK.detail;
-  ctx.fill(sandstoneTops);
+  for (const { look, body, top } of blocks) {
+    ctx.strokeStyle = look.edge;
+    ctx.fillStyle = look.fill;
+    ctx.fill(body);
+    ctx.stroke(body);
+    ctx.fillStyle = look.detail;
+    ctx.fill(top);
+  }
   saplings.forEach((look, k) => {
     ctx.strokeStyle = look.edge;
     ctx.fillStyle = look.fill;

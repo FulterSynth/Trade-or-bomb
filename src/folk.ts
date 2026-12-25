@@ -226,7 +226,7 @@ export function feedFrom(f: Folk, meals: Meals | null, floor: number, own?: Folk
     let fed = meals && j >= 0 && j < meals.fed.length ? meals.fed[j] : Math.max(born + FULL, floor);
     const o = own?.fed ? id - own.first : -1;
     let wound = meals?.wounds?.get(id);
-    if (own?.fed && o >= 0 && o < own.fed.length && own.fed[o] > fed) {
+    if (own?.fed && o >= 0 && o < own.fed.length && !killed(fed, wound) && (own.fed[o] > fed || killed(own.fed[o], own.wounds?.get(id)))) {
       fed = own.fed[o];
       wound = own.wounds?.get(id);
     }
@@ -295,11 +295,28 @@ export function strike(f: Folk, id: number, t: number, points: number, home: boo
   return true;
 }
 
+/**
+ * Person `id` dies at `t` (server seconds), whatever their health was (a
+ * flooded mine drowns them): kept as someone hungry from then on with no hit
+ * points left, which nobody else ever is (see `killed`), so that everyone's
+ * browser has them die at that moment. False when nobody needs food here, or
+ * they are not listed.
+ */
+export function kill(f: Folk, id: number, t: number): boolean {
+  const k = id - f.first;
+  if (!f.fed || k < 0 || k >= f.fed.length) return false;
+  f.fed[k] = Math.floor(t);
+  (f.wounds ??= new Map()).set(id, { whole: Math.floor(t) + Math.ceil((HEALTH / HEAL_HOME) * 3600) + 60, home: true });
+  return true;
+}
+/** Whether someone full until `fed` was killed then (see `kill`), not starved. */
+export const killed = (fed: number | undefined, wound: Wound | undefined): boolean => fed !== undefined && !!wound && healthAt(fed, wound, fed) <= 0;
+
 /** Person `id`, wounded, lives in a home from `t` (server seconds) on, or no longer does: as healthy as they were, they heal at the other pace. True when that was news. */
 export function moveWounded(f: Folk, id: number, t: number, home: boolean): boolean {
   const w = f.wounds?.get(id);
   const fed = f.fed?.[id - f.first];
-  if (!w || fed === undefined || w.home === home || w.whole <= t) return false;
+  if (!w || fed === undefined || w.home === home || w.whole <= t || killed(fed, w)) return false;
   const full = Math.min(t, fed);
   const left = Math.max(0, w.whole - full) * healing(w);
   w.home = home;

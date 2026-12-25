@@ -525,6 +525,7 @@ body.zoning .info {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: max-content;
   padding: 7px 10px 7px 7px;
   border-radius: 999px;
 }
@@ -556,6 +557,32 @@ body.zoning .info {
 /* Marking cells to gather from: brown, as the marks are on the map. */
 .zone-button.gather-button {
   --zone: #6f4321;
+}
+
+/* What lies under the ground: grey, as rock. */
+.zone-button.survey-button {
+  --zone: #5b6470;
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  padding: 0 16px 0 11px;
+  border-radius: 999px;
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
+}
+
+/* Where there is less room, its picture alone, as the others have. */
+@media (max-width: 860px) {
+  .zone-button.survey-button {
+    width: 48px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .survey-button span {
+    display: none;
+  }
 }
 
 .zone-button:hover {
@@ -1740,6 +1767,11 @@ body.has-banner .hint {
     bottom: calc(max(16px, env(safe-area-inset-bottom)) + 134px);
   }
 
+  /* Room for «Готово» beside the other tools. */
+  body.zoning .survey-button {
+    display: none;
+  }
+
   /* Placing a farm needs only its own buttons on a phone. */
   body.placing-farm .dock .zone-button,
   body.placing-farm .dock .build-open {
@@ -1752,6 +1784,7 @@ body.has-banner .hint {
   }
 
   .zone-button,
+  .zone-button.survey-button,
   .tool-button {
     width: 44px;
     height: 44px;
@@ -1769,6 +1802,13 @@ body.has-banner .hint {
 
   .brand {
     padding: 8px;
+  }
+}
+
+/* A phone: the dock reaches nearly across, so the zoom buttons stand above it. */
+@media (max-width: 440px) {
+  body.has-country:not(.zoning) .zoom {
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px);
   }
 }
 
@@ -1799,6 +1839,7 @@ body.has-banner .hint {
   }
 
   .zone-button,
+  .zone-button.survey-button,
   .tool-button {
     width: 40px;
     height: 40px;

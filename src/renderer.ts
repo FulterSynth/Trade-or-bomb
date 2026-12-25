@@ -8,6 +8,7 @@ import {
   CORNER_SW,
   css,
   drawArea,
+  drawGroundSigns,
   drawLinkArrows,
   linkArrows,
   drawBadges,
@@ -78,10 +79,11 @@ import { markedPasture, type Pasture, type PastureCell, pastureOf } from './past
 import { builtStoreys } from './storeys';
 import { GROUND_STACK, type Items, itemSpot, looseSpot, PILE, STACK, STORE_STACK, STRAW, WHEAT } from './items';
 import { signOf } from './market';
+import { FLOODED } from './underground';
 import { SITE_GROUND, STORE_GROUND } from './stock';
 import { Camera, type FlatView } from './camera';
 import { CROP_KIND, emptySolids, type Solids } from './solids';
-import { boxOf, doorAlong, HALL_BOX, placeDoors, type Point, doorwayOf } from './buildings';
+import { aboveShaft, boxOf, doorAlong, HALL_BOX, placeDoors, type Point, doorwayOf } from './buildings';
 import { decayOf, RUINS } from './ruins';
 import { oldSquare, overgrow, remains, type RuinBox, weather } from './ruin-art';
 import {
@@ -272,6 +274,8 @@ export interface Scene {
   ghost: { col: number; row: number; w: number; h: number; valid: boolean; door?: number; doorPos?: number; limits?: { side: number; at: number }[] } | null;
   /** Where fields may go while they are being marked: a rectangle of cells shown dashed. */
   reach: CellRect | null;
+  /** What is known of what lies under the ground (see underground.ts), while a survey or a mine is being placed: each cell's kind (0 water; `bad`: no place for a mine), and the circles surveyed, to be, or being picked, by their middle and how far round it they reach. */
+  under?: { cells: { col: number; row: number; kind: number; bad: boolean }[]; circles: { col: number; row: number; r: number; state: 'done' | 'plan' | 'pick' | 'bad' }[] } | null;
   /** How much wheat the land there would give, per cell, while fields are marked or sown: sheaves a cell, and fertility (1: ordinary). */
   fertility?: { col: number; row: number; sheaves: number; value: number }[] | null;
   /** Where a building works: its cells, its colour, and the building itself; with `links`: a line from it to each patch of its cells (a farm to its fields). */
@@ -969,7 +973,7 @@ export class MapRenderer {
       chip.gpu.setAlpha(1);
       this.dropPatches(chip);
       // Tags and marks, on the plain canvas over it, only when they change.
-      const still = !scene.area && !scene.logistics && !scene.reach && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
+      const still = !scene.area && !scene.logistics && !scene.reach && !scene.under && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
       const top: unknown[] | null = still
         ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.crew?.workers, b.crew?.want, b.sign?.text]), ...signs.flatMap((s) => [s.x, s.y, ...s.offers.flatMap((o) => [o.gk, o.gn, o.wk, o.wn, o.deals])]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
         : null;
@@ -991,6 +995,7 @@ export class MapRenderer {
       this.drawLogistics(scene.logistics, zoom, scale, near, Y, now);
       if (scene.logistics.links.length) this.animating = true;
     }
+    if (scene.under) this.drawUnder(scene.under, zoom, scale, near, Y);
     if (scene.reach) this.drawReach(scene.reach, zoom, scale, near, Y);
     if (scene.fertility?.length) this.drawFertility(scene.fertility, zoom, scale, near, Y);
     if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
@@ -2462,7 +2467,7 @@ export class MapRenderer {
       } else if (b.kind === 'sawmill') mills.push({ x, y, w: b.w, h: b.h, door: b.door, doorPos: b.doorPos, progress, material });
       else {
         const ovens = ruin ? [] : ovensIn(b, hall.ovens).map((oven) => ({ x, y, bakery: b, oven, what: fittingIn(b.kind), progress: view?.progress.get(b.cells[oven.k]) ?? 0, stones: lying(b.cells[oven.k]) }));
-        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos, ovens, open: this.shownBakery(hall.key, b.anchor) });
+        workshops.push({ x, y, kind: b.kind, w: b.w, h: b.h, shore: b.shore, progress, material, door: doorOf(b), doorPos: b.doorPos, ovens, open: this.shownBakery(hall.key, b.anchor), flooded: b.kind === 'mine' && hall.ovens?.get(b.anchor) === FLOODED });
       }
     }
     const sites: HomeSiteSpot[] = [];
@@ -2814,9 +2819,12 @@ export class MapRenderer {
       const y0 = Y(hall.row);
       // The bakery or farm with its roof off shows who is in it.
       const bare = layoutOf(hall.zones).buildings.filter((b) => this.shownBakery(hall.key, b.anchor));
+      // Down in a mine nobody is seen, its roof on or off.
+      const mines = layoutOf(hall.zones).buildings.filter((b) => b.kind === 'mine' && !b.planned);
       for (const [x, y] of view.dead) bodies.push([x0 + x * zoom, y0 + y * zoom]);
       for (const w of view.walkers) {
-        const alpha = roofs && w.inside > 0 && !bare.some((b) => w.x >= b.dc && w.y >= b.dr && w.x <= b.dc + b.w && w.y <= b.dr + b.h) ? w.alpha * (1 - w.inside) : w.alpha;
+        const mine = w.inside > 0 ? mines.find((b) => w.x >= b.dc && w.y >= b.dr && w.x <= b.dc + b.w && w.y <= b.dr + b.h) : undefined;
+        const alpha = mine ? w.alpha * Math.min(aboveShaft(mine, w.x, w.y), roofs ? 1 - w.inside : 1) : roofs && w.inside > 0 && !bare.some((b) => w.x >= b.dc && w.y >= b.dr && w.x <= b.dc + b.w && w.y <= b.dr + b.h) ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
         if (this.solid) {
           this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });
@@ -3147,6 +3155,43 @@ export class MapRenderer {
     ctx.strokeStyle = sel.erase ? '#c0392b' : color;
     ctx.stroke();
     ctx.setLineDash([]);
+  }
+
+  /** What lies under the ground where it is known, and the circles surveyed (thin), to be surveyed (dashed) and being picked. */
+  private drawUnder(under: NonNullable<Scene['under']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const { ctx } = this;
+    const signs = under.cells.map((c) => ({ x: near(c.col) + zoom / 2, y: Y(c.row) + zoom / 2, kind: c.kind, bad: c.bad })).filter((s) => s.x > -zoom && s.y > -zoom && s.x < this.vw + zoom && s.y < this.vh + zoom);
+    drawGroundSigns(ctx, signs, zoom, scale);
+    for (const c of under.circles) {
+      const x = near(c.col) + zoom / 2;
+      const y = Y(c.row) + zoom / 2;
+      const color = c.state === 'bad' ? '#df4549' : '#3d4753';
+      ctx.beginPath();
+      ctx.arc(x, y, (c.r + 0.5) * zoom, 0, 2 * Math.PI);
+      if (c.state === 'pick' || c.state === 'bad') {
+        ctx.fillStyle = c.state === 'bad' ? 'rgba(223, 69, 73, 0.16)' : 'rgba(61, 71, 83, 0.16)';
+        ctx.fill();
+      }
+      if (c.state !== 'done') {
+        ctx.lineWidth = 4 * scale;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.stroke();
+      }
+      ctx.setLineDash(c.state === 'plan' ? [6 * scale, 5 * scale] : []);
+      ctx.lineWidth = (c.state === 'done' ? 1.5 : 2.5) * scale;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (c.state === 'done') continue;
+      // Where they drill.
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(4 * scale, 0.16 * zoom), 0, 2 * Math.PI);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 2 * scale;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+    }
   }
 
   /** Where a farm's fields may go: a dashed frame around the cells, with a faint wash. */

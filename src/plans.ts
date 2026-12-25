@@ -1,6 +1,6 @@
 import { GRID_COLS } from './config';
 import { DAY } from './daytime';
-import { FISH, FLOUR, GRAIN, MEAT, WHEAT, WOODS, WORKSHOP_RECIPES } from './items';
+import { DIGS, FISH, FLOUR, GRAIN, MEAT, WHEAT, WOODS, WORKSHOP_RECIPES } from './items';
 import type { Building } from './zones';
 
 // Production plans. For each working building the player can set the most of
@@ -110,11 +110,12 @@ export function planLeft(plan: Plan | undefined, t: Tally, day: number, anchor: 
 export const allowed = (plan: Plan | undefined, t: Tally, day: number, anchor: number, kind: number): number =>
   plan?.boss === ALONE ? (plan.max.get(kind) === 0 ? 0 : Infinity) : planLeft(plan, t, day, anchor, kind);
 
-/** What a building of a kind can make whatever is round it; a farm's depends on its beds and what is built in it (see GameUi.planKinds). */
+/** What a building of a kind can make whatever is round it; a farm's depends on its beds and what is built in it, a mine's on what lies under it (see GameUi.planKinds). */
 export function productsOf(kind: Building['kind']): readonly number[] {
   if (kind === 'mill') return [FLOUR];
   if (kind === 'bakery') return [...new Set(WORKSHOP_RECIPES.bakery.map(([, made]) => made))];
   if (kind === 'port') return [FISH];
+  if (kind === 'mine') return DIGS;
   if (kind === 'sawmill') return WOODS;
   return kind === 'farm' ? [GRAIN, MEAT] : [];
 }

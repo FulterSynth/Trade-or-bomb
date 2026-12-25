@@ -39,6 +39,9 @@ import {
   accepts,
   BREAD,
   FISH,
+  COAL,
+  IRON_ORE,
+  scatter,
   FLOUR,
   isStone,
   isWood,
@@ -73,6 +76,8 @@ import {
   copyFolk,
   couplesOf,
   deathOf,
+  kill,
+  killed,
   extinctAt,
   type Folk,
   FULL,
@@ -99,6 +104,7 @@ import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
 import { owed, owing, type TownDeal } from './trade';
 import { type Chores, choresOf, crewOf, type Hired, type Idle, marketOf, type Shop, type Task as ShopTask } from './market';
+import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
 import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
 import {
   allJobCounts,
@@ -107,6 +113,7 @@ import {
   UNBUILD_ROAD,
   BUILDING,
   CATCH_FISH,
+  DIG_MINE,
   CATCH_WILD,
   SLAUGHTER,
   CHOP_TREE,
@@ -184,6 +191,10 @@ export interface OfflineReport {
   grownUp: number;
   diedOld: number;
   diedHunger: number;
+  /** Drowned in flooded mines. */
+  drowned: number;
+  /** Places the ground was surveyed round. */
+  surveyed: number;
   ate: number;
   homesBuilt: number;
   workplacesBuilt: number;
@@ -196,6 +207,9 @@ export interface OfflineReport {
   flour: number;
   bread: number;
   fish: number;
+  /** Coal and iron ore mines dug up. */
+  coal: number;
+  ironOre: number;
   /** Sacks of grain farms threshed. */
   grain: number;
   /** Fish and potatoes baked in bakeries' ovens. */
@@ -246,7 +260,7 @@ export interface Away {
   wild?: Uint8Array;
   /** Per cell of the hall's reach: 1 where the wild plants are potatoes (see trees.ts wildPotato). */
   potato?: Uint8Array;
-  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number>; storeys?: Map<number, string>; ovens?: Map<number, string> };
+  stores?: { ids: Uint8Array; quotas: Quotas; binds?: Map<number, number>; doors?: Map<number, number>; fields?: Map<number, number>; storeys?: Map<number, string>; ovens?: Map<number, string>; surveys?: Surveys };
   gather?: Uint8Array | null;
   loot?: Loot | null;
   ways?: AwayWays | null;
@@ -255,6 +269,8 @@ export interface Away {
   reach?: Uint8Array | null;
   woodAt?: (dc: number, dr: number, k: number) => number;
   stoneAt?: (dc: number, dr: number, k: number) => number;
+  /** What lies under each cell of a mine, or (`dry`) under the water there (see underground.ts); left out: stone. */
+  underAt?: (b: Building, dry: boolean) => number[];
   mixed?: boolean;
   /** What its buildings and homes are (to be) built of (see looks.ts). */
   looks?: Uint8Array | null;
@@ -310,6 +326,9 @@ export interface CaughtUp {
   storeys?: Map<number, string>;
   /** The ovens builders built or took apart while nobody watched (see ovens.ts), in order: their bakery, and their cell in it. */
   ovens?: { anchor: number; k: number; built: boolean }[];
+  /** Mines that were flooded or pumped dry meanwhile, as they stand now (see underground.ts), and the cells the ground was surveyed round. */
+  mines?: [number, string][];
+  surveyed?: number[];
   /** The deals with other countries its carriers paid for or fetched goods of meanwhile: how much of either by then. */
   deals?: { id: string; p: number; t: number }[];
   gather: GatherGrid | null;
@@ -519,6 +538,8 @@ type AgentTask =
   | { kind: 'saw_plant'; mill: number; spot: number; source: number; dig: boolean; sapling: number }
   | { kind: 'workshop'; shop: number; shopKind: Workshop; to: number; input: number; output: number; bake?: { oven: number; from: number; until: number } }
   | { kind: 'thresh'; shop: number; to: number; bake: { oven: number; from: number; until: number } }
+  | { kind: 'pump'; shop: number }
+  | { kind: 'drill'; cell: number }
   | { kind: 'gather'; cell: number; gatherKind: number; to: number; thing: number };
 
 interface Agent {
@@ -644,6 +665,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     grownUp: 0,
     diedOld: 0,
     diedHunger: 0,
+    drowned: 0,
+    surveyed: 0,
     ate: 0,
     homesBuilt: 0,
     workplacesBuilt: 0,
@@ -656,6 +679,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     flour: 0,
     bread: 0,
     fish: 0,
+    coal: 0,
+    ironOre: 0,
     bakedFish: 0,
     bakedPotato: 0,
     bakedMeat: 0,
@@ -716,6 +741,19 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const [dc, dr] = reachAt(i);
     return away.stoneAt(dc, dr, Math.max(0, rocks(i) - 1 - offset));
   };
+  /** What each mine digs, by its anchor, what share of its cells has water under them, and how many blocks were set about so far. */
+  const unders = new Map<number, number[]>();
+  const underOf = (b: Building): number[] => {
+    let under = unders.get(b.anchor);
+    if (!under) unders.set(b.anchor, (under = away.underAt?.(b, true) ?? b.cells.map(() => STONE)));
+    return under;
+  };
+  const wetOf = (b: Building): number => wetShare(away.underAt?.(b, false) ?? []);
+  /** Mines flooded or pumped dry meanwhile, and the ground still to survey and surveyed. */
+  const mineStates = new Map<number, string>();
+  const surveyLeft = new Set([...(away.stores?.surveys ?? [])].filter(([, done]) => !done).map(([cell]) => cell));
+  const surveyed: number[] = [];
+  let digs = 0;
   const woodAt = (i: number, offset = 0) => {
     if (!away.woodAt) return LOG;
     const [dc, dr] = reachAt(i);
@@ -1374,6 +1412,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           busyPlant.delete(task.spot);
           if (task.dig) dec(busyDig, task.source);
           break;
+        case 'drill':
+          surveyLeft.add(task.cell);
+          break;
         case 'gather':
           if (task.gatherKind === SALVAGE) dec(busySalvage, task.cell);
           else if (task.gatherKind === SAPLINGS_MARK) dec(busyDig, task.cell);
@@ -1470,7 +1511,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const sapling = () => (found ??= !!grove && (stock.freeNear(0, 0, SAPLING) >= 0 || dug.some((_, i) => (!away.reach || !!away.reach[i]) && saplingsHere(i) > 0)));
     for (const b of layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, doomed)) continue;
-      const baking = b.kind === 'port' || b.kind === 'sawmill' ? 0 : bakingOvens(ovensIn(b, ovens)).length;
+      const baking = b.kind === 'port' || b.kind === 'mine' || b.kind === 'sawmill' ? 0 : bakingOvens(ovensIn(b, ovens)).length;
       let makes: readonly number[] = productsOf(b.kind);
       let chores = false;
       let ripeNow: Set<number> | null = null;
@@ -1486,7 +1527,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const reach = sawReaches.get(b.anchor) ?? [];
         ripeNow = new Set(reach.some((i) => trees(i) > 0 || ripe(i)) ? WOODS : []);
         tends = sapling() && reach.some((i) => plantSpot(b, i));
-      } else if (b.kind === 'farm') {
+      } else if (b.kind === 'mine') makes = kindsUnder(underOf(b));
+      else if (b.kind === 'farm') {
         const kinds = new Set<number>();
         const posted = agents.some((q) => q.post === b.anchor && q.job === WORKERS);
         for (const i of farmFields.get(b.anchor) ?? []) {
@@ -1952,6 +1994,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (a.job === WORKERS) {
       const b = a.post >= 0 ? buildingsByAnchor.get(a.post) : undefined;
       if (ordered(a, b, now, walk)) return true;
+      if (b?.kind === 'mine' && ovens.get(b.anchor) === FLOODED) {
+        // Under water: pumped dry before anything more is dug.
+        if (agents.some((q) => q.task?.kind === 'pump' && q.task.shop === b.anchor)) return false;
+        a.task = { kind: 'pump', shop: b.anchor };
+        a.nextAt = now + walk(a.cell, b.anchor) + PUMP_SECONDS;
+        heap.update(a);
+        return true;
+      }
       if (b && isWorkshop(b.kind)) {
         const input = WORKSHOP_INPUT[b.kind];
         // A bakery bakes in its ovens and a mill grinds with its millstones, a thing in each at a time.
@@ -1985,11 +2035,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           taken = takeItem(from, take);
           if (!taken) return false;
         } else {
-          to = yardSpot(b, output);
+          if (b.kind === 'mine') output = digNext(underOf(b), (kind) => open(b.anchor, kind, now) && yardSpot(b, kind) >= 0, scatter(b.anchor, digs++, 17));
+          to = output ? yardSpot(b, output) : -1;
           if (to < 0 || !open(b.anchor, output, now)) return false;
           from = to;
         }
-        const work = b.kind === 'port' ? CATCH_FISH : craftSeconds(b.kind, taken);
+        const work = b.kind === 'port' ? CATCH_FISH : b.kind === 'mine' ? DIG_MINE : craftSeconds(b.kind, taken);
         a.load = taken;
         a.loadFrom = input ? from : -1;
         reserveRoom(a, to, output);
@@ -2306,6 +2357,31 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return true;
   };
 
+  /** Whether the block just dug in the mine at `anchor` lets the water in: as likely as it has water under its cells, until it was pumped dry once. */
+  const letsIn = (anchor: number): boolean => {
+    const b = buildingsByAnchor.get(anchor);
+    return !!b && !ovens.get(anchor) && scatter(anchor, digs + Math.floor(start), 19) < wetOf(b);
+  };
+  /** Water breaks into the mine at `anchor` at `now`: everyone at work there drowns. */
+  const flood = (anchor: number, now: number): void => {
+    ovens.set(anchor, FLOODED);
+    mineStates.set(anchor, FLOODED);
+    for (const q of agents) {
+      if (q.task?.kind !== 'workshop' || q.task.shop !== anchor) continue;
+      releaseAgent(q, true);
+      q.nextAt = Infinity;
+      heap.update(q);
+      if (!folk || !kill(folk, q.id, start + now)) continue;
+      q.alive = false;
+      report.drowned++;
+      changed.meals = true;
+      jobsDirty = true;
+      // Counted, and gone from their work, right away.
+      lifeAt = Math.min(lifeAt, start + now);
+    }
+    wake(now, WORKERS, anchor);
+  };
+
   /** Applies the result of agent `a`'s finished task at `now`. */
   const finishTask = (a: Agent, now: number) => {
     const task = a.task;
@@ -2594,13 +2670,32 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (straw >= 0) wakeForItem(now, straw, STRAW);
         break;
       }
+      case 'pump':
+        ovens.set(task.shop, DRAINED);
+        mineStates.set(task.shop, DRAINED);
+        a.cell = task.shop;
+        wake(now, WORKERS, task.shop);
+        break;
+      case 'drill':
+        surveyed.push(task.cell);
+        report.surveyed++;
+        a.cell = task.cell;
+        break;
       case 'workshop':
+        if (task.shopKind === 'mine' && letsIn(task.shop)) {
+          a.task = task;
+          flood(task.shop, now);
+          break;
+        }
         putItem(task.to, task.output);
         a.cell = task.to;
         count(task.shop, task.output, now);
         if (task.output === FLOUR) report.flour++;
         else if (task.output === BREAD) report.bread++;
         else if (task.output === FISH) report.fish++;
+        else if (isStone(task.output)) report.stone++;
+        else if (task.output === COAL) report.coal++;
+        else if (task.output === IRON_ORE) report.ironOre++;
         else if (task.output === BAKED_FISH) report.bakedFish++;
         else if (task.output === BAKED_POTATO) report.bakedPotato++;
         else if (task.output === BAKED_MEAT) report.bakedMeat++;
@@ -2670,6 +2765,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const hungerDeath = fed !== undefined ? starvesAt(fed, folk.wounds?.get(id)) : Infinity;
         const d = Math.min(oldDeath, hungerDeath);
         if (d > bornAt && d <= now) {
+          if (killed(fed, folk.wounds?.get(id))) continue;
           if (hungerDeath < oldDeath) report.diedHunger++;
           else report.diedOld++;
         }
@@ -2828,6 +2924,20 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
   };
 
+  /** Sends free people out to survey the ground at `now`: the unemployed first, then builders and workers with nothing to do. */
+  const survey = (now: number): void => {
+    for (const cell of surveyLeft) {
+      const idle = (a: Agent) => a.alive && a.task === null && !Number.isFinite(a.nextAt);
+      const free = agents.filter((a) => idle(a) && (a.job === UNEMPLOYED || a.job === BUILDING || (a.job === WORKERS && a.post < 0)));
+      const a = free.sort((p, q) => Number(p.job !== UNEMPLOYED) - Number(q.job !== UNEMPLOYED)).find((q) => !toBed(q, now));
+      if (!a) return;
+      surveyLeft.delete(cell);
+      a.task = { kind: 'drill', cell };
+      a.nextAt = now + walkNet.time(a.cell, cell, hubs) + SURVEY_SECONDS;
+      heap.update(a);
+    }
+  };
+
   // Initialize state, steward/jobs, and agents at t = 0.
   refresh();
   live(start);
@@ -2860,6 +2970,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       shareJobs(t);
       syncAgents(t);
     }
+
+    if (surveyLeft.size) survey(t);
 
     // Dispatch any agents woken right at `t`.
     while (heap.peek() && heap.peek()!.nextAt <= t + 1e-6) {
@@ -2969,6 +3081,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     changed,
     ...(storeysChanged ? { storeys } : {}),
     ...(ovensDone.length ? { ovens: ovensDone } : {}),
+    ...(mineStates.size ? { mines: [...mineStates] } : {}),
+    ...(surveyed.length ? { surveyed } : {}),
     ...(dealsMoved.size ? { deals: deals.filter((d) => dealsMoved.has(d.id)).map(({ id, p, t }) => ({ id, p, t })) } : {}),
     seconds: finalSeconds,
     away: total,

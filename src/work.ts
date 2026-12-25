@@ -51,6 +51,8 @@ export const GRIND_WHEAT = 60;
 export const BAKE_BREAD = 90;
 /** Seconds of one fisher's work at a port to catch a fish. */
 export const CATCH_FISH = 180;
+/** Seconds of one miner's work down in a mine to dig out one block of what lies there. */
+export const DIG_MINE = 240;
 /** Seconds the same sack takes of grain already threshed. */
 export const GRIND_GRAIN = 30;
 /** Seconds of the work of a miller on a sheaf or a sack of grain (`load`) at the millstones, or of a baker at the oven. */

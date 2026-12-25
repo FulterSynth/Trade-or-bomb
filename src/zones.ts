@@ -89,14 +89,14 @@ export const SHORES = 4;
  * rest of its top row WORK_PART_W (the anchor is to the west), the rows
  * below WORK_PART_N (it is to the north), so its size reads off the grid
  * alone. Stored as capitals 'M'-'Z' and then the characters of EXTRA_CHARS.
- * Barracks go the same way, their anchors after the kinds of pasture
- * (BARRACKS_ANCHOR on).
+ * Barracks and mines go the same way, their anchors after the kinds of
+ * pasture (BARRACKS_ANCHOR and MINE_ANCHOR on).
  */
 export const WORK_PART_W = 48;
 export const WORK_PART_N = 49;
 export const WORK_ANCHOR = 50;
 /** Kinds of working buildings of any size, in the order of their anchors. */
-export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill', 'barracks'] as const;
+export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill', 'barracks', 'mine'] as const;
 export type FreeWork = (typeof FREE_WORKS)[number];
 /** Cells across and down a working building of any size takes at most (and 1 at least). */
 export const WORK_MAX = 3;
@@ -106,9 +106,9 @@ export const PORT_LONG = 4;
 export const DOORS = 4;
 /** The anchor's kind of a working building of any size. */
 export const workAnchor = (kind: FreeWork, built: boolean, door: number) =>
-  (kind === 'barracks' ? BARRACKS_ANCHOR : WORK_ANCHOR + FREE_WORKS.indexOf(kind) * 8) + (built ? 4 : 0) + (((door % DOORS) + DOORS) % DOORS);
+  (kind === 'barracks' ? BARRACKS_ANCHOR : kind === 'mine' ? MINE_ANCHOR : WORK_ANCHOR + FREE_WORKS.indexOf(kind) * 8) + (built ? 4 : 0) + (((door % DOORS) + DOORS) % DOORS);
 /** Whether a kind is the anchor of a working building (or barracks) of any size. */
-export const isWorkAnchor = (kind: number) => (kind >= WORK_ANCHOR && kind < PASTURE_PLAN) || (kind >= BARRACKS_ANCHOR && kind < BARRACKS_ANCHOR + 8);
+export const isWorkAnchor = (kind: number) => (kind >= WORK_ANCHOR && kind < PASTURE_PLAN) || (kind >= BARRACKS_ANCHOR && kind < MINE_ANCHOR + 8);
 /**
  * A farm's pasture outside its walls, a cell each (see pasture.ts): fenced
  * ground to be, fenced ground, and a feeder to be built and built on it.
@@ -121,12 +121,14 @@ export const FEEDER = 93;
 export const isPasture = (kind: number) => kind >= PASTURE_PLAN && kind <= FEEDER;
 /** Barracks, by their anchor: 4 × (0 planned, 1 built) + the side their door is on, as for WORK_ANCHOR. */
 export const BARRACKS_ANCHOR = 94;
+/** A mine, by its anchor, likewise: 4 × (0 planned, 1 built) + the side its door is on. */
+export const MINE_ANCHOR = 102;
 /** Kinds stored as 'a'-'z'; those after them are capitals, 'A' on, and after 'Z' the characters of EXTRA_CHARS. */
 const LOWER_KINDS = 36;
 const CAPITAL_KINDS = 26;
-const EXTRA_CHARS = "_~+=!#$%&()*,.:;<>?@{}|^`'[]ÀÁÂÃÄÅÆÇÈÉÊË";
+const EXTRA_CHARS = "_~+=!#$%&()*,.:;<>?@{}|^`'[]ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓ";
 /** How many kinds there are: the database takes '0'-'9', 'a'-'z', 'A'-'Z' and the characters of EXTRA_CHARS. */
-export const ZONE_KINDS = BARRACKS_ANCHOR + 8;
+export const ZONE_KINDS = MINE_ANCHOR + 8;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
 export const FIELD_REACH = 3;
 /** Cells across and down of a sawmill, and of a mill or a bakery. */
@@ -315,10 +317,10 @@ export function roadCount(grid: ZoneGrid | null | undefined): number {
 
 // Buildings
 
-/** Workshops: a mill grinds wheat into flour, a bakery bakes flour into bread, a port's fishers catch fish (out of nothing brought). */
-export type Workshop = 'mill' | 'bakery' | 'port';
-export const isWorkshop = (kind: string): kind is Workshop => kind === 'mill' || kind === 'bakery' || kind === 'port';
-/** Buildings with slots for workers: farms, sawmills, mills, bakeries, and ports. */
+/** Workshops: a mill grinds wheat into flour, a bakery bakes flour into bread, a port's fishers catch fish and a mine's miners dig up what lies under it (out of nothing brought). */
+export type Workshop = 'mill' | 'bakery' | 'port' | 'mine';
+export const isWorkshop = (kind: string): kind is Workshop => kind === 'mill' || kind === 'bakery' || kind === 'port' || kind === 'mine';
+/** Buildings with slots for workers: farms, sawmills, mills, bakeries, ports, and mines. */
 export type WorkKind = 'farm' | 'sawmill' | Workshop;
 export const isWorkplace = (kind: string): kind is WorkKind => kind === 'farm' || kind === 'sawmill' || isWorkshop(kind);
 /** Buildings put up where the player places them: those with workers, and barracks (their soldiers are no workers, see army.ts). */
@@ -431,7 +433,7 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
     } else if (kind >= MILL_PLAN && kind <= BAKERY) {
       take({ ...base, kind: kind <= MILL ? 'mill' : 'bakery', w: SHOP_SIZE, h: SHOP_SIZE, planned: kind === MILL_PLAN || kind === BAKERY_PLAN }, FARM_PART);
     } else if (isWorkAnchor(kind)) {
-      const k = kind >= BARRACKS_ANCHOR ? FREE_WORKS.indexOf('barracks') * 8 + kind - BARRACKS_ANCHOR : kind - WORK_ANCHOR;
+      const k = kind >= MINE_ANCHOR ? FREE_WORKS.indexOf('mine') * 8 + kind - MINE_ANCHOR : kind >= BARRACKS_ANCHOR ? FREE_WORKS.indexOf('barracks') * 8 + kind - BARRACKS_ANCHOR : kind - WORK_ANCHOR;
       const what = FREE_WORKS[Math.floor(k / 8)];
       // Its size: its top row runs east while the cells say its anchor is to the west, its first column south while they say it is to the north.
       // A pier made of an old port (see modernized) may be PORT_LONG long one way, and then 2 across.
@@ -752,7 +754,7 @@ export const applyWorkshop = (
   col: number,
   row: number,
   code: (col: number, row: number) => number,
-  kind: Exclude<Workshop, 'port'>,
+  kind: 'mill' | 'bakery',
 ) => applySawmill(grid, hall, col, row, code, kind === 'mill' ? MILL_PLAN : BAKERY_PLAN);
 
 /** Whether a working building of `kind` can stand on a cell: a pier on open water of the territory, any other on open flat land of it. */

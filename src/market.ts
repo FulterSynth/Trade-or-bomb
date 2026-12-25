@@ -1,5 +1,5 @@
 import type { JobCounts } from './work';
-import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, FISH, FLOUR, FOODS, GRAIN, isWood, ITEM_OF, LOG, MEAT, POTATO, STRAW, WHEAT, WOOD, WOODS } from './items';
+import { ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, DIGS, FISH, FLOUR, FOODS, GRAIN, IRON_ORE, isStone, isWood, ITEM_OF, LOG, MEAT, POTATO, STONES, STRAW, WHEAT, WOOD, WOODS } from './items';
 import type { WorkKind } from './zones';
 
 // Demand and supply, and the bosses of working buildings.
@@ -120,6 +120,9 @@ const FOOD_KEPT = 1;
 const RAW_KEPT = 0.5;
 /** Logs kept for whatever is built next. */
 export const LOGS_KEPT = 12;
+/** Stones likewise, and coal and iron ore of each, where there is a mine to dig them. */
+export const STONES_KEPT = 12;
+export const ORE_KEPT = 12;
 /** The most of one thing asked for (as much as a plan can be). */
 const MOST = 9999;
 /** From how many things on there can be too many of a kind. */
@@ -127,7 +130,7 @@ const GLUT = 30;
 
 /** Seconds of one worker's work a thing takes, the walks for it included. */
 const secondsOf = (kind: number): number =>
-  kind === FLOUR ? 85 : FOODS.includes(kind) ? 120 : kind === FISH || isWood(kind) ? 215 : kind === GRAIN ? 75 : kind === MEAT ? 30 : 45;
+  kind === FLOUR ? 85 : FOODS.includes(kind) ? 120 : kind === FISH || isWood(kind) ? 215 : DIGS.includes(kind) ? 275 : kind === GRAIN ? 75 : kind === MEAT ? 30 : 45;
 
 /** What a building makes a kind of; for grain a mill takes sheaves too. */
 const rawOf = (kind: number): readonly number[] => (kind === FLOUR ? [GRAIN, WHEAT] : kind === GRAIN ? [WHEAT] : DISHES.filter(([dish]) => dish === kind).map(([, raw]) => raw));
@@ -246,6 +249,31 @@ export function marketOf(m: MarketInput): Market {
   // Of any wood, and nobody to fell any: still missing.
   logs.left += rest - split.reduce((n, k) => n + k, 0);
 
+  // Stones and ores, where there are mines: stones as logs, some of a rock of their own, the rest of any.
+  if (m.shops.some((s) => s.kind === 'mine')) {
+    const ownStone = STONES.map((rock) => m.sites.reduce((n, [k, c]) => n + (k === rock ? c : 0), 0) + trade(rock));
+    const anyStone = m.sites.reduce((n, [k, c]) => n + (k === ANY_STONE ? c : 0), 0);
+    const spareStone = STONES.reduce((n, rock, k) => n + Math.max(0, have(rock) - ownStone[k]), 0);
+    const restStone = Math.max(0, anyStone + STONES_KEPT - spareStone);
+    const splitStone = shareOut(restStone, STONES.map((rock) => (makers(rock).length ? Infinity : 0)));
+    const stones = settle(
+      ANY_STONE,
+      [{ who: 'build', n: m.sites.reduce((n, [k, c]) => n + (k === ANY_STONE || isStone(k) ? c : 0), 0) }, { who: 'trade', n: STONES.reduce((n, rock) => n + trade(rock), 0) }, { who: 'store', n: STONES_KEPT }],
+      STONES.reduce((n, rock) => n + have(rock), 0),
+    );
+    stones.left = restStone - splitStone.reduce((n, k) => n + k, 0);
+    STONES.forEach((rock, k) => {
+      const left = Math.max(0, ownStone[k] - have(rock)) + splitStone[k];
+      stones.left += left;
+      give(rock, left);
+    });
+    for (const ore of [COAL, IRON_ORE]) {
+      if (!makers(ore).length && !have(ore) && !trade(ore)) continue;
+      const good = settle(ore, [{ who: 'trade', n: trade(ore) }, { who: 'store', n: ORE_KEPT }]);
+      give(ore, good.left);
+    }
+  }
+
   for (const s of m.shops) {
     const task = tasks.get(s.anchor)!;
     let work = 0;
@@ -292,7 +320,7 @@ function over(asks: readonly Ask[], n: number): Ask[] {
 export const isGlut = (good: Good | undefined): boolean => !!good && !good.left && good.have >= GLUT && good.have > 2 * good.need;
 
 /** The good a kind of thing is counted with: logs of every wood together. */
-export const goodOf = (market: Market, kind: number): Good | undefined => market.goods.get(isWood(kind) ? WOOD : kind);
+export const goodOf = (market: Market, kind: number): Good | undefined => market.goods.get(isWood(kind) ? WOOD : isStone(kind) ? ANY_STONE : kind);
 
 /** What is wrong at a working building, for the sign over it: a thing missing, no oven, too few people, or too much of what it makes. */
 export type Trouble = { why: 'input'; kind: number } | { why: 'oven' } | { why: 'hands'; n: number } | { why: 'glut'; kind: number };
@@ -316,15 +344,16 @@ export interface TroubleSign {
 }
 
 /** What the sign over a working building says: no room to put things down first, then its trouble; null when all is well. */
-export function signOf(post: { kind: WorkKind; stalled: boolean; trouble?: Trouble | null }): TroubleSign | null {
+export function signOf(post: { kind: WorkKind; stalled: boolean; flooded?: boolean; trouble?: Trouble | null }): TroubleSign | null {
   const sign = (text: string, more: Partial<TroubleSign> = {}): TroubleSign => ({ text, thing: 0, people: false, yellow: false, ...more });
+  if (post.flooded) return sign('Затоплено');
   if (post.stalled) return sign('Немає місця');
   const t = post.trouble;
   if (!t) return null;
   if (t.why === 'oven') return sign(post.kind === 'mill' ? 'Немає жорен' : 'Немає печі');
   if (t.why === 'hands') return sign(`Бракує людей: ${t.n}`, { people: true });
-  // Too many logs of one wood is too many logs: they are counted together.
-  const of = ITEM_OF[t.why === 'glut' && isWood(t.kind) ? WOOD : t.kind];
+  // Too many logs of one wood is too many logs, and so with stones: they are counted together.
+  const of = ITEM_OF[t.why === 'glut' && isWood(t.kind) ? WOOD : t.why === 'glut' && isStone(t.kind) ? ANY_STONE : t.kind];
   return t.why === 'glut' ? sign(`Забагато ${of}`, { thing: t.kind, yellow: true }) : sign(`Бракує ${of}`, { thing: t.kind });
 }
 
@@ -334,7 +363,7 @@ export function signOf(post: { kind: WorkKind; stalled: boolean; trouble?: Troub
 export const KEEP_HIRED = 600;
 
 /** Working buildings in the order people are taken on for them: what feeds the country first, from the oven back. */
-const RANK: Record<WorkKind, number> = { bakery: 0, mill: 1, farm: 2, port: 3, sawmill: 4 };
+const RANK: Record<WorkKind, number> = { bakery: 0, mill: 1, farm: 2, port: 3, sawmill: 4, mine: 5 };
 export const byRank = (a: { kind: WorkKind; anchor: number }, b: { kind: WorkKind; anchor: number }) => RANK[a.kind] - RANK[b.kind] || a.anchor - b.anchor;
 
 /** People taken on for each building led (and for each of the steward's chores): how many, and since when some of them are not needed (null: all are). */
