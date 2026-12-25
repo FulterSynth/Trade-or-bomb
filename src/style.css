@@ -1,11 +1,9 @@
 /* One bright, soft look on purpose (Achikaps-like flat colours), in light and dark system themes alike. */
 :root {
-  --map-space: #5aa8bd;
   --map-sea: #74c3d5;
   --map-grass: #a3cf7d;
   --map-desert: #ead49a;
   --map-tundra: #dfe8e3;
-  --map-hover: #ffffff;
 
   /* No backdrop blur under panels: on iPhones it is worked out again every frame the map under it moves. */
   --ui-bg: rgba(255, 255, 255, 0.96);

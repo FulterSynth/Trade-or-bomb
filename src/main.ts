@@ -12,7 +12,8 @@ import { attachMapInput } from './input';
 import { type LandMask, loadLandMask } from './land';
 import { Overlay } from './overlay';
 import { Pace } from './pace';
-import { FINGER_NEAR, MapRenderer, type Palette, type Rgb, TAP_NEAR } from './renderer';
+import { PALETTE } from './palette';
+import { FINGER_NEAR, MapRenderer, TAP_NEAR } from './renderer';
 import type { World3D } from './world3d';
 import { wrapDx } from './territory';
 import { watchUpdates } from './update';
@@ -87,29 +88,6 @@ function showStatus(text: string | null, isError = false): void {
   statusBox.hidden = text === null;
   statusBox.textContent = text ?? '';
   statusBox.classList.toggle('error', isError);
-}
-
-/** Parses #rgb, #rgba, #rrggbb or #rrggbbaa (alpha is ignored). Minifiers may shorten colours. */
-function parseHex(value: string): Rgb {
-  let hex = value.trim().replace(/^#/, '');
-  if (!/^([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(hex)) return [1, 0, 1];
-  if (hex.length <= 4) hex = [...hex].map((c) => c + c).join('');
-  const n = parseInt(hex.slice(0, 6), 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-}
-
-/** Map colours live in CSS custom properties, so light and dark themes are plain CSS. */
-function readPalette(): Palette {
-  const style = getComputedStyle(document.documentElement);
-  const color = (name: string) => parseHex(style.getPropertyValue(name));
-  return {
-    space: color('--map-space'),
-    sea: color('--map-sea'),
-    grass: color('--map-grass'),
-    desert: color('--map-desert'),
-    tundra: color('--map-tundra'),
-    hover: color('--map-hover'),
-  };
 }
 
 /** Reads a view like `#50.45,30.52,24` (latitude, longitude, pixels per cell). */
@@ -215,7 +193,6 @@ async function main(): Promise<void> {
     }
     updateInfo();
   };
-  let palette = readPalette();
   let hover: Cell | null = null;
   let selected: Cell | null = null;
   let mouse: { x: number; y: number } | null = null;
@@ -494,7 +471,7 @@ async function main(): Promise<void> {
     const markers = ui.markers();
     painter.labels = markers;
     painter.pickedAnimal = ui.animal?.key ?? null;
-    painter.render(camera, hover, ui.placingOven ? null : selected, palette, ui.scene(hover, selected));
+    painter.render(camera, hover, ui.placingOven ? null : selected, PALETTE, ui.scene(hover, selected));
     if (world?.render(camera, painter.solids, performance.now() / 1000)) painter.onRedraw();
     if (painter.drewTop) overlay.draw(camera, markers);
     // Gone, led off or out of sight: nothing is picked any more.
@@ -772,15 +749,6 @@ async function main(): Promise<void> {
   document.fonts?.addEventListener('loadingdone', () => {
     painter.lettersLoaded();
     requestFrame();
-  });
-
-  const refreshPalette = () => {
-    palette = readPalette();
-    requestFrame();
-  };
-  new MutationObserver(refreshPalette).observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['data-theme'],
   });
 
   let firstLayout = true;
