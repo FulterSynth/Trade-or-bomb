@@ -292,6 +292,11 @@ body.has-country .brand {
 }
 
 /* Someone is hungry: the bread counter turns red and says how many. */
+.pop.food .thing {
+  width: 22px;
+  height: 22px;
+}
+
 .pop.food.hungry {
   background: var(--ui-error-bg);
   color: var(--ui-error);
@@ -1155,10 +1160,9 @@ body.zoning #map {
   color: #4a3a2a;
 }
 
-.price-item svg {
-  width: 16px;
-  height: 16px;
-  color: var(--item);
+.price-item .thing {
+  width: 19px;
+  height: 19px;
 }
 
 .build-note {
@@ -2742,6 +2746,25 @@ button.place-row.fold-row:focus-visible {
   box-shadow: 0 0 0 2.5px #ffffff, 0 2px 0 2.5px rgba(0, 0, 0, 0.1);
 }
 
+/* A thing's picture, as it looks on the map: a piece of the one all of them are in (thing-icons.ts). */
+.thing {
+  display: block;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  background-repeat: no-repeat;
+}
+
+/* It has its own colours, so what is under it is only tinted. */
+.job-icon:has(.thing) {
+  background: color-mix(in srgb, var(--job) 18%, #ffffff);
+}
+
+.job-icon .thing {
+  width: 78%;
+  height: 78%;
+}
+
 .job-name {
   font-weight: 800;
   font-size: 15px;
@@ -3090,6 +3113,11 @@ body.cutscene .toast {
   color: var(--item);
 }
 
+.material-chip .thing {
+  width: 20px;
+  height: 20px;
+}
+
 .material-chip .material-have {
   min-width: 18px;
   padding: 2px 5px;
@@ -3172,6 +3200,11 @@ body.cutscene .toast {
   color: var(--item);
 }
 
+.material-option .material-icon .thing {
+  width: 28px;
+  height: 28px;
+}
+
 .material-text {
   flex: 1 1 auto;
   display: flex;
@@ -3208,9 +3241,9 @@ body.cutscene .toast {
   white-space: nowrap;
 }
 
-.material-count svg {
-  width: 15px;
-  height: 15px;
+.material-count .thing {
+  width: 18px;
+  height: 18px;
 }
 
 .material-count.short {
@@ -3459,7 +3492,12 @@ button.plan-period:focus-visible {
 }
 
 .plan-row.off .job-icon {
-  background: #7d8a94;
+  background: #dfe4e8;
+}
+
+.plan-row.off .thing {
+  filter: grayscale(1);
+  opacity: 0.6;
 }
 
 .plan-row.off .plan-name,
