@@ -1,6 +1,7 @@
 import { GRID_COLS } from './config';
 import { DAY } from './daytime';
 import { DIGS, FISH, FLOUR, GRAIN, MEAT, WHEAT, WOODS, WORKSHOP_RECIPES } from './items';
+import { FIRST_PLACE } from './priorities';
 import type { Building } from './zones';
 
 // Production plans. For each working building the player can set the most of
@@ -162,12 +163,12 @@ export function decodePlanOf(text: unknown): Plan | null {
   return { week: text[0] === 'w', max, ...(boss ? { boss } : {}), ...(aside ? { aside } : {}), ...(spared !== undefined ? { spared } : {}) };
 }
 
-/** All of a hall's plans, by building. */
+/** All of a hall's plans, by building (what its people do first is kept among them, see priorities.ts, and is none). */
 export function decodePlansOf(value: unknown): Map<number, Plan> {
   const out = new Map<number, Plan>();
   if (!value || typeof value !== 'object') return out;
   for (const [key, text] of Object.entries(value)) {
-    const plan = /^a\d{1,4}$/.test(key) ? decodePlanOf(text) : null;
+    const plan = /^a\d{1,4}$/.test(key) && key !== `a${FIRST_PLACE}` ? decodePlanOf(text) : null;
     if (plan) out.set(Number(key.slice(1)), plan);
   }
   return out;
