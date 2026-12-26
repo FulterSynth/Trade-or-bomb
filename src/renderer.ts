@@ -2626,7 +2626,8 @@ export class MapRenderer {
       ctx.stroke(grid);
       ctx.setLineDash([]);
     }
-    for (const oven of ovensIn(b, hall.ovens)) if (oven.state !== 'down') drawOvenArrow(ctx, at, oven.k, oven.side, zoom, scale);
+    // Nobody works at bunks: only the one being placed shows where they get in.
+    if (b.kind !== 'barracks') for (const oven of ovensIn(b, hall.ovens)) if (oven.state !== 'down') drawOvenArrow(ctx, at, oven.k, oven.side, zoom, scale);
     const ghost = shown.ghost;
     if (!ghost) return;
     ctx.globalAlpha = 0.85;

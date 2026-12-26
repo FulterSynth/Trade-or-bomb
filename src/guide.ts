@@ -34,7 +34,7 @@ import {
   WHEAT,
 } from './items';
 import { FOOD_JOY, FOOD_KINDS, FULL_JOY, HEALTH_JOY, HOME_JOY } from './mood';
-import { OVEN_STONES } from './ovens';
+import { BEDS_A_BUNK, OVEN_STONES } from './ovens';
 import { MAX_STOREYS } from './storeys';
 import { MAX_OFFERS } from './trade';
 import { BROADLEAF, FIR, PALM } from './trees';
@@ -809,6 +809,15 @@ export const TOPICS: readonly Topic[] = [
           p.night([[2.6, 1.4, 2]]);
         }),
         text: 'Тримайте хоча б двох: вони сплять по черзі. Єдиний солдат уночі спить, і варти немає.',
+      },
+      {
+        scene: scene(4.5, (p) => {
+          p.land();
+          p.workshop('barracks', 1.2, 0.4, 2, 2, {}, [{ k: 0, side: 2, state: 'built' }, { k: 1, side: 2, state: 'built' }]);
+          p.people([{ x: 1.49, y: 0.86, job: ARMY, zs: 2 }, { x: 1.91, y: 0.86, job: ARMY, zs: 2 }, { x: 3.8, y: 2, job: ARMY }], false);
+        }),
+        text: `Поставте в казармі койки: клітинка й ${OVEN_STONES} колоди на ${BEDS_A_BUNK} солдатів. Там вони живуть, а домівки лишаються іншим.`,
+        press: [say('Казарма'), say('Будувати'), say('Койки')],
       },
       {
         scene: scene(6, (p) => {

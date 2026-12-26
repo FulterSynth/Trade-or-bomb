@@ -1,6 +1,6 @@
 import { BED_HOUR, clockText, DAY, HOUR, hourAt, RISE_HOUR, upUntil } from './daytime';
 import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type PersonNote, pointsText, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
-import { bakingOvens, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
+import { bakingOvens, BEDS_A_BUNK, fittedOfWood, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
 import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
 import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
@@ -16,7 +16,7 @@ import type { Marker } from './overlay';
 import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene, TradeSign } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
-import { type Alarm, drivesOff, garrisons, withArmy } from './army';
+import { type Alarm, bedsIn, bunked, commanded, drivesOff, garrisons, withArmy } from './army';
 import { entryText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, STOLEN } from './events';
 import { ARMY, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
@@ -533,6 +533,8 @@ const MILLSTONES_ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M12 6.8V4.8M12 19.2v-2M6.8 12h-2M19.2 12h-2M8.3 8.3L6.9 6.9M17.1 17.1l-1.4-1.4M8.3 15.7l-1.4 1.4M17.1 6.9l-1.4 1.4"/></svg>';
 const THRESHER_ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><circle cx="10" cy="12" r="4"/><path d="M10 8v8M6 12h8M17.5 9.5v5"/></svg>';
+const BUNK_ICON =
+  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5.5v13M3 15.5h18M21 18.5v-5a3 3 0 0 0-3-3h-8v5"/><circle cx="6.5" cy="11.5" r="1.8"/></svg>';
 const HAMMER_ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 9.5L5 18a1.8 1.8 0 0 0 2.6 2.6l8.4-8.6" /><path d="M11 6.5l3-3 6.5 6.5-3 3z" /></svg>';
 /** Why an oven cannot stand where it is being placed. */
@@ -554,15 +556,22 @@ const MILLSTONES_PROBLEMS: Record<OvenProblem, string> = {
   baker: 'Тут має стояти мірошник інших жорен: оберіть іншу клітинку або поверніть жорна.',
   door: 'Так жорна закриють прохід від входу: оберіть іншу клітинку або поверніть жорна.',
 };
-/** What an oven is called where it is built: in a mill it is millstones (a plural), in a farm a thresher. */
+const BUNK_PROBLEMS: Record<OvenProblem, string> = {
+  taken: 'Тут уже стоять койки.',
+  front: 'До койок не підійти: поверніть їх.',
+  baker: 'Тут підхід до інших койок: оберіть іншу клітинку.',
+  door: 'Так койки закриють прохід від входу: оберіть іншу клітинку або поверніть їх.',
+};
+/** What an oven is called where it is built: in a mill it is millstones (a plural), in a farm a thresher, in barracks bunks (a plural too). */
 const FITTINGS = {
   bakery: { title: 'Піч', acc: 'піч', at: 'пекарні', who: 'пекар', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Біля неї пече один пекар.', icon: OVEN_ICON, color: AREA_COLORS.bakery!, problems: OVEN_PROBLEMS },
   mill: { title: 'Жорна', acc: 'жорна', at: 'млина', who: 'мірошник', stands: 'стоятимуть', it: 'вони', waits: 'чекають', shuts: 'загородять', ready: 'Готові', does: 'Мелють снопи й зерно на борошно. Біля них працює один мірошник.', icon: MILLSTONES_ICON, color: AREA_COLORS.mill!, problems: MILLSTONES_PROBLEMS },
   farm: { title: 'Молотарка', acc: 'молотарку', at: 'ферми', who: 'робітник', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Сніп дає мішок зерна і в’язку соломи. Біля неї працює один робітник.', icon: THRESHER_ICON, color: PASTURE_COLOR, problems: THRESHER_PROBLEMS },
+  barracks: { title: 'Койки', acc: 'койки', at: 'казарми', who: 'солдат', stands: 'стоятимуть', it: 'вони', waits: 'чекають', shuts: 'загородять', ready: 'Готові', does: `Домівка для ${BEDS_A_BUNK} солдатів: тут вони живуть і сплять.`, icon: BUNK_ICON, color: AREA_COLORS.barracks!, problems: BUNK_PROBLEMS },
 };
-const fittingOf = (b: Pick<Building, 'kind'>) => FITTINGS[b.kind === 'farm' || b.kind === 'mill' ? b.kind : 'bakery'];
+const fittingOf = (b: Pick<Building, 'kind'>) => FITTINGS[b.kind === 'farm' || b.kind === 'mill' || b.kind === 'barracks' ? b.kind : 'bakery'];
 /** What each is built of, as costText takes it. */
-const fittingCost = (b: Pick<Building, 'kind'>): [number, number][] => [[b.kind === 'farm' ? WOOD : ANY_STONE, OVEN_STONES]];
+const fittingCost = (b: Pick<Building, 'kind'>): [number, number][] => [[fittedOfWood(b.kind) ? WOOD : ANY_STONE, OVEN_STONES]];
 /** Why pasture or a feeder cannot be where the player drew it, or be taken from there. */
 const PASTURE_PROBLEMS: Record<PastureProblem, string> = {
   apart: 'Пасовище має бути суцільним.\nВедіть його від стіни ферми або від того, що вже є.',
@@ -3290,7 +3299,8 @@ export class GameUi {
       if (this.rotateButton.innerHTML !== this.rotateIcon) this.rotateButton.innerHTML = this.rotateIcon;
       this.rotateButton.classList.remove('door-button');
       this.rotateButton.hidden = false;
-      this.rotateButton.title = `Повернути ${fittingOf(this.ovenBakery()?.b ?? { kind: 'bakery' }).acc} (робоча сторона: ${DOOR_SIDES[this.ovenSide]})`;
+      const placed = this.ovenBakery()?.b ?? { kind: 'bakery' as const };
+      this.rotateButton.title = `Повернути ${fittingOf(placed).acc} (${placed.kind === 'barracks' ? 'підхід' : 'робоча сторона'}: ${DOOR_SIDES[this.ovenSide]})`;
       this.rotateButton.setAttribute('aria-label', this.rotateButton.title);
       this.placeButton.hidden = false;
       this.placeButton.disabled = this.ovenAt < 0 || this.ovenTrouble() !== null;
@@ -3708,7 +3718,7 @@ export class GameUi {
     return floorsIn(b, this.game.storesOf(hall)?.ovens);
   }
 
-  /** «Піч» in the bakery's «Будувати», «Жорна» in a mill's, «Молотарка» in a farm's: placed on the map, with a tap on a cell of it. */
+  /** «Піч» in the bakery's «Будувати», «Жорна» in a mill's, «Молотарка» in a farm's, «Койки» in barracks': placed on the map, with a tap on a cell of it. */
   private startOven(hall: Hall, b: Building): void {
     this.closePlace();
     this.setZoneMode(OVEN_MODE);
@@ -3763,7 +3773,7 @@ export class GameUi {
     const at = this.zoneMode === 0 ? this.workplaceShown(selected) : null;
     const hall = at && this.game.halls.get(at.key);
     const b = hall ? this.buildingOf(hall, at.anchor) : null;
-    return hall && b && (needsOven(b.kind) || (b.kind === 'farm' && !!this.game.storesOf(hall)?.ovens?.get(b.anchor))) && !b.planned ? { hall: hall.key, anchor: b.anchor } : null;
+    return hall && b && (needsOven(b.kind) || ((b.kind === 'farm' || b.kind === 'barracks') && !!this.game.storesOf(hall)?.ovens?.get(b.anchor))) && !b.planned ? { hall: hall.key, anchor: b.anchor } : null;
   }
 
   /** Why the oven being placed cannot stand as it is; null when it can. */
@@ -3933,7 +3943,7 @@ export class GameUi {
     ];
   }
 
-  /** «Будувати» in a working building's window: what can be built in it, and what is there already: ovens in a bakery; millstones in a mill; pasture, feeders and threshers in a farm. */
+  /** «Будувати» in a working building's window: what can be built in it, and what is there already: ovens in a bakery; millstones in a mill; pasture, feeders and threshers in a farm; bunks in barracks. */
   private buildRows(hall: Hall, b: Building, town: Town | null): string[] {
     const back = '<div class="place-actions store-actions"><button type="button" class="button secondary place-action" data-act="build-back">Назад</button></div>';
     if (!fittingIn(b.kind)) {
@@ -3943,7 +3953,8 @@ export class GameUi {
     const room = roomForOven(b, ovens, this.floorsOf(hall, b));
     const what = fittingOf(b);
     const farm = b.kind === 'farm';
-    const mill = b.kind === 'mill';
+    const barracks = b.kind === 'barracks';
+    const many = b.kind === 'mill' || barracks;
     const ready = this.game.ovensReady;
     const note = !ready
       ? 'Сервер гри ще не оновлено.'
@@ -3951,7 +3962,9 @@ export class GameUi {
         ? `Займає клітинку. Коштує ${costText(fittingCost(b))}. ${what.does}`
         : farm
           ? 'Місця всередині немає: молотарці потрібна своя клітинка й вільна поруч для робітника.'
-          : mill
+          : barracks
+            ? 'Місця більше немає: до кожних койок має бути вільний підхід від входу.'
+          : many
             ? 'Місця більше немає: кожним жорнам потрібна вільна клітинка для мірошника.'
             : 'Місця більше немає: кожній печі потрібна вільна клітинка для пекаря.';
     const rows = [
@@ -3967,15 +3980,15 @@ export class GameUi {
         o.state === 'built'
           ? what.ready
           : o.state === 'down'
-            ? share ? `Розбирають: ${share}%` : `${mill ? 'Чекають' : 'Чекає'}, поки будівельники розберуть`
+            ? share ? `Розбирають: ${share}%` : `${many ? 'Чекають' : 'Чекає'}, поки будівельники розберуть`
             : share
-              ? `${mill ? 'Будуються' : 'Будується'}: ${share}%`
+              ? `${many ? 'Будуються' : 'Будується'}: ${share}%`
               : (at?.brought ?? 0) >= OVEN_STONES
-                ? `${mill ? 'Чекають' : 'Чекає'} на будівельників`
-                : `${farm ? 'Колод' : 'Каменю'}: ${at?.brought ?? 0} з ${OVEN_STONES}`;
+                ? `${many ? 'Чекають' : 'Чекає'} на будівельників`
+                : `${fittedOfWood(b.kind) ? 'Колод' : 'Каменю'}: ${at?.brought ?? 0} з ${OVEN_STONES}`;
       const label = o.state === 'plan' ? 'Скасувати' : o.state === 'built' ? 'Розібрати' : 'Залишити';
       rows.push(
-        `<div class="place-row oven-row"><div class="place-text"><strong>${what.title} ${n + 1} <span class="oven-side" title="Робоча сторона: ${DOOR_SIDES[o.side]}">${DOOR_ARROWS[o.side]}</span></strong><span>${state}</span></div>` +
+        `<div class="place-row oven-row"><div class="place-text"><strong>${what.title} ${n + 1} <span class="oven-side" title="${barracks ? 'Підхід' : 'Робоча сторона'}: ${DOOR_SIDES[o.side]}">${DOOR_ARROWS[o.side]}</span></strong><span>${state}</span></div>` +
           `<button type="button" class="button secondary" data-act="oven-${o.k}"${ready ? '' : ' disabled'}>${label}</button></div>`,
       );
     });
@@ -4813,7 +4826,7 @@ export class GameUi {
             : progress > 0
               ? `Будується: ${Math.floor(progress * 100)}%`
               : 'Чекає на будівельників';
-      const after = b.kind === 'barracks' ? 'Потім наберіть у ній військо.' : `Потім ${shop === 'bakery' ? 'поставте піч і робітників' : shop === 'mill' ? 'поставте жорна і робітників' : shop === 'mine' ? 'поставте робітників' : 'поставте робітників і позначте, де їм працювати'}.`;
+      const after = b.kind === 'barracks' ? 'Потім наберіть у ній військо й поставте койки.' : `Потім ${shop === 'bakery' ? 'поставте піч і робітників' : shop === 'mill' ? 'поставте жорна і робітників' : shop === 'mine' ? 'поставте робітників' : 'поставте робітників і позначте, де їм працювати'}.`;
       rows.push(
         `<div class="place-row"><div class="place-text"><strong>${state}</strong><span>${mine ? `Роботи на ${BUILD_CELL * b.w * b.h} с. ${after}` : ''}</span></div></div>`,
         ...this.materialRows(town, stuff),
@@ -4832,7 +4845,7 @@ export class GameUi {
     } else if (mine && shown.build) {
       rows.push(...this.buildRows(hall, b, town));
     } else if (b.kind === 'barracks') {
-      rows.push(...this.barracksRows(hall, b, mine));
+      rows.push(...this.barracksRows(hall, b, mine, town));
     } else {
       rows.push(...this.workRows(hall, b, town, mine, grid));
     }
@@ -5393,7 +5406,7 @@ export class GameUi {
   }
 
   /** Barracks: a round cell for each soldier, "+" in the empty ones (one more is always there), filled by those with no job. */
-  private barracksRows(hall: Hall, b: Building, mine: boolean): string[] {
+  private barracksRows(hall: Hall, b: Building, mine: boolean, town: Town | null): string[] {
     const want = this.wantedAt(hall, b);
     // The barracks fill up in their order while there are grown-ups for them.
     let left = allJobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[ARMY];
@@ -5427,7 +5440,14 @@ export class GameUi {
       '<div class="place-row slots-row"><div class="place-text"><div class="slots-top"><div><strong>Військо</strong>' +
         `<div class="slots" role="group" aria-label="Солдати">${slots}</div></div>${corner}</div>${turns ? `<span>${turns}</span>` : ''}${note ? `<span>${note}</span>` : ''}</div></div>`,
     ];
-    if (mine) rows.push(...this.buttonRows([], [actButton('door', 'Вхід'), ...(this.game.windowsReady ? [actButton('windows', 'Вікна')] : []), ...this.razeButton(hall, b)]));
+    const beds = bakingOvens(this.ovensOf(hall, b)).length * BEDS_A_BUNK;
+    if (beds || mine) {
+      rows.push(
+        `<div class="place-row"><span class="job-icon" style="--job:${AREA_COLORS.barracks}" aria-hidden="true">${BUNK_ICON}</span><div class="place-text"><strong>${beds ? `Койки: зайнято ${town?.residents(b.anchor).living ?? 0} з ${beds}` : 'Койок немає'}</strong>` +
+          `<span>${beds ? 'Солдати живуть і сплять тут.' : 'Солдати живуть у домівках або в ратуші.'}</span></div></div>`,
+      );
+    }
+    if (mine) rows.push(...this.buttonRows([actButton('build', 'Будувати', 'primary')], [actButton('door', 'Вхід'), ...(this.game.windowsReady ? [actButton('windows', 'Вікна')] : []), ...this.razeButton(hall, b)]));
     return rows;
   }
 
@@ -5549,7 +5569,7 @@ export class GameUi {
     const back = new Map<number, number>();
     for (let floor = floors; floor >= 1; floor--) for (const kind of givesBack(b, looks, floor)) if (kind) back.set(kind, (back.get(kind) ?? 0) + 1);
     const ovens = this.ovensOf(hall, b).filter((o) => o.state !== 'plan').length;
-    const fitted = b.kind === 'farm' ? LOG : STONE;
+    const fitted = fittedOfWood(b.kind) ? LOG : STONE;
     // A log for each cell of a farm's pasture too, and for each feeder.
     const pasture = b.kind === 'farm' ? this.pastureCells(hall, b).reduce((n, c) => n + (c.planned ? 0 : PASTURE_LOGS) + (c.feeder ? PASTURE_LOGS : 0), 0) : 0;
     if (ovens || pasture) back.set(fitted, (back.get(fitted) ?? 0) + ovens * OVEN_STONES + pasture);
@@ -6437,9 +6457,11 @@ export class GameUi {
     } else if (this.zoneMode === OVEN_MODE) {
       const trouble = this.ovenTrouble();
       warning = trouble !== null;
-      const what = fittingOf(this.ovenBakery()?.b ?? { kind: 'bakery' });
+      const placed = this.ovenBakery()?.b ?? { kind: 'bakery' as const };
+      const what = fittingOf(placed);
       if (this.ovenAt < 0) text = `${what.title}: натисніть на клітинку ${what.at}, де ${what.it} ${what.stands}.`;
       else if (trouble) text = what.problems[trouble];
+      else if (placed.kind === 'barracks') text = `${what.title}: натисніть «Поставити» або оберіть іншу клітинку.\nЗелена стрілка показує, звідки до них підходять (${DOOR_SIDES[this.ovenSide]}). Кнопка поруч повертає ${what.acc}.`;
       else text = `${what.title}: натисніть «Поставити» або оберіть іншу клітинку.\nЗелена стрілка показує робочу сторону (${DOOR_SIDES[this.ovenSide]}), там стоятиме ${what.who}. Кнопка поруч повертає ${what.acc}.`;
     } else if (this.zoneMode === PASTURE_MODE) {
       text = 'Пасовище: проведіть по клітинках ферми або по вільній землі біля її стіни.\nМожна одразу там і там. Де вони стикаються, стіна відкриється. Почніть на пасовищі, щоб прибрати.';
@@ -6637,7 +6659,7 @@ export class GameUi {
     fillHtml(byId('hall-facts'), facts.map(([name, n, bad]) => `<span class="store-good hall-fact${bad ? ' alert' : ''}"><span class="store-good-name">${name}</span><b>${n}</b></span>`).join(''));
     const rules: [string, string][] = [
       ['Робота', mine ? 'Нову роботу люди беруть у ратуші: прийдуть і вийдуть уже з нею.' : 'Розподіляти людей може лише господар.'],
-      ['Домівки', 'На людину потрібна одна клітинка. Спершу люди зводять великі домівки 2×2, а менші там, де велика не стає. Хто не має домівки, живе в ратуші.'],
+      ['Домівки', 'На людину потрібна одна клітинка, а солдатам вистачить койок у казармі. Спершу люди зводять великі домівки 2×2, а менші там, де велика не стає. Хто не має домівки, живе в ратуші.'],
       ...(hungers
         ? [
             ['Їжа', `Кожен їсть раз на ${FULL / 3600} год. Без їжі біла обводка людини стає пунктирною, а здоров'я спадає від ${HEALTH} до 0 за ${STARVE / 3600} год: на нулі людина помирає. Ситі одужують: ${HEAL} здоров'я за годину, у домівці ${HEAL_HOME}.`] as [string, string],
@@ -6890,7 +6912,7 @@ export class GameUi {
     const lot = this.lotOf(hall);
     const { total, points } = moodOf({ home, fed, wound }, lot, now);
     const lines: PersonNote['lines'] = [
-      { points: points.home, text: home ? 'має домівку' : 'без домівки' },
+      { points: points.home, text: town.bunks(id) ? 'живе в казармі' : home ? 'має домівку' : 'без домівки' },
       { points: points.full, text: points.full ? 'не голодує' : 'хоче їсти' },
       { points: points.health, text: `здоров'я ${shownHealth(healthAt(fed, wound, now))} зі ${HEALTH}` },
       { points: points.food, text: `різна їжа: ${lot.kinds} з ${FOOD_KINDS}` },
@@ -7022,10 +7044,19 @@ export class GameUi {
     return this.sim.peek(hall.key)?.folkOn ?? (this.game.folkOf(hall) !== undefined && crowdSize() === null);
   }
 
-  /** How many of a country's `total` people have a home: a cell of a home each, the rest live in the town hall. */
+  /** How many of a country's `total` people have a home: a cell of a home each, or a bed in barracks for a soldier; the rest live in the town hall. */
   private housedIn(hall: Hall, total: number): number {
     const room = layoutOf(this.game.zonesOf(hall)).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) * storeysOf(this.game.storesOf(hall)?.storeys, b.anchor).built : 0), 0);
-    return Math.min(total, room);
+    return Math.min(total, room + this.bunkedIn(hall));
+  }
+
+  /** How many of a country's soldiers live in barracks (see army.ts). */
+  private bunkedIn(hall: Hall): number {
+    const layout = layoutOf(this.game.zonesOf(hall));
+    const marks = this.game.gatherOf(hall);
+    const doomed = marks && ((i: number) => marks[i] === UNBUILD);
+    const beds = bedsIn(layout, this.game.storesOf(hall)?.ovens, doomed);
+    return beds.size ? bunked(beds, allJobCounts(this.peopleOf(hall).adults, this.jobsOf(hall)), this.garrisonsOf(hall), commanded(layout, this.game.plansOf(hall)?.plans, doomed)) : 0;
   }
 
   /** The banner while a working building's work zone is being marked: how to, and what lies in it. */

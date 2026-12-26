@@ -1,5 +1,5 @@
 import { planHomes } from './homes';
-import { floorsIn, OVEN_STONES, ovensIn } from './ovens';
+import { fittedOfWood, floorsIn, OVEN_STONES, ovensIn } from './ovens';
 import { markedPasture, PASTURE_LOGS, pastureNext } from './pasture';
 import { storeysOf } from './storeys';
 import { ANY_STONE, LOG, STONE, WOOD, WOODS } from './items';
@@ -197,7 +197,7 @@ export const isDoomed = (b: Building, doomed: ((i: number) => boolean) | null) =
 
 /**
  * The work on a hall's ground: planned farms and sawmills to build; homes
- * for whoever has none among `people`, on open residential plots (`plot`),
+ * for whoever has none among `people` (soldiers living in barracks left out), on open residential plots (`plot`),
  * those already under way (`going`) kept while they are still needed;
  * fields of built farms to till or to sow; planned road to lay, a builder a
  * cell (whatever grows or lies on it cleared off first); and warehouse
@@ -252,21 +252,21 @@ export function planSites(
         site.gives.push(0);
         site.after?.push(0);
       }
-      if (built || logs) site.extra = [...new Array(b.kind === 'farm' ? 0 : built * OVEN_STONES).fill(STONE), ...new Array(logs + (b.kind === 'farm' ? built * OVEN_STONES : 0)).fill(LOG)];
+      if (built || logs) site.extra = [...new Array(fittedOfWood(b.kind) ? 0 : built * OVEN_STONES).fill(STONE), ...new Array(logs + (fittedOfWood(b.kind) ? built * OVEN_STONES : 0)).fill(LOG)];
       continue;
     }
-    // Ovens to build in a bakery (millstones in a mill, threshers in a farm), or to take apart: a builder at each, in front of it.
+    // Ovens to build in a bakery (millstones in a mill, threshers in a farm, bunks in barracks), or to take apart: a builder at each, in front of it.
     for (const o of ovensIn(b, ovens)) {
       if (o.state === 'built') continue;
       add(o.state === 'plan' ? 'oven' : 'unoven', b.cells[o.k], 1, 1, o.state === 'plan' ? BUILD_CELL : UNBUILD_CELL, 1);
       const site = out[out.length - 1];
       site.shop = b.anchor;
       site.keepThings = true;
-      // An oven and millstones are of stone, a farm's thresher of logs.
+      // An oven and millstones are of stone, a farm's thresher and bunks of logs.
       if (o.state === 'plan') {
-        site.need = [b.kind === 'farm' ? WOOD : ANY_STONE];
+        site.need = [fittedOfWood(b.kind) ? WOOD : ANY_STONE];
         site.each = OVEN_STONES;
-      } else site.extra = new Array(OVEN_STONES).fill(b.kind === 'farm' ? LOG : STONE);
+      } else site.extra = new Array(OVEN_STONES).fill(fittedOfWood(b.kind) ? LOG : STONE);
     }
     // A farm's pasture inside it, cell by cell, and the feeders there.
     for (const f of floorsIn(b, ovens)) {

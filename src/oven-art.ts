@@ -1,5 +1,5 @@
 import { drawItems, PILE_SIZE } from './art';
-import { type Bakery, type Fitting, frontCell, type Oven, ovenBox } from './ovens';
+import { type Bakery, bedBox, BEDS_A_BUNK, type Fitting, frontCell, type Oven, ovenBox } from './ovens';
 
 // Ovens as the map draws them, seen from above inside a bakery with its roof
 // off: a block of stone with a round vault, its mouth on the working side.
@@ -8,7 +8,8 @@ import { type Bakery, type Fitting, frontCell, type Oven, ovenBox } from './oven
 // at, and the green arrow out of the working side. A farm's threshers stand
 // the same way: boxes of boards with a drum turning in them, fed and emptied
 // on their working side. So do a mill's millstones: a runner stone turning on
-// a wider bedstone, the flour coming down a spout on the working side.
+// a wider bedstone, the flour coming down a spout on the working side. Bunks in
+// barracks are beds of boards side by side, their pillows at the back.
 
 /** An oven to draw: its bakery's north-west corner in device pixels, and how far builders are with it (0–1) and the stones they brought (their kinds), when it is to be built or taken apart. */
 export interface OvenSpot {
@@ -64,7 +65,7 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
       block.arc(st.x, st.y, st.r, 0, Math.PI * 2);
     } else block.roundRect(x, y, w, h, round);
     if (oven.state === 'plan') {
-      const plan = s.what === 'thresher' ? THRESHER_PLAN : PLAN;
+      const plan = s.what === 'thresher' || s.what === 'bunk' ? THRESHER_PLAN : PLAN;
       ctx.fillStyle = plan.faint;
       ctx.fill(block);
       if (s.progress > 0) {
@@ -86,6 +87,7 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
       continue;
     }
     if (s.what === 'thresher') drawThresher(ctx, s, oven, u);
+    else if (s.what === 'bunk') drawBunk(ctx, s, oven, u);
     else if (s.what === 'millstones') drawMillstones(ctx, s, oven, u);
     else {
       // Its south edge in shadow, the block, and the vault over it.
@@ -186,6 +188,39 @@ function drawThresher(ctx: CanvasRenderingContext2D, s: OvenSpot, oven: Oven, u:
   ctx.fillStyle = '#4a2f1a';
   if (dx) ctx.fillRect(dx > 0 ? m.x - deep : m.x, m.y - half, deep, 2 * half);
   else ctx.fillRect(m.x - half, dy > 0 ? m.y - deep : m.y, 2 * half, deep);
+}
+
+/** Bunks: a frame of boards for each bed, its mattress, a pillow at the head and a blanket in the army's red over the foot. */
+function drawBunk(ctx: CanvasRenderingContext2D, s: OvenSpot, oven: Oven, u: number): void {
+  const [dx, dy] = DIR[oven.side];
+  const rim = 0.035 * u;
+  for (let n = 0; n < BEDS_A_BUNK; n++) {
+    const [bx, by, bw, bh] = bedBox(s.bakery, oven.k, oven.side, n);
+    const [x, y, w, h] = [s.x + bx * u, s.y + by * u, bw * u, bh * u];
+    const box = (px: number, py: number, pw: number, ph: number, r: number, color: string) => {
+      ctx.beginPath();
+      ctx.roundRect(px, py, pw, ph, r);
+      ctx.fillStyle = color;
+      ctx.fill();
+    };
+    box(x, y + 0.04 * u, w, h, 0.04 * u, '#6a4526');
+    box(x, y, w, h, 0.04 * u, '#c0925a');
+    ctx.lineWidth = Math.max(1, 0.022 * u);
+    ctx.strokeStyle = '#6a4526';
+    ctx.stroke();
+    const [mx, my, mw, mh] = [x + rim, y + rim, w - 2 * rim, h - 2 * rim];
+    box(mx, my, mw, mh, 0.025 * u, '#efe6d2');
+    /** The part of the mattress from `from` to `to` (0 the head, 1 the foot), `aside` in from its long edges. */
+    const part = (from: number, to: number, aside: number, r: number, color: string) => {
+      const along = dx ? mw : mh;
+      const start = (dx || dy) > 0 ? from * along : (1 - to) * along;
+      if (dx) box(mx + start, my + aside, (to - from) * along, mh - 2 * aside, r, color);
+      else box(mx + aside, my + start, mw - 2 * aside, (to - from) * along, r, color);
+    };
+    part(0.42, 1, 0, 0.025 * u, '#96303a');
+    part(0.42, 0.52, 0, 0.012 * u, '#c9606a');
+    part(0.06, 0.32, 0.03 * u, 0.03 * u, '#ffffff');
+  }
 }
 
 /** The middle of a mill's bedstone and how wide it is, in device pixels. */
