@@ -206,6 +206,22 @@ export function sideFor(b: Bakery, ovens: readonly Oven[], k: number, side: numb
   return -1;
 }
 
+/** How many cells in from its door's wall a cell of a building is. */
+function fromDoor(b: Bakery, k: number): number {
+  const [c, r] = [k % b.w, Math.floor(k / b.w)];
+  return [r, b.w - 1 - c, b.h - 1 - r, c][b.door ?? 2];
+}
+
+/** Where one more oven goes when nobody says where: the furthest from the door that will do, facing it if it can; null when there is no place. */
+export function placeForOven(b: Bakery, ovens: readonly Oven[], floors: readonly Floor[] = []): { k: number; side: number } | null {
+  const far = Array.from({ length: b.w * b.h }, (_, k) => k).sort((x, y) => fromDoor(b, y) - fromDoor(b, x));
+  for (const k of far) {
+    const side = sideFor(b, ovens, k, b.door ?? 2, floors);
+    if (side >= 0) return { k, side };
+  }
+  return null;
+}
+
 /** Whether one more oven has a place in a bakery. */
 export function roomForOven(b: Bakery, ovens: readonly Oven[], floors: readonly Floor[] = []): boolean {
   for (let k = 0; k < b.w * b.h; k++) if (sideFor(b, ovens, k, 0, floors) >= 0) return true;

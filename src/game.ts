@@ -1,6 +1,8 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
 import { SURVEY_DONE, SURVEY_PLANNED } from './underground';
-import { decodeFloors, decodeOvens, encodeOvens, fitted, fittingIn, type Floor, type Oven, readOvens } from './ovens';
+import { decodeFloors, decodeOvens, encodeOvens, fitted, fittingIn, type Floor, type Oven, ovenProblem, readOvens } from './ovens';
+import { bedChange, type Order } from './orders';
+import { placeDoors } from './buildings';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { bedMade, noBeds, storeyAdded, storeyOff } from './beds';
 import { increment, limitToLast, orderByKey, query, type Unsubscribe, onValue, push, ref, remove, runTransaction, serverTimestamp, set, update } from 'firebase/database';
@@ -945,7 +947,10 @@ export class Game {
     if (this.ovensReady) for (const [anchor, text] of after.beds ?? []) changes[`stores/${hall.uid}/${hall.key}/v/a${anchor}`] = text;
     // And the ovens they built in bakeries, or took apart, one by one: the player may have changed the rest meanwhile.
     const ovens = after.ovens ?? [];
-    if (ovens.length) void (async () => {
+    const orders = after.orders ?? [];
+    if (ovens.length || orders.some((o) => o.kind === 'oven')) void (async () => {
+      // Those their leaders ordered first, or there would be none to build.
+      await this.placeOrders(hall, orders.filter((o) => o.kind === 'oven'));
       for (const { anchor, k, built, material } of ovens) await this.ovenBuilt(hall, anchor, k, built, material);
     })().catch((error) => console.error(error));
     // Mines that were flooded or pumped dry, and the ground surveyed.
@@ -956,7 +961,7 @@ export class Game {
     if (this.clockReady) changes[`clock/${hall.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
     update(ref(db), changes).catch((error) => console.error(error));
-    if (after.changed.zones && this.zonesReady) this.saveZoneEdits(hall, after).catch((error) => console.error(error));
+    if (after.changed.zones && this.zonesReady) this.saveZoneEdits(hall, after).then(() => this.tieBeds(hall, orders)).catch((error) => console.error(error));
   }
 
   /**
@@ -971,7 +976,11 @@ export class Game {
       await set(ref(db, `zones/${hall.uid}/${hall.key}`), encodeZones(after.zones));
       return;
     }
-    if (!edits.length) return;
+    if (edits.length) await this.editZones(hall, edits);
+  }
+
+  /** Changes cells of a hall's zones, each only where it still is what it was. */
+  private async editZones(hall: Hall, edits: readonly { index: number; from: number; to: number }[]): Promise<void> {
     const done = await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
       const chars = (typeof text === 'string' && text.length === ZONE_CELLS ? text : encodeZones(new Uint8Array(ZONE_CELLS))).split('');
       let changed = false;
@@ -1263,6 +1272,40 @@ export class Game {
       const next = make(ovens, floors);
       return next ? encodeOvens(next.ovens ?? ovens, cells, next.floors ?? floors) : undefined;
     });
+  }
+
+  /**
+   * Marks the ovens and beds the leaders of one of the player's countries
+   * ordered (see orders.ts), each only while its place is as they found it:
+   * what the player or the builders did there meanwhile stands.
+   */
+  async placeOrders(hall: Hall, orders: readonly Order[]): Promise<void> {
+    if (!this.runs(hall) || !this.ordersReady) return;
+    const buildings = layoutOf(this.zonesOf(hall)).buildings;
+    placeDoors(buildings, this.storesOf(hall)?.doors);
+    for (const o of orders) {
+      if (o.kind !== 'oven') continue;
+      const b = buildings.find((x) => x.anchor === o.anchor);
+      if (b) await this.changeOvens(hall, b, (ovens, floors) => (ovenProblem(b, ovens, o.k, o.side, floors) ? null : { ovens: [...ovens, { k: o.k, side: o.side, state: 'plan' }] }));
+    }
+    const edits = orders.flatMap((o) => (o.kind === 'beds' ? o.cells.map((index) => ({ index, ...bedChange(o.sow) })) : []));
+    if (!edits.length) return;
+    await this.editZones(hall, edits);
+    await this.tieBeds(hall, orders);
+  }
+
+  /** Ties the beds just ordered to their farms, where they were laid. */
+  private async tieBeds(hall: Hall, orders: readonly Order[]): Promise<void> {
+    if (!this.fieldsReady) return;
+    const zones = this.zonesOf(hall);
+    const ties: Record<string, number> = {};
+    for (const o of orders) if (o.kind === 'beds' && !o.sow) for (const i of o.cells) if (zones && isField(zones[i])) ties[`stores/${hall.uid}/${hall.key}/f/a${i}`] = o.farm + 1;
+    if (Object.keys(ties).length) await update(ref(db), ties);
+  }
+
+  /** Whether the server keeps all it takes for leaders to order ovens and beds. */
+  get ordersReady(): boolean {
+    return this.ovensReady && this.fieldsReady && this.zonesReady && this.plansReady;
   }
 
   private async changeFitted(hall: Hall, anchor: number, make: (text: string | null) => string | null | undefined): Promise<void> {

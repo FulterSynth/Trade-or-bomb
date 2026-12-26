@@ -1,7 +1,7 @@
 import { BED_HOUR, clockText, DAY, HOUR, hourAt, RISE_HOUR, upUntil } from './daytime';
 import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type PersonNote, pointsText, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
 import { BED_THINGS, bedCount, bedThings } from './beds';
-import { bakingOvens, fittedLeaves, fittedOf, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
+import { bakingOvens, fittedLeaves, fittedOf, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, placeForOven, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
 import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
 import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
@@ -42,7 +42,8 @@ import {
 } from './people';
 import type { OfflineReport } from './offline';
 import { type Ask, type Asker, type Good, isGlut, signOf, SPARE, type Trouble } from './market';
-import { ALONE, chainOf, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf } from './plans';
+import type { Order } from './orders';
+import { ALONE, chainOf, leaderSets, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf, sparedFrom } from './plans';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, sellerStep, settled, type TownDeal, tradeWay } from './trade';
 import { runOfflineAsync } from './offline-runner';
 import { paintAnimal } from './animal-art';
@@ -596,6 +597,12 @@ const ASKERS: Record<Exclude<Asker, number>, string> = { people: 'Люди', sto
 const BOSS_ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="12" cy="7" r="4"/><path d="M4 21c0-5 3-8 5.6-8L12 16l2.4-3C17 13 20 16 20 21z"/></svg>';
 
+/** What is said as the player puts a boss in charge of a building. */
+const BOSS_PUT = 'Начальником стає найстарший робітник.\nВін працює далі, ставить ліміти за попитом, кличе вільних людей і сам замовляє грядки, печі й жорна, коли бракує їжі.';
+
+/** Whether the player set any limits in a plan (what is switched off aside). */
+const hasNumbers = (plan: Plan | undefined): boolean => [...(plan?.max.values() ?? [])].some((n) => n > 0);
+
 /** What a working building's window says when all it can make is switched off. */
 const PLAN_ALL_OFF = 'Тут усе вимкнено, тому нічого не виробляють.';
 
@@ -1079,6 +1086,14 @@ export class GameUi {
         // The stones it took up (or gave back) were handed over just before: stored first, so nothing is built for free.
         this.game.flushItems();
         if (hall) this.game.ovenBuilt(hall, anchor, k, built, material).catch((error) => console.error(error));
+      },
+      order: (key, orders) => {
+        const hall = hallOf(key);
+        if (!hall) return;
+        this.game.placeOrders(hall, orders).then(
+          () => this.orderedNote(hall, orders),
+          (error) => console.error(error),
+        );
       },
       mined: (key, anchor, state, drowned) => {
         const hall = hallOf(key);
@@ -2357,6 +2372,7 @@ export class GameUi {
       meals: this.game.mealsOf(hall),
       herds: this.game.herdsOf(hall) ?? null,
       plans: this.game.plansOf(hall) ?? null,
+      orders: this.game.ordersReady,
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),
@@ -3573,6 +3589,7 @@ export class GameUi {
     this.game.saveFields(hall, after, ties).then(
       () => {
         const b = this.buildingOf(hall, farm);
+        if (drag.erase && b) this.spare(hall, b);
         if (drag.erase || !b || this.wantedAt(hall, b) > 0) return;
         this.toast(`Додайте на ферму робітника, і він ${sow ? 'засіє' : 'обробить'} поле.`, false, 5000);
       },
@@ -3733,27 +3750,14 @@ export class GameUi {
     this.ovenOf = { key: hall.key, anchor: b.anchor };
     this.ovenAt = -1;
     this.updateMaterials();
-    this.ovenSide = b.door ?? 2;
-    // Where there is a place for it, to look at first: the furthest from the door that will do.
-    const ovens = this.ovensOf(hall, b);
-    const far = Array.from({ length: b.w * b.h }, (_, k) => k).sort((x, y) => this.fromDoor(b, y) - this.fromDoor(b, x));
-    for (const k of far) {
-      const side = sideFor(b, ovens, k, this.ovenSide, this.floorsOf(hall, b));
-      if (side < 0) continue;
-      this.ovenAt = k;
-      this.ovenSide = side;
-      break;
-    }
+    // Where there is a place for it, to look at first.
+    const spot = placeForOven(b, this.ovensOf(hall, b), this.floorsOf(hall, b));
+    this.ovenSide = spot?.side ?? b.door ?? 2;
+    if (spot) this.ovenAt = spot.k;
     this.updateFarmTools();
     this.updateBanner();
     this.view.flyTo(hall.col + b.dc + b.w / 2 - 0.5, hall.row + b.dr + b.h / 2 - 0.5, Math.max(this.view.zoom(), 40), 500);
     this.view.refresh();
-  }
-
-  /** How many cells in from its door's wall a cell of a building is. */
-  private fromDoor(b: Building, k: number): number {
-    const [c, r] = [k % b.w, Math.floor(k / b.w)];
-    return [r, b.w - 1 - c, b.h - 1 - r, c][b.door ?? 2];
   }
 
   /** The bakery an oven is being placed in, or the farm being fitted out. */
@@ -3835,17 +3839,34 @@ export class GameUi {
 
   /** An oven's button in the list: one not built yet is called off, a built one is to be taken apart, or kept after all. */
   private toggleOven(hall: Hall, b: Building, k: number): void {
+    let off = false;
     this.game
       .changeOvens(hall, b, (ovens) => {
         const oven = ovens.find((o) => o.k === k);
+        off = !!oven && oven.state !== 'down';
         if (!oven) return null;
         if (oven.state === 'plan') return { ovens: ovens.filter((o) => o !== oven) };
         return { ovens: ovens.map((o) => (o === oven ? { ...o, state: o.state === 'built' ? 'down' : 'built' } : o)) };
       })
       .then(
-        () => this.showPlace(),
+        () => {
+          if (off) this.spare(hall, b);
+          this.showPlace();
+        },
         (error) => this.ovenFailed(error),
       );
+  }
+
+  /** Tells the player what the bosses or the steward just had marked for the builders (see orders.ts). */
+  private orderedNote(hall: Hall, orders: readonly Order[]): void {
+    if (hall.uid !== this.game.user?.uid) return;
+    const town = this.sim.peek(hall.key);
+    const beds = orders.reduce((n, o) => n + (o.kind === 'beds' && !o.sow ? o.cells.length : 0), 0);
+    const fitted = orders.flatMap((o) => (o.kind === 'oven' ? [this.buildingOf(hall, o.anchor)?.kind === 'mill' ? 'жорна' : 'піч'] : []));
+    if (!beds && !fitted.length) return;
+    const first = orders.find((o) => o.kind === 'oven' || !o.sow)!;
+    const who = town?.bossAt(first.kind === 'oven' ? first.anchor : first.farm)?.steward === false ? 'Начальник' : 'Керівник';
+    this.toast(`${who} замовив ${[...fitted, ...(beds ? [`${beds} ${wordFor(beds, 'грядку', 'грядки', 'грядок')}`] : [])].join(', ')}.\nЩоб їжі вистачило на всіх.`, false, 5000);
   }
 
   // Pasture
@@ -4345,21 +4366,23 @@ export class GameUi {
     const kinds = this.planKinds(hall, b, town, grid);
     if (!kinds.length || (!mine && !plan?.max.size)) return '';
     const boss = mine ? town?.bossAt(b.anchor) : null;
-    // The plan is the boss's alone: no numbers of the player's own to set.
-    const alone = plan?.boss === ALONE;
-    const week = plan?.week ?? false;
+    // The limits are the leader's: no numbers of the player's own to set, and it is for the day.
+    const alone = mine && this.ledLimits(hall, b, town);
+    const week = !alone && (plan?.week ?? false);
+    const who = mine ? this.limitsRow(hall, b, town) : '';
     const name = `План на ${week ? 'тиждень' : 'день'}`;
     if (!this.workFolds.plan) {
       // Folded away: only how what has a number goes.
       const brief = kinds.flatMap((kind) => {
-        const max = plan?.max.get(kind);
+        const set = plan?.max.get(kind);
+        const max = alone && set ? undefined : set;
         const goal = boss?.goals.get(kind) ?? 0;
         if (max === undefined && !goal) return [];
         const made = this.madeHere(hall, b, town, kind, max !== undefined && !goal && week);
         const text = max === 0 ? 'вимкнено' : `${made} з ${goal || max}`;
         return [`<span class="plan-brief" style="--job:${ITEM_LOOKS[kind].color}" title="${ITEM_TITLES[kind]}"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>${text}</span>`];
       });
-      return `<button type="button" class="head-fold" data-act="fold-plan" aria-expanded="false"><span class="head-name">${name}</span>${brief.join('')}${FOLD_ICON}</button>`;
+      return `${who}<button type="button" class="head-fold" data-act="fold-plan" aria-expanded="false"><span class="head-name">${name}</span>${brief.join('')}${FOLD_ICON}</button>`;
     }
     const minutes = Math.ceil(leftOfPeriod(hall.col, this.game.now() / 1000, week) / 60);
     const left = `${minutes >= 60 ? `${Math.floor(minutes / 60)} год ` : ''}${minutes % 60} хв`;
@@ -4372,7 +4395,7 @@ export class GameUi {
       const today = this.madeHere(hall, b, town, kind, false);
       const met = boss ? today >= goal : max !== undefined && made >= max;
       const amount = alone
-        ? ''
+        ? `<b class="plan-max led${boss?.steward ? ' steward' : ''}" title="Стільки ${boss?.steward ? 'керівник' : 'начальник'} поставив на сьогодні">${goal}</b>`
         : mine
         ? `<button type="button" class="button secondary plan-step" data-act="plan-minus-${kind}"${max === undefined ? ' disabled' : ''} aria-label="${thing}: менше">−</button>` +
           `<input class="plan-max" data-plan="${kind}" type="text" inputmode="numeric" maxlength="4" autocomplete="off" value="${max ?? ''}" placeholder="∞" title="Порожньо: без обмеження. 0: не виробляти" aria-label="${thing}: найбільше за ${week ? 'тиждень' : 'день'}" />` +
@@ -4380,7 +4403,7 @@ export class GameUi {
         : `<b class="plan-max">${max ?? '∞'}</b>`;
       const icon = `<span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span>`;
       const off = max === 0;
-      const name = `<span class="plan-name">${thing}${boss && goal && max !== 0 ? `<small title="Стільки ${boss.steward ? 'керівник' : 'начальник'} поставив на сьогодні">${boss.steward ? 'керівник' : 'начальник'}: ${goal}</small>` : ''}</span>`;
+      const name = `<span class="plan-name">${thing}${boss && goal && max !== 0 && !alone ? `<small title="Стільки ${boss.steward ? 'керівник' : 'начальник'} поставив на сьогодні">${boss.steward ? 'керівник' : 'начальник'}: ${goal}</small>` : ''}</span>`;
       const lead = mine
         ? `<button type="button" class="plan-switch" role="switch" data-act="plan-switch-${kind}" aria-checked="${!off}" aria-label="${thing}: виробляти" title="${off ? 'Натисніть, щоб виробляти' : 'Натисніть, щоб не виробляти'}">${icon}</button>`
         : icon;
@@ -4392,16 +4415,14 @@ export class GameUi {
         (max && !alone ? this.chainRows(hall, town, kind, max, made, week) : '')
       );
     });
-    // With a boss: what the player's own numbers are to them.
-    const way =
-      mine && plan?.boss
-        ? `<button type="button" class="boss-way" data-act="boss-way" title="Натисніть, щоб змінити">${alone ? 'План ставить лише начальник' : 'Ваше число в плані є межею'}<span aria-hidden="true">⇄</span></button>`
-        : '';
+    // Until the player typed a number, a leader goes on as they see fit.
+    const none = mine && !alone && boss && !hasNumbers(plan) ? `<span class="limits-none">Впишіть число. Де його немає, вирішує ${boss.steward ? 'керівник' : 'начальник'}.</span>` : '';
     return (
-      `<div class="plan-head">${mine ? `<button type="button" class="plan-period" data-act="plan-period" title="${title}">${name}<span aria-hidden="true">⇄</span></button>` : `<span class="plan-period">${name}</span>`}` +
+      who +
+      `<div class="plan-head">${mine && !alone ? `<button type="button" class="plan-period" data-act="plan-period" title="${title}">${name}<span aria-hidden="true">⇄</span></button>` : `<span class="plan-period">${name}</span>`}` +
       `<button type="button" class="head-fold" data-act="fold-plan" aria-expanded="true" aria-label="План: скрити"><span class="plan-left">ще ${left}</span>${FOLD_ICON}</button></div>` +
       rows.join('') +
-      way
+      none
     );
   }
 
@@ -4423,17 +4444,71 @@ export class GameUi {
 
   private bossAction(hall: Hall, b: Building, act: string): void {
     const old = this.game.plansOf(hall)?.plans.get(b.anchor);
-    const { boss, ...plan } = old ?? { week: false, max: new Map<number, number>() };
-    this.storePlan(hall, b, act === 'boss-off' ? plan : { ...plan, boss: act === 'boss-put' || boss === ALONE ? LIMITED : ALONE });
+    const { boss, aside, ...plan } = old ?? { week: false, max: new Map<number, number>() };
+    // Whoever leads the building after, numbers that waited go on waiting.
+    const waits = boss === ALONE || !!aside;
+    if (act === 'boss-off') this.storePlan(hall, b, { ...plan, ...(waits && hasNumbers(old) ? { aside: true } : {}) });
+    else this.storePlan(hall, b, { ...plan, boss: waits ? ALONE : LIMITED });
     this.slideUntil = 0;
     this.showPlace();
+  }
+
+  /** The building whose player asked to set its limits: they have not typed any yet. */
+  private limitsAsked = '';
+
+  /** Whether the limits of a building are its leader's (its boss, or the town hall's steward), or the player's own. */
+  private ledLimits(hall: Hall, b: Building, town: Town | null): boolean {
+    const plan = this.game.plansOf(hall)?.plans.get(b.anchor);
+    return !!(plan?.boss || town?.bossAt(b.anchor)) && leaderSets(plan) && this.limitsAsked !== `${hall.key}:${b.anchor}`;
+  }
+
+  /** Who sets the limits of a working building, always in sight: its leader or the player, whoever it is filled in; a tap on the other hands them over. */
+  private limitsRow(hall: Hall, b: Building, town: Town | null): string {
+    const led = this.ledLimits(hall, b, town);
+    const steward = !!town?.bossAt(b.anchor)?.steward;
+    const pick = (act: string, look: string, icon: string, name: string, on: boolean, title: string) =>
+      `<button type="button" class="limits-who${look}" data-act="${act}" aria-pressed="${on}" title="${title}">${icon}<span>${name}</span></button>`;
+    return (
+      '<div class="limits" role="group" aria-label="Хто ставить ліміти"><span class="limits-name">Хто ставить ліміти</span><div class="limits-pick">' +
+      pick('limits-led', steward ? ' steward' : ' boss', steward ? CROWN_ICON : BOSS_ICON, steward ? 'Керівник' : 'Начальник', led, steward ? 'Керівник сам вирішує, скільки робити' : 'Начальник сам вирішує, скільки робити') +
+      pick('limits-own', '', SLOT_PERSON, 'Ви', !led, 'Більше за ваші числа не зроблять') +
+      '</div></div>'
+    );
+  }
+
+  /** A tap on who is to set a building's limits. With nobody to lead it, one is put in charge. */
+  private limitsAction(hall: Hall, b: Building, act: string): void {
+    const old = this.game.plansOf(hall)?.plans.get(b.anchor);
+    const { boss, aside, ...plan } = old ?? { week: false, max: new Map<number, number>() };
+    if (act === 'limits-own') {
+      this.limitsAsked = `${hall.key}:${b.anchor}`;
+      // To type them in.
+      this.workFolds.plan = true;
+      keep(WORK_FOLDS_KEY, JSON.stringify(this.workFolds));
+      if (boss === ALONE || aside) this.storePlan(hall, b, { ...plan, ...(boss ? { boss: LIMITED } : {}) });
+    } else {
+      this.limitsAsked = '';
+      const steward = !!this.sim.peek(hall.key)?.bossAt(b.anchor)?.steward;
+      if (!boss && !steward) this.toast(BOSS_PUT, false, 6000);
+      if (!steward) this.storePlan(hall, b, { ...plan, boss: ALONE });
+      else if (hasNumbers(old)) this.storePlan(hall, b, { ...plan, aside: true });
+    }
+    this.slideUntil = 0;
+    this.showPlace();
+  }
+
+  /** The player took off beds, an oven or the like: whoever leads the building does not order them anew for a while. */
+  private spare(hall: Hall, b: Building): void {
+    const old = this.game.plansOf(hall)?.plans.get(b.anchor);
+    if (!this.game.plansReady || !this.sim.peek(hall.key)?.bossAt(b.anchor)) return;
+    this.storePlan(hall, b, { ...(old ?? { week: false, max: new Map() }), spared: sparedFrom(dayAt(hall.col, this.game.now() / 1000)) });
   }
 
   /** What to say of a working building that made all it is to for now; '' while there is more to make. */
   private planDone(hall: Hall, b: Building, town: Town | null, grid: ZoneGrid): string {
     const plan = this.game.plansOf(hall)?.plans.get(b.anchor);
     // With a boss the row about them says how it stands.
-    if (!plan?.max.size || plan.boss) return '';
+    if (!plan?.max.size || plan.boss || (plan.aside && town?.bossAt(b.anchor))) return '';
     for (const kind of this.planKinds(hall, b, town, grid)) {
       const max = plan.max.get(kind);
       if (max === undefined) return '';
@@ -4449,7 +4524,7 @@ export class GameUi {
     const old = this.game.plansOf(hall)?.plans.get(b.anchor);
     const max = new Map(old?.max);
     const week = change(max, old?.week ?? false) ?? old?.week ?? false;
-    const plan: Plan = { week, max, ...(old?.boss ? { boss: old.boss } : {}) };
+    const plan: Plan = { ...old, week, max };
     this.storePlan(hall, b, plan);
   }
 
@@ -4752,6 +4827,7 @@ export class GameUi {
 
   private openPlace(hall: Hall, anchor: number, res = false): void {
     this.setZoneMode(0);
+    if (this.placeShown?.anchor !== anchor) this.limitsAsked = '';
     this.placeShown = { key: hall.key, anchor, res };
     this.showPlace();
     this.openModal(this.placeModal);
@@ -5408,6 +5484,7 @@ export class GameUi {
       slots += cell('empty', '', 'slot-more', `Ячейка ${k + 1}: порожня${mine ? ', натисніть, щоб поставити робітника' : ''}`, SLOT_PLUS);
     const notes: string[] = [];
     if (want === 0 && !hired) notes.push(mine ? `Вільних робітників: ${free}.` : 'Робітників немає.');
+    else if (away && town?.hunger.famine) notes.push(`Їжі обмаль, тож ${away} з ${want} поки ${away === 1 ? 'працює' : 'працюють'} на їжу. Потім ${away === 1 ? 'повернеться' : 'повернуться'}.`);
     else if (away && working + away >= want) notes.push(`Тут зараз немає роботи, тож ${away} з ${want} поки ${away === 1 ? 'допомагає' : 'допомагають'} іншій будівлі.`);
     else if (working < want)
       notes.push(spare >= 0 || !mine ? `Працює ${working} з ${want}. Робітник іде.` : `Працює ${working} з ${want}. Вільних робітників не вистачає: дайте людям роботу «Робітники» в ратуші.`);
@@ -5521,8 +5598,7 @@ export class GameUi {
 
   /** Grown-ups with no job, those the bosses took on left out. */
   private idlers(hall: Hall): number {
-    const hired = (this.sim.peek(hall.key)?.bossed ?? []).reduce((n, k) => n + k, 0);
-    return Math.max(0, jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[UNEMPLOYED] - hired);
+    return Math.max(0, jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[UNEMPLOYED] + (this.sim.peek(hall.key)?.bossed[UNEMPLOYED] ?? 0));
   }
 
   /** The built working buildings tied to warehouse `id`, with anchor and display name. */
@@ -5735,10 +5811,14 @@ export class GameUi {
 
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
-    if (act === 'boss-put' || act === 'boss-off' || act === 'boss-way') {
+    if (act === 'boss-put' || act === 'boss-off') {
       if (act === 'boss-put' && b.kind === 'barracks') this.toast('Командиром стає найстарший солдат.\nВін сам набирає безробітних: двох, щоб мінялися на варті, і по солдату на кожного злодія.', false, 6000);
-      else if (act === 'boss-put') this.toast('Начальником стає найстарший робітник.\nВін працює далі, а ще ставить план за попитом і наймає безробітних та робітників, яким нічого робити.', false, 6000);
+      else if (act === 'boss-put') this.toast(BOSS_PUT, false, 6000);
       this.bossAction(hall, b, act);
+      return;
+    }
+    if (act === 'limits-led' || act === 'limits-own') {
+      this.limitsAction(hall, b, act);
       return;
     }
     if (act.startsWith('plan-')) {
@@ -6694,10 +6774,13 @@ export class GameUi {
     byId('hall-pop-word').textContent = peopleWord(total);
     this.showWounded(hall);
     const hungers = this.hungerOn(hall);
+    // Whom the steward took from other work, as there is hardly anything to eat.
+    const moved = this.sim.peek(hall.key)?.hunger.moved ?? 0;
     const facts: [string, string | number, boolean?][] = [
       ['З домівкою', `${housed} з ${total}`, housed < total],
       ...(people.children ? [['Дітей', people.children] as [string, number]] : []),
       ...(people.old ? [['Старих', people.old] as [string, number]] : []),
+      ...(mine && moved ? [['Переведено на їжу', moved] as [string, number]] : []),
       ...(hungers && people.hungry ? [['Голодують', people.hungry, true] as [string, number, boolean]] : []),
     ];
     fillHtml(byId('hall-facts'), facts.map(([name, n, bad]) => `<span class="store-good hall-fact${bad ? ' alert' : ''}"><span class="store-good-name">${name}</span><b>${n}</b></span>`).join(''));
@@ -6726,11 +6809,11 @@ export class GameUi {
     const counts = allJobCounts(adults, jobs);
     const freeAdults = Math.max(0, adults - steward - counts[ARMY]);
     const bossed = this.sim.peek(hall.key)?.bossed ?? [];
-    const taken = bossed.reduce((n, k) => n + k, 0);
     this.hallJobs.forEach(({ job, input, meter, value }) => {
       // Those the bosses and the steward took on are at their new jobs, no more without one.
-      const own = job === UNEMPLOYED ? Math.max(0, counts[job] - taken) : counts[job];
-      value.textContent = bossed[job] ? `${own}+${bossed[job]}` : String(own);
+      const own = job === UNEMPLOYED ? Math.max(0, counts[job] + (bossed[job] ?? 0)) : counts[job];
+      const more = job === UNEMPLOYED ? 0 : (bossed[job] ?? 0);
+      value.textContent = more ? `${own}${more > 0 ? '+' : '−'}${Math.abs(more)}` : String(own);
       // Share of the adults the sliders hand out (the steward and the soldiers are not among them), same as the slider's max.
       // The soldiers' bar is as the slider in the barracks, where they are taken on: from none to everyone with no job.
       const most = job === ARMY ? counts[ARMY] + counts[UNEMPLOYED] : freeAdults;
@@ -7179,7 +7262,7 @@ export class GameUi {
         over--;
       }
       jobs.steward = 1;
-      this.toast('Керівник тепер працює в ратуші.\nВін стежить за попитом у всьому місті, ставить плани будівлям і дає роботу безробітним. Ваших людей не чіпає.', false, 6000);
+      this.toast('Керівник тепер працює в ратуші.\nВін стежить за попитом у всьому місті, ставить плани будівлям і дає роботу безробітним. Коли їжі обмаль, переводить на неї людей з іншої роботи, а потім повертає.', false, 6000);
     }
     this.pendingJobs = jobs;
     this.showHall(hall);
@@ -7248,7 +7331,7 @@ export class GameUi {
       rows.push(
         '<div class="place-row">' +
           '<span class="job-icon" style="--job:#7b4fc9" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l1.5-9 4.5 4 2-6 2 6 4.5-4L20 17z"/><path d="M5 20h14"/></svg></span>' +
-          `<div class="place-text"><strong>Керівник у ратуші</strong><span>${report.stewardHired ? `Давав роботу безробітним: до ${report.stewardHired} водночас.` : 'Безробітних не було, тож нових людей він не наймав.'}</span></div></div>`,
+          `<div class="place-text"><strong>Керівник у ратуші</strong><span>${report.stewardHired ? `Давав роботу безробітним: до ${report.stewardHired} водночас.` : report.movedToFood ? '' : 'Безробітних не було, тож нових людей він не наймав.'}${report.movedToFood ? ` Через нестачу їжі переводив на неї людей з іншої роботи: до ${report.movedToFood}.` : ''}</span></div></div>`,
       );
     }
 
@@ -7265,6 +7348,8 @@ export class GameUi {
     }
 
     const build: string[] = [];
+    if (report.bedsOrdered) build.push(`<span class="away-pill good">Начальники замовили грядок: ${report.bedsOrdered}</span>`);
+    if (report.ovensOrdered) build.push(`<span class="away-pill good">Начальники замовили печей і жорен: ${report.ovensOrdered}</span>`);
     if (report.homesBuilt) build.push(`<span class="away-pill good">Домівок: ${report.homesBuilt}</span>`);
     if (report.workplacesBuilt) build.push(`<span class="away-pill good">Робочих будівель: ${report.workplacesBuilt}</span>`);
     if (report.roadsBuilt) build.push(`<span class="away-pill">Клітинок дороги: ${report.roadsBuilt}</span>`);

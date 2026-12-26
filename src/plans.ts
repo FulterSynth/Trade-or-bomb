@@ -33,10 +33,19 @@ export interface Plan {
   max: ReadonlyMap<number, number>;
   /** Whether it has a boss, who sets how much is made by the demand (see market.ts): never over `max` (LIMITED), or by themselves, whatever `max` says but for what is switched off (ALONE). Left out for none. */
   boss?: BossWay;
+  /** Without a boss of its own: the numbers wait while the town hall's steward leads it, who sets how much is made (but for what is switched off). */
+  aside?: true;
+  /** The day (its last four digits) the player took off beds, an oven or the like here: until the day after its end leaders order none (see orders.ts). */
+  spared?: number;
 }
 
 /** What says in a stored plan that the building has a boss: no kind of thing has this number (see items.ts), and the server takes it as it takes theirs. */
 const BOSS_MARK = 99;
+/** With that mark, that there is no boss, but the numbers wait (see Plan.aside). */
+const ASIDE = 3;
+/** Likewise, what says that leaders are to order nothing for now, with the day that was said. */
+const SPARED_MARK = 98;
+const DAYS_KEPT = 10000;
 
 /** What each working building (by its north-west cell) made of each kind of thing: on day `day`, and in the week of that day so far. */
 export interface Tally {
@@ -106,9 +115,16 @@ export function planLeft(plan: Plan | undefined, t: Tally, day: number, anchor: 
   return max === undefined ? Infinity : Math.max(0, max - madeBy(t, day, anchor, kind, plan!.week));
 }
 
-/** How many more things of `kind` the player lets a building make, with its boss or without: a boss whose plan is their own is held by nothing but what is switched off. */
-export const allowed = (plan: Plan | undefined, t: Tally, day: number, anchor: number, kind: number): number =>
-  plan?.boss === ALONE ? (plan.max.get(kind) === 0 ? 0 : Infinity) : planLeft(plan, t, day, anchor, kind);
+/** How many more things of `kind` the player lets a building make, with its boss or the steward (`steward`), or without: a leader whose plan is their own is held by nothing but what is switched off. */
+export const allowed = (plan: Plan | undefined, t: Tally, day: number, anchor: number, kind: number, steward = false): number =>
+  plan?.boss === ALONE || (steward && plan?.aside) ? (plan.max.get(kind) === 0 ? 0 : Infinity) : planLeft(plan, t, day, anchor, kind);
+
+/** Whether the limits of a building that somebody leads are the leader's: the player set none, or had them wait. */
+export const leaderSets = (plan: Plan | undefined): boolean => !plan || plan.boss === ALONE || !!plan.aside || ![...plan.max.values()].some((n) => n > 0);
+
+/** The mark that leaders are to order nothing for a building for now, made on `day`; and whether it holds on a day. */
+export const sparedFrom = (day: number): number => ((day % DAYS_KEPT) + DAYS_KEPT) % DAYS_KEPT;
+export const sparedOn = (plan: Plan | undefined, day: number): boolean => plan?.spared !== undefined && sparedFrom(day - plan.spared) <= 1;
 
 /** What a building of a kind can make whatever is round it; a farm's depends on its beds and what is built in it, a mine's on what lies under it (see GameUi.planKinds). */
 export function productsOf(kind: Building['kind']): readonly number[] {
@@ -120,22 +136,26 @@ export function productsOf(kind: Building['kind']): readonly number[] {
   return kind === 'farm' ? [GRAIN, MEAT] : [];
 }
 
-/** A plan in the database's form (plans/<uid>/<hall key>/s/a<cell>): 'd' or 'w', then '.<kind>-<most>' for each thing, and '.99-1' or '.99-2' with a boss; null for one that says nothing. */
+/** A plan in the database's form (plans/<uid>/<hall key>/s/a<cell>): 'd' or 'w', then '.<kind>-<most>' for each thing, and '.99-1' or '.99-2' with a boss, '.99-3' for numbers that wait, '.98-<day>' for one spared; null for one that says nothing. */
 export function encodePlanOf(plan: Plan): string | null {
-  if (!plan.week && !plan.max.size && !plan.boss) return null;
-  return (plan.week ? 'w' : 'd') + [...plan.max].map(([kind, n]) => `.${kind}-${n}`).join('') + (plan.boss ? `.${BOSS_MARK}-${plan.boss}` : '');
+  if (!plan.week && !plan.max.size && !plan.boss && !plan.aside && plan.spared === undefined) return null;
+  return (plan.week ? 'w' : 'd') + [...plan.max].map(([kind, n]) => `.${kind}-${n}`).join('') + (plan.boss ? `.${BOSS_MARK}-${plan.boss}` : plan.aside ? `.${BOSS_MARK}-${ASIDE}` : '') + (plan.spared !== undefined ? `.${SPARED_MARK}-${plan.spared}` : '');
 }
 
 export function decodePlanOf(text: unknown): Plan | null {
   if (typeof text !== 'string' || !/^[dw](\.\d{1,2}-\d{1,4})*$/.test(text)) return null;
   const max = new Map<number, number>();
   let boss: BossWay | undefined;
+  let aside = false;
+  let spared: number | undefined;
   for (const part of text.split('.').slice(1)) {
     const [kind, n] = part.split('-').map(Number);
-    if (kind === BOSS_MARK) boss = n === ALONE ? ALONE : LIMITED;
+    if (kind === BOSS_MARK && n === ASIDE) aside = true;
+    else if (kind === BOSS_MARK) boss = n === ALONE ? ALONE : LIMITED;
+    else if (kind === SPARED_MARK) spared = n;
     else max.set(kind, n);
   }
-  return { week: text[0] === 'w', max, ...(boss ? { boss } : {}) };
+  return { week: text[0] === 'w', max, ...(boss ? { boss } : {}), ...(aside ? { aside } : {}), ...(spared !== undefined ? { spared } : {}) };
 }
 
 /** All of a hall's plans, by building. */

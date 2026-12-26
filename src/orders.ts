@@ -1,0 +1,213 @@
+import { meatADay, type Pen } from './animals';
+import { type Crops, PLANTS, POTATO_YIELD, wheatOf } from './crops';
+import { DAY, RISE_HOUR, workLeft } from './daytime';
+import { FULL } from './folk';
+import { FISH, FLOUR, FOODS, GRAIN, MEAT, POTATO, WHEAT } from './items';
+import { type FoodLacks, foodLacks, type Larder, type Task } from './market';
+import { needsOven, type Oven, ovensIn, placeForOven } from './ovens';
+import { type Plan, productsOf, sparedOn } from './plans';
+import { HALL_SIZE, TERRITORY_R2 } from './config';
+import { cellAt } from './routes';
+import { isDoomed } from './sites';
+import { type Building, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_TO_SOW, farmOf, type FieldTies, gapTo, isField, type Layout, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+
+// What the bosses and the steward have built by themselves (see market.ts for
+// what else they do): the ovens, the millstones and the beds a country needs
+// to feed everyone. They only mark them, as the player would; builders and
+// farm workers do the rest, out of what the country has. The first oven and
+// the first millstones are ordered as soon as there is a demand for what they
+// make, more ovens and beds when food runs down and those there are too few
+// to keep everyone fed. Only what somebody leads is touched, nothing its
+// player switched off, and nothing where the player took something off lately
+// (see `spared` in plans.ts).
+//
+// Worked out alike while the country is watched (people.ts) and for the time
+// nobody was there (offline.ts).
+
+/** One thing a leader orders: an oven (or millstones) in a building, or beds of a farm to be tilled, or (`sow`) tilled ones to be sown. */
+export type Order = { kind: 'oven'; anchor: number; k: number; side: number } | { kind: 'beds'; farm: number; cells: number[]; sow: boolean };
+
+/** Days' worth of food in store from which on leaders order nothing: a bed takes most of a day to give anything. */
+const AHEAD = 2;
+/** The most beds still to be tilled, and ovens still to be built, before more are ordered. */
+const MOST_BEDS = 6;
+const MOST_OVENS = 2;
+/** How far from its farm a leader has beds laid, and how near to a working building (what it makes is put down round it). */
+const BEDS_REACH = 8;
+const YARD = 1;
+
+/** What feeds a country, and whom. */
+export interface Estate {
+  zones: ZoneGrid;
+  layout: Layout;
+  ties: FieldTies | null | undefined;
+  ovens: ReadonlyMap<number, string> | null | undefined;
+  doomed: ((i: number) => boolean) | null;
+  crops: Crops;
+  fert?: ArrayLike<number>;
+  /** Those who eat (0: nobody needs food), and whether they sleep at night. */
+  people: number;
+  nights: boolean;
+  /** What there is of each kind of thing, and how many potatoes of that are to be planted. */
+  have: readonly number[];
+  sow: number;
+  /** Fishermen at a pier, and what a farm's pasture holds. */
+  fishers: (b: Building) => number;
+  pen: (b: Building) => Pen | null;
+}
+
+/** What a country can feed its people with (see foodLacks); with `sown`, of its beds only those sown or to be sown. */
+export function larderOf(e: Estate, sown = false): Larder {
+  const count = (kinds: readonly number[]) => kinds.reduce((n, kind) => n + (e.have[kind] ?? 0), 0);
+  const beds: number[] = [];
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    if (!isField(e.zones[i]) || (sown && (e.zones[i] === FIELD || e.zones[i] === FIELD_TILLED)) || farmOf(e.layout, i, e.ties) < 0) continue;
+    // Potatoes to plant again are kept of what a bed gives.
+    const potato = e.zones[i] === FIELD_SOWN ? e.crops.potato[i] : e.crops.next[i];
+    beds.push(potato ? PLANTS * (POTATO_YIELD - 1) : wheatOf(PLANTS, e.fert?.[i] ?? 1));
+  }
+  let ovens = 0;
+  let fishers = 0;
+  let meat = 0;
+  for (const b of e.layout.buildings) {
+    if (isDoomed(b, e.doomed)) continue;
+    if (b.kind === 'bakery') ovens += standing(ovensIn(b, e.ovens)).length;
+    else if (b.kind === 'port' && !b.planned) fishers += e.fishers(b);
+    else if (b.kind === 'farm' && !b.planned) {
+      const pen = e.pen(b);
+      if (pen) meat += meatADay(pen);
+    }
+  }
+  return {
+    people: e.people,
+    meals: DAY / FULL,
+    work: workLeft(RISE_HOUR, e.nights),
+    ready: count(FOODS),
+    raw: Math.max(0, count([FLOUR, GRAIN, WHEAT, FISH, POTATO, MEAT]) - e.sow),
+    beds,
+    ovens,
+    fishers,
+    meat,
+  };
+}
+
+/** The beds and ovens missing to feed everyone. */
+export const lacksOf = (e: Estate): FoodLacks => foodLacks(larderOf(e));
+
+/** The ovens built and to be built, but for those to be taken apart. */
+const standing = (ovens: readonly Oven[]) => ovens.filter((o) => o.state !== 'down');
+
+/** Who leads what, and where there is room. */
+export interface Leaders {
+  led: (anchor: number) => boolean;
+  plan: (anchor: number) => Plan | undefined;
+  day: number;
+  tasks: ReadonlyMap<number, Task>;
+  /** How many trees are to be felled first for a bed on an open cell of the country; -1 where none may be laid. */
+  clear: (i: number) => number;
+  /** Cells to keep free: those in front of doors. */
+  doors: ReadonlySet<number>;
+}
+
+/** What the leaders of a country order now. */
+export function ordersOf(e: Estate, l: Leaders): Order[] {
+  if (!e.people) return [];
+  const out: Order[] = [];
+  const there = e.layout.buildings.filter((b) => !b.planned && !isDoomed(b, e.doomed));
+  const theirs = (b: Building, kinds: readonly number[]) => l.led(b.anchor) && !sparedOn(l.plan(b.anchor), l.day) && kinds.some((kind) => l.plan(b.anchor)?.max.get(kind) !== 0);
+  const larder = larderOf(e);
+  const lacks = foodLacks(larder, AHEAD);
+
+  // Ovens and millstones.
+  const fitted = new Map(there.filter((b) => needsOven(b.kind)).map((b) => [b, ovensIn(b, e.ovens)]));
+  const has = (kind: string) => [...fitted].some(([b, ovens]) => b.kind === kind && standing(ovens).length > 0);
+  const place = (b: Building): boolean => {
+    const ovens = fitted.get(b)!;
+    const at = placeForOven(b, ovens);
+    if (!at) return false;
+    out.push({ kind: 'oven', anchor: b.anchor, ...at });
+    fitted.set(b, [...ovens, { ...at, state: 'plan' }]);
+    return true;
+  };
+  /** One more in the building of a kind that has fewest and has room. */
+  const more = (kind: string, ok: (b: Building) => boolean = () => true): boolean =>
+    [...fitted]
+      .filter(([b]) => b.kind === kind && ok(b) && theirs(b, productsOf(b.kind)))
+      .sort(([a, x], [b, y]) => x.length - y.length || a.anchor - b.anchor)
+      .some(([b]) => place(b));
+  for (const kind of ['bakery', 'mill']) if (!has(kind)) more(kind, (b) => !!l.tasks.get(b.anchor)?.unbuilt);
+  const waiting = [...fitted].reduce((n, [b, ovens]) => n + (b.kind === 'bakery' ? ovens.filter((o) => o.state === 'plan').length : 0), 0);
+  // One just ordered is among those waiting.
+  const ordered = out.filter((o) => o.kind === 'oven' && e.layout.buildings[e.layout.at[o.anchor]]?.kind === 'bakery').length;
+  for (let n = Math.min(lacks.ovens - ordered, MOST_OVENS - waiting); n > 0 && more('bakery'); n--);
+
+  // Beds: of use only where somebody grinds and bakes what grows on them.
+  if (!there.some((b) => b.kind === 'mill') || !there.some((b) => b.kind === 'bakery')) return out;
+  const farms = there.filter((b) => b.kind === 'farm' && theirs(b, [WHEAT]));
+  if (!farms.length) return out;
+  const fields = new Map<number, number[]>(farms.map((b) => [b.anchor, []]));
+  let untilled = 0;
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    if (!isField(e.zones[i])) continue;
+    if (e.zones[i] === FIELD) untilled++;
+    const k = farmOf(e.layout, i, e.ties);
+    if (k >= 0) fields.get(e.layout.buildings[k].anchor)?.push(i);
+  }
+  // Those tilled already are sown first, while the ones sown would not do.
+  let sow = foodLacks({ ...larderOf(e, true), ready: 0, raw: 0 }).beds;
+  for (const b of farms) {
+    const off = (i: number) => l.plan(b.anchor)?.max.get(e.crops.next[i] ? POTATO : WHEAT) === 0;
+    const cells = fields.get(b.anchor)!.filter((i) => e.zones[i] === FIELD_TILLED && !off(i)).slice(0, sow);
+    if (!cells.length) continue;
+    out.push({ kind: 'beds', farm: b.anchor, cells, sow: true });
+    sow -= cells.length;
+  }
+  let left = Math.min(lacks.beds, MOST_BEDS - untilled);
+  // To farms that keep no animals first, then to those with fewest beds.
+  for (const b of [...farms].sort((x, y) => Number(!!e.pen(x)) - Number(!!e.pen(y)) || fields.get(x.anchor)!.length - fields.get(y.anchor)!.length || x.anchor - y.anchor)) {
+    if (left <= 0) break;
+    const cells = bedsFor(e, l, b, fields.get(b.anchor)!, left);
+    if (!cells.length) continue;
+    out.push({ kind: 'beds', farm: b.anchor, cells, sow: false });
+    left -= cells.length;
+  }
+  return out;
+}
+
+/** Up to `n` cells for more beds of a farm: near it, side by side with those it has, on good open land. */
+function bedsFor(e: Estate, l: Leaders, b: Building, beds: readonly number[], n: number): number[] {
+  const works = e.layout.buildings.filter((x) => x.kind !== 'home');
+  const open = new Map<number, number>();
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    if (e.zones[i] !== 0 || e.ties?.has(i) || l.doors.has(i)) continue;
+    // Within the country's land, and off the town hall and what is round it.
+    const [dc, dr] = cellAt(i);
+    if (dc * dc + dr * dr > TERRITORY_R2 || Math.max(Math.abs(dc), Math.abs(dr)) <= (HALL_SIZE - 1) / 2 + YARD) continue;
+    const gap = gapTo(b, i);
+    if (gap > BEDS_REACH) continue;
+    const trees = l.clear(i);
+    if (trees < 0 || works.some((x) => gapTo(x, i) <= YARD)) continue;
+    open.set(i, gap + 2 * trees - (e.fert?.[i] ?? 1));
+  }
+  const mine = new Set(beds);
+  const out: number[] = [];
+  const [cx, cy] = [b.dc + (b.w - 1) / 2, b.dr + (b.h - 1) / 2];
+  while (out.length < n && open.size) {
+    let best = -1;
+    let bestCost = Infinity;
+    for (const [i, cost] of open) {
+      const x = i % ZONE_SIDE;
+      const beside = (x > 0 && mine.has(i - 1)) || (x < ZONE_SIDE - 1 && mine.has(i + 1)) || mine.has(i - ZONE_SIDE) || mine.has(i + ZONE_SIDE);
+      const [dc, dr] = cellAt(i);
+      const all = cost + (beside ? 0 : 2) + 0.05 * Math.hypot(dc - cx, dr - cy);
+      if (all < bestCost) [best, bestCost] = [i, all];
+    }
+    open.delete(best);
+    mine.add(best);
+    out.push(best);
+  }
+  return out;
+}
+
+/** What a cell becomes by an order of beds, and what it has to be for that. */
+export const bedChange = (sow: boolean): { from: number; to: number } => (sow ? { from: FIELD_TILLED, to: FIELD_TO_SOW } : { from: 0, to: FIELD });

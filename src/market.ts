@@ -28,7 +28,12 @@ import type { WorkKind } from './zones';
 // The town hall's steward (керівник) does the same for the whole city: every
 // building with no boss of its own is led by them from the hall, and they take
 // on carriers, builders and gatherers too, when there is work for those (see
-// choresOf). They have only people with no job to give out, as a boss does.
+// choresOf). They have only people with no job to give out, but in a famine:
+// while there is hardly anything to eat, those at other work are sent to grow
+// and bake food too, and go back once there is enough again. Soldiers, bosses,
+// a carrier and a builder are always left.
+//
+// Both also have built what food takes: ovens, millstones, beds (see orders.ts).
 //
 // Nothing of this is stored but who has a boss (in the plan of the building,
 // see plans.ts): it is worked out alike by the people walking about (people.ts)
@@ -107,6 +112,8 @@ export interface Task {
 export interface Market {
   goods: Map<number, Good>;
   tasks: Map<number, Task>;
+  /** For how many days there is food ready to eat (Infinity when nobody needs any). */
+  fed: number;
 }
 
 /** What each dish is baked of. */
@@ -116,6 +123,9 @@ const DISHES: readonly (readonly [dish: number, raw: number])[] = [
   [BAKED_POTATO, POTATO],
   [BAKED_MEAT, MEAT],
 ];
+/** With food ready for less of a day than this there is a famine, until there is enough for FAMINE_OVER of one. */
+export const FAMINE = 0.5;
+export const FAMINE_OVER = 1;
 /** Days of food kept ready to eat, and days' worth kept of what it is made of. */
 const FOOD_KEPT = 1;
 const RAW_KEPT = 0.5;
@@ -300,7 +310,7 @@ export function marketOf(m: MarketInput): Market {
     const free = !s.led && s.slots > 0 && s.makes.some((kind) => s.allows(kind) > 0 && (rawOf(kind).length ? rawOf(kind).some((k) => have(k) > 0) : s.ripe?.(kind) !== false));
     task.busy = task.hands > 0 || !!s.tends || free;
   }
-  return { goods, tasks };
+  return { goods, tasks, fed: daily > 0 ? ready / daily : Infinity };
 }
 
 const makersOfWood = (shops: readonly Shop[]) => shops.some((s) => s.kind === 'sawmill' && s.makes.some(isWood));
@@ -387,13 +397,13 @@ export interface FoodLacks {
 
 /**
  * How many beds and ovens are missing for everyone to be fed day after day,
- * once less than a day's food is left (a country living on what it has in
+ * once less than a day's food (or as many as `days`) is left (a country living on what it has in
  * store has time). A bed is cut about once a day: what is sown on it takes
  * most of that to ripen. Whatever people eat comes out of an oven.
  */
-export function foodLacks(l: Larder): FoodLacks {
+export function foodLacks(l: Larder, days = 1): FoodLacks {
   const daily = l.people * l.meals;
-  const short = (made: number, there: number, each: number): number => (there < daily && made < daily ? Math.ceil((daily - made) / each - 1e-9) : 0);
+  const short = (made: number, there: number, each: number): number => (there < daily * days && made < daily ? Math.ceil((daily - made) / each - 1e-9) : 0);
   const grown = l.beds.reduce((n, k) => n + k, 0);
   const each = l.beds.length ? grown / l.beds.length : PLANTS;
   const baked = l.work / BAKE_BREAD;
@@ -424,6 +434,8 @@ export type Idle = Map<number, number>;
 export const CARRY = -1;
 export const BUILD = -2;
 export const GATHER = -3;
+/** Since when there is a famine, kept among those with nothing to do (`Idle`). */
+const HUNGER = -5;
 
 /** How many people the city has work for as carriers, builders and gatherers, those the player put there among them. */
 export interface Chores {
@@ -461,6 +473,9 @@ export interface Crew {
   missing: Map<number, number>;
   /** How many of the workers the player put there each building's lent to others now, and how many of those with no building (SPARE). */
   lent: Map<number, number>;
+  /** Whether there is a famine, and how many the steward took from other work to see to the food. */
+  famine: boolean;
+  moved: number;
 }
 
 /** Workers with no building of their own, among those lent (`Crew.lent`). */
@@ -472,7 +487,7 @@ export const SPARE = -4;
  * they are filled. A boss is one of the workers of the building; where the
  * player put nobody, someone they took on. `hired` and `idle` are kept from one
  * time to the next; `marks` is how many workers with no building have something
- * to gather.
+ * to gather, and `fed` for how many days there is food (see Market).
  */
 export function crewOf(
   jobs: Readonly<JobCounts>,
@@ -483,8 +498,12 @@ export function crewOf(
   chores: Chores | null = null,
   marks = Infinity,
   idle: Idle = new Map(),
+  fed = Infinity,
 ): Crew {
   let [free, carry, build, work] = jobs;
+  if (fed < FAMINE) idle.set(HUNGER, idle.get(HUNGER) ?? t);
+  else if (fed >= FAMINE_OVER) idle.delete(HUNGER);
+  const famine = !!chores && idle.has(HUNGER);
   const wants = new Map<number, number>();
   let spare = work;
   for (const p of posts) {
@@ -525,9 +544,39 @@ export function crewOf(
   let loose = Math.max(0, spare - marks);
   const lend = (from: number) => lent.set(from, (lent.get(from) ?? 0) + 1);
   const bossed = new Set(posts.filter((p) => p.boss).map((p) => p.anchor));
+  const kinds = new Map(posts.map((p) => [p.anchor, p.kind]));
+  /** Whether a building is to do with food. */
+  const feeds = (key: number) => key >= 0 && RANK[kinds.get(key)!] < RANK.sawmill;
+  // Who may leave other work in a famine: workers of sawmills and mines but the last boss, those gathering, builders and carriers but for one (and as many carriers as it takes).
+  const others = famine ? posts.filter((p) => !feeds(p.anchor)) : [];
+  let gathering = famine ? Math.min(spare, marks) : 0;
+  let builders = famine ? build - 1 : 0;
+  let carriers = famine ? carry - Math.max(1, chores!.carry) : 0;
+  let moved = 0;
+  /** Takes somebody off other work: whether there was anybody. */
+  const pull = (): boolean => {
+    const from = others.filter((p) => wants.get(p.anchor)! > (p.boss ? 1 : 0)).sort((a, b) => wants.get(b.anchor)! - wants.get(a.anchor)!)[0];
+    if (from) {
+      lend(from.anchor);
+      wants.set(from.anchor, wants.get(from.anchor)! - 1);
+    } else if (gathering > 0) {
+      gathering--;
+      lend(SPARE);
+    } else if (builders > 0) {
+      builders--;
+      build--;
+      work++;
+    } else if (carriers > 0) {
+      carriers--;
+      carry--;
+      work++;
+    } else return false;
+    moved++;
+    return true;
+  };
   /** Finds somebody for a building (or a chore): whether there was anybody. */
   const take = (key: number): boolean => {
-    const boss = bossed.has(key);
+    const boss = bossed.has(key) || (famine && feeds(key));
     if (boss && loose > 0) {
       loose--;
       lend(SPARE);
@@ -540,8 +589,8 @@ export function crewOf(
       else work++;
       return true;
     }
-    const loan = boss && loans.find((l) => l.n > 0 && l.from !== key);
-    if (!loan) return false;
+    const loan = boss && loans.find((l) => l.n > 0 && l.from !== key && wants.get(l.from)! > 0);
+    if (!loan) return famine && feeds(key) && pull();
     loan.n--;
     lend(loan.from);
     wants.set(loan.from, wants.get(loan.from)! - 1);
@@ -555,9 +604,13 @@ export function crewOf(
     ...(chores ? [...(chores.heaped && !carry ? [] : [CARRY]), BUILD, GATHER] : []),
     ...ranked.filter((p) => wants.get(p.anchor)).map((p) => p.anchor),
   ];
-  for (let more = true; more; ) {
+  // In a famine food comes first, with somebody to carry it and to build what it takes.
+  const first = famine ? turns.filter((key) => feeds(key) || (key === CARRY && !carry) || (key === BUILD && !build)) : [];
+  for (let more = true, food = first.length > 0; more || food; ) {
+    if (!more) food = false;
     more = false;
-    for (const key of turns) {
+    for (const key of food ? first : turns) {
+      if (food && key < 0 && got.get(key)) continue;
       if ((got.get(key) ?? 0) >= hired.get(key)!.n || !take(key)) continue;
       got.set(key, (got.get(key) ?? 0) + 1);
       if (key >= 0) wants.set(key, wants.get(key)! + 1);
@@ -567,5 +620,5 @@ export function crewOf(
   const missing = new Map(ranked.map(({ anchor }) => [anchor, hired.get(anchor)!.n - (got.get(anchor) ?? 0)] as const).filter(([, n]) => n > 0));
   const bosses = new Set(ranked.filter((p) => p.boss && wants.get(p.anchor)! > 0).map((p) => p.anchor));
   const led = chores ? new Set(ranked.map((p) => p.anchor)) : bosses;
-  return { jobs: [free, carry, build, work, jobs[4], jobs[5]], wants, bosses, led, hired: got, missing, lent };
+  return { jobs: [free, carry, build, work, jobs[4], jobs[5]], wants, bosses, led, hired: got, missing, lent, famine, moved };
 }
