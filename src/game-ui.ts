@@ -17,7 +17,7 @@ import type { Marker } from './overlay';
 import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene, TradeSign } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
-import { type Alarm, bedsIn, bunked, commanded, drivesOff, garrisons, withArmy } from './army';
+import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
 import { entryText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, STOLEN } from './events';
 import { ARMY, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
@@ -4872,6 +4872,9 @@ export class GameUi {
       for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
         button.addEventListener('click', () => this.placeAction(hall, b, button.dataset.act ?? ''));
       }
+      const army = body.querySelector<HTMLInputElement>('input[data-army]');
+      army?.addEventListener('input', () => this.armySlide(body, this.wantedAt(hall, b), army));
+      army?.addEventListener('change', () => this.armySet(hall, b, army));
       for (const input of body.querySelectorAll<HTMLInputElement>('input[data-plan]')) {
         input.addEventListener('focus', () => input.select());
         input.addEventListener('change', () => this.planTyped(hall, b, input));
@@ -4890,6 +4893,8 @@ export class GameUi {
   private setPlaceBody(className: string, html: string, bind?: (body: HTMLElement) => void): void {
     if (performance.now() < this.slideUntil) return;
     const body = this.placeBody;
+    // Nor while a slider is held, even still.
+    if (body.querySelector('input[type="range"]:active')) return;
     // Nor while a number is typed into a plan.
     const typing = document.activeElement;
     if (this.placeShown && typing instanceof HTMLInputElement && (typing.dataset.plan || typing.dataset.num) && body.contains(typing)) return;
@@ -5424,7 +5429,7 @@ export class GameUi {
     );
   }
 
-  /** Barracks: a round cell for each soldier, "+" in the empty ones (one more is always there), filled by those with no job. */
+  /** Barracks: a slider for the soldiers, as those of the town hall's jobs, from none to all who have no job; and the commander's cell. */
   private barracksRows(hall: Hall, b: Building, mine: boolean, town: Town | null): string[] {
     const want = this.wantedAt(hall, b);
     // The barracks fill up in their order while there are grown-ups for them.
@@ -5438,26 +5443,25 @@ export class GameUi {
     const commander = this.sim.peek(hall.key)?.commanderAt(b.anchor) ?? null;
     const hired = commander?.hired ?? 0;
     const seated = !!commander && here + hired > 0;
-    const own = seated && here > 0 ? 1 : 0;
-    const others = seated && !own ? hired - 1 : hired;
+    const idle = this.idlers(hall);
+    const force: Force = { want, here, hired, most: mostSoldiers(want, here, hired, idle, this.game.mostStaff) };
     const cell = (state: string, look: string, act: string, says: string, icon: string) =>
       `<button type="button" class="slot ${state}${look}" style="--job:${JOB_COLORS[ARMY]}" data-act="${act}" aria-label="${says}"${mine && act ? '' : ' disabled'}>${icon}</button>`;
-    let slots = '';
-    for (let k = own; k < want; k++) slots += k < here ? cell('filled', '', 'army-less', 'солдат, натисніть, щоб відпустити', SLOT_PERSON) : cell('waiting', '', 'army-less', 'чекає на людину, натисніть, щоб скасувати', SLOT_PERSON);
-    // Those the commander took on, after the player's own: theirs to let go.
-    for (let k = 0; k < others; k++) slots += cell('filled', '', '', 'солдат, якого набрав командир', SLOT_PERSON);
-    for (let k = want; k < Math.min(this.game.mostStaff, Math.max(SLOTS + own, want + 1)); k++) slots += cell('empty', '', 'army-more', 'натисніть, щоб набрати солдата', SLOT_PLUS);
     let corner = '';
     if (mine && this.game.plansReady) {
       const put = this.game.plansOf(hall)?.plans.get(b.anchor)?.boss;
       const says = !put ? 'Командира немає, натисніть, щоб поставити найстаршого солдата' : `${seated ? 'Командир: найстарший солдат' : 'Чекає на командира'}, натисніть, щоб зняти`;
       corner = `<div class="slots-boss"><strong>Командир</strong><div class="slots">${cell(!put ? 'empty' : seated ? 'filled' : 'waiting', ' boss army', put ? 'boss-off' : 'boss-put', says, put ? BOSS_ICON : SLOT_PLUS)}</div></div>`;
     }
-    const note = mine ? `Безробітних: ${this.idlers(hall)}. ${commander ? 'Командир сам набирає їх: двох, щоб мінялися на варті, і по солдату на кожного злодія.' : 'Один солдат відганяє одного злодія.'}` : '';
+    const more = force.most <= want ? 'Зменшіть комусь роботу в ратуші, щоб набрати більше.' : commander ? 'Командир сам набирає їх: двох, щоб мінялися на варті, і по солдату на кожного злодія.' : 'Один солдат відганяє одного злодія.';
+    const note = mine ? `Безробітних: <span data-army="idle">${idle}</span>. ${more}` : '';
     const turns = mine ? this.watchNote(hall) : '';
     const rows = [
-      '<div class="place-row slots-row"><div class="place-text"><div class="slots-top"><div><strong>Військо</strong>' +
-        `<div class="slots" role="group" aria-label="Солдати">${slots}</div></div>${corner}</div>${turns ? `<span>${turns}</span>` : ''}${note ? `<span>${note}</span>` : ''}</div></div>`,
+      `<div class="place-row slots-row" style="--job:${JOB_COLORS[ARMY]}"><div class="place-text"><div class="slots-top"><div class="army-head"><strong>Військо</strong>` +
+        `<output class="job-value" data-army="value">${soldiersText(force, want)}</output></div>${corner}</div>` +
+        `<div class="job-track army-track"><div class="job-meter" data-army="meter" style="--fill:${force.most ? (want / force.most).toFixed(4) : 0}"></div>` +
+        `<input type="range" min="0" max="${force.most}" step="1" value="${want}" data-army="slider" data-here="${here}" data-hired="${hired}" aria-label="Військо" aria-valuetext="${want} з ${force.most}"${mine ? '' : ' disabled'}></div>` +
+        `${turns ? `<span>${turns}</span>` : ''}${note ? `<span>${note}</span>` : ''}</div></div>`,
     ];
     const beds = bakingOvens(this.ovensOf(hall, b)).length;
     if (beds || mine) {
@@ -5470,11 +5474,41 @@ export class GameUi {
     return rows;
   }
 
+  /** The soldiers' slider is dragged: the numbers beside it follow; they are kept once it is let go (armySet). */
+  private armySlide(body: HTMLElement, want: number, input: HTMLInputElement): void {
+    this.slideUntil = performance.now() + 1500;
+    const next = Number(input.value);
+    const force: Force = { want, here: Number(input.dataset.here), hired: Number(input.dataset.hired), most: Number(input.max) };
+    input.setAttribute('aria-valuetext', `${next} з ${force.most}`);
+    const part = (name: string) => body.querySelector<HTMLElement>(`[data-army="${name}"]`);
+    part('meter')?.style.setProperty('--fill', String(force.most ? next / force.most : 0));
+    const value = part('value');
+    if (value) value.textContent = soldiersText(force, next);
+    const idle = part('idle');
+    if (idle) idle.textContent = String(Math.max(0, force.most - next - hiredBeside(force, next)));
+  }
+
+  private armySet(hall: Hall, b: Building, input: HTMLInputElement): void {
+    this.slideUntil = 0;
+    const next = Number(input.value);
+    if (next === this.wantedAt(hall, b)) return;
+    this.game
+      .setStaff(hall, b.anchor, next)
+      .then(() => this.showPlace())
+      .catch((error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг військо. Спробуйте ще раз.', true);
+        this.showPlace();
+      });
+  }
+
   /** How many of a country's soldiers are on watch, and how many sleep; one alone has nobody to relieve them. */
   private watchNote(hall: Hall): string {
     const watch = this.sim.peek(hall.key)?.watch;
     const all = watch ? watch.up + watch.asleep : 0;
-    if (!watch || !all) return '';
+    // Soldiers are on their way to it, or sent away: what is wanted is said by the slider already.
+    const wanted = allJobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[ARMY] + (this.sim.peek(hall.key)?.bossed[ARMY] ?? 0);
+    if (!watch || !all || !wanted || (all === 1 && wanted > 1)) return '';
     if (all === 1) return `Вночі єдиний солдат спить${watch.asleep ? ', варти немає' : ''}. Наберіть другого, щоб мінялися.`;
     return `На варті: ${watch.up}. Сплять: ${watch.asleep}.`;
   }
@@ -5894,16 +5928,6 @@ export class GameUi {
     } else if (act === 'cancel') {
       this.closePlace();
       this.game.saveZones(hall, withoutFarm(grid, b.anchor)).catch(failed);
-    } else if (act === 'army-more' || act === 'army-less') {
-      if (act === 'army-more' && !this.idlers(hall)) {
-        this.toast('Немає безробітних.\nЗменшіть комусь роботу в ратуші, і вони зможуть піти у військо.', true, 5000);
-        return;
-      }
-      const next = Math.max(0, Math.min(this.game.mostStaff, this.wantedAt(hall, b) + (act === 'army-more' ? 1 : -1)));
-      this.game
-        .setStaff(hall, b.anchor, next)
-        .then(() => this.showPlace())
-        .catch(failed);
     } else if (act === 'slot-more' || act === 'slot-less') {
       if (!this.game.staffReady) {
         this.toast('Ячейки поки не зберігаються: сервер гри ще не оновлено.', true);

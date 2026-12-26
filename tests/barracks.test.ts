@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { drivesOff, type Guard, musterOf, restNow } from '../src/army';
+import { drivesOff, type Guard, mostSoldiers, musterOf, restNow, soldiersText } from '../src/army';
 import { KEEP_HIRED } from '../src/market';
 import { LIMITED } from '../src/plans';
 import { CHASED, DRIVEN, entryId, entryText, readEntry, STOLEN } from '../src/events';
@@ -244,5 +244,25 @@ describe('the log', () => {
   it('what is not an entry is left out', () => {
     expect(readEntry('a', { d: 0, u: 'x', k: 1, n: 2, t: 5 })).toMatchObject({ what: 0, n: 2 });
     for (const bad of [null, {}, { d: 7, u: 'x', k: 1, n: 1, t: 5 }, { d: 0, k: 1, t: 5 }]) expect(readEntry('a', bad)).toBeNull();
+  });
+});
+
+describe("the soldiers' slider", () => {
+  it('goes from none to everyone with no job', () => {
+    expect(mostSoldiers(0, 0, 0, 4, 999)).toBe(4);
+    // As far with some of them soldiers already, the commander's too.
+    expect(mostSoldiers(3, 3, 0, 1, 999)).toBe(4);
+    expect(mostSoldiers(0, 0, 2, 2, 999)).toBe(4);
+    expect(mostSoldiers(0, 0, 0, 0, 999)).toBe(0);
+    expect(mostSoldiers(0, 0, 0, 40, 9)).toBe(9);
+    // Those still awaited stay on it.
+    expect(mostSoldiers(5, 3, 0, 0, 999)).toBe(5);
+  });
+
+  it('says how many there are, and how many the commander keeps beside them', () => {
+    expect(soldiersText({ want: 2, here: 2, hired: 0, most: 4 }, 2)).toBe('2');
+    expect(soldiersText({ want: 5, here: 3, hired: 0, most: 5 }, 5)).toBe('3/5');
+    const led = { want: 0, here: 0, hired: 2, most: 4 };
+    expect([0, 1, 2, 4].map((n) => soldiersText(led, n))).toEqual(['0+2', '1+1', '2', '4']);
   });
 });

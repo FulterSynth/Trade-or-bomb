@@ -144,6 +144,27 @@ export function mustered(jobs: Readonly<JobCounts>, hired: ReadonlyMap<number, n
   return out;
 }
 
+/** A barracks for its slider: the soldiers the player wants there, how many of them there are, those its commander took on, and the slider's end. */
+export interface Force {
+  want: number;
+  here: number;
+  hired: number;
+  most: number;
+}
+
+/** The most soldiers the player can want in a barracks: those there and everyone with no job (`idle`; the commander's own were such too), and no fewer than are wanted already. */
+export const mostSoldiers = (want: number, here: number, hired: number, idle: number, cap: number): number => Math.max(want, Math.min(cap, here + hired + idle));
+
+/** How many the commander keeps beside the player's `next` soldiers: those are needed less as the player's own grow. */
+export const hiredBeside = (f: Force, next: number): number => (f.hired ? Math.max(0, Math.min(f.hired + f.here, f.most) - next) : 0);
+
+/** The number by the slider: the player's soldiers, "3/5" while some have yet to be found, and "1+2" with those the commander took on. */
+export function soldiersText(f: Force, next: number): string {
+  const hired = hiredBeside(f, next);
+  if (next === f.want && f.here < next) return `${f.here}/${next}`;
+  return hired ? `${next}+${hired}` : String(next);
+}
+
 /** The beds soldiers have in each barracks with bunks built, by its north-west cell; those marked to pull down left out. */
 export function bedsIn(layout: Layout, kept: ReadonlyMap<number, string> | null | undefined, doomed: ((i: number) => boolean) | null): Map<number, number> {
   const out = new Map<number, number>();
