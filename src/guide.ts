@@ -814,7 +814,7 @@ export const TOPICS: readonly Topic[] = [
         scene: scene(4.5, (p) => {
           p.land();
           p.workshop('barracks', 1.2, 0.4, 2, 2, {}, [{ k: 0, side: 2, state: 'built' }, { k: 1, side: 2, state: 'built' }]);
-          p.people([{ x: 1.49, y: 0.86, job: ARMY, zs: 2 }, { x: 1.91, y: 0.86, job: ARMY, zs: 2 }, { x: 3.8, y: 2, job: ARMY }], false);
+          p.people([{ x: 1.50, y: 0.74, job: ARMY, zs: 2 }, { x: 1.89, y: 0.74, job: ARMY, zs: 2 }, { x: 3.8, y: 2, job: ARMY }], false);
         }),
         text: `Поставте в казармі койки: клітинка й ${OVEN_STONES} колоди на ${BEDS_A_BUNK} солдатів. Там вони живуть, а домівки лишаються іншим.`,
         press: [say('Казарма'), say('Будувати'), say('Койки')],

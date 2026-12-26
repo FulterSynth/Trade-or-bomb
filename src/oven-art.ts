@@ -190,36 +190,28 @@ function drawThresher(ctx: CanvasRenderingContext2D, s: OvenSpot, oven: Oven, u:
   else ctx.fillRect(m.x - half, dy > 0 ? m.y - deep : m.y, 2 * half, deep);
 }
 
-/** Bunks: a frame of boards for each bed, its mattress, a pillow at the head and a blanket in the army's red over the foot. */
+/** Bunks: narrow beds as flat as those of homes, a board at the head, a white sheet and pillow, and an army-green blanket with its edge turned down. */
 function drawBunk(ctx: CanvasRenderingContext2D, s: OvenSpot, oven: Oven, u: number): void {
   const [dx, dy] = DIR[oven.side];
-  const rim = 0.035 * u;
   for (let n = 0; n < BEDS_A_BUNK; n++) {
     const [bx, by, bw, bh] = bedBox(s.bakery, oven.k, oven.side, n);
     const [x, y, w, h] = [s.x + bx * u, s.y + by * u, bw * u, bh * u];
-    const box = (px: number, py: number, pw: number, ph: number, r: number, color: string) => {
+    const [long, wide] = dx ? [w, h] : [h, w];
+    /** The part of the bed from `from` to `to` along it (device pixels from the head), `aside` in from its long edges. */
+    const part = (from: number, to: number, aside: number, r: number, color: string) => {
+      const start = dx + dy > 0 ? from : long - to;
       ctx.beginPath();
-      ctx.roundRect(px, py, pw, ph, r);
+      if (dx) ctx.roundRect(x + start, y + aside, to - from, wide - 2 * aside, r);
+      else ctx.roundRect(x + aside, y + start, wide - 2 * aside, to - from, r);
       ctx.fillStyle = color;
       ctx.fill();
     };
-    box(x, y + 0.04 * u, w, h, 0.04 * u, '#6a4526');
-    box(x, y, w, h, 0.04 * u, '#c0925a');
-    ctx.lineWidth = Math.max(1, 0.022 * u);
-    ctx.strokeStyle = '#6a4526';
-    ctx.stroke();
-    const [mx, my, mw, mh] = [x + rim, y + rim, w - 2 * rim, h - 2 * rim];
-    box(mx, my, mw, mh, 0.025 * u, '#efe6d2');
-    /** The part of the mattress from `from` to `to` (0 the head, 1 the foot), `aside` in from its long edges. */
-    const part = (from: number, to: number, aside: number, r: number, color: string) => {
-      const along = dx ? mw : mh;
-      const start = (dx || dy) > 0 ? from * along : (1 - to) * along;
-      if (dx) box(mx + start, my + aside, (to - from) * along, mh - 2 * aside, r, color);
-      else box(mx + aside, my + start, mw - 2 * aside, (to - from) * along, r, color);
-    };
-    part(0.42, 1, 0, 0.025 * u, '#96303a');
-    part(0.42, 0.52, 0, 0.012 * u, '#c9606a');
-    part(0.06, 0.32, 0.03 * u, 0.03 * u, '#ffffff');
+    const board = 0.035 * u;
+    part(board * 0.5, long, 0.012 * u, 0.045 * u, '#fbf6ea');
+    part(long * 0.42, long, 0, 0.045 * u, '#7b8a4e');
+    part(long * 0.42, long * 0.42 + 0.05 * u, 0, 0.02 * u, '#a3b074');
+    part(0, board, 0, 0.015 * u, '#a87a4a');
+    part(board + 0.025 * u, long * 0.36, 0.045 * u, 0.035 * u, '#dfe5ea');
   }
 }
 

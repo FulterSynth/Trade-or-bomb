@@ -203,12 +203,11 @@ export function roomForOven(b: Bakery, ovens: readonly Oven[], floors: readonly 
 export function ovenBox(b: Bakery, k: number, side: number): [number, number, number, number] {
   const x = k % b.w;
   const y = Math.floor(k / b.w);
-  const bunk = b.kind === 'barracks';
-  const keep = bunk ? 0.12 : 0.17;
+  const keep = 0.17;
   const size = 1 - 2 * keep;
   if (b.w * b.h > 1) return [x + keep, y + keep, size, size];
   // Alone in a single cell: against the back wall, its baker between it and the door.
-  const deep = bunk ? 0.5 : 0.42;
+  const deep = b.kind === 'barracks' ? 0.5 : 0.42;
   if (side === 0) return [keep, 1 - keep - deep, size, deep];
   if (side === 1) return [keep, keep, deep, size];
   if (side === 2) return [keep, keep, size, deep];
@@ -218,7 +217,7 @@ export function ovenBox(b: Bakery, k: number, side: number): [number, number, nu
 /** One of the beds of a bunk: x, y, width and height in cells from the north-west corner of its barracks. They stand side by side, their heads away from the open side. */
 export function bedBox(b: Bakery, k: number, side: number, n: number): [number, number, number, number] {
   const [x, y, w, h] = ovenBox(b, k, side);
-  const gap = 0.06;
+  const gap = 0.12;
   const wide = ((side % 2 ? h : w) - gap * (BEDS_A_BUNK - 1)) / BEDS_A_BUNK;
   const at = n * (wide + gap);
   return side % 2 ? [x, y + at, w, wide] : [x + at, y, wide, h];
@@ -230,8 +229,8 @@ export function bedSpot(b: Footprint, ovens: readonly Oven[], n: number): Point 
   if (!o) return null;
   const [x, y, w, h] = bedBox(b, o.k, o.side, n % BEDS_A_BUNK);
   const [dx, dy] = STEP[o.side];
-  // A little towards the pillow.
-  return [b.dc + x + w * (0.5 - 0.1 * dx), b.dr + y + h * (0.5 - 0.1 * dy)];
+  // Their head on the pillow, the blanket below them to be seen.
+  return [b.dc + x + w * (0.5 - 0.24 * dx), b.dr + y + h * (0.5 - 0.24 * dy)];
 }
 
 /** Where the baker of an oven stands. */
