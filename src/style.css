@@ -2672,6 +2672,20 @@ button.place-row.fold-row:focus-visible {
   gap: 14px;
 }
 
+/* Barracks: the soldiers' name and number, and under them the slider, as in the town hall. */
+.army-head {
+  display: flex;
+  align-items: center;
+  align-self: end;
+  gap: 10px;
+  min-height: 30px;
+}
+
+.job-track.army-track {
+  margin: 10px 0 12px;
+  background: color-mix(in srgb, var(--job) 16%, var(--ui-bg));
+}
+
 .slots-boss .slots {
   justify-content: center;
 }
