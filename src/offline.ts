@@ -51,6 +51,7 @@ import {
   SAPLING,
   SEED,
   POTATO,
+  WOOD,
   BAKED_FISH,
   BAKED_MEAT,
   GRAIN,
@@ -95,6 +96,7 @@ import {
 } from './folk';
 import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
+import { addFuel, burnsFor, fuelIn, STOKE, STOKE_BELOW } from './fuel';
 import { BAKERS_AN_OVEN, bakingOvens, encodeOvens, fitted, needsOven, ovensIn } from './ovens';
 import { bedChange, type Order, ordersOf } from './orders';
 import { feedersOf, type Pasture, pastureOf } from './pasture';
@@ -120,6 +122,7 @@ import {
   CATCH_WILD,
   SLAUGHTER,
   CHOP_TREE,
+  BAKE_BREAD,
   craftSeconds,
   THRESH,
   type Job,
@@ -551,6 +554,7 @@ type AgentTask =
   | { kind: 'saw_plant'; mill: number; spot: number; source: number; dig: boolean; sapling: number }
   | { kind: 'workshop'; shop: number; shopKind: Workshop; to: number; input: number; output: number; bake?: { oven: number; from: number; until: number } }
   | { kind: 'thresh'; shop: number; to: number; bake: { oven: number; from: number; until: number } }
+  | { kind: 'stoke'; shop: number; oven: number; fuel: number; tree: number }
   | { kind: 'pump'; shop: number }
   | { kind: 'drill'; cell: number }
   | { kind: 'gather'; cell: number; gatherKind: number; to: number; thing: number };
@@ -824,6 +828,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (!made) return;
     countMade(made, dayNow(now), anchor, kind, n);
     if (away.plans) changed.made = true;
+  };
+  // The fuel in the ovens (see fuel.ts), as Town.burns and the like; what a bake takes is burnt once it is taken on.
+  const burns = (b: Building) => b.kind === 'bakery' && !!away.plans;
+  const fuelLeft = (b: Building, o: { k: number }) => (burns(b) ? fuelIn(made!, b.cells[o.k]) : Infinity);
+  const refuel = (cell: number, seconds: number) => {
+    addFuel(made!, cell, seconds);
+    changed.made = true;
   };
   /** How many more things of `kind` a building is to make, by what it made already. */
   const planned = (anchor: number, kind: number, now: number): number => {
@@ -1428,6 +1439,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           // The oven they were to bake in is free again, unless another waits for it after them.
           const busy = task.bake && ovenBusy.get(task.shop);
           if (busy && busy.get(task.bake!.oven) === task.bake!.until) busy.set(task.bake!.oven, task.bake!.from);
+          const shop = buildingsByAnchor.get(task.shop);
+          if (shop && task.bake && burns(shop)) refuel(shop.cells[task.bake.oven], BAKE_BREAD);
           break;
         }
         case 'site_bring':
@@ -1453,6 +1466,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         case 'saw_plant':
           busyPlant.delete(task.spot);
           if (task.dig) dec(busyDig, task.source);
+          break;
+        case 'stoke':
+          if (task.tree >= 0) dec(busyTrees, task.tree);
           break;
         case 'drill':
           surveyLeft.add(task.cell);
@@ -1501,6 +1517,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (hungry && FOODS.includes(kind)) lifeAt = Math.min(lifeAt, start + now);
     if (stock.ground[cell] !== STORE_GROUND && stores.length) wake(now, TRANSPORT, undefined, 1);
     if (isWood(kind) || isStone(kind)) wake(now, BUILDING, undefined, 1);
+    if (burnsFor(kind)) for (const b of layout.buildings) if (b.kind === 'bakery' && !b.planned) wake(now, WORKERS, b.anchor, 1);
     if (kind === WHEAT || kind === GRAIN || kind === FLOUR || kind === FISH || kind === POTATO || kind === MEAT || kind === SEED || kind === SAPLING || kind === 7 || kind === 8 || kind === 9) {
       wake(now, WORKERS, undefined, 2);
     }
@@ -1541,6 +1558,46 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const from = Math.max(there, free(oven));
     busy.set(oven, from + work);
     return { oven, from, until: from + work };
+  };
+
+  /** A baker brings fuel for an oven that is running out of it, or fells a tree for it, as Town.stokeWork. */
+  const stoking = (a: Agent, b: Building, now: number, walk: (from: number, to: number) => number): boolean => {
+    const built = bakingOvens(ovensIn(b, ovens));
+    const coming = new Set(agents.flatMap((q) => (q.task?.kind === 'stoke' && q.task.shop === b.anchor ? [q.task.oven] : [])));
+    const low = built.filter((o) => fuelLeft(b, o) < STOKE_BELOW && !coming.has(o.k)).sort((x, y) => fuelLeft(b, x) - fuelLeft(b, y))[0];
+    if (!low) return false;
+    if (!WORKSHOP_RECIPES.bakery.some(([from, out]) => open(b.anchor, out, now) && (from !== POTATO || potatoesSpare()) && stock.freeCount(from, (i) => !stock.fromInput(b, i)) > 0)) return false;
+    const [x, y] = middle(a.cell);
+    let from = -1;
+    let fuel = 0;
+    for (const want of [COAL, WOOD]) {
+      from = stock.freeNear(x, y, want);
+      if (from >= 0 && (fuel = takeItem(from, want))) break;
+    }
+    if (fuel) {
+      a.load = fuel;
+      a.loadFrom = from;
+      a.task = { kind: 'stoke', shop: b.anchor, oven: low.k, fuel, tree: -1 };
+      a.nextAt = now + walk(a.cell, from) + HANDLE + walk(from, b.anchor) + STOKE;
+      heap.update(a);
+      return true;
+    }
+    if (built.some((o) => fuelLeft(b, o) >= BAKE_BREAD)) return false;
+    let tree = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if ((away.reach && !away.reach[i]) || trees(i) <= (busyTrees.get(i) ?? 0)) continue;
+      const [tx, ty] = middle(i);
+      const d = Math.hypot(tx - b.dc - b.w / 2, ty - b.dr - b.h / 2);
+      if (d < bestD) [tree, bestD] = [i, d];
+    }
+    if (tree < 0) return false;
+    const wood = woodAt(tree, busyTrees.get(tree) ?? 0);
+    inc(busyTrees, tree);
+    a.task = { kind: 'stoke', shop: b.anchor, oven: low.k, fuel: wood, tree };
+    a.nextAt = now + walk(a.cell, tree) + CHOP_TREE + walk(tree, b.anchor) + STOKE;
+    heap.update(a);
+    return true;
   };
 
   /** Demand and supply now, and what the buildings with a boss are to make by it, as Town.reckon. */
@@ -1604,6 +1661,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         led: steward || bossy.includes(b.anchor),
         makes,
         allows: (kind) => (made ? allowed(quotas.get(b.anchor), made, dayNow(now), b.anchor, kind, steward) : Infinity),
+        ...(burns(b) ? { fuel: bakingOvens(ovensIn(b, ovens)).reduce((n, o) => n + fuelLeft(b, o), 0) } : {}),
         slots: needsOven(b.kind) ? baking * BAKERS_AN_OVEN : MAX_SLOTS,
         chores,
         ripe: (kind) => !ripeNow || ripeNow.has(kind),
@@ -2087,7 +2145,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (b && isWorkshop(b.kind)) {
         const input = WORKSHOP_INPUT[b.kind];
         // A bakery bakes in its ovens and a mill grinds with its millstones, a thing in each at a time.
-        const baking = needsOven(b.kind) ? bakingOvens(ovensIn(b, ovens)) : null;
+        if (burns(b) && stoking(a, b, now, walk)) return true;
+        const baking = needsOven(b.kind) ? bakingOvens(ovensIn(b, ovens)).filter((o) => fuelLeft(b, o) >= BAKE_BREAD) : null;
         if (baking && agents.filter((q) => q.task?.kind === 'workshop' && q.task.shop === b.anchor).length >= baking.length * BAKERS_AN_OVEN) return false;
         let output: number = WORKSHOP_OUTPUT[b.kind];
         let to = -1;
@@ -2135,6 +2194,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           // Baked once they are there and the oven free soonest is.
           const back = walk(b.anchor, to) + HANDLE;
           a.task.bake = takeOven(b.anchor, baking, a.nextAt - work - back, work);
+          if (burns(b)) refuel(b.cells[a.task.bake.oven], -BAKE_BREAD);
           a.nextAt = a.task.bake.until + back;
         }
         heap.update(a);
@@ -2635,6 +2695,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
             const text = fitted(ovens.get(shop.anchor), shop.cells.length, k, shop.kind === 'barracks' ? material : 0);
             if (text) ovens.set(shop.anchor, text);
             else ovens.delete(shop.anchor);
+            // An oven just built has no fuel in it, and what was in one taken apart is gone.
+            if (made?.fuel?.delete(site.anchor)) changed.made = true;
             ovensDone.push({ anchor: shop.anchor, k, built: site.kind === 'oven', material });
           }
         }
@@ -2761,6 +2823,20 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         count(task.shop, GRAIN, now);
         wakeForItem(now, task.to, GRAIN);
         if (straw >= 0) wakeForItem(now, straw, STRAW);
+        break;
+      }
+      case 'stoke': {
+        if (task.tree >= 0) {
+          dec(busyTrees, task.tree);
+          felled[task.tree]++;
+          changed.felled = true;
+          report.logs++;
+          if (gather?.[task.tree] && doneHere(task.tree)) markDone(task.tree);
+        }
+        const shop = buildingsByAnchor.get(task.shop);
+        if (shop) refuel(shop.cells[task.oven], burnsFor(task.fuel));
+        a.cell = task.shop;
+        wake(now, WORKERS, task.shop, BAKERS_AN_OVEN);
         break;
       }
       case 'pump':

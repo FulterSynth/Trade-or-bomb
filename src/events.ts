@@ -1,3 +1,5 @@
+import { itemsText, WOOD } from './items';
+
 // The country's log: what others did to it (or its own thieves met with),
 // kept in events/<uid>/<id>. The runner of the robbed country writes it, so
 // it says what happened while its player was away too.
@@ -49,21 +51,21 @@ export function entryText(e: Pick<LogEntry, 'what' | 'n'>, who: string, thing: s
 // is enough. This browser remembers only since when, so that the button counts
 // each as new just once.
 
-/** What may be missing: beds, or ovens. */
-export type Lack = 'beds' | 'ovens';
-export const LACKS: readonly Lack[] = ['beds', 'ovens'];
+/** What may be missing: beds, ovens, or fuel for those. */
+export type Lack = 'beds' | 'ovens' | 'fuel';
+export const LACKS: readonly Lack[] = ['beds', 'ovens', 'fuel'];
 /** Since when each is missing, and when that was last so (server milliseconds). */
 export type LackTimes = Partial<Record<Lack, { since: number; last: number }>>;
 /** One missing again this soon is the same as before, not a new one. */
 export const LACK_AGAIN_MS = 4 * 3600_000;
 
 /** The times once `lacks` are reckoned at `now`. */
-export function lackTimes(was: LackTimes, lacks: Readonly<Record<Lack, number>>, now: number): LackTimes {
+export function lackTimes(was: LackTimes, lacks: Readonly<Partial<Record<Lack, number>>>, now: number): LackTimes {
   const out: LackTimes = {};
   for (const what of LACKS) {
     const old = was[what];
     const same = old && now - old.last < LACK_AGAIN_MS;
-    if (lacks[what] > 0) out[what] = { since: same ? old.since : now, last: now };
+    if ((lacks[what] ?? 0) > 0) out[what] = { since: same ? old.since : now, last: now };
     else if (same) out[what] = old;
   }
   return out;
@@ -85,4 +87,5 @@ export function readLackTimes(text: string | null): LackTimes {
 }
 
 /** What the log says of `n` missing. */
-export const lackText = (what: Lack, n: number): string => `Бракує ${what === 'beds' ? 'грядок' : 'печей'}: ще ${n}`;
+export const lackText = (what: Lack, n: number): string =>
+  what === 'fuel' ? `Бракує палива для печей: ще ${itemsText(WOOD, n)} або вугілля` : `Бракує ${what === 'beds' ? 'грядок' : 'печей'}: ще ${n}`;

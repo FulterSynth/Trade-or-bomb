@@ -19,7 +19,7 @@ import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
 import { entryText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, STOLEN } from './events';
-import { ARMY, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
+import { ARMY, BAKE_BREAD, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
   allJobCounts,
   BUILD_CELL,
@@ -48,7 +48,7 @@ import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, s
 import { runOfflineAsync } from './offline-runner';
 import { paintAnimal } from './animal-art';
 import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, eats, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
-import { amountOf, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
+import { amountOf, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { DRAINED, FLOODED, kindsUnder, SURVEY_RADIUS, SURVEY_SECONDS, surveyed, underAt, WATER } from './underground';
 import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
@@ -566,7 +566,7 @@ const BUNK_PROBLEMS: Record<OvenProblem, string> = {
 };
 /** What an oven is called where it is built: in a mill it is millstones (a plural), in a farm a thresher, in barracks a bunk. */
 const FITTINGS = {
-  bakery: { title: 'Піч', acc: 'піч', at: 'пекарні', who: 'пекар', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Біля неї пече один пекар.', icon: OVEN_ICON, color: AREA_COLORS.bakery!, problems: OVEN_PROBLEMS },
+  bakery: { title: 'Піч', acc: 'піч', at: 'пекарні', who: 'пекар', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Біля неї пече один пекар. Горить на колодах або вугіллі.', icon: OVEN_ICON, color: AREA_COLORS.bakery!, problems: OVEN_PROBLEMS },
   mill: { title: 'Жорна', acc: 'жорна', at: 'млина', who: 'мірошник', stands: 'стоятимуть', it: 'вони', waits: 'чекають', shuts: 'загородять', ready: 'Готові', does: 'Мелють снопи й зерно на борошно. Біля них працює один мірошник.', icon: MILLSTONES_ICON, color: AREA_COLORS.mill!, problems: MILLSTONES_PROBLEMS },
   farm: { title: 'Молотарка', acc: 'молотарку', at: 'ферми', who: 'робітник', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Сніп дає мішок зерна і в’язку соломи. Біля неї працює один робітник.', icon: THRESHER_ICON, color: PASTURE_COLOR, problems: THRESHER_PROBLEMS },
   barracks: { title: 'Койка', acc: 'койку', at: 'казарми', who: 'солдат', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Домівка для одного солдата: тут він живе і спить.', icon: BUNK_ICON, color: AREA_COLORS.barracks!, problems: BUNK_PROBLEMS },
@@ -1889,7 +1889,7 @@ export class GameUi {
     const lacking = lacks.map(({ what, n }) => ({
       day: 'Зараз',
       bad: true,
-      icon: what === 'beds' ? ITEM_LOOKS[WHEAT] : { icon: OVEN_ICON, color: AREA_COLORS.bakery! },
+      icon: what === 'beds' ? ITEM_LOOKS[WHEAT] : what === 'fuel' ? ITEM_LOOKS[LOG] : { icon: OVEN_ICON, color: AREA_COLORS.bakery! },
       text: lackText(what, n),
       time: '',
     }));
@@ -4011,7 +4011,7 @@ export class GameUi {
       const share = Math.floor((at?.progress ?? 0) * 100);
       const state =
         o.state === 'built'
-          ? what.ready
+          ? this.fuelText(town, b, o, what.ready)
           : o.state === 'down'
             ? share ? `Розбирають: ${share}%` : `${mill ? 'Чекають' : 'Чекає'}, поки будівельники розберуть`
             : share
@@ -4027,6 +4027,12 @@ export class GameUi {
     });
     rows.push(back);
     return rows;
+  }
+
+  /** How a built oven stands: with how long the fuel in it lasts; anything else built inside is just `ready`. */
+  private fuelText(town: Town | null, b: Building, o: Oven, ready: string): string {
+    const fuel = town?.ovenFuel(b.anchor, o.k) ?? null;
+    return fuel === null ? ready : fuel < BAKE_BREAD ? 'Чекає на паливо' : `Палива на ${Math.floor(fuel / 60)} хв`;
   }
 
   /** The building whose door is being moved. */
@@ -4131,6 +4137,7 @@ export class GameUi {
     const by = tied ? 'на складі' : 'біля';
     const shop = isWorkshop(b.kind) ? b.kind : null;
     let raw = '';
+    let burnt = '';
     let tilled = 0;
     let herd: string[] = [];
     if (shop === 'mill' || shop === 'bakery') {
@@ -4144,6 +4151,12 @@ export class GameUi {
       const built = bakingOvens(fitted).length;
       const icon = mill ? MILLSTONES_ICON : OVEN_ICON;
       rest.push(chip(AREA_COLORS[shop]!, icon, mill ? 'Жорен' : 'Печей', built, !built));
+      if (built && (town?.ovenFuel(b.anchor, 0) ?? null) !== null) {
+        // What its ovens burn: coal, and logs of every wood together.
+        const logs = WOODS.reduce((n, wood) => n + have(wood), 0);
+        if (have(COAL)) burnt += itemChip(COAL, have(COAL));
+        if (logs || !have(COAL)) burnt += chip(ITEM_LOOKS[LOG].color, ITEM_LOOKS[LOG].icon, ITEM_TITLES[WOOD], logs, !logs);
+      }
       if (!built)
         alerts.push({
           color: AREA_COLORS[shop]!,
@@ -4231,6 +4244,7 @@ export class GameUi {
     const parts = [
       (told.length ? told : goods.slice(0, 1)).map((g) => this.goodRow(g)).join('') +
         (raw ? `<div class="good-from"><span>З чого</span>${raw}</div>` : '') +
+        (burnt ? `<div class="good-from"><span>Паливо</span>${burnt}</div>` : '') +
         (chips.length ? `<div class="store-goods">${chips.join('')}</div>` : ''),
       this.moreInfo(hall, rest, told),
       this.planRows(hall, b, town, mine, grid),
@@ -4262,6 +4276,7 @@ export class GameUi {
     const sign = trouble && trouble.why !== 'oven' ? signOf({ kind: b.kind as WorkKind, stalled: false, trouble }) : null;
     if (!sign || !trouble || trouble.why === 'oven') return [];
     const boss = town?.bossAt(b.anchor);
+    if (trouble.why === 'fuel') return [{ color: ITEM_LOOKS[LOG].color, icon: ITEM_LOOKS[LOG].icon, title: sign.text, text: 'Піч горить на колодах або вугіллі. Пекар сам зрубає найближче дерево.' }];
     if (trouble.why === 'hands') {
       const text = boss
         ? boss.steward ? 'Керівник найняв би їх, але безробітних немає.' : 'Начальник найняв би їх, але вільних людей немає.'
@@ -8415,7 +8430,7 @@ export class GameUi {
     const industry = () => [
       sawmillItem(),
       workshopItem('mill', MILL_ART, 'Меле пшеницю на борошно. Усередині потрібні жорна.'),
-      workshopItem('bakery', BAKERY_ART, 'Пече хліб, рибу, картоплю й м\'ясо. Усередині потрібна піч.'),
+      workshopItem('bakery', BAKERY_ART, 'Пече хліб, рибу, картоплю й м\'ясо. Усередині потрібна піч, а для неї колоди або вугілля.'),
       mineItem(),
     ];
     let current = GROWTH;

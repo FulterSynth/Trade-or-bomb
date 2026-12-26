@@ -46,15 +46,19 @@ const ASIDE = 3;
 /** Likewise, what says that leaders are to order nothing for now, with the day that was said. */
 const SPARED_MARK = 98;
 const DAYS_KEPT = 10000;
+/** In what was made, the number that stands for the fuel in an oven, under the oven's cell. */
+const FUEL_MARK = 97;
 
 /** What each working building (by its north-west cell) made of each kind of thing: on day `day`, and in the week of that day so far. */
 export interface Tally {
   day: number;
   made: Map<number, Map<number, [day: number, week: number]>>;
+  /** The fuel in each bakery's oven, by its cell: seconds of baking (see fuel.ts); left out for none anywhere. */
+  fuel?: Map<number, number>;
 }
 
 export const noTally = (): Tally => ({ day: 0, made: new Map() });
-export const copyTally = (t: Tally): Tally => ({ day: t.day, made: new Map([...t.made].map(([anchor, kinds]) => [anchor, new Map([...kinds].map(([kind, n]) => [kind, [...n]]))])) });
+export const copyTally = (t: Tally): Tally => ({ day: t.day, made: new Map([...t.made].map(([anchor, kinds]) => [anchor, new Map([...kinds].map(([kind, n]) => [kind, [...n]]))])), ...(t.fuel ? { fuel: new Map(t.fuel) } : {}) });
 
 const daysAt = (col: number, t: number) => t / DAY + col / GRID_COLS;
 /** Which day it is at a column of the map at `t` (server seconds), counted from long ago. */
@@ -169,9 +173,9 @@ export function decodePlansOf(value: unknown): Map<number, Plan> {
   return out;
 }
 
-/** What was made, in the database's form (plans/<uid>/<hall key>/t): '<day>|<cell>:<kind>-<that day>-<that week>,...;<cell>:...'. */
+/** What was made, in the database's form (plans/<uid>/<hall key>/t): '<day>|<cell>:<kind>-<that day>-<that week>,...;<cell>:...'; the fuel in ovens goes first, as '<cell>:97-<seconds>-0'. */
 export function encodeTally(t: Tally): string {
-  const parts: string[] = [];
+  const parts: string[] = [...(t.fuel ?? [])].map(([cell, n]) => `${cell}:${FUEL_MARK}-${n}-0`);
   for (const [anchor, kinds] of t.made) if (kinds.size) parts.push(`${anchor}:${[...kinds].map(([kind, [day, week]]) => `${kind}-${day}-${week}`).join(',')}`);
   return `${t.day}|${parts.join(';')}`;
 }
@@ -187,7 +191,8 @@ export function decodeTally(text: unknown): Tally | null {
     const kinds = new Map<number, [number, number]>();
     for (const it of m[2].split(',')) {
       const n = /^(\d{1,2})-(\d{1,9})-(\d{1,9})$/.exec(it);
-      if (n) kinds.set(Number(n[1]), [Number(n[2]), Number(n[3])]);
+      if (n && Number(n[1]) === FUEL_MARK) (out.fuel ??= new Map()).set(Number(m[1]), Number(n[2]));
+      else if (n) kinds.set(Number(n[1]), [Number(n[2]), Number(n[3])]);
     }
     if (kinds.size) out.made.set(Number(m[1]), kinds);
   }

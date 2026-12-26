@@ -12,7 +12,7 @@ import { ALONE, allowed, countMade, dayAt, decodePlanOf, encodePlanOf, leftOfPer
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
 import { applyWork, FIELD_SOWN, type FreeWork, workAnchor, type ZoneGrid, zoneIndex } from '../src/zones';
-import { awayStores } from './fit';
+import { awayStores, fuelledTally } from './fit';
 
 // Demand and supply, and the bosses of working buildings.
 
@@ -280,7 +280,7 @@ const fedFolk = () => {
 describe('a building with a boss while watched', () => {
   function run(plan: Plan | undefined, items: Items, staff = 0, work = 0, steward = 0) {
     const state = { zones: place('bakery'), items, plan, now: T0 * 1000 };
-    let plans = { plans: new Map(plan ? [[ANCHOR, plan]] : []), made: null };
+    let plans = { plans: new Map(plan ? [[ANCHOR, plan]] : []), made: fuelledTally(ANCHOR, ANCHOR + 1, ANCHOR + 2) };
     const folk = fedFolk();
     const data = (): TownData => ({
       zones: state.zones,
@@ -300,7 +300,7 @@ describe('a building with a boss while watched', () => {
       town,
       state,
       set(next: Plan) {
-        plans = { plans: new Map([[ANCHOR, next]]), made: null };
+        plans = { plans: new Map([[ANCHOR, next]]), made: fuelledTally(ANCHOR, ANCHOR + 1, ANCHOR + 2) };
         town.sync(data(), 0);
       },
       go(seconds: number) {
@@ -374,11 +374,11 @@ describe('a building with a boss while watched', () => {
     // Enough flour for a day and an oven that stands: nothing yet.
     const full = run(undefined, flour());
     full.go(20);
-    expect(full.town.foodLacks).toEqual({ beds: 0, ovens: 0 });
+    expect(full.town.foodLacks).toMatchObject({ beds: 0, ovens: 0 });
     // Four people eat five meals and a third a day: a bed's worth.
     const bare = run(undefined, noItems());
     bare.go(20);
-    expect(bare.town.foodLacks).toEqual({ beds: 1, ovens: 0 });
+    expect(bare.town.foodLacks).toMatchObject({ beds: 1, ovens: 0 });
   });
 
   it('is not there without one, and demand is still reckoned', () => {
@@ -409,7 +409,7 @@ describe('a building with a boss while nobody watches', () => {
         key: hall.key,
         ruins: true,
         stores: { ...awayStores(), ...OVENS },
-        plans: { col: hall.col, plans: plan ? [[ANCHOR, plan]] : [], made: noTally() },
+        plans: { col: hall.col, plans: plan ? [[ANCHOR, plan]] : [], made: fuelledTally(ANCHOR, ANCHOR + 1, ANCHOR + 2) },
         grown: new Uint8Array(33 * 33 * 5),
         ...more,
       },
@@ -491,7 +491,7 @@ describe('a farm with a boss, or led by the steward', () => {
       crops: kept,
       mixed: true,
       stores: { ...NO_STORES, fields: ties } as StoreData,
-      plans: { plans: new Map(plan ? [[ANCHOR, plan]] : []), made: null },
+      plans: { plans: new Map(plan ? [[ANCHOR, plan]] : []), made: fuelledTally(ANCHOR, ANCHOR + 1, ANCHOR + 2) },
     });
     const town: Town = new Town(
       hall,
@@ -534,7 +534,10 @@ describe('a farm with a boss, or led by the steward', () => {
       fields.set(bed, ANCHOR);
     }
     const ovens = new Map(shops.slice(1).map((anchor) => [anchor, 'p7000']));
-    const days = (plan: Plan | undefined, jobs: Away['jobs']) =>
+    // Trees round about, for a country whose ovens start with no fuel and no sawmill to bring any.
+    const woods = new Uint8Array(33 * 33 * 5);
+    for (let dc = -8; dc < 9; dc++) woods[at(dc, 10)] = woods[at(dc, 11)] = 4;
+    const days = (plan: Plan | undefined, jobs: Away['jobs'], cold = false) =>
       catchUp(
         {
           zones,
@@ -553,12 +556,12 @@ describe('a farm with a boss, or led by the steward', () => {
           ruins: true,
           crops,
           stores: { ...awayStores(), fields, ovens },
-          plans: { col: hall.col, plans: plan ? shops.map((anchor) => [anchor, plan]) : [], made: noTally() },
-          grown: new Uint8Array(33 * 33 * 5),
+          plans: { col: hall.col, plans: plan ? shops.map((anchor) => [anchor, plan]) : [], made: cold ? noTally() : fuelledTally(...shops) },
+          grown: cold ? woods : new Uint8Array(33 * 33 * 5),
         },
         10 * DAY,
       ).report;
-    for (const report of [days(boss, {}), days(undefined, { steward: 1 })]) {
+    for (const report of [days(boss, {}), days(undefined, { steward: 1 }), days(boss, {}, true), days(undefined, { steward: 1 }, true)]) {
       expect(report.diedHunger).toBe(0);
       // More than all that stood on the beds at first.
       expect(report.wheat).toBeGreaterThan(36);

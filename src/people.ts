@@ -94,7 +94,7 @@ import {
 import { type Chores, choresOf, type Crew, crewOf, type FoodLacks, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
 import { type Estate, lacksOf, type Order, ordersOf } from './orders';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
-import { accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
+import { COAL, WOOD, accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -161,6 +161,7 @@ import {
   underHall,
 } from './routes';
 import { type Looks, materialOfItem } from './looks';
+import { addFuel, burnsFor, fuelIn, isFuel, STOKE, STOKE_BELOW } from './fuel';
 import { BAKERS_AN_OVEN, bakerSpot, bakingOvens, bedSpot, besideSpot, fittingIn, floorsIn, needsOven, type Oven, ovensIn, wayInside } from './ovens';
 import { besideFeeder, feedersOf, gatePoint, middleOf, type Pasture, pastureOf, wayAcross } from './pasture';
 import { bedCount, bedsIn as homeBeds } from './beds';
@@ -220,6 +221,7 @@ import {
   BUILDING,
   CHOP_TREE,
   crowdSize,
+  BAKE_BREAD,
   craftSeconds,
   THRESH,
   hashString,
@@ -561,8 +563,8 @@ export interface Mining {
 type PenAct = 'feed' | 'kill' | 'meat' | 'lead';
 
 type Then =
-  | { kind: 'enter'; building: number; stay: number; use?: number; make?: number; act?: PenAct }
-  | { kind: 'stay'; building: number; stay: number; use?: number; make?: number; act?: PenAct }
+  | { kind: 'enter'; building: number; stay: number; use?: number; make?: number; act?: PenAct; stoke?: true }
+  | { kind: 'stay'; building: number; stay: number; use?: number; make?: number; act?: PenAct; stoke?: true }
   | { kind: 'out' }
   | { kind: 'in'; building: number; at: Point; next: Then }
   | { kind: 'build'; site: string }
@@ -682,7 +684,7 @@ interface Person {
   lead: number;
   pen: number;
   /** What a farm's worker carries (or fetches) a sheaf, straw or grain for: the thresher, the animals or the beds; '' for none of these. 'pay': a carrier's payment for a deal. */
-  aim: '' | 'thresh' | 'feed' | 'sow' | 'lure' | 'pay';
+  aim: '' | 'thresh' | 'stoke' | 'feed' | 'sow' | 'lure' | 'pay';
   /** The deal with another country a carrier is off for (see trade.ts), '' for none. */
   deal: string;
   /** What the player wants done with an animal that they are seeing to (see animals.ts). */
@@ -1093,7 +1095,7 @@ export class Town {
   /** When the leaders may next have something marked. */
   private orderAt = 0;
   /** The beds and ovens missing to feed everyone, reckoned along with it. */
-  private lacks: FoodLacks | null = null;
+  private lacks: (FoodLacks & { fuel: number }) | null = null;
   private marketShops: Shop[] = [];
   private marketDay = 0;
   private marketAt = -Infinity;
@@ -3425,6 +3427,7 @@ export class Town {
       this.madeReported = this.clock;
       // Of buildings no longer there nothing is kept.
       for (const anchor of this.made.made.keys()) if (!this.building(anchor)) this.made.made.delete(anchor);
+      for (const cell of this.made.fuel?.keys() ?? []) if (this.builtAt(cell)?.kind !== 'bakery') this.made.fuel!.delete(cell);
       this.hooks.onMade?.(encodeTally(this.made));
     }
     if (this.clock - this.clockAt >= CLOCK_EVERY) {
@@ -4278,7 +4281,7 @@ export class Town {
       this.goals.set(s.anchor, goal);
     }
     const estate = this.owner ? this.estate(this.data.zones, eaters ? this.people.length : 0, have) : null;
-    this.lacks = estate && lacksOf(estate);
+    this.lacks = estate && { ...lacksOf(estate), fuel: this.market.fuelShort };
     if (estate) this.order(estate);
   }
 
@@ -4357,6 +4360,7 @@ export class Town {
         led: !!plan?.boss || !!this.chores,
         makes,
         allows: (kind) => allowed(plan, this.made, this.day, b.anchor, kind, !!this.chores),
+        ...(this.burns(b) ? { fuel: bakingOvens(this.ovens(b)).reduce((n, o) => n + this.fuelLeft(b, o), 0) } : {}),
         slots: needsOven(b.kind) ? ovens * BAKERS_AN_OVEN : MAX_SLOTS,
         chores,
         ripe: (kind) => ripe === null || ripe.has(kind),
@@ -4443,8 +4447,8 @@ export class Town {
     return this.market;
   }
 
-  /** The beds and ovens missing to feed everyone, for the player's log (null while that is not reckoned). */
-  get foodLacks(): FoodLacks | null {
+  /** The beds, the ovens and the fuel missing to feed everyone, for the player's log (null while that is not reckoned). */
+  get foodLacks(): (FoodLacks & { fuel: number }) | null {
     return this.lacks;
   }
 
@@ -4738,7 +4742,7 @@ export class Town {
         if (this.clock >= d.until) this.think(p);
         break;
       case 'chop': {
-        if (!this.fellable(d.cell) || this.chops.get(d.cell) !== p.id || this.planMet(p, this.logAt(d.cell))) {
+        if (!this.fellable(d.cell) || this.chops.get(d.cell) !== p.id || (p.aim !== 'stoke' && this.planMet(p, this.logAt(d.cell)))) {
           // Felled already (or let go, or no more such logs are planned): on to the next.
           if (this.chops.get(d.cell) === p.id) this.chops.delete(d.cell);
           this.think(p);
@@ -5245,6 +5249,8 @@ export class Town {
     else if (site.floor) this.hooks.onStorey?.(site.anchor, -1);
     else if (site.shop !== undefined) {
       const k = this.building(site.shop)?.cells.indexOf(site.anchor) ?? -1;
+      // An oven just built has no fuel in it, and what was in one taken apart is gone.
+      if (this.made.fuel?.delete(site.anchor)) this.madeDirty = true;
       if (k >= 0) this.hooks.onOven?.(site.shop, k, site.kind === 'oven', materialOfItem(logs[0] ?? 0));
     }
     // The marks are stored with it, so nothing put up there later is pulled down by them.
@@ -5592,10 +5598,10 @@ export class Town {
         }
         if (b && fittingIn(b.kind)) {
           // To a free oven with what they bring to bake; with none free, they wait beside for one (see bakeNext).
-          const oven = then.make && p.load === then.use ? this.freeOven(p, b) : null;
+          const oven = (then.make || then.stoke) && p.load === then.use ? this.freeOven(p, b) : null;
           if (oven) p.oven = oven.k;
           const spot = this.takeSpot(p, b.anchor);
-          const then2: Then = then.make && !oven ? { kind: 'stay', building: b.anchor, stay: 1 } : { ...then, kind: 'stay' };
+          const then2: Then = (then.make || then.stoke) && !oven ? { kind: 'stay', building: b.anchor, stay: 1 } : { ...then, kind: 'stay' };
           p.doing = this.walk(curve([[p.x, p.y], doorwayOf(b), ...wayInside(b, this.ovens(b), doorwayOf(b), spot), spot], 0.12), -1, spot, then2);
           break;
         }
@@ -5612,7 +5618,8 @@ export class Town {
       case 'stay':
         p.speed = 0;
         // In a mill or a bakery: what they brought is ground or baked while they stay, and they carry out what it makes.
-        if (then.make && p.load === then.use && !this.planMet(p, then.make)) {
+        if (then.stoke) this.stoke(p, then.building);
+        else if (then.make && p.load === then.use && !this.planMet(p, then.make) && this.burn(p, then.building)) {
           p.load = then.make;
           this.countMade(then.building, then.make);
         }
@@ -5947,21 +5954,121 @@ export class Town {
     return ovensIn(b, this.data.stores?.ovens);
   }
 
-  /** The oven of a bakery nobody else bakes at that is nearest a person, or null. */
+  // Fuel for the ovens (see fuel.ts)
+
+  /** Whether the ovens of a building burn fuel: a bakery's, once the server keeps how much there is in them. */
+  private burns(b: Building): boolean {
+    return b.kind === 'bakery' && !!this.data.plans;
+  }
+
+  /** The fuel in an oven, in seconds of baking (Infinity: it needs none). */
+  private fuelLeft(b: Building, o: Pick<Oven, 'k'>): number {
+    return this.burns(b) ? fuelIn(this.made, b.cells[o.k]) : Infinity;
+  }
+
+  /** The fuel in an oven of a bakery for the player's windows, in seconds of baking; null where ovens need none. */
+  ovenFuel(anchor: number, k: number): number | null {
+    const b = this.building(anchor);
+    return b && this.burns(b) ? this.fuelLeft(b, { k }) : null;
+  }
+
+  /** The ovens (or millstones, or threshers) that can be worked at now: built, and with fuel for a bake. */
+  private hotOvens(b: Building): Oven[] {
+    return bakingOvens(this.ovens(b)).filter((o) => this.fuelLeft(b, o) >= BAKE_BREAD);
+  }
+
+  /** The ovens that are to have more fuel. */
+  private lowOvens(b: Building): Oven[] {
+    return bakingOvens(this.ovens(b)).filter((o) => this.fuelLeft(b, o) < STOKE_BELOW);
+  }
+
+  /** How many others of a bakery's workers are bringing fuel for its ovens. */
+  private stokers(p: Person, b: Building): number {
+    return this.people.filter((q) => q !== p && q.farm === b.anchor && q.job === WORKERS && q.aim === 'stoke').length;
+  }
+
+  /** The ovens there will be to work at: those with fuel, and those it is being brought for. */
+  private litOvens(p: Person, b: Building): number {
+    const built = bakingOvens(this.ovens(b)).length;
+    return this.burns(b) ? Math.min(built, this.hotOvens(b).length + this.stokers(p, b)) : built;
+  }
+
+  /** Someone puts the fuel they brought in the oven they are at. */
+  private stoke(p: Person, building: number): void {
+    const b = this.building(building);
+    if (!b || p.oven < 0 || !isFuel(p.load) || !this.burns(b)) return;
+    addFuel(this.made, b.cells[p.oven], burnsFor(p.load));
+    this.madeDirty = true;
+    p.load = 0;
+    p.src = -1;
+    p.aim = '';
+  }
+
+  /** The oven someone is about to bake in burns the fuel that takes; false when it has too little. */
+  private burn(p: Person, building: number): boolean {
+    const b = this.building(building);
+    if (!b || !this.burns(b)) return true;
+    if (p.oven < 0 || this.fuelLeft(b, { k: p.oven }) < BAKE_BREAD) return false;
+    addFuel(this.made, b.cells[p.oven], -BAKE_BREAD);
+    this.madeDirty = true;
+    return true;
+  }
+
+  /**
+   * A baker sees to an oven that is running out of fuel, while there is
+   * something to bake: off for coal, or a log where there is none. With
+   * neither anywhere and all the ovens cold, they fell the nearest tree.
+   */
+  private stokeWork(p: Person, b: Building, open: (kind: number) => boolean): boolean {
+    if (!this.burns(b) || this.stokers(p, b) >= this.lowOvens(b).length) return false;
+    if (!WORKSHOP_RECIPES.bakery.some(([from, made]) => open(made) && this.stock.freeCount(from, (i) => !this.stock.fromInput(b, i)) > (from === POTATO ? this.potatoesKept() : 0))) return false;
+    const skip = (i: number) => this.skipping(i);
+    for (const want of [COAL, WOOD]) {
+      const from = this.stock.freeNear(p.x, p.y, want, skip);
+      if (from < 0 || !this.claimFor(p, from, want)) continue;
+      p.aim = 'stoke';
+      if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
+      p.aim = '';
+      this.release(p);
+      this.skipCells.set(from, this.clock + SKIP_SECONDS);
+    }
+    if (this.hotOvens(b).length) return false;
+    const reach = this.workable();
+    let tree = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (!reach[i] || this.treesAt(i) <= 0 || this.chops.has(i) || this.skipping(i)) continue;
+      const [x, y] = middle(i);
+      const d = Math.hypot(x - b.dc - b.w / 2, y - b.dr - b.h / 2);
+      if (d < bestD) [tree, bestD] = [i, d];
+    }
+    if (tree < 0) return false;
+    this.chops.set(tree, p.id);
+    p.aim = 'stoke';
+    if (this.goTo(p, tree, { kind: 'chop', cell: tree })) return true;
+    p.aim = '';
+    this.chops.delete(tree);
+    this.skipCells.set(tree, this.clock + SKIP_SECONDS);
+    return false;
+  }
+
+  /** The oven of a bakery nobody else is at that is nearest a person and has fuel for a bake, or for someone bringing fuel the one with least; null for none. */
   private freeOven(p: Person, b: Building): Oven | null {
     const busy = new Set<number>();
     for (const q of this.people) if (q !== p && q.place === b.anchor && q.oven >= 0) busy.add(q.oven);
     const away = (o: Oven) => Math.hypot(b.dc + (o.k % b.w) + 0.5 - p.x, b.dr + Math.floor(o.k / b.w) + 0.5 - p.y);
-    return bakingOvens(this.ovens(b))
+    const stoking = p.aim === 'stoke';
+    return (stoking ? this.lowOvens(b) : this.hotOvens(b))
       .filter((o) => !busy.has(o.k))
-      .sort((x, y) => away(x) - away(y))[0] ?? null;
+      .sort((x, y) => (stoking ? this.fuelLeft(b, x) - this.fuelLeft(b, y) : 0) || away(x) - away(y))[0] ?? null;
   }
 
   /** A baker waiting in their bakery with something to bake goes to an oven that is free now, or waits on; false when they wait for none (they leave then). */
   private bakeNext(p: Person, d: { building: number; until: number }): boolean {
     const b = p.load && p.oven < 0 && p.job === WORKERS && p.farm === d.building ? this.building(d.building) : null;
     const make = b && needsOven(b.kind) ? madeOf(b.kind, p.load) : b?.kind === 'farm' && p.aim === 'thresh' && p.load === WHEAT ? GRAIN : 0;
-    if (!b || !make || !bakingOvens(this.ovens(b)).length || this.planMet(p, make)) return false;
+    const stoke = !!b && p.aim === 'stoke' && isFuel(p.load) && this.lowOvens(b).length > 0;
+    if (!b || (!stoke && (!make || !this.litOvens(p, b) || this.planMet(p, make)))) return false;
     const oven = this.freeOven(p, b);
     if (!oven) {
       d.until = this.clock + 0.5 + this.rand() * 0.5;
@@ -5969,7 +6076,7 @@ export class Town {
     }
     p.oven = oven.k;
     const spot = this.takeSpot(p, b.anchor);
-    p.doing = this.walk(curve([[p.x, p.y], ...wayInside(b, this.ovens(b), [p.x, p.y], spot), spot], 0.12), -1, spot, { kind: 'stay', building: b.anchor, stay: needsOven(b.kind) ? craftSeconds(b.kind, p.load) : THRESH, use: p.load, make });
+    p.doing = this.walk(curve([[p.x, p.y], ...wayInside(b, this.ovens(b), [p.x, p.y], spot), spot], 0.12), -1, spot, stoke ? { kind: 'stay', building: b.anchor, stay: STOKE, use: p.load, stoke } : { kind: 'stay', building: b.anchor, stay: needsOven(b.kind) ? craftSeconds(b.kind, p.load) : THRESH, use: p.load, make });
     return true;
   }
 
@@ -6987,8 +7094,10 @@ export class Town {
         this.idle(p, 3 + this.rand() * 2);
         return;
       }
-    } else if (this.bakersBusy(p, shop, kind) >= bakingOvens(this.ovens(shop)).length * BAKERS_AN_OVEN) {
-      // No oven (or millstones), or a baker at each and another with the next to bake: nothing to do there for now.
+    } else if (this.stokeWork(p, shop, open)) {
+      return;
+    } else if (this.bakersBusy(p, shop, kind) >= this.litOvens(p, shop) * BAKERS_AN_OVEN) {
+      // No oven (or millstones) or no fuel for it, or a baker at each and another with the next to bake: nothing to do there for now.
       if (this.rand() < 0.4) this.rest(p, 8 + this.rand() * 5);
       else this.stroll(p, 3);
       return;
@@ -7061,8 +7170,11 @@ export class Town {
     if (shop?.kind === 'farm' && p.aim === 'thresh' && p.load === WHEAT && bakingOvens(this.ovens(shop)).length && !this.planMet(p, GRAIN))
       return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: THRESH, use: WHEAT, make: GRAIN });
     if (!shop || !isWorkshop(shop.kind)) return false;
+    // Fuel for an oven goes in as what is baked does.
+    if (p.aim === 'stoke' && isFuel(p.load) && this.burns(shop) && this.lowOvens(shop).length)
+      return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: STOKE, use: p.load, stoke: true });
     const make = madeOf(shop.kind, p.load);
-    if (!make || this.planMet(p, make) || shop.kind === 'port' || shop.kind === 'mine' || !bakingOvens(this.ovens(shop)).length) return false;
+    if (!make || this.planMet(p, make) || shop.kind === 'port' || shop.kind === 'mine' || !this.litOvens(p, shop)) return false;
     return this.go(p, this.doorCell(shop), frontOf(shop), { kind: 'enter', building: shop.anchor, stay: craftSeconds(shop.kind, p.load), use: p.load, make });
   }
 
