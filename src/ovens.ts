@@ -23,9 +23,16 @@ import { doorAlong, doorwayOf, type Footprint, type Point } from './buildings';
 // worked as ovens are and are kept as they are, and with a pasture's cells
 // inside its walls (see pasture.ts): 'd'-'f' a cell of pasture to be fenced
 // off, one that is, and one to be cleared; 'g'-'i' the same of a feeder.
+//
+// And so are barracks: with bunks, of logs, BEDS_A_BUNK beds to a cell, where
+// soldiers live and sleep instead of in homes (see army.ts). They get in and
+// out over its open side; nobody works there, so bunks may share the cell
+// in front of them.
 
 /** The stones an oven is built of. */
 export const OVEN_STONES = 2;
+/** Soldiers a cell of bunks has beds for. */
+export const BEDS_A_BUNK = 2;
 /** Bakers with work in hand per oven: one at it, and one bringing the next thing to bake. */
 export const BAKERS_AN_OVEN = 2;
 
@@ -46,8 +53,8 @@ export interface Floor {
   state: OvenState;
 }
 
-/** A bakery as these need it. */
-export type Bakery = Pick<Footprint, 'dc' | 'dr' | 'w' | 'h' | 'door' | 'doorPos'>;
+/** A bakery (or what else is fitted out, by its `kind`) as these need it. */
+export type Bakery = Pick<Footprint, 'dc' | 'dr' | 'w' | 'h' | 'door' | 'doorPos'> & { kind?: string };
 
 const STATES: OvenState[] = ['plan', 'built', 'down'];
 /** How many codes a cell can have, and how many of them (after 0) are ovens. */
@@ -102,11 +109,13 @@ export function fitted(text: string | null | undefined, cells: number, k: number
   return encodeOvens(ovens, cells, floors);
 }
 
-/** What stands in a building in the way of an oven: an oven in a bakery, millstones in a mill, a thresher in a farm. */
-export type Fitting = 'oven' | 'millstones' | 'thresher';
-const FITTING_OF: Record<string, Fitting | undefined> = { bakery: 'oven', mill: 'millstones', farm: 'thresher' };
+/** What stands in a building in the way of an oven: an oven in a bakery, millstones in a mill, a thresher in a farm, bunks in barracks. */
+export type Fitting = 'oven' | 'millstones' | 'thresher' | 'bunk';
+const FITTING_OF: Record<string, Fitting | undefined> = { bakery: 'oven', mill: 'millstones', farm: 'thresher', barracks: 'bunk' };
 /** What a kind of building is fitted out with; undefined when nothing can be built in it. */
 export const fittingIn = (kind: string): Fitting | undefined => FITTING_OF[kind];
+/** Whether what a kind of building is fitted out with is built of logs (OVEN_STONES of them), not of stones. */
+export const fittedOfWood = (kind: string): boolean => kind === 'farm' || kind === 'barracks';
 /** Whether a kind of building makes nothing without its ovens (a bakery) or millstones (a mill). */
 export const needsOven = (kind: string): kind is 'bakery' | 'mill' => kind === 'bakery' || kind === 'mill';
 
@@ -117,7 +126,7 @@ interface Fitted {
   h: number;
   planned?: boolean;
 }
-/** The ovens of a building: those of a bakery that stands, the millstones of a mill, the threshers of a farm, none of any other. */
+/** The ovens of a building: those of a bakery that stands, the millstones of a mill, the threshers of a farm, the bunks of barracks, none of any other. */
 export function ovensIn(b: Fitted, kept: ReadonlyMap<number, string> | null | undefined): Oven[] {
   return fittingIn(b.kind) && !b.planned ? decodeOvens(kept?.get(b.anchor), b.w * b.h) : [];
 }
@@ -170,7 +179,7 @@ export function ovenProblem(b: Bakery, ovens: readonly Oven[], k: number, side: 
   const front = frontCell(b, k, side);
   if (front < 0 || ovens.some((o) => o.k === front) || floors.some((f) => f.k === front)) return 'front';
   const fronts = ovens.map((o) => frontCell(b, o.k, o.side));
-  if (fronts.includes(k) || fronts.includes(front)) return 'baker';
+  if (fronts.includes(k) || (b.kind !== 'barracks' && fronts.includes(front))) return 'baker';
   const back = reach(b, new Set([k, ...ovens.map((o) => o.k)]), entryCells(b));
   return [front, ...fronts].every((f) => f < 0 || back[f] >= 0) ? null : 'door';
 }
@@ -194,15 +203,35 @@ export function roomForOven(b: Bakery, ovens: readonly Oven[], floors: readonly 
 export function ovenBox(b: Bakery, k: number, side: number): [number, number, number, number] {
   const x = k % b.w;
   const y = Math.floor(k / b.w);
-  const keep = 0.17;
+  const bunk = b.kind === 'barracks';
+  const keep = bunk ? 0.12 : 0.17;
   const size = 1 - 2 * keep;
   if (b.w * b.h > 1) return [x + keep, y + keep, size, size];
   // Alone in a single cell: against the back wall, its baker between it and the door.
-  const deep = 0.42;
+  const deep = bunk ? 0.5 : 0.42;
   if (side === 0) return [keep, 1 - keep - deep, size, deep];
   if (side === 1) return [keep, keep, deep, size];
   if (side === 2) return [keep, keep, size, deep];
   return [1 - keep - deep, keep, deep, size];
+}
+
+/** One of the beds of a bunk: x, y, width and height in cells from the north-west corner of its barracks. They stand side by side, their heads away from the open side. */
+export function bedBox(b: Bakery, k: number, side: number, n: number): [number, number, number, number] {
+  const [x, y, w, h] = ovenBox(b, k, side);
+  const gap = 0.06;
+  const wide = ((side % 2 ? h : w) - gap * (BEDS_A_BUNK - 1)) / BEDS_A_BUNK;
+  const at = n * (wide + gap);
+  return side % 2 ? [x, y + at, w, wide] : [x + at, y, wide, h];
+}
+
+/** Where whoever sleeps in the n-th bed of barracks lies (their beds in the order of `ovens`, those built); null when there are not so many. */
+export function bedSpot(b: Footprint, ovens: readonly Oven[], n: number): Point | null {
+  const o = bakingOvens(ovens)[Math.floor(n / BEDS_A_BUNK)];
+  if (!o) return null;
+  const [x, y, w, h] = bedBox(b, o.k, o.side, n % BEDS_A_BUNK);
+  const [dx, dy] = STEP[o.side];
+  // A little towards the pillow.
+  return [b.dc + x + w * (0.5 - 0.1 * dx), b.dr + y + h * (0.5 - 0.1 * dy)];
 }
 
 /** Where the baker of an oven stands. */

@@ -16,9 +16,13 @@
 // themselves: enough for a soldier to each thief, whom they let go again some
 // time after the last thief is gone, and always for two to take turns. Where the player wants no soldiers at
 // all, somebody they took on is the commander.
+//
+// Bunks built in barracks (see ovens.ts) are the soldiers' home: whoever has
+// one lives and sleeps there and leaves the homes to others.
 
 import { KEEP_HIRED } from './market';
 import { WORN_OUT } from './daytime';
+import { bakingOvens, BEDS_A_BUNK, ovensIn } from './ovens';
 import type { Plan } from './plans';
 import { isDoomed } from './sites';
 import { ARMY, type JobCounts, type Jobs, UNEMPLOYED } from './work';
@@ -138,6 +142,30 @@ export function mustered(jobs: Readonly<JobCounts>, hired: ReadonlyMap<number, n
     out[ARMY] += n;
   }
   return out;
+}
+
+/** The beds soldiers have in each barracks with bunks built, by its north-west cell; those marked to pull down left out. */
+export function bedsIn(layout: Layout, kept: ReadonlyMap<number, string> | null | undefined, doomed: ((i: number) => boolean) | null): Map<number, number> {
+  const out = new Map<number, number>();
+  if (!kept?.size) return out;
+  for (const b of layout.buildings) {
+    if (b.kind !== 'barracks' || b.planned || isDoomed(b, doomed)) continue;
+    const beds = bakingOvens(ovensIn(b, kept)).length * BEDS_A_BUNK;
+    if (beds) out.set(b.anchor, beds);
+  }
+  return out;
+}
+
+/**
+ * How many people live in barracks, and need no home: a soldier a bed. `jobs`
+ * as the player shared them out, `posts` and `commanders` as for musterOf.
+ * Those taken on for thieves are left out: they come and go, and homes are not
+ * planned by them.
+ */
+export function bunked(beds: ReadonlyMap<number, number>, jobs: Readonly<JobCounts>, posts: ReadonlyMap<number, number>, commanders: readonly number[]): number {
+  let room = 0;
+  for (const n of beds.values()) room += n;
+  return room && Math.min(room, mustered(jobs, musterOf(jobs, posts, commanders, 0, { thieves: 0, since: null }, 0))[ARMY]);
 }
 
 /** What a guard makes of a raid: nobody is there to stop it, someone runs there, or they stand by the cell. */

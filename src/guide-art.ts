@@ -284,8 +284,8 @@ export class Pen {
   /** A mill, a bakery, a pier, barracks or a mine; `ovens`: with its roof off, what is built in it. */
   workshop(kind: WorkshopSpot['kind'], x: number, y: number, w: number, h: number, more: Partial<Omit<WorkshopSpot, 'ovens'>> = {}, ovens?: readonly Oven[]): void {
     const at = { x: x * this.u, y: y * this.u };
-    const bakery = { dc: 0, dr: 0, w, h, door: 2 };
-    const what = kind === 'mill' ? 'millstones' : 'oven';
+    const bakery = { dc: 0, dr: 0, w, h, door: 2, kind };
+    const what = kind === 'mill' ? 'millstones' : kind === 'barracks' ? 'bunk' : 'oven';
     drawWorkshops(this.ctx, [{ ...at, kind, w, h, door: 2, progress: -1, open: !!ovens, ovens: ovens?.map((oven) => ({ ...at, bakery, oven, progress: 1, stones: [], what })), ...more }], this.u, this.scale, false);
     if (kind === 'bakery') for (const oven of ovens ?? []) drawOvenFire(this.ctx, { ...at, bakery }, oven, this.u, 0.9);
   }

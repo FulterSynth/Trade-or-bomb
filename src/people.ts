@@ -15,7 +15,7 @@ import {
 } from './buildings';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
-import { type Alarm, commanded, garrisons, GUARD_NEAR, type Muster, mustered, musterOf, restNow, RUN, type Watch, withArmy } from './army';
+import { type Alarm, bedsIn, bunked, commanded, garrisons, GUARD_NEAR, type Muster, mustered, musterOf, restNow, RUN, type Watch, withArmy } from './army';
 import { encodeLive, framesAt, type LiveFrame, type LivePerson, LIVE_DELAY, LIVE_STALE } from './live';
 import {
   clearBed,
@@ -163,7 +163,7 @@ import {
   underHall,
 } from './routes';
 import type { Looks } from './looks';
-import { BAKERS_AN_OVEN, bakerSpot, bakingOvens, besideSpot, fittingIn, floorsIn, needsOven, type Oven, ovensIn, wayInside } from './ovens';
+import { BAKERS_AN_OVEN, bakerSpot, bakingOvens, bedSpot, besideSpot, fittingIn, floorsIn, needsOven, type Oven, ovensIn, wayInside } from './ovens';
 import { besideFeeder, feedersOf, gatePoint, middleOf, type Pasture, pastureOf, wayAcross } from './pasture';
 import { builtStoreys } from './storeys';
 import { type CellChange, isDoomed, keyOfSite, planSites, siteChanges, type SiteKind, type SitePlan, woodOfLogs } from './sites';
@@ -322,6 +322,8 @@ export type { CellChange } from './sites';
 // and reaches everyone through the database. While the owner is away their
 // browser catches up on the work when they come back (see offline.ts).
 
+/** From this number on, the places in a building are the beds of barracks (see bedSpot in ovens.ts). */
+const BED_SPOT = 1000;
 /** The town hall, as somebody's home or a building to be inside. */
 export const HALL = -1;
 /** Not inside any building. */
@@ -629,7 +631,7 @@ interface Person {
   job: Job;
   want: Job;
   seen: Job;
-  /** A home (its north-west cell), or HALL. */
+  /** A home, or for a soldier barracks with a bunk for them (its north-west cell), or HALL. */
   home: number;
   /** The farm or sawmill (its north-west cell) whose slot a worker fills, or -1. */
   farm: number;
@@ -1032,6 +1034,8 @@ export class Town {
   private readonly muster: Muster = { thieves: 0, since: null };
   private readonly leaders = new Map<number, number>();
   private jobs: TownData['jobs'] = null;
+  /** How many soldiers live in barracks, of those there always are (see bunked in army.ts): no homes are planned for them. */
+  private bunkedNow = 0;
   /** The barracks each soldier belongs to. */
   private readonly quarters = new Map<number, number>();
   /** Which soldier is off to guard each robbed cell, by who robs it, and until when a cell none of them could reach is left. */
@@ -1446,7 +1450,7 @@ export class Town {
     const plans = planSites(
       this.data.zones,
       this.layout,
-      this.headcount(),
+      Math.max(0, this.headcount() - this.bunkedNow),
       (i) => this.ground.cost[i] > 0,
       this.treesFn,
       hashString(this.hall.key),
@@ -2629,6 +2633,12 @@ export class Town {
     return out;
   }
 
+  /** Whether person `id` lives in barracks. */
+  bunks(id: number): boolean {
+    const home = this.people.find((p) => p.id === id)?.home ?? HALL;
+    return home !== HALL && this.building(home)?.kind === 'barracks';
+  }
+
   /** Food (loaves of bread and fish) the country has (in warehouses and wherever they lie), as this browser has it. */
   get bread(): number {
     return breadIn(this.stock.items);
@@ -3469,11 +3479,19 @@ export class Town {
     this.commanders = commanded(this.layout, this.data.plans?.plans, this.doomedFn);
     this.recruits = musterOf(own, this.garrison, this.commanders, this.data.alarms?.length ?? 0, this.muster, this.clock);
     const jobs = mustered(own, this.recruits);
+    const beds = bedsIn(this.layout, this.data.stores?.ovens, this.doomedFn);
+    const abed = bunked(beds, own, this.garrison, this.commanders);
+    if (abed !== this.bunkedNow) {
+      this.bunkedNow = abed;
+      this.planWork();
+    }
     this.reckon(nowMs);
     this.crew = this.crewNow(jobs);
     this.assign(this.crew?.jobs ?? jobs);
     this.staffing();
     this.standGuard();
+    // Whoever became a soldier, or is one no more, may live elsewhere now.
+    if (beds.size) this.house();
     for (const p of this.people) {
       if (p.want === p.seen) continue;
       p.seen = p.want;
@@ -3622,13 +3640,13 @@ export class Town {
     this.folkDue = -Infinity;
   }
 
-  /** Room for people in the country as it is now (see housingOf). */
+  /** Room for people in the country as it is now (see housingOf): the soldiers living in barracks leave theirs in the homes to others. */
   private housing(): { homes: number; room: number } {
     if (this.housingVersion !== this.version) {
       this.housingVersion = this.version;
       this.housed = housingOf(this.data.zones, this.layout, (i) => this.ground.cost[i] > 0, this.data.stores?.storeys ?? null);
     }
-    return this.housed;
+    return this.bunkedNow ? { homes: this.housed.homes, room: this.housed.room + this.bunkedNow } : this.housed;
   }
 
   /**
@@ -3955,7 +3973,8 @@ export class Town {
     p.sleepy = sleepy;
     if (abed) this.abed = new Set([...this.abed, p.id]);
     // They keep the home they had (see house); pages from before it was kept tell it by the home they were in.
-    if (home >= 0 && this.building(home)?.kind === 'home') p.home = home;
+    const kind = home >= 0 ? this.building(home)?.kind : undefined;
+    if (kind === 'home' || (kind === 'barracks' && p.job === ARMY)) p.home = home;
     if (place === HALL || (place >= 0 && this.building(place))) {
       [p.x, p.y] = this.takeSpot(p, place);
       p.doing = { kind: 'inside', building: place, until: this.clock + 0.3 + this.rand() * 2 };
@@ -4452,11 +4471,34 @@ export class Town {
     this.release(p);
   }
 
-  /** Who lives where: everyone keeps their home while it stands, and those without one move into homes with room. */
+  /**
+   * Who lives where: everyone keeps their home while it stands, and those
+   * without one move into homes with room. Soldiers live in barracks while
+   * there are beds for them: their own barracks if they can, or any others.
+   */
   private house(): void {
+    const beds = bedsIn(this.layout, this.data.stores?.ovens, this.doomedFn);
+    const housed = new Set<number>();
+    const settle = (p: Person, anchor: number): boolean => {
+      const left = beds.get(anchor) ?? 0;
+      if (!left) return false;
+      beds.set(anchor, left - 1);
+      p.home = anchor;
+      housed.add(p.id);
+      return true;
+    };
+    if (beds.size) {
+      const soldiers = this.people.filter((p) => p.job === ARMY && p.want === ARMY);
+      const own = (p: Person) => this.quarters.get(p.id) ?? p.home;
+      for (const p of soldiers) if (p.home === own(p)) settle(p, p.home);
+      for (const p of soldiers) if (!housed.has(p.id)) settle(p, own(p));
+      for (const p of soldiers) if (!housed.has(p.id)) settle(p, p.home);
+      for (const p of soldiers) if (!housed.has(p.id)) for (const anchor of beds.keys()) if (settle(p, anchor)) break;
+    }
     const room = new Map<number, number>();
     for (const h of this.homes) room.set(h.anchor, homeRoomOf(h) * builtStoreys(this.data.stores?.storeys, h.anchor));
     for (const p of this.people) {
+      if (housed.has(p.id)) continue;
       const left = room.get(p.home);
       if (left) room.set(p.home, left - 1);
       else p.home = HALL;
@@ -4599,7 +4641,7 @@ export class Town {
     p.toKind = 0;
   }
 
-  /** The homes somebody lives in. */
+  /** The homes (and barracks) somebody lives in. */
   private livedIn(): Set<number> {
     const out = this.shown.lived;
     out.clear();
@@ -4673,6 +4715,7 @@ export class Town {
         // They sleep on where they live till morning, and a new job is theirs without getting up for it.
         if (d.building === p.home && this.asleep(p)) {
           if (p.want !== p.job) this.change(p);
+          else this.lieDown(p, d.building);
         } else if (this.watered(p, d.building)) this.flood(d.building);
         else if (!this.bakeNext(p, d)) this.leave(p, d.building);
         break;
@@ -5843,6 +5886,18 @@ export class Town {
     const used = new Set<number>();
     for (const q of this.people) if (q !== p && q.place === building) used.add(q.spot);
     for (const q of this.coming) if (q !== p && q.place === building) used.add(q.spot);
+    // A soldier who lives in these barracks goes to bed in a free bunk.
+    const barracks = building !== HALL && p.home === building && this.asleep(p) ? this.building(building) : null;
+    if (barracks?.kind === 'barracks') {
+      let n = 0;
+      while (used.has(BED_SPOT + n)) n++;
+      const bed = bedSpot(barracks, this.ovens(barracks), n);
+      if (bed) {
+        p.place = building;
+        p.spot = BED_SPOT + n;
+        return bed;
+      }
+    }
     let k = 0;
     while (used.has(k)) k++;
     p.place = building;
@@ -5859,7 +5914,16 @@ export class Town {
     return spotIn(b, k);
   }
 
-  /** The ovens of a bakery, the millstones of a mill, or the threshers of a farm, built and to be built (see ovens.ts). */
+  /** A soldier who fell asleep on their feet in the barracks they live in walks over to a free bunk. */
+  private lieDown(p: Person, building: number): void {
+    const b = p.spot < BED_SPOT ? this.building(building) : null;
+    if (b?.kind !== 'barracks') return;
+    const spot = this.takeSpot(p, building);
+    if (p.spot < BED_SPOT) return;
+    p.doing = this.walk(curve([[p.x, p.y], ...wayInside(b, this.ovens(b), [p.x, p.y], spot), spot], 0.12), -1, spot, { kind: 'stay', building, stay: 1 });
+  }
+
+  /** The ovens of a bakery, the millstones of a mill, the threshers of a farm, or the bunks of barracks, built and to be built (see ovens.ts). */
   private ovens(b: Building): Oven[] {
     return ovensIn(b, this.data.stores?.ovens);
   }

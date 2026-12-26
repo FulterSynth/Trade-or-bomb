@@ -1,4 +1,4 @@
-import { commanded, garrisons, type Muster, mustered, musterOf, withArmy } from './army';
+import { bedsIn, bunked, commanded, garrisons, type Muster, mustered, musterOf, withArmy } from './army';
 import {
   type AnimalOrder,
   beastSpeed,
@@ -717,6 +717,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let bornAt = start;
   let fell: number | null = null;
   let housing = { homes: 0, room: 0 };
+  /** How many soldiers live in barracks, and need no home (see army.ts). */
+  let inBunks = 0;
 
   const dcs = new Int8Array(ZONE_CELLS);
   const drs = new Int8Array(ZONE_CELLS);
@@ -1020,11 +1022,23 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const going = sites
       .filter((s) => s.kind === 'home' && (built.has(keyOfSite(s)) || s.need.some((kind, k) => kind > 0 && stock.amount(s.cells[k], kind) > 0)))
       .map((s) => ({ ...s, progress: (built.get(keyOfSite(s)) ?? 0) / s.seconds }));
-    sites = planSites(zones, layout, people, away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, doomed, storeys, ovens);
+    sites = planSites(zones, layout, Math.max(0, people - inBunks), away.flat, trees, away.seed, going, away.looks ?? null, away.stores?.fields ?? null, doomed, storeys, ovens);
     stock.laySites(sites);
     sites = bigHomesFirst(sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door)));
     siteByKey.clear();
     for (const s of sites) siteByKey.set(keyOfSite(s), s);
+  };
+
+  /** Counts the soldiers living in barracks, as they and their bunks are now; true when that changed. */
+  const countBunks = (): boolean => {
+    const beds = bedsIn(layout, ovens, doomed);
+    const before = inBunks;
+    inBunks = 0;
+    if (beds.size) {
+      const posts = garrisons(layout, away.staff, doomed);
+      inBunks = bunked(beds, allJobCounts(adults, withArmy(away.jobs, posts)), posts, commanded(layout, quotas, doomed));
+    }
+    return inBunks !== before;
   };
 
   const buildStaffFromPlayer = () => {
@@ -1060,6 +1074,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       else if (stock.count(i) > 0) loose.add(i);
     }
     if (folk) housing = housingOf(zones, layout, away.flat, storeys);
+    countBunks();
     buildingsByAnchor = new Map();
     sawReaches = new Map();
     farmFields = new Map();
@@ -1623,6 +1638,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     wantJobs = allJobCounts(adults, withArmy(away.jobs, posts));
     // Nobody steals while the country is not run: its commanders are all their barracks take on.
     wantJobs = mustered(wantJobs, musterOf(wantJobs, posts, commanded(layout, quotas, doomed), 0, muster, now));
+    // More or fewer live in barracks: homes are planned again.
+    if (countBunks()) dirty = true;
     buildStaffFromPlayer();
     const steward = wantJobs[STEWARD] > 0;
     if (!steward && !bossy.length) {
@@ -2751,7 +2768,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       lifeAt = c.until;
     };
 
-    const could = roomForChild(living, old, housing.room) && couplesOf(parents, housing.homes) > 0;
+    const could = roomForChild(living, old, housing.room + inBunks) && couplesOf(parents, housing.homes) > 0;
     const change = lifeAt;
     if (now >= lifeAt) {
       // Track deaths (old age vs starvation) and children growing up between bornAt and now.
@@ -2775,7 +2792,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
     if (hungry && folk.fed) {
       let ate = 0;
-      const housed = housedAt(folk, key, now, housing.homes);
+      const housed = housedAt(folk, key, now, housing.homes + inBunks);
       for (const k of hungryAt(folk, key, now)) {
         const food = stock.foodNear(doorAt[0], doorAt[1]);
         if (!food || !takeItem(food.cell, food.kind)) break;
@@ -2792,7 +2809,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
     const from = could ? bornAt : Math.max(bornAt, Math.min(change, now));
     let born = 0;
-    if (living) born = bear(folk, from, now, couplesOf(parents, housing.homes), housing.room, living, old);
+    if (living) born = bear(folk, from, now, couplesOf(parents, housing.homes), housing.room + inBunks, living, old);
     else if (away.ruins) {
       fell = extinctAt(folk, key, now) ?? now;
       report.fell = true;
@@ -2813,8 +2830,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         lifeAt = Math.min(lifeAt, first + GROW_UP);
       } else count();
     }
-    if (Math.min(living, housing.room) > plannedFor) {
-      replan(Math.min(housing.room, living + Math.max(2, Math.floor(living / 4))));
+    if (Math.min(living, housing.room + inBunks) > plannedFor) {
+      replan(Math.min(housing.room + inBunks, living + Math.max(2, Math.floor(living / 4))));
       wake(now - start, BUILDING, undefined, 4);
     }
     if (adults !== prevAdults) {
@@ -2826,7 +2843,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const lifeNext = (): number => {
     if (!folk) return Infinity;
     if (!living) return bornAt;
-    const due = roomForChild(living, old, housing.room) ? birthDue(folk, couplesOf(parents, housing.homes)) : Infinity;
+    const due = roomForChild(living, old, housing.room + inBunks) ? birthDue(folk, couplesOf(parents, housing.homes)) : Infinity;
     return Math.min(lifeAt, Math.max(due, bornAt));
   };
 
