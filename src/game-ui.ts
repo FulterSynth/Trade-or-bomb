@@ -905,6 +905,9 @@ const WAY_AGAIN = 10_000;
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const NO_TILES: number[] = [];
 
+/** The number by a job's slider, with what the leader added ("+12") or took ("−3") at its end in the leader's purple. */
+const ledPart = (text: string): string => text.replace(/[+−]\d+$/, '<span class="job-led">$&</span>');
+
 /**
  * The game around the map: choosing a place and founding a country, the
  * population counter, the build window, the windows of the town hall and the
@@ -5583,7 +5586,7 @@ export class GameUi {
     const turns = mine ? this.watchNote(hall) : '';
     const rows = [
       `<div class="place-row slots-row" style="--job:${JOB_COLORS[ARMY]}"><div class="place-text"><div class="slots-top"><div class="army-head"><strong>Військо</strong>` +
-        `<output class="job-value" data-army="value">${soldiersText(force, want)}</output></div>${corner}</div>` +
+        `<output class="job-value" data-army="value">${ledPart(soldiersText(force, want))}</output></div>${corner}</div>` +
         `<div class="job-track army-track"><div class="job-meter" data-army="meter" style="--fill:${force.most ? (want / force.most).toFixed(4) : 0}"></div>` +
         `<input type="range" min="0" max="${force.most}" step="1" value="${want}" data-army="slider" data-here="${here}" data-hired="${hired}" aria-label="Військо" aria-valuetext="${want} з ${force.most}"${mine ? '' : ' disabled'}></div>` +
         `${turns ? `<span>${turns}</span>` : ''}${note ? `<span>${note}</span>` : ''}</div></div>`,
@@ -5608,7 +5611,7 @@ export class GameUi {
     const part = (name: string) => body.querySelector<HTMLElement>(`[data-army="${name}"]`);
     part('meter')?.style.setProperty('--fill', String(force.most ? next / force.most : 0));
     const value = part('value');
-    if (value) value.textContent = soldiersText(force, next);
+    if (value) fillHtml(value, ledPart(soldiersText(force, next)));
     const idle = part('idle');
     if (idle) idle.textContent = String(Math.max(0, force.most - next - hiredBeside(force, next)));
   }
@@ -6897,7 +6900,7 @@ export class GameUi {
       // Those the bosses and the steward took on are at their new jobs, no more without one.
       const own = job === UNEMPLOYED ? Math.max(0, counts[job] + (bossed[job] ?? 0)) : counts[job];
       const more = job === UNEMPLOYED ? 0 : (bossed[job] ?? 0);
-      value.textContent = more ? `${own}${more > 0 ? '+' : '−'}${Math.abs(more)}` : String(own);
+      fillHtml(value, ledPart(more ? `${own}${more > 0 ? '+' : '−'}${Math.abs(more)}` : String(own)));
       // Share of the adults the sliders hand out (the steward and the soldiers are not among them), same as the slider's max.
       // The soldiers' bar is as the slider in the barracks, where they are taken on: from none to everyone with no job.
       const most = job === ARMY ? counts[ARMY] + counts[UNEMPLOYED] : freeAdults;
