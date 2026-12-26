@@ -34,6 +34,7 @@ import {
   WHEAT,
 } from './items';
 import { FOOD_JOY, FOOD_KINDS, FULL_JOY, HEALTH_JOY, HOME_JOY } from './mood';
+import { COAL_BURNS, LOG_BURNS } from './fuel';
 import { OVEN_STONES } from './ovens';
 import { MAX_STOREYS } from './storeys';
 import { MAX_OFFERS } from './trade';
@@ -551,6 +552,14 @@ export const TOPICS: readonly Topic[] = [
         press: [say('Пекарня'), say('Будувати'), say('Піч')],
       },
       {
+        scene: scene(4.5, (p) => {
+          p.land();
+          p.workshop('bakery', 1.2, 0.4, 2, 2, {}, [{ k: 0, side: 2, state: 'built' }]);
+          p.people([{ x: 1.7, y: 1.68, job: WORKERS }, { x: 3.5, y: 1.1, job: WORKERS, load: COAL }, { x: 3.7, y: 2.3, job: WORKERS, load: LOG }], false);
+        }),
+        text: `Піч горить на колодах або вугіллі, паливо приносять самі пекарі. Колоди вистачає на ${LOG_BURNS / 60} хвилин, вугілля на ${COAL_BURNS / 60}.`,
+      },
+      {
         scene: scene(6, (p) => {
           p.land();
           p.workshop('bakery', 2, 1.5, 2, 2);
@@ -850,12 +859,12 @@ export const TOPICS: readonly Topic[] = [
     cover: everything,
     steps: [],
     list: [
-      thing(LOG, 'З листяних дерев. Для будівництва.'),
-      thing(FIR_LOG, 'З ялин. Для будівництва.'),
-      thing(PALM_LOG, 'З пальм. Для будівництва.'),
+      thing(LOG, 'З листяних дерев. Для будівництва й печей.'),
+      thing(FIR_LOG, 'З ялин. Для будівництва й печей.'),
+      thing(PALM_LOG, 'З пальм. Для будівництва й печей.'),
       thing(STONE, 'З валунів і шахти. Для будівництва, печей і жорен.'),
       thing(SANDSTONE, 'З валунів і шахт у пустелі. Годиться замість каменю.'),
-      thing(COAL, 'З шахти. Поки для запасу й торгівлі.'),
+      thing(COAL, 'З шахти. Паливо для печей.'),
       thing(IRON_ORE, 'З шахти. Поки для запасу й торгівлі.'),
       thing(SEED, 'З дикої пшениці та з урожаю. Його сіють.'),
       thing(WHEAT, 'З грядок. Для млина, молотарки й годівниці.'),

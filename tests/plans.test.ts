@@ -11,7 +11,7 @@ import { chainOf, madeByAll, countMade, dayAt, decodePlanOf, decodePlansOf, deco
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
 import { applyWork, FEEDER, FIELD_SOWN, type FreeWork, PASTURE, workAnchor, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
-import { awayStores } from './fit';
+import { awayStores, fuelledTally } from './fit';
 
 // Production plans: the most a working building makes of each thing in a day or a week of the game.
 
@@ -58,7 +58,7 @@ interface Start {
 
 function run(o: Start) {
   const state = { zones: o.zones, items: o.items ?? noItems(), plan: o.plan, now: T0 * 1000, made: '' };
-  const plans = () => ({ plans: new Map(state.plan ? [[ANCHOR, state.plan]] : []), made: null });
+  const plans = () => ({ plans: new Map(state.plan ? [[ANCHOR, state.plan]] : []), made: fuelledTally(ANCHOR, ANCHOR + 1, ANCHOR + 2) });
   const herds = o.pen ? { plans: new Map([[ANCHOR, { species: COW, keep: 2 }]]), state: { pens: new Map([[ANCHOR, o.pen]]), caught: [], orders: [] } } : null;
   const data = (): TownData => ({
     zones: state.zones,
@@ -245,7 +245,7 @@ describe('a planned building while nobody watches', () => {
       mixed: true,
       start: T0,
       stores: { ...awayStores(), ...OVENS },
-      plans: { col: hall.col, plans: p ? [[ANCHOR, p]] : [], made: noTally() },
+      plans: { col: hall.col, plans: p ? [[ANCHOR, p]] : [], made: fuelledTally(ANCHOR, ANCHOR + 1, ANCHOR + 2) },
       ...more,
       grown,
     };
@@ -267,12 +267,12 @@ describe('a planned building while nobody watches', () => {
 
   it('starts afresh on a new day whatever else happens right at midnight', () => {
     // A boss of a building looks round every five minutes, at midnight too.
-    const plans: Away['plans'] = { col: hall.col, plans: [[ANCHOR, plan(false, [BREAD, 4])], [ANCHOR + 1, { ...plan(false), boss: LIMITED }]], made: noTally() };
+    const plans: Away['plans'] = { col: hall.col, plans: [[ANCHOR, plan(false, [BREAD, 4])], [ANCHOR + 1, { ...plan(false), boss: LIMITED }]], made: fuelledTally(ANCHOR, ANCHOR + 1, ANCHOR + 2) };
     expect(away(place('bakery'), undefined, 2 * DAY + 3600, { items: store, plans }).report.bread).toBe(12);
   });
 
   it('counts what was made before, and with the people asleep at night', () => {
-    const made = noTally();
+    const made = fuelledTally(ANCHOR, ANCHOR + 1, ANCHOR + 2);
     countMade(made, TODAY, ANCHOR, BREAD, 3);
     expect(away(place('bakery'), undefined, 3600, { items: store, plans: { col: hall.col, plans: [[ANCHOR, plan(false, [BREAD, 4])]], made } }).report.bread).toBe(1);
     expect(away(place('bakery'), plan(false, [BREAD, 4]), 2 * DAY + 3 * 3600, { items: store, night: { col: hall.col, from: 0 } }).report.bread).toBe(12);

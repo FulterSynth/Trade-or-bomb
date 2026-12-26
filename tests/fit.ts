@@ -1,6 +1,7 @@
 import { TERRITORY_R2 } from '../src/config';
 import { needsOven } from '../src/ovens';
 import { cellAt } from '../src/routes';
+import type { Tally } from '../src/plans';
 import type { Quotas } from '../src/stores';
 import { gapTo, layoutOf, modernized, ZONE_CELLS, type ZoneGrid } from '../src/zones';
 
@@ -34,3 +35,6 @@ export function sawTies(zones: ZoneGrid | null, reach = 4): Map<number, number> 
   }
   return out.size ? out : undefined;
 }
+
+/** What was made: nothing yet, with fuel for a long time in the ovens on `cells`, for tests of all but the fuel. */
+export const fuelledTally = (...cells: number[]): Tally => ({ day: 0, made: new Map(), fuel: new Map(cells.map((cell) => [cell, 9_999_990])) });
