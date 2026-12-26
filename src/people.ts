@@ -86,12 +86,14 @@ import {
   toKill,
   TURNS_ON,
   wander,
+  feedShort,
+  runsLow,
   wantsFeed,
   WORN,
   eats,
   isMeatAnimal,
 } from './animals';
-import { type Chores, choresOf, type Crew, crewOf, type FoodLacks, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
+import { type Chores, choresOf, type Crew, crewOf, FAMINE, type FoodLacks, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
 import { type Estate, lacksOf, type Order, ordersOf } from './orders';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
 import { COAL, WOOD, accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
@@ -4255,11 +4257,7 @@ export class Town {
     for (const p of this.people) if (p.load) have[p.load] += 1 + (p.beast ? p.more : 0);
     const eaters = this.folkOn && !!this.folk?.fed;
     const hour = hourAt(this.hall.col, nowMs / 1000);
-    let feed = 0;
-    for (const b of this.layout.buildings) {
-      const pen = b.kind === 'farm' && !b.planned ? this.penState(b) : null;
-      if (pen) feed += (eats(pen, this.isForeign(b, pen.species)) * DAY) / 3600;
-    }
+    const feed = this.layout.buildings.reduce((n, b) => n + this.eatenADay(b), 0);
     this.market = marketOf({
       people: eaters ? this.people.length : 0,
       hungry: eaters ? this.people.filter((p) => p.fed < this.nowSec).length : 0,
@@ -4285,6 +4283,12 @@ export class Town {
     if (estate) this.order(estate);
   }
 
+  /** How many sheaves (or bundles of straw) the animals on a farm's pasture eat in a day. */
+  private eatenADay(b: Building): number {
+    const pen = b.kind === 'farm' && !b.planned ? this.penState(b) : null;
+    return pen ? (eats(pen, this.isForeign(b, pen.species)) * DAY) / 3600 : 0;
+  }
+
   /** What feeds `people`, with `have` of each thing (see orders.ts). */
   private estate(zones: ZoneGrid, people: number, have: readonly number[]): Estate {
     return {
@@ -4301,6 +4305,7 @@ export class Town {
       sow: this.potatoesKept(),
       fishers: (b) => this.crew?.wants.get(b.anchor) ?? this.data.staff?.get(b.anchor) ?? (b.worked ? 1 : 0),
       pen: (b) => this.penState(b),
+      eats: (b) => this.eatenADay(b),
     };
   }
 
@@ -6434,7 +6439,9 @@ export class Town {
   private farmWork(p: Person, r: number): boolean {
     const farm = this.building(p.farm);
     if (!farm) return false;
-    // Ripe wheat first: cut a sheaf at a time, each carried to the farm's yard.
+    // Animals with next to nothing left in their feeders come before all else.
+    if (this.feedWork(p, farm, true)) return true;
+    // Ripe wheat next: cut a sheaf at a time, each carried to the farm's yard.
     if (this.harvest(p, farm)) return true;
     // Then the animals on its pasture.
     if (this.penWork(p, farm)) return true;
@@ -7112,6 +7119,8 @@ export class Town {
       for (const [inKind, outKind] of WORKSHOP_RECIPES[kind]) {
         // Potatoes the farms have yet to plant are not baked.
         if (inKind === POTATO && this.stock.freeCount(POTATO) <= this.potatoesKept()) continue;
+        // Nor are sheaves ground that hungry animals wait for.
+        if (inKind === WHEAT && this.stock.freeCount(WHEAT) <= this.fodderKept()) continue;
         if (!open(outKind)) continue;
         const cell = this.stock.freeNear(p.x, p.y, inKind, (i) => this.skipping(i) || !this.stock.fromInput(shop, i));
         if (cell < 0) continue;
@@ -7773,25 +7782,49 @@ export class Town {
         this.unholdFor(p);
       }
     }
-    const foreign = this.isForeign(b, pen.species);
-    const coming = others.filter((q) => q.aim === 'feed').length;
-    if (wantsFeed(pen, foreign, this.feeders(b), coming)) {
-      for (const kind of [STRAW, WHEAT]) {
-        const from = this.stock.freeNear(p.x, p.y, kind, (i) => this.skipping(i));
-        if (from < 0 || !this.claimFor(p, from, kind)) continue;
-        p.aim = 'feed';
-        if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
-        p.aim = '';
-        this.release(p);
-        this.skipCells.set(from, this.clock + SKIP_SECONDS);
-      }
-    }
+    if (this.feedWork(p, b)) return true;
     if (toKill(pen, plan) && !at('kill') && !this.herds.orders.some((o) => o.kind === BUTCHER && o.pen === b.anchor) && this.planned(b.anchor, MEAT) > 0 && enter('kill', SLAUGHTER)) return true;
     // Nobody hurt goes for a muskox.
     if (pen.species === MUSKOX && healthAt(p.fed, p.wound, this.nowSec) < CAREFUL) return false;
     const lured = this.herds.orders.filter((o) => o.kind === LURE && o.pen === b.anchor).length;
     const led = lured + this.people.filter((q) => q !== p && !q.order && q.pen === b.anchor && !q.beast && (q.lead || q.doing.kind === 'catch' || (q.doing.kind === 'walk' && q.doing.then.kind === 'catch'))).length;
     return toCatch(pen, plan, this.penRoom(b), led) && this.catchFor(p, b, pen.species);
+  }
+
+  /** Off to fetch straw (or a sheaf, while there is none) for the feeders of a farm's pasture; with `low`, only while hardly anything is left in them. False when there is no need, or nothing to fetch. */
+  private feedWork(p: Person, b: Building, low = false): boolean {
+    const pen = this.penState(b);
+    if (!pen) return false;
+    const foreign = this.isForeign(b, pen.species);
+    const coming = this.feedComing(b, p);
+    if (!wantsFeed(pen, foreign, this.feeders(b), coming) || (low && !runsLow(pen, foreign, coming))) return false;
+    for (const kind of [STRAW, WHEAT]) {
+      const from = this.stock.freeNear(p.x, p.y, kind, (i) => this.skipping(i));
+      if (from < 0 || !this.claimFor(p, from, kind)) continue;
+      p.aim = 'feed';
+      if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
+      p.aim = '';
+      this.release(p);
+      this.skipCells.set(from, this.clock + SKIP_SECONDS);
+    }
+    return false;
+  }
+
+  /** How many of a farm's workers (`but` not counted) bring something for its feeders now. */
+  private feedComing(b: Building, but?: Person): number {
+    return this.people.filter((q) => q !== but && q.farm === b.anchor && q.job === WORKERS && q.aim === 'feed').length;
+  }
+
+  /** Sheaves mills leave for the animals of farms that somebody leads: what their feeders are short of and there is no straw for. In a famine people come first. */
+  private fodderKept(): number {
+    if (!this.crew?.led.size || (this.market?.fed ?? 0) < FAMINE) return 0;
+    let n = 0;
+    for (const b of this.layout.buildings) {
+      if (b.kind !== 'farm' || b.planned || !this.crew.led.has(b.anchor) || !this.people.some((q) => q.farm === b.anchor && q.job === WORKERS)) continue;
+      const pen = this.penState(b);
+      if (pen) n += feedShort(pen, this.isForeign(b, pen.species), this.feeders(b), this.feedComing(b));
+    }
+    return n ? Math.max(0, n - this.stock.freeCount(STRAW)) : 0;
   }
 
   /**

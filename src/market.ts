@@ -424,6 +424,9 @@ export interface Larder {
   /** Things to bake that come from elsewhere: fishermen at work, and pieces of meat a day. */
   fishers: number;
   meat: number;
+  /** Sheaves its animals eat in a day, but for the straw that comes with people's grain; and what there is to feed them with. */
+  feed?: number;
+  fodder?: number;
 }
 
 /** How many more beds and ovens a country needs. */
@@ -433,20 +436,23 @@ export interface FoodLacks {
 }
 
 /**
- * How many beds and ovens are missing for everyone to be fed day after day,
+ * How many beds and ovens are missing for everyone to be fed day after day, the animals too,
  * once less than a day's food (or as many as `days`) is left (a country living on what it has in
  * store has time). A bed is cut about once a day: what is sown on it takes
  * most of that to ripen. Whatever people eat comes out of an oven.
  */
 export function foodLacks(l: Larder, days = 1): FoodLacks {
   const daily = l.people * l.meals;
-  const short = (made: number, there: number, each: number): number => (there < daily * days && made < daily ? Math.ceil((daily - made) / each - 1e-9) : 0);
+  const short = (need: number, made: number, each: number): number => Math.max(0, Math.ceil((need - made) / each - 1e-9));
+  const lacking = (need: number, there: number): number => (there < need * days ? need : 0);
   const grown = l.beds.reduce((n, k) => n + k, 0);
   const each = l.beds.length ? grown / l.beds.length : PLANTS;
   const baked = l.work / BAKE_BREAD;
+  // Fish and meat feed people only.
+  const eaten = Math.max(0, lacking(daily, l.ready + l.raw) - (l.fishers * l.work) / secondsOf(FISH) - l.meat);
   return {
-    beds: short(grown + (l.fishers * l.work) / secondsOf(FISH) + l.meat, l.ready + l.raw, each),
-    ovens: short(l.ovens * baked, l.ready, baked),
+    beds: short(eaten + lacking(l.feed ?? 0, l.fodder ?? 0), grown, each),
+    ovens: short(lacking(daily, l.ready), l.ovens * baked, baked),
   };
 }
 

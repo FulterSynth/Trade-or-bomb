@@ -1,7 +1,7 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
 import { SURVEY_DONE, SURVEY_PLANNED } from './underground';
 import { decodeFloors, decodeOvens, encodeOvens, fitted, fittingIn, type Floor, type Oven, ovenProblem, readOvens } from './ovens';
-import { bedChange, type Order } from './orders';
+import { bedChange, feederMarked, type Order } from './orders';
 import { placeDoors } from './buildings';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { bedMade, noBeds, storeyAdded, storeyOff } from './beds';
@@ -43,7 +43,7 @@ import {
 } from './stores';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { type Building, decodeZones, encodeZones, isField, isPasture, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 30_000;
@@ -948,9 +948,11 @@ export class Game {
     // And the ovens they built in bakeries, or took apart, one by one: the player may have changed the rest meanwhile.
     const ovens = after.ovens ?? [];
     const orders = after.orders ?? [];
-    if (ovens.length || orders.some((o) => o.kind === 'oven')) void (async () => {
+    // (Feeders outside are among the zones.)
+    const fitted = orders.filter((o) => o.kind === 'oven' || (o.kind === 'feeder' && o.k >= 0));
+    if (ovens.length || fitted.length) void (async () => {
       // Those their leaders ordered first, or there would be none to build.
-      await this.placeOrders(hall, orders.filter((o) => o.kind === 'oven'));
+      await this.placeOrders(hall, fitted);
       for (const { anchor, k, built, material } of ovens) await this.ovenBuilt(hall, anchor, k, built, material);
     })().catch((error) => console.error(error));
     // Mines that were flooded or pumped dry, and the ground surveyed.
@@ -1275,7 +1277,7 @@ export class Game {
   }
 
   /**
-   * Marks the ovens and beds the leaders of one of the player's countries
+   * Marks the ovens, feeders and beds the leaders of one of the player's countries
    * ordered (see orders.ts), each only while its place is as they found it:
    * what the player or the builders did there meanwhile stands.
    */
@@ -1288,7 +1290,13 @@ export class Game {
       const b = buildings.find((x) => x.anchor === o.anchor);
       if (b) await this.changeOvens(hall, b, (ovens, floors) => (ovenProblem(b, ovens, o.k, o.side, floors) ? null : { ovens: [...ovens, { k: o.k, side: o.side, state: 'plan' }] }));
     }
-    const edits = orders.flatMap((o) => (o.kind === 'beds' ? o.cells.map((index) => ({ index, ...bedChange(o.sow) })) : []));
+    for (const o of orders) {
+      const b = o.kind === 'feeder' && o.k >= 0 ? buildings.find((x) => x.anchor === o.farm) : undefined;
+      if (o.kind === 'feeder' && b) await this.changeOvens(hall, b, (_, floors) => ({ floors: feederMarked(floors, o.k) }));
+    }
+    const edits = orders.flatMap((o) =>
+      o.kind === 'beds' ? o.cells.map((index) => ({ index, ...bedChange(o.sow) })) : o.kind === 'feeder' && o.k < 0 ? [{ index: o.i, from: PASTURE, to: FEEDER_PLAN }] : [],
+    );
     if (!edits.length) return;
     await this.editZones(hall, edits);
     await this.tieBeds(hall, orders);

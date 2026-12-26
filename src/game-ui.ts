@@ -598,7 +598,7 @@ const BOSS_ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="12" cy="7" r="4"/><path d="M4 21c0-5 3-8 5.6-8L12 16l2.4-3C17 13 20 16 20 21z"/></svg>';
 
 /** What is said as the player puts a boss in charge of a building. */
-const BOSS_PUT = 'Начальником стає найстарший робітник.\nВін працює далі, ставить ліміти за попитом, кличе вільних людей і сам замовляє грядки, печі й жорна, коли бракує їжі.';
+const BOSS_PUT = 'Начальником стає найстарший робітник.\nВін працює далі, ставить ліміти за попитом, кличе вільних людей і сам замовляє грядки, печі й жорна, коли бракує їжі, а тваринам годівницю.';
 
 /** Whether the player set any limits in a plan (what is switched off aside). */
 const hasNumbers = (plan: Plan | undefined): boolean => [...(plan?.max.values() ?? [])].some((n) => n > 0);
@@ -3863,10 +3863,12 @@ export class GameUi {
     const town = this.sim.peek(hall.key);
     const beds = orders.reduce((n, o) => n + (o.kind === 'beds' && !o.sow ? o.cells.length : 0), 0);
     const fitted = orders.flatMap((o) => (o.kind === 'oven' ? [this.buildingOf(hall, o.anchor)?.kind === 'mill' ? 'жорна' : 'піч'] : []));
+    const feeders = orders.filter((o) => o.kind === 'feeder').length;
+    if (feeders) fitted.push(feeders > 1 ? `${feeders} ${wordFor(feeders, 'годівницю', 'годівниці', 'годівниць')}` : 'годівницю');
     if (!beds && !fitted.length) return;
-    const first = orders.find((o) => o.kind === 'oven' || !o.sow)!;
+    const first = orders.find((o) => o.kind !== 'beds' || !o.sow)!;
     const who = town?.bossAt(first.kind === 'oven' ? first.anchor : first.farm)?.steward === false ? 'Начальник' : 'Керівник';
-    this.toast(`${who} замовив ${[...fitted, ...(beds ? [`${beds} ${wordFor(beds, 'грядку', 'грядки', 'грядок')}`] : [])].join(', ')}.\nЩоб їжі вистачило на всіх.`, false, 5000);
+    this.toast(`${who} замовив ${[...fitted, ...(beds ? [`${beds} ${wordFor(beds, 'грядку', 'грядки', 'грядок')}`] : [])].join(', ')}.\n${feeders && orders.every((o) => o.kind === 'feeder') ? 'Щоб тваринам було з чого їсти.' : 'Щоб їжі вистачило на всіх.'}`, false, 5000);
   }
 
   // Pasture
@@ -3953,6 +3955,7 @@ export class GameUi {
     Promise.all(jobs).then(
       () => {
         this.view.refresh();
+        if (drag.erase) this.spare(hall, b);
         if (edit.problem) this.toast(PASTURE_PROBLEMS[edit.problem], true, 5000);
         else if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0) this.needBuilders(hall);
       },
@@ -7364,6 +7367,7 @@ export class GameUi {
 
     const build: string[] = [];
     if (report.bedsOrdered) build.push(`<span class="away-pill good">Начальники замовили грядок: ${report.bedsOrdered}</span>`);
+    if (report.feedersOrdered) build.push(`<span class="away-pill good">Начальники замовили годівниць: ${report.feedersOrdered}</span>`);
     if (report.ovensOrdered) build.push(`<span class="away-pill good">Начальники замовили печей і жорен: ${report.ovensOrdered}</span>`);
     if (report.homesBuilt) build.push(`<span class="away-pill good">Домівок: ${report.homesBuilt}</span>`);
     if (report.workplacesBuilt) build.push(`<span class="away-pill good">Робочих будівель: ${report.workplacesBuilt}</span>`);

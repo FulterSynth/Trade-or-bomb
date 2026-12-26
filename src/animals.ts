@@ -431,6 +431,13 @@ const FEED_AHEAD = 6;
 export const feedGoal = (p: Pen, foreign: boolean, feeders: number) => (headOf(p) && feeders ? Math.min(feeders * FEEDER_HOLDS, Math.max(1, eats(p, foreign) * FEED_AHEAD)) : 0);
 /** Whether its feeders wait for one more (`coming`: those on their way). */
 export const wantsFeed = (p: Pen, foreign: boolean, feeders: number, coming = 0) => p.feed + coming < feedGoal(p, foreign, feeders);
+/** Hours of food in the feeders under which the animals are fed before anything else is done on the farm. */
+const RUNS_LOW = 1;
+export const runsLow = (p: Pen, foreign: boolean, coming = 0) => headOf(p) > 0 && p.feed + coming < eats(p, foreign) * RUNS_LOW;
+/** Hours of food (half a day of the game) mills leave sheaves for, where somebody leads the farm. */
+const FEED_KEPT = 2;
+/** How many sheaves or bundles of straw a pasture's feeders are short of that. */
+export const feedShort = (p: Pen, foreign: boolean, feeders: number, coming = 0): number => Math.max(0, Math.ceil(Math.min(feedGoal(p, foreign, feeders), eats(p, foreign) * FEED_KEPT) - p.feed - coming - 1e-9));
 /** One more bundle of straw, or a sheaf, laid in a feeder. */
 export function layFeed(p: Pen, sheaf: boolean): void {
   p.feed++;

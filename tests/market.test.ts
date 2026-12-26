@@ -105,6 +105,13 @@ describe('beds and ovens for everyone', () => {
     expect(foodLacks(larder({ beds: [9], meat: 18 })).beds).toBe(0);
     expect(foodLacks(larder({ meals: 0, beds: [], ovens: 0 }))).toEqual({ beds: 0, ovens: 0 });
   });
+  it('are for the animals too, whom fish and meat do not feed', () => {
+    expect(foodLacks(larder({ feed: 18 }))).toEqual({ beds: 2, ovens: 0 });
+    expect(foodLacks(larder({ feed: 18, fodder: 18 })).beds).toBe(0);
+    // People have enough, the animals nothing.
+    expect(foodLacks(larder({ ready: 27, beds: [], feed: 10 })).beds).toBe(2);
+    expect(foodLacks(larder({ beds: [], meat: 100, feed: 10 })).beds).toBe(2);
+  });
   it('are told of in the log, as new only once', () => {
     const first = lackTimes({}, { beds: 2, ovens: 0 }, 1000);
     expect(first).toEqual({ beds: { since: 1000, last: 1000 } });
