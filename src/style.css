@@ -1728,8 +1728,8 @@ body.has-banner .hint {
     pointer-events: none;
   }
 
-  /* Until a country is founded there is always a hint: the guide's button waits under it. */
-  body.has-banner:not(.has-country) .side {
+  /* The log's and the guide's buttons go under whatever hint or message there is, so that they can always be pressed. */
+  body.has-notes .side {
     top: calc(max(16px, env(safe-area-inset-top)) + var(--counters, 40px) + var(--notes, 52px) + 18px);
   }
 
