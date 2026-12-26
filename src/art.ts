@@ -1,6 +1,8 @@
 import { BOSS, COMMANDER, STEWARD } from './work';
 import { drawFloors, EARTH, type FloorSpot } from './animal-art';
+import { drawBed } from './bed-art';
 import { drawOvens, type OvenSpot } from './oven-art';
+import { OLD_BED } from './beds';
 import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, SHAFT, TABLE_RADIUS, WALL_THICK, workBox } from './buildings';
 import { hexToRgb } from './colors';
 import { CELL_PARTS } from './config';
@@ -414,6 +416,8 @@ export interface HomeSpot {
   storeys?: number;
   /** With the roof off, the storey its window shows (1 the ground floor); none: the ground floor. */
   floor?: number;
+  /** With the roof off, the bed on each cell of that storey: what it is made of (0: not there yet; see beds.ts), how far its making is (0–1), and what was brought for it; none given: all of them there. */
+  beds?: readonly { material: number; progress: number; things: readonly number[] }[];
 }
 
 /**
@@ -430,15 +434,15 @@ function doorBox(side: number | undefined, x: number, y: number, w: number, d: n
   return [cx - half, y + d + from, 2 * half, to - from];
 }
 
-/** How each kind of home looks: roofs, its dark south side, and with the roof off its walls, floor and blankets. */
+/** How each kind of home looks: roofs, its dark south side, and with the roof off its walls and floor. */
 const HOME_STYLES = {
-  [GRASS]: { far: '#d9a957', edge: '#7a5236', wall: '#8f6446', floor: '#f3e3c3', blankets: ['#d9805e', '#d6a15e', '#c97f78'], door: '#4a3020' },
-  [DESERT]: { far: '#e2b77d', edge: '#a86f3e', wall: '#cf9a5f', floor: '#f6e6c8', blankets: ['#c0563b', '#2f7f8a', '#d08a2e'], door: '#6b4423' },
-  [TUNDRA]: { far: '#e4f3fb', edge: '#8fb4cc', wall: '#b9dcef', floor: '#f4fafd', blankets: ['#b49a82', '#9c8572', '#c7b39d'], door: '#4f7389' },
-  [OAK]: { far: '#d9a957', edge: '#5a3720', wall: '#6f4528', floor: '#efdcb9', blankets: ['#c8553d', '#d6a15e', '#7f9a4a'], door: '#3a2414' },
-  [FIR]: { far: '#a2603a', edge: '#6e4428', wall: '#b77d4b', floor: '#f4e5c8', blankets: ['#5d8fb5', '#c45c4a', '#8aa65a'], door: '#4a2c18' },
-  [PALM]: { far: '#a9b862', edge: '#8a7552', wall: '#c4aa7a', floor: '#f6ebd2', blankets: ['#e07a3a', '#2f9aa0', '#e0b23a'], door: '#5c4630' },
-  [STONE_HOME]: { far: '#76838f', edge: '#58554f', wall: '#8b8780', floor: '#ece6da', blankets: ['#5d7fb0', '#b5574a', '#6f9a5a'], door: '#3e3a36' },
+  [GRASS]: { far: '#d9a957', edge: '#7a5236', wall: '#8f6446', floor: '#f3e3c3', door: '#4a3020' },
+  [DESERT]: { far: '#e2b77d', edge: '#a86f3e', wall: '#cf9a5f', floor: '#f6e6c8', door: '#6b4423' },
+  [TUNDRA]: { far: '#e4f3fb', edge: '#8fb4cc', wall: '#b9dcef', floor: '#f4fafd', door: '#4f7389' },
+  [OAK]: { far: '#d9a957', edge: '#5a3720', wall: '#6f4528', floor: '#efdcb9', door: '#3a2414' },
+  [FIR]: { far: '#a2603a', edge: '#6e4428', wall: '#b77d4b', floor: '#f4e5c8', door: '#4a2c18' },
+  [PALM]: { far: '#a9b862', edge: '#8a7552', wall: '#c4aa7a', floor: '#f6ebd2', door: '#5c4630' },
+  [STONE_HOME]: { far: '#76838f', edge: '#58554f', wall: '#8b8780', floor: '#ece6da', door: '#3e3a36' },
 } as const;
 
 /** Which way a home is built (see GRASS … PALM). */
@@ -506,7 +510,7 @@ export function drawHomes(ctx: CanvasRenderingContext2D, homes: HomeSpot[], cell
     }
     ctx.fillStyle = style.edge;
     ctx.fill(edges);
-    if (open) drawRooms(ctx, mine, u, look);
+    if (open) drawRooms(ctx, mine, u, scale, look);
     else if (look === GRASS) drawHuts(ctx, mine, u, GRASS);
     else if (look === DESERT) drawSandstone(ctx, mine, u);
     else if (look === TUNDRA) drawIce(ctx, mine, u);
@@ -1010,13 +1014,11 @@ function drawIce(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number): v
   ctx.fill(holes);
 }
 
-/** Homes with the roof off: the walls, the floor inside them, the doorway, and a bed under a blanket for each who lives there. */
-function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, look: number): void {
+/** Homes with the roof off: the walls, the floor inside them, the doorway, and the beds of those who live there. */
+function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, scale: number, look: number): void {
   const style = styleOf(look);
   const walls = new Path2D();
   const floors = new Path2D();
-  const blankets = style.blankets.map(() => new Path2D());
-  const pillows = new Path2D();
   const wall = 0.045 * u;
   for (const h of homes) {
     const b = homeBox(h.w, h.h);
@@ -1038,23 +1040,35 @@ function drawRooms(ctx: CanvasRenderingContext2D, homes: HomeSpot[], u: number, 
       roundRect(floors, x + wall, y + wall, w - 2 * wall, d - 2 * wall, Math.min(0.09, corner(look) / 2) * u);
       floors.rect(...doorBox(h.door, x, y, w, d, 0.07 * u, -wall - 1, 1));
     }
-    for (let k = 0; k < h.w * h.h; k++) {
-      const [bx, by, bw, bh] = bedOf(h.w, h.h, k);
-      // Each storey's people have blankets of their own.
-      roundRect(blankets[(h.seed + k + ((h.floor ?? 1) - 1) * 2) % blankets.length], h.x + bx * u, h.y + by * u, bw * u, bh * u, 0.03 * u);
-      pillows.rect(h.x + (bx + 0.02) * u, h.y + (by + 0.01) * u, (bw - 0.04) * u, 0.04 * u);
-    }
   }
   ctx.fillStyle = style.wall;
   ctx.fill(walls);
   ctx.fillStyle = style.floor;
   ctx.fill(floors);
-  blankets.forEach((path, k) => {
-    ctx.fillStyle = style.blankets[k];
-    ctx.fill(path);
-  });
-  ctx.fillStyle = '#ffffff';
-  ctx.fill(pillows);
+  for (const h of homes) {
+    for (let k = 0; k < h.w * h.h; k++) {
+      const [bx, by, bw, bh] = bedOf(h.w, h.h, k);
+      const [x, y, w, d] = [h.x + bx * u, h.y + by * u, bw * u, bh * u];
+      const bed = h.beds?.[k];
+      if (!bed || bed.material) {
+        // One from before beds were made of anything: as its home.
+        const known = bed && bed.material !== OLD_BED ? bed.material : 0;
+        drawBed(ctx, x, y, w, d, 2, known || h.wood || h.material || 0, u);
+        continue;
+      }
+      if (!bed.things.length && !bed.progress) continue;
+      // One being made: its outline with what was brought, then going up.
+      if (bed.progress > 0) {
+        ctx.fillStyle = bed.things[0] === STONE ? '#a39e94' : '#c0925a';
+        ctx.fillRect(x, y + d * (1 - bed.progress), w, d * bed.progress);
+      } else drawItems(ctx, [], bed.things.map((kind, n) => ({ x: x + w / 2, y: y + d / 2, kind, angle: 0, size: PILE_SIZE, pile: n })), u, scale);
+      ctx.lineWidth = Math.max(1.2 * scale, 0.03 * u);
+      ctx.strokeStyle = '#7a5230';
+      ctx.setLineDash([0.08 * u, 0.06 * u]);
+      ctx.strokeRect(x, y, w, d);
+      ctx.setLineDash([]);
+    }
+  }
 }
 
 /** Stairs going up to the right: three steps in a square `s` across, its north-west corner at (x, y). */

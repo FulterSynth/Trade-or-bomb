@@ -398,6 +398,20 @@ export const TOPICS: readonly Topic[] = [
         text: 'З чого дім, такий у нього й вигляд. На клітинку йде одна колода чи камінь.',
       },
       {
+        scene: scene(5.4, (p) => {
+          p.land();
+          const bed = (material: number, thing = 0) => ({ material, progress: 0, things: thing ? [thing] : [] });
+          p.homes(
+            [
+              { x: 0.5, y: 0.4, w: 2, h: 2, wood: 1, beds: [bed(1), bed(2), bed(3), bed(0, LOG)] },
+              { x: 2.9, y: 0.4, w: 2, h: 2, wood: 0, material: 4, beds: [bed(4), bed(4), bed(4), bed(0, STONE)] },
+            ],
+            true,
+          );
+        }),
+        text: 'Ліжка будівельники роблять самі: по колоді чи каменю на кожне. З чого ліжко, така й обводка. Одне ліжко дає дім одній людині.',
+      },
+      {
         scene: scene(6, (p) => {
           p.land();
           p.homes([
@@ -416,7 +430,7 @@ export const TOPICS: readonly Topic[] = [
           p.land();
           p.zone(1, box(1, 0.4, 2, 2));
           p.homes([{ x: 1, y: 0.4, w: 2, h: 2, wood: 2 }], true);
-          p.people([{ x: 1.5, y: 1.05 }, { x: 2.5, y: 1.05 }, { x: 2, y: 1.9, size: 0.62 }]);
+          p.people([{ x: 1.5, y: 0.73 }, { x: 2.5, y: 0.73 }, { x: 1.5, y: 1.57, size: 0.62 }]);
         }),
         text: `Двоє дорослих у домівках мають дитину раз на ${hours(BIRTH_EVERY)}, якщо є місце. Вона росте ${hours(GROW_UP)}.`,
       },
@@ -813,10 +827,10 @@ export const TOPICS: readonly Topic[] = [
       {
         scene: scene(4.5, (p) => {
           p.land();
-          p.workshop('barracks', 1.2, 0.4, 2, 2, {}, [{ k: 0, side: 2, state: 'built' }, { k: 1, side: 2, state: 'built' }]);
+          p.workshop('barracks', 1.2, 0.4, 2, 2, {}, [{ k: 0, side: 2, state: 'built', material: 1 }, { k: 1, side: 2, state: 'built', material: 4 }]);
           p.people([{ x: 1.7, y: 0.75, job: ARMY, zs: 2 }, { x: 3.8, y: 2, job: ARMY }], false);
         }),
-        text: `Поставте в казармі койки: клітинка й ${OVEN_STONES} колоди на солдата. Там він живе, а домівка лишається іншим.`,
+        text: `Поставте в казармі койки: клітинка й ${OVEN_STONES} колоди чи камені на солдата. Там він живе, а домівка лишається іншим.`,
         press: [say('Казарма'), say('Будувати'), say('Койка')],
       },
       {

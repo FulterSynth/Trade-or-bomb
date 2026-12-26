@@ -296,7 +296,8 @@ describe('time away', () => {
     expect(homesOf(quick.zones)).toHaveLength(0);
     const after = away(PAIR, { build: 1 }, 600, items);
     expect(homesOf(after.zones)).toHaveLength(1);
-    expect(total(after.items, LOG)).toBe(1);
+    // Two logs went into the home, and the third into the first of its beds.
+    expect(total(after.items, LOG)).toBe(0);
     expect(after.changed.items).toBe(true);
     // The farm and the sawmill take stone as well.
     let zones = applyFarm(null, hall, 990, 502, true, code)!;

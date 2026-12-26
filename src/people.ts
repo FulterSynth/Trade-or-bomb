@@ -162,10 +162,10 @@ import {
   type Space,
   underHall,
 } from './routes';
-import type { Looks } from './looks';
+import { type Looks, materialOfItem } from './looks';
 import { BAKERS_AN_OVEN, bakerSpot, bakingOvens, bedSpot, besideSpot, fittingIn, floorsIn, needsOven, type Oven, ovensIn, wayInside } from './ovens';
 import { besideFeeder, feedersOf, gatePoint, middleOf, type Pasture, pastureOf, wayAcross } from './pasture';
-import { builtStoreys } from './storeys';
+import { bedCount, bedsIn as homeBeds } from './beds';
 import { type CellChange, isDoomed, keyOfSite, planSites, siteChanges, type SiteKind, type SitePlan, woodOfLogs } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachOf, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
 import { goodsFor, type Offer, owed, owing, type TownDeal } from './trade';
@@ -838,8 +838,8 @@ export interface TownHooks {
   onDeal?: (id: string, paid: number, taken: number) => void;
   /** Builders put one more storey on the home at `anchor` (`by` 1), or took its top one off (-1; see storeys.ts). */
   onStorey?: (anchor: number, by: 1 | -1) => void;
-  /** Builders built the oven on cell `k` of the bakery at `anchor` (`built`), or took it apart (see ovens.ts). */
-  onOven?: (anchor: number, k: number, built: boolean) => void;
+  /** Builders built the oven on cell `k` of the bakery at `anchor` (`built`), or took it apart (see ovens.ts), or made a bed in a home (see beds.ts); of what `material` (see looks.ts). */
+  onOven?: (anchor: number, k: number, built: boolean, material: number) => void;
   /** Water broke into the mine at `anchor` (FLOODED) and `drowned` people died down there, or its workers pumped it dry (DRAINED; see underground.ts). */
   onMine?: (anchor: number, state: string, drowned: number) => void;
   /** The ground round a cell is surveyed (see underground.ts). */
@@ -1477,10 +1477,10 @@ export class Town {
     this.house();
   }
 
-  /** What was brought into a bakery or a farm for an oven (or whatever is built inside) its player no longer wants there goes back out by it, for the carriers. */
+  /** What was brought into a bakery, a farm or a home for an oven (or whatever is built inside) its player no longer wants there goes back out by it, for the carriers. */
   private clearInsides(): void {
     for (const b of this.layout.buildings) {
-      if (!fittingIn(b.kind) || b.planned) continue;
+      if ((!fittingIn(b.kind) && b.kind !== 'home') || b.planned) continue;
       for (const i of b.cells) {
         while (!this.stock.want[i] && this.stock.count(i) > this.stock.outgoing[i]) {
           const kind = this.stock.take(i);
@@ -3644,7 +3644,7 @@ export class Town {
   private housing(): { homes: number; room: number } {
     if (this.housingVersion !== this.version) {
       this.housingVersion = this.version;
-      this.housed = housingOf(this.data.zones, this.layout, (i) => this.ground.cost[i] > 0, this.data.stores?.storeys ?? null);
+      this.housed = housingOf(this.data.zones, this.layout, (i) => this.ground.cost[i] > 0, this.data.stores?.storeys ?? null, this.data.stores?.ovens ?? null);
     }
     return this.bunkedNow ? { homes: this.housed.homes, room: this.housed.room + this.bunkedNow } : this.housed;
   }
@@ -4496,7 +4496,7 @@ export class Town {
       for (const p of soldiers) if (!housed.has(p.id)) for (const anchor of beds.keys()) if (settle(p, anchor)) break;
     }
     const room = new Map<number, number>();
-    for (const h of this.homes) room.set(h.anchor, homeRoomOf(h) * builtStoreys(this.data.stores?.storeys, h.anchor));
+    for (const h of this.homes) room.set(h.anchor, bedCount(h, this.data.stores?.storeys, this.data.stores?.ovens));
     for (const p of this.people) {
       if (housed.has(p.id)) continue;
       const left = room.get(p.home);
@@ -5231,7 +5231,7 @@ export class Town {
     else if (site.floor) this.hooks.onStorey?.(site.anchor, -1);
     else if (site.shop !== undefined) {
       const k = this.building(site.shop)?.cells.indexOf(site.anchor) ?? -1;
-      if (k >= 0) this.hooks.onOven?.(site.shop, k, site.kind === 'oven');
+      if (k >= 0) this.hooks.onOven?.(site.shop, k, site.kind === 'oven', materialOfItem(logs[0] ?? 0));
     }
     // The marks are stored with it, so nothing put up there later is pulled down by them.
     if (site.kind === 'unbuild' && this.marksDirty && this.marks && this.caught) {
@@ -5898,11 +5898,16 @@ export class Town {
         return bed;
       }
     }
+    const b = building === HALL ? null : this.building(building);
     let k = 0;
     while (used.has(k)) k++;
+    if (b?.kind === 'home') {
+      // By a bed, while there is one free.
+      const bed = homeBeds(b, this.data.stores?.storeys, this.data.stores?.ovens).findIndex((m, n) => m > 0 && !used.has(n));
+      if (bed >= 0) k = bed;
+    }
     p.place = building;
     p.spot = k;
-    const b = building === HALL ? null : this.building(building);
     if (!b) return hallSpot(k);
     if (fittingIn(b.kind)) {
       // At the oven (or the millstones, or the thresher) they took, else beside the ovens.
@@ -5962,11 +5967,16 @@ export class Town {
     return !!at && this.go(p, this.doorCell(b), frontOf(b), { kind: 'in', building: b.anchor, at, next });
   }
 
-  /** The bakery an oven is being built in on cell `i`, or null. */
+  /** The bakery an oven (or the home a bed) is being built in on cell `i`, or null. */
   private ovenShop(i: number): Building | null {
     if (!this.stock.want[i]) return null;
     const b = this.builtAt(i);
-    return b && fittingIn(b.kind) ? b : null;
+    return b && (fittingIn(b.kind) || (b.kind === 'home' && this.makingBeds(b))) ? b : null;
+  }
+
+  /** Whether a home still waits for beds: what is brought there is for them (see beds.ts). */
+  private makingBeds(b: Building): boolean {
+    return homeBeds(b, this.data.stores?.storeys, this.data.stores?.ovens).includes(0);
   }
 
   private idle(p: Person, seconds: number): void {
@@ -6002,7 +6012,7 @@ export class Town {
     }
     // In a bakery, from work on an oven: out through its door first.
     const within = this.builtAt(cellOfPoint(p.x, p.y));
-    if (within && fittingIn(within.kind) && depthIn(boxOf(within), within.dc, within.dr, p.x, p.y) > 0.03) {
+    if (within && (fittingIn(within.kind) || within.kind === 'home') && depthIn(boxOf(within), within.dc, within.dr, p.x, p.y) > 0.03) {
       this.leave(p, within.anchor);
       return;
     }
@@ -8240,7 +8250,7 @@ export interface SimHooks {
   /** Builders put one more storey on the home at `anchor` in a hall's country. */
   storey?: (hallKey: string, anchor: number, by: 1 | -1) => void;
   /** Builders built an oven on cell `k` of the bakery at `anchor` in a hall's country, or took it apart. */
-  oven?: (hallKey: string, anchor: number, k: number, built: boolean) => void;
+  oven?: (hallKey: string, anchor: number, k: number, built: boolean, material: number) => void;
   /** Water broke into a mine and people drowned, or it was pumped dry (see TownHooks.onMine). */
   mined?: (hallKey: string, anchor: number, state: string, drowned: number) => void;
   /** The ground round a cell of a hall's country is surveyed. */
@@ -8346,7 +8356,7 @@ export class Sim {
           onSteal: () => hooks.steal?.(hall.key) ?? 0,
           onDeal: (id, paid, taken) => hooks.deal?.(hall.key, id, paid, taken),
           onStorey: (anchor, by) => hooks.storey?.(hall.key, anchor, by),
-          onOven: (anchor, k, built) => hooks.oven?.(hall.key, anchor, k, built),
+          onOven: (anchor, k, built, material) => hooks.oven?.(hall.key, anchor, k, built, material),
           onMine: (anchor, state, drowned) => hooks.mined?.(hall.key, anchor, state, drowned),
           onSurvey: (cell) => hooks.surveyed?.(hall.key, cell),
         },
@@ -8368,8 +8378,6 @@ export class Sim {
   }
 }
 
-/** People a home has room for (one a cell). */
-const homeRoomOf = (b: Building) => b.w * b.h;
 
 /** Whether two maps of cells hold the same (doors along their walls, the buildings cells are marked for). */
 function sameDoors<T>(a: ReadonlyMap<number, T> | null | undefined, b: ReadonlyMap<number, T> | null | undefined): boolean {

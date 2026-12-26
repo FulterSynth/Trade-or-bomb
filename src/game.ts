@@ -2,6 +2,7 @@ import { type User, onAuthStateChanged } from 'firebase/auth';
 import { SURVEY_DONE, SURVEY_PLANNED } from './underground';
 import { decodeFloors, decodeOvens, encodeOvens, fitted, fittingIn, type Floor, type Oven, readOvens } from './ovens';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
+import { bedMade, noBeds, storeyAdded, storeyOff } from './beds';
 import { increment, limitToLast, orderByKey, query, type Unsubscribe, onValue, push, ref, remove, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import { CHASED, DRIVEN, entryId, type Happening, LOG_KEPT, LOG_SHOWN_MS, type LogEntry, readEntry, STOLEN } from './events';
 import { ADMIN_NICK } from './config';
@@ -40,7 +41,7 @@ import {
 } from './stores';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { type Building, decodeZones, encodeZones, isField, isPasture, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, decodeZones, encodeZones, isField, isPasture, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 30_000;
@@ -940,10 +941,12 @@ export class Game {
       // Homes pulled down to one storey, or wholly.
       for (const anchor of before?.keys() ?? []) if (!after.storeys.has(anchor)) changes[`stores/${hall.uid}/${hall.key}/e/a${anchor}`] = null;
     }
+    // The beds they made in homes.
+    if (this.ovensReady) for (const [anchor, text] of after.beds ?? []) changes[`stores/${hall.uid}/${hall.key}/v/a${anchor}`] = text;
     // And the ovens they built in bakeries, or took apart, one by one: the player may have changed the rest meanwhile.
     const ovens = after.ovens ?? [];
     if (ovens.length) void (async () => {
-      for (const { anchor, k, built } of ovens) await this.ovenBuilt(hall, anchor, k, built);
+      for (const { anchor, k, built, material } of ovens) await this.ovenBuilt(hall, anchor, k, built, material);
     })().catch((error) => console.error(error));
     // Mines that were flooded or pumped dry, and the ground surveyed.
     if (this.minesReady) {
@@ -1112,10 +1115,10 @@ export class Game {
       for (const part of OLD_PARTS) changes[`${base}/${part}`] = null;
       for (const key of this.storesOf(hall)?.oldMods ?? []) changes[`${base}/v/${key}`] = null;
     }
-    // So do the ovens of a bakery, or what a farm was fitted out with, no longer there.
+    // So do the ovens of a bakery, the beds of a home, or what a farm was fitted out with, no longer there.
     const ovens = this.storesOf(hall)?.ovens;
     if (ovens?.size) {
-      const bakeries = new Set(layoutOf(grid).buildings.filter((b) => fittingIn(b.kind) || b.kind === 'mine').map((b) => b.anchor));
+      const bakeries = new Set(layoutOf(grid).buildings.filter((b) => fittingIn(b.kind) || b.kind === 'mine' || b.kind === 'home').map((b) => b.anchor));
       for (const anchor of ovens.keys()) if (!bakeries.has(anchor)) changes[`${base}/v/a${anchor}`] = null;
     }
     // And what was picked for the pasture of a farm no longer there.
@@ -1222,6 +1225,13 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.storeysReady) return;
     try {
+      // A new storey has no beds yet; those of one taken off are gone.
+      const home = layoutOf(this.zonesOf(hall)).buildings.find((b) => b.anchor === anchor && b.kind === 'home');
+      if (home && this.ovensReady) {
+        const { built } = storeysOf(this.storesOf(hall)?.storeys, anchor);
+        const cells = home.w * home.h;
+        await this.changeFitted(hall, anchor, (text) => (by > 0 ? storeyAdded(text, cells, built) : storeyOff(text, cells, built - 1)));
+      }
       await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/e/a${anchor}`), (text: unknown) => {
         const read = readStoreys(text);
         const { built, wanted } = storeysOf(read ? new Map([[anchor, read]]) : null, anchor);
@@ -1261,15 +1271,16 @@ export class Game {
     await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/v/a${anchor}`), (text: unknown) => make(readOvens(text)));
   }
 
-  /** Builders built what was marked on cell `k` of a bakery, a mill or a farm in one of the player's countries (`built`), or took it apart: stored at once. */
-  async ovenBuilt(hall: Hall, anchor: number, k: number, built: boolean): Promise<void> {
-    const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor && fittingIn(x.kind));
+  /** Builders built what was marked on cell `k` of a bakery, a mill or a farm in one of the player's countries (`built`), or took it apart, or made a bed in a home, of `material`: stored at once. */
+  async ovenBuilt(hall: Hall, anchor: number, k: number, built: boolean, material: number): Promise<void> {
+    const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor && (fittingIn(x.kind) || x.kind === 'home'));
     if (!b || !this.runs(hall) || !this.ovensReady) return;
     const cells = b.w * b.h;
     try {
       await this.changeFitted(hall, anchor, (text) => {
+        if (b.kind === 'home') return bedMade(text, cells, storeysOf(this.storesOf(hall)?.storeys, anchor).built, k, material);
         const there = [...decodeOvens(text, cells), ...decodeFloors(text, cells)].find((o) => o.k === k);
-        return there?.state === (built ? 'plan' : 'down') ? fitted(text, cells, k) : undefined;
+        return there?.state === (built ? 'plan' : 'down') ? fitted(text, cells, k, b.kind === 'barracks' ? material : 0) : undefined;
       });
     } catch (error) {
       if (!storedOver(error)) throw error;
@@ -1438,6 +1449,10 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.zonesReady || !changes.length) return;
     try {
+      // A home goes up empty: its beds are made next (see beds.ts). Kept first, so that nobody moves in before.
+      const [home] = changes;
+      const cells = home && changes.every((c) => c.from === RESIDENTIAL && c.to) ? changes.length : 0;
+      if (cells && this.ovensReady) void set(ref(db, `stores/${hall.uid}/${hall.key}/v/a${home.index}`), noBeds(cells)).catch((error) => console.error(error));
       const done = await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
         if (typeof text !== 'string') return undefined;
         const chars = text.split('');

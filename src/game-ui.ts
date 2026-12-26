@@ -1,6 +1,7 @@
 import { BED_HOUR, clockText, DAY, HOUR, hourAt, RISE_HOUR, upUntil } from './daytime';
 import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type PersonNote, pointsText, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
-import { bakingOvens, fittedOfWood, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
+import { BED_THINGS, bedCount, bedThings } from './beds';
+import { bakingOvens, fittedLeaves, fittedOf, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
 import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
 import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
@@ -571,7 +572,7 @@ const FITTINGS = {
 };
 const fittingOf = (b: Pick<Building, 'kind'>) => FITTINGS[b.kind === 'farm' || b.kind === 'mill' || b.kind === 'barracks' ? b.kind : 'bakery'];
 /** What each is built of, as costText takes it. */
-const fittingCost = (b: Pick<Building, 'kind'>): [number, number][] => [[fittedOfWood(b.kind) ? WOOD : ANY_STONE, OVEN_STONES]];
+const fittingCost = (b: Pick<Building, 'kind'>, material = 0): [number, number][] => [[fittedOf(b.kind, material), OVEN_STONES]];
 /** Why pasture or a feeder cannot be where the player drew it, or be taken from there. */
 const PASTURE_PROBLEMS: Record<PastureProblem, string> = {
   apart: 'Пасовище має бути суцільним.\nВедіть його від стіни ферми або від того, що вже є.',
@@ -1073,11 +1074,11 @@ export class GameUi {
         this.game.flushItems();
         if (hall) this.game.storeyBuilt(hall, anchor, by).catch((error) => console.error(error));
       },
-      oven: (key, anchor, k, built) => {
+      oven: (key, anchor, k, built, material) => {
         const hall = hallOf(key);
         // The stones it took up (or gave back) were handed over just before: stored first, so nothing is built for free.
         this.game.flushItems();
-        if (hall) this.game.ovenBuilt(hall, anchor, k, built).catch((error) => console.error(error));
+        if (hall) this.game.ovenBuilt(hall, anchor, k, built, material).catch((error) => console.error(error));
       },
       mined: (key, anchor, state, drowned) => {
         const hall = hallOf(key);
@@ -3060,6 +3061,11 @@ export class GameUi {
     return shop ? [shop, SHOP_SIZE, SHOP_SIZE] : null;
   }
 
+  /** The material the bunk being placed will be of; ANY_MATERIAL for an oven or anything else that has no choice. */
+  private get bunkMaterial(): number {
+    return this.zoneMode === OVEN_MODE && this.ovenBakery()?.b.kind === 'barracks' ? this.material : ANY_MATERIAL;
+  }
+
   /** What working building of any size is being placed, if one is (the server keeps those: see Game.worksReady). */
   private freeKind(): FreeWork | null {
     if (!this.game.worksReady) return null;
@@ -3138,6 +3144,7 @@ export class GameUi {
   private materialChips(into: HTMLElement): void {
     const have = this.haveOf();
     const what = this.placingKind();
+    const bunk = this.bunkMaterial !== ANY_MATERIAL;
     const chips = MATERIALS.map((m) => {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -3146,7 +3153,7 @@ export class GameUi {
       chip.setAttribute('aria-checked', String(m === this.material));
       const item = MATERIAL_ITEMS[m];
       // What the building being placed takes of it, and how much of it there is: "9/6".
-      const cost = what ? costOf(what[0], what[1], what[2], m) : [];
+      const cost = bunk ? fittingCost({ kind: 'barracks' }, m) : what ? costOf(what[0], what[1], what[2], m) : [];
       const need = cost.reduce((n, [, k]) => n + k, 0);
       const count = cost.length ? cost.reduce((n, [kind]) => n + have(kind), 0) : have(item);
       const short = cost.some(([kind, n]) => have(kind) < n);
@@ -3159,6 +3166,7 @@ export class GameUi {
         this.setMaterial(m);
         this.updateMaterials();
         this.updateBanner();
+        this.view.refresh();
       });
       return chip;
     });
@@ -3185,7 +3193,7 @@ export class GameUi {
   /** Shows the material chips over the dock while something is placed that is built of a material. */
   private updateMaterials(): void {
     const store = this.zoneMode === STORE_MODE && !this.storeTarget && this.game.tradeReady;
-    const show = store || (this.game.looksReady && this.placingKind() !== null);
+    const show = store || (this.game.looksReady && (this.placingKind() !== null || this.bunkMaterial !== ANY_MATERIAL));
     this.materialBar.hidden = !show;
     this.materialBar.setAttribute('aria-label', store ? 'Який склад' : 'З чого будувати');
     document.body.classList.toggle('picking-material', show);
@@ -3724,6 +3732,7 @@ export class GameUi {
     this.setZoneMode(OVEN_MODE);
     this.ovenOf = { key: hall.key, anchor: b.anchor };
     this.ovenAt = -1;
+    this.updateMaterials();
     this.ovenSide = b.door ?? 2;
     // Where there is a place for it, to look at first: the furthest from the door that will do.
     const ovens = this.ovensOf(hall, b);
@@ -3768,7 +3777,7 @@ export class GameUi {
     }
     if (this.zoneMode === OVEN_MODE) {
       const it = this.ovenBakery();
-      return it && { hall: it.hall.key, anchor: it.b.anchor, ghost: this.ovenAt < 0 ? null : { k: this.ovenAt, side: this.ovenSide, valid: this.ovenTrouble() === null } };
+      return it && { hall: it.hall.key, anchor: it.b.anchor, ghost: this.ovenAt < 0 ? null : { k: this.ovenAt, side: this.ovenSide, valid: this.ovenTrouble() === null, material: this.bunkMaterial } };
     }
     const at = this.zoneMode === 0 ? this.workplaceShown(selected) : null;
     const hall = at && this.game.halls.get(at.key);
@@ -3805,13 +3814,14 @@ export class GameUi {
     const it = this.ovenBakery();
     if (!it || this.ovenAt < 0 || this.ovenTrouble()) return;
     const { hall, b } = it;
-    const oven: Oven = { k: this.ovenAt, side: this.ovenSide, state: 'plan' };
+    const material = this.bunkMaterial;
+    const oven: Oven = { k: this.ovenAt, side: this.ovenSide, state: 'plan', ...(material ? { material } : {}) };
     this.setZoneMode(0);
     const what = fittingOf(b);
     this.game.changeOvens(hall, b, (ovens, floors) => (ovenProblem(b, ovens, oven.k, oven.side, floors) ? null : { ovens: [...ovens, oven] })).then(
       () => {
         const idle = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
-        this.toast(idle ? `Немає будівельників: додайте їх у ратуші.\n${what.title} ${what.waits} на них. Дайте людям роботу «Будівництво».` : `Будівельники принесуть ${costText(fittingCost(b))} і складуть ${what.acc}.`, idle, 5000);
+        this.toast(idle ? `Немає будівельників: додайте їх у ратуші.\n${what.title} ${what.waits} на них. Дайте людям роботу «Будівництво».` : `Будівельники принесуть ${costText(fittingCost(b, material))} і складуть ${what.acc}.`, idle, 5000);
         this.view.refresh();
       },
       (error) => this.ovenFailed(error),
@@ -3959,7 +3969,9 @@ export class GameUi {
     const note = !ready
       ? 'Сервер гри ще не оновлено.'
       : room
-        ? `Займає клітинку. Коштує ${costText(fittingCost(b))}. ${what.does}`
+        ? barracks && this.game.looksReady
+          ? `Займає клітинку. Коштує ${OVEN_STONES} колоди або ${OVEN_STONES} камені, на вибір. ${what.does}`
+          : `Займає клітинку. Коштує ${costText(fittingCost(b))}. ${what.does}`
         : farm
           ? 'Місця всередині немає: молотарці потрібна своя клітинка й вільна поруч для робітника.'
           : barracks
@@ -3985,7 +3997,7 @@ export class GameUi {
               ? `${mill ? 'Будуються' : 'Будується'}: ${share}%`
               : (at?.brought ?? 0) >= OVEN_STONES
                 ? `${mill ? 'Чекають' : 'Чекає'} на будівельників`
-                : `${fittedOfWood(b.kind) ? 'Колод' : 'Каменю'}: ${at?.brought ?? 0} з ${OVEN_STONES}`;
+                : `${ITEM_TITLES[fittedOf(b.kind, o.material)]}: ${at?.brought ?? 0} з ${OVEN_STONES}`;
       const label = o.state === 'plan' ? 'Скасувати' : o.state === 'built' ? 'Розібрати' : 'Залишити';
       rows.push(
         `<div class="place-row oven-row"><div class="place-text"><strong>${what.title} ${n + 1} <span class="oven-side" title="${barracks ? 'Підхід' : 'Робоча сторона'}: ${DOOR_SIDES[o.side]}">${DOOR_ARROWS[o.side]}</span></strong><span>${state}</span></div>` +
@@ -4788,6 +4800,12 @@ export class GameUi {
       const perStorey = homeRoom(b);
       const room = perStorey * storeys.built;
       const people = town?.residents(b.anchor) ?? { living: 0, in: 0 };
+      const beds = bedCount(b, this.game.storesOf(hall)?.storeys, this.game.storesOf(hall)?.ovens);
+      // Once every bed is made it goes without saying.
+      const bedRow =
+        beds < room
+          ? `<div class="place-row"><span class="job-icon" style="--job:#3f9e48" aria-hidden="true">${BUNK_ICON}</span><div class="place-text"><strong>Ліжка: ${beds} з ${room}</strong><span>${mine ? `Будівельники роблять їх самі. На кожне треба ${costText([[MATERIAL_ITEMS[materialAt(this.game.looksOf(hall), b.anchor)] || WOOD, BED_THINGS]])}.` : 'Їх ще роблять.'}</span></div></div>`
+          : '';
       const razed = this.razed(hall, b);
       const storeyRows = b.planned || razed || shown.raze ? [] : this.storeyRows(hall, b, storeys, mine, town?.storeyWork(b.anchor) ?? null);
       const buttons = razed || shown.raze || !mine || b.planned ? [] : this.buttonRows([], [...(this.game.windowsReady ? [actButton('windows', 'Вікна')] : []), ...this.razeButton(hall, b)]);
@@ -4798,6 +4816,7 @@ export class GameUi {
         '<circle cx="12" cy="7.5" r="3.6"/><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z"/></svg></span>' +
         `<div class="hall-pop-text"><strong>${people.living}/${room}</strong><span>мешканців</span></div>` +
           `<p class="hall-pop-note">Зараз удома: ${people.in}.</p></div>` +
+          bedRow +
           storeyRows.join('') +
           windows.join('') +
           (shown.windows ? '' : this.razeRows(hall, b, mine, town).join('')),
@@ -5567,12 +5586,15 @@ export class GameUi {
     const floors = b.kind === 'home' ? storeysOf(this.game.storesOf(hall)?.storeys, b.anchor).built : 1;
     const looks = this.game.looksOf(hall) ?? null;
     const back = new Map<number, number>();
-    for (let floor = floors; floor >= 1; floor--) for (const kind of givesBack(b, looks, floor)) if (kind) back.set(kind, (back.get(kind) ?? 0) + 1);
-    const ovens = this.ovensOf(hall, b).filter((o) => o.state !== 'plan').length;
-    const fitted = fittedOfWood(b.kind) ? LOG : STONE;
+    const add = (kind: number, n = 1) => kind && n && back.set(kind, (back.get(kind) ?? 0) + n);
+    for (let floor = floors; floor >= 1; floor--) {
+      for (const kind of givesBack(b, looks, floor)) add(kind);
+      if (b.kind === 'home') for (const kind of bedThings(b, floor, this.game.storesOf(hall)?.ovens)) add(kind);
+    }
+    for (const o of this.ovensOf(hall, b)) if (o.state !== 'plan') for (const kind of fittedLeaves(b.kind, o.material)) add(kind);
     // A log for each cell of a farm's pasture too, and for each feeder.
     const pasture = b.kind === 'farm' ? this.pastureCells(hall, b).reduce((n, c) => n + (c.planned ? 0 : PASTURE_LOGS) + (c.feeder ? PASTURE_LOGS : 0), 0) : 0;
-    if (ovens || pasture) back.set(fitted, (back.get(fitted) ?? 0) + ovens * OVEN_STONES + pasture);
+    add(LOG, pasture);
     const things = back.size ? ` На землю поруч ляжуть усі матеріали: ${costText([...back])}. Транспортувальники віднесуть їх на склад.` : '';
     if (this.razed(hall, b)) {
       const done = town?.razing(b.anchor) ?? 0;
@@ -6461,7 +6483,7 @@ export class GameUi {
       const what = fittingOf(placed);
       if (this.ovenAt < 0) text = `${what.title}: натисніть на клітинку ${what.at}, де ${what.it} ${what.stands}.`;
       else if (trouble) text = what.problems[trouble];
-      else if (placed.kind === 'barracks') text = `${what.title}: натисніть «Поставити» або оберіть іншу клітинку.\nЗелена стрілка показує, звідки до неї підходять (${DOOR_SIDES[this.ovenSide]}). Кнопка поруч повертає ${what.acc}.`;
+      else if (placed.kind === 'barracks') text = `${what.title}: натисніть «Поставити» або оберіть іншу клітинку.\nЗелена стрілка показує, звідки до неї підходять (${DOOR_SIDES[this.ovenSide]}). Кнопка поруч повертає ${what.acc}.${this.bunkMaterial ? ` Буде ${MATERIAL_OF[this.bunkMaterial]}: ${costText(fittingCost(placed, this.bunkMaterial))}.` : ''}`;
       else text = `${what.title}: натисніть «Поставити» або оберіть іншу клітинку.\nЗелена стрілка показує робочу сторону (${DOOR_SIDES[this.ovenSide]}), там стоятиме ${what.who}. Кнопка поруч повертає ${what.acc}.`;
     } else if (this.zoneMode === PASTURE_MODE) {
       text = 'Пасовище: проведіть по клітинках ферми або по вільній землі біля її стіни.\nМожна одразу там і там. Де вони стикаються, стіна відкриється. Почніть на пасовищі, щоб прибрати.';
@@ -6470,7 +6492,7 @@ export class GameUi {
     } else if (this.zoneMode === GATHER_MODE) {
       text = 'Видобуток: проведіть по своїй землі, щоб позначити клітинки.\nПозначаться ті, де є дерева, каміння, дика пшениця чи речі у ваших руїнах. Кожну робітники без робочої будівлі добудуть повністю: спершу заберуть речі з руїн, тоді усі дерева, тоді каміння чи дику пшеницю. Каміння з гір добувають з краю. Почніть на позначеному, щоб стерти.';
     } else if (this.zoneMode === RESIDENTIAL) {
-      text = 'Житлова зона: проведіть по своїй землі.\nБудівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину, і зведуть їх з колод, по колоді на клітинку: з якої деревини колоди, такий і дім. Почніть на зоні, щоб стерти.';
+      text = 'Житлова зона: проведіть по своїй землі.\nБудівельники самі оберуть домівки: 1×1, 1×2 чи 2×2, клітинка на людину, і зведуть їх з колод, по колоді на клітинку: з якої деревини колоди, такий і дім. Потім зроблять у ній ліжка: ще по колоді на кожне. Почніть на зоні, щоб стерти.';
     } else if (this.anySize()) {
       const free = this.freeKind()!;
       const drawn = this.workDrawn();
@@ -7044,9 +7066,9 @@ export class GameUi {
     return this.sim.peek(hall.key)?.folkOn ?? (this.game.folkOf(hall) !== undefined && crowdSize() === null);
   }
 
-  /** How many of a country's `total` people have a home: a cell of a home each, or a bed in barracks for a soldier; the rest live in the town hall. */
+  /** How many of a country's `total` people have a home: a bed in a home each, or a bed in barracks for a soldier; the rest live in the town hall. */
   private housedIn(hall: Hall, total: number): number {
-    const room = layoutOf(this.game.zonesOf(hall)).buildings.reduce((n, b) => n + (b.kind === 'home' ? homeRoom(b) * storeysOf(this.game.storesOf(hall)?.storeys, b.anchor).built : 0), 0);
+    const room = layoutOf(this.game.zonesOf(hall)).buildings.reduce((n, b) => n + (b.kind === 'home' ? bedCount(b, this.game.storesOf(hall)?.storeys, this.game.storesOf(hall)?.ovens) : 0), 0);
     return Math.min(total, room + this.bunkedIn(hall));
   }
 

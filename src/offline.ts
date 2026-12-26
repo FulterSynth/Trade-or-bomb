@@ -98,6 +98,8 @@ import { cellAt, middle, type Point } from './routes';
 import { BAKERS_AN_OVEN, bakingOvens, fitted, needsOven, ovensIn } from './ovens';
 import { feedersOf, type Pasture, pastureOf } from './pasture';
 import { encodeStoreys, storeysOf } from './storeys';
+import { bedMade, noBeds, storeyAdded, storeyOff } from './beds';
+import { materialOfItem } from './looks';
 import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { CLEARING, standing, wildLeft } from './trees';
@@ -325,7 +327,9 @@ export interface CaughtUp {
   /** The storeys of homes, when builders put more on any or took some off while nobody watched (see storeys.ts): all of them, in the database's form, by home. */
   storeys?: Map<number, string>;
   /** The ovens builders built or took apart while nobody watched (see ovens.ts), in order: their bakery, and their cell in it. */
-  ovens?: { anchor: number; k: number; built: boolean }[];
+  ovens?: { anchor: number; k: number; built: boolean; material: number }[];
+  /** The beds of homes builders put up, made beds in or pulled down meanwhile, by home (null: it is gone; see beds.ts), in the database's form. */
+  beds?: Map<number, string | null>;
   /** Mines that were flooded or pumped dry meanwhile, as they stand now (see underground.ts), and the cells the ground was surveyed round. */
   mines?: [number, string][];
   surveyed?: number[];
@@ -1000,6 +1004,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   // Ovens of bakeries, as builders build them, and until when each is baked in (by bakery, then by its cell in it).
   const ovens = new Map(away.stores?.ovens ?? []);
   const ovensDone: NonNullable<CaughtUp['ovens']> = [];
+  const bedsDone = new Map<number, string | null>();
+  /** Keeps the beds of a home as they are now. */
+  const keepBeds = (anchor: number, text: string | null) => {
+    if (text) ovens.set(anchor, text);
+    else ovens.delete(anchor);
+    bedsDone.set(anchor, text);
+  };
   const ovenBusy = new Map<number, Map<number, number>>();
   let plannedFor = living;
 
@@ -1073,7 +1084,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (stock.ground[i] === STORE_GROUND) stores.push(i);
       else if (stock.count(i) > 0) loose.add(i);
     }
-    if (folk) housing = housingOf(zones, layout, away.flat, storeys);
+    if (folk) housing = housingOf(zones, layout, away.flat, storeys, ovens);
     countBunks();
     buildingsByAnchor = new Map();
     sawReaches = new Map();
@@ -2526,10 +2537,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         }
         if (site.kind === 'storey') {
           const { built: was, wanted } = storeysOf(storeys, site.anchor);
+          keepBeds(site.anchor, storeyAdded(ovens.get(site.anchor), site.w * site.h, was));
           const next = encodeStoreys({ built: was + 1, wanted });
           if (next) storeys.set(site.anchor, next);
           storeysChanged = true;
         }
+        if (site.kind === 'home') keepBeds(site.anchor, noBeds(site.w * site.h));
         if (site.kind === 'unbuild') {
           // Pulled down: what it was built of lies where it stood, and its marks go.
           site.gives?.forEach((kind, k) => {
@@ -2541,6 +2554,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
             if (next) storeys.set(site.anchor, next);
             else storeys.delete(site.anchor);
             storeysChanged = true;
+            keepBeds(site.anchor, storeyOff(ovens.get(site.anchor), site.w * site.h, site.floor - 1));
           } else {
             for (const c of site.cells) if (gather?.[c] === UNBUILD) gather[c] = 0;
             changed.gather = true;
@@ -2553,14 +2567,22 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           const to = dropSpot(x, y, kind);
           if (to >= 0) putItem(to, kind);
         }
-        if (site.kind === 'unbuild') ovens.delete(site.anchor);
+        if (site.kind === 'unbuild' && !site.floor) {
+          if (buildingsByAnchor.get(site.anchor)?.kind === 'home') keepBeds(site.anchor, null);
+          else ovens.delete(site.anchor);
+        }
         const shop = site.shop === undefined ? undefined : buildingsByAnchor.get(site.shop);
         if (shop) {
           const k = shop.cells.indexOf(site.anchor);
-          const text = fitted(ovens.get(shop.anchor), shop.cells.length, k);
-          if (text) ovens.set(shop.anchor, text);
-          else ovens.delete(shop.anchor);
-          ovensDone.push({ anchor: shop.anchor, k, built: site.kind === 'oven' });
+          const material = materialOfItem(logs[0] ?? 0);
+          if (shop.kind === 'home') {
+            keepBeds(shop.anchor, bedMade(ovens.get(shop.anchor), shop.cells.length, storeysOf(storeys, shop.anchor).built, k, material));
+          } else {
+            const text = fitted(ovens.get(shop.anchor), shop.cells.length, k, shop.kind === 'barracks' ? material : 0);
+            if (text) ovens.set(shop.anchor, text);
+            else ovens.delete(shop.anchor);
+            ovensDone.push({ anchor: shop.anchor, k, built: site.kind === 'oven', material });
+          }
         }
         if (!site.floor && !shop) changed.zones = true;
         built.delete(task.siteKey);
@@ -3098,6 +3120,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     changed,
     ...(storeysChanged ? { storeys } : {}),
     ...(ovensDone.length ? { ovens: ovensDone } : {}),
+    ...(bedsDone.size ? { beds: bedsDone } : {}),
     ...(mineStates.size ? { mines: [...mineStates] } : {}),
     ...(surveyed.length ? { surveyed } : {}),
     ...(dealsMoved.size ? { deals: deals.filter((d) => dealsMoved.has(d.id)).map(({ id, p, t }) => ({ id, p, t })) } : {}),
