@@ -24,15 +24,13 @@ import { doorAlong, doorwayOf, type Footprint, type Point } from './buildings';
 // inside its walls (see pasture.ts): 'd'-'f' a cell of pasture to be fenced
 // off, one that is, and one to be cleared; 'g'-'i' the same of a feeder.
 //
-// And so are barracks: with bunks, of logs, BEDS_A_BUNK beds to a cell, where
+// And so are barracks: with bunks, of logs, a bed on a cell for one soldier, where
 // soldiers live and sleep instead of in homes (see army.ts). They get in and
 // out over its open side; nobody works there, so bunks may share the cell
 // in front of them.
 
 /** The stones an oven is built of. */
 export const OVEN_STONES = 2;
-/** Soldiers a cell of bunks has beds for. */
-export const BEDS_A_BUNK = 2;
 /** Bakers with work in hand per oven: one at it, and one bringing the next thing to bake. */
 export const BAKERS_AN_OVEN = 2;
 
@@ -203,35 +201,37 @@ export function roomForOven(b: Bakery, ovens: readonly Oven[], floors: readonly 
 export function ovenBox(b: Bakery, k: number, side: number): [number, number, number, number] {
   const x = k % b.w;
   const y = Math.floor(k / b.w);
-  const bunk = b.kind === 'barracks';
-  const keep = bunk ? 0.12 : 0.17;
+  const keep = 0.17;
   const size = 1 - 2 * keep;
-  if (b.w * b.h > 1) return [x + keep, y + keep, size, size];
+  if (b.w * b.h > 1) {
+    // A bunk is as long as its cell, up to the open side.
+    const long = b.kind === 'barracks' ? 0.12 : 0;
+    const [dx, dy] = STEP[side];
+    return [x + keep - (dx < 0 ? long : 0), y + keep - (dy < 0 ? long : 0), size + (dx ? long : 0), size + (dy ? long : 0)];
+  }
   // Alone in a single cell: against the back wall, its baker between it and the door.
-  const deep = bunk ? 0.5 : 0.42;
+  const deep = b.kind === 'barracks' ? 0.5 : 0.42;
   if (side === 0) return [keep, 1 - keep - deep, size, deep];
   if (side === 1) return [keep, keep, deep, size];
   if (side === 2) return [keep, keep, size, deep];
   return [1 - keep - deep, keep, deep, size];
 }
 
-/** One of the beds of a bunk: x, y, width and height in cells from the north-west corner of its barracks. They stand side by side, their heads away from the open side. */
-export function bedBox(b: Bakery, k: number, side: number, n: number): [number, number, number, number] {
+/** The bed on a bunk's cell: x, y, width and height in cells from the north-west corner of its barracks. As long as the cell has room for, its head away from the open side. */
+export function bedBox(b: Bakery, k: number, side: number): [number, number, number, number] {
   const [x, y, w, h] = ovenBox(b, k, side);
-  const gap = 0.06;
-  const wide = ((side % 2 ? h : w) - gap * (BEDS_A_BUNK - 1)) / BEDS_A_BUNK;
-  const at = n * (wide + gap);
-  return side % 2 ? [x, y + at, w, wide] : [x + at, y, wide, h];
+  const slim = 0.07;
+  return side % 2 ? [x, y + slim, w, h - 2 * slim] : [x + slim, y, w - 2 * slim, h];
 }
 
 /** Where whoever sleeps in the n-th bed of barracks lies (their beds in the order of `ovens`, those built); null when there are not so many. */
 export function bedSpot(b: Footprint, ovens: readonly Oven[], n: number): Point | null {
-  const o = bakingOvens(ovens)[Math.floor(n / BEDS_A_BUNK)];
+  const o = bakingOvens(ovens)[n];
   if (!o) return null;
-  const [x, y, w, h] = bedBox(b, o.k, o.side, n % BEDS_A_BUNK);
+  const [x, y, w, h] = bedBox(b, o.k, o.side);
   const [dx, dy] = STEP[o.side];
-  // A little towards the pillow.
-  return [b.dc + x + w * (0.5 - 0.1 * dx), b.dr + y + h * (0.5 - 0.1 * dy)];
+  // Their head on the pillow, the blanket below them to be seen.
+  return [b.dc + x + w * (0.5 - 0.27 * dx), b.dr + y + h * (0.5 - 0.27 * dy)];
 }
 
 /** Where the baker of an oven stands. */

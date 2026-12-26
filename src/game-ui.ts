@@ -1,6 +1,6 @@
 import { BED_HOUR, clockText, DAY, HOUR, hourAt, RISE_HOUR, upUntil } from './daytime';
 import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type PersonNote, pointsText, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
-import { bakingOvens, BEDS_A_BUNK, fittedOfWood, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
+import { bakingOvens, fittedOfWood, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
 import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
 import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
@@ -557,17 +557,17 @@ const MILLSTONES_PROBLEMS: Record<OvenProblem, string> = {
   door: 'Так жорна закриють прохід від входу: оберіть іншу клітинку або поверніть жорна.',
 };
 const BUNK_PROBLEMS: Record<OvenProblem, string> = {
-  taken: 'Тут уже стоять койки.',
-  front: 'До койок не підійти: поверніть їх.',
-  baker: 'Тут підхід до інших койок: оберіть іншу клітинку.',
-  door: 'Так койки закриють прохід від входу: оберіть іншу клітинку або поверніть їх.',
+  taken: 'Тут уже стоїть койка.',
+  front: 'До койки не підійти: поверніть її.',
+  baker: 'Тут підхід до іншої койки: оберіть іншу клітинку.',
+  door: 'Так койка закриє прохід від входу: оберіть іншу клітинку або поверніть її.',
 };
-/** What an oven is called where it is built: in a mill it is millstones (a plural), in a farm a thresher, in barracks bunks (a plural too). */
+/** What an oven is called where it is built: in a mill it is millstones (a plural), in a farm a thresher, in barracks a bunk. */
 const FITTINGS = {
   bakery: { title: 'Піч', acc: 'піч', at: 'пекарні', who: 'пекар', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Біля неї пече один пекар.', icon: OVEN_ICON, color: AREA_COLORS.bakery!, problems: OVEN_PROBLEMS },
   mill: { title: 'Жорна', acc: 'жорна', at: 'млина', who: 'мірошник', stands: 'стоятимуть', it: 'вони', waits: 'чекають', shuts: 'загородять', ready: 'Готові', does: 'Мелють снопи й зерно на борошно. Біля них працює один мірошник.', icon: MILLSTONES_ICON, color: AREA_COLORS.mill!, problems: MILLSTONES_PROBLEMS },
   farm: { title: 'Молотарка', acc: 'молотарку', at: 'ферми', who: 'робітник', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Сніп дає мішок зерна і в’язку соломи. Біля неї працює один робітник.', icon: THRESHER_ICON, color: PASTURE_COLOR, problems: THRESHER_PROBLEMS },
-  barracks: { title: 'Койки', acc: 'койки', at: 'казарми', who: 'солдат', stands: 'стоятимуть', it: 'вони', waits: 'чекають', shuts: 'загородять', ready: 'Готові', does: `Домівка для ${BEDS_A_BUNK} солдатів: тут вони живуть і сплять.`, icon: BUNK_ICON, color: AREA_COLORS.barracks!, problems: BUNK_PROBLEMS },
+  barracks: { title: 'Койка', acc: 'койку', at: 'казарми', who: 'солдат', stands: 'стоятиме', it: 'вона', waits: 'чекає', shuts: 'загородить', ready: 'Готова', does: 'Домівка для одного солдата: тут він живе і спить.', icon: BUNK_ICON, color: AREA_COLORS.barracks!, problems: BUNK_PROBLEMS },
 };
 const fittingOf = (b: Pick<Building, 'kind'>) => FITTINGS[b.kind === 'farm' || b.kind === 'mill' || b.kind === 'barracks' ? b.kind : 'bakery'];
 /** What each is built of, as costText takes it. */
@@ -3718,7 +3718,7 @@ export class GameUi {
     return floorsIn(b, this.game.storesOf(hall)?.ovens);
   }
 
-  /** «Піч» in the bakery's «Будувати», «Жорна» in a mill's, «Молотарка» in a farm's, «Койки» in barracks': placed on the map, with a tap on a cell of it. */
+  /** «Піч» in the bakery's «Будувати», «Жорна» in a mill's, «Молотарка» in a farm's, «Койка» in barracks': placed on the map, with a tap on a cell of it. */
   private startOven(hall: Hall, b: Building): void {
     this.closePlace();
     this.setZoneMode(OVEN_MODE);
@@ -3954,7 +3954,7 @@ export class GameUi {
     const what = fittingOf(b);
     const farm = b.kind === 'farm';
     const barracks = b.kind === 'barracks';
-    const many = b.kind === 'mill' || barracks;
+    const mill = b.kind === 'mill';
     const ready = this.game.ovensReady;
     const note = !ready
       ? 'Сервер гри ще не оновлено.'
@@ -3963,8 +3963,8 @@ export class GameUi {
         : farm
           ? 'Місця всередині немає: молотарці потрібна своя клітинка й вільна поруч для робітника.'
           : barracks
-            ? 'Місця більше немає: до кожних койок має бути вільний підхід від входу.'
-          : many
+            ? 'Місця більше немає: до кожної койки має бути вільний підхід від входу.'
+          : mill
             ? 'Місця більше немає: кожним жорнам потрібна вільна клітинка для мірошника.'
             : 'Місця більше немає: кожній печі потрібна вільна клітинка для пекаря.';
     const rows = [
@@ -3980,11 +3980,11 @@ export class GameUi {
         o.state === 'built'
           ? what.ready
           : o.state === 'down'
-            ? share ? `Розбирають: ${share}%` : `${many ? 'Чекають' : 'Чекає'}, поки будівельники розберуть`
+            ? share ? `Розбирають: ${share}%` : `${mill ? 'Чекають' : 'Чекає'}, поки будівельники розберуть`
             : share
-              ? `${many ? 'Будуються' : 'Будується'}: ${share}%`
+              ? `${mill ? 'Будуються' : 'Будується'}: ${share}%`
               : (at?.brought ?? 0) >= OVEN_STONES
-                ? `${many ? 'Чекають' : 'Чекає'} на будівельників`
+                ? `${mill ? 'Чекають' : 'Чекає'} на будівельників`
                 : `${fittedOfWood(b.kind) ? 'Колод' : 'Каменю'}: ${at?.brought ?? 0} з ${OVEN_STONES}`;
       const label = o.state === 'plan' ? 'Скасувати' : o.state === 'built' ? 'Розібрати' : 'Залишити';
       rows.push(
@@ -5440,7 +5440,7 @@ export class GameUi {
       '<div class="place-row slots-row"><div class="place-text"><div class="slots-top"><div><strong>Військо</strong>' +
         `<div class="slots" role="group" aria-label="Солдати">${slots}</div></div>${corner}</div>${turns ? `<span>${turns}</span>` : ''}${note ? `<span>${note}</span>` : ''}</div></div>`,
     ];
-    const beds = bakingOvens(this.ovensOf(hall, b)).length * BEDS_A_BUNK;
+    const beds = bakingOvens(this.ovensOf(hall, b)).length;
     if (beds || mine) {
       rows.push(
         `<div class="place-row"><span class="job-icon" style="--job:${AREA_COLORS.barracks}" aria-hidden="true">${BUNK_ICON}</span><div class="place-text"><strong>${beds ? `Койки: зайнято ${town?.residents(b.anchor).living ?? 0} з ${beds}` : 'Койок немає'}</strong>` +
@@ -6461,7 +6461,7 @@ export class GameUi {
       const what = fittingOf(placed);
       if (this.ovenAt < 0) text = `${what.title}: натисніть на клітинку ${what.at}, де ${what.it} ${what.stands}.`;
       else if (trouble) text = what.problems[trouble];
-      else if (placed.kind === 'barracks') text = `${what.title}: натисніть «Поставити» або оберіть іншу клітинку.\nЗелена стрілка показує, звідки до них підходять (${DOOR_SIDES[this.ovenSide]}). Кнопка поруч повертає ${what.acc}.`;
+      else if (placed.kind === 'barracks') text = `${what.title}: натисніть «Поставити» або оберіть іншу клітинку.\nЗелена стрілка показує, звідки до неї підходять (${DOOR_SIDES[this.ovenSide]}). Кнопка поруч повертає ${what.acc}.`;
       else text = `${what.title}: натисніть «Поставити» або оберіть іншу клітинку.\nЗелена стрілка показує робочу сторону (${DOOR_SIDES[this.ovenSide]}), там стоятиме ${what.who}. Кнопка поруч повертає ${what.acc}.`;
     } else if (this.zoneMode === PASTURE_MODE) {
       text = 'Пасовище: проведіть по клітинках ферми або по вільній землі біля її стіни.\nМожна одразу там і там. Де вони стикаються, стіна відкриється. Почніть на пасовищі, щоб прибрати.';

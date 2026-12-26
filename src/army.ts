@@ -22,7 +22,7 @@
 
 import { KEEP_HIRED } from './market';
 import { WORN_OUT } from './daytime';
-import { bakingOvens, BEDS_A_BUNK, ovensIn } from './ovens';
+import { bakingOvens, ovensIn } from './ovens';
 import type { Plan } from './plans';
 import { isDoomed } from './sites';
 import { ARMY, type JobCounts, type Jobs, UNEMPLOYED } from './work';
@@ -150,7 +150,7 @@ export function bedsIn(layout: Layout, kept: ReadonlyMap<number, string> | null 
   if (!kept?.size) return out;
   for (const b of layout.buildings) {
     if (b.kind !== 'barracks' || b.planned || isDoomed(b, doomed)) continue;
-    const beds = bakingOvens(ovensIn(b, kept)).length * BEDS_A_BUNK;
+    const beds = bakingOvens(ovensIn(b, kept)).length;
     if (beds) out.set(b.anchor, beds);
   }
   return out;

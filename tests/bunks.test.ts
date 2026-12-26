@@ -4,7 +4,7 @@ import { DAY, HOUR } from '../src/daytime';
 import { REACH_CELLS } from '../src/gather';
 import { LOG, noItems, setThings, totalOf, WOOD } from '../src/items';
 import { catchUp } from '../src/offline';
-import { BEDS_A_BUNK, bedSpot, encodeOvens, type Oven, ovenProblem, sideFor } from '../src/ovens';
+import { bedSpot, encodeOvens, type Oven, ovenProblem, sideFor } from '../src/ovens';
 import { HALL, setCrowd, Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { planSites } from '../src/sites';
@@ -38,7 +38,7 @@ const stores = (ovens: Map<number, string>) => ({ ...NO_STORES, ovens });
 afterEach(() => setCrowd(null));
 
 describe('bunks', () => {
-  it('stand in barracks two beds to a cell, with a way to each', () => {
+  it('stand in barracks a bed to a cell, with a way to each', () => {
     const { b } = barracks(3, 3);
     // Both sides of the way in: they share the cells in front of them, which ovens cannot.
     const six = [0, 3, 6].flatMap((k) => [bunk(k, 1), bunk(k + 2, 3)]);
@@ -47,14 +47,13 @@ describe('bunks', () => {
     // Nothing where people get in to others, or across the only way.
     expect(ovenProblem(b, [bunk(0, 1)], 1, 2)).toBe('baker');
     expect(ovenProblem(b, [bunk(1, 2)], 7, 1)).toBe('door');
-    expect(bedsIn({ buildings: [b] } as never, kept(b.anchor, 9, ...six, bunk(1, 2, 'plan')), null)).toEqual(new Map([[b.anchor, 12]]));
-    const spots = Array.from({ length: 12 }, (_, n) => bedSpot(b, six, n)!);
-    expect(bedSpot(b, six, 12)).toBeNull();
+    expect(bedsIn({ buildings: [b] } as never, kept(b.anchor, 9, ...six, bunk(1, 2, 'plan')), null)).toEqual(new Map([[b.anchor, 6]]));
+    const spots = Array.from({ length: 6 }, (_, n) => bedSpot(b, six, n)!);
+    expect(bedSpot(b, six, 6)).toBeNull();
     for (const [n, p] of spots.entries()) for (const q of spots.slice(n + 1)) expect(Math.hypot(p[0] - q[0], p[1] - q[1])).toBeGreaterThan(0.23);
-    // One cell has room for them too, for the two a commander keeps.
+    // One cell has room for one too.
     const { b: small } = barracks(1, 1);
     expect(sideFor(small, [], 0, 0)).toBe(2);
-    expect(BEDS_A_BUNK).toBe(2);
   });
 
   it('are built of logs, and give them back', () => {
@@ -100,7 +99,7 @@ describe('bunks', () => {
   it('are where soldiers live, for as long as they are soldiers and the bunks stand', () => {
     setCrowd(4);
     const { grid, b } = barracks();
-    const over = { zones: grid, staff: new Map([[b.anchor, 3]]), stores: stores(kept(b.anchor, 4, bunk(0, 2))) };
+    const over = { zones: grid, staff: new Map([[b.anchor, 3]]), stores: stores(kept(b.anchor, 4, bunk(0, 2), bunk(1, 2))) };
     const town = new Town(hall, true, code);
     town.sync(data(over), 0);
     let now = run(town, T0, 30);
@@ -112,7 +111,7 @@ describe('bunks', () => {
     town.sync(data({ ...over, staff: new Map([[b.anchor, 1]]) }), 1);
     now = run(town, now, 60);
     expect(homes().length).toBe(1);
-    town.sync(data({ ...over, stores: stores(kept(b.anchor, 4, bunk(0, 2, 'down'))) }), 2);
+    town.sync(data({ ...over, stores: stores(kept(b.anchor, 4, bunk(0, 2, 'down'), bunk(1, 2, 'down'))) }), 2);
     run(town, now, 5);
     expect(homes().length).toBe(0);
   });
@@ -123,7 +122,7 @@ describe('bunks', () => {
     const bunks = [bunk(0, 2), bunk(1, 2)];
     const town = new Town(hall, true, code);
     town.sync(data({ zones: grid, nights: true, staff: new Map([[b.anchor, 4]]), stores: stores(kept(b.anchor, 4, ...bunks)) }), 0);
-    const beds = [0, 1, 2, 3].map((n) => bedSpot(b, bunks, n)!);
+    const beds = [0, 1].map((n) => bedSpot(b, bunks, n)!);
     let now = T0;
     let most = 0;
     for (let k = 0; k < 40; k++) {
@@ -148,7 +147,7 @@ describe('bunks', () => {
       return t.view(now).homeSites.reduce((n, h) => n + h.w * h.h, 0);
     };
     expect(town(new Map())).toBe(4);
-    expect(town(kept(b.anchor, 4, bunk(0, 2)))).toBe(2);
+    expect(town(kept(b.anchor, 4, bunk(0, 2), bunk(1, 2)))).toBe(2);
     const away = (ovens: Map<number, string>) => {
       const items = noItems();
       setThings(items, cellIndex(0, 4), LOG, 9);
@@ -156,7 +155,7 @@ describe('bunks', () => {
     };
     const built = (r: ReturnType<typeof away>) => layoutOf(r.zones).buildings.reduce((n, h) => n + (h.kind === 'home' ? h.w * h.h : 0), 0);
     expect(built(away(new Map()))).toBe(4);
-    expect(built(away(kept(b.anchor, 4, bunk(0, 2))))).toBe(2);
+    expect(built(away(kept(b.anchor, 4, bunk(0, 2), bunk(1, 2))))).toBe(2);
     expect(away(kept(b.anchor, 4, bunk(0, 2, 'plan'))).ovens).toEqual([{ anchor: b.anchor, k: 0, built: true }]);
   });
 });
