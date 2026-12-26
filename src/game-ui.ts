@@ -43,6 +43,7 @@ import {
 import type { OfflineReport } from './offline';
 import { type Ask, type Asker, type Good, isGlut, signOf, SPARE, type Trouble } from './market';
 import type { Order } from './orders';
+import { BUILD_HOMES, BUILD_RAZE, BUILD_ROADS, BUILD_WORKS, CARRY_FOOD, CARRY_GOODS, CARRY_TRADE, type FirstJob, WORK_FOOD, WORK_STONE, WORK_WOOD } from './priorities';
 import { ALONE, chainOf, leaderSets, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf, sparedFrom } from './plans';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, sellerStep, settled, type TownDeal, tradeWay } from './trade';
 import { runOfflineAsync } from './offline-runner';
@@ -256,6 +257,35 @@ const JOBS: { job: Job; name: string; key: 'transport' | 'build' | 'work' | null
   { job: WORKERS, name: 'Робітники', key: 'work', icon: '<path d="M4 20V11l5 3v-3l5 3V8h2V4h3v16z"/>' },
   { job: ARMY, name: 'Військо', key: null, icon: '<path d="M12 3.5l7 2.6v5.2c0 4.4-2.9 7.6-7 9.2-4.1-1.6-7-4.8-7-9.2V6.1z"/>' },
 ];
+
+/** What the people of a job can be told to do first (see priorities.ts), under its slider in the town hall window; and what to say once they are. */
+const FIRSTS: Record<FirstJob, { who: string; tasks: { task: number; name: string; does: string }[] }> = {
+  transport: {
+    who: 'Транспортувальники',
+    tasks: [
+      { task: CARRY_TRADE, name: 'Торгівля', does: 'займуться торгівлею' },
+      { task: CARRY_FOOD, name: 'Їжа', does: 'носитимуть їжу й те, з чого її роблять' },
+      { task: CARRY_GOODS, name: 'Матеріали', does: 'носитимуть колоди, каміння, вугілля й руду' },
+    ],
+  },
+  build: {
+    who: 'Будівельники',
+    tasks: [
+      { task: BUILD_HOMES, name: 'Домівки', does: 'зводитимуть домівки, поверхи й ліжка' },
+      { task: BUILD_WORKS, name: 'Будівлі', does: 'зводитимуть робочі будівлі й усе, що в них' },
+      { task: BUILD_ROADS, name: 'Дороги', does: 'прокладатимуть дороги' },
+      { task: BUILD_RAZE, name: 'Знесення', does: 'зноситимуть позначене' },
+    ],
+  },
+  work: {
+    who: 'Робітники',
+    tasks: [
+      { task: WORK_FOOD, name: 'Їжа', does: 'підуть на ферми, пірси, у млини й пекарні' },
+      { task: WORK_WOOD, name: 'Дерево', does: 'підуть на лісопилки й рубатимуть позначене' },
+      { task: WORK_STONE, name: 'Каміння', does: 'підуть у шахти й добуватимуть позначене каміння' },
+    ],
+  },
+};
 
 /** Ukrainian word for "people" after a number. */
 /** Whether the player last left the roofs on (the roofs button takes them off). */
@@ -6726,6 +6756,19 @@ export class GameUi {
         row.classList.add('job-rest');
         row.querySelector('label')!.removeAttribute('for');
       }
+      if (key) {
+        // What they do first: one of their tasks, or (tapped again) none in particular.
+        const pick = document.createElement('div');
+        pick.className = 'job-first';
+        pick.setAttribute('role', 'group');
+        pick.setAttribute('aria-label', `${name}: що робити спершу`);
+        pick.innerHTML = `<span>Спершу</span>${FIRSTS[key].tasks.map(({ task, name }) => `<button type="button" data-first="${task}" aria-pressed="false">${name}</button>`).join('')}`;
+        pick.addEventListener('click', (event) => {
+          const button = (event.target as Element).closest<HTMLElement>('[data-first]');
+          if (button) this.pickFirst(key, Number(button.dataset.first));
+        });
+        row.append(pick);
+      }
       box.append(row);
       if (job === WORKERS && input) {
         // «Робітники» opens the list of working buildings under it.
@@ -6749,6 +6792,22 @@ export class GameUi {
       this.hallJobs.push({ job, row, input, meter, value });
     });
     byId('hall-stores-fold').addEventListener('click', () => this.toggleFold('stores'));
+  }
+
+  /** Has the people of a job do one of their tasks first, or, picked already, none in particular. */
+  private pickFirst(job: FirstJob, task: number): void {
+    const hall = this.hallShown;
+    if (!hall || hall.uid !== this.game.user?.uid) return;
+    const old = this.game.plansOf(hall)?.first ?? {};
+    const on = old[job] !== task;
+    const { who, tasks } = FIRSTS[job];
+    this.game.setFirst(hall, { ...old, [job]: on ? task : undefined }).then(
+      () => this.toast(on ? `${who} спершу ${tasks.find((t) => t.task === task)!.does}.\nУсе інше робитимуть потім.` : `${who} знову працюють без пріоритету.`, false, 3000),
+      (error) => {
+        console.error(error);
+        this.toast('Сервер не зберіг пріоритет. Спробуйте ще раз.', true);
+      },
+    );
   }
 
   /** Opens or closes a section of the town hall window: the working buildings under «Робітники», or the warehouses. */
@@ -6827,7 +6886,14 @@ export class GameUi {
     const counts = allJobCounts(adults, jobs);
     const freeAdults = Math.max(0, adults - steward - counts[ARMY]);
     const bossed = this.sim.peek(hall.key)?.bossed ?? [];
-    this.hallJobs.forEach(({ job, input, meter, value }) => {
+    const first = mine ? this.game.plansOf(hall)?.first : undefined;
+    this.hallJobs.forEach(({ job, row, input, meter, value }) => {
+      const pick = row.querySelector<HTMLElement>('.job-first');
+      if (pick) {
+        const key = JOBS.find((it) => it.job === job)!.key!;
+        pick.hidden = !first;
+        for (const button of pick.querySelectorAll<HTMLElement>('[data-first]')) button.setAttribute('aria-pressed', String(first?.[key] === Number(button.dataset.first)));
+      }
       // Those the bosses and the steward took on are at their new jobs, no more without one.
       const own = job === UNEMPLOYED ? Math.max(0, counts[job] + (bossed[job] ?? 0)) : counts[job];
       const more = job === UNEMPLOYED ? 0 : (bossed[job] ?? 0);

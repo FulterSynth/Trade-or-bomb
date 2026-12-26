@@ -95,6 +95,7 @@ import {
 } from './animals';
 import { type Chores, choresOf, type Crew, crewOf, FAMINE, type FoodLacks, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
 import { type Estate, lacksOf, type Order, ordersOf } from './orders';
+import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
 import { COAL, WOOD, accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
@@ -767,7 +768,7 @@ export interface TownData {
   /** The country's animals (see animals.ts): what its player chose for each pen, and what the pens hold as stored; undefined where the server keeps none (nobody herds then). */
   herds?: { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } | null;
   /** How much its working buildings are to make at most, and what they made as stored (see plans.ts); undefined where the server keeps none (nothing is counted then). */
-  plans?: { plans: ReadonlyMap<number, Plan>; made: Tally | null } | null;
+  plans?: { plans: ReadonlyMap<number, Plan>; made: Tally | null; /** What the people of each job do first (see priorities.ts). */ first?: First } | null;
   /** Whether its bosses and steward may have ovens and beds marked (see orders.ts): once the server keeps all that takes. */
   orders?: boolean;
   /** What the player marked to gather on each cell (see gather.ts), if anything. */
@@ -3147,7 +3148,7 @@ export class Town {
 
   /** The production plans, for the time away reckoning (undefined where nothing is counted). */
   private awayPlans(): Away['plans'] {
-    return this.data.plans ? { col: this.hall.col, plans: [...this.data.plans.plans], made: copyTally(this.made) } : undefined;
+    return this.data.plans ? { col: this.hall.col, plans: [...this.data.plans.plans], made: copyTally(this.made), first: this.data.plans.first } : undefined;
   }
 
   /** When people sleep, for the time away reckoning (null: never). */
@@ -4046,14 +4047,19 @@ export class Town {
     }
   }
 
+  /** What the people of each job do first, as the player picked (see priorities.ts). */
+  private get first(): First | undefined {
+    return this.data.plans?.first;
+  }
+
   /** Workers wanted in the slots of each built farm and sawmill: as the player set them, or one on a farm given its worker the old way. */
-  private slots(): { anchor: number; want: number }[] {
+  private slots(): { anchor: number; kind: WorkKind; want: number }[] {
     const staff = this.data.staff;
-    const out: { anchor: number; want: number }[] = [];
+    const out: { anchor: number; kind: WorkKind; want: number }[] = [];
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, this.doomedFn)) continue;
       const want = this.crew?.wants.get(b.anchor) ?? staff?.get(b.anchor) ?? (b.worked ? 1 : 0);
-      if (want > 0) out.push({ anchor: b.anchor, want });
+      if (want > 0) out.push({ anchor: b.anchor, kind: b.kind, want });
     }
     return out;
   }
@@ -4061,13 +4067,14 @@ export class Town {
   /**
    * Fills the slots of the farms and sawmills with workers: those already in
    * a slot stay there while it is wanted, and the rest go to the slots still
-   * empty, building by building.
+   * empty, building by building. With too few for all, the buildings of what
+   * the player has done first get theirs first (see priorities.ts).
    */
   private staffing(): void {
-    const posts = this.slots();
+    const workers = this.people.filter((p) => p.job === WORKERS);
+    const posts = shareHands(this.slots(), workers.length, this.first);
     const want = new Map(posts.map((s) => [s.anchor, s.want]));
     const filled = new Map<number, number>();
-    const workers = this.people.filter((p) => p.job === WORKERS);
     const hands = new Map<Person, number>();
     for (const p of workers) {
       const n = filled.get(p.farm) ?? 0;
@@ -6194,7 +6201,11 @@ export class Town {
     const job = this.data.ready === false ? UNEMPLOYED : p.job;
     switch (job) {
       case BUILDING: {
-        const site = this.claim(p, -1);
+        // What the player has done first, if there is any of it.
+        const task = this.first?.build;
+        let site = task ? this.claim(p, -1, undefined, (s) => buildTask(s, s.shop !== undefined && this.building(s.shop)?.kind === 'home') === task) : null;
+        if (!site && task === BUILD_ROADS && this.wayWork(p)) return;
+        site ??= this.claim(p, -1);
         if (site) {
           if (!this.goWork(p, site)) this.idle(p, 1);
           return;
@@ -6213,8 +6224,12 @@ export class Town {
           this.rest(p, 4 + this.rand() * 4);
           return;
         }
+        if (this.stealWork(p)) return;
+        // What the player has done first: things of some kinds, or the trade.
+        const kinds = carriedFirst(this.first);
+        if (kinds && this.haul(p, kinds)) return;
         // Every other one sees to the trade warehouses before what lies about.
-        if (this.stealWork(p) || this.tradeWork(p) || (p.id % 2 ? this.restock(p) || this.haul(p) : this.haul(p) || this.restock(p))) return;
+        if (this.tradeWork(p) || (p.id % 2 || this.first?.transport === CARRY_TRADE ? this.restock(p) || this.haul(p) : this.haul(p) || this.restock(p))) return;
         // Nothing to carry: a rest, or a look around.
         if (r < 0.4) this.rest(p, 4 + this.rand() * 4);
         else this.stroll(p, 3);
@@ -6337,11 +6352,12 @@ export class Town {
     return this.stock.dropNear(p.x, p.y, p.load, this.blockFn, open, work ? this.stock.needFrom(work) : 0);
   }
 
-  /** A carrier sets off for the nearest thing lying about that a warehouse has room for; false when there is none. */
-  private haul(p: Person): boolean {
+  /** A carrier sets off for the nearest thing lying about (of the kinds `only` lets through) that a warehouse has room for; false when there is none. */
+  private haul(p: Person, only: (kind: number) => boolean = () => true): boolean {
     const skip = (i: number) => this.skipping(i);
+    const other = (i: number) => skip(i) || !this.stock.kindsAt(i).some((k) => only(k) && this.stock.free(i, k) > 0);
     for (let tries = 0; tries < 6; tries++) {
-      const from = this.stock.looseNear(p.x, p.y, skip);
+      const from = this.stock.looseNear(p.x, p.y, other);
       if (from < 0) return false;
       const [x, y] = middle(from);
       // What lies there (one kind, mostly), the first a warehouse has room for: from a yard tied to a warehouse, only that one.
@@ -6349,7 +6365,7 @@ export class Town {
       let kind = 0;
       let to = -1;
       for (const k of this.stock.kindsAt(from)) {
-        if (this.stock.free(from, k) <= 0) continue;
+        if (!only(k) || this.stock.free(from, k) <= 0) continue;
         to = this.stock.nearest(x, y, k, this.blockFn, (i) => this.stock.ground[i] === STORE_GROUND && this.stock.admits(i, need) && !skip(i), 1.2);
         if (to >= 0) {
           kind = k;
@@ -6759,6 +6775,8 @@ export class Town {
       else if (begun) d *= 0.6;
       // Things lying in the ruins are fetched before anything is felled or mined: they wait there for nothing else.
       if (kind === SALVAGE) d *= 0.05;
+      // But what the player has done first goes before all.
+      if (gathersFirst(kind, this.first)) d *= FIRST_PULL;
       if (d < bestD) {
         bestD = d;
         best = i;

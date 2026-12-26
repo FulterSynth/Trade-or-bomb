@@ -15,6 +15,7 @@ import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, MAX_CUT, OL
 import { decodeHerds, decodePlans, encodeHerds, encodePlan, type Herds, type PenPlan } from './animals';
 import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
 import { type Deal, DEALS_MOST, decodeOffers, encodeOffers, type Offer, readDeal, type SellerStep } from './trade';
+import { decodeFirst, encodeFirst, type First, FIRST_PLACE } from './priorities';
 import { decodePlansOf, decodeTally, encodePlanOf, encodeTally, type Plan, type Tally } from './plans';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
@@ -145,7 +146,7 @@ export class Game {
   herdsReady = false;
   private herdsOut = new Map<string, string>();
   /** Each hall's production plans and what its working buildings made (see plans.ts), by `<owner uid>/<hall key>`; and whether the server keeps them (nobody can set any until then). */
-  private readonly plans = new Map<string, { plans: ReadonlyMap<number, Plan>; made: Tally | null; text: string; planText: string }>();
+  private readonly plans = new Map<string, { plans: ReadonlyMap<number, Plan>; first: First; made: Tally | null; text: string; planText: string }>();
   plansReady = false;
   private madeOut = new Map<string, string>();
   /** Whether the server keeps logs of every wood and homes built of them (the rules have features/woods): until then every tree gives an oak log. */
@@ -468,7 +469,7 @@ export class Game {
   }
 
   /** The production plans of a hall and what its working buildings made: undefined where the server keeps none (or has not answered yet). The same object while nothing about them changes. */
-  plansOf(hall: Hall): { plans: ReadonlyMap<number, Plan>; made: Tally | null } | undefined {
+  plansOf(hall: Hall): { plans: ReadonlyMap<number, Plan>; first: First; made: Tally | null } | undefined {
     return this.plansReady ? (this.plans.get(`${hall.uid}/${hall.key}`) ?? NO_PLANS) : undefined;
   }
 
@@ -486,6 +487,14 @@ export class Game {
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
     if (!this.plansReady) throw new Error('Plans are not available yet');
     await set(ref(db, `plans/${user.uid}/${hall.key}/s/a${anchor}`), encodePlanOf(plan));
+  }
+
+  /** Sets what the people of each job do first (see priorities.ts). */
+  async setFirst(hall: Hall, first: First): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!this.plansReady) throw new Error('Plans are not available yet');
+    await set(ref(db, `plans/${user.uid}/${hall.key}/s/a${FIRST_PLACE}`), encodeFirst(first));
   }
 
   /** Until when the people of a hall's country are full: undefined where the server keeps no meals (or has not answered yet; nobody needs food then), null when none are kept. */
@@ -2359,7 +2368,8 @@ export class Game {
               // What did not change keeps its object, so the towns know.
               const made = old && old.text === text ? old.made : decodeTally(text);
               const plans = old && old.planText === planText ? old.plans : decodePlansOf(raw?.s);
-              this.plans.set(id, old && old.made === made && old.plans === plans ? old : { plans, made, text, planText });
+              const first = old && old.planText === planText ? old.first : decodeFirst((raw?.s as Record<string, unknown> | undefined)?.[`a${FIRST_PLACE}`]);
+              this.plans.set(id, old && old.made === made && old.plans === plans ? old : { plans, first, made, text, planText });
             }
           }
           this.plansReady = true;
@@ -2739,7 +2749,7 @@ function readRaid(raw: unknown): Raid | null {
 const NO_HERDS: { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } = { plans: new Map(), state: null };
 
 /** A country with nothing planned and nothing made. */
-const NO_PLANS: { plans: ReadonlyMap<number, Plan>; made: Tally | null } = { plans: new Map(), made: null };
+const NO_PLANS: { plans: ReadonlyMap<number, Plan>; first: First; made: Tally | null } = { plans: new Map(), first: {}, made: null };
 
 /** A country without trade warehouses. */
 const NO_TRADE: ReadonlyMap<number, readonly Offer[]> = new Map();

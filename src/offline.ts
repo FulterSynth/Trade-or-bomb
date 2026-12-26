@@ -112,6 +112,7 @@ import type { Quotas } from './stores';
 import { owed, owing, type TownDeal } from './trade';
 import { type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
+import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
 import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
 import {
   allJobCounts,
@@ -301,7 +302,7 @@ export interface Away {
   /** The country's animals (see animals.ts): its pens with the kind picked for each (its cell, the plan, what it holds, whether they are out of their own land there), the wild ones caught lately, the wild herds within reach by cell of it, and the land the country lies on. */
   herds?: { pens: [number, PenPlan, Pen, boolean][]; caught: Caught[]; orders?: AnimalOrder[]; wild: { herd: Herd; g: number }[]; land: number };
   /** What its working buildings are to make at most and made so far (see plans.ts), by the days of column `col` of the map. */
-  plans?: { col: number; plans: [number, Plan][]; made: Tally };
+  plans?: { col: number; plans: [number, Plan][]; made: Tally; /** What the people of each job do first (see priorities.ts). */ first?: First };
   /** Whether its bosses and steward may have ovens and beds marked (see orders.ts). */
   orders?: boolean;
   /** What its trade warehouses are to have of each kind of thing (see trade.ts), and what was agreed with other countries: how it stands, and how long the way there is (cells). */
@@ -819,6 +820,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   // Counted where the server keeps no plans too, for the steward.
   const made = away.plans ? copyTally(away.plans.made) : away.jobs?.steward ? noTally() : null;
   const quotas = new Map(away.plans?.plans ?? []);
+  const first = away.plans?.first;
+  const kindsFirst = carriedFirst(first);
   // The buildings with a boss (see market.ts): how many of each thing they are to have made today, and whom the bosses took on.
   const bossy = made ? [...quotas].filter(([, plan]) => plan.boss).map(([anchor]) => anchor) : [];
   const goals = new Map<number, Map<number, number>>();
@@ -1892,6 +1895,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
 
     // Assign workplace slots to WORKERS, preserving existing slots where still wanted.
+    const open: { anchor: number; kind: WorkKind; want: number }[] = [];
+    for (const b of layout.buildings) {
+      if (!isWorkplace(b.kind) || b.planned) continue;
+      const want = wantStaff.get(b.anchor) ?? 0;
+      if (want > 0) open.push({ anchor: b.anchor, kind: b.kind, want });
+    }
+    const orderedPosts = shareHands(open, agents.filter((a) => a.job === WORKERS).length, first);
+    const places = new Map(orderedPosts.map((post) => [post.anchor, post.want]));
     const filled = new Map<number, number>();
     const unassigned: Agent[] = [];
     for (const a of agents) {
@@ -1899,20 +1910,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         a.post = -1;
         continue;
       }
-      if (a.post >= 0 && (filled.get(a.post) ?? 0) < (wantStaff.get(a.post) ?? 0)) {
+      if (a.post >= 0 && (filled.get(a.post) ?? 0) < (places.get(a.post) ?? 0)) {
         filled.set(a.post, (filled.get(a.post) ?? 0) + 1);
       } else {
         unassigned.push(a);
       }
     }
-    const orderedPosts: [number, number][] = [];
-    for (const b of layout.buildings) {
-      if (!isWorkplace(b.kind) || b.planned) continue;
-      const w = wantStaff.get(b.anchor) ?? 0;
-      if (w > 0) orderedPosts.push([b.anchor, w]);
-    }
     let idx = 0;
-    for (const [anchor, want] of orderedPosts) {
+    for (const { anchor, want } of orderedPosts) {
       while (idx < unassigned.length && (filled.get(anchor) ?? 0) < want) {
         const a = unassigned[idx++];
         const prev = a.post;
@@ -1949,217 +1954,240 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (const anchor of goals.keys()) wake(now, WORKERS, anchor);
   };
 
+  /** A carrier brings the thing lying about (of the kinds `only` lets through) that is soonest carried to a warehouse with room for it; false when there is none. */
+  const haulTask = (a: Agent, now: number, only?: (kind: number) => boolean): boolean => {
+    if (!stores.length || !loose.size) return false;
+    const walk = (from: number, to: number) => walkNet.time(from, to, hubs);
+    let bestFrom = -1;
+    let bestTo = -1;
+    let bestKind = 0;
+    let bestScore = Infinity;
+    for (const i of loose) {
+      if (!stock.count(i)) {
+        loose.delete(i);
+        continue;
+      }
+      // What was brought to build with stays there for the builders.
+      if (stock.ground[i] === SITE_GROUND) continue;
+      const need = stock.needOf(i);
+      const leg1 = walk(a.cell, i);
+      for (const k of stock.kindsAt(i)) {
+        if (only && !only(k)) continue;
+        for (const j of stores) {
+          if (!stock.admits(j, need) || availRoom(j, k) <= 0) continue;
+          const score = leg1 * 0.25 + walk(i, j) - stock.pullOf(j, k, 1.2);
+          if (score < bestScore) {
+            bestScore = score;
+            bestFrom = i;
+            bestTo = j;
+            bestKind = k;
+          }
+        }
+      }
+    }
+    if (bestFrom < 0) return false;
+    const item = takeItem(bestFrom, bestKind);
+    if (!item) return false;
+    a.load = item;
+    a.loadFrom = bestFrom;
+    reserveRoom(a, bestTo, item);
+    // With an animal: more of the same from there and round it, as much as it takes and there is room for.
+    const beast = freeBeast();
+    let last = bestFrom;
+    let round = 0;
+    if (beast) {
+      const need = stock.needOf(bestFrom);
+      while (a.more.length + 1 < carryOf(beast.species)) {
+        let from = -1;
+        let fromD = MORE_WITHIN;
+        for (const i of loose) {
+          if (stock.ground[i] === SITE_GROUND || stock.needOf(i) !== need || stock.free(i, item) <= 0) continue;
+          const d = i === last ? 0 : dist(i, last);
+          if (d < fromD) {
+            fromD = d;
+            from = i;
+          }
+        }
+        if (from < 0) break;
+        let to = -1;
+        let toD = Infinity;
+        for (const j of stores) {
+          if (!stock.admits(j, need) || availRoom(j, item) <= 0) continue;
+          const d = dist(j, bestTo);
+          if (d < toD) {
+            toD = d;
+            to = j;
+          }
+        }
+        if (to < 0 || !takeItem(from, item)) break;
+        const first = a.heldCell;
+        reserveRoom(a, to, item);
+        a.heldCell = first;
+        a.more.push(to);
+        if (from !== last) round += walk(last, from) + HANDLE;
+        last = from;
+      }
+    }
+    a.task = { kind: 'carry', from: bestFrom, to: bestTo, item, pen: beast ? beast.pen : -1 };
+    a.nextAt = now + Math.max(1, (walk(a.cell, bestFrom) + round + walk(last, bestTo)) / beastSpeed(beast?.species ?? 0, away.herds?.land ?? 0) + 2 * HANDLE);
+    heap.update(a);
+    return true;
+  };
+
+  /** Which of the builders' tasks a site is (see priorities.ts). */
+  const taskOf = (site: SitePlan) => buildTask(site, site.shop !== undefined && buildingsByAnchor.get(site.shop)?.kind === 'home');
+  /** A builder does what is next on a site (of those `only` lets through); false when there is nothing to do on any. */
+  const siteTask = (a: Agent, now: number, only?: (site: SitePlan) => boolean): boolean => {
+    const walk = (from: number, to: number) => walkNet.time(from, to, hubs);
+    for (const site of sites) {
+      if (site.kind === 'field' || site.kind === 'sow' || (only && !only(site))) continue;
+      if (site.kind === 'road' && zones[site.anchor] !== ROAD_PLAN) continue;
+      // Pulled down already: its marks are gone.
+      if (site.kind === 'unbuild' && doomed && !site.cells.some(doomed)) continue;
+      const sk = keyOfSite(site);
+      // 1. Clear standing trees on the site first.
+      const treeCell = site.cells.find((c) => trees(c) > (busyTrees.get(c) ?? 0));
+      if (treeCell !== undefined) {
+        const wood = woodAt(treeCell, busyTrees.get(treeCell) ?? 0);
+        const into = site.cells.find((c) => c !== treeCell && accepts(stock.want[c], wood) && stock.waiting(c) && !busySiteNeed.has(c) && blocks(c) <= 0 && availRoom(c, wood) > 0);
+        const to = into ?? dropSpot(middle(treeCell)[0], middle(treeCell)[1], wood, (c) => !site.cells.includes(c));
+        if (to < 0) continue;
+        inc(busyTrees, treeCell);
+        reserveRoom(a, to, wood);
+        a.task = { kind: 'site_tree', siteKey: sk, cell: treeCell, to, wood };
+        a.nextAt = now + walk(a.cell, treeCell) + CHOP_TREE + walk(treeCell, to) + 2 * HANDLE;
+        heap.update(a);
+        return true;
+      }
+      // Wait if trees are still being felled by another builder on this site.
+      if (site.cells.some((c) => trees(c) > 0)) continue;
+
+      // Then what else is in a road's way: trees foresters planted (young ones are dug up) and boulders.
+      const inWay = site.cells.find((c) => planted(c) > (busyTrees.get(c) ?? 0) || rocks(c) > (busyRocks.get(c) ?? 0));
+      if (inWay !== undefined) {
+        const rock = !planted(inWay);
+        const wood = rock ? 0 : grove!.wood[inWay];
+        const thing = rock ? stoneAt(inWay, busyRocks.get(inWay) ?? 0) : ripe(inWay) ? logOf(wood) : saplingOf(wood);
+        const work = rock ? MINE_STONE : ripe(inWay) ? CHOP_TREE : DIG_SAPLING;
+        const to = dropSpot(middle(inWay)[0], middle(inWay)[1], thing, (c) => !site.cells.includes(c));
+        if (to < 0) continue;
+        inc(rock ? busyRocks : busyTrees, inWay);
+        reserveRoom(a, to, thing);
+        a.task = { kind: 'site_free', cell: inWay, to, thing, rock };
+        a.nextAt = now + walk(a.cell, inWay) + work + walk(inWay, to) + 2 * HANDLE;
+        heap.update(a);
+        return true;
+      }
+      if (site.cells.some((c) => planted(c) > 0 || rocks(c) > 0)) continue;
+
+      // 2. Clear extra items lying on the site.
+      if (!site.keepThings) {
+        const extraCell = site.cells.find((c) => stock.extraKind(c) > 0);
+        if (extraCell !== undefined) {
+          const extraKind = stock.extraKind(extraCell);
+          const to = dropSpot(middle(extraCell)[0], middle(extraCell)[1], extraKind, (c) => !site.cells.includes(c));
+          if (to < 0) continue;
+          const taken = takeItem(extraCell, extraKind);
+          if (!taken) continue;
+          a.load = taken;
+          a.loadFrom = extraCell;
+          reserveRoom(a, to, taken);
+          a.task = { kind: 'site_clear', siteKey: sk, cell: extraCell, to, item: taken };
+          a.nextAt = now + Math.max(1, walk(a.cell, extraCell) + HANDLE + walk(extraCell, to) + HANDLE);
+          heap.update(a);
+          return true;
+        }
+      }
+      if (site.kind === 'clear') continue;
+
+      // 3. Bring required materials to waiting cells of the site.
+      const waitingCell = site.cells.find((c) => stock.waiting(c) && !busySiteNeed.has(c));
+      if (waitingCell !== undefined) {
+        const want = stock.want[waitingCell];
+        const [wx, wy] = middle(waitingCell);
+        const source = stock.freeNear(wx, wy, want);
+        if (source < 0) continue;
+        const taken = takeItem(source, want);
+        if (!taken) continue;
+        busySiteNeed.add(waitingCell);
+        a.load = taken;
+        a.loadFrom = source;
+        a.task = { kind: 'site_bring', siteKey: sk, source, cell: waitingCell, item: taken };
+        a.nextAt = now + Math.max(1, walk(a.cell, source) + HANDLE + walk(source, waitingCell) + HANDLE);
+        heap.update(a);
+        return true;
+      }
+      if (site.cells.some((c) => stock.waiting(c))) continue;
+
+      // 4. Construct the site (multiple builders cooperate up to site.room).
+      if ((busySites.get(sk) ?? 0) >= site.room) continue;
+      const done = built.get(sk) ?? 0;
+      const rem = Math.max(1, site.seconds - done);
+      const work = Math.min(rem, BUILD_CHUNK);
+      incS(busySites, sk);
+      a.task = { kind: 'site_build', siteKey: sk, anchor: site.anchor, work };
+      const travel = a.cell === site.anchor ? 0 : walk(a.cell, site.anchor);
+      a.nextAt = now + travel + work;
+      heap.update(a);
+      return true;
+    }
+    return false;
+  };
+  /** A builder off to road past the border; false when none waits. */
+  const wayTask = (a: Agent, now: number): boolean => {
+    if (ways && wayPlan.length) {
+      for (const k of wayPlan) {
+        if (!isWayWork(ways.values[k]) || busyWay.has(k)) continue;
+        const left = wayLeft(ways.values[k]) + (ways.extra?.[k] ?? 0);
+        if (left > 0) {
+          const [wx, wy] = ways.cells[k];
+          // The trees first, then the boulders.
+          const lying = ways.rocks?.[k] ?? 0;
+          const rock = left <= lying;
+          const thing = rock ? (away.stoneAt?.(wx, wy, left - 1) ?? STONE) : away.woodAt ? away.woodAt(wx, wy, left - lying - 1) : LOG;
+          let to = -1;
+          let travel = wayDist(k) / (5 * PACE) + HANDLE;
+          if (ways.home[k]) {
+            to = dropSpot(wx + 0.5, wy + 0.5, thing);
+            if (to < 0) continue;
+            const [tx, ty] = middle(to);
+            travel = (2 * Math.hypot(tx - (wx + 0.5), ty - (wy + 0.5))) / PACE + 2 * HANDLE;
+            reserveRoom(a, to, thing);
+          }
+          busyWay.add(k);
+          a.task = { kind: 'way_clear', index: k, to, thing, rock };
+          a.nextAt = now + (rock ? MINE_STONE : CHOP_TREE) + travel;
+          heap.update(a);
+          return true;
+        }
+        busyWay.add(k);
+        a.task = { kind: 'way_road', index: k };
+        a.nextAt = now + (ways.values[k] === WAY_DOOMED ? UNBUILD_ROAD : BUILD_ROAD) + wayDist(k) / (5 * PACE);
+        heap.update(a);
+        return true;
+      }
+    }
+    return false;
+  };
+
   /** Picks and reserves the next real task for individual agent `a` at time `now`. Returns true if scheduled. */
   const assignTask = (a: Agent, now: number): boolean => {
     const walk = (from: number, to: number) => walkNet.time(from, to, hubs);
 
     if (a.job === TRANSPORT) {
+      // What the player has done first: things of some kinds, or the trade.
+      if (kindsFirst && haulTask(a, now, kindsFirst)) return true;
       if (deals.length && tradeTask(a, now)) return true;
-      if (stock.trade.size && a.id % 2 && restockTask(a, now)) return true;
-      if (!stores.length || !loose.size) return restockTask(a, now);
-      let bestFrom = -1;
-      let bestTo = -1;
-      let bestKind = 0;
-      let bestScore = Infinity;
-      for (const i of loose) {
-        if (!stock.count(i)) {
-          loose.delete(i);
-          continue;
-        }
-        // What was brought to build with stays there for the builders.
-        if (stock.ground[i] === SITE_GROUND) continue;
-        const need = stock.needOf(i);
-        const leg1 = walk(a.cell, i);
-        for (const k of stock.kindsAt(i)) {
-          for (const j of stores) {
-            if (!stock.admits(j, need) || availRoom(j, k) <= 0) continue;
-            const score = leg1 * 0.25 + walk(i, j) - stock.pullOf(j, k, 1.2);
-            if (score < bestScore) {
-              bestScore = score;
-              bestFrom = i;
-              bestTo = j;
-              bestKind = k;
-            }
-          }
-        }
-      }
-      if (bestFrom < 0) return restockTask(a, now);
-      const item = takeItem(bestFrom, bestKind);
-      if (!item) return false;
-      a.load = item;
-      a.loadFrom = bestFrom;
-      reserveRoom(a, bestTo, item);
-      // With an animal: more of the same from there and round it, as much as it takes and there is room for.
-      const beast = freeBeast();
-      let last = bestFrom;
-      let round = 0;
-      if (beast) {
-        const need = stock.needOf(bestFrom);
-        while (a.more.length + 1 < carryOf(beast.species)) {
-          let from = -1;
-          let fromD = MORE_WITHIN;
-          for (const i of loose) {
-            if (stock.ground[i] === SITE_GROUND || stock.needOf(i) !== need || stock.free(i, item) <= 0) continue;
-            const d = i === last ? 0 : dist(i, last);
-            if (d < fromD) {
-              fromD = d;
-              from = i;
-            }
-          }
-          if (from < 0) break;
-          let to = -1;
-          let toD = Infinity;
-          for (const j of stores) {
-            if (!stock.admits(j, need) || availRoom(j, item) <= 0) continue;
-            const d = dist(j, bestTo);
-            if (d < toD) {
-              toD = d;
-              to = j;
-            }
-          }
-          if (to < 0 || !takeItem(from, item)) break;
-          const first = a.heldCell;
-          reserveRoom(a, to, item);
-          a.heldCell = first;
-          a.more.push(to);
-          if (from !== last) round += walk(last, from) + HANDLE;
-          last = from;
-        }
-      }
-      a.task = { kind: 'carry', from: bestFrom, to: bestTo, item, pen: beast ? beast.pen : -1 };
-      a.nextAt = now + Math.max(1, (walk(a.cell, bestFrom) + round + walk(last, bestTo)) / beastSpeed(beast?.species ?? 0, away.herds?.land ?? 0) + 2 * HANDLE);
-      heap.update(a);
-      return true;
+      if (stock.trade.size && (a.id % 2 || first?.transport === CARRY_TRADE) && restockTask(a, now)) return true;
+      return haulTask(a, now) || restockTask(a, now);
     }
 
     if (a.job === BUILDING) {
-      for (const site of sites) {
-        if (site.kind === 'field' || site.kind === 'sow') continue;
-        if (site.kind === 'road' && zones[site.anchor] !== ROAD_PLAN) continue;
-        // Pulled down already: its marks are gone.
-        if (site.kind === 'unbuild' && doomed && !site.cells.some(doomed)) continue;
-        const sk = keyOfSite(site);
-        // 1. Clear standing trees on the site first.
-        const treeCell = site.cells.find((c) => trees(c) > (busyTrees.get(c) ?? 0));
-        if (treeCell !== undefined) {
-          const wood = woodAt(treeCell, busyTrees.get(treeCell) ?? 0);
-          const into = site.cells.find((c) => c !== treeCell && accepts(stock.want[c], wood) && stock.waiting(c) && !busySiteNeed.has(c) && blocks(c) <= 0 && availRoom(c, wood) > 0);
-          const to = into ?? dropSpot(middle(treeCell)[0], middle(treeCell)[1], wood, (c) => !site.cells.includes(c));
-          if (to < 0) continue;
-          inc(busyTrees, treeCell);
-          reserveRoom(a, to, wood);
-          a.task = { kind: 'site_tree', siteKey: sk, cell: treeCell, to, wood };
-          a.nextAt = now + walk(a.cell, treeCell) + CHOP_TREE + walk(treeCell, to) + 2 * HANDLE;
-          heap.update(a);
-          return true;
-        }
-        // Wait if trees are still being felled by another builder on this site.
-        if (site.cells.some((c) => trees(c) > 0)) continue;
-
-        // Then what else is in a road's way: trees foresters planted (young ones are dug up) and boulders.
-        const inWay = site.cells.find((c) => planted(c) > (busyTrees.get(c) ?? 0) || rocks(c) > (busyRocks.get(c) ?? 0));
-        if (inWay !== undefined) {
-          const rock = !planted(inWay);
-          const wood = rock ? 0 : grove!.wood[inWay];
-          const thing = rock ? stoneAt(inWay, busyRocks.get(inWay) ?? 0) : ripe(inWay) ? logOf(wood) : saplingOf(wood);
-          const work = rock ? MINE_STONE : ripe(inWay) ? CHOP_TREE : DIG_SAPLING;
-          const to = dropSpot(middle(inWay)[0], middle(inWay)[1], thing, (c) => !site.cells.includes(c));
-          if (to < 0) continue;
-          inc(rock ? busyRocks : busyTrees, inWay);
-          reserveRoom(a, to, thing);
-          a.task = { kind: 'site_free', cell: inWay, to, thing, rock };
-          a.nextAt = now + walk(a.cell, inWay) + work + walk(inWay, to) + 2 * HANDLE;
-          heap.update(a);
-          return true;
-        }
-        if (site.cells.some((c) => planted(c) > 0 || rocks(c) > 0)) continue;
-
-        // 2. Clear extra items lying on the site.
-        if (!site.keepThings) {
-          const extraCell = site.cells.find((c) => stock.extraKind(c) > 0);
-          if (extraCell !== undefined) {
-            const extraKind = stock.extraKind(extraCell);
-            const to = dropSpot(middle(extraCell)[0], middle(extraCell)[1], extraKind, (c) => !site.cells.includes(c));
-            if (to < 0) continue;
-            const taken = takeItem(extraCell, extraKind);
-            if (!taken) continue;
-            a.load = taken;
-            a.loadFrom = extraCell;
-            reserveRoom(a, to, taken);
-            a.task = { kind: 'site_clear', siteKey: sk, cell: extraCell, to, item: taken };
-            a.nextAt = now + Math.max(1, walk(a.cell, extraCell) + HANDLE + walk(extraCell, to) + HANDLE);
-            heap.update(a);
-            return true;
-          }
-        }
-        if (site.kind === 'clear') continue;
-
-        // 3. Bring required materials to waiting cells of the site.
-        const waitingCell = site.cells.find((c) => stock.waiting(c) && !busySiteNeed.has(c));
-        if (waitingCell !== undefined) {
-          const want = stock.want[waitingCell];
-          const [wx, wy] = middle(waitingCell);
-          const source = stock.freeNear(wx, wy, want);
-          if (source < 0) continue;
-          const taken = takeItem(source, want);
-          if (!taken) continue;
-          busySiteNeed.add(waitingCell);
-          a.load = taken;
-          a.loadFrom = source;
-          a.task = { kind: 'site_bring', siteKey: sk, source, cell: waitingCell, item: taken };
-          a.nextAt = now + Math.max(1, walk(a.cell, source) + HANDLE + walk(source, waitingCell) + HANDLE);
-          heap.update(a);
-          return true;
-        }
-        if (site.cells.some((c) => stock.waiting(c))) continue;
-
-        // 4. Construct the site (multiple builders cooperate up to site.room).
-        if ((busySites.get(sk) ?? 0) >= site.room) continue;
-        const done = built.get(sk) ?? 0;
-        const rem = Math.max(1, site.seconds - done);
-        const work = Math.min(rem, BUILD_CHUNK);
-        incS(busySites, sk);
-        a.task = { kind: 'site_build', siteKey: sk, anchor: site.anchor, work };
-        const travel = a.cell === site.anchor ? 0 : walk(a.cell, site.anchor);
-        a.nextAt = now + travel + work;
-        heap.update(a);
-        return true;
-      }
-
-      // 5. Road past the border (ways).
-      if (ways && wayPlan.length) {
-        for (const k of wayPlan) {
-          if (!isWayWork(ways.values[k]) || busyWay.has(k)) continue;
-          const left = wayLeft(ways.values[k]) + (ways.extra?.[k] ?? 0);
-          if (left > 0) {
-            const [wx, wy] = ways.cells[k];
-            // The trees first, then the boulders.
-            const lying = ways.rocks?.[k] ?? 0;
-            const rock = left <= lying;
-            const thing = rock ? (away.stoneAt?.(wx, wy, left - 1) ?? STONE) : away.woodAt ? away.woodAt(wx, wy, left - lying - 1) : LOG;
-            let to = -1;
-            let travel = wayDist(k) / (5 * PACE) + HANDLE;
-            if (ways.home[k]) {
-              to = dropSpot(wx + 0.5, wy + 0.5, thing);
-              if (to < 0) continue;
-              const [tx, ty] = middle(to);
-              travel = (2 * Math.hypot(tx - (wx + 0.5), ty - (wy + 0.5))) / PACE + 2 * HANDLE;
-              reserveRoom(a, to, thing);
-            }
-            busyWay.add(k);
-            a.task = { kind: 'way_clear', index: k, to, thing, rock };
-            a.nextAt = now + (rock ? MINE_STONE : CHOP_TREE) + travel;
-            heap.update(a);
-            return true;
-          }
-          busyWay.add(k);
-          a.task = { kind: 'way_road', index: k };
-          a.nextAt = now + (ways.values[k] === WAY_DOOMED ? UNBUILD_ROAD : BUILD_ROAD) + wayDist(k) / (5 * PACE);
-          heap.update(a);
-          return true;
-        }
-      }
-      return false;
+      // What the player has done first, if there is any of it (road also past the border), then the rest.
+      const task = first?.build;
+      if (task && siteTask(a, now, (site) => taskOf(site) === task)) return true;
+      if (task === BUILD_ROADS && wayTask(a, now)) return true;
+      return siteTask(a, now) || wayTask(a, now);
     }
 
     if (a.job === WORKERS) {
@@ -2477,7 +2505,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
                   ? trees(i) - (busyTrees.get(i) ?? 0)
                   : tufts(i) - (busyWild.get(i) ?? 0);
           if (avail <= 0) continue;
-          const d = dist(i, away.door) * (gk === SALVAGE ? 0.05 : 1);
+          const d = dist(i, away.door) * (gk === SALVAGE ? 0.05 : 1) * (gathersFirst(gk, first) ? FIRST_PULL : 1);
           if (d < bestD) {
             bestD = d;
             best = i;

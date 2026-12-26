@@ -308,6 +308,7 @@ export const TOPICS: readonly Topic[] = [
     cover: jobsAtHall,
     steps: [
       { scene: jobsAtHall, text: 'Скільки людей на якій роботі, вирішують повзунки в ратуші.', press: [say('Ратуша')] },
+      { scene: trading, text: 'Під повзунком оберіть, що ці люди роблять спершу. Решту вони зроблять потім.', press: [say('Ратуша'), say('Спершу'), say('Торгівля')] },
       {
         scene: scene(6, (p) => {
           p.land();

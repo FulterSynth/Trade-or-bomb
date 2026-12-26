@@ -2802,6 +2802,43 @@ button.place-row.fold-row:focus-visible {
   text-align: center;
 }
 
+/* What the people of the job do first: one of their tasks, in the job's colour. */
+.job-first {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.job-first[hidden] {
+  display: none;
+}
+
+.job-first button {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ui-chip);
+  color: inherit;
+  font: 800 13px/1 'Nunito', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.job-first button[aria-pressed='true'] {
+  background: var(--job);
+  color: #ffffff;
+}
+
+.job-first button:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}
+
 /* A chunky rounded bar filled to the share of people, with the slider over it. */
 .job-track {
   position: relative;
