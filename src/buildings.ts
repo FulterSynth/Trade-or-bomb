@@ -175,7 +175,7 @@ export const hallSpot = (k: number): Point => (k < HALL_SPOTS.length ? HALL_SPOT
 export function bedOf(w: number, h: number, k: number): [number, number, number, number] {
   const cx = k % w;
   const cy = Math.floor(k / w) % h;
-  return [cx + 0.41, cy + (cy > 0 ? 0.02 : h === 1 ? 0.24 : 0.2), 0.18, 0.17];
+  return [cx + 0.36, cy + (cy > 0 ? 0.06 : h === 1 ? 0.24 : 0.22), 0.28, 0.42];
 }
 
 /** How wide a mine's shaft is, in cells: the way down, open in the middle of its roof. */
@@ -188,12 +188,12 @@ export function aboveShaft(b: { dc: number; dr: number; w: number; h: number }, 
   return Math.min(1, Math.max(0, (Math.hypot(x - sx, y - sy) - 0.06) / (SHAFT / 2 - 0.06)));
 }
 
-/** The k-th place inside a building: in a home, below that person's bed (one bed a cell, so on the storeys above they share the cell and not the place). */
+/** The k-th place inside a building: in a home, on that person's bed, their head on its pillow (one bed a cell, so on the storeys above they share the cell and not the place). */
 export function spotIn(b: Footprint, k: number): Point {
   if (b.kind === 'home') {
     const room = b.w * b.h;
-    const [bx, by, bw, bh] = bedOf(b.w, b.h, k % room);
-    const [x, y] = [b.dc + bx + bw / 2, b.dr + by + bh + 0.15];
+    const [bx, by, bw] = bedOf(b.w, b.h, k % room);
+    const [x, y] = [b.dc + bx + bw / 2, b.dr + by + 0.11];
     // Those of the storeys above beside them, one on each side.
     const side = [0, 1, -1][Math.floor(k / room)];
     return side === undefined ? crowd([x, y], k, 0.025) : [x + side * 0.24, y];

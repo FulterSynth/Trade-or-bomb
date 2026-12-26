@@ -1,4 +1,5 @@
 import { BASE_PEOPLE, hashString, MAX_PEOPLE } from './work';
+import { bedCount } from './beds';
 import { builtStoreys } from './storeys';
 import { homeRoom, type Layout, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from './zones';
 
@@ -593,13 +594,18 @@ export function reckonBirths(f: Folk, key: string, from: number, to: number, hom
   return n;
 }
 
-/** Room for people in a country: cells of its finished homes (on each of their storeys, see storeys.ts), and those and the open residential plots (where homes go up as people need them). */
-export function housingOf(zones: ZoneGrid | null, layout: Layout, plot: (i: number) => boolean, storeys: ReadonlyMap<number, string> | null = null): { homes: number; room: number } {
+/** Room for people in a country: the beds in its homes (see beds.ts), and the cells of its finished homes on each of their storeys with the open residential plots (where homes go up as people need them). */
+export function housingOf(zones: ZoneGrid | null, layout: Layout, plot: (i: number) => boolean, storeys: ReadonlyMap<number, string> | null = null, kept: ReadonlyMap<number, string> | null = null): { homes: number; room: number } {
   let homes = 0;
-  for (const b of layout.buildings) if (b.kind === 'home') homes += homeRoom(b) * builtStoreys(storeys, b.anchor);
+  let cells = 0;
+  for (const b of layout.buildings) {
+    if (b.kind !== 'home') continue;
+    homes += bedCount(b, storeys, kept);
+    cells += homeRoom(b) * builtStoreys(storeys, b.anchor);
+  }
   let plots = 0;
   if (zones) for (let i = 0; i < ZONE_CELLS; i++) if (zones[i] === RESIDENTIAL && plot(i)) plots++;
-  return { homes, room: homes + plots };
+  return { homes, room: cells + plots };
 }
 
 /** How big a person is drawn at `age` (seconds): a child grows from a little over half the size of a grown-up. */

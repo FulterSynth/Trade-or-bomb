@@ -1,4 +1,6 @@
 import { drawItems, PILE_SIZE } from './art';
+import { drawBed } from './bed-art';
+import { STONE_WALLS } from './looks';
 import { type Bakery, bedBox, type Fitting, frontCell, type Oven, ovenBox } from './ovens';
 
 // Ovens as the map draws them, seen from above inside a bakery with its roof
@@ -9,7 +11,7 @@ import { type Bakery, bedBox, type Fitting, frontCell, type Oven, ovenBox } from
 // the same way: boxes of boards with a drum turning in them, fed and emptied
 // on their working side. So do a mill's millstones: a runner stone turning on
 // a wider bedstone, the flour coming down a spout on the working side. Bunks in
-// barracks are narrow beds, their pillows at the back.
+// barracks are beds, their pillows at the back (see bed-art.ts).
 
 /** An oven to draw: its bakery's north-west corner in device pixels, and how far builders are with it (0–1) and the stones they brought (their kinds), when it is to be built or taken apart. */
 export interface OvenSpot {
@@ -65,7 +67,7 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
       block.arc(st.x, st.y, st.r, 0, Math.PI * 2);
     } else block.roundRect(x, y, w, h, round);
     if (oven.state === 'plan') {
-      const plan = s.what === 'thresher' || s.what === 'bunk' ? THRESHER_PLAN : PLAN;
+      const plan = s.what === 'thresher' || (s.what === 'bunk' && (oven.material ?? 0) < STONE_WALLS) ? THRESHER_PLAN : PLAN;
       ctx.fillStyle = plan.faint;
       ctx.fill(block);
       if (s.progress > 0) {
@@ -87,7 +89,10 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
       continue;
     }
     if (s.what === 'thresher') drawThresher(ctx, s, oven, u);
-    else if (s.what === 'bunk') drawBunk(ctx, s, oven, u);
+    else if (s.what === 'bunk') {
+      const [cx, cy, cw, ch] = bedBox(s.bakery, oven.k, oven.side);
+      drawBed(ctx, s.x + cx * u, s.y + cy * u, cw * u, ch * u, oven.side, oven.material ?? 0, u);
+    }
     else if (s.what === 'millstones') drawMillstones(ctx, s, oven, u);
     else {
       // Its south edge in shadow, the block, and the vault over it.
@@ -188,29 +193,6 @@ function drawThresher(ctx: CanvasRenderingContext2D, s: OvenSpot, oven: Oven, u:
   ctx.fillStyle = '#4a2f1a';
   if (dx) ctx.fillRect(dx > 0 ? m.x - deep : m.x, m.y - half, deep, 2 * half);
   else ctx.fillRect(m.x - half, dy > 0 ? m.y - deep : m.y, 2 * half, deep);
-}
-
-/** A bunk: a bed as flat as those of homes, a board at the head, a white sheet and pillow, and an army-green blanket with its edge turned down. */
-function drawBunk(ctx: CanvasRenderingContext2D, s: OvenSpot, oven: Oven, u: number): void {
-  const [dx, dy] = DIR[oven.side];
-  const [bx, by, bw, bh] = bedBox(s.bakery, oven.k, oven.side);
-  const [x, y, w, h] = [s.x + bx * u, s.y + by * u, bw * u, bh * u];
-  const [long, wide] = dx ? [w, h] : [h, w];
-  /** The part of the bed from `from` to `to` along it (device pixels from the head), `aside` in from its long edges. */
-  const part = (from: number, to: number, aside: number, r: number, color: string) => {
-    const start = dx + dy > 0 ? from : long - to;
-    ctx.beginPath();
-    if (dx) ctx.roundRect(x + start, y + aside, to - from, wide - 2 * aside, r);
-    else ctx.roundRect(x + aside, y + start, wide - 2 * aside, to - from, r);
-    ctx.fillStyle = color;
-    ctx.fill();
-  };
-  const board = 0.045 * u;
-  part(board * 0.5, long, 0.012 * u, 0.06 * u, '#fbf6ea');
-  part(long * 0.46, long, 0, 0.06 * u, '#7b8a4e');
-  part(long * 0.46, long * 0.46 + 0.07 * u, 0, 0.02 * u, '#a3b074');
-  part(0, board, 0, 0.015 * u, '#a87a4a');
-  part(board + 0.03 * u, long * 0.39, 0.08 * u, 0.05 * u, '#dfe5ea');
 }
 
 /** The middle of a mill's bedstone and how wide it is, in device pixels. */

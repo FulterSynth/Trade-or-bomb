@@ -76,6 +76,7 @@ import { type Body, HerdRoom, type Trunk } from './herd-room';
 import { type Roof, roofsOver, showsUnder } from './roofs';
 import { HerdWalk, type Paddock } from './herd-walk';
 import { markedPasture, type Pasture, type PastureCell, pastureOf } from './pasture';
+import { bedsIn } from './beds';
 import { builtStoreys } from './storeys';
 import { GROUND_STACK, type Items, itemSpot, looseSpot, PILE, STACK, STORE_STACK, STRAW, WHEAT } from './items';
 import { signOf } from './market';
@@ -292,7 +293,7 @@ export interface Scene {
   /** The storey of a home its window shows (see storeys.ts): its hall, its north-west cell, and the storey (1 the ground floor). */
   floor?: { hall: string; anchor: number; floor: number } | null;
   /** The bakery, mill or farm picked, or whose insides are being built: its roof is off and an arrow shows the working side of each oven, millstones or thresher; `ghost`: what is being placed on a cell of it (`what`: one of those if not given). */
-  bakery?: { hall: string; anchor: number; ghost?: { k: number; side: number; valid: boolean; what?: 'oven' | 'floor' } | null } | null;
+  bakery?: { hall: string; anchor: number; ghost?: { k: number; side: number; valid: boolean; what?: 'oven' | 'floor'; material?: number } | null } | null;
   /** The wild animals a country caught lately (see animals.ts): their herds are that many fewer. */
   caught?(hall: HallDraw): readonly Caught[] | null;
   /** What a country's player wants done with single animals (see animals.ts). */
@@ -554,6 +555,10 @@ function townSums(hall: HallDraw, view: TownView): TownSums {
     // The stones and logs brought for what is to be built inside, and what lies in a farm's feeders there.
     if (hall.ovens?.size) {
       for (const b of layoutOf(grid).buildings) {
+        if (b.kind === 'home') {
+          if (hall.ovens.has(b.anchor)) for (const i of b.cells) for (let n = 0; n < STACK && items[i * STACK + n]; n++) add(roofs, b.anchor, items[i * STACK + n] * 16 + n);
+          continue;
+        }
         const floors = floorsIn(b, hall.ovens);
         for (const { k, state } of [...ovensIn(b, hall.ovens), ...floors]) {
           if (state !== 'plan') continue;
@@ -2448,8 +2453,17 @@ export class MapRenderer {
       }
       if (ruin && decay >= RUINS) continue;
       if (!onScreen(x, y, b.w, b.h)) continue;
-      if (b.kind === 'home') homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row), storeys: builtStoreys(hall.storeys, b.anchor), floor: this.floor?.hall === hall.key && this.floor.anchor === b.anchor ? this.floor.floor : undefined });
-      else if (b.kind === 'farm') {
+      if (b.kind === 'home') {
+        const floor = this.floor?.hall === hall.key && this.floor.anchor === b.anchor ? this.floor.floor : undefined;
+        const cells = b.w * b.h;
+        const beds = open ? bedsIn(b, hall.storeys, hall.ovens) : [];
+        // What lies in a home, or is made there, is for the lowest bed missing on that cell.
+        const mine = beds.slice(((floor ?? 1) - 1) * cells, (floor ?? 1) * cells).map((material, k) => {
+          const next = !material && beds.findIndex((m, n) => !m && n % cells === k) === ((floor ?? 1) - 1) * cells + k;
+          return { material, progress: next ? (view?.progress.get(b.cells[k]) ?? 0) : 0, things: next ? lying(b.cells[k]) : [] };
+        });
+        homes.push({ x, y, w: b.w, h: b.h, biome: this.land.byte(col, row) % CODES, wood: b.wood ?? 0, material, door: b.entry, seed: cellHash(col, row), storeys: builtStoreys(hall.storeys, b.anchor), floor, beds: mine });
+      } else if (b.kind === 'farm') {
         const mine = grass.find((g) => g.farm.anchor === b.anchor);
         const fitting = (k: number) => ({ x, y, bakery: b, progress: view?.progress.get(b.cells[k]) ?? 0, stones: lying(b.cells[k]) });
         const floors: FloorSpot[] = (mine ? floorsIn(b, hall.ovens) : []).map((floor) => {
@@ -2632,7 +2646,7 @@ export class MapRenderer {
     if (!ghost) return;
     ctx.globalAlpha = 0.85;
     const what = ghost.what ?? 'oven';
-    if (what === 'oven') drawOvens(ctx, [{ ...at, oven: { k: ghost.k, side: ghost.side, state: 'built' }, progress: 0, stones: [], what: fittingIn(b.kind) }], zoom, scale);
+    if (what === 'oven') drawOvens(ctx, [{ ...at, oven: { k: ghost.k, side: ghost.side, state: 'built', material: ghost.material }, progress: 0, stones: [], what: fittingIn(b.kind) }], zoom, scale);
     ctx.globalAlpha = 1;
     this.drawGhost({ col: hall.col + b.dc + (ghost.k % b.w), row: hall.row + b.dr + Math.floor(ghost.k / b.w), w: 1, h: 1, valid: ghost.valid }, zoom, scale, near, Y);
     if (what === 'oven') drawOvenArrow(ctx, at, ghost.k, ghost.side, zoom, scale, ghost.valid);

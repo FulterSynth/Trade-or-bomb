@@ -118,7 +118,8 @@ describe('materials', () => {
     expect(homesOf(run(lying([LOG, 5, 995, 503], [STONE, 5, 995, 505])).zones)).toHaveLength(0);
     const after = run(lying([LOG, 5, 995, 503], [SANDSTONE, 3, 995, 505]));
     expect(homesOf(after.zones)).toHaveLength(1);
-    expect(totalOf(after.items, SANDSTONE)).toBe(1);
+    // Two blocks for the home, the third for a bed: no log will do for one either.
+    expect(totalOf(after.items, SANDSTONE)).toBe(0);
     expect(totalOf(after.items, LOG)).toBe(5);
   });
 });

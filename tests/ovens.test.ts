@@ -194,7 +194,7 @@ describe('building an oven', () => {
     expect(none.ovens).toBeUndefined();
     expect(totalOf(none.items, BREAD)).toBe(0);
     const done = away(2);
-    expect(done.ovens).toEqual([{ anchor: ANCHOR, k: 0, built: true }]);
+    expect(done.ovens).toEqual([{ anchor: ANCHOR, k: 0, built: true, material: 4 }]);
     expect(totalOf(done.items, STONE)).toBe(0);
     expect(totalOf(done.items, BREAD)).toBe(4);
   });

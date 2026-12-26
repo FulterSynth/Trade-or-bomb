@@ -901,8 +901,8 @@ describe('time away', () => {
     expect(kindTotal(after.items, SEED) + inBeds).toBe(3);
     expect(after.changed.crops).toBe(true);
     expect(zoneCount(after.zones, ROAD)).toBe(7);
-    // The home's twelve trees gave twelve logs: four went into the home and four into the farm, with the two stones.
-    expect(kindTotal(after.items, LOG)).toBe(4);
+    // The home's twelve trees gave twelve logs: four went into the home, four into its beds and four into the farm, with the two stones.
+    expect(kindTotal(after.items, LOG)).toBe(0);
     expect(kindTotal(after.items, STONE)).toBe(0);
   });
 

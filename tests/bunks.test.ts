@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { bedsIn, bunked } from '../src/army';
 import { DAY, HOUR } from '../src/daytime';
 import { REACH_CELLS } from '../src/gather';
-import { LOG, noItems, setThings, totalOf, WOOD } from '../src/items';
+import { LOG, noItems, setThings, STONE, totalOf, WOOD } from '../src/items';
 import { catchUp } from '../src/offline';
-import { bedSpot, encodeOvens, type Oven, ovenProblem, sideFor } from '../src/ovens';
+import { bedSpot, decodeOvens, encodeOvens, fitted, type Oven, ovenProblem, readOvens, sideFor } from '../src/ovens';
 import { HALL, setCrowd, Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { planSites } from '../src/sites';
@@ -62,6 +62,22 @@ describe('bunks', () => {
     expect(plan(bunk(0, 2, 'plan'))).toMatchObject([{ kind: 'oven', need: [WOOD], each: 2, shop: b.anchor }]);
     expect(plan(bunk(0, 2, 'down'))).toMatchObject([{ kind: 'unoven', extra: [LOG, LOG] }]);
     expect(plan(bunk(0, 2), (i) => i === b.anchor)).toMatchObject([{ kind: 'unbuild', extra: [LOG, LOG] }]);
+  });
+
+  it('are of the material picked for them, and give that back', () => {
+    const { grid, b } = barracks();
+    const plan = (o: Oven, doomed: ((i: number) => boolean) | null = null) => planSites(grid, layoutOf(grid), 0, () => false, () => 0, 1, [], null, null, doomed, null, kept(b.anchor, 4, o));
+    const stone = (state: Oven['state']): Oven => ({ ...bunk(1, 2, state), material: 4 });
+    expect(plan(stone('plan'))).toMatchObject([{ kind: 'oven', need: [STONE], each: 2 }]);
+    expect(plan(stone('down'))).toMatchObject([{ kind: 'unoven', extra: [STONE, STONE] }]);
+    expect(plan(stone('built'), (i) => i === b.anchor)).toMatchObject([{ kind: 'unbuild', extra: [STONE, STONE] }]);
+    // Kept after the cells; bunks from before are read as they were.
+    const text = encodeOvens([bunk(0, 2), stone('plan')], 4)!;
+    expect(readOvens(text)).toBe('p73000400');
+    expect(decodeOvens(text, 4)).toEqual([bunk(0, 2), stone('plan')]);
+    expect(decodeOvens('p7300', 4)).toEqual([bunk(0, 2), bunk(1, 2, 'plan')]);
+    // One of any log is of the one it was made of.
+    expect(fitted('p3000', 4, 0, 2)).toBe('p70002000');
   });
 
   it('go up while the player watches: a builder brings two logs and builds them', () => {
@@ -156,6 +172,6 @@ describe('bunks', () => {
     const built = (r: ReturnType<typeof away>) => layoutOf(r.zones).buildings.reduce((n, h) => n + (h.kind === 'home' ? h.w * h.h : 0), 0);
     expect(built(away(new Map()))).toBe(4);
     expect(built(away(kept(b.anchor, 4, bunk(0, 2), bunk(1, 2))))).toBe(2);
-    expect(away(kept(b.anchor, 4, bunk(0, 2, 'plan'))).ovens).toEqual([{ anchor: b.anchor, k: 0, built: true }]);
+    expect(away(kept(b.anchor, 4, bunk(0, 2, 'plan'))).ovens).toEqual([{ anchor: b.anchor, k: 0, built: true, material: 1 }]);
   });
 });

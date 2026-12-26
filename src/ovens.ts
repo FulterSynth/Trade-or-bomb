@@ -1,4 +1,7 @@
+import { isBeds } from './beds';
 import { doorAlong, doorwayOf, type Footprint, type Point } from './buildings';
+import { ANY_STONE, LOG, STONE, WOOD } from './items';
+import { isMaterial, MATERIAL_ITEMS } from './looks';
 
 // Ovens of a bakery. A bakery is built empty and bakes nothing until its
 // player has an oven built in it («Будувати» in its window): one takes a
@@ -24,10 +27,13 @@ import { doorAlong, doorwayOf, type Footprint, type Point } from './buildings';
 // inside its walls (see pasture.ts): 'd'-'f' a cell of pasture to be fenced
 // off, one that is, and one to be cleared; 'g'-'i' the same of a feeder.
 //
-// And so are barracks: with bunks, of logs, a bed on a cell for one soldier, where
+// And so are barracks: with bunks, of logs or stones, a bed on a cell for one soldier, where
 // soldiers live and sleep instead of in homes (see army.ts). They get in and
 // out over its open side; nobody works there, so bunks may share the cell
-// in front of them.
+// in front of them. What each is (to be) made of follows the cells, a digit
+// for each of them (see looks.ts; 0 logs of any wood).
+//
+// The beds of homes are kept here too, in texts of their own (see beds.ts).
 
 /** The stones an oven is built of. */
 export const OVEN_STONES = 2;
@@ -42,6 +48,8 @@ export interface Oven {
   k: number;
   side: number;
   state: OvenState;
+  /** A bunk: the material it is, or is to be, made of (see looks.ts); none, logs of any wood. */
+  material?: number;
 }
 
 /** A cell of a farm its animals are kept on: plain ground, or a feeder standing there. */
@@ -65,9 +73,9 @@ const STEP: readonly Point[] = [
   [-1, 0],
 ];
 
-/** The ovens (or how a mine stands: FLOODED or DRAINED, see underground.ts) as the database keeps them, or null when the text is not that. */
+/** The ovens (or the beds of a home, or how a mine stands: FLOODED or DRAINED, see underground.ts) as the database keeps them, or null when the text is not that. */
 export function readOvens(text: unknown): string | null {
-  return typeof text === 'string' && /^(p[0-9a-i]{1,9}|[fd])$/.test(text) ? text : null;
+  return typeof text === 'string' && (/^(p[0-9a-i]{1,9}[0-5]{0,9}|[fd])$/.test(text) || isBeds(text)) ? text : null;
 }
 
 /** The ovens a kept text tells of, for a bakery of `cells` cells. */
@@ -76,7 +84,8 @@ export function decodeOvens(text: string | null | undefined, cells: number): Ove
   if (!text || text[0] !== 'p') return out;
   for (let k = 0; k < cells && k + 1 < text.length; k++) {
     const v = parseInt(text[k + 1], BASE);
-    if (v > 0 && v <= OVENS) out.push({ k, side: (v - 1) % 4, state: STATES[Math.floor((v - 1) / 4)] });
+    const material = Number(text[1 + cells + k] ?? 0);
+    if (v > 0 && v <= OVENS) out.push({ k, side: (v - 1) % 4, state: STATES[Math.floor((v - 1) / 4)], ...(material && isMaterial(material) ? { material } : {}) });
   }
   return out;
 }
@@ -97,12 +106,14 @@ export function encodeOvens(ovens: readonly Oven[], cells: number, floors: reado
   const chars = new Array<string>(cells).fill('0');
   for (const o of ovens) chars[o.k] = (1 + o.side + 4 * STATES.indexOf(o.state)).toString(BASE);
   for (const f of floors) chars[f.k] = (OVENS + 1 + (f.feeder ? 3 : 0) + STATES.indexOf(f.state)).toString(BASE);
-  return `p${chars.join('')}`;
+  const made = new Array<number>(cells).fill(0);
+  for (const o of ovens) made[o.k] = o.material ?? 0;
+  return `p${chars.join('')}${made.some((m) => m > 0) ? made.join('') : ''}`;
 }
 
-/** The text after its builders were done with what was marked on cell `k`: built, or cleared (a feeder cleared leaves pasture). */
-export function fitted(text: string | null | undefined, cells: number, k: number): string | null {
-  const ovens = decodeOvens(text, cells).flatMap((o) => (o.k !== k || o.state === 'built' ? [o] : o.state === 'plan' ? [{ ...o, state: 'built' as const }] : []));
+/** The text after its builders were done with what was marked on cell `k`: built (a bunk, of `material`), or cleared (a feeder cleared leaves pasture). */
+export function fitted(text: string | null | undefined, cells: number, k: number, material = 0): string | null {
+  const ovens = decodeOvens(text, cells).flatMap((o) => (o.k !== k || o.state === 'built' ? [o] : o.state === 'plan' ? [{ ...o, state: 'built' as const, ...(material ? { material } : {}) }] : []));
   const floors = decodeFloors(text, cells).flatMap((f) => (f.k !== k || f.state === 'built' ? [f] : f.state === 'plan' ? [{ ...f, state: 'built' as const }] : f.feeder ? [{ k, feeder: false, state: 'built' as const }] : []));
   return encodeOvens(ovens, cells, floors);
 }
@@ -114,6 +125,10 @@ const FITTING_OF: Record<string, Fitting | undefined> = { bakery: 'oven', mill: 
 export const fittingIn = (kind: string): Fitting | undefined => FITTING_OF[kind];
 /** Whether what a kind of building is fitted out with is built of logs (OVEN_STONES of them), not of stones. */
 export const fittedOfWood = (kind: string): boolean => kind === 'farm' || kind === 'barracks';
+/** What an oven (or whatever a kind of building is fitted out with) takes to build, OVEN_STONES of it: a stone, a log, or for a bunk what was picked for it. */
+export const fittedOf = (kind: string, material = 0): number => (kind === 'barracks' && MATERIAL_ITEMS[material]) || (fittedOfWood(kind) ? WOOD : ANY_STONE);
+/** What is left of it when it is taken apart. */
+export const fittedLeaves = (kind: string, material = 0): number[] => new Array<number>(OVEN_STONES).fill((kind === 'barracks' && MATERIAL_ITEMS[material]) || (fittedOfWood(kind) ? LOG : STONE));
 /** Whether a kind of building makes nothing without its ovens (a bakery) or millstones (a mill). */
 export const needsOven = (kind: string): kind is 'bakery' | 'mill' => kind === 'bakery' || kind === 'mill';
 

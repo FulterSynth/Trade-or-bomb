@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { bedsOf } from '../src/beds';
 import { REACH_CELLS } from '../src/gather';
 import {
   accepts,
@@ -254,17 +255,18 @@ describe('time away', () => {
     return grown;
   };
 
-  it('a home goes up of the palms felled on its plot, and the rest of their logs lie by it', () => {
+  it('a home goes up of the palms felled on its plot, and its beds of the rest of their logs', () => {
     const plot = applyZones(null, hall, { col0: 1004, row0: 503, col1: 1005, row1: 503 }, RESIDENTIAL, false, DESERT)!;
     const after = away(plot, { build: 2 }, 3600, null, DESERT, trees(2, [1004, 503], [1005, 503]));
     const [home] = homesOf(after.zones);
     expect(home).toMatchObject({ w: 2, h: 1, wood: 3 });
-    expect(total(after.items, PALM_LOG)).toBe(2);
+    expect(total(after.items, PALM_LOG)).toBe(0);
+    expect(bedsOf(after.beds?.get(home.anchor), 2, 1)).toEqual([3, 3]);
     expect(total(after.items, LOG)).toBe(0);
     // Without logs of every wood kept: oak logs, and a home of no wood.
     const old = away(plot, { build: 2 }, 3600, null, DESERT, trees(2, [1004, 503], [1005, 503]), false);
     expect(homesOf(old.zones)[0]).toMatchObject({ wood: 0 });
-    expect(total(old.items, LOG)).toBe(2);
+    expect(total(old.items, LOG)).toBe(0);
   });
 
   it('a home takes logs of any wood, and is of the wood most of them were', () => {
@@ -275,7 +277,9 @@ describe('time away', () => {
     const [home] = homesOf(after.zones);
     expect(home).toMatchObject({ w: 2, h: 2, wood: 2 });
     expect(total(after.items, FIR_LOG)).toBe(0);
-    expect(total(after.items, LOG)).toBe(3);
+    // One of its beds waits for a log.
+    expect(total(after.items, LOG)).toBe(0);
+    expect(bedsOf(after.beds?.get(home.anchor), 4, 1).sort()).toEqual([0, 1, 1, 1]);
   });
 
   it('a sawmill’s workers lay down the logs of the trees they fell', () => {
