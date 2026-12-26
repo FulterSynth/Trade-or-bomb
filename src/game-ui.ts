@@ -6608,12 +6608,10 @@ export class GameUi {
       row.className = 'job';
       row.style.setProperty('--job', JOB_COLORS[job]);
       const id = `job-${job}`;
-      // The bar shows the share the sliders hand out: soldiers have neither, as the town hall does not take them on.
-      const track = job === ARMY ? '' : '<div class="job-track"><div class="job-meter"></div></div>';
       row.innerHTML =
         '<span class="job-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" ' +
         `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></span>` +
-        `<label class="job-name" for="${id}"></label><output class="job-value" for="${id}">0</output>${track}`;
+        `<label class="job-name" for="${id}"></label><output class="job-value" for="${id}">0</output><div class="job-track"><div class="job-meter"></div></div>`;
       row.querySelector('label')!.textContent = name;
       const meter = row.querySelector<HTMLElement>('.job-meter');
       const value = row.querySelector<HTMLElement>('.job-value')!;
@@ -6734,7 +6732,9 @@ export class GameUi {
       const own = job === UNEMPLOYED ? Math.max(0, counts[job] - taken) : counts[job];
       value.textContent = bossed[job] ? `${own}+${bossed[job]}` : String(own);
       // Share of the adults the sliders hand out (the steward and the soldiers are not among them), same as the slider's max.
-      meter?.style.setProperty('--fill', String(freeAdults ? Math.min(1, own / freeAdults) : 0));
+      // The soldiers' bar is as the slider in the barracks, where they are taken on: from none to everyone with no job.
+      const most = job === ARMY ? counts[ARMY] + counts[UNEMPLOYED] : freeAdults;
+      meter?.style.setProperty('--fill', String(most ? Math.min(1, own / most) : 0));
       if (!input) return;
       input.max = String(freeAdults);
       input.disabled = !mine;
