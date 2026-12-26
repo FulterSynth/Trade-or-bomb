@@ -1299,7 +1299,11 @@ export class GameUi {
     const counters = this.popButton.parentElement!;
     new ResizeObserver(() => document.body.style.setProperty('--counters', `${counters.offsetHeight || 40}px`)).observe(counters);
     const notes = document.querySelector<HTMLElement>('.notes')!;
-    new ResizeObserver(() => document.body.style.setProperty('--notes', `${notes.offsetHeight}px`)).observe(this.banner);
+    // And the buttons on the right go under the hint and the message, where a phone shows those as rows of their own.
+    new ResizeObserver(() => {
+      document.body.style.setProperty('--notes', `${notes.offsetHeight}px`);
+      document.body.classList.toggle('has-notes', notes.offsetHeight > 0);
+    }).observe(notes);
     for (const button of [this.popButton, this.clockButton, this.housedButton, this.foodButton]) {
       button.addEventListener('click', () => {
         const hall = this.game.myHall;
