@@ -2802,6 +2802,15 @@ button.place-row.fold-row:focus-visible {
   text-align: center;
 }
 
+/* Those the leader took on beside the player's own ("+12"): the purple end of the number. */
+.job-led {
+  display: inline-block;
+  margin: -3px -9px -3px 7px;
+  padding: 3px 9px 3px 7px;
+  border-radius: 0 999px 999px 0;
+  background: #7b4fc9;
+}
+
 /* What the people of the job do first: one of their tasks, in the job's colour. */
 .job-first {
   grid-column: 1 / -1;
