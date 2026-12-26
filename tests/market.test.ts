@@ -446,7 +446,9 @@ describe('a building with a boss while nobody watches', () => {
     // Everyone else carries, as the player said: nobody bakes, and they starve.
     const busy = away(undefined, 2 * DAY, { jobs: { steward: 1, transport: 3 } });
     expect(busy.report.stewardHired).toBe(0);
-    expect(busy.report.diedHunger).toBeGreaterThan(0);
+    // But in a famine they are sent to the food from other work.
+    expect(busy.report.movedToFood).toBeGreaterThan(0);
+    expect(busy.report.diedHunger).toBe(0);
   });
 
   it('works by night and day, and with the steward', () => {

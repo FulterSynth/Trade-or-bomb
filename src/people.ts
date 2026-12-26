@@ -32,9 +32,7 @@ import {
   noCrops,
   plantBed,
   PLANTS,
-  POTATO_YIELD,
   seedOf,
-  wheatOf,
   yieldAt,
 } from './crops';
 import {
@@ -91,12 +89,12 @@ import {
   wantsFeed,
   WORN,
   eats,
-  meatADay,
   isMeatAnimal,
 } from './animals';
-import { type Chores, choresOf, type Crew, crewOf, type FoodLacks, foodLacks, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
+import { type Chores, choresOf, type Crew, crewOf, type FoodLacks, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
+import { type Estate, lacksOf, type Order, ordersOf } from './orders';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
-import { accepts, amountOn, decodeItems, DIGS, FISH, FLOUR, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
+import { accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -135,7 +133,7 @@ import {
   sizeAt,
   FULL,
 } from './folk';
-import { DAY, hourAt, RISE_HOUR, sleepier, sleepinessAt, sleepLeft, upUntil, workLeft, WORN_OUT } from './daytime';
+import { DAY, hourAt, sleepier, sleepinessAt, sleepLeft, upUntil, workLeft, WORN_OUT } from './daytime';
 import { jeepAt, type JeepPlan, type JeepView, planJeep, seatAt } from './jeep';
 import { type Away, type CaughtUp, catchUp, MAX_AWAY, type OfflineAgent, type OfflineReport } from './offline';
 import type { WorkerAway } from './offline.worker';
@@ -359,6 +357,8 @@ const WOOD_PACE = 0.9 * PACE;
 const INDOOR_PACE = 0.6 * PACE;
 /** How often (seconds) demand and supply are reckoned again, and the bosses look round (see market.ts). */
 const MARKET_EVERY = 5;
+/** How often (seconds) the bosses may have ovens and beds marked: what was marked last is stored by then. */
+const ORDER_EVERY = 30;
 /** Ways planned per country per step, so a busy moment is spread over a few frames. */
 const PLANS_PER_STEP = 5;
 /** A finished building site (a felled tree, trodden road) waits this long for the database to say so before it counts as not done after all: real time, since it is the database that is waited for. */
@@ -764,6 +764,8 @@ export interface TownData {
   herds?: { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } | null;
   /** How much its working buildings are to make at most, and what they made as stored (see plans.ts); undefined where the server keeps none (nothing is counted then). */
   plans?: { plans: ReadonlyMap<number, Plan>; made: Tally | null } | null;
+  /** Whether its bosses and steward may have ovens and beds marked (see orders.ts): once the server keeps all that takes. */
+  orders?: boolean;
   /** What the player marked to gather on each cell (see gather.ts), if anything. */
   gather?: GatherGrid | null;
   /** Things lying in the ruins of the player's countries that died out, where the hall's people reach them (see salvage.ts), if any. */
@@ -844,6 +846,8 @@ export interface TownHooks {
   onMine?: (anchor: number, state: string, drowned: number) => void;
   /** The ground round a cell is surveyed (see underground.ts). */
   onSurvey?: (cell: number) => void;
+  /** Bosses or the steward want ovens or beds marked (see orders.ts). */
+  onOrder?: (orders: readonly Order[]) => void;
 }
 
 /**
@@ -1086,6 +1090,8 @@ export class Town {
    * those the bosses took on (null without any boss); who each boss is.
    */
   private market: Market | null = null;
+  /** When the leaders may next have something marked. */
+  private orderAt = 0;
   /** The beds and ovens missing to feed everyone, reckoned along with it. */
   private lacks: FoodLacks | null = null;
   private marketShops: Shop[] = [];
@@ -3099,6 +3105,7 @@ export class Town {
       night: this.awayNight(),
       herds: this.awayHerds(),
       plans: this.awayPlans(),
+      orders: this.data.orders === true,
       trade: this.awayTrade(),
       deals: this.awayDeals(),
     };
@@ -3224,6 +3231,7 @@ export class Town {
         night: this.awayNight(),
         herds: this.awayHerds(),
         plans: this.awayPlans(),
+        orders: this.data.orders === true,
         trade: this.awayTrade(),
         deals: this.awayDeals(),
       },
@@ -3376,6 +3384,7 @@ export class Town {
         this.landVersion,
       );
     }
+    this.orderAt = this.clock + ORDER_EVERY;
     this.hooks.onCatchUp?.(after);
     if (fell !== null) this.hooks.onFell?.(fell);
   }
@@ -4261,7 +4270,6 @@ export class Town {
       sow: this.potatoesKept(),
       shops,
     });
-    this.lacks = this.owner ? this.lacksNow(eaters ? this.people.length : 0, have) : null;
     this.goals.clear();
     for (const s of shops) {
       if (!s.led) continue;
@@ -4269,42 +4277,43 @@ export class Town {
       for (const [kind, n] of this.market.tasks.get(s.anchor)!.left) goal.set(kind, madeBy(this.made, day, s.anchor, kind, false) + n);
       this.goals.set(s.anchor, goal);
     }
+    const estate = this.owner ? this.estate(this.data.zones, eaters ? this.people.length : 0, have) : null;
+    this.lacks = estate && lacksOf(estate);
+    if (estate) this.order(estate);
   }
 
-  /** The beds and ovens missing to feed `people`, with `have` of each thing (see market.ts). */
-  private lacksNow(people: number, have: readonly number[]): FoodLacks {
-    const count = (kinds: readonly number[]) => kinds.reduce((n, kind) => n + (have[kind] ?? 0), 0);
-    const beds: number[] = [];
-    const zones = this.data.zones;
-    for (let i = 0; zones && i < ZONE_CELLS; i++) {
-      if (!isField(zones[i]) || farmOf(this.layout, i, this.data.stores?.fields) < 0) continue;
-      // Potatoes to plant again are kept of what a bed gives.
-      const potato = zones[i] === FIELD_SOWN ? this.crops.potato[i] : this.crops.next[i];
-      beds.push(potato ? PLANTS * (POTATO_YIELD - 1) : wheatOf(PLANTS, this.fert[i]));
-    }
-    let ovens = 0;
-    let fishers = 0;
-    let meat = 0;
-    for (const b of this.layout.buildings) {
-      if (isDoomed(b, this.doomedFn)) continue;
-      if (b.kind === 'bakery') ovens += this.ovens(b).filter((o) => o.state !== 'down').length;
-      else if (b.kind === 'port' && !b.planned) fishers += this.crew?.wants.get(b.anchor) ?? this.data.staff?.get(b.anchor) ?? (b.worked ? 1 : 0);
-      else if (b.kind === 'farm' && !b.planned) {
-        const pen = this.penState(b);
-        if (pen) meat += meatADay(pen);
-      }
-    }
-    return foodLacks({
+  /** What feeds `people`, with `have` of each thing (see orders.ts). */
+  private estate(zones: ZoneGrid, people: number, have: readonly number[]): Estate {
+    return {
+      zones,
+      layout: this.layout,
+      ties: this.data.stores?.fields,
+      ovens: this.data.stores?.ovens,
+      doomed: this.doomedFn,
+      crops: this.crops,
+      fert: this.fert,
       people,
-      meals: DAY / FULL,
-      work: workLeft(RISE_HOUR, this.data.nights === true),
-      ready: count(FOODS),
-      raw: Math.max(0, count([FLOUR, GRAIN, WHEAT, FISH, POTATO, MEAT]) - this.potatoesKept()),
-      beds,
-      ovens,
-      fishers,
-      meat,
+      nights: this.data.nights === true,
+      have,
+      sow: this.potatoesKept(),
+      fishers: (b) => this.crew?.wants.get(b.anchor) ?? this.data.staff?.get(b.anchor) ?? (b.worked ? 1 : 0),
+      pen: (b) => this.penState(b),
+    };
+  }
+
+  /** Has the ovens and beds the bosses and the steward want marked for the builders (see orders.ts), now and then. */
+  private order(estate: Estate): void {
+    if (!this.data.orders || !this.hooks.onOrder || !this.caught || this.clock < this.orderAt) return;
+    this.orderAt = this.clock + ORDER_EVERY;
+    const orders = ordersOf(estate, {
+      led: (anchor) => !!this.chores || this.hasBoss(anchor),
+      plan: (anchor) => this.data.plans?.plans.get(anchor),
+      day: this.day,
+      tasks: this.market!.tasks,
+      clear: (i) => (this.flat[i] !== 1 || this.rocksAt(i) || this.grove.wood[i] || this.marks?.[i] ? -1 : this.treesAt(i)),
+      doors: new Set(doorCells(this.layout, this.ground.door.cell)),
     });
+    if (orders.length) this.hooks.onOrder(orders);
   }
 
   /** The working buildings that stand, for the market: what each can make as it is. */
@@ -4347,7 +4356,7 @@ export class Town {
         kind: b.kind,
         led: !!plan?.boss || !!this.chores,
         makes,
-        allows: (kind) => allowed(plan, this.made, this.day, b.anchor, kind),
+        allows: (kind) => allowed(plan, this.made, this.day, b.anchor, kind, !!this.chores),
         slots: needsOven(b.kind) ? ovens * BAKERS_AN_OVEN : MAX_SLOTS,
         chores,
         ripe: (kind) => ripe === null || ripe.has(kind),
@@ -4408,7 +4417,7 @@ export class Town {
       this.idling.clear();
       return null;
     }
-    return crewOf(jobs, posts, this.market?.tasks ?? null, this.hired, this.clock, chores, this.marksNow(), this.idling);
+    return crewOf(jobs, posts, this.market?.tasks ?? null, this.hired, this.clock, chores, this.marksNow(), this.idling, this.market?.fed);
   }
 
   /** Says who the bosses are: the oldest worker of each building with one (people are kept in the order they were born). */
@@ -4446,10 +4455,15 @@ export class Town {
     return { steward, seated: this.crew?.bosses.has(anchor) ?? false, hired: this.crew?.hired.get(anchor) ?? 0, missing: this.crew?.missing.get(anchor) ?? 0, goals: this.goals.get(anchor) ?? new Map() };
   }
 
-  /** People the bosses, the steward and the commanders took on from those with no job, for each job. */
+  /** Whether there is a famine, and how many people the steward took from other work to see to the food. */
+  get hunger(): { famine: boolean; moved: number } {
+    return { famine: this.crew?.famine ?? false, moved: this.crew?.moved ?? 0 };
+  }
+
+  /** How many more people each job has than the player gave it, by the bosses, the steward and the commanders: fewer (below 0) of those with no job, and of whom the steward sent to see to the food. */
   get bossed(): number[] {
     const own = allJobCounts(this.census().adults, this.jobs);
-    return own.map((n, job) => (this.crew && job !== UNEMPLOYED ? Math.max(0, this.crew.jobs[job] - n) : 0));
+    return own.map((n, job) => (this.crew ? this.crew.jobs[job] - n : 0));
   }
 
   /** How many workers the player put in a building (or, for SPARE, in none) the bosses of others borrowed while there is nothing to do there. */
@@ -8251,6 +8265,8 @@ export interface SimHooks {
   storey?: (hallKey: string, anchor: number, by: 1 | -1) => void;
   /** Builders built an oven on cell `k` of the bakery at `anchor` in a hall's country, or took it apart. */
   oven?: (hallKey: string, anchor: number, k: number, built: boolean, material: number) => void;
+  /** The leaders of a hall's country want ovens or beds marked (see orders.ts). */
+  order?: (hallKey: string, orders: readonly Order[]) => void;
   /** Water broke into a mine and people drowned, or it was pumped dry (see TownHooks.onMine). */
   mined?: (hallKey: string, anchor: number, state: string, drowned: number) => void;
   /** The ground round a cell of a hall's country is surveyed. */
@@ -8359,6 +8375,7 @@ export class Sim {
           onOven: (anchor, k, built, material) => hooks.oven?.(hall.key, anchor, k, built, material),
           onMine: (anchor, state, drowned) => hooks.mined?.(hall.key, anchor, state, drowned),
           onSurvey: (cell) => hooks.surveyed?.(hall.key, cell),
+          onOrder: (orders) => hooks.order?.(hall.key, orders),
         },
       );
       town = made;
