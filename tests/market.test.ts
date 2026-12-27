@@ -64,9 +64,9 @@ describe('demand', () => {
 
   it('for straw is met by threshing', () => {
     const m = marketOf(input({ feed: 20, rest: 0.5, have: things([WHEAT, 4]), shops: [shop(1, 'farm', [WHEAT, GRAIN])] }));
-    expect(m.goods.get(STRAW)).toMatchObject({ need: 10, left: 10 });
-    expect(m.tasks.get(1)!.left.get(GRAIN)).toBe(10);
-    expect(m.goods.get(WHEAT)!.left).toBe(6);
+    expect(m.goods.get(STRAW)).toMatchObject({ need: 20, left: 20, asks: [{ who: 'feed', n: 10 }, { who: 'store', n: 10 }] });
+    expect(m.tasks.get(1)!.left.get(GRAIN)).toBe(20);
+    expect(m.goods.get(WHEAT)!.left).toBe(16);
   });
 
   it('for logs is of any wood but where one is asked for', () => {
