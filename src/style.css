@@ -3112,7 +3112,8 @@ body.cutscene .toast {
   position: fixed;
   top: 0;
   left: 0;
-  z-index: 5;
+  /* Under the buttons that are always there, should it lie on one after all. */
+  z-index: 0;
   display: flex;
   flex-direction: column;
   align-items: stretch;

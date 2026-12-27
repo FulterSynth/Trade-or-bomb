@@ -1,3 +1,4 @@
+import { barSpot } from './bar-spot';
 import './style.css';
 import { Camera, START_PITCH, START_YAW, TOP_DOWN, TURN_STEP } from './camera';
 import { CELL_DEG, GRID_COLS, GRID_ROWS, TERRITORY_RADIUS } from './config';
@@ -39,6 +40,8 @@ const solidCanvas = byId<HTMLCanvasElement>('map-3d');
 const statusBox = byId('status');
 const hint = byId('hint');
 const cellBar = byId('cell-actions');
+/** What is always on the screen, for the buttons beside a cell to keep off (see bar-spot.ts). */
+const FIXED_BUTTONS = '.counters, .player, .log-open, .dock, .zoom button, .info, .banner, .toast';
 const info = byId('info');
 const infoKind = byId('info-kind');
 const infoCoords = byId('info-coords');
@@ -306,16 +309,11 @@ async function main(): Promise<void> {
     if (cellBar.hidden) return;
     const spot = ui.animal && painter.animalSpot(ui.animal.key);
     if (!spot && !selected) return;
-    // Right of the cell or the animal, or left of it near the right edge of the screen; kept on screen.
+    // The middle of its left side.
     const left = spot ? { x: spot.x - spot.r, y: spot.y } : camera.worldToScreen(selected!.col, selected!.row + 0.5);
     const size = spot ? 2 * spot.r : camera.zoom;
-    const w = cellBar.offsetWidth;
-    const h = cellBar.offsetHeight;
-    const gap = 8;
-    let x = left.x + size + gap;
-    if (x + w > camera.width - 8) x = left.x - gap - w;
-    x = Math.min(camera.width - w - 8, Math.max(8, x));
-    const y = Math.min(camera.height - h - 8, Math.max(8, left.y - h / 2));
+    const taken = [...document.querySelectorAll(FIXED_BUTTONS)].map((button) => button.getBoundingClientRect()).filter((box) => box.width > 0);
+    const { x, y } = barSpot({ x: left.x, y: left.y - size / 2, w: size, h: size }, cellBar.offsetWidth, cellBar.offsetHeight, camera, taken.map((box) => ({ x: box.x, y: box.y, w: box.width, h: box.height })));
     cellBar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }
 
