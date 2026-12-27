@@ -18,7 +18,7 @@ import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, Logistic
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
-import { entryText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, STOLEN } from './events';
+import { type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
 import { ARMY, BAKE_BREAD, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
   allJobCounts,
@@ -1905,7 +1905,7 @@ export class GameUi {
   /** The button of the log, on the right while the player has a country, with how many things are new; its window has what the country lacks on top, then what happened by day, the newest first. */
   private showLog(): void {
     const now = this.game.now();
-    const list = this.game.myHall ? this.game.log.filter((e) => now - e.t < LOG_SHOWN_MS).sort((a, b) => b.t - a.t) : [];
+    const list = this.game.myHall ? storiesOf(this.game.log.filter((e) => now - e.t < LOG_SHOWN_MS)) : [];
     this.logBox.hidden = !this.game.myHall;
     const open = !this.logModal.hidden;
     const lacks = this.lacksNow(now);
@@ -1923,18 +1923,26 @@ export class GameUi {
       day: 'Зараз',
       bad: true,
       icon: what === 'beds' ? ITEM_LOOKS[WHEAT] : what === 'fuel' ? ITEM_LOOKS[LOG] : { icon: OVEN_ICON, color: AREA_COLORS.bakery! },
-      text: lackText(what, n),
+      text: [lackText(what, n), ''],
+      name: '',
+      hall: '',
       time: '',
     }));
-    const happened = list.map((e) => ({
-      day: dayName(e.t, now),
-      bad: e.what === STOLEN,
-      icon: ITEM_LOOKS[e.kind] ?? ITEM_LOOKS[LOG],
-      text: entryText(e, this.game.countries.get(e.who)?.nick ?? 'Хтось', ITEM_ACC[e.kind] ?? 'щось'),
-      time: new Date(e.t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
-    }));
+    const happened = list.map((s) => {
+      const country = this.game.countries.get(s.who);
+      return {
+        day: dayName(s.t, now),
+        bad: s.taken.length > 0,
+        icon: ITEM_LOOKS[s.taken[0]?.kind ?? s.kind] ?? ITEM_LOOKS[LOG],
+        text: storyText(s, (kind) => ITEM_ACC[kind] ?? 'щось'),
+        name: country?.nick ?? 'Хтось',
+        // Where a tap on the name leads: their town hall, while it stands.
+        hall: country && this.game.halls.has(country.capital) ? country.capital : '',
+        time: new Date(s.t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
+      };
+    });
     const lines = [...lacking, ...happened];
-    const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.time]));
+    const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.name, l.hall, l.time]));
     if (this.logList.dataset.key === key) return;
     this.logList.dataset.key = key;
     const note = (className: string, text: string): HTMLElement => {
@@ -1948,16 +1956,32 @@ export class GameUi {
       return;
     }
     this.logList.replaceChildren(
-      ...lines.flatMap(({ day, bad, icon, text, time }, k) => {
+      ...lines.flatMap(({ day, bad, icon, text, name, hall, time }, k) => {
         const line = document.createElement('li');
         line.className = `log-line${bad ? ' bad' : ''}`;
         line.style.setProperty('--job', icon.color);
         line.innerHTML = `<span class="job-icon" aria-hidden="true">${icon.icon}</span><span class="log-text"></span><time></time>`;
-        line.querySelector('.log-text')!.textContent = text;
+        let who: string | HTMLElement = name;
+        if (hall) {
+          who = document.createElement('button');
+          (who as HTMLButtonElement).type = 'button';
+          who.className = 'log-who';
+          who.textContent = name;
+          who.addEventListener('click', () => this.visit(hall));
+        }
+        line.querySelector('.log-text')!.append(text[0], who, text[1]);
         line.querySelector('time')!.textContent = time;
         return day === lines[k - 1]?.day ? [line] : [note('log-day', day), line];
       }),
     );
+  }
+
+  /** From the log to another player's country: the window closes, and the map flies to their town hall, near enough to see their land round it. */
+  private visit(key: string): void {
+    const hall = this.game.halls.get(key);
+    if (!hall) return;
+    this.closeModal(this.logModal);
+    this.view.flyTo(hall.col, hall.row, HALL_VIEW_ZOOM, 900);
   }
 
   /** The player's raid, for a hall of theirs: the cell of its reach their people steal from, and how many things wait for them there. */
