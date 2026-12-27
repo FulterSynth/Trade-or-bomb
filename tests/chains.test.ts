@@ -5,7 +5,7 @@ import { type Crew, crewOf, type Hired, type Idle, KEEP_HIRED, LEND_AFTER, LOGS_
 import { WORK_WOOD } from '../src/priorities';
 import type { WorkKind } from '../src/zones';
 
-// Chains of production that see to themselves: stocks let run down to half and filled up, people where there is least, and what the town hall shows of it.
+// Chains of production that see to themselves: stocks let run down to half and filled up, people where there is least, and what their window shows.
 
 const shop = (anchor: number, kind: WorkKind, makes: readonly number[], more: Partial<Shop> = {}): Shop => ({ anchor, kind, led: true, makes, allows: () => Infinity, slots: 2, chores: false, ...more });
 const things = (...list: [number, number][]) => {
@@ -116,7 +116,7 @@ describe('people', () => {
   });
 });
 
-describe('the chains in the town hall', () => {
+describe('the chains in their window', () => {
   const chains = (m: Partial<MarketInput>, hands = 9, lacks: { beds: number; ovens: number } | null = null) => {
     const all = input(m);
     return chainsOf(marketOf(all), all.shops, () => hands, lacks);

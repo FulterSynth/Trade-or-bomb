@@ -3706,14 +3706,10 @@ button.plan-period:focus-visible {
   height: 16px;
 }
 
-/* The country's chains in the town hall: a picture a thing, how much there is under it, and red for what holds the rest up. */
-.hall-chains {
+/* The country's chains, in their window: a picture a thing, how much there is under it, and red for what holds the rest up. */
+.chains-body {
   display: grid;
-  gap: 8px;
-}
-
-.hall-chains[hidden] {
-  display: none;
+  gap: 12px;
 }
 
 .chains {
@@ -3781,6 +3777,10 @@ button.plan-period:focus-visible {
   margin: 0;
   font-size: 14px;
   font-weight: 700;
+}
+
+.chain-why.quiet {
+  color: var(--ui-muted);
 }
 
 .chain-why.narrow {

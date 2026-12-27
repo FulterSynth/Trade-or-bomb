@@ -2,7 +2,7 @@ import { ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, FISH, FLO
 import { type FoodLacks, type Market, type Shop } from './market';
 import type { WorkKind } from './zones';
 
-// The country's chains of production as the town hall shows them: what is
+// The country's chains of production as their window shows them: what is
 // made of what, how much there is of each thing and how much is needed (see
 // market.ts), and in each chain the one place that holds up the rest, with
 // the reason. A thing that is short only because what it is made of is

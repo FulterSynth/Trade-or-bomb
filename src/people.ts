@@ -4462,7 +4462,7 @@ export class Town {
     return this.market;
   }
 
-  /** The country's chains of production, for its player's town hall (null while they are not reckoned). */
+  /** The country's chains of production, for its player's window (null while they are not reckoned). */
   get chains(): Chain[] | null {
     if (!this.owner || !this.market) return null;
     return chainsOf(this.market, this.marketShops, (anchor) => this.crew?.wants.get(anchor) ?? this.data.staff?.get(anchor) ?? (this.building(anchor)?.worked ? 1 : 0), this.lacks);
