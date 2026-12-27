@@ -1260,6 +1260,22 @@ body:has(.survey-hint:not([hidden])) .toast {
   color: var(--ui-error);
 }
 
+.log-who {
+  display: inline;
+  /* More room for a finger, without moving the text. */
+  margin: -8px -4px;
+  padding: 8px 4px;
+  border: 0;
+  background: none;
+  color: #2563eb;
+  font: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
 .log-line time {
   color: var(--ui-muted);
   font-size: 13px;

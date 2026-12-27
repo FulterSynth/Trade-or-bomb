@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { drivesOff, type Guard, mostSoldiers, musterOf, restNow, soldiersText } from '../src/army';
 import { KEEP_HIRED } from '../src/market';
 import { LIMITED } from '../src/plans';
-import { CHASED, DRIVEN, entryId, entryText, readEntry, STOLEN } from '../src/events';
+import { CHASED, DRIVEN, entryId, type Happening, readEntry, STOLEN, storiesOf, storyText } from '../src/events';
 import { LOG, noItems, STONE } from '../src/items';
 import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
@@ -228,10 +228,22 @@ describe('soldiers against thieves', () => {
 });
 
 describe('the log', () => {
-  it('says who stole what, and whom the army drove off', () => {
-    expect(entryText({ what: STOLEN, n: 3 }, 'Петро', 'пшеницю')).toBe('Петро вкрав пшеницю 3');
-    expect(entryText({ what: DRIVEN, n: 1 }, 'Петро', 'пшеницю')).toBe('Петро намагався вкрасти пшеницю, але його зупинило військо');
-    expect(entryText({ what: CHASED, n: 1 }, 'Петро', 'хліб')).toContain('Петро');
+  const NAMES: Record<number, string> = { [LOG]: 'колоди', [STONE]: 'каміння' };
+  const entry = (at: number, who: string, what: Happening, kind: number, n: number, t: number) => ({ id: entryId(at, who, what, kind), what, who, kind, n, t });
+  const told = (...entries: ReturnType<typeof entry>[]) => storiesOf(entries).map((s) => storyText(s, (kind) => NAMES[kind]).join('Петро').replaceAll('\u00a0', ' '));
+
+  it('says whether they managed to steal, and how much', () => {
+    expect(told(entry(T0, 'x', STOLEN, LOG, 3, T0 + 9))).toEqual(['Петро вкрав колоди 3']);
+    expect(told(entry(T0, 'x', DRIVEN, LOG, 1, T0 + 9))).toEqual(['Петро намагався вкрасти колоди, але його зупинило військо. Нічого не вкрав']);
+    expect(told(entry(T0, 'x', CHASED, LOG, 1, T0 + 9))).toEqual(['Ви намагалися вкрасти колоди, але вас зупинило військо Петро']);
+  });
+
+  it('tells one raid in one line, and different raids apart', () => {
+    const taken = [entry(T0, 'x', STOLEN, LOG, 3, T0 + 5), entry(T0, 'x', STOLEN, STONE, 2, T0 + 7)];
+    expect(told(...taken)).toEqual(['Петро вкрав колоди 3 і каміння 2']);
+    expect(told(entry(T0, 'x', DRIVEN, STONE, 1, T0 + 9), ...taken)).toEqual(['Петро вкрав колоди 3 і каміння 2, а потім його зупинило військо']);
+    const stories = storiesOf([...taken, entry(T0, 'y', DRIVEN, LOG, 1, T0 + 8), entry(T0 + 1000, 'x', DRIVEN, LOG, 1, T0 + 2000)]);
+    expect(stories.map((s) => [s.who, s.what, s.taken.length])).toEqual([['x', DRIVEN, 0], ['y', DRIVEN, 0], ['x', STOLEN, 2]]);
   });
 
   it('entries lie in the order the raids began, one for each kind of thing', () => {

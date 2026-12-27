@@ -38,11 +38,46 @@ export function readEntry(id: string, raw: unknown): LogEntry | null {
   return { id, what: v.d, who: v.u, kind: v.k, n: typeof v.n === 'number' ? v.n : 1, t: v.t };
 }
 
-/** What an entry says, `who` and `thing` (the kind of thing, as what was stolen) put in by whoever shows it. */
-export function entryText(e: Pick<LogEntry, 'what' | 'n'>, who: string, thing: string): string {
-  if (e.what === STOLEN) return `${who} вкрав ${thing} ${e.n}`;
-  if (e.what === DRIVEN) return `${who} намагався вкрасти ${thing}, але його зупинило військо`;
-  return `Ви намагалися вкрасти ${thing}, але вас зупинило військо ${who}`;
+/** One raid as the log tells it: all that was taken in it, and whether an army ended it. */
+export interface Story {
+  /** The other player. */
+  who: string;
+  /** How it ended: STOLEN while no army stopped it. */
+  what: Happening;
+  /** What was stolen, by kind, in the order it was first taken. */
+  taken: { kind: number; n: number }[];
+  /** The kind of thing the army kept from the thieves, or what was taken first. */
+  kind: number;
+  /** When something last happened in it (server milliseconds). */
+  t: number;
+}
+
+/** The entries put together by raid (their names begin with when it began), the newest first. */
+export function storiesOf(entries: readonly LogEntry[]): Story[] {
+  const out = new Map<string, Story>();
+  for (const e of [...entries].sort((a, b) => a.t - b.t)) {
+    const chased = e.what === CHASED;
+    const key = `${e.id.split('-', 1)[0]}/${chased}/${e.who}`;
+    let story = out.get(key);
+    if (!story) out.set(key, (story = { who: e.who, what: e.what, taken: [], kind: e.kind, t: e.t }));
+    story.t = e.t;
+    if (e.what === STOLEN) story.taken.push({ kind: e.kind, n: e.n });
+    else {
+      story.what = e.what;
+      story.kind = e.kind;
+    }
+  }
+  return [...out.values()].sort((a, b) => b.t - a.t);
+}
+
+/** What a story says, before and after the other player's name; `thing` names a kind of thing, as what was stolen. */
+export function storyText(s: Pick<Story, 'what' | 'taken' | 'kind'>, thing: (kind: number) => string): [string, string] {
+  if (s.what === CHASED) return [`Ви намагалися вкрасти ${thing(s.kind)}, але вас зупинило військо `, ''];
+  if (!s.taken.length) return ['', ` намагався вкрасти ${thing(s.kind)}, але його зупинило військо. Нічого не вкрав`];
+  // The number stays on the line of its thing.
+  const things = s.taken.map(({ kind, n }) => `${thing(kind)}\u00a0${n}`);
+  const all = things.length > 1 ? `${things.slice(0, -1).join(', ')} і ${things.at(-1)}` : things[0];
+  return ['', ` вкрав ${all}${s.what === DRIVEN ? ', а потім його зупинило військо' : ''}`];
 }
 
 // The log also says what the country lacks to feed its people. That is not
