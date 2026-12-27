@@ -3706,6 +3706,87 @@ button.plan-period:focus-visible {
   height: 16px;
 }
 
+/* The country's chains, in their window: a picture a thing, how much there is under it, and red for what holds the rest up. */
+.chains-body {
+  display: grid;
+  gap: 12px;
+}
+
+.chains {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.chain-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--ui-chip);
+}
+
+.chain-line .chain-arrow {
+  position: static;
+  width: 14px;
+  height: 14px;
+  margin-bottom: 20px;
+}
+
+.chain-thing {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  min-width: 44px;
+  padding: 4px;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: none;
+  color: var(--ui-text);
+  font: 800 13px/1 'Nunito', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.chain-thing[aria-pressed='true'] {
+  border-color: var(--ui-muted);
+}
+
+.chain-thing.narrow {
+  border-color: #d5393e;
+  color: #d5393e;
+}
+
+.chain-thing.narrow[aria-pressed='true'] {
+  background: rgba(213, 57, 62, 0.14);
+}
+
+.chain-thing:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 1px;
+}
+
+.chain-bar {
+  width: 32px;
+  height: 4px;
+  background: linear-gradient(to right, currentColor calc(var(--fill) * 100%), var(--ui-border) 0);
+}
+
+.chain-why {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.chain-why.quiet {
+  color: var(--ui-muted);
+}
+
+.chain-why.narrow {
+  color: #d5393e;
+}
+
 .chain-name {
   color: var(--ui-muted);
   font-size: 11px;

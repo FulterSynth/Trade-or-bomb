@@ -110,7 +110,7 @@ import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './s
 import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
 import { owed, owing, type TownDeal } from './trade';
-import { type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Shop, type Task as ShopTask } from './market';
+import { type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
 import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
@@ -828,8 +828,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const hired: Hired = new Map();
   const muster: Muster = { thieves: 0, since: null };
   const idling: Idle = new Map();
+  const resting: Resting = new Set();
   let shopTasks: ReadonlyMap<number, ShopTask> | null = null;
   let fedFor = Infinity;
+  /** Logs builders leave to the ovens, as Town.fuelKept. */
+  let fuelKept = 0;
   let bossNextAt = 0;
   const dayNow = (now: number) => dayAt(away.plans?.col ?? 0, start + now);
   const count = (anchor: number, kind: number, now: number, n = 1) => {
@@ -1706,9 +1709,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       feed,
       sow,
       shops,
+      resting,
     });
     shopTasks = market.tasks;
     fedFor = market.fed;
+    fuelKept = shops.some((s) => s.led) ? market.fuelKept : 0;
     goals.clear();
     for (const s of shops) {
       if (!s.led) continue;
@@ -1807,7 +1812,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const shops = layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, doomed))
       .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: wantStaff.get(b.anchor) ?? 0, boss: bossy.includes(b.anchor) }));
-    const crew = crewOf(wantJobs, shops, shopTasks, hired, now, steward ? choresNow() : null, marksNow(), idling, fedFor);
+    const crew = crewOf(wantJobs, shops, shopTasks, hired, now, steward ? choresNow() : null, marksNow(), idling, fedFor, first);
     report.movedToFood = Math.max(report.movedToFood, crew.moved);
     if (steward) {
       report.stewardActive = true;
@@ -2104,6 +2109,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       const waitingCell = site.cells.find((c) => stock.waiting(c) && !busySiteNeed.has(c));
       if (waitingCell !== undefined) {
         const want = stock.want[waitingCell];
+        if ((want === WOOD || isWood(want)) && fuelKept && stock.freeCount(WOOD) <= fuelKept) continue;
         const [wx, wy] = middle(waitingCell);
         const source = stock.freeNear(wx, wy, want);
         if (source < 0) continue;

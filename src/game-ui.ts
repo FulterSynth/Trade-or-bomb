@@ -41,6 +41,7 @@ import {
   WORKERS,
 } from './people';
 import type { OfflineReport } from './offline';
+import { type Step, stepSays } from './chains';
 import { type Ask, type Asker, type Good, isGlut, signOf, SPARE, type Trouble } from './market';
 import type { Order } from './orders';
 import { BUILD_HOMES, BUILD_RAZE, BUILD_ROADS, BUILD_WORKS, CARRY_FOOD, CARRY_GOODS, CARRY_TRADE, type FirstJob, WORK_FOOD, WORK_STONE, WORK_WOOD } from './priorities';
@@ -1385,6 +1386,7 @@ export class GameUi {
       const count = ticks % 4 === 0;
       if (count) {
         this.showPopulation();
+        this.showChains();
         if (!this.moodModal.hidden) this.showMood();
       }
       // Towns in ruins fall apart further as time goes by (and their last people's bodies go): drawn again then.
@@ -1414,6 +1416,19 @@ export class GameUi {
       this.showLog();
     });
     byId('log-close').addEventListener('click', () => this.closeModal(this.logModal));
+    this.chainsOpen.addEventListener('click', () => {
+      this.setZoneMode(0);
+      this.openModal(this.chainsModal);
+      this.showChains();
+    });
+    byId('chains-close').addEventListener('click', () => this.closeModal(this.chainsModal));
+    byId('chains-body').addEventListener('click', (event) => {
+      const kind = Number((event.target as Element).closest<HTMLElement>('[data-chain]')?.dataset.chain ?? 0);
+      if (!kind) return;
+      this.chainPicked = kind === this.chainPicked ? 0 : kind;
+      this.showChains();
+      byId('chains-body').querySelector<HTMLElement>(`[data-chain="${kind}"]`)?.focus({ preventScroll: true });
+    });
     this.guideOpen.addEventListener('click', () => {
       this.setZoneMode(0);
       this.openModal(this.guideModal);
@@ -1423,7 +1438,7 @@ export class GameUi {
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
     byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
     this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
-    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.guideModal]) {
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.chainsModal, this.guideModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal === this.hallModal) this.closeHall();
@@ -1457,7 +1472,7 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.guideModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.chainsModal.hidden || !this.guideModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
@@ -1902,6 +1917,35 @@ export class GameUi {
     return LACKS.flatMap((what) => (lacks[what] > 0 ? [{ what, n: lacks[what], since: this.lackTimes[what]!.since }] : []));
   }
 
+  /** The kind of thing tapped among the chains (0: none). */
+  private chainPicked = 0;
+  private readonly chainsModal = byId('chains-window');
+  private readonly chainsOpen = byId<HTMLButtonElement>('chains-open');
+
+  /** The country's chains of production in a window of their own (see chains.ts), opened by the button under the log's: what holds each up is red, and a tap on a thing says why. */
+  private showChains(): void {
+    const hall = this.game.myHall;
+    this.chainsOpen.hidden = !hall;
+    if (this.chainsModal.hidden) return;
+    const box = byId('chains-body');
+    const chains = (hall && this.sim.peek(hall.key)?.chains) ?? [];
+    const icon = (kind: number) => ITEM_LOOKS[kind === WOOD ? LOG : kind === ANY_STONE ? STONE : kind];
+    const step = (s: Step, first: boolean) => {
+      const fill = s.need ? Math.min(1, s.have / s.need) : 1;
+      const says = `${ITEM_TITLES[s.kind]}: ${stepSays(s)}`;
+      return (
+        `${first ? '' : CHAIN_ARROW}<button type="button" class="chain-thing${s.narrow ? ' narrow' : ''}" data-chain="${s.kind}" aria-pressed="${s.kind === this.chainPicked}" aria-label="${says}" style="--job:${icon(s.kind).color};--fill:${fill.toFixed(2)}">` +
+        `<span class="job-icon" aria-hidden="true">${icon(s.kind).icon}</span><span class="chain-bar" aria-hidden="true"></span><b>${s.have}</b></button>`
+      );
+    };
+    const picked = chains.flat().find((s) => s.kind === this.chainPicked);
+    fillHtml(
+      box,
+      `<div class="chains">${chains.map((chain) => `<div class="chain-line">${chain.map((s, k) => step(s, !k)).join('')}</div>`).join('')}</div>` +
+        (picked ? `<p class="chain-why${picked.narrow ? ' narrow' : ''}" role="status"><b>${ITEM_TITLES[picked.kind]}:</b> ${stepSays(picked)}</p>` : `<p class="chain-why quiet">${chains.length ? 'Червоне тримає решту. Натисніть на значок, щоб побачити чому.' : 'Зачекайте, рахуємо запаси.'}</p>`),
+    );
+  }
+
   /** The button of the log, on the right while the player has a country, with how many things are new; its window has what the country lacks on top, then what happened by day, the newest first. */
   private showLog(): void {
     const now = this.game.now();
@@ -2231,6 +2275,7 @@ export class GameUi {
     else if (!this.hallModal.hidden) this.closeHall();
     else if (!this.moodModal.hidden) this.closeModal(this.moodModal);
     else if (!this.logModal.hidden) this.closeModal(this.logModal);
+    else if (!this.chainsModal.hidden) this.closeModal(this.chainsModal);
     else if (!this.guideModal.hidden) this.closeGuide();
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
     else if (!this.sheet.hidden && !this.founding) this.closeSheet();
@@ -6444,6 +6489,7 @@ export class GameUi {
       this.closeModal(this.wipeModal);
       this.closeModal(this.moodModal);
       this.closeModal(this.logModal);
+      this.closeModal(this.chainsModal);
       this.closeGuide();
       this.closeHall();
     }
@@ -6502,10 +6548,12 @@ export class GameUi {
     this.foodButton.hidden = mine === null || !this.hungerOn(mine);
     this.showPopulation();
     this.dock.hidden = mine === null;
+    this.showChains();
     if (mine === null) {
       this.closeModal(this.buildModal);
       this.closeModal(this.moodModal);
       this.closeModal(this.logModal);
+      this.closeModal(this.chainsModal);
       this.setZoneMode(0);
     }
     if (this.hallShown) {

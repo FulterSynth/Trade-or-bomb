@@ -90,6 +90,10 @@
         <b hidden></b>
       </button>
     </aside>
+    <button type="button" class="log-open" id="chains-open" title="Виробництво" aria-haspopup="dialog" hidden>
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h6v6H3zM15 9h6v6h-6zM9 12h6M12.8 9.8L15 12l-2.2 2.2" /></svg>
+      <span>Виробництво</span>
+    </button>
     <button type="button" class="log-open" id="guide-open" title="Гайд" aria-haspopup="dialog" hidden>
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.8C10.2 5.5 7.6 5 4 5v13c3.6 0 6.2 0.5 8 1.8 1.8-1.300 4.4-1.8 8-1.8V5c-3.6 0-6.2 0.5-8 1.8zM12 6.8v13" /></svg>
       <span>Гайд</span>
@@ -430,6 +434,20 @@
           </button>
         </header>
         <ol class="log-list" id="log-list"></ol>
+      </section>
+    </div>
+
+    <div class="modal" id="chains-window" hidden>
+      <section class="hall-card" role="dialog" aria-modal="true" aria-labelledby="chains-title">
+        <header class="build-head">
+          <h2 class="sheet-title" id="chains-title">Виробництво</h2>
+          <button type="button" class="icon-button" id="chains-close" aria-label="Закрити">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="chains-body" id="chains-body"></div>
       </section>
     </div>
 

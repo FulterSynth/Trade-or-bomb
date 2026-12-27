@@ -93,11 +93,12 @@ import {
   eats,
   isMeatAnimal,
 } from './animals';
-import { type Chores, choresOf, type Crew, crewOf, FAMINE, type FoodLacks, type Hired, type Idle, type Market, marketOf, type Shop, type Trouble, troubleOf } from './market';
+import { type Chain, chainsOf } from './chains';
+import { type Chores, choresOf, type Crew, crewOf, FAMINE, type FoodLacks, type Hired, type Idle, type Market, marketOf, type Resting, type Shop, type Trouble, troubleOf } from './market';
 import { type Estate, lacksOf, type Order, ordersOf } from './orders';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
-import { COAL, WOOD, accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
+import { isWood, COAL, WOOD, accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
   bear,
@@ -1108,6 +1109,7 @@ export class Town {
   private chores: Chores | null = null;
   private readonly hired: Hired = new Map();
   private readonly idling: Idle = new Map();
+  private readonly resting: Resting = new Set();
   private readonly bosses = new Map<number, number>();
   /** The wild herds within the hall's reach (by cell of it), worked out for the land of `wildVersion`. */
   private wildHerds: { herd: Herd; g: number }[] = [];
@@ -4277,6 +4279,7 @@ export class Town {
       feed,
       sow: this.potatoesKept(),
       shops,
+      resting: this.resting,
     });
     this.goals.clear();
     for (const s of shops) {
@@ -4433,7 +4436,7 @@ export class Town {
       this.idling.clear();
       return null;
     }
-    return crewOf(jobs, posts, this.market?.tasks ?? null, this.hired, this.clock, chores, this.marksNow(), this.idling, this.market?.fed);
+    return crewOf(jobs, posts, this.market?.tasks ?? null, this.hired, this.clock, chores, this.marksNow(), this.idling, this.market?.fed, this.first);
   }
 
   /** Says who the bosses are: the oldest worker of each building with one (people are kept in the order they were born). */
@@ -4457,6 +4460,12 @@ export class Town {
   /** Demand and supply in the country, for its player's windows (null where they are not reckoned), and what each building is to do. */
   get marketNow(): Market | null {
     return this.market;
+  }
+
+  /** The country's chains of production, for its player's window (null while they are not reckoned). */
+  get chains(): Chain[] | null {
+    if (!this.owner || !this.market) return null;
+    return chainsOf(this.market, this.marketShops, (anchor) => this.crew?.wants.get(anchor) ?? this.data.staff?.get(anchor) ?? (this.building(anchor)?.worked ? 1 : 0), this.lacks);
   }
 
   /** The beds, the ovens and the fuel missing to feed everyone, for the player's log (null while that is not reckoned). */
@@ -7833,6 +7842,11 @@ export class Town {
     return this.people.filter((q) => q !== but && q.farm === b.anchor && q.job === WORKERS && q.aim === 'feed').length;
   }
 
+  /** Logs builders leave to the ovens, where somebody leads. */
+  private get fuelKept(): number {
+    return this.crew?.led.size ? (this.market?.fuelKept ?? 0) : 0;
+  }
+
   /** Sheaves mills leave for the animals of farms that somebody leads: what their feeders are short of and there is no straw for. In a famine people come first. */
   private fodderKept(): number {
     if (!this.crew?.led.size || (this.market?.fed ?? 0) < FAMINE) return 0;
@@ -8209,6 +8223,7 @@ export class Town {
       const kind = this.stock.want[cell];
       if (!kind || tried.has(kind) || !this.stock.waiting(cell) || this.blockFn(cell) > 0 || this.skipping(cell)) continue;
       tried.add(kind);
+      if ((kind === WOOD || isWood(kind)) && this.fuelKept && this.stock.freeCount(WOOD) <= this.fuelKept) continue;
       const from = this.stock.freeNear(p.x, p.y, kind, (i) => this.skipping(i));
       if (from < 0 || !this.claimFor(p, from, kind)) continue;
       // Held for what lies there (for WOOD a log of whichever wood is nearest).
