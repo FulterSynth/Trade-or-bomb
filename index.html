@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
     <title>Trade or Bomb</title>
-    <meta name="game-version" content="808eba52d298" />
+    <meta name="game-version" content="1655cc0d5043" />
     <meta name="description" content="Онлайн-стратегія на одній великій мапі Землі." />
     <meta name="theme-color" content="#74c3d5" />
     <link
@@ -14,8 +14,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-qCYT2Dc_.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-8sBn9h40.css">
+    <script type="module" crossorigin src="./assets/index-ByKraKEy.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-D8329ng2.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -93,6 +93,10 @@
         <b hidden></b>
       </button>
     </aside>
+    <button type="button" class="log-open" id="chains-open" title="Виробництво" aria-haspopup="dialog" hidden>
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h6v6H3zM15 9h6v6h-6zM9 12h6M12.8 9.8L15 12l-2.2 2.2" /></svg>
+      <span>Виробництво</span>
+    </button>
     <button type="button" class="log-open" id="guide-open" title="Гайд" aria-haspopup="dialog" hidden>
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.8C10.2 5.5 7.6 5 4 5v13c3.6 0 6.2 0.5 8 1.8 1.8-1.300 4.4-1.8 8-1.8V5c-3.6 0-6.2 0.5-8 1.8zM12 6.8v13" /></svg>
       <span>Гайд</span>
@@ -433,6 +437,20 @@
           </button>
         </header>
         <ol class="log-list" id="log-list"></ol>
+      </section>
+    </div>
+
+    <div class="modal" id="chains-window" hidden>
+      <section class="hall-card" role="dialog" aria-modal="true" aria-labelledby="chains-title">
+        <header class="build-head">
+          <h2 class="sheet-title" id="chains-title">Виробництво</h2>
+          <button type="button" class="icon-button" id="chains-close" aria-label="Закрити">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="chains-body" id="chains-body"></div>
       </section>
     </div>
 
