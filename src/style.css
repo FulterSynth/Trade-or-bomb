@@ -4213,6 +4213,27 @@ button.plan-period:focus-visible {
   gap: 8px;
 }
 
+/* A gift: what there is to give, how much of it, and what is on its way already. */
+.gift-body {
+  display: grid;
+  gap: 14px;
+}
+
+.gift-body .trade-kinds {
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+}
+
+.gift-body .trade-pick {
+  justify-items: center;
+  align-content: center;
+  gap: 3px;
+  min-height: 60px;
+  background: var(--ui-chip);
+  color: var(--ui-text);
+  font: 800 13px/1 'Nunito', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
 /* The guide: pictures of the map with a line under each. */
 .guide-card {
   width: min(960px, 100%);

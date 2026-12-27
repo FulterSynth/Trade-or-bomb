@@ -16,6 +16,15 @@ import { KINDS } from './items';
 // (`t`), the seller's side how many deals were agreed (`a`) and how much of
 // the payment it put away (`r`).
 
+//
+// A gift is kept as a deal too, one with nothing given back: its giver is the
+// buyer, their carriers bring it as the payment, and the other side says yes
+// by itself. A finished gift stays a while, for the log of both to tell of it.
+
+/** What a gift has for the offer taken up (no offer is called so). */
+export const GIFT = '*gift';
+/** How long the log tells of a gift once all of it was brought. */
+export const GIFT_SHOWN = 3 * 24 * 3600 * 1000;
 /** Offers a trade warehouse has room for. */
 export const MAX_OFFERS = 4;
 /** The most of a thing in one deal, and the most deals an offer is for. */
@@ -96,7 +105,8 @@ export function readDeal(id: string, seller: string, raw: unknown, storeOf: (key
     store: storeOf(v.s),
     offer: v.o,
     gk: v.gk as number,
-    gn: v.gn,
+    // The database keeps one at the least.
+    gn: v.o === GIFT ? 0 : v.gn,
     wk: v.wk as number,
     wn: v.wn,
     n: v.n,
@@ -108,6 +118,9 @@ export function readDeal(id: string, seller: string, raw: unknown, storeOf: (key
     last: Math.max(at, typeof v.l === 'number' ? v.l : 0),
   };
 }
+
+/** Whether a deal is a gift: `wk` is what is given, `p` how much of it was brought. */
+export const isGift = (d: Pick<Deal, 'offer'>): boolean => d.offer === GIFT;
 
 /** How the two sides stand, whoever counts it. */
 type Terms = Pick<Deal, 'gn' | 'wn' | 'p' | 't'> & { a: number | null };
@@ -166,6 +179,7 @@ export interface SellerStep {
  */
 export function sellerStep(d: Deal, offer: Offer | undefined, goods: number, now: number, gone: boolean): SellerStep | null {
   const step: SellerStep = { take: 0, back: 0, pay: Math.max(0, d.p - d.r), left: 0, a: d.a ?? 0, end: false };
+  if (isGift(d)) return giftStep(d, step, now, gone);
   if (d.a === null) {
     if (gone || !d.n) return { ...step, end: true };
     const same = offer && offer.gk === d.gk && offer.gn === d.gn && offer.wk === d.wk && offer.wn === d.wn;
@@ -184,6 +198,16 @@ export function sellerStep(d: Deal, offer: Offer | undefined, goods: number, now
   }
   // Nothing came of it: it stays a little while, so that its buyer can see that.
   if (d.p === a * d.wn && d.t === a * d.gn) step.end = a > 0 || d.n === 0 || idle > REFUSED_STAYS;
+  return step.a === d.a && !step.pay && !step.end ? null : step;
+}
+
+/** The same for a gift: taken with thanks, put away as it comes, and kept for the log when there is no more to come. */
+function giftStep(d: Deal, step: SellerStep, now: number, gone: boolean): SellerStep | null {
+  if (d.a === null) return gone || !d.n ? { ...step, end: true } : { ...step, a: d.n };
+  const idle = now - d.last;
+  // Called off, or nobody brings it any more: what was brought is all of it.
+  step.a = Math.max(d.p, Math.min(d.a, gone || idle > DEAL_WAITS ? 0 : d.n));
+  step.end = d.p === step.a && (!step.a || idle > GIFT_SHOWN);
   return step.a === d.a && !step.pay && !step.end ? null : step;
 }
 

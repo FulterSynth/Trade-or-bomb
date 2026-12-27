@@ -779,7 +779,7 @@ export const TOPICS: readonly Topic[] = [
   },
   {
     id: 'trade',
-    title: 'Торгівля',
+    title: 'Торгівля й подарунки',
     cover: trading,
     steps: [
       {
@@ -805,6 +805,20 @@ export const TOPICS: readonly Topic[] = [
           ]);
         }),
         text: 'Щоб купити, натисніть на чужу дошку. Ваші транспортувальники віднесуть оплату й заберуть товар.',
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          p.road(box(0, 2, 6, 1));
+          p.hall(4.4, 0.2, false, RED, PINK);
+          p.people([
+            { x: 1.2, y: 2.35, job: TRANSPORT, load: BREAD },
+            { x: 2.4, y: 2.65, job: TRANSPORT, load: BREAD },
+            { x: 3.6, y: 2.35, job: TRANSPORT, load: LOG },
+          ]);
+        }),
+        text: 'Ресурси можна просто подарувати: натисніть на чужу ратушу чи склад. Віднесуть ваші транспортувальники.',
+        press: [say('Чужа ратуша'), say('Подарувати')],
       },
     ],
   },

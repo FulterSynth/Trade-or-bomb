@@ -204,6 +204,11 @@ check('B wants fewer, never more again', (await write(b, part({ n: 2 }))).status
 check('B cannot make away with a deal A keeps goods for', (await write(b, { 'deals/27_11/d1': null })).status !== 200);
 check('A closes it', (await write(a, { 'deals/27_11/d1': null })).status === 200);
 check('B clears one A could not agree to', (await write(b, dealOfB({}, 'd3'))).status === 200 && (await write(a, part({ a: 0 }, 'd3'))).status === 200 && (await write(b, { 'deals/27_11/d3': null })).status === 200);
+// A gift: a deal for nothing back, by the name no offer has; what is given is counted as the payment.
+const gift = (over = {}) => ({ 'deals/27_11/g1': { u: b.uid, h: '28_11', s: '1', o: '*gift', gk: 8, gn: 1, wk: 8, wn: 1, n: 5, at: { '.sv': 'timestamp' }, ...over } });
+check('B gives things to A', (await write(b, gift())).status === 200);
+check('A takes them, B brings them, no more than were given', (await write(a, part({ a: 5 }, 'g1'))).status === 200 && (await write(b, part({ p: 5, l: { '.sv': 'timestamp' } }, 'g1'))).status === 200 && (await write(b, part({ p: 6 }, 'g1'))).status !== 200);
+check('A puts them away and closes it', (await write(a, part({ r: 5 }, 'g1'))).status === 200 && (await write(a, { 'deals/27_11/g1': null })).status === 200);
 check('A makes the warehouse an ordinary one again', (await write(a, { [`trade/${a.uid}/27_11/2`]: null })).status === 200);
 const zonesOfA = (text) => ({ [`zones/${a.uid}/27_11`]: text });
 const square = (head, fill = '0') => head + fill.repeat(ZONE_CELLS - head.length);

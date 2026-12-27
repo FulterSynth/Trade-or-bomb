@@ -80,6 +80,14 @@ export function storyText(s: Pick<Story, 'what' | 'taken' | 'kind'>, thing: (kin
   return ['', ` вкрав ${all}${s.what === DRIVEN ? ', а потім його зупинило військо' : ''}`];
 }
 
+/** What the log says of a gift of `n` things (`thing` names them, as what is given), `p` of them brought by now, before and after the other player's name; `given`: by the player, not to them. */
+export function giftText(given: boolean, thing: string, n: number, p: number): [string, string] {
+  const done = p >= n;
+  const things = `${thing}\u00a0${n}`;
+  const so = done ? '' : `, принесено ${p}`;
+  return given ? [`Ви ${done ? 'подарували' : 'даруєте'} ${things} для `, so] : ['', ` ${done ? 'подарував' : 'дарує'} вам ${things}${so}`];
+}
+
 // The log also says what the country lacks to feed its people. That is not
 // kept in the database: it is reckoned from the country as it is (see
 // foodLacks in market.ts), stands on top while it is so, and goes once there
