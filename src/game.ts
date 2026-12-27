@@ -14,7 +14,7 @@ import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, en
 import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, MAX_CUT, OLD_MAX_CUT, planted, THIRDS } from './grove';
 import { decodeHerds, decodePlans, encodeHerds, encodePlan, type Herds, type PenPlan } from './animals';
 import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
-import { type Deal, DEALS_MOST, decodeOffers, encodeOffers, type Offer, readDeal, type SellerStep } from './trade';
+import { type Deal, DEALS_MOST, decodeOffers, encodeOffers, GIFT, type Offer, readDeal, type SellerStep } from './trade';
 import { decodeFirst, encodeFirst, type First, FIRST_PLACE } from './priorities';
 import { decodePlansOf, decodeTally, encodePlanOf, encodeTally, type Plan, type Tally } from './plans';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
@@ -746,6 +746,11 @@ export class Game {
     if (!user || !mine || !this.tradeReady) throw new Error('Trade is not available');
     const { id, gk, gn, wk, wn } = offer;
     await push(ref(db, `deals/${seller.key}`), { u: user.uid, h: mine.key, s: storeKey(store), o: id, gk, gn, wk, wn, n, at: serverTimestamp() });
+  }
+
+  /** The player gives another country `n` things of `kind`: their carriers are to bring those to its warehouse `store`. */
+  async give(to: Hall, store: number, kind: number, n: number): Promise<void> {
+    await this.buy(to, store, { id: GIFT, gk: kind, gn: 1, wk: kind, wn: 1, left: n }, n);
   }
 
   /** The buyer wants no more of a deal than what they have begun to pay for; one that came to nothing goes from their list. */

@@ -18,7 +18,7 @@ import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, Logistic
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
-import { type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
+import { giftText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
 import { ARMY, BAKE_BREAD, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
   allJobCounts,
@@ -46,7 +46,7 @@ import { type Ask, type Asker, type Good, isGlut, signOf, SPARE, type Trouble } 
 import type { Order } from './orders';
 import { BUILD_HOMES, BUILD_RAZE, BUILD_ROADS, BUILD_WORKS, CARRY_FOOD, CARRY_GOODS, CARRY_TRADE, type FirstJob, WORK_FOOD, WORK_STONE, WORK_WOOD } from './priorities';
 import { ALONE, chainOf, leaderSets, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf, sparedFrom } from './plans';
-import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, sellerStep, settled, type TownDeal, tradeWay } from './trade';
+import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, GIFT_SHOWN, isGift, owing, sellerStep, settled, type TownDeal, tradeWay } from './trade';
 import { runOfflineAsync } from './offline-runner';
 import { paintAnimal } from './animal-art';
 import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, eats, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
@@ -1387,6 +1387,7 @@ export class GameUi {
       if (count) {
         this.showPopulation();
         this.showChains();
+        this.showGift();
         if (!this.moodModal.hidden) this.showMood();
       }
       // Towns in ruins fall apart further as time goes by (and their last people's bodies go): drawn again then.
@@ -1421,6 +1422,16 @@ export class GameUi {
       this.openModal(this.chainsModal);
       this.showChains();
     });
+    byId('gift-close').addEventListener('click', () => this.closeModal(this.giftModal));
+    byId('gift-body').addEventListener('click', (event) => {
+      const act = (event.target as Element).closest<HTMLElement>('[data-act]')?.dataset.act;
+      if (act) this.giftAction(act);
+    });
+    byId('gift-body').addEventListener('input', (event) => this.giftSlide(event.target as HTMLInputElement));
+    byId('gift-body').addEventListener('change', () => {
+      this.slideUntil = 0;
+      this.showGift();
+    });
     byId('chains-close').addEventListener('click', () => this.closeModal(this.chainsModal));
     byId('chains-body').addEventListener('click', (event) => {
       const kind = Number((event.target as Element).closest<HTMLElement>('[data-chain]')?.dataset.chain ?? 0);
@@ -1438,7 +1449,7 @@ export class GameUi {
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
     byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
     this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
-    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.chainsModal, this.guideModal]) {
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.chainsModal, this.giftModal, this.guideModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal === this.hallModal) this.closeHall();
@@ -1472,7 +1483,7 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.chainsModal.hidden || !this.guideModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.chainsModal.hidden || !this.giftModal.hidden || !this.guideModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
@@ -1556,7 +1567,7 @@ export class GameUi {
   cellActions(cell: Cell): CellAction[] {
     if (this.choosing || this.cutscene || this.game.status !== 'ready' || this.zoneMode) return [];
     const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
-    if (hall && this.game.countryOf(hall)) return [{ label: 'Ратуша', primary: true, run: () => this.openHall(hall) }];
+    if (hall && this.game.countryOf(hall)) return [{ label: 'Ратуша', primary: true, run: () => this.openHall(hall) }, ...(this.canGive(hall) ? [{ label: 'Подарувати', run: () => this.openGift(hall) }] : [])];
     const actions: CellAction[] = [];
     const place = this.placeAt(cell);
     if (place) {
@@ -1953,12 +1964,13 @@ export class GameUi {
     this.logBox.hidden = !this.game.myHall;
     const open = !this.logModal.hidden;
     const lacks = this.lacksNow(now);
-    const newest = Math.max(0, ...list.map((e) => e.t), ...lacks.map((l) => l.since));
+    const gifts = this.giftsNow(now);
+    const newest = Math.max(0, ...list.map((e) => e.t), ...gifts.map(({ d }) => d.at), ...lacks.map((l) => l.since));
     if (open && newest > this.logSeen) {
       this.logSeen = newest;
       keep('log-seen', String(this.logSeen));
     }
-    const fresh = list.filter((e) => e.t > this.logSeen).length + lacks.filter((l) => l.since > this.logSeen).length;
+    const fresh = list.filter((e) => e.t > this.logSeen).length + gifts.filter(({ d, mine }) => !mine && d.at > this.logSeen).length + lacks.filter((l) => l.since > this.logSeen).length;
     const badge = this.logOpen.querySelector<HTMLElement>('b')!;
     badge.hidden = !fresh;
     badge.textContent = String(fresh);
@@ -1975,6 +1987,7 @@ export class GameUi {
     const happened = list.map((s) => {
       const country = this.game.countries.get(s.who);
       return {
+        t: s.t,
         day: dayName(s.t, now),
         bad: s.taken.length > 0,
         icon: ITEM_LOOKS[s.taken[0]?.kind ?? s.kind] ?? ITEM_LOOKS[LOG],
@@ -1985,7 +1998,21 @@ export class GameUi {
         time: new Date(s.t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
       };
     });
-    const lines = [...lacking, ...happened];
+    const given = gifts.map(({ d, mine }) => {
+      const hall = this.game.halls.get(mine ? d.seller : d.hall);
+      const country = hall && this.game.countryOf(hall);
+      return {
+        t: d.at,
+        day: dayName(d.at, now),
+        bad: false,
+        icon: ITEM_LOOKS[d.wk] ?? ITEM_LOOKS[LOG],
+        text: giftText(mine, ITEM_ACC[d.wk] ?? 'щось', d.a ?? 0, d.p),
+        name: country?.nick ?? (mine ? 'когось' : 'Хтось'),
+        hall: country && hall ? hall.key : '',
+        time: new Date(d.at).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
+      };
+    });
+    const lines = [...lacking, ...[...happened, ...given].sort((a, b) => b.t - a.t)];
     const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.name, l.hall, l.time]));
     if (this.logList.dataset.key === key) return;
     this.logList.dataset.key = key;
@@ -2147,6 +2174,10 @@ export class GameUi {
       for (const d of list.values()) {
         if (d.uid !== me) continue;
         const seller = game.halls.get(d.seller);
+        if (isGift(d)) {
+          this.giftTold(d, seller, now);
+          continue;
+        }
         const done = settled(d) || !seller;
         if (!done || this.dealsTold.has(d.id)) continue;
         this.dealsTold.add(d.id);
@@ -2172,6 +2203,7 @@ export class GameUi {
         if (step.take && hall.uid === me && buyer) {
           this.toast(`«${game.countryOf(buyer)?.name ?? ''}» купує у вас: ${itemsText(d.gk, step.take)} за ${itemsText(d.wk, step.a * d.wn)}.`, false, 6000);
         }
+        if (isGift(d) && d.a === null && step.a && hall.uid === me && buyer) this.toast(`«${game.countryOf(buyer)?.name ?? ''}» дарує вам: ${itemsText(d.wk, step.a)}.`, false, 6000);
         this.dealBusy = true;
         game
           .settleDeal(hall, d, step, paid, step.take || back || paid ? town.itemsNow() : null)
@@ -2276,6 +2308,7 @@ export class GameUi {
     else if (!this.moodModal.hidden) this.closeModal(this.moodModal);
     else if (!this.logModal.hidden) this.closeModal(this.logModal);
     else if (!this.chainsModal.hidden) this.closeModal(this.chainsModal);
+    else if (!this.giftModal.hidden) this.closeModal(this.giftModal);
     else if (!this.guideModal.hidden) this.closeGuide();
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
     else if (!this.sheet.hidden && !this.founding) this.closeSheet();
@@ -5227,7 +5260,7 @@ export class GameUi {
           ],
         ),
       );
-    else rows.push(...this.buttonRows(splitButton, []));
+    else rows.push(...this.buttonRows([...(this.canGive(hall) ? [actButton('gift', 'Подарувати')] : []), ...splitButton], []));
     this.setPlaceBody('place-body farm', rows.join(''), (body) => {
       for (const button of body.querySelectorAll<HTMLButtonElement>('[data-act]')) {
         button.addEventListener('click', () => this.storeAction(hall, id, button.dataset.act ?? ''));
@@ -5311,7 +5344,7 @@ export class GameUi {
     } else if (offers.length < MAX_OFFERS) rows.push('<button type="button" class="button secondary place-action" data-act="offer-new">Додати обмін</button>');
     // What is on its way: agreed already, and waiting for the buyers' carriers.
     for (const d of this.game.deals.get(hall.key)?.values() ?? []) {
-      if (d.store !== id || !d.a) continue;
+      if (d.store !== id || !d.a || isGift(d)) continue;
       const by = this.game.halls.get(d.hall);
       rows.push(this.dealRow(d, by ? (this.game.countryOf(by)?.name ?? '') : '', false));
     }
@@ -5349,8 +5382,149 @@ export class GameUi {
     }
     if (me && offers.length && !way?.stands.length) rows.push('<div class="trade-empty">Ваші люди сюди не дійдуть: задалеко, або шлях перегороджує вода чи гори.</div>');
     else if (me && offers.length && !(this.sim.peek(me.key)?.carriers ?? 0)) rows.push('<div class="trade-empty">Купують транспортувальники, а їх у вас немає: дайте людям роботу «Транспортування» в ратуші.</div>');
-    for (const d of this.game.deals.get(hall.key)?.values() ?? []) if (d.uid === this.game.user?.uid && d.store === id && d.a !== 0 && d.n && !settled(d)) rows.push(this.dealRow(d, '', true));
+    for (const d of this.game.deals.get(hall.key)?.values() ?? []) if (d.uid === this.game.user?.uid && d.store === id && !isGift(d) && d.a !== 0 && d.n && !settled(d)) rows.push(this.dealRow(d, '', true));
     return rows;
+  }
+
+  /** The window for giving things to another country: whose hall, the warehouse picked (0: the nearest), what and how many. */
+  private readonly giftModal = byId('gift-window');
+  private gift: { key: string; store: number; kind: number; n: number } | null = null;
+
+  /** Whether the player can give things to a hall's country. */
+  private canGive(hall: Hall): boolean {
+    return this.game.tradeReady && !!this.game.myHall && hall.uid !== this.game.user?.uid && !!this.game.countryOf(hall);
+  }
+  private openGift(hall: Hall, store = 0): void {
+    this.gift = { key: hall.key, store, kind: 0, n: 1 };
+    this.openModal(this.giftModal);
+    this.showGift();
+  }
+
+  /** The gifts the log tells of: to the player's country, and from it (`mine`). */
+  private giftsNow(now: number): { d: Deal; mine: boolean }[] {
+    const me = this.game.myHall;
+    if (!me || !this.game.tradeReady) return [];
+    const told = (d: Deal) => isGift(d) && !!d.a && now - d.last < GIFT_SHOWN;
+    return [
+      ...[...(this.game.deals.get(me.key)?.values() ?? [])].filter(told).map((d) => ({ d, mine: false })),
+      ...[...this.game.boughtBy(me)].filter(told).map((d) => ({ d, mine: true })),
+    ];
+  }
+
+  /** The player hears, once, that all of their gift was brought, or that there is nobody to give it to any more. */
+  private giftTold(d: Deal, to: Hall | undefined, now: number): void {
+    if (!d.a || (to && !settled(d)) || this.dealsTold.has(d.id)) return;
+    this.dealsTold.add(d.id);
+    if (!to) {
+      if (!settled(d)) this.toast('Країна, якій ви дарували, загинула.', true, 5200);
+      this.game.callOff(d).catch((error) => console.error(error));
+    } else if (now - d.last < 60_000) this.toast(`Подарунок для «${this.game.countryOf(to)?.name ?? ''}» донесли: ${itemsText(d.wk, d.p)}.`, false, 5200);
+  }
+
+  /** The warehouse a gift goes to: the one picked, or the one nearest the player's hall, an ordinary one with room if there is any; 1 (by the hall) when there is none. */
+  private giftStore(me: Hall, hall: Hall, store: number): number {
+    const stores = storeCells(this.storeIdsOf(hall));
+    if (stores.has(store)) return store;
+    const trade = this.game.tradeOf(hall);
+    const town = this.sim.peek(hall.key);
+    let best = 1;
+    let least = Infinity;
+    for (const [id, cells] of stores) {
+      const { col, row } = zoneCell(hall, cells[0]);
+      const use = town?.storeUse(id);
+      const full = !!use && use.count.reduce((sum, n) => sum + (n ?? 0), 0) >= use.cells * STORE_STACK;
+      const far = Math.hypot(wrapDx(col - me.col), row - me.row) + (trade?.has(id) ? 2000 : 0) + (full ? 1000 : 0);
+      if (far < least) [best, least] = [id, far];
+    }
+    return best;
+  }
+
+  /** What the player has to give of a kind: without what is promised to others already. */
+  private sparing(me: Hall): (kind: number) => number {
+    const have = this.haveOf();
+    const promised = new Map<number, number>();
+    for (const d of this.game.boughtBy(me)) promised.set(d.wk, (promised.get(d.wk) ?? 0) + (d.a === null ? d.n * d.wn : owing(d)));
+    return (kind) => Math.min(DEALS_MOST, Math.max(0, have(kind) - (promised.get(kind) ?? 0)));
+  }
+
+  /** The gift window: what there is to give, a slider for how much, and what is on its way there already. */
+  private showGift(): void {
+    if (this.giftModal.hidden || performance.now() < this.slideUntil) return;
+    const { gift } = this;
+    const hall = gift && this.game.halls.get(gift.key);
+    const me = this.game.myHall;
+    const country = hall && this.game.countryOf(hall);
+    if (!gift || !hall || !me || !country || !this.canGive(hall)) {
+      this.closeModal(this.giftModal);
+      return;
+    }
+    byId('gift-to').textContent = `${country.name} (${country.nick})`;
+    const spare = this.sparing(me);
+    const kinds = KNOWN_ITEMS.filter((kind) => spare(kind) > 0);
+    if (!kinds.includes(gift.kind)) gift.kind = 0;
+    const rows: string[] = [];
+    if (!this.wayToTrade(me, hall, this.giftStore(me, hall, gift.store)).stands.length) rows.push('<div class="trade-empty">Ваші люди сюди не дійдуть: задалеко, або шлях перегороджує вода чи гори.</div>');
+    else if (!kinds.length) rows.push('<div class="trade-empty">Вам поки нічого дарувати.</div>');
+    else {
+      if (!(this.sim.peek(me.key)?.carriers ?? 0)) rows.push('<div class="trade-empty">Подарунки носять транспортувальники, а їх у вас немає: дайте людям роботу «Транспортування» в ратуші.</div>');
+      rows.push(
+        `<div class="trade-kinds">${kinds.map((k) => `<button type="button" class="trade-pick${k === gift.kind ? ' on' : ''}" data-act="kind-${k}" aria-pressed="${k === gift.kind}" style="--job:${ITEM_LOOKS[k].color}" title="${ITEM_TITLES[k]}" aria-label="${ITEM_TITLES[k]}: ${spare(k)}"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[k].icon}</span><b>${spare(k)}</b></button>`).join('')}</div>`,
+      );
+      if (gift.kind) {
+        const most = spare(gift.kind);
+        const look = ITEM_LOOKS[gift.kind];
+        gift.n = Math.max(1, Math.min(most, gift.n));
+        rows.push(
+          `<div class="quota-line" style="--job:${look.color}"><span class="job-icon" aria-hidden="true">${look.icon}</span>` +
+            `<div class="job-track"><div class="job-meter" style="--fill:${giftFill(gift.n, most)}"></div>` +
+            `<input type="range" min="1" max="${most}" step="1" value="${gift.n}" aria-label="Скільки подарувати"${most > 1 ? '' : ' disabled'}></div>` +
+            `<output class="job-value">${gift.n}</output></div>`,
+        );
+      }
+      rows.push(`<div class="place-actions"><button type="button" class="button primary place-action" data-act="give"${gift.kind ? '' : ' disabled'}>Подарувати</button></div>`);
+    }
+    for (const d of this.game.boughtBy(me)) {
+      if (!isGift(d) || d.seller !== hall.key || d.a === 0 || !d.n || settled(d)) continue;
+      rows.push(
+        `<div class="trade-row deal">${this.thingChip(d.wk, d.a ?? d.n)}<span class="trade-buttons"><button type="button" class="button secondary" data-act="off-${d.id}">Скасувати</button></span>` +
+          `<small class="trade-note">Принесено ${d.p} з ${d.a ?? d.n}</small></div>`,
+      );
+    }
+    fillHtml(byId('gift-body'), rows.join(''));
+  }
+
+  /** The slider of a gift moves: the number follows it, and the window is left alone meanwhile. */
+  private giftSlide(input: HTMLInputElement): void {
+    if (!this.gift) return;
+    this.slideUntil = performance.now() + 1500;
+    this.gift.n = Number(input.value);
+    byId('gift-body').querySelector('.job-value')!.textContent = input.value;
+    byId('gift-body').querySelector<HTMLElement>('.job-meter')!.style.setProperty('--fill', giftFill(this.gift.n, Number(input.max)));
+  }
+
+  private giftAction(act: string): void {
+    const { gift } = this;
+    const hall = gift && this.game.halls.get(gift.key);
+    const me = this.game.myHall;
+    if (!gift || !hall || !me) return;
+    this.slideUntil = 0;
+    const failed = (error: unknown) => {
+      console.error(error);
+      this.toast('Сервер не зберіг подарунок. Спробуйте ще раз.', true);
+    };
+    if (act.startsWith('kind-')) {
+      gift.kind = Number(act.slice(5));
+      gift.n = Math.ceil(this.sparing(me)(gift.kind) / 2);
+    } else if (act.startsWith('off-')) {
+      const deal = this.game.deals.get(gift.key)?.get(act.slice(4));
+      if (deal) this.game.callOff(deal).catch(failed);
+    } else if (gift.kind) {
+      const { kind } = gift;
+      const n = Math.min(gift.n, this.sparing(me)(kind));
+      gift.kind = 0;
+      if (n > 0) this.game.give(hall, this.giftStore(me, hall, gift.store), kind, n).then(() => this.toast(`Даруємо: ${itemsText(kind, n)}.\nТранспортувальники віднесуть.`, false, 5000), failed);
+    }
+    this.showGift();
   }
 
   /** A button of a trade warehouse's window; false when the button is not about trade. */
@@ -5495,6 +5669,11 @@ export class GameUi {
       if (this.placeShown) this.placeShown.split = !this.placeShown.split;
       this.slideUntil = 0;
       this.showPlace();
+      return;
+    }
+    if (act === 'gift') {
+      this.closePlace();
+      this.openGift(hall, id);
       return;
     }
     if (this.tradeAction(hall, id, act)) return;
@@ -6490,6 +6669,7 @@ export class GameUi {
       this.closeModal(this.moodModal);
       this.closeModal(this.logModal);
       this.closeModal(this.chainsModal);
+      this.closeModal(this.giftModal);
       this.closeGuide();
       this.closeHall();
     }
@@ -6554,6 +6734,7 @@ export class GameUi {
       this.closeModal(this.moodModal);
       this.closeModal(this.logModal);
       this.closeModal(this.chainsModal);
+      this.closeModal(this.giftModal);
       this.setZoneMode(0);
     }
     if (this.hallShown) {
@@ -8663,6 +8844,9 @@ export class GameUi {
     this.view.refresh();
   }
 }
+
+/** How far the slider of a gift is filled: it goes from one thing to all there are. */
+const giftFill = (n: number, most: number): string => (most > 1 ? (n - 1) / (most - 1) : 1).toFixed(4);
 
 /** Puts new content in, only when it differs from what is there. */
 function fillHtml(box: HTMLElement, html: string): void {

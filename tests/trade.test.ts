@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { FLOUR, type Items, KINDS, LOG, noItems, setThings, STONE, totalOf, WHEAT } from '../src/items';
+import { giftText } from '../src/events';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
-import { type Deal, DEAL_ENDS, DEAL_WAITS, dealsLeft, decodeOffers, encodeOffers, goodsFor, type Offer, owed, owing, readDeal, sellerStep, settled, tradeWay } from '../src/trade';
+import { type Deal, DEAL_ENDS, DEAL_WAITS, dealsLeft, decodeOffers, encodeOffers, GIFT, GIFT_SHOWN, goodsFor, type Offer, owed, owing, readDeal, sellerStep, settled, tradeWay } from '../src/trade';
 import { WAREHOUSE, ZONE_CELLS } from '../src/zones';
 
 // Trade: a warehouse offers so much of one thing for so much of another; the
@@ -62,6 +63,34 @@ describe('the seller’s side', () => {
   });
 });
 
+describe('a gift', () => {
+  const gift = (over: Partial<Deal> = {}) => deal({ offer: GIFT, gk: LOG, gn: 0, wk: LOG, wn: 1, n: 5, ...over });
+  it('is a deal with nothing given back', () => {
+    const raw = { u: 'b', h: 'B', s: '1', o: GIFT, gk: LOG, gn: 1, wk: LOG, wn: 1, n: 5, at: T0 };
+    expect(readDeal('d', 'S', raw, Number)).toEqual(gift());
+    expect([owing(gift({ a: 5, p: 2 })), owed(gift({ a: 5, p: 2 }))]).toEqual([3, 0]);
+    expect(settled(gift({ a: 5, p: 5 }))).toBe(true);
+  });
+  it('is taken whole, put away as it comes, and stays a while for the log', () => {
+    expect(sellerStep(gift(), undefined, 0, T0, false)).toMatchObject({ a: 5, take: 0, pay: 0, end: false });
+    expect(sellerStep(gift({ a: 5 }), undefined, 0, T0, false)).toBeNull();
+    expect(sellerStep(gift({ a: 5, p: 3, r: 1 }), undefined, 0, T0, false)).toMatchObject({ a: 5, pay: 2, back: 0, end: false });
+    expect(sellerStep(gift({ a: 5, p: 5, r: 5 }), undefined, 0, T0 + GIFT_SHOWN, false)).toBeNull();
+    expect(sellerStep(gift({ a: 5, p: 5, r: 5 }), undefined, 0, T0 + GIFT_SHOWN + 1, false)).toMatchObject({ end: true });
+  });
+  it('called off, or with nobody bringing it any more, is what was brought', () => {
+    expect(sellerStep(gift({ n: 0 }), undefined, 0, T0, false)).toMatchObject({ end: true });
+    expect(sellerStep(gift({ n: 0, a: 5 }), undefined, 0, T0, false)).toMatchObject({ a: 0, end: true });
+    expect(sellerStep(gift({ n: 2, a: 5, p: 2, r: 2 }), undefined, 0, T0, false)).toMatchObject({ a: 2, back: 0, end: false });
+    expect(sellerStep(gift({ a: 5, p: 2, r: 2 }), undefined, 0, T0 + DEAL_WAITS + 1, false)).toMatchObject({ a: 2, end: false });
+    expect(sellerStep(gift({ a: 5, p: 2, r: 2 }), undefined, 0, T0, true)).toMatchObject({ a: 2, end: false });
+  });
+  it('is told of in the log', () => {
+    expect(giftText(false, 'колоди', 5, 5)).toEqual(['', ' подарував вам колоди\u00a05']);
+    expect(giftText(true, 'колоди', 5, 2)).toEqual(['Ви даруєте колоди\u00a05 для ', ', принесено 2']);
+  });
+});
+
 describe('the way there', () => {
   it('goes round what cannot be crossed, and is none across the sea', () => {
     const wall = (c: number, r: number) => (c === 20 && r !== 9 ? 0 : 1);
@@ -114,7 +143,7 @@ function market(n: number, sells: [number, number][], buys: [number, number][]) 
     },
   });
   const share = () => {
-    deals = state.deal?.a ? [{ id: 'd', gk: FLOUR, gn: 2, wk: LOG, wn: 3, a: state.deal.a, p: state.deal.p, t: state.deal.t, way: walk }] : null;
+    deals = state.deal?.a ? [{ id: 'd', gk: FLOUR, gn: 2, wk: LOG, wn: 3, a: state.deal.a, p: state.deal.p, t: state.deal.t, way: walk, ...(state.deal.offer === GIFT ? { gk: LOG, gn: 0, wn: 1 } : {}) }] : null;
   };
   const sync = () => {
     sell.sync({ ...common, zones: S.zones, items: S.items, stores: S.stores, others: OTHERS[0], trade }, 0);
@@ -151,7 +180,7 @@ function market(n: number, sells: [number, number][], buys: [number, number][]) 
       for (const w of v.walkers) if (w.load === kind) sum++;
     }
     const d = state.deal;
-    if (d && kind === d.gk) sum += (d.a ?? 0) * d.gn - d.t;
+    if (d && kind === d.gk) sum += (d.a ?? 0) * d.gn - d.t; // Nothing, for a gift.
     if (d && kind === d.wk) sum += d.p - d.r;
     return sum;
   };
@@ -168,7 +197,7 @@ function market(n: number, sells: [number, number][], buys: [number, number][]) 
     }
   };
   sync();
-  return { state, sell, buy, run, total, order: () => (state.deal = deal({ n, at: now, last: now })), now: () => now };
+  return { state, sell, buy, run, total, order: (over: Partial<Deal> = {}) => (state.deal = deal({ n, at: now, last: now, ...over })), now: () => now };
 }
 const OTHERS = [[{ col: buyer.col, row: buyer.row }], [{ col: seller.col, row: seller.row }]];
 
@@ -196,6 +225,17 @@ describe('two countries', () => {
     expect(m.buy.view(m.now()).walkers.every((w) => Math.hypot(w.x, w.y) < 17)).toBe(true);
   }, 60_000);
 
+  it('give: things go one way only, none lost, and the carriers come home', () => {
+    const m = market(5, [[FLOUR, 4]], [[LOG, 7]]);
+    m.run(5);
+    m.order({ offer: GIFT, gk: LOG, gn: 0, wk: LOG, wn: 1 });
+    m.run(600, () => expect(m.total(LOG)).toBe(7));
+    const at = (t: Town, kind: number) => totalOf(t.view(m.now()).items, kind);
+    expect(m.state.deal).toMatchObject({ a: 5, p: 5, t: 0, r: 5 });
+    expect([at(m.sell, LOG), at(m.buy, LOG), at(m.sell, FLOUR), at(m.buy, FLOUR)]).toEqual([5, 2, 4, 0]);
+    expect(m.buy.view(m.now()).walkers.every((w) => Math.hypot(w.x, w.y) < 17)).toBe(true);
+  }, 60_000);
+
   it('do not set off with less than a deal costs', () => {
     const m = market(1, [[FLOUR, 4]], [[LOG, 2]]);
     m.run(100);
@@ -218,6 +258,18 @@ describe('time away', () => {
     expect(after!.deals).toEqual([{ id: 'd', p: 6, t: 4 }]);
     const { items } = town.view(T0 + 100);
     expect([totalOf(items, LOG), totalOf(items, FLOUR)]).toEqual([4, 4]);
+  });
+
+  it('the giver’s carriers go on bringing a gift, while away', () => {
+    const B = land([[LOG, 9]], false);
+    const way = { cells: [], stands: [[1055, 505]] as [number, number][], length: 60 };
+    let after: { deals?: { id: string; p: number; t: number }[] } | null = null;
+    const town = new Town(buyer, true, code, () => {}, undefined, { onCatchUp: (a) => (after = a) });
+    town.sync({ zones: B.zones, items: B.items, stores: B.stores, jobs: { transport: 4 }, founded: OLD, staff: null, mixed: true, clock: T0 - 3_600_000, ready: true, deals: [{ id: 'd', gk: LOG, gn: 0, wk: LOG, wn: 1, a: 6, p: 1, t: 0, way }] }, 0);
+    town.advance(T0);
+    town.advance(T0 + 100);
+    expect(after!.deals).toEqual([{ id: 'd', p: 6, t: 0 }]);
+    expect(totalOf(town.view(T0 + 100).items, LOG)).toBe(4);
   });
 
   it('the seller’s carriers fill the trade warehouse, and nothing else goes there', () => {

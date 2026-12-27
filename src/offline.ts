@@ -1389,9 +1389,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         else fetching += task.carry;
       }
       const fetch = owed(d) > fetching;
-      // Nowhere at home to put what they would bring: it waits where it is.
+      // Nowhere at home to put what they would bring (nothing, for a gift): it waits where it is.
       const [hx, hy] = middle(away.door);
-      if (stock.storeNear(hx, hy, d.gk, blocks) < 0 && stock.dropNear(hx, hy, d.gk, blocks) < 0) continue;
+      if (d.gn && stock.storeNear(hx, hy, d.gk, blocks) < 0 && stock.dropNear(hx, hy, d.gk, blocks) < 0) continue;
       if (!fetch && (owing(d) <= paying || stock.freeCount(d.wk) < d.wn - ((d.p + paying) % d.wn))) continue;
       const beast = freeBeast();
       const carry = beast ? carryOf(beast.species) : 1;
