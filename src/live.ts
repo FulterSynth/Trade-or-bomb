@@ -6,8 +6,9 @@ import { decodeItems, type Items } from './items';
 // is, and what lies where. Everyone else's browser draws the country from
 // it, a moment behind, moving people smoothly from one to the next, so that
 // they see what the owner sees and not a copy of their own that may go its
-// own way (see Town.view). Once the owner is gone the frames stop coming,
-// and other browsers carry on with a copy of their own again.
+// own way (see Town.view). While the owner is away the browser of whoever
+// looks at the country runs it and stores the frames instead (see leads in
+// game.ts), carrying on from the last one: everyone where they stood.
 
 /** How often the owner's browser stores what it shows (milliseconds). */
 export const LIVE_EVERY = 1000;
@@ -15,6 +16,11 @@ export const LIVE_EVERY = 1000;
 export const LIVE_DELAY = 2000;
 /** A frame older than this (milliseconds, by the server's time) means the owner is gone. */
 export const LIVE_STALE = 6000;
+/** Someone is to go on with a country whose frames stopped: its people are shown where they were last for this long (milliseconds). */
+export const LIVE_HOLD = 60_000;
+/** Drawing drifts back to LIVE_DELAY behind by going up to this much faster or slower, instead of leaping there; this far off (milliseconds) it leaps. */
+const DRIFT = 0.25;
+const LEAP = 8000;
 /** The longest frame the rules let be stored (characters). */
 export const LIVE_CHARS = 120_000;
 /** Positions are kept to this many parts of a cell. */
@@ -34,6 +40,10 @@ export interface LivePerson {
   beast?: number;
   more?: number;
   lead?: number;
+  /** Where they work and live (a building's north-west cell, or -1 and the like, see Person in people.ts) and the pen their animal is of: for whoever runs the country next. */
+  farm?: number;
+  home?: number;
+  pen?: number;
   /** The wild one they are after, running (see Prey in people.ts). */
   prey?: { x: number; y: number; turn: number; species: number; sx: number; sy: number; k?: number } | null;
 }
@@ -74,6 +84,8 @@ export function encodeLive(frame: Omit<LiveFrame, 'items'>): string {
     // Those with animals (pages from before there were any pass over it).
     ...(b.length ? { b } : {}),
     ...(y.length ? { y } : {}),
+    // Where each works and lives, and the pen of their animal, in the same order as the people.
+    ...(frame.people.some((w) => w.farm !== undefined) ? { o: frame.people.flatMap((w) => [w.farm ?? -1, w.home ?? -1, w.pen ?? -1]) } : {}),
     // Which of its herd each of these is.
     ...(which.length ? { k: which } : {}),
     h: frame.homes.flatMap(([a, w, h, s]) => [a, w, h, share(s)]),
@@ -116,6 +128,8 @@ export function decodeLive(text: unknown): LiveFrame | null {
   const nth = ints(raw.k ?? [], 2) ?? [];
   const which = new Map(groups(nth, 2, (k) => [nth[k], nth[k + 1]] as const));
   const prey = new Map(groups(y, 7, (k) => [y[k], { species: y[k + 1], x: y[k + 2] / SCALE, y: y[k + 3] / SCALE, turn: y[k + 4] / 32, sx: y[k + 5], sy: y[k + 6], ...(which.has(y[k]) ? { k: which.get(y[k])! } : {}) }] as const));
+  const o = ints(raw.o ?? [], 3) ?? [];
+  const placed = o.length === p.length / 2;
   const itemsText = typeof raw.i === 'string' ? raw.i : '';
   return {
     t: raw.t,
@@ -127,6 +141,7 @@ export function decodeLive(text: unknown): LiveFrame | null {
       load: p[k + 4],
       work: (p[k + 5] & 1) === 1,
       inside: (p[k + 5] >> 1) / 8,
+      ...(placed ? { farm: o[k / 2], home: o[k / 2 + 1], pen: o[k / 2 + 2] } : {}),
       ...(herders.has(p[k]) ? { beast: herders.get(p[k])![0], more: herders.get(p[k])![1], lead: herders.get(p[k])![2] } : {}),
       ...(prey.has(p[k]) ? { prey: prey.get(p[k]) } : {}),
     })),
@@ -155,4 +170,17 @@ export function framesAt(frames: readonly LiveFrame[], at: number): { a: LiveFra
     a = b;
   }
   return { a, b: a, s: 0 };
+}
+
+/**
+ * The moment (server milliseconds) to draw at `now`, LIVE_DELAY behind or so:
+ * it was `at` when it was `before`, and the latest frame is of `last`. It never
+ * runs past that frame, and when frames come late, or the clock is put right,
+ * it drifts back into place.
+ */
+export function playAt(at: number | null, before: number, now: number, last: number): number {
+  const target = now - LIVE_DELAY;
+  const gone = now - before;
+  if (at === null || gone < 0 || gone > 2000 || Math.abs(target - at) > LEAP) return Math.min(last, target);
+  return Math.max(at, Math.min(last, at + gone * (1 + Math.max(-DRIFT, Math.min(DRIFT, (target - at - gone) / 4000)))));
 }

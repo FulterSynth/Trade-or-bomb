@@ -16,7 +16,7 @@ import {
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
 import { type Alarm, bedsIn, bunked, commanded, garrisons, GUARD_NEAR, type Muster, mustered, musterOf, restNow, RUN, type Watch, withArmy } from './army';
-import { encodeLive, framesAt, type LiveFrame, type LivePerson, LIVE_DELAY, LIVE_STALE } from './live';
+import { encodeLive, framesAt, type LiveFrame, type LivePerson, LIVE_HOLD, LIVE_STALE, playAt } from './live';
 import {
   clearBed,
   copyCrops,
@@ -171,7 +171,7 @@ import { BAKERS_AN_OVEN, bakerSpot, bakingOvens, bedSpot, besideSpot, fittingIn,
 import { besideFeeder, feedersOf, gatePoint, middleOf, type Pasture, pastureOf, wayAcross } from './pasture';
 import { bedCount, bedsIn as homeBeds } from './beds';
 import { type CellChange, isDoomed, keyOfSite, planSites, siteChanges, type SiteKind, type SitePlan, woodOfLogs } from './sites';
-import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, reachOf, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
+import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachIndex, reachMiddle, reachOf, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
 import { goodsFor, type Offer, owed, owing, type TownDeal } from './trade';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND, THING_RADIUS } from './stock';
@@ -359,6 +359,8 @@ const PATIENCE = 2.5;
 const INDOOR_ROOM = 0.2;
 /** How far before a door whoever goes in waits while someone comes out of it, and for how long at most (seconds). */
 const DOOR_WAIT = 0.6;
+/** From how far before a door (cells) whoever goes in comes back onto their way after they were pushed off it. */
+const DOOR_NEAR = 1;
 const DOOR_PATIENCE = 10;
 /** Walking pace in cells a second: on a road (12% faster), among trees (10% slower), and indoors. */
 const ROAD_PACE = 1.12 * PACE;
@@ -405,6 +407,11 @@ const LIVE_AWAY_MS = 250;
 const GAP_SECONDS = 2;
 /** How long (milliseconds) at most someone else's country's people take to get going when first seen (see warmUp). */
 const WARM_MS = 120;
+/** How long (seconds) someone else's country waits for whoever runs it before this browser has its people carry on by themselves. */
+const ALONE_AFTER = 25;
+/** People drawn from somewhere else than before (another browser runs their country now) walk over to where they are: at this pace at least (cells a second), if it is no further than this (cells). */
+const GLIDE_PACE = 1.5;
+const GLIDE_MOST = 6;
 /** The owner's browser stores things moved about at most this often, and the time worked up to this often (seconds). */
 const ITEMS_EVERY = 2;
 const CLOCK_EVERY = 30;
@@ -801,6 +808,8 @@ export interface TownData {
   nights?: boolean;
   /** What the owner's browser showed lately (see live.ts), oldest first: someone else's country is drawn from it while it keeps coming. */
   live?: readonly LiveFrame[] | null;
+  /** Someone else's country, which another browser runs or this one is about to: its people are not made up here meanwhile. */
+  awaited?: boolean;
   /** The middle cells of other countries' town halls near enough for their land to matter: nobody walks or lays road there. Kept the same object while they stay the same. */
   others?: readonly { col: number; row: number }[] | null;
   /** Which cells of the territory are the country's, where an older neighbour has part of it (see territory.ts landMask); null or left out for all. */
@@ -819,6 +828,8 @@ export interface TownHooks {
   onCatchUp?: (after: CaughtUp) => void;
   /** What the page kept of the people and their work when it last closed, if anything. */
   saved?: () => TownState | null;
+  /** What was shown last of the country, by whichever browser ran it (see live.ts). */
+  lastLive?: () => LiveFrame | null;
   /** How the wheat grows changed: what grows where now, in the database's form. */
   onCrops?: (crops: string) => void;
   /** What the foresters planted, in the database's form. */
@@ -1191,6 +1202,24 @@ export class Town {
   private readonly coming: Person[] = [];
   /** The owner's browser: what the page last kept, to carry on from (undefined: not looked at yet). */
   private resumeData: TownState | null | undefined = undefined;
+  /** What the town before this one, run by another browser or no longer by this one, leaves it to go on from (see takeOver). */
+  private handed: TownState | LiveFrame | null = null;
+  /** Someone else's country: people as they were drawn last by the town before this one, shown till the first frame comes. */
+  private held = false;
+  /** Someone else's country: when the last fresh frame came, or it was first seen (server milliseconds), and whether its people carry on by themselves here since none came. */
+  private heardMs = 0;
+  private alone = false;
+  /** The moment drawn from the frames, and when that was (server milliseconds). */
+  private playing: number | null = null;
+  private playedMs = 0;
+  /** Frames from before this browser ran the country itself are of no use: only those after this count (server milliseconds). */
+  private framesFrom = 0;
+  /** Where people were drawn last, when, how far each still is from where they should be, and whether what they are drawn from changed since. */
+  private readonly drawnAt = new Map<number, Point>();
+  private drawnMs = 0;
+  private readonly glides = new Map<number, Point>();
+  private switched = false;
+  private fromLive = false;
   /** Per person (by id) each step: how far inside a building, and how much they are held up by others (1: not at all). */
   private depths = new Float32Array(0);
   private slows = new Float32Array(0);
@@ -2294,15 +2323,17 @@ export class Town {
     if (!this.started) {
       this.started = true;
       this.lastMs = nowMs;
+      this.heardMs = nowMs;
       this.planJeep(nowMs);
       this.settle(nowMs);
+      // Its people go on at once from where they were shown last.
+      if (this.owner && (this.handed || this.hooks.lastLive) && this.catchUpIfDue(nowMs, 0) && !this.catchingUp) this.settle(nowMs);
       return;
     }
     const gap = Math.max(0, (nowMs - this.lastMs) / 1000);
     this.lastMs = nowMs;
     // Someone else's country while its owner is in the game: drawn as their browser shows it (see view), nothing worked out here.
-    if (!this.owner && this.liveNow(nowMs)) {
-      this.warmed = true;
+    if (!this.owner && this.watching(nowMs, gap)) {
       this.settle(nowMs);
       this.restAll(this.nowSec);
       return;
@@ -2318,6 +2349,187 @@ export class Town {
     // The owner's people live through any time away; long gaps elsewhere (a country out of view) are not caught up on.
     if (!this.owner || !this.catchUpIfDue(nowMs, gap)) this.run(Math.min(GAP_SECONDS, gap), nowMs);
     if (this.owner) this.report();
+  }
+
+  /**
+   * Someone else's country: whether it is drawn as whoever runs it shows it,
+   * or waits for them. Once nobody has for long, its people carry on by
+   * themselves from where they were seen last.
+   */
+  private watching(nowMs: number, gap: number): boolean {
+    const live = this.liveNow(nowMs);
+    const frames = this.data.live;
+    const fresh = !!frames?.length && nowMs - frames[frames.length - 1].t <= LIVE_STALE;
+    // Out of view for a while: whoever runs it is waited for anew.
+    if (fresh || gap > GAP_SECONDS) {
+      this.heardMs = nowMs;
+      this.alone = false;
+    }
+    if (live) {
+      this.warmed = true;
+      return true;
+    }
+    if (this.data.awaited && !this.alone) {
+      if (nowMs - this.heardMs < ALONE_AFTER * 1000) return true;
+      this.alone = true;
+    }
+    if (this.fromLive) {
+      this.fromLive = false;
+      this.switched = true;
+      this.stand();
+    }
+    return false;
+  }
+
+  /** Someone else's country, its frames gone: its people carry on from where they were shown last. */
+  private stand(): void {
+    const rows = new Map(this.shownRows().map((row) => [row[9], row]));
+    for (const p of this.people) {
+      const row = rows.get(p.id);
+      if (!row) continue;
+      this.release(p);
+      p.place = NOWHERE;
+      p.spot = -1;
+      p.oven = -1;
+      p.speed = p.ox = p.oy = p.cx = p.cy = p.side = 0;
+      this.putBack(p, row);
+    }
+  }
+
+  /** The people as shown last from the frames, as TownState.people has them. */
+  private shownRows(): number[][] {
+    return this.rowsOf(this.liveWalkers.map((w) => ({ id: w.id, x: w.x, y: w.y, job: w.job, load: w.load, work: w.work, inside: w.inside, beast: w.beast, more: w.more, lead: w.lead, ...this.posted.get(w.id) })));
+  }
+  /** Where those in the frame drawn last work and live, by number. */
+  private readonly posted = new Map<number, { farm?: number; home?: number; pen?: number }>();
+
+  /** People of a frame, as TownState.people has them. */
+  private rowsOf(people: readonly LivePerson[]): number[][] {
+    return people.map((w) => {
+      const job = w.job === BOSS ? WORKERS : w.job === COMMANDER ? ARMY : w.job;
+      let place = NOWHERE;
+      if (w.inside > 0.5) {
+        const b = this.builtAt(cellOfPoint(w.x, w.y));
+        place = depthIn(HALL_BOX, 0, 0, w.x, w.y) > 0 ? HALL : (b?.anchor ?? NOWHERE);
+      }
+      return [w.x, w.y, 0, 1, job, job, w.load, place, w.farm ?? -1, w.id, w.beast ?? 0, w.more ?? 0, w.lead ?? 0, w.pen ?? -1, w.home ?? HALL];
+    });
+  }
+
+  /** A frame (see live.ts) as what a page keeps of a town: its people and their work go on from there. */
+  private stateOf(frame: LiveFrame): TownState {
+    const sites: [string, number][] = [];
+    const bars = new Map(frame.progress);
+    for (const [key, site] of this.sites) {
+      const done = site.kind === 'home' ? (frame.homes.find(([anchor, w, h]) => anchor === site.anchor && w === site.w && h === site.h)?.[3] ?? 0) : (bars.get(site.anchor) ?? 0);
+      if (done > 0) sites.push([key, done]);
+    }
+    const felling: [number, number][] = [];
+    const mining: [number, number][] = [];
+    const outFelling: [number, number, number][] = [];
+    const outLaid: [number, number, number][] = [];
+    const place = (cell: number): Point => [wrapDx((cell % GRID_COLS) - this.hall.col), Math.floor(cell / GRID_COLS) - this.hall.row];
+    const work = (list: [number, number][], cell: number, seconds: number) => {
+      const [dc, dr] = place(cell);
+      const g = reachIndex(dc, dr);
+      if (g >= 0) list.push([g, seconds]);
+      outFelling.push([dc, dr, seconds]);
+    };
+    for (const [cell, share] of frame.felling) work(felling, cell, share * CHOP_TREE);
+    // (With no boulders: ground being surveyed.)
+    for (const [cell, share, rocks] of frame.mining) if (rocks > 0) work(mining, cell, share * MINE_STONE);
+    for (const [cell, share] of frame.ways) outLaid.push([...place(cell), share * Math.min(BUILD_ROAD, UNBUILD_ROAD)]);
+    return { v: 1, at: frame.t, founded: this.data.founded, people: this.rowsOf(frame.people), sites, items: frame.itemsText, felling, mining, outFelling, outLaid };
+  }
+
+  /**
+   * This town goes on from `old`, the same country as this page had it while
+   * another browser ran it, or while it did itself: nobody moves for that.
+   */
+  takeOver(old: Town, nowMs: number): void {
+    // Out of sight for a while: nobody would see them leap, and whoever ran it since knows better.
+    const seen = nowMs - old.drawnMs < 1500;
+    if (old.owner) this.handed = old.state();
+    else if (old.fromLive && seen) this.handed = old.shownFrame(nowMs);
+    else this.handed = old.handed;
+    this.framesFrom = old.owner ? old.lastMs : old.framesFrom;
+    if (!seen) return;
+    this.drawnMs = old.drawnMs;
+    for (const [id, at] of old.drawnAt) this.drawnAt.set(id, at);
+    this.switched = true;
+    if (this.owner) return;
+    this.liveWalkers = (old.owner ? old.walkers : old.liveWalkers).map((w) => ({ ...w, prey: null, bob: 0, work: false }));
+    for (const w of this.liveWalkers) this.liveAlpha.set(w.id, w.alpha);
+    this.held = this.liveWalkers.length > 0;
+  }
+
+  /** What is shown now from the frames, as a frame of this moment. */
+  private shownFrame(nowMs: number): LiveFrame | null {
+    const live = this.liveNow(nowMs);
+    if (!live) return null;
+    const byId = new Map(this.liveWalkers.map((w) => [w.id, w]));
+    return {
+      ...live.a,
+      t: nowMs,
+      people: live.a.people.map((p) => {
+        const w = byId.get(p.id);
+        return w ? { ...p, x: w.x, y: w.y } : p;
+      }),
+    };
+  }
+
+  /**
+   * People drawn from somewhere else than before (this browser took their
+   * country on, or left it to another, or frames were missed) go over to
+   * where they are now instead of leaping there.
+   */
+  private glide(walkers: Walker[], live: boolean, nowMs: number): void {
+    const gone = (nowMs - this.drawnMs) / 1000;
+    const { drawnAt, glides } = this;
+    if (gone < 0 || gone > 1.5) {
+      drawnAt.clear();
+      glides.clear();
+    } else {
+      for (const [id, off] of glides) {
+        const len = Math.hypot(off[0], off[1]);
+        const left = len - Math.max(GLIDE_PACE, 1.5 * len) * gone;
+        if (left <= 0.01) glides.delete(id);
+        else {
+          off[0] *= left / len;
+          off[1] *= left / len;
+        }
+      }
+      if (live || this.switched) {
+        const most = 0.25 + 4 * PACE * gone;
+        for (const w of walkers) {
+          const was = drawnAt.get(w.id);
+          if (!was) continue;
+          const off = glides.get(w.id);
+          const dx = was[0] - w.x;
+          const dy = was[1] - w.y;
+          const leap = Math.hypot(dx - (off?.[0] ?? 0), dy - (off?.[1] ?? 0));
+          if (leap <= (this.switched ? 0.05 : most)) continue;
+          if (Math.hypot(dx, dy) > GLIDE_MOST) glides.delete(w.id);
+          else glides.set(w.id, [dx, dy]);
+        }
+      }
+    }
+    // (Nobody is there yet while the time away is still being lived through.)
+    if (walkers.length) this.switched = false;
+    this.drawnMs = nowMs;
+    if (walkers.length < drawnAt.size) drawnAt.clear();
+    for (const w of walkers) {
+      const off = glides.get(w.id);
+      if (off) {
+        w.x += off[0];
+        w.y += off[1];
+      }
+      const at = drawnAt.get(w.id);
+      if (at) {
+        at[0] = w.x;
+        at[1] = w.y;
+      } else drawnAt.set(w.id, [w.x, w.y]);
+    }
   }
 
   /**
@@ -2489,9 +2701,19 @@ export class Town {
     }
     dead.length = c;
     const live = this.owner ? null : this.liveNow(nowMs);
-    if (live) this.showLive(live, nowMs);
+    // Held as they were, or nobody yet, while whoever runs the country is waited for.
+    const waiting = !this.owner && !live && !!this.data.awaited && !this.alone;
+    if (live) {
+      this.showLive(live, nowMs);
+      this.held = false;
+      this.fromLive = true;
+    } else if (waiting && !this.held && !this.fromLive) this.liveWalkers.length = 0;
+    const others = live || waiting;
+    // (Those held stand where they are drawn already.)
+    if (!waiting) this.glide(others ? this.liveWalkers : walkers, !!live, nowMs);
+    else this.drawnMs = nowMs;
     return {
-      walkers: live ? this.liveWalkers : walkers,
+      walkers: others ? this.liveWalkers : walkers,
       progress,
       homeSites,
       dead,
@@ -2499,7 +2721,7 @@ export class Town {
       jeep: this.jeepView(nowMs),
       door: this.ground.door.side,
       items: this.stock.items,
-      posts: this.posts(live ? this.liveWalkers : null),
+      posts: this.posts(others ? this.liveWalkers : null),
       crops: this.crops,
       things: this.stock,
       wayProgress,
@@ -2510,9 +2732,16 @@ export class Town {
 
   /** Someone else's country: the frames from its owner's browser to draw between now, while they keep coming (null once the owner is gone, or if none came). */
   private liveNow(nowMs: number): { a: LiveFrame; b: LiveFrame; s: number } | null {
-    const frames = this.data.live;
-    if (!frames?.length || nowMs - frames[frames.length - 1].t > LIVE_STALE) return null;
-    return framesAt(frames, nowMs - LIVE_DELAY);
+    let frames = this.data.live;
+    if (frames?.length && frames[0].t <= this.framesFrom) frames = frames.filter((f) => f.t > this.framesFrom);
+    const last = frames?.length ? frames[frames.length - 1].t : -Infinity;
+    if (!frames || nowMs - last > (this.data.awaited && !this.alone ? LIVE_HOLD : LIVE_STALE)) {
+      this.playing = null;
+      return null;
+    }
+    if (this.playing === null || nowMs !== this.playedMs) this.playing = playAt(this.playing, this.playedMs, nowMs, last);
+    this.playedMs = nowMs;
+    return framesAt(frames, this.playing);
   }
 
   /**
@@ -2538,6 +2767,7 @@ export class Town {
       const speed = Math.hypot(to.x - from.x, to.y - from.y) / span;
       const fade = Math.min(1, (this.liveAlpha.get(from.id) ?? 0) + 0.05);
       alpha.set(from.id, fade);
+      this.posted.set(from.id, { farm: from.farm, home: from.home, pen: from.pen });
       const p = byId.get(from.id);
       const age = p ? now - p.born : Infinity;
       const w = (out[n++] ??= { x: 0, y: 0, job: 0, load: 0, work: false, alpha: 0, inside: 0, bob: 0, size: 1, pale: 0, hunger: 0, sleepy: 0, asleep: false, id: -1, health: HEALTH, beast: 0, more: 0, lead: 0 });
@@ -2600,7 +2830,7 @@ export class Town {
       t: nowMs,
       people: this.people.map((p, k) => {
         const w = view.walkers[k];
-        return { id: p.id, x: w.x, y: w.y, job: w.job, load: w.load, work: w.work, inside: w.inside, beast: p.beast, more: p.more, lead: p.lead, prey: w.prey };
+        return { id: p.id, x: w.x, y: w.y, job: w.job, load: w.load, work: w.work, inside: w.inside, beast: p.beast, more: p.more, lead: p.lead, farm: p.farm, home: p.home, pen: p.pen, prey: w.prey };
       }),
       homes: view.homeSites.map((h) => [h.anchor, h.w, h.h, h.progress] as [number, number, number, number]),
       progress: mapProgress(view.progress),
@@ -2620,6 +2850,11 @@ export class Town {
   /** In the owner's browser: the time away has been lived through, and the people are where they would be now. */
   get caughtUp(): boolean {
     return this.caught && !this.catchingUp;
+  }
+
+  /** When this town was last stepped to (server milliseconds). */
+  get steppedAt(): number {
+    return this.lastMs;
   }
 
   /** How many people live here now. */
@@ -3468,7 +3703,7 @@ export class Town {
     const t = this.data.founded === null ? Infinity : (nowMs - this.data.founded) / 1000;
     let added = false;
     // People to be put back where the page left them come once the country's data is in, straight there.
-    const holding = this.resumeState() !== null && !this.caught;
+    const holding = !this.caught && (this.owner && !this.jeep && this.data.ready === false && !!this.hooks.lastLive ? true : this.resumeState() !== null);
     if (this.folkOn) {
       // Born, grown up and dead as the record has it.
       if (!holding && this.liveOn(this.nowSec, t)) added = true;
@@ -3886,8 +4121,16 @@ export class Town {
   /** What the page kept when it last closed, looked at once, if the owner's people are to carry on from it. */
   private resumeState(): TownState | null {
     if (this.resumeData === undefined) {
-      const saved = this.owner && !this.jeep ? (this.hooks.saved?.() ?? null) : null;
-      this.resumeData = saved && validState(saved) ? saved : null;
+      // The page's own, what the town before this one left, or what any browser showed last: the newest.
+      const all: TownState[] = [];
+      if (this.owner && !this.jeep) {
+        const frame = this.hooks.lastLive?.() ?? null;
+        for (const s of [this.handed, this.hooks.saved?.() ?? null, frame]) {
+          const state = s && ('t' in s ? this.stateOf(s) : s);
+          if (state && validState(state) && state.founded === this.data.founded && state.at >= (state.founded ?? 0)) all.push(state);
+        }
+      }
+      this.resumeData = all.reduce<TownState | null>((best, s) => (best && best.at >= s.at ? best : s), null);
     }
     return this.resumeData;
   }
@@ -5659,12 +5902,15 @@ export class Town {
         p.cx -= p.cx * back;
         p.cy -= p.cy * back;
       }
-      // Indoors there is little room to step aside.
-      const most = inside[i] > 0 ? 0.06 : 0.36;
+      // Indoors there is little room to step aside, and before a door ever less the nearer they are, so nobody snaps onto their way as they go in.
+      const d = p.doing;
+      const room = inside[i] > 0 ? 0 : d.kind === 'walk' && (d.then.kind === 'enter' || d.then.kind === 'in') ? Math.min(1, this.toGo(p, d) / DOOR_NEAR) : 1;
+      const most = 0.06 + (SIDE_ROOM - 0.06) * room;
       const len = Math.hypot(p.cx, p.cy);
       if (len > most) {
-        p.cx *= most / len;
-        p.cy *= most / len;
+        const to = Math.min(SIDE_ROOM, Math.max(most, len - SIDE_PACE * h));
+        p.cx *= to / len;
+        p.cy *= to / len;
       }
     }
   }
@@ -8556,6 +8802,8 @@ export interface SimHooks {
   caughtUp?: (hallKey: string, after: CaughtUp) => void;
   /** What the page kept of a country's people and work when it last closed. */
   saved?: (hallKey: string) => TownState | null;
+  /** What was shown last of a country, by whichever browser ran it. */
+  lastLive?: (hallKey: string) => LiveFrame | null;
   /** How the wheat grows on a hall's fields changed (its database string). */
   crops?: (hallKey: string, crops: string) => void;
   /** What is known of a hall's country now, as a town is given it every frame (and the land's version): taken up again while time away is lived through. */
@@ -8587,7 +8835,7 @@ export class Sim {
     this.hooks = typeof hooks === 'function' ? { complete: hooks } : hooks;
   }
 
-  town(hall: { key: string; col: number; row: number }, owner: boolean): Town {
+  town(hall: { key: string; col: number; row: number }, owner: boolean, nowMs = 0): Town {
     let town = this.towns.get(hall.key);
     if (!town || town.owner !== owner || town.hall.col !== hall.col || town.hall.row !== hall.row) {
       const hooks = this.hooks;
@@ -8608,6 +8856,7 @@ export class Sim {
           onClock: () => hooks.clock?.(hall.key),
           onCatchUp: (after) => hooks.caughtUp?.(hall.key, after),
           saved: () => hooks.saved?.(hall.key) ?? null,
+          ...(hooks.lastLive ? { lastLive: () => hooks.lastLive!(hall.key) } : {}),
           onCrops: (crops) => hooks.crops?.(hall.key, crops),
           onGrove: (grove) => hooks.grove?.(hall.key, grove),
           onFolk: (folk) => hooks.folk?.(hall.key, folk),
@@ -8633,6 +8882,8 @@ export class Sim {
           onOrder: (orders) => hooks.order?.(hall.key, orders),
         },
       );
+      // Another browser runs it now, or this one does: its people go on from where they are.
+      if (town && nowMs && town.hall.col === hall.col && town.hall.row === hall.row) made.takeOver(town, nowMs);
       town = made;
       this.towns.set(hall.key, town);
     }
