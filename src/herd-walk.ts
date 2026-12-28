@@ -26,6 +26,9 @@ const FADE = 0.8;
 const LONG_AGO = 1;
 /** Another player's count of animals may come this much later or sooner (seconds) than their people are seen with them. */
 const WAITS = 20;
+/** A wild one is never further from where it was than this, and as many cells a second, but when its way changed. */
+const MOVED = 0.3;
+const FASTEST = 3;
 /** How near a pasture (cells) someone hands an animal over. */
 const NEAR = 1;
 
@@ -340,8 +343,9 @@ export class HerdWalk {
    * means to be (`place`), or on its way back there: after it got away from
    * a herder, or when it took the number of one that is gone (see
    * renumbered in animals.ts). `left`: how many it is counted to have still.
+   * `step`: where one on its way back goes next, round what stands between.
    */
-  herd(id: string, left: number, hunted: ReadonlySet<number>, place: (k: number) => Place, now: number): (Place & { k: number })[] {
+  herd(id: string, left: number, hunted: ReadonlySet<number>, place: (k: number) => Place, now: number, step: (from: Place, to: Place) => Point = (_, to) => [to.x, to.y]): (Place & { k: number })[] {
     const before = this.herds.get(id);
     const known = before && Math.abs(now - before.now) <= LONG_AGO ? before : null;
     let taken = (this.taken.get(id) ?? []).filter((it) => now < it.until);
@@ -362,7 +366,10 @@ export class HerdWalk {
     const out: (Place & { k: number })[] = [];
     for (let k = 0; k < left; k++) {
       if (hunted.has(k) || taken.some((it) => (it.k ?? left - 1) === k)) continue;
-      out.push({ ...this.wild(`${id}/${k}`, place(k), now), k });
+      const [name, to, was] = [`${id}/${k}`, place(k), known?.at.get(k)];
+      // What stands there changed, and so did the ways round it: it walks there.
+      if (was && !this.strays.has(name) && Math.hypot(to.x - was.x, to.y - was.y) > MOVED + FASTEST * (now - known!.now)) this.stray(name, was, known!.now);
+      out.push({ ...this.wild(name, to, now, step), k });
     }
     this.herds.set(id, { left, hunted: new Set(hunted), at: new Map(out.map((it) => [it.k, it])), now });
     if (this.herds.size > 300) for (const [key, h] of this.herds) if (Math.abs(now - h.now) > LONG_AGO) this.herds.delete(key);
@@ -375,13 +382,13 @@ export class HerdWalk {
   }
 
   /** Where one is that means to be at a place: there, or on its way. */
-  private wild(name: string, to: Place, now: number): Place {
+  private wild(name: string, to: Place, now: number, step: (from: Place, to: Place) => Point): Place {
     const stray = this.strays.get(name);
     if (!stray) return to;
     const h = now - stray.seen;
     stray.seen = now;
     const far = Math.hypot(to.x - stray.x, to.y - stray.y);
-    if (!(h >= 0 && h <= LONG_AGO) || far > 2 * COMING_LOST || towards(stray, [to.x, to.y], pace(stray, far, h)) > 0) {
+    if (!(h >= 0 && h <= LONG_AGO) || far > 2 * COMING_LOST || (towards(stray, step(stray, to), pace(stray, far, h)) > 0 && stray.x === to.x && stray.y === to.y)) {
       this.strays.delete(name);
       return to;
     }
