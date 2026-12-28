@@ -68,12 +68,13 @@ import {
   PILE_SIZE,
 } from './art';
 import { ANIMAL_REACH, animalSize, animalTrunk, drawAnimalMark, drawPastures, feederInside, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
-import { type AnimalOrder, BUTCHER, type Caught, drivenOff, HERD_REACH, herdRange, herdsIn, leftOf, isAbout, llamaLook, LURE, restAt, shownFeed, wander } from './animals';
+import { type AnimalOrder, BUTCHER, type Caught, drivenOff, HERD_REACH, herdRange, herdsIn, landOf, leftOf, isAbout, llamaLook, LURE, restAt, shownFeed } from './animals';
 import { drawMilling, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
 import { fittingIn, floorsIn, ovensIn } from './ovens';
 import type { Block } from './herd-bounds';
 import { type Body, HerdRoom, type Trunk } from './herd-room';
 import { type Roof, roofsOver, showsUnder } from './roofs';
+import { roam, standingIn, wayRound, YARD, yardOf } from './herd-way';
 import { HerdWalk, type Paddock } from './herd-walk';
 import { markedPasture, type Pasture, type PastureCell, pastureOf } from './pasture';
 import { bedsIn } from './beds';
@@ -2669,6 +2670,25 @@ export class MapRenderer {
       const order = wanted.find((o) => isAbout(o, wild));
       return { who: { key: wildKey(wild.sx, wild.sy, wild.k), species, kin, wild }, mark: order && (order.kind === LURE ? 'lure' : 'kill') };
     };
+    // Ruins stop nobody once they have fallen in.
+    const standing = [...halls, ...ruins.filter((ruin) => decayOf((scene.now - ruin.fell) / 1000) < RUINS)];
+    const standsIn = new Map(standing.map((hall) => [hall, standingIn(hall.zones)]));
+    /** The walls and fences a wild one's body keeps out of, on the cells about (col, row). */
+    const inTheWay = (col: number, row: number, near: number): Block[] =>
+      standing.flatMap((hall): Block[] => {
+        const [dc, dr] = [wrapDx(col - hall.col), row - hall.row];
+        if (Math.max(Math.abs(dc), Math.abs(dr)) > near + TERRITORY_RADIUS + 1) return [];
+        const [x0, y0] = [col - dc, hall.row];
+        const about = (c: number, r: number, w: number, h: number) => c < dc + near + 1 && c + w > dc - near && r < dr + near + 1 && r + h > dr - near;
+        const blocks = layoutOf(hall.zones).buildings.flatMap((b): Block[] => {
+          if (b.planned || !about(b.dc, b.dr, b.w, b.h)) return [];
+          const box = boxOf(b);
+          return [{ x0: x0 + b.dc + box.x, y0: y0 + b.dr + box.y, x1: x0 + b.dc + box.x + box.w, y1: y0 + b.dr + box.y + box.h }];
+        });
+        if (about(-HALF, -HALF, 2 * HALF + 1, 2 * HALF + 1)) blocks.push({ x0: x0 - HALF, y0: y0 - HALF, x1: x0 + HALF + 1, y1: y0 + HALF + 1 });
+        for (const { pasture } of this.pasturesOf(hall)) for (const c of pasture?.cells ?? []) if (c.k < 0 && about(c.dc, c.dr, 1, 1)) blocks.push({ x0: x0 + c.dc, y0: y0 + c.dr, x1: x0 + c.dc + 1, y1: y0 + c.dr + 1 });
+        return blocks;
+      });
     // Those of the countries: on their pastures and with their people, each in its own body (see herd-walk.ts).
     for (const hall of halls) {
       const view = views.get(hall.key);
@@ -2700,7 +2720,7 @@ export class MapRenderer {
         out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, field, passing: one.passing, stays: one.stays, blocks: one.by === null ? undefined : blocks, ...(one.pen === null ? {} : { who: { key: one.name, species: one.species, kin, wild: null, hall: hall.key, anchor: one.pen, grown: one.grown >= 1 }, mark: one.marked ? 'kill' : undefined }) });
       }
       for (const { id, prey } of view.walkers) {
-        if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${hall.key}/prey/${id}`, ...(prey.k === undefined ? {} : wildOne(prey.species, kin, { sx: prey.sx, sy: prey.sy, k: prey.k })) });
+        if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, blocks: inTheWay(Math.floor(hall.col + prey.x), Math.floor(hall.row + prey.y), 1), name: `${hall.key}/prey/${id}`, ...(prey.k === undefined ? {} : wildOne(prey.species, kin, { sx: prey.sx, sy: prey.sy, k: prey.k })) });
       }
     }
     // The wild ones, but where a country drove them off or caught them.
@@ -2715,16 +2735,25 @@ export class MapRenderer {
       const left = Math.min(...caught.map((list) => leftOf(herd, list, scene.now)), herd.size);
       if (left <= 0) continue;
       const reach = herdRange(herd, byte);
-      const rest = restAt(hourAt(herd.col, t));
       const kin = llamaLook(herd.col, herd.row);
+      // Round what countries built there.
+      const by = standing.filter((hall) => Math.max(Math.abs(wrapDx(herd.col - hall.col)), Math.abs(herd.row - hall.row)) <= TERRITORY_RADIUS + YARD).map((hall) => ({ stands: standsIn.get(hall)!, dc: wrapDx(herd.col - hall.col), dr: herd.row - hall.row }));
+      const home = landOf(byte(herd.col, herd.row));
+      const yard = by.length ? yardOf(herd, (dc, dr) => by.some((it) => it.stands(it.dc + dc, it.dr + dr)), (dc, dr) => landOf(byte(herd.col + dc, herd.row + dr)) === home) : null;
+      const blocks = yard ? inTheWay(herd.col, herd.row, YARD) : undefined;
+      const [mx, my] = [herd.col + 0.5, herd.row + 0.5];
+      const step = yard ? (from: { x: number; y: number }, to: { x: number; y: number }): [number, number] => {
+        const [x, y] = wayRound(yard, [from.x - mx, from.y - my], [to.x - mx, to.y - my])[1];
+        return [mx + x, my + y];
+      } : undefined;
       // Those somebody runs after are drawn with them.
       const after = new Set((hunted.get(`${herd.sx}/${herd.sy}`) ?? []).map((k, n) => k ?? left - 1 - n));
       const place = (k: number) => {
-        const at = wander(herd.sx, herd.sy, k, t, reach, rest, herd.size);
-        return { x: herd.col + 0.5 + at.x, y: herd.row + 0.5 + at.y, turn: at.turn };
+        const at = roam(herd, k, t, reach, (s) => restAt(hourAt(herd.col, s)), yard);
+        return { x: mx + at.x, y: my + at.y, turn: at.turn };
       };
-      for (const { k, x, y, turn } of this.herdWalk.herd(`${herd.sx}/${herd.sy}`, left, after, place, t)) {
-        out.push({ x, y, turn, species: herd.species, kin, size: 1, alpha: 1, load: 0, more: 0, name: `${herd.sx}/${herd.sy}/${k}`, ...wildOne(herd.species, kin, { sx: herd.sx, sy: herd.sy, k }) });
+      for (const { k, x, y, turn } of this.herdWalk.herd(`${herd.sx}/${herd.sy}`, left, after, place, t, step)) {
+        out.push({ x, y, turn, species: herd.species, kin, size: 1, alpha: 1, load: 0, more: 0, blocks, name: `${herd.sx}/${herd.sy}/${k}`, ...wildOne(herd.species, kin, { sx: herd.sx, sy: herd.sy, k }) });
       }
     }
     // Out of each other's way, those under a roof too; not the ones fading in or out at a door.
