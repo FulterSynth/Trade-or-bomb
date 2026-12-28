@@ -1,0 +1,532 @@
+import { isMeatAnimal, PAIR, type PenPlan } from './animals';
+import { HALL_SIZE, TERRITORY_R2 } from './config';
+import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
+import { type GatherGrid, reachAt, REACH_CELLS } from './gather';
+import { amountOf, ANY_STONE, isStone, isWood, LOG, POTATO, SEED, STONE, STORE_STACK, WOOD, WOODS } from './items';
+import { type Looks, materialOfItem } from './looks';
+import { FAMINE, foodLacks } from './market';
+import { bedsFor, type Estate, larderOf, type Leaders, pilesUp } from './orders';
+import { needsOven, ovensIn, placeForOven } from './ovens';
+import { markedPasture } from './pasture';
+import { cellAt, cellIndex } from './routes';
+import { type CellChange, costOf, isDoomed } from './sites';
+import { doorCells } from './stock';
+import { MAX_STORES } from './stores';
+import { MAX_STOREYS, storeysOf } from './storeys';
+import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, workAnchor, ZONE_CELLS, type ZoneGrid } from './zones';
+
+// The town hall's steward runs the whole city as its player would: besides
+// giving out the work (market.ts) and ordering what goes into buildings
+// (orders.ts), they have the city itself built. What comes first is that its
+// people live, then that they are happy:
+//
+//   1. food: something to bake (a pier where there is water, or else a farm
+//      and a mill) and a bakery, more of them when those there are too few;
+//   2. a roof for everyone who has none (plots, or one more storey where
+//      there is no land), and a warehouse with room in it;
+//   3. what all that is built of: trees and boulders marked to gather, a
+//      sawmill with its work zone;
+//   4. once everyone is fed and housed, other kinds of food, room for more
+//      children, and roads.
+//
+// Only a little is under way at a time, so that what comes first is not kept
+// waiting for logs and hands by the rest. They only mark things, as the
+// player would, on open land; the people build them out of what there is.
+// Nothing of the player's is pulled down or given away, and once the player
+// takes something off the map the steward leaves the map alone for a while
+// (see `paused`), but in a famine.
+//
+// They run the one city whose town hall they sit in: all they are told of is
+// its own ground. Worked out alike while it is watched (people.ts) and for
+// the time nobody was there (offline.ts).
+
+export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture';
+
+/** One thing the steward has marked in the city: cells of its zones that change (all of them, or none), with what else goes with it. */
+export interface CityOrder {
+  kind: 'city';
+  what: CityWork;
+  edits: CellChange[];
+  /** Cells tied to a building, by its north-west cell: a sawmill's work zone, a farm's pasture. */
+  ties?: [cell: number, anchor: number][];
+  /** Cells of the hall's reach to gather on, and what there. */
+  marks?: [cell: number, kind: number][];
+  /** The material what is planned here is to be built of. */
+  look?: [cell: number, material: number][];
+  /** The number of the warehouse the cells go to. */
+  store?: number;
+  /** The home to get one more storey. */
+  storey?: number;
+  /** The animals a farm is to keep. */
+  pen?: [anchor: number, plan: PenPlan];
+}
+
+/** What the steward goes by besides what feeds the city (see Estate). Cells up to REACH_CELLS are those of the hall's reach. */
+export interface City {
+  /** Days there is food for. */
+  fed: number;
+  /** How many are hungry now. */
+  hungry: number;
+  /** Everyone living there but the soldiers with a bunk, and how many homes have room for, plots waiting for one among them. */
+  people: number;
+  room: number;
+  storeys: ReadonlyMap<number, string> | null | undefined;
+  /** What building sites are short of. */
+  sites: readonly (readonly [number, number])[];
+  /** Logs the ovens are to burn soon. */
+  fuel: number;
+  /** The door of the town hall. */
+  door: number;
+  reach: (g: number) => boolean;
+  water: (i: number) => boolean;
+  trees: (g: number) => number;
+  rocks: (g: number) => number;
+  /** The wild plants to gather on a cell now: SEED or POTATO, or 0. */
+  wild: (g: number) => number;
+  marks: GatherGrid | null;
+  /** Which warehouse each cell is of, and how many things they hold in all. */
+  stores: Uint8Array;
+  stored: number;
+  looks: Looks | null | undefined;
+  /** Whether the server keeps piers, storeys, and animals. */
+  can: { port: boolean; storeys: boolean; herds: boolean };
+  /** Wild animals within reach: their kind, and how many. */
+  wilds: () => readonly (readonly [species: number, n: number])[];
+  /** Whether the player took something off the map lately. */
+  paused: boolean;
+}
+
+/** Working buildings being put up at a time. */
+const MOST_WORKS = 2;
+/** Homes (of four) marked at a time. */
+const MOST_HOMES = 2;
+/** Cells across and down of what the steward builds. */
+const SIZE = 2;
+/** Cells kept free round the town hall. */
+const SQUARE = 2;
+/** How full warehouses are when they get more ground. */
+const FULL_STORE = 0.75;
+/** How far round a sawmill its zone goes, and the fewest trees it is built for. */
+const SAW_REACH = 4;
+const SAW_TREES = 12;
+/** Logs and stones the steward has gathered besides what is waited for, while nobody else brings any. */
+const SPARE_LOGS = 6;
+const SPARE_STONES = 4;
+/** Cells marked to gather at a time (in a big city one for every MARKS_PER people), and the longest road (cells) laid at once. */
+const MOST_MARKS = 12;
+const MARKS_PER = 6;
+const ROAD_MOST = 18;
+/** Days of food from which on everyone counts as fed, and from which on there is plenty. */
+const FED = 0.8;
+const PLENTY = 1.5;
+/** Homes with room for so few are put up as soon as there is plenty to eat. */
+const FIRST_HOMES = 12;
+/**
+ * How many the beds and ovens of a city are to feed for each one its homes have
+ * room for: the old make way for the young there (see roomForChild in folk.ts),
+ * so there come to be nearly twice as many, and beds do not give all they
+ * could every day.
+ */
+const TO_FEED = 2.2;
+/** The same, from which on there may be more homes: not every bed is sown full at any time. */
+const SOWN_FOR = 1.85;
+/** How many more than live in a city now its beds and ovens are to feed. */
+export const comingTo = (people: number, room: number): number => Math.max(0, Math.ceil(room * TO_FEED) - people);
+/** Cells of a pasture across and down, and the animals kept on it. */
+const PEN = [3, 2] as const;
+const HERD_KEPT = 4;
+/** Wild potatoes marked while there is less than a day's food. */
+const WILD_MARKS = 8;
+
+const HALF = (HALL_SIZE - 1) / 2;
+const STEPS: readonly (readonly [number, number])[] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+const inside = (i: number): boolean => {
+  if (i < 0) return false;
+  const [dc, dr] = cellAt(i);
+  return dc * dc + dr * dr <= TERRITORY_R2;
+};
+
+/** What the steward has marked in the city now. */
+export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
+  const famine = c.hungry > 0 && c.fed < FAMINE;
+  if (!e.people || (c.paused && !famine)) return [];
+  const out: CityOrder[] = [];
+  const grid: ZoneGrid = e.zones.slice();
+  const ground = new Ground(grid, e, l, c);
+  const standing = e.layout.buildings.filter((b) => !isDoomed(b, e.doomed));
+  const all = (kind: string) => standing.filter((b) => b.kind === kind);
+  const built = (kind: string) => all(kind).filter((b) => !b.planned);
+  const have = (want: number) => amountOf(e.have, want);
+  let works = standing.filter((b) => b.planned).length;
+  /** What building sites wait for, those marked just now among them. */
+  let logs = 0;
+  let stones = 0;
+  for (const [kind, n] of c.sites) {
+    if (kind === WOOD || isWood(kind)) logs += n;
+    else if (kind === ANY_STONE || isStone(kind)) stones += n;
+  }
+
+  const noStones = !have(ANY_STONE) && !found(c, (g) => c.rocks(g) > 0);
+  const noTrees = !have(WOOD) && !found(c, (g) => c.trees(g) > 0);
+  /** What a building is to be of where the land has no stones, or no trees: all of the other. */
+  const material = (): number => (noStones && !noTrees ? materialOfItem(plenty(WOODS, e.have, LOG)) : noTrees && !noStones ? materialOfItem(plenty([4, 12], e.have, STONE)) : 0);
+
+  const place = (order: CityOrder): void => {
+    for (const { index, to } of order.edits) grid[index] = to;
+    ground.read();
+    out.push(order);
+  };
+  /** Plans a working building where it fits best: whether there was a place. */
+  const build = (kind: FreeWork & CityWork): boolean => {
+    if (works >= MOST_WORKS) return false;
+    const at = kind === 'port' ? ground.pier() : ground.spot(kind);
+    if (!at) return false;
+    const cells = footprint(at.anchor, SIZE, SIZE)!;
+    const look = material();
+    const ties = kind === 'sawmill' ? ground.sawZone(at.anchor, cells) : [];
+    place({
+      kind: 'city',
+      what: kind,
+      edits: cells.map((index, k) => ({ index, from: 0, to: !k ? workAnchor(kind, false, at.door) : k < SIZE ? WORK_PART_W : WORK_PART_N })),
+      ...(ties.length ? { ties: ties.map((i) => [i, at.anchor]) } : {}),
+      ...(look || c.looks?.[at.anchor] ? { look: [[at.anchor, look]] } : {}),
+    });
+    works++;
+    for (const [item, n] of costOf(kind, SIZE, SIZE, look)) {
+      if (item === WOOD || isWood(item)) logs += n;
+      else stones += n;
+    }
+    return true;
+  };
+
+  // Something to eat: whatever there is to bake, and somewhere to bake it.
+  const farms = all('farm');
+  const piers = all('port');
+  const bakeries = all('bakery');
+  const source = piers.length > 0 || farms.length > 0 || (c.can.port && build('port')) || build('farm');
+  if (source && !bakeries.length) build('bakery');
+  if (farms.length && !all('mill').length) build('mill');
+  const kitchen = built('bakery').length > 0 && (built('port').length > 0 || (built('farm').length > 0 && built('mill').length > 0));
+  // More of it, where those there have no room for more ovens or beds.
+  const lacks = foodLacks(larderOf(e));
+  if (kitchen && !works) {
+    const full = (b: Building) => needsOven(b.kind) && !placeForOven(b, ovensIn(b, e.ovens));
+    if ((lacks.ovens > 0 || pilesUp(e, 'bakery')) && bakeries.every(full)) build('bakery');
+    if (pilesUp(e, 'mill') && all('mill').every(full)) build('mill');
+    if (lacks.beds > 0 && farms.length && farms.every((b) => !bedsFor(e, l, b, [], 1).length)) build('farm');
+  }
+
+  // A roof for everyone.
+  const homeless = c.people - c.room;
+  const homes = (n: number): boolean => {
+    let some = false;
+    for (let k = 0; k < n; k++) {
+      const at = ground.spot('home');
+      if (!at) break;
+      const cells = footprint(at.anchor, SIZE, SIZE)!;
+      const look = material();
+      const looks = cells.filter((i) => look !== (c.looks?.[i] ?? 0));
+      place({ kind: 'city', what: 'home', edits: cells.map((index) => ({ index, from: 0, to: RESIDENTIAL })), ...(looks.length ? { look: looks.map((i) => [i, look]) } : {}) });
+      some = true;
+    }
+    if (some || !c.can.storeys) return some;
+    // No land left: up.
+    const up = all('home').map((b) => ({ b, s: storeysOf(c.storeys, b.anchor) }));
+    if (up.some(({ s }) => s.wanted > s.built)) return true;
+    const [low] = up.filter(({ s }) => s.wanted < MAX_STOREYS).sort((x, y) => x.s.wanted - y.s.wanted || homeRoom(y.b) - homeRoom(x.b) || x.b.anchor - y.b.anchor);
+    if (low) out.push({ kind: 'city', what: 'storey', edits: [], storey: low.b.anchor });
+    return !!low;
+  };
+  // Children come with homes, so no more of those than the beds and ovens there are will feed.
+  const later = foodLacks({ ...larderOf(e), people: Math.max(e.people, c.room * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
+  const feeds = c.fed >= FED && ((!later.beds && !later.ovens) || (c.fed >= PLENTY && c.room < FIRST_HOMES));
+  if (homeless > 0 && (feeds || (!c.room && c.fed >= FED))) homes(Math.min(MOST_HOMES, Math.ceil(homeless / (SIZE * SIZE))));
+
+  // Somewhere to keep things.
+  const shelves = c.stores.reduce((n, id) => n + (id ? 1 : 0), 0);
+  if (!shelves || c.stored > shelves * STORE_STACK * FULL_STORE) {
+    const at = ground.spot('store');
+    const used = new Set(c.stores);
+    let id = 1;
+    while (used.has(id)) id++;
+    if (at && id <= MAX_STORES) place({ kind: 'city', what: 'store', store: id, edits: footprint(at.anchor, SIZE, SIZE)!.map((index) => ({ index, from: 0, to: WAREHOUSE })) });
+  }
+
+  // Logs: a sawmill, once there is something to eat; and one with no work zone gets it.
+  const saws = all('sawmill');
+  if (kitchen && !saws.length) build('sawmill');
+  for (const b of saws) {
+    if (!l.led(b.anchor) || markedZone(b, e.ties).length) continue;
+    const cells = ground.sawZone(b.anchor, b.cells);
+    if (cells.length) out.push({ kind: 'city', what: 'zone', edits: [], ties: cells.map((i) => [i, b.anchor]) });
+  }
+
+  // Everyone fed and housed: more kinds of food, more people, roads. One thing at a time.
+  if (kitchen && !works && homeless <= 0 && c.fed >= FED) {
+    const other = (!piers.length && c.can.port && build('port')) || (!farms.length && build('farm')) || pasture();
+    if (!other && (c.people < c.room || !feeds || !homes(1))) road();
+  }
+
+  /** Fences ground by a farm for the wild animals there are most of, once there is plenty to eat. */
+  function pasture(): boolean {
+    if (!c.can.herds || c.fed < 1 || standing.some((b) => b.kind === 'farm' && (e.pen(b) || markedPasture(grid, e.layout, b, e.ties, e.ovens).length))) return false;
+    const [most] = c.wilds().filter(([species, n]) => isMeatAnimal(species) && n >= PAIR).sort((a, b) => b[1] - a[1]);
+    if (!most) return false;
+    for (const b of built('farm')) {
+      const cells = ground.beside(b, PEN);
+      if (!cells) continue;
+      place({ kind: 'city', what: 'pasture', edits: cells.map((index) => ({ index, from: 0, to: PASTURE_PLAN })), ties: cells.map((i) => [i, b.anchor]), pen: [b.anchor, { species: most[0], keep: HERD_KEPT }] });
+      return true;
+    }
+    return false;
+  }
+
+  /** Lays road from the door of a building that has none to the road there is, or the town hall. */
+  function road(): void {
+    if (grid.includes(ROAD_PLAN)) return;
+    for (const b of [...built('farm'), ...built('mill'), ...built('bakery'), ...built('sawmill'), ...built('home')]) {
+      const cells = ground.way(doorCells({ buildings: [b], at: e.layout.at }, c.door)[1]);
+      if (!cells?.length || cells.length > ROAD_MOST) continue;
+      place({ kind: 'city', what: 'road', edits: cells.map((index) => ({ index, from: 0, to: ROAD_PLAN })) });
+      return;
+    }
+  }
+
+  // What it all is built of, while there is less of it than is waited for.
+  const marks: [number, number][] = [];
+  const mark = (short: number, kind: number, there: (g: number) => number, most = Math.max(MOST_MARKS, Math.ceil(e.people / MARKS_PER))): void => {
+    let left = short;
+    const open: [g: number, far: number][] = [];
+    for (let g = 0; g < REACH_CELLS; g++) {
+      if (c.marks?.[g] === kind) left -= Math.max(0, there(g));
+      if (c.marks?.[g] || !c.reach(g) || (g < ZONE_CELLS && (grid[g] !== 0 || e.ties?.has(g))) || there(g) <= 0) continue;
+      const [dc, dr] = reachAt(g);
+      if (Math.max(Math.abs(dc), Math.abs(dr)) > HALF) open.push([g, Math.hypot(dc, dr)]);
+    }
+    open.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+    for (const [g] of open.slice(0, most)) {
+      if (left <= 0) break;
+      marks.push([g, kind]);
+      left -= there(g);
+    }
+  };
+  const saw = built('sawmill').some((b) => markedZone(b, e.ties).some((i) => c.trees(i) > 0));
+  // The first oven and the first millstones take stones too.
+  const hearths = ['bakery', 'mill'].filter((kind) => !all(kind).some((b) => ovensIn(b, e.ovens).length)).length;
+  mark(logs + c.fuel + (saw ? 0 : SPARE_LOGS) - have(WOOD), LOG, (g) => c.trees(g));
+  mark(stones + SPARE_STONES + 2 * hearths - have(ANY_STONE), STONE, (g) => (c.trees(g) > 0 ? 0 : c.rocks(g)));
+  // Potatoes growing wild (marked as all that grows wild is, see gather.ts) are baked as they are; seed is fetched from afar where beds wait for it.
+  if (c.fed < 1 && bakeries.length) mark(Math.ceil(e.people * larderOf(e).meals) - have(POTATO), SEED, (g) => (c.wild(g) === POTATO ? 1 : 0), WILD_MARKS);
+  // Every plant gives one seed back, so beds sown with few stay so until somebody brings more.
+  const plants = e.zones.reduce((n, z, i) => n + (z === FIELD_SOWN && !e.crops.potato[i] ? e.crops.plants[i] : 0), 0);
+  const beds = e.zones.reduce((n, z, i) => n + ((z === FIELD_SOWN || z === FIELD_TO_SOW) && !e.crops.next[i] ? 1 : 0), 0);
+  mark(beds * PLANTS - plants - have(SEED), SEED, (g) => (c.wild(g) === SEED ? 1 : 0));
+  if (marks.length) out.push({ kind: 'city', what: 'gather', edits: [], marks });
+  return out;
+}
+
+/** What the beds of a city give a harvest, sown as they are now. */
+function sown(e: Estate): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    if (e.zones[i] !== FIELD_SOWN) continue;
+    out.push(e.crops.potato[i] ? e.crops.plants[i] * (POTATO_YIELD - 1) : wheatOf(e.crops.plants[i], e.fert?.[i] ?? 1));
+  }
+  return out;
+}
+
+/** Whether any cell of the hall's reach people get to is one `ok` takes. */
+function found(c: City, ok: (g: number) => boolean): boolean {
+  for (let g = 0; g < REACH_CELLS; g++) if (c.reach(g) && ok(g)) return true;
+  return false;
+}
+
+/** Of `kinds` the one there is most of (`other`: none of any). */
+const plenty = (kinds: readonly number[], have: readonly number[], other: number): number => kinds.reduce((best, kind) => ((have[kind] ?? 0) > (have[best] ?? 0) ? kind : best), other);
+
+/** The open land of a city, and where on it things go best. */
+class Ground {
+  /** Per cell: the trees to fell for something put up there; -1 where nothing may be. */
+  private readonly clear: Int8Array;
+  /** Per cell: 1 where something can be put up. */
+  private readonly open = new Uint8Array(ZONE_CELLS);
+  /** Per cell: 1 on buildings and right beside them. */
+  private readonly near = new Uint8Array(ZONE_CELLS);
+  /** Cells in front of doors, those of buildings only planned among them. */
+  private doors = new Set<number>();
+
+  constructor(
+    private readonly grid: ZoneGrid,
+    private readonly e: Estate,
+    private readonly l: Leaders,
+    private readonly c: City,
+  ) {
+    this.clear = Int8Array.from({ length: ZONE_CELLS }, (_, i) => (c.reach(i) && inside(i) ? l.clear(i) : -1));
+    this.read();
+  }
+
+  /** Reads the ground afresh after something was marked on it. */
+  read(): void {
+    const { grid, e, l, c } = this;
+    const layout = layoutOf(grid);
+    this.near.fill(0);
+    this.doors = new Set([...l.doors, ...doorCells({ buildings: layout.buildings.map((b) => ({ ...b, planned: false })), at: layout.at }, c.door)]);
+    const round = (i: number) => {
+      const [dc, dr] = cellAt(i);
+      for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) if (cellIndex(dc + x, dr + y) >= 0) this.near[cellIndex(dc + x, dr + y)] = 1;
+    };
+    for (const b of layout.buildings) b.cells.forEach(round);
+    // Plots become homes.
+    for (let i = 0; i < ZONE_CELLS; i++) if (grid[i] === RESIDENTIAL) round(i);
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      const [dc, dr] = cellAt(i);
+      const off = grid[i] !== 0 || !inside(i) || Math.max(Math.abs(dc), Math.abs(dr)) <= HALF + SQUARE || e.ties?.has(i) || this.doors.has(i);
+      this.open[i] = !off && this.clear[i] >= 0 ? 1 : 0;
+    }
+  }
+
+  private far(anchor: number): number {
+    const [dc, dr] = cellAt(anchor);
+    return Math.hypot(dc + SIZE / 2 - 0.5, dr + SIZE / 2 - 0.5);
+  }
+
+  /** Whether a cell can be walked on, for a door to open onto it. */
+  private step(i: number): boolean {
+    return inside(i) && (this.open[i] === 1 || this.grid[i] === ROAD || this.grid[i] === ROAD_PLAN || (this.grid[i] === 0 && this.clear[i] >= 0)) && layoutOf(this.grid).at[i] < 0;
+  }
+
+  /** The best place for a square of SIZE cells, with the side its door is on: near the town hall, off the trees, a way round it left open. */
+  spot(kind: FreeWork | 'home' | 'store'): { anchor: number; door: number } | null {
+    let best: { anchor: number; door: number } | null = null;
+    let least = Infinity;
+    for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
+      if (!this.open[anchor]) continue;
+      const cells = footprint(anchor, SIZE, SIZE);
+      if (!cells || cells.some((i) => !this.open[i] || this.near[i])) continue;
+      const far = this.far(anchor);
+      let score = far + 1.5 * cells.reduce((n, i) => n + this.clear[i], 0);
+      if (kind === 'farm') {
+        // With land round it for its beds, and out of the way of homes.
+        const land = this.round(cells, 3).filter((i) => this.open[i] && !this.near[i] && !this.clear[i]);
+        score += Math.abs(far - 9) - far - 0.25 * Math.min(30, land.length);
+      } else if (kind === 'sawmill') {
+        const trees = this.sawZone(anchor, cells).reduce((n, i) => n + this.c.trees(i), 0);
+        if (trees < SAW_TREES) continue;
+        score -= 0.25 * trees;
+      }
+      if (score >= least) continue;
+      const door = this.doorFor(anchor);
+      if (door < 0) continue;
+      least = score;
+      best = { anchor, door };
+    }
+    return best;
+  }
+
+  /** The side of a square at `anchor` its door goes on: towards the town hall if there is open ground in front of it; -1 for none. */
+  private doorFor(anchor: number): number {
+    const [dc, dr] = cellAt(anchor);
+    const [x, y] = [dc + SIZE / 2 - 0.5, dr + SIZE / 2 - 0.5];
+    const fronts = [
+      [[dc, dr - 1], [dc + 1, dr - 1]],
+      [[dc + SIZE, dr], [dc + SIZE, dr + 1]],
+      [[dc, dr + SIZE], [dc + 1, dr + SIZE]],
+      [[dc - 1, dr], [dc - 1, dr + 1]],
+    ];
+    const [best] = STEPS.map(([sx, sy], side) => ({ side, off: x * sx + y * sy })).filter(({ side }) => fronts[side].every(([a, b]) => this.step(cellIndex(a, b)))).sort((a, b) => a.off - b.off);
+    return best ? best.side : -1;
+  }
+
+  /** The best place for a pier: wholly on water, one end fast to land people get to. */
+  pier(): { anchor: number; door: number } | null {
+    let best: { anchor: number; door: number } | null = null;
+    let least = Infinity;
+    for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
+      const cells = footprint(anchor, SIZE, SIZE);
+      if (!cells || cells.some((i) => this.grid[i] !== 0 || !inside(i) || !this.c.water(i)) || this.far(anchor) >= least) continue;
+      const [dc, dr] = cellAt(anchor);
+      const shore = [
+        [[dc, dr - 1], [dc + 1, dr - 1]],
+        [[dc + SIZE, dr], [dc + SIZE, dr + 1]],
+        [[dc, dr + SIZE], [dc + 1, dr + SIZE]],
+        [[dc - 1, dr], [dc - 1, dr + 1]],
+      ].findIndex((side) => side.every(([a, b]) => this.step(cellIndex(a, b))));
+      if (shore < 0) continue;
+      least = this.far(anchor);
+      best = { anchor, door: shore };
+    }
+    return best;
+  }
+
+  /** The cells up to `gap` round a building on `cells`, but its own. */
+  private round(cells: readonly number[], gap: number): number[] {
+    const [dc, dr] = cellAt(cells[0]);
+    const [ec, er] = cellAt(cells[cells.length - 1]);
+    const out: number[] = [];
+    for (let y = dr - gap; y <= er + gap; y++) {
+      for (let x = dc - gap; x <= ec + gap; x++) {
+        const i = cellIndex(x, y);
+        if (inside(i) && !(x >= dc && x <= ec && y >= dr && y <= er)) out.push(i);
+      }
+    }
+    return out;
+  }
+
+  /** The work zone of a sawmill on `cells`: the open land round it with trees on it, or room to plant some. */
+  sawZone(anchor: number, cells: readonly number[]): number[] {
+    return this.round(cells, SAW_REACH).filter((i) => i !== anchor && this.open[i] && (this.c.trees(i) > 0 || !this.near[i]));
+  }
+
+  /** Cells for a pasture of a size right beside a farm; null where there is no room. */
+  beside(b: Building, [w, h]: readonly [number, number]): number[] | null {
+    let best: number[] | null = null;
+    let least = Infinity;
+    const others = layoutOf(this.grid).buildings.filter((x) => x.anchor !== b.anchor);
+    for (const [pw, ph] of [[w, h], [h, w]]) {
+      for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
+        const cells = footprint(anchor, pw, ph);
+        if (!cells || cells.some((i) => !this.open[i] || others.some((x) => gapTo(x, i) <= 1))) continue;
+        // Along its wall, so that the two are one, and not all round its door.
+        const touching = cells.filter((i) => gapTo(b, i) === 1).length;
+        if (!touching) continue;
+        const score = cells.reduce((n, i) => n + this.clear[i], 0) * 2 - touching + 0.1 * this.far(anchor);
+        if (score < least) [least, best] = [score, cells];
+      }
+    }
+    return best;
+  }
+
+  /** The cells to lay road on from `from` to the nearest road or the town hall's door, by the cheapest way; null where there is none. */
+  way(from: number | undefined): number[] | null {
+    if (from === undefined || from < 0 || !inside(from)) return null;
+    const { grid, c } = this;
+    const cost = new Float64Array(ZONE_CELLS).fill(Infinity);
+    const prev = new Int16Array(ZONE_CELLS).fill(-1);
+    const todo = new Set([from]);
+    cost[from] = 0;
+    const passes = (i: number) => inside(i) && (grid[i] === ROAD || i === c.door || i === from || (grid[i] === 0 && this.clear[i] >= 0 && !this.e.ties?.has(i)));
+    if (!passes(from) || (grid[from] !== 0 && grid[from] !== ROAD)) return null;
+    while (todo.size) {
+      let at = -1;
+      for (const i of todo) if (at < 0 || cost[i] < cost[at]) at = i;
+      todo.delete(at);
+      if (grid[at] === ROAD || at === c.door) {
+        const out: number[] = [];
+        for (let i = at; i >= 0; i = prev[i]) if (grid[i] === 0) out.push(i);
+        return out.reverse();
+      }
+      const [dc, dr] = cellAt(at);
+      for (const [x, y] of STEPS) {
+        const i = cellIndex(dc + x, dr + y);
+        if (i < 0 || !passes(i)) continue;
+        const next = cost[at] + 1 + 3 * Math.max(0, this.clear[i]);
+        if (next < cost[i]) {
+          cost[i] = next;
+          prev[i] = at;
+          todo.add(i);
+        }
+      }
+    }
+    return null;
+  }
+}

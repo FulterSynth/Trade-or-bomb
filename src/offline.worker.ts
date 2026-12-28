@@ -56,6 +56,7 @@ export interface WorkerAway {
   herds?: Away['herds'];
   plans?: Away['plans'];
   orders?: boolean;
+  city?: Away['city'];
   trade?: Away['trade'];
   deals?: Away['deals'];
 }
@@ -145,6 +146,7 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
     herds: w.herds,
     plans: w.plans,
     orders: w.orders,
+    city: w.city,
     trade: w.trade,
     deals: w.deals,
     onProgress,

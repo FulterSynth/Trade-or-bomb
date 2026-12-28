@@ -2,7 +2,7 @@ import { GROW_SECONDS, PLANTS } from './crops';
 import { DAY } from './daytime';
 import { BAKE_BREAD, type JobCounts } from './work';
 import { COAL_BURNS, fuelOf, LOG_BURNS } from './fuel';
-import { ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, DIGS, FISH, FLOUR, FOODS, GRAIN, IRON_ORE, isStone, isWood, ITEM_OF, LOG, MEAT, POTATO, STONES, STRAW, WHEAT, WOOD, WOODS } from './items';
+import { amountOf, ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, DIGS, FISH, FLOUR, FOODS, GRAIN, IRON_ORE, isStone, isWood, ITEM_OF, LOG, MEAT, POTATO, STONES, STRAW, WHEAT, WOOD, WOODS } from './items';
 import { type First, worksFirst } from './priorities';
 import type { WorkKind } from './zones';
 
@@ -47,9 +47,11 @@ import type { WorkKind } from './zones';
 // buildings workers with nothing to do where they are, as a boss; but in a famine:
 // while there is hardly anything to eat, those at other work are sent to grow
 // and bake food too, and go back once there is enough again. Soldiers, bosses,
-// a carrier and a builder are always left.
+// a carrier and a builder are always left. Carriers and builders beyond those
+// there is work for are sent where hands are missing at any time.
 //
-// Both also have built what food takes: ovens, millstones, beds (see orders.ts).
+// Both also have built what food takes: ovens, millstones, beds (see orders.ts);
+// the steward has the city itself built too (see mayor.ts).
 //
 // Nothing of this is stored but who has a boss (in the plan of the building,
 // see plans.ts): it is worked out alike by the people walking about (people.ts)
@@ -532,6 +534,9 @@ export type Idle = Map<number, number>;
 export const CARRY = -1;
 export const BUILD = -2;
 export const GATHER = -3;
+/** Since when there are more carriers and builders than there is work for, kept there too. */
+const IDLE_CARRY = -6;
+const IDLE_BUILD = -7;
 /** Since when there is a famine, kept among those with nothing to do (`Idle`). */
 const HUNGER = -5;
 /** How much there is of what each building makes (see Task.stocked), as it was last counted, kept there too: under this less its cell. */
@@ -553,11 +558,18 @@ const CARRIED = 18;
 /**
  * What a city needs besides its working buildings: `loose` things lying about
  * that there is room for in the warehouses, trades to `fetch`, building
- * `sites` that can go on, and `marks` to gather, with `adults` people.
+ * `sites` that can go on, and `marks` to gather, with `adults` people. While
+ * the sites are `short` of logs or stones more of them gather.
  */
-export function choresOf(adults: number, loose: number, fetch: boolean, sites: number, marks: number): Chores {
+export function choresOf(adults: number, loose: number, fetch: boolean, sites: number, marks: number, short = false): Chores {
   const most = (share: number, n: number) => Math.min(Math.max(1, Math.ceil(adults * share)), n);
-  return { carry: most(0.3, Math.max(Math.ceil(loose / CARRIED), fetch ? 1 : 0)), build: most(0.35, sites * 2), gather: most(0.25, Math.ceil(marks / 2)), heaped: loose >= CARRIED };
+  return { carry: most(0.3, Math.max(Math.ceil(loose / CARRIED), fetch ? 1 : 0)), build: most(0.35, sites * 2), gather: most(short ? 0.5 : 0.25, Math.ceil(marks / 2)), heaped: loose >= CARRIED };
+}
+
+/** Whether building sites are short of logs or stones there are too few of, by what they lack (`sites`) and what there is (`have`). */
+export function waitsForThings(sites: readonly (readonly [number, number])[], have: readonly number[]): boolean {
+  const short = (is: (kind: number) => boolean, any: number) => sites.reduce((n, [kind, k]) => n + (kind === any || is(kind) ? k : 0), 0) > amountOf(have, any);
+  return short(isWood, WOOD) || short(isStone, ANY_STONE);
 }
 
 export interface Crew {
@@ -677,11 +689,11 @@ export function crewOf(
     } else if (gathering > 0) {
       gathering--;
       lend(SPARE);
-    } else if (builders > 0) {
+    } else if (builders > 0 && build > 1) {
       builders--;
       build--;
       work++;
-    } else if (carriers > 0) {
+    } else if (carriers > 0 && carry > 1) {
       carriers--;
       carry--;
       work++;
@@ -706,13 +718,33 @@ export function crewOf(
       return true;
     }
     const loan = shop && loans.find((l) => l.n > 0 && l.from !== key && wants.get(l.from)! > 0);
-    if (!loan) return famine && feeds(key) && pull();
+    if (!loan) {
+      if (key !== CARRY && restCarry > 0 && carry > 1) {
+        restCarry--;
+        carry--;
+      } else if (key !== BUILD && restBuild > 0 && build > 1) {
+        restBuild--;
+        build--;
+      } else return famine && feeds(key) && pull();
+      if (key === CARRY) carry++;
+      else if (key === BUILD) build++;
+      else work++;
+      return true;
+    }
     loan.n--;
     lend(loan.from);
     wants.set(loan.from, wants.get(loan.from)! - 1);
     return true;
   };
   const got = new Map<number, number>();
+  // Carriers and builders with nothing to do lend a hand too, for the steward: all but one of each.
+  const resting = (key: number, n: number): number => {
+    if (!chores || n <= 0) idle.delete(key);
+    else if (!idle.has(key)) idle.set(key, t);
+    return idle.has(key) && t - idle.get(key)! >= LEND_AFTER ? n : 0;
+  };
+  let restCarry = resting(IDLE_CARRY, chores ? carry - Math.max(1, chores.carry) : 0);
+  let restBuild = resting(IDLE_BUILD, chores ? build - Math.max(1, chores.build) : 0);
   /** Takes on one more for a building or a chore, if it still wants any and there is anybody. */
   const add = (key: number): boolean => {
     if ((got.get(key) ?? 0) >= hired.get(key)!.n || !take(key)) return false;

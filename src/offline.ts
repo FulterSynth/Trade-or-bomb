@@ -22,6 +22,7 @@ import {
   leftOf,
   LURE,
   nextInPen,
+  newPen,
   type Pen,
   type PenPlan,
   roomOn,
@@ -100,7 +101,8 @@ import { placeDoors } from './buildings';
 import { cellAt, middle, type Point } from './routes';
 import { addFuel, burnsFor, fuelIn, STOKE, STOKE_BELOW } from './fuel';
 import { BAKERS_AN_OVEN, bakingOvens, encodeOvens, fitted, floorsIn, needsOven, ovensIn } from './ovens';
-import { bedChange, feederMarked, type Order, ordersOf } from './orders';
+import { type City, type CityOrder, cityOrders, comingTo } from './mayor';
+import { bedChange, type Estate, feederMarked, type Leaders, type Order, ordersOf } from './orders';
 import { feedersOf, type Pasture, pastureOf } from './pasture';
 import { encodeStoreys, storeysOf } from './storeys';
 import { bedMade, noBeds, storeyAdded, storeyOff } from './beds';
@@ -110,10 +112,10 @@ import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './s
 import { CLEARING, standing, wildLeft } from './trees';
 import type { Quotas } from './stores';
 import { owed, owing, type TownDeal } from './trade';
-import { type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
+import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
-import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
+import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, sparedOn, type Tally } from './plans';
 import {
   allJobCounts,
   ARMY,
@@ -184,6 +186,8 @@ export const MAX_AWAY = 7 * 24 * 3600;
 const HANDLE = 1;
 /** How often the bosses of working buildings look at demand and supply again (seconds; see market.ts). */
 const BOSS_EVERY = 5 * 60;
+/** How often the steward looks at what the city itself needs (seconds; see mayor.ts). */
+const CITY_EVERY = 10 * 60;
 /** Chunk of building work per agent step so multiple builders share a site smoothly (seconds). */
 const BUILD_CHUNK = 20;
 /** How far (cells) a carrier with an animal goes round for more of what they carry. */
@@ -240,6 +244,8 @@ export interface OfflineReport {
   bedsOrdered: number;
   ovensOrdered: number;
   feedersOrdered: number;
+  /** What the steward had done in the city (see mayor.ts): how many times each. */
+  cityOrdered: Partial<Record<CityOrder['what'], number>>;
   /** Warehouse IDs that filled up while bound to a workplace and stalled its yard. */
   blockedStores: number[];
   fell: boolean;
@@ -305,6 +311,8 @@ export interface Away {
   plans?: { col: number; plans: [number, Plan][]; made: Tally; /** What the people of each job do first (see priorities.ts). */ first?: First };
   /** Whether its bosses and steward may have ovens and beds marked (see orders.ts). */
   orders?: boolean;
+  /** What its steward may do about the city itself (see mayor.ts; left out: nothing): what the server keeps, the open water (by cell of the hall's square), and the day the player took something off the map, if they did. */
+  city?: { can: City['can']; water: Uint8Array; spared?: number };
   /** What its trade warehouses are to have of each kind of thing (see trade.ts), and what was agreed with other countries: how it stands, and how long the way there is (cells). */
   trade?: [number, [number, number][]][];
   deals?: (Omit<TownDeal, 'way'> & { length: number })[];
@@ -717,6 +725,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     bedsOrdered: 0,
     ovensOrdered: 0,
     feedersOrdered: 0,
+    cityOrdered: {},
     blockedStores: [],
     fell: false,
   };
@@ -833,7 +842,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let fedFor = Infinity;
   /** Logs builders leave to the ovens, as Town.fuelKept. */
   let fuelKept = 0;
+  /** Logs the ovens are to burn soon (see City.fuel). */
+  let burnt = 0;
   let bossNextAt = 0;
+  let cityNextAt = 0;
   const dayNow = (now: number) => dayAt(away.plans?.col ?? 0, start + now);
   const count = (anchor: number, kind: number, now: number, n = 1) => {
     if (!made) return;
@@ -868,7 +880,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   };
   const crops: Crops = away.crops ? copyCrops(away.crops) : noCrops();
 
-  const gather = away.gather ? away.gather.slice() : null;
+  const gather = away.gather ? away.gather.slice() : away.city && away.jobs?.steward ? new Uint8Array(REACH_CELLS) : null;
   const marked: number[] = [];
   if (gather) for (let i = 0; i < gather.length; i++) if (GATHERED.includes(gather[i])) marked.push(i);
   const tufts = (i: number) => (away.wild?.[i] ? wildLeft(away.wild[i], away.grown[i] ?? 0, felled[i]) : 0);
@@ -1042,6 +1054,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   // Which farm each bed is tied to, those ordered meanwhile too.
   const ties = away.stores?.fields || away.orders ? new Map(away.stores?.fields ?? []) : null;
   const ledOrders: Order[] = [];
+  // Which warehouse each cell is of, and what is built of what, as the steward has more marked.
+  const storeIds = away.stores?.ids.slice() ?? new Uint8Array(ZONE_CELLS);
+  let looks = away.looks ?? null;
   const bedsDone = new Map<number, string | null>();
   /** Keeps the beds of a home as they are now. */
   const keepBeds = (anchor: number, text: string | null) => {
@@ -1071,7 +1086,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const going = sites
       .filter((s) => s.kind === 'home' && (built.has(keyOfSite(s)) || s.need.some((kind, k) => kind > 0 && stock.amount(s.cells[k], kind) > 0)))
       .map((s) => ({ ...s, progress: (built.get(keyOfSite(s)) ?? 0) / s.seconds }));
-    sites = planSites(zones, layout, Math.max(0, people - inBunks), away.flat, trees, away.seed, going, away.looks ?? null, ties, doomed, storeys, ovens);
+    sites = planSites(zones, layout, Math.max(0, people - inBunks), away.flat, trees, away.seed, going, looks, ties, doomed, storeys, ovens);
     stock.laySites(sites);
     sites = bigHomesFirst(sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door)));
     siteByKey.clear();
@@ -1115,7 +1130,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
     }
     stock.lay(zones, away.flat, doorCells(layout, away.door));
-    if (away.stores) stock.layStores(away.stores.ids, away.stores.quotas, away.stores.binds, layout.buildings, ties);
+    if (away.stores) stock.layStores(storeIds, away.stores.quotas, away.stores.binds, layout.buildings, ties);
     stores = [];
     loose.clear();
     for (let i = 0; i < ZONE_CELLS; i++) {
@@ -1714,6 +1729,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     shopTasks = market.tasks;
     fedFor = market.fed;
     fuelKept = shops.some((s) => s.led) ? market.fuelKept : 0;
+    burnt = Math.max(market.fuelKept, market.fuelShort);
     goals.clear();
     for (const s of shops) {
       if (!s.led) continue;
@@ -1721,31 +1737,95 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       for (const [kind, n] of market.tasks.get(s.anchor)!.left) goal.set(kind, madeBy(made!, dayNow(now), s.anchor, kind, false) + n);
       goals.set(s.anchor, goal);
     }
-    if (away.orders && eaters && shops.some((s) => s.led)) order(now, steward, have, sow);
+    if (away.orders && eaters && (steward || shops.some((s) => s.led))) order(now, steward, have, sow);
   };
 
-  /** Marks the ovens, feeders and beds the leaders want (see orders.ts), as Town.order. */
+  /** What the steward goes by in the city itself, as Town.cityNow. */
+  const cityNow = (now: number): City => ({
+    fed: fedFor,
+    hungry,
+    people: living,
+    room: housing.room + inBunks,
+    storeys,
+    sites: stock.sitesShort(),
+    fuel: burnt,
+    door: away.door,
+    reach: (g) => !away.reach || !!away.reach[g],
+    water: (i) => !!away.city!.water[i],
+    trees,
+    rocks: (g) => (away.rocks ? rocks(g) : 0),
+    wild: (g) => (wildReady(g) ? seedOf(away.potato?.[g] ?? 0) : 0),
+    marks: gather,
+    stores: storeIds,
+    stored: stores.reduce((n, s) => n + stock.count(s), 0),
+    looks,
+    can: away.city!.can,
+    wilds: () => {
+      const left = new Map<number, number>();
+      for (const { herd } of wildAnimals) left.set(herd.species, (left.get(herd.species) ?? 0) + leftOf(herd, caught, (start + now) * 1000));
+      return [...left];
+    },
+    paused: sparedOn(away.city!.spared === undefined ? undefined : { week: false, max: new Map(), spared: away.city!.spared }, dayNow(now)),
+  });
+  /** Has something the steward wants marked in the city. */
+  const runCity = (o: CityOrder) => {
+    for (const { index, to } of o.edits) zones[index] = to;
+    changed.zones ||= o.edits.length > 0;
+    for (const [i, anchor] of o.ties ?? []) ties?.set(i, anchor);
+    for (const [g, kind] of o.marks ?? []) {
+      gather![g] = kind;
+      if (!marked.includes(g)) marked.push(g);
+      changed.gather = true;
+    }
+    if (o.look) {
+      looks = looks ? looks.slice() : new Uint8Array(ZONE_CELLS);
+      for (const [i, material] of o.look) looks[i] = material;
+    }
+    if (o.store) for (const { index } of o.edits) storeIds[index] = o.store;
+    if (o.storey !== undefined) {
+      const { built, wanted } = storeysOf(storeys, o.storey);
+      storeys.set(o.storey, encodeStoreys({ built, wanted: wanted + 1 })!);
+      storeysChanged = true;
+    }
+    if (o.pen) {
+      const [anchor, plan] = o.pen;
+      pens.set(anchor, { plan, pen: newPen(plan.species), foreign: SPECIES[plan.species].land !== away.herds?.land });
+      changed.herds = true;
+    }
+    report.cityOrdered[o.what] = (report.cityOrdered[o.what] ?? 0) + (o.what === 'home' || o.what === 'gather' || o.what === 'road' ? (o.marks ?? o.edits).length : 1);
+  };
+
+  /** Marks the ovens, feeders and beds the leaders want (see orders.ts), and what the steward wants in the city, as Town.order. */
   const order = (now: number, steward: boolean, have: readonly number[], sow: number) => {
-    const orders = ordersOf(
-      {
-        zones, layout, ties, ovens, doomed, crops, fert: away.fert, people: living, nights: !!away.night, have, sow,
-        fishers: (b) => wantStaff.get(b.anchor) ?? 0,
-        pen: (b) => penAt(b.anchor)?.pen ?? null,
-        eats: (b) => {
-          const it = penAt(b.anchor);
-          return it ? (eats(it.pen, it.foreign) * DAY) / 3600 : 0;
-        },
+    const estate: Estate = {
+      zones, layout, ties, ovens, doomed, crops, fert: away.fert, people: living, coming: steward && away.city ? comingTo(living, housing.room + inBunks) : 0, nights: !!away.night, have, sow,
+      fishers: (b) => wantStaff.get(b.anchor) ?? 0,
+      pen: (b) => penAt(b.anchor)?.pen ?? null,
+      eats: (b) => {
+        const it = penAt(b.anchor);
+        return it ? (eats(it.pen, it.foreign) * DAY) / 3600 : 0;
       },
-      {
-        led: (anchor) => steward || bossy.includes(anchor),
-        plan: (anchor) => quotas.get(anchor),
-        day: dayNow(now),
-        tasks: shopTasks!,
-        clear: (i) => (!away.flat(i) || rocks(i) || planted(i) || gather?.[i] ? -1 : trees(i)),
-        doors: new Set(doorCells(layout, away.door)),
-      },
-    );
+    };
+    const leaders: Leaders = {
+      led: (anchor) => steward || bossy.includes(anchor),
+      plan: (anchor) => quotas.get(anchor),
+      day: dayNow(now),
+      tasks: shopTasks!,
+      clear: (i) => (!away.flat(i) || rocks(i) || planted(i) || gather?.[i] ? -1 : trees(i)),
+      doors: new Set(doorCells(layout, away.door)),
+    };
+    const orders = ordersOf(estate, leaders);
+    if (steward && away.city && gather && now >= cityNextAt) {
+      cityNextAt = now + CITY_EVERY;
+      orders.push(...cityOrders(estate, leaders, cityNow(now)));
+    }
     for (const o of orders) {
+      if (o.kind === 'city') {
+        runCity(o);
+        ledOrders.push(o);
+        dirty = true;
+        continue;
+      }
       if (o.kind === 'oven') {
         const b = buildingsByAnchor.get(o.anchor)!;
         ovens.set(o.anchor, encodeOvens([...ovensIn(b, ovens), { k: o.k, side: o.side, state: 'plan' }], b.cells.length)!);
@@ -1777,7 +1857,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (stores.some((s) => stock.count(s) + heldRoom[s] < STORE_STACK)) for (const c of loose) lying += stock.count(c);
     const going = sites.filter((s) => s.farm < 0 && !stock.stuck(s.cells, trees)).length;
     const way = ways && wayPlan.some((k) => isWayWork(ways.values[k])) ? 1 : 0;
-    return choresOf(adults - wantJobs[ARMY], lying, deals.length > 0, going + way, marksNow());
+    return choresOf(adults - wantJobs[ARMY], lying, deals.length > 0, going + way, marksNow(), waitsForThings(stock.sitesShort(), stock.own()));
   };
 
   /** How many marked cells there is something to gather on. */
