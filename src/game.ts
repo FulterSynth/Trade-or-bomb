@@ -47,9 +47,13 @@ import type { CellChange, Jobs } from './people';
 import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
-const HOST_FOR = 30_000;
-const HOST_RENEW = 10_000;
-const HOST_MARGIN = 3_000;
+const HOST_FOR = 15_000;
+const HOST_RENEW = 5_000;
+const HOST_MARGIN = 2_000;
+/** A page being closed leaves its countries to others this long after (milliseconds): time enough to open again. */
+const HOST_LEAVE = 3_000;
+/** Pages are told apart by a part of a millisecond in the time they hold a country until: so many of them (a double keeps it exactly). */
+const SEATS = 1024;
 
 /** A working building's slots as stored: anchor cell 512 is the key `a512`. */
 export const staffKey = (anchor: number) => `a${anchor}`;
@@ -224,6 +228,9 @@ export class Game {
   private itemsTimer = 0;
   /** How far the server's clock is ahead of this device's, in milliseconds. */
   private serverOffset = 0;
+  /** The same as the clock here goes by it: it drifts to what the server says, never leaping (see now). */
+  private offset = 0;
+  private offsetAt = 0;
   private readonly listeners = new Set<() => void>();
   private unsubscribers: Unsubscribe[] = [];
   /** What the owners' browsers of other countries in view showed lately (by uid/hall key), and who is listened to for it, with when they were last asked for. */
@@ -242,6 +249,14 @@ export class Game {
    * runs), until when unless they hold on to it (server milliseconds).
    */
   readonly hosts = new Map<string, { uid: string; until: number }>();
+  /** Which page this is, among all the pages open of its player (see SEATS). */
+  private readonly seat = (1 + Math.floor(Math.random() * (SEATS - 1))) / SEATS;
+  /** The player is at this page now: it takes their country over from any other page of theirs. */
+  private claim = true;
+  /** This page was left (closed, or put away on a phone): it runs no country. */
+  private left = false;
+  /** The last thing shown of each country as stored, once the database has answered (null: nothing). */
+  private readonly liveLast = new Map<string, string | null>();
   /** False once the database turned down running halls (rules without it yet). */
   private hostOk = true;
   /** Raids going on, by robbed hall and thief (see raids.ts). */
@@ -274,12 +289,18 @@ export class Game {
     });
     onValue(ref(db, '.info/serverTimeOffset'), (snapshot) => {
       this.serverOffset = Number(snapshot.val()) || 0;
+      // Told anew each time the connection comes back, a little different: people would leap by that much.
+      if (Math.abs(this.serverOffset - this.offset) > 3000) this.offset = this.serverOffset;
     });
   }
 
   /** The server's time now, in milliseconds: what founding times and the like are measured in. */
   now(): number {
-    return Date.now() + this.serverOffset;
+    const page = Date.now();
+    const most = Math.max(0, page - this.offsetAt) * 0.05;
+    this.offsetAt = page;
+    this.offset += Math.max(-most, Math.min(most, this.serverOffset - this.offset));
+    return page + Math.round(this.offset);
   }
 
   /** Calls `fn` whenever anything changes. */
@@ -529,44 +550,94 @@ export class Game {
   }
 
   /**
-   * Whether this browser runs a hall's country: works out what its people
-   * do and stores it. The player's own always; someone else's while its
-   * owner is away and this player took it on (see host).
+   * Whether this browser may store what is done in a hall's country: the
+   * player's own always; someone else's while this page runs it (see leads).
    */
   runs(hall: Hall): boolean {
+    return !!this.user && (hall.uid === this.user.uid || this.leads(hall));
+  }
+
+  /**
+   * Whether this very page works out what a hall's people do: only one page
+   * in the world does at a time, and all others show what it shows (see
+   * live.ts). The player's own country: unless another page of theirs has
+   * it, or someone looking at it while they were away. Someone else's: while
+   * its owner is away and this page took it on (see host).
+   */
+  leads(hall: Hall): boolean {
     const user = this.user;
     if (!user) return false;
-    if (hall.uid === user.uid) return true;
-    const host = this.hosts.get(hall.key);
-    return !!host && host.uid === user.uid && host.until - HOST_MARGIN > this.now();
+    const mine = hall.uid === user.uid;
+    if (!this.hostOk) return mine;
+    if (this.left) return false;
+    const held = this.hosts.get(hall.key);
+    if (this.ours(held)) return mine || held!.until - HOST_MARGIN > this.now();
+    return mine && !(held && held.until > this.now());
+  }
+
+  /** Whether someone runs, or can take on, any country in view: those this page does not run are never made up here. */
+  get hosting(): boolean {
+    return this.hostOk && !!this.user;
+  }
+
+  /** Whether it is this page that holds a country, not just this player. */
+  private ours(held: { uid: string; until: number } | undefined): boolean {
+    return !!held && held.uid === this.user?.uid && held.until % 1 === this.seat;
   }
 
   /**
    * Keeps who runs a hall's country up to date, called as it is drawn: the
-   * owner holds their own hall while they play; anyone else looking at a
+   * page the owner plays on holds their own hall; anyone else looking at a
    * country nobody runs (its owner away) takes it on, and holds it while
    * they look. Nobody looking: it is left, and its owner's browser catches
    * up on the time when they come back.
    */
   host(hall: Hall): void {
     const user = this.user;
-    if (!user || !this.hostOk || hall.fell !== undefined || this.status !== 'ready' || !this.heard.host) return;
+    if (!user || !this.hostOk || this.left || hall.fell !== undefined || this.status !== 'ready' || !this.heard.host) return;
     const now = this.now();
     const page = Date.now();
     const held = this.hosts.get(hall.key);
-    const mine = hall.uid === user.uid;
-    const ours = held?.uid === user.uid && held.until > now;
-    // Held long enough yet, or someone else (the owner, or another player while the owner is away) runs it.
-    if (ours && held.until - now > HOST_FOR - HOST_RENEW) return;
-    if (!ours && !mine && held && held.until > now) return;
+    const ours = this.ours(held);
+    // Held long enough yet.
+    if (ours && held!.until - now > HOST_FOR - HOST_RENEW) return;
+    // Another page runs it: only the player's own is taken over, where they are now. A page in the background leaves it be.
+    const back = hall.uid === user.uid && !document.hidden && (this.claim || held?.uid !== user.uid);
+    if (!ours && !back && held && held.until > now) return;
     if (page - (this.hostTried.get(hall.key) ?? 0) < 2000) return;
     this.hostTried.set(hall.key, page);
+    if (hall.uid === user.uid) this.claim = false;
     runTransaction(ref(db, `host/${hall.key}`), (value: unknown) => {
       const was = value as { uid?: unknown; until?: unknown } | null;
-      const taken = was && typeof was.uid === 'string' && was.uid !== user.uid && typeof was.until === 'number' && was.until > this.now();
-      if (taken && !mine) return undefined;
-      return { uid: user.uid, until: this.now() + HOST_FOR };
+      const taken = was && typeof was.uid === 'string' && typeof was.until === 'number' && was.until > this.now() && !this.ours({ uid: was.uid, until: was.until });
+      if (taken && !back) return undefined;
+      return { uid: user.uid, until: Math.floor(this.now()) + HOST_FOR + this.seat };
     }).catch((error) => console.warn('Could not take on a country:', error));
+  }
+
+  /** The player is at this page (it came into view, or they touched it): it runs their country from now on, wherever else it is open. */
+  here(): void {
+    const away = this.left;
+    this.left = false;
+    const hall = this.myHall;
+    if (!hall) return;
+    const held = this.hosts.get(hall.key);
+    if (!away && (!held || this.ours(held))) return;
+    this.claim = true;
+    this.hostTried.delete(hall.key);
+  }
+
+  /** This page is closed or put away: the countries it runs are left to whoever looks at them. */
+  leave(): void {
+    if (this.left) return;
+    this.left = true;
+    const user = this.user;
+    if (!user || !this.hostOk) return;
+    const until = Math.floor(this.now()) + HOST_LEAVE + this.seat;
+    for (const [key, held] of this.hosts) {
+      if (!this.ours(held) || held.until <= until) continue;
+      set(ref(db, `host/${key}`), { uid: user.uid, until }).catch((error) => console.warn('Could not leave a country:', error));
+    }
   }
 
   /**
@@ -582,7 +653,14 @@ export class Game {
       const off = onValue(
         ref(db, `live/${id}`),
         (snapshot) => {
-          const frame = decodeLive(snapshot.val());
+          const text: unknown = snapshot.val();
+          this.liveLast.set(id, typeof text === 'string' ? text : null);
+          // This page's own come back to it too: nothing to draw from.
+          if (this.leads(hall)) {
+            this.liveFrames.delete(id);
+            return;
+          }
+          const frame = decodeLive(text);
           if (!frame) return;
           const list = this.liveFrames.get(id) ?? [];
           if (list.length && frame.t <= list[list.length - 1].t) return;
@@ -592,6 +670,7 @@ export class Game {
         (error) => {
           console.warn('What other players see is not available:', error);
           this.liveReads = false;
+          this.emit();
         },
       );
       sub = { off, wanted: now };
@@ -603,15 +682,26 @@ export class Game {
       s.off();
       this.liveSubs.delete(other);
       this.liveFrames.delete(other);
+      this.liveLast.delete(other);
     }
     return this.liveFrames.get(id) ?? null;
   }
 
+  /** Whether the database has answered what was shown last of a country asked for with liveOf (or never will). */
+  liveHeard(hall: Hall): boolean {
+    return !this.liveReads || this.liveLast.has(`${hall.uid}/${hall.key}`);
+  }
+
+  /** What was shown last of a country, by whichever browser ran it then: its people go on from there. */
+  lastLive(hall: Hall): LiveFrame | null {
+    return decodeLive(this.liveLast.get(`${hall.uid}/${hall.key}`));
+  }
+
   /** The player's browser stores what it shows of their country (`text`, made only when it is due), about once a second, for everyone else to draw it from. */
-  saveLive(hall: Hall, text: () => string): void {
+  saveLive(hall: Hall, text: () => string, atOnce = false): void {
     const user = this.user;
     const now = Date.now();
-    if (!user || !this.runs(hall) || !this.liveWrites || now - (this.liveSaved.get(hall.key) ?? 0) < LIVE_EVERY) return;
+    if (!user || !this.leads(hall) || !this.liveWrites || (!atOnce && now - (this.liveSaved.get(hall.key) ?? 0) < LIVE_EVERY)) return;
     this.liveSaved.set(hall.key, now);
     const value = text();
     if (value.length > LIVE_CHARS) return;
@@ -1649,6 +1739,7 @@ export class Game {
     for (const sub of this.liveSubs.values()) sub.off();
     this.liveSubs.clear();
     this.liveFrames.clear();
+    this.liveLast.clear();
     this.halls.clear();
     this.ruins.clear();
     this.ruinsReady = false;

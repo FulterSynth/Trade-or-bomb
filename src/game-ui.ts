@@ -1238,6 +1238,10 @@ export class GameUi {
       },
       catchUpAsync: (away, seconds, onProgress) => runOfflineAsync(away, seconds, onProgress),
       // Where everyone was when this page last closed, so they carry on from there.
+      lastLive: (key) => {
+        const hall = hallOf(key);
+        return hall ? this.game.lastLive(hall) : null;
+      },
       saved: (key) => {
         const uid = this.game.user?.uid;
         if (!uid) return null;
@@ -1349,11 +1353,23 @@ export class GameUi {
     this.wipeConfirm.addEventListener('click', () => void this.wipe());
     byId('hall-close').addEventListener('click', () => this.closeHall());
     // Jobs set, and things moved about, just before the page closes are still stored.
-    window.addEventListener('pagehide', () => this.saveNow());
+    window.addEventListener('pagehide', () => {
+      this.saveNow();
+      this.leave();
+    });
     // Where everyone is, kept in the browser as the page is hidden or closed (and now and then besides), to carry on from when it opens again.
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') this.keepTown();
+      if (document.visibilityState !== 'hidden') {
+        this.game.here();
+        return;
+      }
+      this.keepTown();
+      // A phone puts the page to sleep: whoever looks at the country goes on with it. On a computer it goes on in the background.
+      if (matchMedia('(pointer: coarse)').matches) this.leave();
     });
+    window.addEventListener('pageshow', () => this.game.here());
+    // The player may have the game open elsewhere too: it is this page that runs their country once they touch it.
+    for (const kind of ['pointerdown', 'keydown', 'wheel', 'focus']) window.addEventListener(kind, () => this.game.here(), { capture: true, passive: true });
     // Hints go under the counters, in as many rows as those take.
     const counters = this.popButton.parentElement!;
     new ResizeObserver(() => document.body.style.setProperty('--counters', `${counters.offsetHeight || 40}px`)).observe(counters);
@@ -2425,7 +2441,8 @@ export class GameUi {
     if (game.status !== 'ready') return null;
     const hall = game.myHall;
     if (!hall || !game.countryOf(hall)) return null;
-    return this.sim.peek(hall.key)?.caughtUp ? null : 'town';
+    const town = this.sim.peek(hall.key);
+    return town && (town.caughtUp || !town.owner) ? null : 'town';
   }
 
   /** Live progress of the offline catch-up worker while the opening screen waits for the player's town. */
@@ -2439,17 +2456,18 @@ export class GameUi {
 
   /** A country's people, brought in line with its data and stepped forward to now; null for a hall without a country. */
   private townOf(hall: Hall): Town | null {
-    const data = this.townData(hall);
-    if (!data) return null;
+    if (!this.game.countryOf(hall)) return null;
     // The player's own country, or someone else's they look at while its owner is away: this browser runs it.
     this.game.host(hall);
-    const runs = this.game.runs(hall);
-    const town = this.sim.town(hall, runs);
-    town.sync(data, this.land.version);
+    const data = this.townData(hall);
+    if (!data) return null;
+    const runs = this.game.leads(hall);
     const now = this.game.now();
+    const town = this.sim.town(hall, runs, now);
+    town.sync(data, this.land.version);
     town.advance(now);
     // What its people are doing, for everyone else to see it as it is.
-    if (runs && town.caughtUp && document.visibilityState === 'visible') this.game.saveLive(hall, () => town.liveText(now));
+    if (runs && town.caughtUp) this.game.saveLive(hall, () => town.liveText(now));
     return town;
   }
 
@@ -2490,6 +2508,9 @@ export class GameUi {
     const country = this.game.countryOf(hall);
     if (!country) return null;
     const mine = hall.uid === this.game.user?.uid;
+    const leads = this.game.leads(hall);
+    // Listened for by whoever runs the country too: its people go on from what was shown last.
+    const live = this.game.liveOf(hall);
     return {
       zones: this.game.zonesOf(hall),
       jobs: (mine && this.pendingJobs) || country.jobs || null,
@@ -2526,9 +2547,10 @@ export class GameUi {
       others: this.othersOf(hall),
       land: hall.land ?? null,
       roads: this.roadsOf(hall),
-      live: this.game.runs(hall) ? null : this.game.liveOf(hall),
+      live: leads ? null : live,
+      awaited: !leads && this.game.hosting,
       // People wait until everything stored about the country, and its land, is in (the player's own to catch up on time away, others' to get going, see Town.warmUp).
-      ready: this.game.settled && this.landAround(hall),
+      ready: this.game.settled && this.game.liveHeard(hall) && this.landAround(hall),
     };
   }
 
@@ -2639,6 +2661,16 @@ export class GameUi {
       if (dc * dc + dr * dr <= TERRITORY_R2) return true;
     }
     return false;
+  }
+
+  /** The page is closed or put away: where everyone is goes to the others at once, and the countries it runs are left to them. */
+  private leave(): void {
+    for (const hall of this.game.halls.values()) {
+      const town = this.game.leads(hall) ? this.sim.peek(hall.key) : null;
+      const now = this.game.now();
+      if (town?.owner && town.caughtUp && town.steppedAt > now - 5000) this.game.saveLive(hall, () => town.liveText(now), true);
+    }
+    this.game.leave();
   }
 
   /** Keeps where the player's own people are and what lies where in the browser, for the page to carry on from when it opens again. */
