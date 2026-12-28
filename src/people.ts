@@ -85,7 +85,6 @@ import {
   toCatch,
   toKill,
   TURNS_ON,
-  wander,
   feedShort,
   runsLow,
   wantsFeed,
@@ -93,6 +92,7 @@ import {
   eats,
   isMeatAnimal,
 } from './animals';
+import { roam, standingIn, yardOf } from './herd-way';
 import { type Chain, chainsOf } from './chains';
 import { waitsForThings, type Chores, choresOf, type Crew, crewOf, FAMINE, type FoodLacks, type Hired, type Idle, type Market, marketOf, type Resting, type Shop, type Trouble, troubleOf } from './market';
 import { type City, cityOrders, comingTo } from './mayor';
@@ -265,6 +265,8 @@ import {
   treeMask,
   ZONE_CELLS,
   type ZoneGrid,
+  FEEDER,
+  PASTURE,
 } from './zones';
 
 export {
@@ -7697,7 +7699,11 @@ export class Town {
     else while (k >= 0 && taken(k)) k--;
     if (k < 0) return;
     const lured = order?.kind === LURE;
-    const at = wander(herd.sx, herd.sy, k, now, this.herdReach(herd), restAt(hourAt(herd.col, now)), herd.size);
+    const [hc, hr] = reachMiddle(g).map(Math.floor);
+    const home = landOf(this.code(wrapCol(herd.col), herd.row));
+    const stands = standingIn(this.data.zones);
+    const yard = yardOf(herd, (dc, dr) => stands(hc + dc, hr + dr), (dc, dr) => landOf(this.code(wrapCol(herd.col + dc), herd.row + dr)) === home);
+    const at = roam(herd, k, now, this.herdReach(herd), (s) => restAt(hourAt(herd.col, s)), yard);
     const [x, y] = reachMiddle(g);
     p.chase = { x: x + at.x, y: y + at.y, turn: at.turn, species: herd.species, sx: herd.sx, sy: herd.sy, k, g, lured, wind: SPECIES[herd.species].wind, angry: !lured && herd.species === MUSKOX && this.rand() < TURNS_ON, since: this.clock, held: 0 };
   }
@@ -7713,11 +7719,18 @@ export class Town {
     return w >= 0 && this.walkCost[w] > 0 && !underHall(Math.floor(x), Math.floor(y)) && !this.builtAt(cellOfPoint(x, y));
   }
 
-  /** One who runs `step` cells towards `turn` (radians), or as near to that as the ground lets them; the way they went, or null when they are stuck. */
-  private flee(at: { x: number; y: number }, turn: number, step: number): number | null {
+  /** Whether a place is on a fenced pasture. */
+  private fenced(x: number, y: number): boolean {
+    const zone = this.data.zones?.[cellOfPoint(x, y)];
+    return zone === PASTURE || zone === FEEDER;
+  }
+
+  /** One who runs `step` cells towards `turn` (radians), or as near to that as the ground lets them; the way they went, or null when they are stuck. An animal does not get over a pasture's fence (`beast`). */
+  private flee(at: { x: number; y: number }, turn: number, step: number, beast = false): number | null {
+    const out = beast && !this.fenced(at.x, at.y);
     for (const off of [0, 0.5, -0.5, 1.1, -1.1, 1.8, -1.8, 2.6, -2.6]) {
       const [x, y] = [at.x + Math.cos(turn + off) * step, at.y + Math.sin(turn + off) * step];
-      if (!this.runs(x, y)) continue;
+      if (!this.runs(x, y) || (out && this.fenced(x, y))) continue;
       at.x = x;
       at.y = y;
       return turn + off;
@@ -7757,7 +7770,7 @@ export class Town {
         return;
       }
       if (far < SCARED_AT) {
-        const turn = this.flee(c, Math.atan2(-dy, -dx), Math.min(far, LURED_PACE * h));
+        const turn = this.flee(c, Math.atan2(-dy, -dx), Math.min(far, LURED_PACE * h), true);
         if (turn !== null) c.turn = turn;
       }
       p.speed = 0;
@@ -7770,7 +7783,7 @@ export class Town {
     }
     if (c.angry && far < SCARED_AT * 1.4) {
       // Head down, straight at them.
-      const turn = this.flee(c, Math.atan2(-dy, -dx), Math.min(far, CHARGE * h));
+      const turn = this.flee(c, Math.atan2(-dy, -dx), Math.min(far, CHARGE * h), true);
       if (turn !== null) c.turn = turn;
       p.speed = 0;
       if (Math.hypot(c.x - p.x, c.y - p.y) > CATCH_AT && this.clock - c.since < CHASE_MOST) return;
@@ -7792,7 +7805,7 @@ export class Town {
       const home = Math.hypot(c.x - hx, c.y - hy);
       const pull = Math.max(0, (home - 4) / 3);
       const away = Math.atan2(dy / (far || 1) + ((hy - c.y) / (home || 1)) * pull, dx / (far || 1) + ((hx - c.x) / (home || 1)) * pull);
-      const turn = this.flee(c, away + Math.sin(this.clock * 1.7 + p.id) * 0.4, s.flee * (c.wind > 0 ? 1 : WORN) * h);
+      const turn = this.flee(c, away + Math.sin(this.clock * 1.7 + p.id) * 0.4, s.flee * (c.wind > 0 ? 1 : WORN) * h, true);
       if (turn !== null) c.turn = turn;
     }
     const step = Math.min(far, CHASE_PACE * h);
