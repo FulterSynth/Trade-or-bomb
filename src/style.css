@@ -2281,6 +2281,13 @@ div.post.post-note:hover {
   font-weight: 800;
 }
 
+#hall-steward-note {
+  color: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  opacity: 0.75;
+}
+
 .storey-row .hall-pop-note {
   flex-basis: 100%;
 }

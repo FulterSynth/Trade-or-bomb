@@ -47,6 +47,8 @@ const ASIDE = 3;
 /** Likewise, what says that leaders are to order nothing for now, with the day that was said. */
 const SPARED_MARK = 98;
 const DAYS_KEPT = 10000;
+/** Where that is kept for the city itself (see mayor.ts): among the plans, under a cell no building can have, as FIRST_PLACE is. */
+export const CITY_PLACE = 9998;
 /** In what was made, the number that stands for the fuel in an oven, under the oven's cell. */
 const FUEL_MARK = 97;
 
@@ -163,12 +165,12 @@ export function decodePlanOf(text: unknown): Plan | null {
   return { week: text[0] === 'w', max, ...(boss ? { boss } : {}), ...(aside ? { aside } : {}), ...(spared !== undefined ? { spared } : {}) };
 }
 
-/** All of a hall's plans, by building (what its people do first is kept among them, see priorities.ts, and is none). */
+/** All of a hall's plans, by building (what its people do first, see priorities.ts, and when the player took something off the map are kept among them, and are none). */
 export function decodePlansOf(value: unknown): Map<number, Plan> {
   const out = new Map<number, Plan>();
   if (!value || typeof value !== 'object') return out;
   for (const [key, text] of Object.entries(value)) {
-    const plan = /^a\d{1,4}$/.test(key) && key !== `a${FIRST_PLACE}` ? decodePlanOf(text) : null;
+    const plan = /^a\d{1,4}$/.test(key) && key !== `a${FIRST_PLACE}` && key !== `a${CITY_PLACE}` ? decodePlanOf(text) : null;
     if (plan) out.set(Number(key.slice(1)), plan);
   }
   return out;
