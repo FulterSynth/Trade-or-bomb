@@ -1,6 +1,7 @@
 import { type User, onAuthStateChanged } from 'firebase/auth';
 import { SURVEY_DONE, SURVEY_PLANNED } from './underground';
 import { decodeFloors, decodeOvens, encodeOvens, fitted, fittingIn, type Floor, type Oven, ovenProblem, readOvens } from './ovens';
+import type { CityOrder } from './mayor';
 import { bedChange, feederMarked, type Order } from './orders';
 import { placeDoors } from './buildings';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
@@ -16,7 +17,7 @@ import { decodeHerds, decodePlans, encodeHerds, encodePlan, type Herds, type Pen
 import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
 import { type Deal, DEALS_MOST, decodeOffers, encodeOffers, GIFT, type Offer, readDeal, type SellerStep } from './trade';
 import { decodeFirst, encodeFirst, type First, FIRST_PLACE } from './priorities';
-import { decodePlansOf, decodeTally, encodePlanOf, encodeTally, type Plan, type Tally } from './plans';
+import { CITY_PLACE, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, type Plan, sparedFrom, type Tally } from './plans';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
@@ -44,7 +45,7 @@ import {
 } from './stores';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 15_000;
@@ -150,7 +151,7 @@ export class Game {
   herdsReady = false;
   private herdsOut = new Map<string, string>();
   /** Each hall's production plans and what its working buildings made (see plans.ts), by `<owner uid>/<hall key>`; and whether the server keeps them (nobody can set any until then). */
-  private readonly plans = new Map<string, { plans: ReadonlyMap<number, Plan>; first: First; made: Tally | null; text: string; planText: string }>();
+  private readonly plans = new Map<string, { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; made: Tally | null; text: string; planText: string }>();
   plansReady = false;
   private madeOut = new Map<string, string>();
   /** Whether the server keeps logs of every wood and homes built of them (the rules have features/woods): until then every tree gives an oak log. */
@@ -490,7 +491,7 @@ export class Game {
   }
 
   /** The production plans of a hall and what its working buildings made: undefined where the server keeps none (or has not answered yet). The same object while nothing about them changes. */
-  plansOf(hall: Hall): { plans: ReadonlyMap<number, Plan>; first: First; made: Tally | null } | undefined {
+  plansOf(hall: Hall): { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; made: Tally | null } | undefined {
     return this.plansReady ? (this.plans.get(`${hall.uid}/${hall.key}`) ?? NO_PLANS) : undefined;
   }
 
@@ -1067,7 +1068,16 @@ export class Game {
     if (this.clockReady) changes[`clock/${hall.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
     update(ref(db), changes).catch((error) => console.error(error));
-    if (after.changed.zones && this.zonesReady) this.saveZoneEdits(hall, after).then(() => this.tieBeds(hall, orders)).catch((error) => console.error(error));
+    if (after.changed.zones && this.zonesReady) this.saveZoneEdits(hall, after).then(() => this.tieBeds(hall, orders)).then(() => this.placeAfter(hall, orders)).catch((error) => console.error(error));
+  }
+
+  /** What goes with all the steward had marked in the city while nobody watched. */
+  private async placeAfter(hall: Hall, orders: readonly Order[]): Promise<void> {
+    for (const o of orders) {
+      if (o.kind !== 'city') continue;
+      await this.placeLooks(hall, o);
+      await this.placeWith(hall, o);
+    }
   }
 
   /**
@@ -1085,11 +1095,12 @@ export class Game {
     if (edits.length) await this.editZones(hall, edits);
   }
 
-  /** Changes cells of a hall's zones, each only where it still is what it was. */
-  private async editZones(hall: Hall, edits: readonly { index: number; from: number; to: number }[]): Promise<void> {
+  /** Changes cells of a hall's zones, each only where it still is what it was (`whole`: all of them, or none); whether any did. */
+  private async editZones(hall: Hall, edits: readonly { index: number; from: number; to: number }[], whole = false): Promise<boolean> {
     const done = await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
       const chars = (typeof text === 'string' && text.length === ZONE_CELLS ? text : encodeZones(new Uint8Array(ZONE_CELLS))).split('');
       let changed = false;
+      if (whole && edits.some(({ index, from }) => chars[index] !== kindChar(from))) return undefined;
       for (const { index, from, to } of edits) {
         if (chars[index] !== kindChar(from)) continue;
         chars[index] = kindChar(to);
@@ -1100,6 +1111,7 @@ export class Game {
       return /[^0]/.test(out) ? out : null;
     });
     if (done.committed && edits.some((e) => e.to === 0)) await this.sweep(hall, done.snapshot.val());
+    return done.committed;
   }
 
   /** The most workers a working building can want: as many as the player likes, once the server keeps that many. */
@@ -1398,12 +1410,69 @@ export class Game {
       const b = o.kind === 'feeder' && o.k >= 0 ? buildings.find((x) => x.anchor === o.farm) : undefined;
       if (o.kind === 'feeder' && b) await this.changeOvens(hall, b, (_, floors) => ({ floors: feederMarked(floors, o.k) }));
     }
+    for (const o of orders) if (o.kind === 'city') await this.placeInCity(hall, o);
     const edits = orders.flatMap((o) =>
       o.kind === 'beds' ? o.cells.map((index) => ({ index, ...bedChange(o.sow) })) : o.kind === 'feeder' && o.k < 0 ? [{ index: o.i, from: PASTURE, to: FEEDER_PLAN }] : [],
     );
     if (!edits.length) return;
     await this.editZones(hall, edits);
     await this.tieBeds(hall, orders);
+  }
+
+  /**
+   * Marks something the steward wants in the city (see mayor.ts): what is
+   * planned takes all of its cells or none, so that nothing the player drew
+   * there meanwhile is cut in half.
+   */
+  private async placeInCity(hall: Hall, o: CityOrder): Promise<void> {
+    if (!this.cityWorks) return;
+    if (o.look) await this.placeLooks(hall, o);
+    if (o.edits.length && !(await this.editZones(hall, o.edits, true))) return;
+    await this.placeWith(hall, o);
+    if (o.marks?.length) {
+      const marks = (this.gatherOf(hall) ?? new Uint8Array(REACH_CELLS)).slice();
+      for (const [g, kind] of o.marks) if (!marks[g]) marks[g] = kind;
+      await this.saveGather(hall, marks);
+    }
+    if (o.storey !== undefined && this.storeysReady) {
+      const { built, wanted } = storeysOf(this.storesOf(hall)?.storeys, o.storey);
+      if (wanted === built) await set(ref(db, `stores/${hall.uid}/${hall.key}/e/a${o.storey}`), encodeStoreys({ built, wanted: built + 1 }));
+    }
+  }
+
+  /** What goes with something the steward marked in the city, once its cells are: the cells tied to a building, the number of a warehouse, the animals of a pasture. */
+  private async placeWith(hall: Hall, o: CityOrder): Promise<void> {
+    const changes: Record<string, unknown> = {};
+    const base = `stores/${hall.uid}/${hall.key}`;
+    const grid = this.zonesOf(hall);
+    for (const [cell, anchor] of o.ties ?? []) if (layoutOf(grid).buildings.some((b) => b.anchor === anchor)) changes[`${base}/f/a${cell}`] = anchor + 1;
+    if (o.store) {
+      const ids = storeIdsOn(grid, this.storesOf(hall)?.cells ?? null);
+      for (const { index } of o.edits) if (grid?.[index] === WAREHOUSE) ids[index] = o.store;
+      changes[`${base}/cells`] = encodeStoreCells(ids);
+    }
+    if (o.pen && this.herdsReady) changes[`herds/${hall.uid}/${hall.key}/s/a${o.pen[0]}`] = encodePlan(o.pen[1]);
+    if (Object.keys(changes).length) await update(ref(db), changes);
+  }
+
+  /** The material of what the steward planned. */
+  private async placeLooks(hall: Hall, o: CityOrder): Promise<void> {
+    if (!this.looksReady || !o.look?.length) return;
+    const looks = (this.looksOf(hall) ?? new Uint8Array(ZONE_CELLS)).slice();
+    for (const [i, material] of o.look) looks[i] = material;
+    await set(ref(db, `looks/${hall.uid}/${hall.key}`), encodeLooks(looks));
+  }
+
+  /** Whether the server keeps all it takes for a steward to run the city itself. */
+  get cityWorks(): boolean {
+    return this.ordersReady && this.storesReady && this.gatherReady;
+  }
+
+  /** The player took something off the map of a city its steward runs: they leave the map alone until the day after its end (see mayor.ts); not `on`: they may go on at once. */
+  async spareCity(hall: Hall, on = true): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid || !this.plansReady || (on ? !this.countryOf(hall)?.jobs?.steward : this.plansOf(hall)?.spared === undefined)) return;
+    await set(ref(db, `plans/${user.uid}/${hall.key}/s/a${CITY_PLACE}`), !on ? null : encodePlanOf({ week: false, max: new Map(), spared: sparedFrom(dayAt(hall.col, this.now() / 1000)) }));
   }
 
   /** Ties the beds just ordered to their farms, where they were laid. */
@@ -2465,7 +2534,8 @@ export class Game {
               const made = old && old.text === text ? old.made : decodeTally(text);
               const plans = old && old.planText === planText ? old.plans : decodePlansOf(raw?.s);
               const first = old && old.planText === planText ? old.first : decodeFirst((raw?.s as Record<string, unknown> | undefined)?.[`a${FIRST_PLACE}`]);
-              this.plans.set(id, old && old.made === made && old.plans === plans ? old : { plans, first, made, text, planText });
+              const spared = old && old.planText === planText ? old.spared : decodePlanOf((raw?.s as Record<string, unknown> | undefined)?.[`a${CITY_PLACE}`])?.spared;
+              this.plans.set(id, old && old.made === made && old.plans === plans ? old : { plans, first, spared, made, text, planText });
             }
           }
           this.plansReady = true;
@@ -2845,7 +2915,7 @@ function readRaid(raw: unknown): Raid | null {
 const NO_HERDS: { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } = { plans: new Map(), state: null };
 
 /** A country with nothing planned and nothing made. */
-const NO_PLANS: { plans: ReadonlyMap<number, Plan>; first: First; made: Tally | null } = { plans: new Map(), first: {}, made: null };
+const NO_PLANS: { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; made: Tally | null } = { plans: new Map(), first: {}, made: null };
 
 /** A country without trade warehouses. */
 const NO_TRADE: ReadonlyMap<number, readonly Offer[]> = new Map();

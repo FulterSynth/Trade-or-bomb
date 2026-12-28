@@ -196,8 +196,8 @@ export function herdsIn(col0: number, row0: number, col1: number, row1: number, 
 }
 
 /** Seconds a herd stays about one place before it goes on together, and one of its animals before it moves among the others. */
-const HERD_LEG = 40;
-const LEG = 13;
+export const HERD_LEG = 40;
+export const LEG = 13;
 /** Seconds each sets off after the one before, and the most the last of a large herd is behind the first. */
 const AFTER = 1.1;
 const LAST_AFTER = 4.4;
@@ -239,9 +239,17 @@ function between(spot: (n: number) => [number, number], seconds: number, leg: nu
   return [ax + (bx - ax) * g, ay + (by - ay) * g];
 }
 
+/** The n-th place a herd (or one of it, by `seed`) goes to: within `far` cells, not right in the middle. */
+export function spotIn(sx: number, sy: number, seed: number, far: number, n = 0): [number, number] {
+  const h = hash(hash(sx, sy, seed), n, 17);
+  const a = unit(h) * Math.PI * 2;
+  const r = (0.25 + 0.75 * unit(hash(h, n, 3))) * far;
+  return [Math.cos(a) * r, Math.sin(a) * r];
+}
+
 let lastBeds: { sx: number; sy: number; size: number; far: number; beds: [number, number][] } | null = null;
 /** Where those of a herd lie for the night, from the middle of it: anywhere within `far` cells with room between them, not in any order. Those of the herd last asked about are kept. */
-function bedsOf(sx: number, sy: number, size: number, far: number): [number, number][] {
+export function bedsOf(sx: number, sy: number, size: number, far: number): [number, number][] {
   if (lastBeds && lastBeds.sx === sx && lastBeds.sy === sy && lastBeds.size === size && lastBeds.far === far) return lastBeds.beds;
   const apart = (far * BEDS_APART) / Math.sqrt(Math.max(1, size / FEW));
   const beds: [number, number][] = [];
@@ -269,14 +277,10 @@ function bedsOf(sx: number, sy: number, size: number, far: number): [number, num
  * place within `reach` cells to the next all together, its animals grazing
  * round its middle, each a little behind or ahead; for the night (`rest`,
  * see restAt) they gather close and lie down. The same in every browser.
+ * This is in the open: see roam (herd-way.ts) for one by buildings.
  */
 export function wander(sx: number, sy: number, k: number, seconds: number, reach: number, rest = 0, size = FEW): { x: number; y: number; turn: number } {
-  const place = (seed: number, far: number) => (n: number): [number, number] => {
-    const h = hash(hash(sx, sy, seed), n, 17);
-    const a = unit(h) * Math.PI * 2;
-    const r = (0.25 + 0.75 * unit(hash(h, n, 3))) * far;
-    return [Math.cos(a) * r, Math.sin(a) * r];
-  };
+  const place = (seed: number, far: number) => (n: number) => spotIn(sx, sy, seed, far, n);
   const own = hash(sx, sy, 5000 + k);
   // Each sets off a little after the one before.
   const t = seconds + unit(hash(sx, sy, 40)) * HERD_LEG;

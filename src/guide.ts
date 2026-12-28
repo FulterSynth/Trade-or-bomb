@@ -325,7 +325,7 @@ export const TOPICS: readonly Topic[] = [
       { scene: person(BUILDING), name: 'Будівельник', text: 'Зводить будівлі й прокладає дороги.' },
       { scene: person(WORKERS), name: 'Робітник', text: 'Працює в будівлі, а без неї добуває позначене.' },
       { scene: person(BOSS), name: 'Начальник', text: 'Робітник, який ще й керує своєю будівлею.' },
-      { scene: person(STEWARD), name: 'Керівник', text: 'Сидить у ратуші й керує всім містом.' },
+      { scene: person(STEWARD), name: 'Керівник', text: 'Сидить у ратуші й сам керує всім містом.' },
       { scene: person(ARMY), name: 'Солдат', text: 'Відганяє злодіїв.' },
       { scene: person(COMMANDER), name: 'Командир', text: 'Солдат, який сам набирає інших.' },
     ],
@@ -755,7 +755,7 @@ export const TOPICS: readonly Topic[] = [
     cover: leading,
     steps: [
       { scene: town, text: `Люди живуть і працюють і без вас, до ${MAX_AWAY / 86400} днів. Коли повернетеся, побачите, що сталося.` },
-      { scene: leading, text: 'Керівник у ратуші сам наймає безробітних туди, де бракує рук. Коли їжі обмаль, переводить на неї людей з іншої роботи.', press: [say('Ратуша'), say('Керівник')] },
+      { scene: leading, text: 'Керівник у ратуші керує всім містом: спершу їжа й дах, потім щастя. Сам будує, прокладає дороги й дає роботу.', press: [say('Ратуша'), say('Керівник')] },
       { scene: breadChain, text: 'Ряд значків показує, чого скільки є. Червоне тримає решту: натисніть, і побачите чому.', press: [{ button: 'chains-open' }] },
       {
         scene: scene(6, (p) => {

@@ -4,12 +4,15 @@ import { DAY, RISE_HOUR, workLeft } from './daytime';
 import { FULL } from './folk';
 import { FISH, FLOUR, FOODS, GRAIN, MEAT, POTATO, STRAW, WHEAT } from './items';
 import { type FoodLacks, foodLacks, type Larder, type Task } from './market';
+import type { CityOrder } from './mayor';
 import { bakingOvens, type Floor, floorsIn, needsOven, type Oven, ovensIn, placeForOven } from './ovens';
 import { markedPasture } from './pasture';
 import { type Plan, productsOf, sparedOn } from './plans';
 import { HALL_SIZE, TERRITORY_R2 } from './config';
 import { cellAt } from './routes';
 import { isDoomed } from './sites';
+import { fuelOf } from './fuel';
+import { BAKE_BREAD, GRIND_WHEAT } from './work';
 import { type Building, FEEDER_PLAN, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_TO_SOW, farmOf, type FieldTies, gapTo, isField, type Layout, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // What the bosses and the steward have built by themselves (see market.ts for
@@ -17,7 +20,7 @@ import { type Building, FEEDER_PLAN, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_TO_S
 // to feed everyone. They only mark them, as the player would; builders and
 // farm workers do the rest, out of what the country has. The first oven and
 // the first millstones are ordered as soon as there is a demand for what they
-// make, more ovens and beds when food runs down and those there are too few
+// make, more of them when what they work on piles up, more ovens and beds when food runs down and those there are too few
 // to keep everyone fed, the animals too. A pasture with nothing for its
 // animals to eat from gets a feeder. Only what somebody leads is touched, nothing its
 // player switched off, and nothing where the player took something off lately
@@ -26,8 +29,8 @@ import { type Building, FEEDER_PLAN, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_TO_S
 // Worked out alike while the country is watched (people.ts) and for the time
 // nobody was there (offline.ts).
 
-/** One thing a leader orders: an oven (or millstones) in a building, or beds of a farm to be tilled, or (`sow`) tilled ones to be sown, or a feeder on cell `i` of a farm's pasture (`k`: its place inside the farm, -1 outside). */
-export type Order = { kind: 'oven'; anchor: number; k: number; side: number } | { kind: 'beds'; farm: number; cells: number[]; sow: boolean } | { kind: 'feeder'; farm: number; i: number; k: number };
+/** One thing a leader orders: an oven (or millstones) in a building, or beds of a farm to be tilled, or (`sow`) tilled ones to be sown, or a feeder on cell `i` of a farm's pasture (`k`: its place inside the farm, -1 outside), or something in the city itself (see mayor.ts). */
+export type Order = { kind: 'oven'; anchor: number; k: number; side: number } | { kind: 'beds'; farm: number; cells: number[]; sow: boolean } | { kind: 'feeder'; farm: number; i: number; k: number } | CityOrder;
 
 /** Days' worth of food in store from which on leaders order nothing: a bed takes most of a day to give anything. */
 const AHEAD = 2;
@@ -51,6 +54,8 @@ export interface Estate {
   fert?: ArrayLike<number>;
   /** Those who eat (0: nobody needs food), and whether they sleep at night. */
   people: number;
+  /** How many more are to come soon: beds and ovens are ordered for them too. */
+  coming?: number;
   nights: boolean;
   /** What there is of each kind of thing, and how many potatoes of that are to be planted. */
   have: readonly number[];
@@ -89,7 +94,7 @@ export function larderOf(e: Estate, sown = false): Larder {
   }
   const meals = DAY / FULL;
   return {
-    people: e.people,
+    people: e.people + (e.coming ?? 0),
     meals,
     work: workLeft(RISE_HOUR, e.nights),
     ready: count(FOODS),
@@ -106,6 +111,25 @@ export function larderOf(e: Estate, sown = false): Larder {
 
 /** The beds and ovens missing to feed everyone. */
 export const lacksOf = (e: Estate): FoodLacks => foodLacks(larderOf(e));
+
+/** Days' worth of something to grind or bake that lies waiting before more is built to do it with, and of what comes of it that is too little. */
+const PILE = 0.3;
+const THIN = 0.2;
+/** The most millstones and ovens there are to be for that: so many times those that would do if nobody had to walk. */
+const WALKS = 4;
+
+/** Whether what there is to grind (`mill`) or to bake (`bakery`) piles up while there is less than a day's food: people walk far, and the stones or the ovens are too few. */
+export function pilesUp(e: Estate, kind: 'mill' | 'bakery'): boolean {
+  const l = larderOf(e);
+  const daily = l.people * l.meals;
+  if (!daily || l.ready >= daily) return false;
+  const count = (kinds: readonly number[]) => kinds.reduce((n, k) => n + (e.have[k] ?? 0), 0);
+  const there = e.layout.buildings.filter((b) => b.kind === kind && !isDoomed(b, e.doomed)).flatMap((b) => standing(ovensIn(b, e.ovens)));
+  if (there.some((o) => o.state === 'plan') || there.length >= Math.ceil((WALKS * daily * (kind === 'mill' ? GRIND_WHEAT : BAKE_BREAD)) / l.work)) return false;
+  if (kind === 'mill') return count([GRAIN, WHEAT]) >= Math.max(daily * PILE, 1) && count([FLOUR]) < daily * THIN;
+  // Ovens gone cold wait for fuel, not for more ovens.
+  return Math.max(0, count([FLOUR, FISH, POTATO, MEAT]) - e.sow) >= Math.max(daily * PILE, 1) && fuelOf(e.have) > 0;
+}
 
 /** The ovens built and to be built, but for those to be taken apart. */
 const standing = (ovens: readonly Oven[]) => ovens.filter((o) => o.state !== 'down');
@@ -148,6 +172,7 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
       .sort(([a, x], [b, y]) => x.length - y.length || a.anchor - b.anchor)
       .some(([b]) => place(b));
   for (const kind of ['bakery', 'mill']) if (!has(kind)) more(kind, (b) => !!l.tasks.get(b.anchor)?.unbuilt);
+  for (const kind of ['bakery', 'mill'] as const) if (has(kind) && pilesUp(e, kind)) more(kind);
   const waiting = [...fitted].reduce((n, [b, ovens]) => n + (b.kind === 'bakery' ? ovens.filter((o) => o.state === 'plan').length : 0), 0);
   // One just ordered is among those waiting.
   const ordered = out.filter((o) => o.kind === 'oven' && e.layout.buildings[e.layout.at[o.anchor]]?.kind === 'bakery').length;
@@ -161,7 +186,7 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
   }
 
   // Beds: for people of use only where somebody grinds and bakes what grows on them.
-  const eaters = there.some((b) => b.kind === 'mill') && there.some((b) => b.kind === 'bakery') ? e.people : 0;
+  const eaters = there.some((b) => b.kind === 'mill') && there.some((b) => b.kind === 'bakery') ? larderOf(e).people : 0;
   const bedsShort = (sown: boolean) => foodLacks({ ...larderOf(e, sown), people: eaters, ...(sown ? { ready: 0, raw: 0, fodder: 0 } : {}) }, sown ? 1 : AHEAD).beds;
   const farms = there.filter((b) => b.kind === 'farm' && theirs(b, [WHEAT]));
   if (!farms.length) return out;
@@ -211,7 +236,7 @@ function feederFor(e: Estate, b: Building): { i: number; k: number } | null {
 }
 
 /** Up to `n` cells for more beds of a farm: near it, side by side with those it has, on good open land. */
-function bedsFor(e: Estate, l: Leaders, b: Building, beds: readonly number[], n: number): number[] {
+export function bedsFor(e: Estate, l: Leaders, b: Building, beds: readonly number[], n: number): number[] {
   const works = e.layout.buildings.filter((x) => x.kind !== 'home');
   const open = new Map<number, number>();
   for (let i = 0; i < ZONE_CELLS; i++) {
