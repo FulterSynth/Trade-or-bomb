@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { noCrops } from '../src/crops';
-import { BAKERY, BEDS, type Deed, DeedBook, deedsOf, deedTexts, encodeDeed, HOME, isDeedPlace, MILL, OVEN, PEOPLE_EVERY, ROADS, type Standing, STEWARD_DID, STONES, STORE, STOREY, TO_BUILD, TO_CARRY } from '../src/deeds';
+import { BAKERY, BEDS, CUT, type Deed, DeedBook, deedsOf, deedTexts, encodeDeed, HOME, isDeedPlace, MILL, OVEN, PASTURES, PEOPLE_EVERY, QUARRY, ROADS, type Standing, STEWARD_DID, STONES, STORE, STOREY, TO_BUILD, TO_CARRY } from '../src/deeds';
 import { feedFrom, founders, GRACE } from '../src/folk';
 import { reachAt, REACH_CELLS } from '../src/gather';
-import { noItems } from '../src/items';
+import { LOG, noItems, STONE } from '../src/items';
 import { catchUp } from '../src/offline';
+import type { Order } from '../src/orders';
 import { Town, type TownData } from '../src/people';
 import { decodePlansOf, noTally } from '../src/plans';
 import { cellIndex } from '../src/routes';
@@ -34,7 +35,9 @@ const town = (built: boolean, ...works: [FreeWork, number, number][]): ZoneGrid 
   return zones;
 };
 const stands = (zones: ZoneGrid, more: Partial<Standing> = {}): Standing => ({ zones, layout: layoutOf(zones), ties: null, ovens: null, storeys: null, ...more });
-const all = (book: DeedBook): Deed[] => deedsOf(book.kept);
+const all = (book: DeedBook): Deed[] => deedsOf(book.kept).filter((d) => !d.ordered);
+const orders = (book: DeedBook) => deedsOf(book.kept).filter((d) => d.ordered);
+const nobody = () => false;
 
 describe('the book of what leaders did', () => {
   it('keeps deeds in a form the server takes, and apart from the plans', () => {
@@ -87,7 +90,7 @@ describe('the book of what leaders did', () => {
     const [mill, bakery] = [at(5, 4), at(-4, 4)];
     const empty = stands(town(true));
     let book = new DeedBook();
-    book.order([{ kind: 'city', what: 'mill', edits: [{ index: mill, from: 0, to: 1 }] }, { kind: 'city', what: 'store', edits: [], store: 1 }], empty, T0);
+    book.order([{ kind: 'city', what: 'mill', edits: [{ index: mill, from: 0, to: 1 }] }, { kind: 'city', what: 'store', edits: [], store: 1 }], empty, nobody, T0);
     expect(all(book)).toEqual([{ t: T0, who: STEWARD_DID, built: { what: STORE, n: 1, at: -1 } }]);
     // Only marked so far; the page is closed and opened meanwhile.
     book.settle(stands(town(false, ['mill', 5, 4])), () => false, T0 + 60);
@@ -98,7 +101,8 @@ describe('the book of what leaders did', () => {
     // Fitted out: by the boss where there is one.
     const works: [FreeWork, number, number][] = [['mill', 5, 4], ['bakery', -4, 4]];
     const zones = town(true, ...works);
-    book.order([{ kind: 'oven', anchor: mill, k: 0, side: 0 }, { kind: 'oven', anchor: bakery, k: 0, side: 0 }], stands(zones), T0 + 700);
+    book.order([{ kind: 'oven', anchor: mill, k: 0, side: 0 }, { kind: 'oven', anchor: bakery, k: 0, side: 0 }], stands(zones), (anchor) => anchor === mill, T0 + 700);
+    expect(orders(book).slice(0, 2).map(({ who, ordered }) => [who, ordered])).toEqual(expect.arrayContaining([[mill, { what: STONES, n: 1, at: mill }], [STEWARD_DID, { what: OVEN, n: 1, at: bakery }]]));
     book.settle(stands(zones, { ovens: new Map([[mill, 'p7000'], [bakery, 'p7000']]) }), (anchor) => anchor === mill, T0 + 1200);
     expect(all(book).slice(0, 2).map(({ who, built }) => [who, built])).toEqual(expect.arrayContaining([[mill, { what: STONES, n: 1, at: mill }], [STEWARD_DID, { what: OVEN, n: 1, at: bakery }]]));
     expect(BAKERY).not.toBe(MILL);
@@ -118,6 +122,7 @@ describe('the book of what leaders did', () => {
         { kind: 'city', what: 'home', edits: [{ index: at(12, 8), from: 0, to: RESIDENTIAL }] },
       ],
       stands(zones),
+      nobody,
       T0,
     );
     beds.forEach((i) => (zones[i] = FIELD));
@@ -139,9 +144,53 @@ describe('the book of what leaders did', () => {
     expect(built).toEqual(expect.arrayContaining([{ what: BEDS, n: 2, at: at(5, -9) }, { what: ROADS, n: 2, at: -1 }, { what: HOME, n: 1, at: -1 }]));
     // Nothing is waited for any more.
     expect([...book.kept.keys()].some((place) => place >= 9180 && place < 9200)).toBe(false);
-    book.order([{ kind: 'city', what: 'storey', edits: [], storey: plot }], stands(zones), T0 + 1000);
+    book.order([{ kind: 'city', what: 'storey', edits: [], storey: plot }], stands(zones), nobody, T0 + 1000);
     book.settle(stands(zones, { storeys: new Map([[plot, '22']]) }), () => false, T0 + 2000);
     expect(all(book)[0].built).toEqual({ what: STOREY + 2, n: 1, at: plot });
+  });
+});
+
+describe('what was ordered and which zones were marked', () => {
+  it('is told at once, once for each thing, and stays after it is built', () => {
+    const zones = town(true, ['farm', 5, -9]);
+    const farm = at(5, -9);
+    const [plot, mill] = [at(8, 8), at(5, 4)];
+    const edits = (cells: number[]) => cells.map((index) => ({ index, from: 0, to: 1 }));
+    const some: Order[] = [
+      { kind: 'city', what: 'mill', edits: edits([mill, mill + 1]) },
+      { kind: 'city', what: 'home', edits: edits([plot, plot + 1]) },
+      { kind: 'city', what: 'road', edits: edits([at(0, 5), at(0, 6)]) },
+      { kind: 'city', what: 'pasture', edits: edits([at(9, -9), at(10, -9)]), ties: [[at(9, -9), farm]] },
+      { kind: 'beds', farm, cells: [at(5, -6)], sow: false },
+    ];
+    const book = new DeedBook();
+    book.order(some, stands(zones), nobody, T0);
+    book.order(some, stands(zones), nobody, T0 + 5);
+    const told = [
+      { what: MILL, n: 1, at: mill },
+      { what: HOME, n: 1, at: -1 },
+      { what: ROADS, n: 2, at: -1 },
+      { what: PASTURES, n: 2, at: farm },
+      { what: BEDS, n: 1, at: farm },
+    ];
+    expect(orders(book).map((d) => d.ordered)).toEqual(told);
+    expect(all(book)).toEqual([]);
+    book.settle(stands(town(true, ['mill', 5, 4])), nobody, T0 + 600);
+    expect(all(book)[0].built).toEqual({ what: MILL, n: 1, at: mill });
+    expect(orders(new DeedBook(book.kept)).map((d) => d.ordered)).toEqual(told);
+    expect(kept(book.kept)).toBe(true);
+  });
+
+  it('counts cells to gather on together for half an hour, and never pushes out the rest', () => {
+    const book = new DeedBook();
+    const empty = stands(town(true));
+    book.order([{ kind: 'city', what: 'storey', edits: [], storey: 50 }], empty, nobody, T0 - 60);
+    for (let k = 0; k < 600; k++) book.order([{ kind: 'city', what: 'gather', edits: [], marks: [[k, LOG], [k + 1, LOG], [k + 2, STONE]] }], empty, nobody, T0 + k * 600);
+    const told = orders(book);
+    expect(told.length).toBe(41);
+    expect(told.slice(0, 2).map((d) => d.ordered)).toEqual(expect.arrayContaining([{ what: CUT, n: 6, at: -1 }, { what: QUARRY, n: 3, at: -1 }]));
+    expect(told.at(-1)!.ordered).toEqual({ what: STOREY + 2, n: 1, at: 50 });
+    expect(kept(book.kept)).toBe(true);
   });
 });
 
@@ -171,6 +220,8 @@ describe('a city with a steward', () => {
     const all = deedsOf(deeds!.kept);
     const built = new Set(all.flatMap((d) => (d.built ? [d.built.what] : [])));
     for (const what of [MILL, BAKERY, HOME, STONES, OVEN, BEDS, STORE]) expect(built).toContain(what);
+    const ordered = new Set(all.flatMap((d) => (d.ordered ? [d.ordered.what] : [])));
+    for (const what of [MILL, BAKERY, HOME, STONES, OVEN, BEDS, CUT]) expect(ordered).toContain(what);
     // As many homes as there are.
     expect(all.reduce((n, d) => n + (d.built?.what === HOME ? d.built.n : 0), 0)).toBe(layoutOf(zones).buildings.filter((b) => b.kind === 'home' && !b.planned).length);
     expect(all.filter((d) => d.sent).length).toBeGreaterThan(5);

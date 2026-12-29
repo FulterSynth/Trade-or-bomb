@@ -1801,6 +1801,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     report.cityOrdered[o.what] = (report.cityOrdered[o.what] ?? 0) + (o.what === 'home' || o.what === 'gather' || o.what === 'road' ? (o.marks ?? o.edits).length : 1);
   };
 
+  /** The buildings with a boss, as the crew was last put together. */
+  let inCharge: { has(anchor: number): boolean } = new Set(bossy);
+
   /** Marks the ovens, feeders and beds the leaders want (see orders.ts), and what the steward wants in the city, as Town.order. */
   const order = (now: number, steward: boolean, have: readonly number[], sow: number) => {
     const estate: Estate = {
@@ -1825,7 +1828,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       cityNextAt = now + CITY_EVERY;
       orders.push(...cityOrders(estate, leaders, cityNow(now)));
     }
-    deeds?.order(orders, stands(), start + now);
+    deeds?.order(orders, stands(), (anchor) => inCharge.has(anchor), start + now);
     for (const o of orders) {
       if (o.kind === 'city') {
         runCity(o);
@@ -1910,6 +1913,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
     wantJobs = crew.jobs;
     wantStaff = crew.wants;
+    inCharge = crew.bosses;
     deeds?.settle(stands(), (anchor) => crew.bosses.has(anchor), start + now);
     deeds?.post(postedOf(crew, steward), start + now, PEOPLE_EVERY_AWAY);
   };
