@@ -4638,7 +4638,8 @@ export class Town {
   /** For the time away reckoning: what the steward may do in the city itself. */
   private awayCity(): Away['city'] {
     const can = this.data.city;
-    if (!can || !this.stewarded) return undefined;
+    // By the jobs as stored: as the page opens its people are not there yet, they come once the time away is reckoned.
+    if (!can || !this.data.jobs?.steward) return undefined;
     const spared = this.data.plans?.spared;
     return { can: { ...can, herds: can.herds && this.herdsOn }, water: Uint8Array.from({ length: ZONE_CELLS }, (_, i) => (this.waterAt(i) ? 1 : 0)), ...(spared === undefined ? {} : { spared }) };
   }

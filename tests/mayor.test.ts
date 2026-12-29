@@ -3,7 +3,7 @@ import { feedFrom, founders, GRACE } from '../src/folk';
 import { reachAt, REACH_CELLS } from '../src/gather';
 import { FLOUR, LOG, noItems, SEED, STONE, WHEAT } from '../src/items';
 import { type City, type CityOrder, cityOrders } from '../src/mayor';
-import { type Away, catchUp } from '../src/offline';
+import { type Away, catchUp, type CaughtUp } from '../src/offline';
 import { type Estate, type Leaders, type Order, pilesUp } from '../src/orders';
 import { noCrops } from '../src/crops';
 import { Town, type TownData } from '../src/people';
@@ -172,6 +172,22 @@ describe('a watched city', () => {
     expect(run({}).slice(0, 2)).toEqual(['farm', 'bakery']);
     // Where nothing was ever built the server keeps no zones.
     expect(run({ zones: null }).slice(0, 2)).toEqual(['farm', 'bakery']);
+  });
+  it('is built by its steward while the page was closed too, though nobody is there as it opens', () => {
+    const folk = founders(T0 - 7200);
+    feedFrom(folk, null, T0 - 7200 + GRACE);
+    const data: TownData = {
+      zones: null, jobs: { steward: 1 }, founded: (T0 - 7200) * 1000, clock: (T0 - 7200) * 1000, folk, meals: { first: folk.first, fed: folk.fed! } as TownData['meals'], staff: null, items: null, mixed: true,
+      stores: { ...NO_STORES } as StoreData, plans: { plans: new Map(), made: null }, orders: true, city: { port: true, storeys: true, herds: false },
+    };
+    let after: CaughtUp | null = null;
+    const t = new Town(hall, true, () => 1, () => {}, undefined, { onCatchUp: (done) => void (after = done), lastLive: () => null });
+    // The country's data comes in only after the first steps.
+    t.sync({ ...data, ready: false }, 0);
+    t.advance(T0 * 1000);
+    t.sync({ ...data, ready: true }, 0);
+    t.advance(T0 * 1000 + 100);
+    expect(after!.report.cityOrdered).toMatchObject({ farm: 1, bakery: 1 });
   });
   it('is left alone without a steward, where the server does not keep it', () => {
     expect(run({ jobs: {} })).toEqual([]);
