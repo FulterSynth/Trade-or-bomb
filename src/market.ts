@@ -43,8 +43,12 @@ import type { WorkKind } from './zones';
 // The town hall's steward (керівник) does the same for the whole city: every
 // building with no boss of its own is led by them from the hall, and they take
 // on carriers, builders and gatherers too, when there is work for those (see
-// choresOf). They have people with no job to give out, and to the working
-// buildings workers with nothing to do where they are, as a boss; but in a famine:
+// choresOf). All but the soldiers are theirs to give out, whatever the player
+// shared out before (see allJobCounts in work.ts), and where many work in a
+// building they put one of those in charge as its boss. Whom they sent where
+// is written down (see deeds.ts). Should some be the player's still, they have
+// people with no job to give out, and to the working buildings workers with
+// nothing to do where they are, as a boss; but in a famine:
 // while there is hardly anything to eat, those at other work are sent to grow
 // and bake food too, and go back once there is enough again. Soldiers, bosses,
 // a carrier and a builder are always left. Carriers and builders beyond those
@@ -542,6 +546,10 @@ const HUNGER = -5;
 /** How much there is of what each building makes (see Task.stocked), as it was last counted, kept there too: under this less its cell. */
 const STOCKED = -10;
 const STOCK_STEP = 0.25;
+/** The buildings the steward put a boss in, kept there too: under this less its cell. */
+const APPOINTED = -5000;
+/** So many at work in a building take a boss: the steward puts one of them in charge, for as long as anybody works there. */
+export const BOSS_FROM = 2;
 
 /** How many people the city has work for as carriers, builders and gatherers, those the player put there among them. */
 export interface Chores {
@@ -577,8 +585,9 @@ export interface Crew {
   jobs: JobCounts;
   /** People each working building gets of all these. */
   wants: Map<number, number>;
-  /** Buildings with somebody to be their boss, and how many each took on. */
+  /** Buildings with somebody to be their boss (those the steward put in charge, `appointed`, among them), and how many each took on. */
   bosses: Set<number>;
+  appointed: Set<number>;
   hired: Map<number, number>;
   /** Buildings a boss or the steward leads. */
   led: Set<number>;
@@ -781,8 +790,30 @@ export function crewOf(
   if (chores) share([CARRY]);
   for (const lot of ordered) if (!feeding.includes(lot)) share(lot);
   if (chores) share([BUILD, GATHER]);
+  // Whoever is still left goes where there is something to do that nobody is asked for (saplings to plant).
+  if (chores) {
+    for (const p of ranked) {
+      if (free <= 0) break;
+      if (wants.get(p.anchor) || needed(p.anchor) || !tasks?.get(p.anchor)?.busy) continue;
+      free--;
+      work++;
+      wants.set(p.anchor, 1);
+      got.set(p.anchor, 1);
+    }
+  }
   const missing = new Map(ranked.map(({ anchor }) => [anchor, hired.get(anchor)!.n - (got.get(anchor) ?? 0)] as const).filter(([, n]) => n > 0));
   const bosses = new Set(ranked.filter((p) => p.boss && wants.get(p.anchor)! > 0).map((p) => p.anchor));
+  const appointed = new Set<number>();
+  for (const p of posts) {
+    const n = wants.get(p.anchor)!;
+    if (!chores || p.boss || !n || (n < BOSS_FROM && !idle.has(APPOINTED - p.anchor))) {
+      idle.delete(APPOINTED - p.anchor);
+      continue;
+    }
+    idle.set(APPOINTED - p.anchor, t);
+    appointed.add(p.anchor);
+    bosses.add(p.anchor);
+  }
   const led = chores ? new Set(ranked.map((p) => p.anchor)) : bosses;
-  return { jobs: [free, carry, build, work, jobs[4], jobs[5]], wants, bosses, led, hired: got, missing, lent, famine, moved };
+  return { jobs: [free, carry, build, work, jobs[4], jobs[5]], wants, bosses, appointed, led, hired: got, missing, lent, famine, moved };
 }

@@ -115,6 +115,7 @@ import { owed, owing, type TownDeal } from './trade';
 import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
+import { DeedBook, PEOPLE_EVERY_AWAY, postedOf } from './deeds';
 import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, sparedOn, type Tally } from './plans';
 import {
   allJobCounts,
@@ -308,7 +309,7 @@ export interface Away {
   /** The country's animals (see animals.ts): its pens with the kind picked for each (its cell, the plan, what it holds, whether they are out of their own land there), the wild ones caught lately, the wild herds within reach by cell of it, and the land the country lies on. */
   herds?: { pens: [number, PenPlan, Pen, boolean][]; caught: Caught[]; orders?: AnimalOrder[]; wild: { herd: Herd; g: number }[]; land: number };
   /** What its working buildings are to make at most and made so far (see plans.ts), by the days of column `col` of the map. */
-  plans?: { col: number; plans: [number, Plan][]; made: Tally; /** What the people of each job do first (see priorities.ts). */ first?: First };
+  plans?: { col: number; plans: [number, Plan][]; made: Tally; /** What the people of each job do first (see priorities.ts). */ first?: First; /** What its leaders did, as stored (see deeds.ts); left out: nothing is written down. */ deeds?: [number, string][] };
   /** Whether its bosses and steward may have ovens and beds marked (see orders.ts). */
   orders?: boolean;
   /** What its steward may do about the city itself (see mayor.ts; left out: nothing): what the server keeps, the open water (by cell of the hall's square), and the day the player took something off the map, if they did. */
@@ -358,6 +359,8 @@ export interface CaughtUp {
   /** Mines that were flooded or pumped dry meanwhile, as they stand now (see underground.ts), and the cells the ground was surveyed round. */
   mines?: [number, string][];
   surveyed?: number[];
+  /** What its leaders did meanwhile was written down (see deeds.ts): all that is kept, and what of it changed. */
+  deeds?: { kept: Map<number, string>; changes: Map<number, string | null> };
   /** The deals with other countries its carriers paid for or fetched goods of meanwhile: how much of either by then. */
   deals?: { id: string; p: number; t: number }[];
   gather: GatherGrid | null;
@@ -1054,6 +1057,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   // Which farm each bed is tied to, those ordered meanwhile too.
   const ties = away.stores?.fields || away.orders ? new Map(away.stores?.fields ?? []) : null;
   const ledOrders: Order[] = [];
+  const deeds = away.plans?.deeds ? new DeedBook(new Map(away.plans.deeds)) : null;
+  /** The city as it stands, for telling what of all that was ordered is built. */
+  const stands = () => ({ zones, layout, ties, ovens, storeys });
   // Which warehouse each cell is of, and what is built of what, as the steward has more marked.
   const storeIds = away.stores?.ids.slice() ?? new Uint8Array(ZONE_CELLS);
   let looks = away.looks ?? null;
@@ -1819,6 +1825,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       cityNextAt = now + CITY_EVERY;
       orders.push(...cityOrders(estate, leaders, cityNow(now)));
     }
+    deeds?.order(orders, stands(), start + now);
     for (const o of orders) {
       if (o.kind === 'city') {
         runCity(o);
@@ -1883,7 +1890,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (countBunks()) dirty = true;
     buildStaffFromPlayer();
     const steward = wantJobs[STEWARD] > 0;
+    // The player's own numbers wait while the steward shares everybody out.
+    if (steward) wantStaff = new Map();
     if (!steward && !bossy.length) {
+      deeds?.post(null, start + now);
       // Nobody leads now (a steward was wanted, but no grown-up lives): asked for again once somebody grows up. A time gone by here would be the next event for ever.
       bossNextAt = Infinity;
       return;
@@ -1900,6 +1910,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
     wantJobs = crew.jobs;
     wantStaff = crew.wants;
+    deeds?.settle(stands(), (anchor) => crew.bosses.has(anchor), start + now);
+    deeds?.post(postedOf(crew, steward), start + now, PEOPLE_EVERY_AWAY);
   };
 
   const lifeMap = new Map<number, number>();
@@ -3399,6 +3411,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     changed,
     ...(storeysChanged ? { storeys } : {}),
     ...(ledOrders.length ? { orders: ledOrders } : {}),
+    ...(deeds ? { deeds: { kept: new Map(deeds.kept), changes: deeds.takeChanges() ?? new Map() } } : {}),
     ...(ovensDone.length ? { ovens: ovensDone } : {}),
     ...(bedsDone.size ? { beds: bedsDone } : {}),
     ...(mineStates.size ? { mines: [...mineStates] } : {}),

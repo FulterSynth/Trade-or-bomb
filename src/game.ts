@@ -17,6 +17,7 @@ import { decodeHerds, decodePlans, encodeHerds, encodePlan, type Herds, type Pen
 import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
 import { type Deal, DEALS_MOST, decodeOffers, encodeOffers, GIFT, type Offer, readDeal, type SellerStep } from './trade';
 import { decodeFirst, encodeFirst, type First, FIRST_PLACE } from './priorities';
+import { type DeedTexts, deedTexts } from './deeds';
 import { CITY_PLACE, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, type Plan, sparedFrom, type Tally } from './plans';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
@@ -151,7 +152,7 @@ export class Game {
   herdsReady = false;
   private herdsOut = new Map<string, string>();
   /** Each hall's production plans and what its working buildings made (see plans.ts), by `<owner uid>/<hall key>`; and whether the server keeps them (nobody can set any until then). */
-  private readonly plans = new Map<string, { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; made: Tally | null; text: string; planText: string }>();
+  private readonly plans = new Map<string, { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; deeds: DeedTexts; made: Tally | null; text: string; planText: string; deedText: string }>();
   plansReady = false;
   private madeOut = new Map<string, string>();
   /** Whether the server keeps logs of every wood and homes built of them (the rules have features/woods): until then every tree gives an oak log. */
@@ -491,7 +492,7 @@ export class Game {
   }
 
   /** The production plans of a hall and what its working buildings made: undefined where the server keeps none (or has not answered yet). The same object while nothing about them changes. */
-  plansOf(hall: Hall): { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; made: Tally | null } | undefined {
+  plansOf(hall: Hall): { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; deeds?: DeedTexts; made: Tally | null } | undefined {
     return this.plansReady ? (this.plans.get(`${hall.uid}/${hall.key}`) ?? NO_PLANS) : undefined;
   }
 
@@ -501,6 +502,14 @@ export class Game {
     this.madeOut.set(hall.key, text);
     this.ownerOf.set(hall.key, hall.uid);
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
+  }
+
+  /** What the leaders of a hall's country did was written down (see deeds.ts): stored at once. */
+  saveDeeds(hall: Hall, changes: ReadonlyMap<number, string | null>): void {
+    if (!this.user || !this.runs(hall) || !this.plansReady) return;
+    const out: Record<string, string | null> = {};
+    for (const [place, text] of changes) out[`plans/${hall.uid}/${hall.key}/s/a${place}`] = text;
+    update(ref(db), out).catch((error) => console.error(error));
   }
 
   /** Sets how much one of the player's working buildings is to make at most (see plans.ts). */
@@ -2528,14 +2537,17 @@ export class Game {
             for (const [key, raw] of Object.entries(halls ?? {})) {
               const id = `${uid}/${key}`;
               const text = typeof raw?.t === 'string' ? raw.t : '';
-              const planText = JSON.stringify(raw?.s ?? null);
+              // What its leaders did is kept there too, and changes far more often than the plans.
+              const deeds = deedTexts(raw?.s);
+              const planText = JSON.stringify(Object.entries(raw?.s ?? {}).filter(([place]) => !deeds.has(Number(place.slice(1)))));
+              const deedText = JSON.stringify([...deeds]);
               const old = before.get(id);
               // What did not change keeps its object, so the towns know.
               const made = old && old.text === text ? old.made : decodeTally(text);
               const plans = old && old.planText === planText ? old.plans : decodePlansOf(raw?.s);
               const first = old && old.planText === planText ? old.first : decodeFirst((raw?.s as Record<string, unknown> | undefined)?.[`a${FIRST_PLACE}`]);
               const spared = old && old.planText === planText ? old.spared : decodePlanOf((raw?.s as Record<string, unknown> | undefined)?.[`a${CITY_PLACE}`])?.spared;
-              this.plans.set(id, old && old.made === made && old.plans === plans ? old : { plans, first, spared, made, text, planText });
+              this.plans.set(id, old && old.made === made && old.plans === plans && old.deedText === deedText ? old : { plans, first, spared, deeds, made, text, planText, deedText });
             }
           }
           this.plansReady = true;

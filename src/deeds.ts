@@ -1,0 +1,360 @@
+import type { Crew } from './market';
+import type { Order } from './orders';
+import { floorsIn, ovensIn } from './ovens';
+import { storeysOf } from './storeys';
+import { BUILDING, TRANSPORT, WORKERS } from './work';
+import { type Building, type FieldTies, farmOf, FEEDER, FEEDER_PLAN, FIELD, isField, type Layout, PASTURE, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, type ZoneGrid } from './zones';
+
+// What the leaders of a city did, for the log's «Керівники»: whom the steward
+// (or a boss) sent where, whom they put in charge of a building, and what they
+// had built, once it stands, with what was fitted out in which building.
+//
+// Written down by whoever runs the country, watched (people.ts) or not
+// (offline.ts), so it says what was done while its player was away too. It is
+// kept among the plans (plans/<uid>/<hall key>/s, see plans.ts) under cells no
+// building can have, in the form the server takes there: '[dw](.<2 digits>-<4
+// digits>)*'. Two rings of entries, so that people sent to and fro never push
+// out what was built; what was ordered and is not built yet; and where
+// everybody was when that was last written down.
+
+const PEOPLE_AT = 9000;
+const PEOPLE_KEPT = 60;
+const BUILT_AT = 9060;
+const BUILT_KEPT = 120;
+const PENDING_AT = 9180;
+const PENDING_KEPT = 20;
+const POSTS_AT = 9200;
+const POSTS_KEPT = 10;
+/** The cells all of this is kept under. */
+export const isDeedPlace = (place: number): boolean => place >= PEOPLE_AT && place < POSTS_AT + POSTS_KEPT;
+
+/** Pairs a kept text has room for (200 characters at most). */
+const PAIRS = 24;
+
+/** Where people are sent besides the working buildings (those by their north-west cell). */
+export const TO_CARRY = 2001;
+export const TO_BUILD = 2002;
+export const TO_GATHER = 2003;
+
+/** What a leader had built. */
+export const FARM = 1;
+export const MILL = 2;
+export const BAKERY = 3;
+export const PORT = 4;
+export const SAWMILL = 5;
+export const STORE = 6;
+export const HOME = 7;
+export const ROADS = 9;
+export const PASTURES = 10;
+export const OVEN = 11;
+export const STONES = 12;
+export const FEEDERS = 13;
+export const BEDS = 14;
+export const SAW_ZONE = 15;
+/** A home's storey: this and which one it is. */
+export const STOREY = 20;
+const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL };
+
+/** Seconds between two entries on where people were sent. */
+export const PEOPLE_EVERY = 600;
+export const PEOPLE_EVERY_AWAY = 3600;
+/** More of the same built within this (seconds) goes into one entry. */
+const TOGETHER = 1800;
+/** How long (seconds) something ordered may be nowhere to be seen before it counts as called off. */
+const LOST_AFTER = 120;
+
+/** Who did it: the steward, or the boss of a building (by its cell). */
+export const STEWARD_DID = -1;
+
+export interface Deed {
+  /** Server seconds, to the minute. */
+  t: number;
+  /** STEWARD_DID, or the building of the boss. */
+  who: number;
+  /** How many more people there are at each place, or fewer. */
+  sent?: [place: number, n: number][];
+  /** Buildings the steward put one of the workers in charge of. */
+  bosses?: number[];
+  /** What was built, how many, and in (or by) which building it is, -1 for none. */
+  built?: { what: number; n: number; at: number };
+}
+
+type Pair = [key: number, n: number];
+const write = (pairs: readonly Pair[]): string => `d${pairs.map(([k, n]) => `.${k}-${n}`).join('')}`;
+const read = (text: string): Pair[] =>
+  text
+    .split('.')
+    .slice(1)
+    .map((part) => part.split('-').map(Number) as Pair);
+
+/** What the pairs after a [0, section] are. */
+const MORE = 1;
+const FEWER = 2;
+const BOSSES = 3;
+
+const minutes = (t: number) => Math.floor(t / 60);
+const head = (kind: number, t: number, who: number): Pair[] => [[kind, Math.floor(minutes(t) / 10000)], [0, minutes(t) % 10000], [0, who + 1]];
+
+export function encodeDeed(d: Deed): string {
+  if (d.built) return write([...head(2, d.t, d.who), [d.built.what, Math.min(9999, d.built.n)], [0, d.built.at + 1]]);
+  const part = (section: number, pairs: Pair[]): Pair[] => (pairs.length ? [[0, section], ...pairs] : []);
+  const people = (sign: number) => (d.sent ?? []).filter(([, n]) => n * sign > 0).map(([place, n]): Pair => [Math.min(99, Math.abs(n)), place]);
+  return write([...head(1, d.t, d.who), ...part(BOSSES, (d.bosses ?? []).map((anchor) => [1, anchor])), ...part(MORE, people(1)), ...part(FEWER, people(-1))].slice(0, PAIRS));
+}
+
+function decodeDeed(text: string): Deed | null {
+  const pairs = read(text);
+  if (pairs.length < 4) return null;
+  const [[kind, high], [, low], [, who], ...rest] = pairs;
+  const deed: Deed = { t: (high * 10000 + low) * 60, who: who - 1 };
+  if (kind === 2) return rest.length === 2 ? { ...deed, built: { what: rest[0][0], n: rest[0][1], at: rest[1][1] - 1 } } : null;
+  if (kind !== 1) return null;
+  const sent: [number, number][] = [];
+  const bosses: number[] = [];
+  let section = 0;
+  for (const [n, place] of rest) {
+    if (!n) section = place;
+    else if (section === BOSSES) bosses.push(place);
+    else sent.push([place, section === FEWER ? -n : n]);
+  }
+  return { ...deed, ...(sent.length ? { sent } : {}), ...(bosses.length ? { bosses } : {}) };
+}
+
+/** What is kept of all this, by the place it is kept under. */
+export type DeedTexts = ReadonlyMap<number, string>;
+
+/** The kept texts among a hall's stored plans. */
+export function deedTexts(value: unknown): Map<number, string> {
+  const out = new Map<number, string>();
+  if (!value || typeof value !== 'object') return out;
+  for (const [key, text] of Object.entries(value)) {
+    const place = /^a\d{4}$/.test(key) ? Number(key.slice(1)) : 0;
+    if (isDeedPlace(place) && typeof text === 'string') out.set(place, text);
+  }
+  return out;
+}
+
+/** The deeds kept, the newest first. */
+export function deedsOf(texts: DeedTexts): Deed[] {
+  const out: { place: number; deed: Deed }[] = [];
+  for (const [place, text] of texts) {
+    const deed = place < PENDING_AT ? decodeDeed(text) : null;
+    if (deed) out.push({ place, deed });
+  }
+  return out.sort((a, b) => b.deed.t - a.deed.t || a.place - b.place).map(({ deed }) => deed);
+}
+
+/** A city as it stands, for telling whether something ordered is built. */
+export interface Standing {
+  zones: ZoneGrid;
+  layout: Layout;
+  ties: FieldTies | null | undefined;
+  ovens: ReadonlyMap<number, string> | null | undefined;
+  storeys: ReadonlyMap<number, string> | null | undefined;
+}
+
+/** Whether something ordered on a cell stands by now, and by (or in) which building; 'gone' when there is nothing of it. */
+function stateOf(what: number, i: number, s: Standing): { at: number } | 'waits' | 'gone' {
+  const b: Building | undefined = s.layout.buildings[s.layout.at[i]];
+  const z = s.zones[i];
+  const farm = () => s.layout.buildings[farmOf(s.layout, i, s.ties)]?.anchor ?? -1;
+  if (what <= SAWMILL) return !b || WORKS[b.kind] !== what || b.anchor !== i ? 'gone' : b.planned ? 'waits' : { at: i };
+  if (what === HOME) return b?.kind === 'home' && !b.planned ? { at: -1 } : z === RESIDENTIAL || b?.kind === 'home' ? 'waits' : 'gone';
+  if (what > STOREY) return b?.kind !== 'home' ? 'gone' : storeysOf(s.storeys, b.anchor).built >= what - STOREY ? { at: b.anchor } : storeysOf(s.storeys, b.anchor).wanted >= what - STOREY ? 'waits' : 'gone';
+  if (what === ROADS) return z === ROAD ? { at: -1 } : z === ROAD_PLAN ? 'waits' : 'gone';
+  if (what === PASTURES) return z === PASTURE || z === FEEDER || z === FEEDER_PLAN ? { at: farm() } : z === PASTURE_PLAN ? 'waits' : 'gone';
+  if (what === BEDS) return !isField(z) ? 'gone' : z === FIELD ? 'waits' : { at: farm() };
+  if (what === FEEDERS && !b) return z === FEEDER ? { at: farm() } : z === FEEDER_PLAN ? 'waits' : 'gone';
+  if (!b) return 'gone';
+  const k = b.cells.indexOf(i);
+  const it = what === FEEDERS ? floorsIn(b, s.ovens).find((f) => f.k === k && f.feeder) : ovensIn(b, s.ovens).find((o) => o.k === k);
+  return !it || it.state === 'down' ? 'gone' : it.state === 'built' ? { at: b.anchor } : 'waits';
+}
+
+/** What an order has built, cell by cell; and what of it is there at once. */
+function ordered(o: Order, s: Standing): { waits: Pair[]; now: { what: number; at: number } | null } {
+  const none = { waits: [], now: null };
+  if (o.kind === 'oven') {
+    const b = s.layout.buildings.find((x) => x.anchor === o.anchor);
+    return b ? { waits: [[b.kind === 'mill' ? STONES : OVEN, b.cells[o.k]]], now: null } : none;
+  }
+  if (o.kind === 'feeder') {
+    const cell = o.k < 0 ? o.i : s.layout.buildings.find((x) => x.anchor === o.farm)?.cells[o.k];
+    return cell === undefined ? none : { waits: [[FEEDERS, cell]], now: null };
+  }
+  if (o.kind === 'beds') return o.sow ? none : { waits: o.cells.map((i) => [BEDS, i]), now: null };
+  if (o.what === 'store') return { waits: [], now: { what: STORE, at: -1 } };
+  if (o.what === 'zone') return { waits: [], now: { what: SAW_ZONE, at: o.ties?.[0]?.[1] ?? -1 } };
+  if (o.what === 'gather') return none;
+  if (o.what === 'storey') return { waits: [[STOREY + storeysOf(s.storeys, o.storey!).built + 1, o.storey!]], now: null };
+  if (o.what === 'road' || o.what === 'pasture') return { waits: o.edits.map(({ index }) => [o.what === 'road' ? ROADS : PASTURES, index]), now: null };
+  return { waits: [[o.what === 'home' ? HOME : WORKS[o.what], o.edits[0].index]], now: null };
+}
+
+/** Whom the leaders have where: the people the steward shares out (or only those the bosses took on), and the bosses the steward put in charge. */
+export interface Posted {
+  steward: boolean;
+  people: ReadonlyMap<number, number>;
+  bosses: readonly number[];
+}
+
+/** Whom the leaders have where, for what is written down of it (see deeds.ts); null where nobody leads. */
+export function postedOf(crew: Crew | null, steward: boolean): Posted | null {
+  if (!crew || !(steward || crew.bosses.size || crew.hired.size)) return null;
+  const people = new Map([...(steward ? crew.wants : crew.hired)].filter(([, n]) => n > 0));
+  if (steward) {
+    const inside = [...crew.wants.values()].reduce((n, k) => n + k, 0);
+    for (const [place, n] of [[TO_CARRY, crew.jobs[TRANSPORT]], [TO_BUILD, crew.jobs[BUILDING]], [TO_GATHER, crew.jobs[WORKERS] - inside]]) if (n > 0) people.set(place, n);
+  }
+  return { steward, people, bosses: [...crew.appointed] };
+}
+
+/** The book the deeds of a city's leaders are written down in, while its country is run. */
+export class DeedBook {
+  private readonly texts: Map<number, string>;
+  private readonly changed = new Set<number>();
+  private pending: Pair[] = [];
+  private readonly lost = new Map<string, number>();
+  private posted: Posted | null = null;
+
+  constructor(texts: DeedTexts = new Map()) {
+    this.texts = new Map(texts);
+    for (let k = 0; k < PENDING_KEPT; k++) this.pending.push(...read(this.texts.get(PENDING_AT + k) ?? '').filter(([, i]) => i < ZONE_CELLS));
+    const kept = Array.from({ length: POSTS_KEPT }, (_, k) => read(this.texts.get(POSTS_AT + k) ?? '')).flat();
+    if (kept[0]?.[0] === 99) {
+      const people = new Map<number, number>();
+      const bosses: number[] = [];
+      for (const [n, place] of kept.slice(1)) {
+        if (n) people.set(place, (people.get(place) ?? 0) + n);
+        else bosses.push(place);
+      }
+      this.posted = { steward: kept[0][1] === 1, people, bosses };
+    }
+  }
+
+  /** All that is kept, as it is now. */
+  get kept(): DeedTexts {
+    return this.texts;
+  }
+
+  /** What changed since this was last asked, to be stored (null: nothing is kept there any more). */
+  takeChanges(): Map<number, string | null> | null {
+    if (!this.changed.size) return null;
+    const out = new Map([...this.changed].map((place) => [place, this.texts.get(place) ?? null] as const));
+    this.changed.clear();
+    return out;
+  }
+
+  private put(place: number, text: string | null): void {
+    if ((this.texts.get(place) ?? null) === text) return;
+    if (text === null) this.texts.delete(place);
+    else this.texts.set(place, text);
+    this.changed.add(place);
+  }
+
+  /** Keeps pairs in as many places as they take, the rest of those emptied; those there is no room for are left out. */
+  private spread(from: number, places: number, pairs: readonly Pair[]): void {
+    for (let k = 0; k < places; k++) {
+      const part = pairs.slice(k * PAIRS, (k + 1) * PAIRS);
+      this.put(from + k, part.length ? write(part) : null);
+    }
+  }
+
+  /** Writes a deed down in its ring: in an empty place, or over the oldest. */
+  private add(deed: Deed): void {
+    const [from, kept] = deed.built ? [BUILT_AT, BUILT_KEPT] : [PEOPLE_AT, PEOPLE_KEPT];
+    let place = from;
+    let oldest = Infinity;
+    for (let k = from; k < from + kept; k++) {
+      const text = this.texts.get(k);
+      const old = text === undefined ? null : decodeDeed(text);
+      const t = old ? old.t : -Infinity;
+      if (t < oldest) [place, oldest] = [k, t];
+      const same = deed.built && old?.built && old.who === deed.who && old.built.what === deed.built.what && old.built.at === deed.built.at && deed.t - old.t < TOGETHER;
+      if (same) {
+        this.put(k, encodeDeed({ ...deed, built: { ...deed.built!, n: deed.built!.n + old!.built!.n } }));
+        return;
+      }
+    }
+    this.put(place, encodeDeed(deed));
+  }
+
+  /** Leaders had something marked at `t` (server seconds), in a city that stood like `s` just before. */
+  order(orders: readonly Order[], s: Standing, t: number): void {
+    for (const o of orders) {
+      const { waits, now } = ordered(o, s);
+      if (now) this.add({ t, who: STEWARD_DID, built: { ...now, n: 1 } });
+      for (const [what, i] of waits) if (!this.pending.some(([w, j]) => w === what && j === i)) this.pending.push([what, i]);
+    }
+    this.keepPending();
+  }
+
+  private keepPending(): void {
+    this.pending = this.pending.slice(-PENDING_KEPT * PAIRS);
+    this.spread(PENDING_AT, PENDING_KEPT, this.pending);
+  }
+
+  /** Writes down what of all that was ordered stands by `t`; what is fitted out in a building with a boss is the boss's. */
+  settle(s: Standing, boss: (anchor: number) => boolean, t: number): void {
+    if (!this.pending.length) return;
+    const left = this.pending.filter(([what, i]) => {
+      const state = stateOf(what, i, s);
+      const key = `${what}/${i}`;
+      if (state === 'gone') {
+        const since = this.lost.get(key) ?? t;
+        this.lost.set(key, since);
+        if (t - since < LOST_AFTER) return true;
+      }
+      this.lost.delete(key);
+      if (state === 'waits') return true;
+      if (state !== 'gone') {
+        const inside = what >= PASTURES && what <= BEDS && state.at >= 0;
+        this.add({ t, who: inside && what !== PASTURES && boss(state.at) ? state.at : STEWARD_DID, built: { what, n: 1, at: state.at } });
+      }
+      return false;
+    });
+    if (left.length === this.pending.length) return;
+    this.pending = left;
+    this.keepPending();
+  }
+
+  /** Writes down who was sent where since the last time, once `every` seconds have gone by since; `now` null: nobody leads. */
+  post(now: Posted | null, t: number, every = PEOPLE_EVERY): void {
+    if (!now) {
+      if (!this.posted) return;
+      this.posted = null;
+      this.spread(POSTS_AT, POSTS_KEPT, []);
+      return;
+    }
+    // Another leads now: all that is theirs is new.
+    const old = this.posted?.steward === now.steward ? this.posted : null;
+    const sent: [number, number][] = [];
+    for (const place of new Set([...now.people.keys(), ...(old?.people.keys() ?? [])])) {
+      const n = (now.people.get(place) ?? 0) - (old?.people.get(place) ?? 0);
+      if (n) sent.push([place, n]);
+    }
+    const bosses = now.bosses.filter((anchor) => !old?.bosses.includes(anchor));
+    if (old && !sent.length && !bosses.length && old.bosses.length === now.bosses.length) return;
+    if (old && t - this.lastPosted() < every) return;
+    // Most people first: what does not fit is left out.
+    sent.sort((a, b) => Number(b[1] > 0) - Number(a[1] > 0) || Math.abs(b[1]) - Math.abs(a[1]) || a[0] - b[0]);
+    if (now.steward) {
+      if (sent.length || bosses.length) this.add({ t, who: STEWARD_DID, sent, bosses });
+    } else for (const one of sent) this.add({ t, who: one[0], sent: [one] });
+    this.posted = { steward: now.steward, people: new Map(now.people), bosses: [...now.bosses] };
+    this.spread(POSTS_AT, POSTS_KEPT, [
+      [99, now.steward ? 1 : 2],
+      ...now.bosses.map((anchor): Pair => [0, anchor]),
+      ...[...now.people].flatMap(([place, n]) => Array.from({ length: Math.ceil(n / 98) }, (_, k): Pair => [Math.min(98, n - k * 98), place])),
+    ]);
+  }
+
+  private lastPosted(): number {
+    let last = -Infinity;
+    for (let k = PEOPLE_AT; k < PEOPLE_AT + PEOPLE_KEPT; k++) {
+      const text = this.texts.get(k);
+      if (text) last = Math.max(last, decodeDeed(text)?.t ?? -Infinity);
+    }
+    return last;
+  }
+}

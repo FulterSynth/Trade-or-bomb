@@ -18,6 +18,7 @@ import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, Logistic
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
+import { BAKERY as BUILT_BAKERY, BEDS, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, OVEN as BUILT_OVEN, PASTURES, PORT as BUILT_PORT, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, TO_BUILD, TO_CARRY, TO_GATHER } from './deeds';
 import { giftText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
 import { ARMY, BAKE_BREAD, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
@@ -745,6 +746,9 @@ const TRUCK_ICON =
 
 /** A worker. */
 const SLOT_PERSON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="12" cy="7.5" r="3.6"/><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z"/></svg>';
+/** The colours of the steward and of a building's boss, in the log. */
+const STEWARD_COLOR = '#7b4fc9';
+const BOSS_COLOR = '#8a5a3c';
 /** The town hall's steward. */
 const CROWN_ICON =
   '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l1.5-9 4.5 4 2-6 2 6 4.5-4L20 17z"/><path d="M5 20h14"/></svg>';
@@ -1203,6 +1207,10 @@ export class GameUi {
         const hall = hallOf(key);
         if (hall) this.game.saveHerds(hall, text);
       },
+      deeds: (key, changes) => {
+        const hall = hallOf(key);
+        if (hall) this.game.saveDeeds(hall, changes);
+      },
       made: (key, text) => {
         const hall = hallOf(key);
         if (hall) this.game.saveMade(hall, text);
@@ -1457,6 +1465,9 @@ export class GameUi {
       this.showLog();
     });
     byId('log-close').addEventListener('click', () => this.closeModal(this.logModal));
+    byId('log-tab-all').addEventListener('click', () => this.turnLog('all'));
+    byId('log-tab-leaders').addEventListener('click', () => this.turnLog('leaders'));
+    byId('log-back').addEventListener('click', () => this.turnLog('leaders'));
     this.chainsOpen.addEventListener('click', () => {
       this.setZoneMode(0);
       this.openModal(this.chainsModal);
@@ -2015,6 +2026,14 @@ export class GameUi {
     badge.hidden = !fresh;
     badge.textContent = String(fresh);
     if (!open) return;
+    byId('log-tab-all').setAttribute('aria-selected', String(this.logTab === 'all'));
+    byId('log-tab-leaders').setAttribute('aria-selected', String(this.logTab === 'leaders'));
+    byId('log-list').setAttribute('aria-labelledby', `log-tab-${this.logTab}`);
+    byId('log-city').hidden = this.logTab === 'all' || !this.logCity;
+    if (this.logTab === 'leaders') {
+      this.showLeaders(now);
+      return;
+    }
     const lacking = lacks.map(({ what, n }) => ({
       day: 'Зараз',
       bad: true,
@@ -2085,6 +2104,86 @@ export class GameUi {
         return day === lines[k - 1]?.day ? [line] : [note('log-day', day), line];
       }),
     );
+  }
+
+  /** Which tab of the log is open, and of which city (its hall) what the leaders did is read ('': the list of cities). */
+  private logTab: 'all' | 'leaders' = 'all';
+  private logCity = '';
+
+  private turnLog(tab: 'all' | 'leaders', city = ''): void {
+    this.logTab = tab;
+    this.logCity = city;
+    this.showLog();
+    this.logModal.querySelector('.hall-card')!.scrollTop = 0;
+  }
+
+  /** The log's «Керівники»: the player's cities, and in each all its leaders did (see deeds.ts), the newest first. */
+  private showLeaders(now: number): void {
+    const cities = [...this.game.halls.values()].filter((hall) => hall.uid === this.game.user?.uid);
+    const hall = cities.find((it) => it.key === this.logCity);
+    byId('log-city').hidden = !hall;
+    const clock = (t: number) => new Date(t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' });
+    const html: string[] = [];
+    if (hall) {
+      byId('log-city-name').textContent = cityName(hall);
+      let day = '';
+      for (const deed of deedsOf(this.game.plansOf(hall)?.deeds ?? new Map())) {
+        const at = dayName(deed.t * 1000, now);
+        if (at !== day) html.push(`<li class="log-day">${(day = at)}</li>`);
+        const boss = deed.who !== STEWARD_DID;
+        const who = boss ? `Начальник, ${this.shopName(hall, deed.who)}` : 'Керівник';
+        html.push(
+          `<li class="log-line log-deed" style="--job:${boss ? BOSS_COLOR : STEWARD_COLOR}"><span class="job-icon" aria-hidden="true">${boss ? BOSS_ICON : CROWN_ICON}</span>` +
+            `<span class="log-text"><small>${who}</small>${this.deedLines(hall, deed).map((line) => `<span>${line}</span>`).join('')}</span><time>${clock(deed.t * 1000)}</time></li>`,
+        );
+      }
+      if (!html.length) html.push('<li class="log-none">Керівники тут ще нічого не зробили.</li>');
+    } else
+      for (const it of cities) {
+        const [last] = deedsOf(this.game.plansOf(it)?.deeds ?? new Map());
+        html.push(
+          `<li><button type="button" class="log-line log-town" data-city="${it.key}" style="--job:${STEWARD_COLOR}"><span class="job-icon" aria-hidden="true">${CROWN_ICON}</span>` +
+            `<span class="log-text"><span class="log-town-name"></span><small>${this.stewardOn(it) ? 'Є керівник' : 'Керівника немає'}${last ? ` · останнє: ${dayName(last.t * 1000, now).toLowerCase()}, ${clock(last.t * 1000)}` : ''}</small></span>${FOLD_ICON}</button></li>`,
+        );
+      }
+    const key = html.join('') + cities.map(cityName).join('|');
+    if (this.logList.dataset.key === key) return;
+    this.logList.dataset.key = key;
+    this.logList.innerHTML = html.join('');
+    // Names are the player's own words: never as HTML.
+    this.logList.querySelectorAll<HTMLElement>('[data-city]').forEach((button) => {
+      button.querySelector('.log-town-name')!.textContent = cityName(cities.find((it) => it.key === button.dataset.city)!);
+      button.addEventListener('click', () => this.turnLog('leaders', button.dataset.city));
+    });
+  }
+
+  /** What a deed says, a line for each thing. */
+  private deedLines(hall: Hall, d: Deed): string[] {
+    const place = (at: number) => (at === TO_CARRY ? 'Транспортування' : at === TO_BUILD ? 'Будівництво' : at === TO_GATHER ? 'Видобуток' : this.shopName(hall, at));
+    const people = (sign: number) => (d.sent ?? []).filter(([, n]) => n * sign > 0).map(([at, n]) => `${place(at)}\u00a0${sign > 0 ? '+' : '−'}${Math.abs(n)}`).join(', ');
+    const out: string[] = [];
+    const [more, fewer] = [people(1), people(-1)];
+    if (more) out.push(`Поставив людей: ${more}`);
+    if (fewer) out.push(`Забрав людей: ${fewer}`);
+    if (d.bosses?.length) out.push(`Призначив начальника: ${d.bosses.map(place).join(', ')}`);
+    if (d.built) {
+      const { what, n, at } = d.built;
+      const count = (one: string, few: string, many: string) => (n > 1 ? `${n} ${wordFor(n, one, few, many)}` : one);
+      const inside = (text: string) => (at >= 0 ? `${place(at)}: ${text}` : `${text[0].toUpperCase()}${text.slice(1)}`);
+      const works: Record<number, string> = { [BUILT_FARM]: 'ферму', [BUILT_MILL]: 'млин', [BUILT_BAKERY]: 'пекарню', [BUILT_PORT]: 'рибацький пірс', [BUILT_SAWMILL]: 'лісопилку' };
+      if (works[what]) out.push(`Побудував ${works[what]}`);
+      else if (what > STOREY) out.push(`Добудував у домівці ${what - STOREY}-й поверх`);
+      else if (what === BUILT_HOME) out.push(`Побудував ${count('домівку', 'домівки', 'домівок')}`);
+      else if (what === BUILT_STORE) out.push(`Зробив ${count('склад', 'склади', 'складів')}`);
+      else if (what === ROADS) out.push(`Проклав дорогу: ${n} ${cellsWord(n)}`);
+      else if (what === SAW_ZONE) out.push(inside('робоча зона'));
+      else if (what === PASTURES) out.push(inside(`пасовище, ${n} ${cellsWord(n)}`));
+      else if (what === BUILT_OVEN) out.push(inside(count('нова піч', 'нові печі', 'нових печей')));
+      else if (what === STONES) out.push(inside(count('нові жорна', 'нові жорна', 'нових жорен')));
+      else if (what === FEEDERS) out.push(inside(count('нова годівниця', 'нові годівниці', 'нових годівниць')));
+      else if (what === BEDS) out.push(inside(count('нова грядка', 'нові грядки', 'нових грядок')));
+    }
+    return out;
   }
 
   /** From the log to another player's country: the window closes, and the map flies to their town hall, near enough to see their land round it. */
@@ -2879,7 +2978,7 @@ export class GameUi {
     if (plots.length) this.game.saveLooks(hall, plots, this.material).catch((error) => console.error(error));
     this.game.saveZones(hall, after, numbered?.ids, numbered?.gone).then(
       () => {
-        if (homes && jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] === 0) this.needBuilders(hall);
+        if (homes && this.nobodyDoes(hall, BUILDING)) this.needBuilders(hall);
         else if (homes && this.material && this.shortOf(hall, costOf('home', 1, 1, this.material)))
           this.toast(`Для домівок бракує ${MATERIAL_ITEMS[this.material] === STONE || MATERIAL_ITEMS[this.material] === SANDSTONE ? 'каміння' : 'колод'}.\nЇх зводитимуть ${MATERIAL_OF[this.material]}, по ${itemsText(MATERIAL_ITEMS[this.material], 1)} на клітинку, а такого матеріалу у країні немає.`, true, 5600);
         else if (homes && !this.material && this.shortOf(hall, [[WOOD, 1]])) this.toast('Для домівок бракує колод.\nТреба по колоді на клітинку, а у країні їх немає: позначте дерева кнопкою видобутку.', true, 5600);
@@ -2935,13 +3034,23 @@ export class GameUi {
 
   /** Tells the player when nobody will gather what they marked: only workers in no working building's slot do. */
   private needGatherers(hall: Hall): void {
-    if (this.spareWorkers(hall) > 0) return;
+    if (this.stewardOn(hall) || this.spareWorkers(hall) > 0) return;
     this.toast('Нікому добувати: додайте робітників у ратуші.\nДобувають робітники без робочої будівлі, а таких зараз немає. Дайте людям роботу «Робітники».', true, 5600);
+  }
+
+  /** Whether the town hall has its steward, who shares everybody out. */
+  private stewardOn(hall: Hall): boolean {
+    return stewardCount(this.peopleOf(hall).adults, this.jobsOf(hall)) > 0;
+  }
+
+  /** Whether nobody has a job, and the player is to see to that: a steward sends people as there is work. */
+  private nobodyDoes(hall: Hall, job: typeof BUILDING | typeof TRANSPORT): boolean {
+    return !this.stewardOn(hall) && jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[job] <= 0;
   }
 
   /** Tells the player when nobody will build what they have just planned. */
   private needBuilders(hall: Hall): void {
-    if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] > 0) return;
+    if (!this.nobodyDoes(hall, BUILDING)) return;
     this.toast('Немає будівельників: додайте їх у ратуші.\nДайте людям роботу «Будівництво», і вони збудують.', true, 5600);
   }
 
@@ -2956,7 +3065,7 @@ export class GameUi {
 
   /** Tells the player when nobody will carry things to the warehouse they have just marked. */
   private needCarriers(hall: Hall): void {
-    if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[TRANSPORT] > 0) {
+    if (!this.nobodyDoes(hall, TRANSPORT)) {
       this.toast('Склад позначено.', false, 2600);
       return;
     }
@@ -3016,7 +3125,7 @@ export class GameUi {
             ? ` За кордоном ${beyond} ${cellsWord(beyond)}: туди виходять будівельники. Колоди з дерев на шляху несуть додому, хоч би як далеко.`
             : '';
         const part = edit.refused > 0 ? ` ${edit.refused} ${cellsWord(edit.refused)} не позначено: там вода, чужа країна або шлях відірвався від вашої землі й дороги.` : '';
-        const none = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
+        const none = this.nobodyDoes(hall, BUILDING);
         const lead = none ? 'Немає будівельників: додайте їх у ратуші.\nДайте людям роботу «Будівництво». Креслення дороги готове.' : 'Креслення дороги готове.\n';
         this.toast(`${lead} Будівельники прокладуть її: зрубають дерева, видобудуть каміння й приберуть речі на шляху, тоді ${ROAD_MINUTES} на клітинку.${out}${part}`, none, 8000);
       },
@@ -4019,7 +4128,7 @@ export class GameUi {
     const what = fittingOf(b);
     this.game.changeOvens(hall, b, (ovens, floors) => (ovenProblem(b, ovens, oven.k, oven.side, floors) ? null : { ovens: [...ovens, oven] })).then(
       () => {
-        const idle = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
+        const idle = this.nobodyDoes(hall, BUILDING);
         this.toast(idle ? `Немає будівельників: додайте їх у ратуші.\n${what.title} ${what.waits} на них. Дайте людям роботу «Будівництво».` : `Будівельники принесуть ${costText(fittingCost(b, material))} і складуть ${what.acc}.`, idle, 5000);
         this.view.refresh();
       },
@@ -4161,7 +4270,7 @@ export class GameUi {
         this.view.refresh();
         if (drag.erase) this.spare(hall, b);
         if (edit.problem) this.toast(PASTURE_PROBLEMS[edit.problem], true, 5000);
-        else if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0) this.needBuilders(hall);
+        else if (this.nobodyDoes(hall, BUILDING)) this.needBuilders(hall);
       },
       (error) => this.ovenFailed(error),
     );
@@ -5828,7 +5937,8 @@ export class GameUi {
    * To the right is a cell of its boss, taken on and dismissed the same way.
    */
   private slotsRow(hall: Hall, b: Building, town: Town | null, mine: boolean): string {
-    const want = this.wantedAt(hall, b);
+    const led = this.stewardOn(hall);
+    const want = led ? 0 : this.wantedAt(hall, b);
     const boss = town?.bossAt(b.anchor) ?? null;
     const hired = boss?.hired ?? 0;
     const working = Math.min(want, Math.max(0, (town?.workersAt(b.anchor) ?? 0) - hired));
@@ -5847,11 +5957,12 @@ export class GameUi {
       slots += cell(here ? 'filled' : 'waiting', '', 'slot-less', `Ячейка ${k + 1}: ${here ? 'працює робітник' : k < working - own + away ? 'робітник поки допомагає іншій будівлі' : 'чекає на робітника'}${mine ? ', натисніть, щоб звільнити' : ''}`, SLOT_PERSON);
     }
     // Those the boss took on, after the player's own: theirs to let go.
-    for (let k = 0; k < others; k++) slots += cell('filled', '', '', boss?.steward ? 'Робітник, найнятий керівником' : 'Робітник, найнятий начальником', SLOT_PERSON);
+    for (let k = 0; k < others; k++) slots += cell('filled', '', led ? 'slot-led' : '', led ? 'Робітник, якого поставив керівник' : 'Робітник, найнятий начальником', SLOT_PERSON);
     for (let k = want - own; k < Math.min(this.game.mostStaff - own, Math.max(SLOTS, want - own + 1)); k++)
-      slots += cell('empty', '', 'slot-more', `Ячейка ${k + 1}: порожня${mine ? ', натисніть, щоб поставити робітника' : ''}`, SLOT_PLUS);
+      slots += cell('empty', '', led ? 'slot-led' : 'slot-more', `Ячейка ${k + 1}: порожня${mine && !led ? ', натисніть, щоб поставити робітника' : ''}`, SLOT_PLUS);
     const notes: string[] = [];
-    if (want === 0 && !hired) notes.push(mine ? `Вільних робітників: ${free}.` : 'Робітників немає.');
+    if (led) notes.push('Людей сюди ставить керівник міста.');
+    else if (want === 0 && !hired) notes.push(mine ? `Вільних робітників: ${free}.` : 'Робітників немає.');
     else if (away && town?.hunger.famine) notes.push(`Їжі обмаль, тож ${away} з ${want} поки ${away === 1 ? 'працює' : 'працюють'} на їжу. Потім ${away === 1 ? 'повернеться' : 'повернуться'}.`);
     else if (away && working + away >= want) notes.push(`Тут зараз немає роботи, тож ${away} з ${want} поки ${away === 1 ? 'допомагає' : 'допомагають'} іншій будівлі.`);
     else if (working < want)
@@ -5862,9 +5973,10 @@ export class GameUi {
     let under = '';
     if (mine && this.game.plansReady) {
       const way = this.game.plansOf(hall)?.plans.get(b.anchor)?.boss;
-      const state = !way ? 'empty' : boss?.seated ? 'filled' : 'waiting';
-      const says = !way ? 'Начальника немає, натисніть, щоб поставити найстаршого робітника' : `${boss?.seated ? 'Начальник: найстарший робітник, працює і керує' : 'Чекає на начальника'}, натисніть, щоб зняти`;
-      corner = `<div class="slots-boss"><strong>Начальник</strong><div class="slots">${cell(state, ' boss', way ? 'boss-off' : 'boss-put', says, way ? BOSS_ICON : SLOT_PLUS)}</div></div>`;
+      const put = !way && !!boss?.appointed;
+      const state = put ? 'filled' : !way ? 'empty' : boss?.seated ? 'filled' : 'waiting';
+      const says = put ? 'Начальник: найстарший робітник, його поставив керівник' : !way ? 'Начальника немає, натисніть, щоб поставити найстаршого робітника' : `${boss?.seated ? 'Начальник: найстарший робітник, працює і керує' : 'Чекає на начальника'}, натисніть, щоб зняти`;
+      corner = `<div class="slots-boss"><strong>Начальник</strong><div class="slots">${cell(state, ' boss', put ? 'slot-led' : way ? 'boss-off' : 'boss-put', says, way || put ? BOSS_ICON : SLOT_PLUS)}</div></div>`;
       const note = this.bossNote(b, town);
       if (note) under = `<span>${note}</span>`;
     }
@@ -5898,8 +6010,8 @@ export class GameUi {
       const says = !put ? 'Командира немає, натисніть, щоб поставити найстаршого солдата' : `${seated ? 'Командир: найстарший солдат' : 'Чекає на командира'}, натисніть, щоб зняти`;
       corner = `<div class="slots-boss"><strong>Командир</strong><div class="slots">${cell(!put ? 'empty' : seated ? 'filled' : 'waiting', ' boss army', put ? 'boss-off' : 'boss-put', says, put ? BOSS_ICON : SLOT_PLUS)}</div></div>`;
     }
-    const more = force.most <= want ? 'Зменшіть комусь роботу в ратуші, щоб набрати більше.' : commander ? 'Командир сам набирає їх: двох, щоб мінялися на варті, і по солдату на кожного злодія.' : 'Один солдат відганяє одного злодія.';
-    const note = mine ? `Безробітних: <span data-army="idle">${idle}</span>. ${more}` : '';
+    const more = force.most <= want ? (this.stewardOn(hall) ? 'Більше дорослих немає.' : 'Зменшіть комусь роботу в ратуші, щоб набрати більше.') : commander ? 'Командир сам набирає їх: двох, щоб мінялися на варті, і по солдату на кожного злодія.' : 'Один солдат відганяє одного злодія.';
+    const note = mine ? `${this.stewardOn(hall) ? 'Керівник відпустить' : 'Безробітних'}: <span data-army="idle">${idle}</span>. ${more}` : '';
     const turns = mine ? this.watchNote(hall) : '';
     const rows = [
       `<div class="place-row slots-row" style="--job:${JOB_COLORS[ARMY]}"><div class="place-text"><div class="slots-top"><div class="army-head"><strong>Військо</strong>` +
@@ -5964,8 +6076,9 @@ export class GameUi {
     return garrisons(layoutOf(this.game.zonesOf(hall)), this.game.staffOf(hall), marks && ((i) => marks[i] === UNBUILD));
   }
 
-  /** Grown-ups with no job, those the bosses took on left out. */
+  /** Grown-ups with no job, those the bosses took on left out; with a steward, everyone they have to give out: soldiers come first. */
   private idlers(hall: Hall): number {
+    if (this.stewardOn(hall)) return Math.max(0, jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[UNEMPLOYED] - (this.sim.peek(hall.key)?.recruited ?? 0));
     return Math.max(0, jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[UNEMPLOYED] + (this.sim.peek(hall.key)?.bossed[UNEMPLOYED] ?? 0));
   }
 
@@ -6077,7 +6190,7 @@ export class GameUi {
     if (this.razed(hall, b)) {
       const done = town?.razing(b.anchor) ?? 0;
       const what = floors > 1 ? `Знімають ${floors}-й поверх` : 'Зносять';
-      const idle = jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] <= 0;
+      const idle = this.nobodyDoes(hall, BUILDING);
       const state = done > 0 ? `${what}: ${Math.floor(done * 100)}%` : 'Чекає, поки будівельники знесуть';
       const note = idle && mine ? 'Будівельників немає: дайте людям роботу «Будівництво» в ратуші.' : `Поки не знесли, можна передумати.${things}`;
       return [
@@ -6120,7 +6233,7 @@ export class GameUi {
     this.spareCity(hall);
     this.markRaze(hall, b.cells, true, () => {
       this.closePlace();
-      if (jobCounts(this.peopleOf(hall).adults, this.jobsOf(hall))[BUILDING] > 0) this.toast('Будівельники знесуть будівлю. Передумали? Відкрийте її й натисніть «Не зносити».', false, 5000);
+      if (!this.nobodyDoes(hall, BUILDING)) this.toast('Будівельники знесуть будівлю. Передумали? Відкрийте її й натисніть «Не зносити».', false, 5000);
       else this.toast('Немає будівельників: додайте їх у ратуші.\nБудівлю позначено. Дайте людям роботу «Будівництво», і вони її знесуть.', true, 5600);
     });
   }
@@ -6379,6 +6492,8 @@ export class GameUi {
       this.closePlace();
       this.game.saveZones(hall, withoutFarm(grid, b.anchor)).catch(failed);
       this.spareCity(hall);
+    } else if (act === 'slot-led') {
+      this.toast('Людей розставляє керівник міста.\nЩоб ставити їх самому, зніміть керівника в ратуші.', false, 5000);
     } else if (act === 'slot-more' || act === 'slot-less') {
       if (!this.game.staffReady) {
         this.toast('Ячейки поки не зберігаються: сервер гри ще не оновлено.', true);
@@ -7224,8 +7339,11 @@ export class GameUi {
         for (const button of pick.querySelectorAll<HTMLElement>('[data-first]')) button.setAttribute('aria-pressed', String(first?.[key] === Number(button.dataset.first)));
       }
       // Those the bosses and the steward took on are at their new jobs, no more without one.
-      const own = job === UNEMPLOYED ? Math.max(0, counts[job] + (bossed[job] ?? 0)) : counts[job];
-      const more = job === UNEMPLOYED ? 0 : (bossed[job] ?? 0);
+      // The steward shares out everyone but the soldiers, so theirs is the whole number.
+      const theirs = steward > 0 && !!input;
+      const own = job === UNEMPLOYED || theirs ? Math.max(0, counts[job] + (bossed[job] ?? 0)) : counts[job];
+      const more = job === UNEMPLOYED || theirs ? 0 : (bossed[job] ?? 0);
+      row.classList.toggle('led', theirs);
       fillHtml(value, ledPart(more ? `${own}${more > 0 ? '+' : '−'}${Math.abs(more)}` : String(own)));
       // Share of the adults the sliders hand out (the steward and the soldiers are not among them), same as the slider's max.
       // The soldiers' bar is as the slider in the barracks, where they are taken on: from none to everyone with no job.
@@ -7233,12 +7351,13 @@ export class GameUi {
       meter?.style.setProperty('--fill', String(most ? Math.min(1, own / most) : 0));
       if (!input) return;
       input.max = String(freeAdults);
-      input.disabled = !mine;
+      input.disabled = !mine || theirs;
       // Leave a slider alone while the player is dragging it.
-      if (document.activeElement !== input || !mine) input.value = String(counts[job]);
-      input.setAttribute('aria-valuetext', `${counts[job]} з ${freeAdults}`);
+      if (document.activeElement !== input || !mine || theirs) input.value = String(own);
+      input.setAttribute('aria-valuetext', `${own} з ${freeAdults}`);
     });
     const appointed = steward > 0;
+    byId('hall-steward-leads').hidden = !mine || !appointed;
     this.hallStewardToggle.classList.toggle('filled', appointed);
     this.hallStewardToggle.classList.toggle('empty', !appointed);
     this.hallStewardToggle.setAttribute('aria-pressed', String(appointed));
@@ -7632,13 +7751,13 @@ export class GameUi {
   private jobInput(key: 'transport' | 'build' | 'work', input: HTMLInputElement): void {
     const hall = this.hallShown;
     if (!hall || hall.uid !== this.game.user?.uid) return;
-    // Only the grown-ups take jobs; a steward takes one adult in the town hall.
     const total = this.peopleOf(hall).adults;
     const current = this.jobsOf(hall);
-    const steward = stewardCount(total, current);
+    // With a steward the numbers are theirs.
+    if (stewardCount(total, current)) return;
     const counts = allJobCounts(total, current);
-    const pool = Math.max(0, total - steward - counts[ARMY]);
-    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3], ...(steward ? { steward: 1 } : {}) };
+    const pool = Math.max(0, total - counts[ARMY]);
+    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3] };
     const others = jobs.transport + jobs.build + jobs.work - jobs[key];
     const next = Math.max(0, Math.min(Number(input.value), pool - others));
     input.value = String(next);
@@ -7664,23 +7783,13 @@ export class GameUi {
         return;
       }
     }
-    const counts = allJobCounts(total, current);
-    const jobs: Jobs = { transport: counts[1], build: counts[2], work: counts[3] };
+    // The player's own numbers are kept as they are: they wait while there is a steward, and hold again after.
+    const jobs: Jobs = { transport: current?.transport ?? 0, build: current?.build ?? 0, work: current?.work ?? 0 };
     if (!was) {
-      // Free 1 adult if every grown-up is already assigned to another job.
-      const pool = Math.max(0, total - 1 - counts[ARMY]);
-      let over = jobs.transport + jobs.build + jobs.work - pool;
-      while (over > 0) {
-        if (jobs.work >= jobs.build && jobs.work >= jobs.transport && jobs.work > 0) jobs.work--;
-        else if (jobs.build >= jobs.transport && jobs.build > 0) jobs.build--;
-        else if (jobs.transport > 0) jobs.transport--;
-        else break;
-        over--;
-      }
       jobs.steward = 1;
       // Whatever was taken off the map before, they may start at once.
       this.game.spareCity(hall, false).catch((error) => console.error(error));
-      this.toast('Керівник тепер керує всім містом.\nСпершу дбає, щоб люди жили, мали їжу й дах, потім про їхнє щастя. Сам ставить будівлі, житло, склади й дороги, позначає видобуток і дає роботу.', false, 7000);
+      this.toast('Керівник тепер керує всім містом.\nСпершу дбає, щоб люди жили, мали їжу й дах, потім про їхнє щастя. Сам ставить будівлі, житло, склади й дороги, позначає видобуток і розставляє людей. Що він робить, видно в журналі, на вкладці «Керівники».', false, 7000);
     }
     this.pendingJobs = jobs;
     this.showHall(hall);
@@ -7749,7 +7858,7 @@ export class GameUi {
       rows.push(
         '<div class="place-row">' +
           '<span class="job-icon" style="--job:#7b4fc9" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l1.5-9 4.5 4 2-6 2 6 4.5-4L20 17z"/><path d="M5 20h14"/></svg></span>' +
-          `<div class="place-text"><strong>Керівник у ратуші</strong><span>${report.stewardHired ? `Давав роботу безробітним: до ${report.stewardHired} водночас.` : report.movedToFood ? '' : 'Безробітних не було, тож нових людей він не наймав.'}${report.movedToFood ? ` Через нестачу їжі переводив на неї людей з іншої роботи: до ${report.movedToFood}.` : ''}</span></div></div>`,
+          `<div class="place-text"><strong>Керівник у ратуші</strong><span>${report.stewardHired ? `Розставляв людей: працювали до ${report.stewardHired} водночас.` : report.movedToFood ? '' : 'Роботи ні для кого не було.'}${report.movedToFood ? ` Через нестачу їжі переводив на неї людей з іншої роботи: до ${report.movedToFood}.` : ''}</span></div></div>`,
       );
     }
 

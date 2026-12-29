@@ -25,8 +25,8 @@ function busyLand() {
 describe('soldiers', () => {
   it('are counted apart from what the sliders of the town hall hand out', () => {
     expect(allJobCounts(6, { transport: 1, build: 1, work: 1, army: 2 })).toEqual([1, 1, 1, 1, 0, 2]);
-    // The steward first, then the soldiers, then the sliders.
-    expect(allJobCounts(4, { steward: 1, army: 2, transport: 3, build: 1 })).toEqual([0, 1, 0, 0, 1, 2]);
+    // The steward first, then the soldiers; the rest are the steward's to give out, whatever the sliders say.
+    expect(allJobCounts(4, { steward: 1, army: 2, transport: 3, build: 1 })).toEqual([1, 0, 0, 0, 1, 2]);
     expect(allJobCounts(2, { army: 5 })).toEqual([0, 0, 0, 0, 0, 2]);
     // They are not among the unemployed.
     expect(jobCounts(3, { army: 2 })[UNEMPLOYED]).toBe(1);

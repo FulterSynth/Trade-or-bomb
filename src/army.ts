@@ -25,7 +25,7 @@ import { WORN_OUT } from './daytime';
 import { bakingOvens, ovensIn } from './ovens';
 import type { Plan } from './plans';
 import { isDoomed } from './sites';
-import { ARMY, type JobCounts, type Jobs, UNEMPLOYED } from './work';
+import { ARMY, type JobCounts, type Jobs, STEWARD, UNEMPLOYED } from './work';
 import type { Layout } from './zones';
 
 /** How near a robbed cell (cells) its guard stands, and how near it thieves must come to be driven off. */
@@ -101,6 +101,7 @@ export interface Muster {
  * How many people with no job the commanders take on, by barracks. `jobs` as
  * the player shared them out, `posts` the soldiers the player wants in each
  * barracks, in the order they are filled; `kept` goes from one time to the next.
+ * A steward, who has everybody else to give out, leaves them a third of these.
  */
 export function musterOf(jobs: Readonly<JobCounts>, posts: ReadonlyMap<number, number>, commanders: readonly number[], thieves: number, kept: Muster, t: number): Map<number, number> {
   const out = new Map<number, number>();
@@ -112,7 +113,7 @@ export function musterOf(jobs: Readonly<JobCounts>, posts: ReadonlyMap<number, n
     kept.thieves = thieves;
     kept.since = null;
   }
-  let free = jobs[UNEMPLOYED];
+  let free = jobs[STEWARD] ? Math.ceil(jobs[UNEMPLOYED] / 3) : jobs[UNEMPLOYED];
   const take = (anchor: number) => {
     free--;
     out.set(anchor, (out.get(anchor) ?? 0) + 1);
