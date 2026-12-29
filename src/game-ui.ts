@@ -18,7 +18,7 @@ import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, Logistic
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
-import { BAKERY as BUILT_BAKERY, BEDS, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, OVEN as BUILT_OVEN, PASTURES, PORT as BUILT_PORT, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, TO_BUILD, TO_CARRY, TO_GATHER } from './deeds';
+import { BAKERY as BUILT_BAKERY, BEDS, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, TO_BUILD, TO_CARRY, TO_GATHER } from './deeds';
 import { giftText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
 import { ARMY, BAKE_BREAD, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
@@ -2166,17 +2166,29 @@ export class GameUi {
     if (more) out.push(`Поставив людей: ${more}`);
     if (fewer) out.push(`Забрав людей: ${fewer}`);
     if (d.bosses?.length) out.push(`Призначив начальника: ${d.bosses.map(place).join(', ')}`);
-    if (d.built) {
-      const { what, n, at } = d.built;
+    const work = d.built ?? d.ordered;
+    if (work) {
+      const { what, n, at } = work;
       const count = (one: string, few: string, many: string) => (n > 1 ? `${n} ${wordFor(n, one, few, many)}` : one);
       const inside = (text: string) => (at >= 0 ? `${place(at)}: ${text}` : `${text[0].toUpperCase()}${text.slice(1)}`);
       const works: Record<number, string> = { [BUILT_FARM]: 'ферму', [BUILT_MILL]: 'млин', [BUILT_BAKERY]: 'пекарню', [BUILT_PORT]: 'рибацький пірс', [BUILT_SAWMILL]: 'лісопилку' };
-      if (works[what]) out.push(`Побудував ${works[what]}`);
+      if (d.ordered) {
+        if (works[what]) out.push(`Замовив ${works[what]}`);
+        else if (what > STOREY) out.push(`Замовив у домівці ${what - STOREY}-й поверх`);
+        else if (what === BUILT_HOME) out.push(`Поставив житлову зону на ${count('домівку', 'домівки', 'домівок')}`);
+        else if (what === ROADS) out.push(`Замовив дорогу: ${n} ${cellsWord(n)}`);
+        else if (what === PASTURES) out.push(inside(`поставив зону пасовища, ${n} ${cellsWord(n)}`));
+        else if (what === CUT || what === QUARRY || what === PICK) out.push(`Поставив зону видобутку: ${what === CUT ? 'дерева' : what === QUARRY ? 'каміння' : 'дикі рослини'}, ${n} ${cellsWord(n)}`);
+        else if (what === BUILT_OVEN) out.push(inside(`замовив ${count('піч', 'печі', 'печей')}`));
+        else if (what === STONES) out.push(inside(`замовив ${count('жорна', 'жорна', 'жорен')}`));
+        else if (what === FEEDERS) out.push(inside(`замовив ${count('годівницю', 'годівниці', 'годівниць')}`));
+        else if (what === BEDS) out.push(inside(`замовив ${count('грядку', 'грядки', 'грядок')}`));
+      } else if (works[what]) out.push(`Побудував ${works[what]}`);
       else if (what > STOREY) out.push(`Добудував у домівці ${what - STOREY}-й поверх`);
       else if (what === BUILT_HOME) out.push(`Побудував ${count('домівку', 'домівки', 'домівок')}`);
-      else if (what === BUILT_STORE) out.push(`Зробив ${count('склад', 'склади', 'складів')}`);
+      else if (what === BUILT_STORE) out.push(`Поставив зону складу${n > 1 ? `: ${n} ${wordFor(n, 'склад', 'склади', 'складів')}` : ''}`);
       else if (what === ROADS) out.push(`Проклав дорогу: ${n} ${cellsWord(n)}`);
-      else if (what === SAW_ZONE) out.push(inside('робоча зона'));
+      else if (what === SAW_ZONE) out.push(inside('поставив робочу зону'));
       else if (what === PASTURES) out.push(inside(`пасовище, ${n} ${cellsWord(n)}`));
       else if (what === BUILT_OVEN) out.push(inside(count('нова піч', 'нові печі', 'нових печей')));
       else if (what === STONES) out.push(inside(count('нові жорна', 'нові жорна', 'нових жорен')));

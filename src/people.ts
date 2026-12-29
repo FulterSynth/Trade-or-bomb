@@ -4609,7 +4609,7 @@ export class Town {
     const orders = ordersOf(estate, leaders);
     if (city) orders.push(...cityOrders(estate, leaders, city));
     if (!orders.length) return;
-    this.deeds?.order(orders, this.standing, this.nowSec);
+    this.deeds?.order(orders, this.standing, (anchor) => this.crew?.bosses.has(anchor) ?? false, this.nowSec);
     this.hooks.onOrder(orders);
   }
 

@@ -1,20 +1,22 @@
 import type { Crew } from './market';
 import type { Order } from './orders';
+import { isStone, isWood, SEED } from './items';
 import { floorsIn, ovensIn } from './ovens';
 import { storeysOf } from './storeys';
 import { BUILDING, TRANSPORT, WORKERS } from './work';
 import { type Building, type FieldTies, farmOf, FEEDER, FEEDER_PLAN, FIELD, isField, type Layout, PASTURE, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // What the leaders of a city did, for the log's «Керівники»: whom the steward
-// (or a boss) sent where, whom they put in charge of a building, and what they
-// had built, once it stands, with what was fitted out in which building.
+// (or a boss) sent where, whom they put in charge of a building, what they
+// ordered and which zones they marked, and what they had built, once it
+// stands, with what was fitted out in which building.
 //
 // Written down by whoever runs the country, watched (people.ts) or not
 // (offline.ts), so it says what was done while its player was away too. It is
 // kept among the plans (plans/<uid>/<hall key>/s, see plans.ts) under cells no
 // building can have, in the form the server takes there: '[dw](.<2 digits>-<4
-// digits>)*'. Two rings of entries, so that people sent to and fro never push
-// out what was built; what was ordered and is not built yet; and where
+// digits>)*'. Rings of entries apart, so that people sent to and fro, or cells
+// marked to gather on, never push out what was built; what was ordered and is not built yet; and where
 // everybody was when that was last written down.
 
 const PEOPLE_AT = 9000;
@@ -25,8 +27,12 @@ const PENDING_AT = 9180;
 const PENDING_KEPT = 20;
 const POSTS_AT = 9200;
 const POSTS_KEPT = 10;
+const ORDERED_AT = 9210;
+const ORDERED_KEPT = 120;
+const GATHER_AT = 9330;
+const GATHER_KEPT = 40;
 /** The cells all of this is kept under. */
-export const isDeedPlace = (place: number): boolean => place >= PEOPLE_AT && place < POSTS_AT + POSTS_KEPT;
+export const isDeedPlace = (place: number): boolean => place >= PEOPLE_AT && place < GATHER_AT + GATHER_KEPT;
 
 /** Pairs a kept text has room for (200 characters at most). */
 const PAIRS = 24;
@@ -51,6 +57,10 @@ export const STONES = 12;
 export const FEEDERS = 13;
 export const BEDS = 14;
 export const SAW_ZONE = 15;
+/** Cells marked to gather on: trees, boulders, what grows wild. */
+export const CUT = 16;
+export const QUARRY = 17;
+export const PICK = 18;
 /** A home's storey: this and which one it is. */
 export const STOREY = 20;
 const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL };
@@ -76,7 +86,15 @@ export interface Deed {
   /** Buildings the steward put one of the workers in charge of. */
   bosses?: number[];
   /** What was built, how many, and in (or by) which building it is, -1 for none. */
-  built?: { what: number; n: number; at: number };
+  built?: Work;
+  /** What was ordered, or marked as a zone: the same way, before anything of it stands. */
+  ordered?: Work;
+}
+
+export interface Work {
+  what: number;
+  n: number;
+  at: number;
 }
 
 type Pair = [key: number, n: number];
@@ -96,7 +114,8 @@ const minutes = (t: number) => Math.floor(t / 60);
 const head = (kind: number, t: number, who: number): Pair[] => [[kind, Math.floor(minutes(t) / 10000)], [0, minutes(t) % 10000], [0, who + 1]];
 
 export function encodeDeed(d: Deed): string {
-  if (d.built) return write([...head(2, d.t, d.who), [d.built.what, Math.min(9999, d.built.n)], [0, d.built.at + 1]]);
+  const work = d.built ?? d.ordered;
+  if (work) return write([...head(d.built ? 2 : 3, d.t, d.who), [work.what, Math.min(9999, work.n)], [0, work.at + 1]]);
   const part = (section: number, pairs: Pair[]): Pair[] => (pairs.length ? [[0, section], ...pairs] : []);
   const people = (sign: number) => (d.sent ?? []).filter(([, n]) => n * sign > 0).map(([place, n]): Pair => [Math.min(99, Math.abs(n)), place]);
   return write([...head(1, d.t, d.who), ...part(BOSSES, (d.bosses ?? []).map((anchor) => [1, anchor])), ...part(MORE, people(1)), ...part(FEWER, people(-1))].slice(0, PAIRS));
@@ -107,7 +126,7 @@ function decodeDeed(text: string): Deed | null {
   if (pairs.length < 4) return null;
   const [[kind, high], [, low], [, who], ...rest] = pairs;
   const deed: Deed = { t: (high * 10000 + low) * 60, who: who - 1 };
-  if (kind === 2) return rest.length === 2 ? { ...deed, built: { what: rest[0][0], n: rest[0][1], at: rest[1][1] - 1 } } : null;
+  if (kind === 2 || kind === 3) return rest.length === 2 ? { ...deed, [kind === 2 ? 'built' : 'ordered']: { what: rest[0][0], n: rest[0][1], at: rest[1][1] - 1 } } : null;
   if (kind !== 1) return null;
   const sent: [number, number][] = [];
   const bosses: number[] = [];
@@ -138,7 +157,7 @@ export function deedTexts(value: unknown): Map<number, string> {
 export function deedsOf(texts: DeedTexts): Deed[] {
   const out: { place: number; deed: Deed }[] = [];
   for (const [place, text] of texts) {
-    const deed = place < PENDING_AT ? decodeDeed(text) : null;
+    const deed = place < PENDING_AT || place >= ORDERED_AT ? decodeDeed(text) : null;
     if (deed) out.push({ place, deed });
   }
   return out.sort((a, b) => b.deed.t - a.deed.t || a.place - b.place).map(({ deed }) => deed);
@@ -169,6 +188,13 @@ function stateOf(what: number, i: number, s: Standing): { at: number } | 'waits'
   const k = b.cells.indexOf(i);
   const it = what === FEEDERS ? floorsIn(b, s.ovens).find((f) => f.k === k && f.feeder) : ovensIn(b, s.ovens).find((o) => o.k === k);
   return !it || it.state === 'down' ? 'gone' : it.state === 'built' ? { at: b.anchor } : 'waits';
+}
+
+/** The building something ordered is, or is for (its cell), -1 for none. */
+function orderedFor(o: Order): number {
+  if (o.kind === 'oven') return o.anchor;
+  if (o.kind === 'feeder' || o.kind === 'beds') return o.farm;
+  return o.what === 'storey' ? o.storey! : o.what === 'pasture' ? (o.ties?.[0]?.[1] ?? -1) : o.what === 'home' || o.what === 'road' ? -1 : (o.edits[0]?.index ?? -1);
 }
 
 /** What an order has built, cell by cell; and what of it is there at once. */
@@ -262,7 +288,8 @@ export class DeedBook {
 
   /** Writes a deed down in its ring: in an empty place, or over the oldest. */
   private add(deed: Deed): void {
-    const [from, kept] = deed.built ? [BUILT_AT, BUILT_KEPT] : [PEOPLE_AT, PEOPLE_KEPT];
+    const marks = deed.ordered && deed.ordered.what >= CUT && deed.ordered.what <= PICK;
+    const [from, kept] = deed.built ? [BUILT_AT, BUILT_KEPT] : marks ? [GATHER_AT, GATHER_KEPT] : deed.ordered ? [ORDERED_AT, ORDERED_KEPT] : [PEOPLE_AT, PEOPLE_KEPT];
     let place = from;
     let oldest = Infinity;
     for (let k = from; k < from + kept; k++) {
@@ -275,16 +302,32 @@ export class DeedBook {
         this.put(k, encodeDeed({ ...deed, built: { ...deed.built!, n: deed.built!.n + old!.built!.n } }));
         return;
       }
+      // More of the same ordered goes with the first of it, so that what is ordered all the time still makes an entry every half an hour.
+      const [now, was] = [deed.ordered, old?.ordered];
+      if (old && now && was && old.who === deed.who && was.what === now.what && was.at === now.at && deed.t - old.t < TOGETHER) {
+        this.put(k, encodeDeed({ ...old, ordered: { ...was, n: was.n + now.n } }));
+        return;
+      }
     }
     this.put(place, encodeDeed(deed));
   }
 
-  /** Leaders had something marked at `t` (server seconds), in a city that stood like `s` just before. */
-  order(orders: readonly Order[], s: Standing, t: number): void {
+  /** Leaders had something marked at `t` (server seconds), in a city that stood like `s` just before; what is for a building with a boss is the boss's. */
+  order(orders: readonly Order[], s: Standing, boss: (anchor: number) => boolean, t: number): void {
     for (const o of orders) {
       const { waits, now } = ordered(o, s);
       if (now) this.add({ t, who: STEWARD_DID, built: { ...now, n: 1 } });
-      for (const [what, i] of waits) if (!this.pending.some(([w, j]) => w === what && j === i)) this.pending.push([what, i]);
+      if (o.kind === 'city' && o.what === 'gather')
+        for (const [what, of] of [[CUT, isWood], [QUARRY, isStone], [PICK, (kind: number) => kind === SEED]] as const) {
+          const n = o.marks!.filter(([, kind]) => of(kind)).length;
+          if (n) this.add({ t, who: STEWARD_DID, ordered: { what, n, at: -1 } });
+        }
+      // What was ordered already and still waits is not told again.
+      const fresh = waits.filter(([what, i]) => !this.pending.some(([w, j]) => w === what && j === i));
+      if (!fresh.length) continue;
+      this.pending.push(...fresh);
+      const at = orderedFor(o);
+      this.add({ t, who: o.kind !== 'city' && boss(at) ? at : STEWARD_DID, ordered: { what: fresh[0][0], n: fresh.length, at } });
     }
     this.keepPending();
   }
