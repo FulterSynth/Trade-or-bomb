@@ -100,8 +100,9 @@ export function stewardCount(total: number, jobs: Partial<Jobs> | null | undefin
 /**
  * How many of `total` people do each job. When a steward is appointed, one
  * adult takes that post first, then come the soldiers, whom the town hall's
- * sliders do not touch, and the rest fill transport, building and workers in
- * order.
+ * sliders do not touch, and all the rest are the steward's to give out (see
+ * market.ts): the player's own numbers wait until there is none. Without one
+ * they fill transport, building and workers in order.
  */
 export function allJobCounts(total: number, jobs: Partial<Jobs> | null | undefined): JobCounts {
   const steward = stewardCount(total, jobs);
@@ -113,6 +114,7 @@ export function allJobCounts(total: number, jobs: Partial<Jobs> | null | undefin
     return got;
   };
   const army = take(jobs?.army);
+  if (steward) return [left, 0, 0, 0, steward, army];
   const transport = take(jobs?.transport);
   const build = take(jobs?.build);
   const work = take(jobs?.work);

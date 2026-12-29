@@ -98,6 +98,7 @@ import { waitsForThings, type Chores, choresOf, type Crew, crewOf, FAMINE, type 
 import { type City, cityOrders, comingTo } from './mayor';
 import { type Estate, lacksOf, type Leaders, type Order, ordersOf } from './orders';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
+import { DeedBook, type DeedTexts, postedOf } from './deeds';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, sparedOn, type Tally } from './plans';
 import { isWood, COAL, WOOD, accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
@@ -779,7 +780,7 @@ export interface TownData {
   /** The country's animals (see animals.ts): what its player chose for each pen, and what the pens hold as stored; undefined where the server keeps none (nobody herds then). */
   herds?: { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } | null;
   /** How much its working buildings are to make at most, and what they made as stored (see plans.ts); undefined where the server keeps none (nothing is counted then). */
-  plans?: { plans: ReadonlyMap<number, Plan>; made: Tally | null; /** What the people of each job do first (see priorities.ts). */ first?: First; /** The day the player took something off the map, if they did (see mayor.ts). */ spared?: number } | null;
+  plans?: { plans: ReadonlyMap<number, Plan>; made: Tally | null; /** What the people of each job do first (see priorities.ts). */ first?: First; /** The day the player took something off the map, if they did (see mayor.ts). */ spared?: number; /** What its leaders did, as stored (see deeds.ts). */ deeds?: DeedTexts } | null;
   /** Whether its bosses and steward may have ovens and beds marked (see orders.ts): once the server keeps all that takes. */
   orders?: boolean;
   /** What its steward may have marked in the city itself, by what the server keeps (see mayor.ts); left out: nothing. */
@@ -838,6 +839,8 @@ export interface TownHooks {
   onHerds?: (herds: string) => void;
   /** What the working buildings made, in the database's form (see plans.ts). */
   onMade?: (made: string) => void;
+  /** Something its leaders did was written down (see deeds.ts): what is kept now, by the place it is kept under (null: nothing any more). */
+  onDeeds?: (changes: ReadonlyMap<number, string | null>) => void;
   /** Children were born (or the founders came), in the database's form (see folk.ts): stored at once. */
   onFolk?: (folk: string) => void;
   /** People ate: until when everyone is full, in the database's form (see encodeMeals): stored at once. */
@@ -1105,6 +1108,8 @@ export class Town {
   private madeTaken: Tally | null | undefined = undefined;
   private madeDirty = false;
   private madeReported = 0;
+  /** What the city's leaders did (see deeds.ts), while this page runs it. */
+  private deeds: DeedBook | null = null;
   /**
    * Demand and supply (see market.ts) as last reckoned, the working buildings
    * it was for, on which day and when; how many of each thing the buildings
@@ -2999,13 +3004,12 @@ export class Town {
       const b = this.building(p.place);
       if (b && (b.kind === 'mill' || b.kind === 'bakery') && outputsOf(b.kind).includes(p.load)) working.add(b.anchor);
     }
-    const staff = this.data.staff;
     const out: Post[] = [];
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned) continue;
       const boss = this.crew?.bosses.has(b.anchor) ?? false;
       const hired = this.crew?.hired.get(b.anchor) ?? 0;
-      const want = isDoomed(b, this.doomedFn) ? 0 : (staff?.get(b.anchor) ?? (b.worked ? 1 : 0)) + hired;
+      const want = isDoomed(b, this.doomedFn) ? 0 : this.playerWants(b) + hired;
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = want > 0 && this.stalled(b);
       const post: Post = { anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor), ...(boss ? { boss } : {}), ...(boss || hired ? { hired } : {}), trouble: this.troubleAt(b.anchor), ...(b.kind === 'mine' && this.mineState(b.anchor) === FLOODED ? { flooded: true, pumped: Math.min(1, (this.pumpDone.get(b.anchor) ?? 0) / PUMP_SECONDS) } : {}) };
@@ -3391,7 +3395,7 @@ export class Town {
 
   /** The production plans, for the time away reckoning (undefined where nothing is counted). */
   private awayPlans(): Away['plans'] {
-    return this.data.plans ? { col: this.hall.col, plans: [...this.data.plans.plans], made: copyTally(this.made), first: this.data.plans.first } : undefined;
+    return this.data.plans ? { col: this.hall.col, plans: [...this.data.plans.plans], made: copyTally(this.made), first: this.data.plans.first, ...(this.hooks.onDeeds ? { deeds: [...(this.deeds?.kept ?? this.data.plans.deeds ?? [])] } : {}) } : undefined;
   }
 
   /** When people sleep, for the time away reckoning (null: never). */
@@ -3507,6 +3511,10 @@ export class Town {
       after.zones = zones;
       after.zoneEdits = edits;
       if (!edits.length) after.changed.zones = false;
+    }
+    if (after.deeds) {
+      this.deeds = new DeedBook(after.deeds.kept);
+      if (after.deeds.changes.size) this.hooks.onDeeds?.(after.deeds.changes);
     }
     // Nobody left meanwhile: the country fell then (told once the rest of the catching up is stored).
     const fell = after.fell !== null && this.fellAt === null ? after.fell : null;
@@ -3746,8 +3754,12 @@ export class Town {
     }
     this.reckon(nowMs);
     this.crew = this.crewNow(jobs);
-    this.assign(this.crew?.jobs ?? jobs);
-    this.staffing();
+    // Until the steward knows what there is to do, everyone goes on as they are.
+    if (!jobs[STEWARD] || this.chores) {
+      this.assign(this.crew?.jobs ?? jobs);
+      this.staffing();
+    }
+    this.writeDeeds();
     this.standGuard();
     // Whoever became a soldier, or is one no more, may live elsewhere now.
     if (beds.size) this.house();
@@ -4306,11 +4318,10 @@ export class Town {
 
   /** Workers wanted in the slots of each built farm and sawmill: as the player set them, or one on a farm given its worker the old way. */
   private slots(): { anchor: number; kind: WorkKind; want: number }[] {
-    const staff = this.data.staff;
     const out: { anchor: number; kind: WorkKind; want: number }[] = [];
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, this.doomedFn)) continue;
-      const want = this.crew?.wants.get(b.anchor) ?? staff?.get(b.anchor) ?? (b.worked ? 1 : 0);
+      const want = this.crew?.wants.get(b.anchor) ?? this.playerWants(b);
       if (want > 0) out.push({ anchor: b.anchor, kind: b.kind, want });
     }
     return out;
@@ -4374,6 +4385,11 @@ export class Town {
   /** Whether someone is the commander of their barracks. */
   private isCommander(p: Person): boolean {
     return p.job === ARMY && this.leaders.size > 0 && this.leaders.get(this.quarters.get(p.id) ?? -1) === p.id;
+  }
+
+  /** How many soldiers all the commanders took on. */
+  get recruited(): number {
+    return [...this.recruits.values()].reduce((n, k) => n + k, 0);
   }
 
   /** How many soldiers a barracks' commander took on; null where there is no commander. */
@@ -4491,6 +4507,11 @@ export class Town {
     return allJobCounts(this.census().adults, this.jobs)[STEWARD] > 0;
   }
 
+  /** How many workers the player wants in a building: none of theirs while the steward shares everybody out. */
+  private playerWants(b: Building | null | undefined): number {
+    return !b || this.stewarded ? 0 : (this.data.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+  }
+
   /** Whether someone is the boss of the building they are posted to. */
   private isBoss(p: Person): boolean {
     return this.bosses.size > 0 && p.farm >= 0 && p.job === WORKERS && this.bosses.get(p.farm) === p.id;
@@ -4565,7 +4586,7 @@ export class Town {
       nights: this.data.nights === true,
       have,
       sow: this.potatoesKept(),
-      fishers: (b) => this.crew?.wants.get(b.anchor) ?? this.data.staff?.get(b.anchor) ?? (b.worked ? 1 : 0),
+      fishers: (b) => this.crew?.wants.get(b.anchor) ?? this.playerWants(b),
       pen: (b) => this.penState(b),
       eats: (b) => this.eatenADay(b),
     };
@@ -4587,7 +4608,24 @@ export class Town {
     if (city) estate = { ...estate, coming: comingTo(estate.people, city.room) };
     const orders = ordersOf(estate, leaders);
     if (city) orders.push(...cityOrders(estate, leaders, city));
-    if (orders.length) this.hooks.onOrder(orders);
+    if (!orders.length) return;
+    this.deeds?.order(orders, this.standing, this.nowSec);
+    this.hooks.onOrder(orders);
+  }
+
+  /** The city as it stands, for telling what of all that was ordered is built. */
+  private get standing() {
+    return { zones: this.data.zones ?? new Uint8Array(ZONE_CELLS), layout: this.layout, ties: this.data.stores?.fields, ovens: this.data.stores?.ovens, storeys: this.data.stores?.storeys };
+  }
+
+  /** Writes down what the leaders did, where this page runs the country and the server keeps plans. */
+  private writeDeeds(): void {
+    if (!this.owner || !this.caught || this.catchingUp || !this.data.plans || !this.hooks.onDeeds) return;
+    this.deeds ??= new DeedBook(this.data.plans.deeds);
+    this.deeds.settle(this.standing, (anchor) => this.crew?.bosses.has(anchor) ?? false, this.nowSec);
+    this.deeds.post(postedOf(this.crew, this.stewarded), this.nowSec);
+    const changes = this.deeds.takeChanges();
+    if (changes) this.hooks.onDeeds(changes);
   }
 
   /** What the steward goes by in the city itself (see mayor.ts). */
@@ -4739,7 +4777,7 @@ export class Town {
     const staff = this.data.staff;
     const posts = this.layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, this.doomedFn))
-      .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: staff?.get(b.anchor) ?? (b.worked ? 1 : 0), boss: this.hasBoss(b.anchor) }));
+      .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: jobs[STEWARD] ? 0 : (staff?.get(b.anchor) ?? (b.worked ? 1 : 0)), boss: this.hasBoss(b.anchor) }));
     const chores = jobs[STEWARD] ? this.chores : null;
     if (!chores && !this.recruits.size && !posts.some((post) => post.boss)) {
       this.hired.clear();
@@ -4763,7 +4801,7 @@ export class Town {
     const shop = this.owner && this.market ? this.marketShops.find((s) => s.anchor === anchor) : undefined;
     if (!shop) return null;
     const b = this.building(anchor);
-    const staff = this.data.staff?.get(anchor) ?? (b?.worked ? 1 : 0);
+    const staff = b ? this.playerWants(b) : 0;
     return troubleOf(this.market!, shop, this.crew?.wants.get(anchor) ?? staff);
   }
 
@@ -4775,7 +4813,7 @@ export class Town {
   /** The country's chains of production, for its player's window (null while they are not reckoned). */
   get chains(): Chain[] | null {
     if (!this.owner || !this.market) return null;
-    return chainsOf(this.market, this.marketShops, (anchor) => this.crew?.wants.get(anchor) ?? this.data.staff?.get(anchor) ?? (this.building(anchor)?.worked ? 1 : 0), this.lacks);
+    return chainsOf(this.market, this.marketShops, (anchor) => this.crew?.wants.get(anchor) ?? this.playerWants(this.building(anchor)), this.lacks);
   }
 
   /** The beds, the ovens and the fuel missing to feed everyone, for the player's log (null while that is not reckoned). */
@@ -4784,10 +4822,10 @@ export class Town {
   }
 
   /** How a working building's boss (or the steward, where it has none) is doing: at their post, whom they took on, how many more they would, and what each thing's plan for the day is; null where nobody leads it. */
-  bossAt(anchor: number): { steward: boolean; seated: boolean; hired: number; missing: number; goals: ReadonlyMap<number, number> } | null {
+  bossAt(anchor: number): { steward: boolean; seated: boolean; appointed: boolean; hired: number; missing: number; goals: ReadonlyMap<number, number> } | null {
     const steward = !this.hasBoss(anchor);
     if (steward && !this.crew?.led.has(anchor)) return null;
-    return { steward, seated: this.crew?.bosses.has(anchor) ?? false, hired: this.crew?.hired.get(anchor) ?? 0, missing: this.crew?.missing.get(anchor) ?? 0, goals: this.goals.get(anchor) ?? new Map() };
+    return { steward, seated: this.crew?.bosses.has(anchor) ?? false, appointed: this.crew?.appointed.has(anchor) ?? false, hired: this.crew?.hired.get(anchor) ?? 0, missing: this.crew?.missing.get(anchor) ?? 0, goals: this.goals.get(anchor) ?? new Map() };
   }
 
   /** Whether there is a famine, and how many people the steward took from other work to see to the food. */
@@ -8797,6 +8835,8 @@ export interface SimHooks {
   fallen?: (hallKey: string, at: number) => void;
   /** Things were moved about. */
   items?: (hallKey: string, items: Items) => void;
+  /** What a country's leaders did was written down (see deeds.ts). */
+  deeds?: (hallKey: string, changes: ReadonlyMap<number, string | null>) => void;
   /** The work is done up to now. */
   clock?: (hallKey: string) => void;
   /** Time away was caught up on. */
@@ -8864,6 +8904,7 @@ export class Sim {
           onMeals: (meals) => hooks.meals?.(hall.key, meals),
           onHerds: (herds) => hooks.herds?.(hall.key, herds),
           onMade: (made) => hooks.made?.(hall.key, made),
+          ...(hooks.deeds ? { onDeeds: (changes) => hooks.deeds!(hall.key, changes) } : {}),
           onFell: (at) => hooks.fallen?.(hall.key, at),
           refresh: () => {
             const now = hooks.data?.(hall.key);

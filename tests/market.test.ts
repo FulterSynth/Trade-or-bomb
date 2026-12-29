@@ -3,7 +3,7 @@ import { type Crops, decodeCrops, noCrops } from '../src/crops';
 import { DAY } from '../src/daytime';
 import { feedFrom, founders } from '../src/folk';
 import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, ITEM_OF, type Items, KNOWN_ITEMS, LOG, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
-import { BUILD, CARRY, choresOf, type Crew, crewOf, foodLacks, type Hired, KEEP_HIRED, LEND_AFTER, type MarketInput, marketOf, type Shop, shareOut, signOf, SPARE, type Task, troubleOf } from '../src/market';
+import { BUILD, CARRY, choresOf, type Crew, crewOf, foodLacks, type Hired, type Idle, KEEP_HIRED, LEND_AFTER, type MarketInput, marketOf, type Shop, shareOut, signOf, SPARE, type Task, troubleOf } from '../src/market';
 import { LACK_AGAIN_MS, lackText, lackTimes, readLackTimes } from '../src/events';
 import { type Away, catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
@@ -234,7 +234,8 @@ describe('a boss', () => {
     // One more to building 1, one to carry, one to build and one to gather; nobody to building 2, which has nothing to do.
     expect(c.jobs).toEqual([5, 2, 1, 3, 1, 0]);
     expect([c.wants.get(1), c.wants.get(2)]).toEqual([2, 0]);
-    expect(c.bosses.size).toBe(0);
+    // With two there, one is put in charge.
+    expect([...c.bosses]).toEqual([1]);
     expect([...c.led].sort()).toEqual([1, 2]);
     // The player's own stay where they were put, and the lone one free carries only when a lot lies about.
     expect(led([0, 1, 4, 1, 1, 0]).jobs).toEqual([0, 1, 4, 1, 1, 0]);
@@ -243,6 +244,12 @@ describe('a boss', () => {
     expect(crewOf([1, 0, 0, 0, 1, 0], [post(1, 0, false)], new Map([[1, task(1)]]), new Map(), 0, { ...chores, heaped: true }).wants.get(1)).toBe(0);
     expect(led([1, 1, 0, 1, 1, 0]).hired.get(CARRY)).toBe(1);
     expect(led([1, 2, 0, 1, 1, 0]).hired.get(BUILD)).toBe(1);
+    // Where many work one of them is put in charge, and stays while anybody works there; a boss of the player's is not the steward's.
+    const idle: Idle = new Map();
+    const put = (hands: number, boss = false) => [...crewOf([9, 0, 0, 0, 1, 0], [post(1, 0, boss)], new Map([[1, task(hands)]]), new Map(), 0, chores, 0, idle).appointed];
+    expect([put(1), put(2), put(1), put(0), put(1), put(3, true)]).toEqual([[], [1], [1], [], [], []]);
+    // Whoever is left over goes where there is something to do that nobody is asked for.
+    expect(crewOf([9, 0, 0, 0, 1, 0], [post(1, 0, false)], new Map([[1, { ...task(0), busy: true }]]), new Map(), 0, chores).wants.get(1)).toBe(1);
     expect(choresOf(10, 0, false, 0, 0)).toEqual({ carry: 0, build: 0, gather: 0, heaped: false });
     expect(choresOf(10, 40, false, 1, 3)).toEqual({ carry: 3, build: 2, gather: 2, heaped: true });
   });
@@ -444,18 +451,15 @@ describe('a building with a boss while nobody watches', () => {
     expect(away(boss, 2 * DAY, { jobs: { transport: 4 } }).report.bread).toBe(0);
   });
 
-  it('is led by the steward where it has none, who takes only those with no job', () => {
+  it('is led by the steward where it has none, who has everybody to give out', () => {
     const { report, items } = away(undefined, 2 * DAY, { jobs: { steward: 1 } });
     expect(report.diedHunger).toBe(0);
     expect(report.stewardHired).toBeGreaterThan(0);
     expect(totalOf(items, BREAD)).toBeLessThan(20);
     expect(totalOf(items, FLOUR)).toBeGreaterThan(35);
-    // Everyone else carries, as the player said: nobody bakes, and they starve.
+    // Whatever the player shared out before waits: all of them are the steward's.
     const busy = away(undefined, 2 * DAY, { jobs: { steward: 1, transport: 3 } });
-    expect(busy.report.stewardHired).toBe(0);
-    // But in a famine they are sent to the food from other work.
-    expect(busy.report.movedToFood).toBeGreaterThan(0);
-    expect(busy.report.diedHunger).toBe(0);
+    expect(busy.report).toEqual(report);
   });
 
   it('works by night and day, and with the steward', () => {

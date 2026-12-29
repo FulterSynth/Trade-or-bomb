@@ -1281,6 +1281,94 @@ body:has(.survey-hint:not([hidden])) .toast {
   font-size: 13px;
 }
 
+.log-tabs {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 14px;
+  background: var(--ui-solid);
+  box-shadow: inset 0 0 0 1px var(--ui-border);
+}
+
+.log-tab {
+  flex: 1;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 11px;
+  background: none;
+  color: var(--ui-muted);
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.log-tab[aria-selected='true'] {
+  background: #4f9e40;
+  color: #ffffff;
+}
+
+#log-tab-leaders[aria-selected='true'] {
+  background: #7b4fc9;
+}
+
+.log-city {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+
+.log-city[hidden] {
+  display: none;
+}
+
+.log-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  padding: 0 14px 0 8px;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.log-town {
+  width: 100%;
+  min-height: 52px;
+  color: var(--ui-text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.log-town > svg {
+  transform: rotate(-90deg);
+}
+
+.log-deed .log-text,
+.log-town .log-text {
+  display: grid;
+  gap: 2px;
+}
+
+.log-deed small,
+.log-town small {
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+
+.log-tab:focus-visible,
+.log-back:focus-visible,
+.log-town:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}
+
 .log-open {
   position: relative;
   height: 44px;
@@ -2281,6 +2369,7 @@ div.post.post-note:hover {
   font-weight: 800;
 }
 
+#hall-steward-leads,
 #hall-steward-note {
   color: inherit;
   font-size: 14px;
@@ -2826,6 +2915,11 @@ button.place-row.fold-row:focus-visible {
 }
 
 /* Those the leader took on beside the player's own ("+12"): the purple end of the number. */
+/* All of a job's people are the steward's. */
+.job.led .job-value {
+  background: #7b4fc9;
+}
+
 .job-led {
   display: inline-block;
   margin: -3px -9px -3px 7px;
