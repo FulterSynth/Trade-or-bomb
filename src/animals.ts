@@ -1,5 +1,6 @@
 import { CELL_DEG, CODES } from './config';
 import { BED_HOUR, DAY, HOUR, RISE_HOUR } from './daytime';
+import { HEAL_HOME, HEALTH, STARVE } from './folk';
 import { STORE_STACK } from './items';
 import { cellIndex } from './routes';
 import { hash, unit, wrapCol } from './trees';
@@ -421,11 +422,24 @@ export interface Pen {
   meat: number;
   /** How near the next young one is (0–1). */
   breed: number;
+  /** Hit points each of them lacks of HEALTH (they eat from the same feeders, and so weaken and heal together). */
+  hurt: number;
 }
 
-export const newPen = (species = 0): Pen => ({ species, adults: 0, young: [], feed: 0, sheaves: 0, meat: 0, breed: 0 });
+/** Hungry animals weaken as fast as people do, but never under this many hit points: they do not die of it. */
+export const WEAKEST = 10;
+/** The hit points each animal of a pen has (0 to HEALTH); wild ones are whole. */
+export const penHealth = (p: Pick<Pen, 'hurt'>) => HEALTH - p.hurt;
+
+export const newPen = (species = 0): Pen => ({ species, adults: 0, young: [], feed: 0, sheaves: 0, meat: 0, breed: 0, hurt: 0 });
 export const copyPen = (p: Pen): Pen => ({ ...p, young: p.young.slice() });
 export const headOf = (p: Pen) => p.adults + p.young.length;
+/** A wild one, whole, comes to live in a pen: what the others lack is shared among them all. */
+export function joinPen(p: Pen): void {
+  const head = headOf(p);
+  p.hurt = (p.hurt * head) / (head + 1);
+  p.adults++;
+}
 /** The fewest grown ones that are kept: a pair. */
 export const PAIR = 2;
 
@@ -502,16 +516,20 @@ export function nextInPen(p: Pen, room: number, foreign: boolean): number {
   return Math.max(0, t);
 }
 
-/** Lets `hours` go by in a pen: its animals eat, grow and have young while there is food and room. How many were born and grew up. */
+/** Lets `hours` go by in a pen: its animals eat, heal, grow and have young while there is food and room, and weaken while there is none. How many were born and grew up. */
 export function evolve(p: Pen, hours: number, room: number, foreign: boolean): { born: number; grown: number } {
   const out = { born: 0, grown: 0 };
   const s = SPECIES[p.species];
   for (let left = hours, turns = 0; left > 0 && turns < 10_000; turns++) {
     const next = nextInPen(p, room, foreign);
-    if (next === Infinity) break;
+    if (next === Infinity) {
+      p.hurt = headOf(p) ? Math.max(p.hurt, Math.min(HEALTH - WEAKEST, p.hurt + (HEALTH * left * 3600) / STARVE)) : 0;
+      break;
+    }
     const h = Math.min(left, next);
     left -= h;
     const pairs = Math.floor(p.adults / 2);
+    p.hurt = Math.max(0, p.hurt - HEAL_HOME * h);
     p.feed = Math.max(0, p.feed - eats(p, foreign) * h);
     if (p.feed < 1e-6) p.feed = 0;
     p.sheaves = Math.min(p.sheaves, Math.ceil(p.feed));
@@ -541,6 +559,8 @@ const PENS = 10_000;
 /** Written HEADS at a time: how many times that is above the square's row, where pages from when no herd had more see a row no map has. */
 const HEADS = 8;
 const ROWS = 8192;
+/** What a pen's animals lack is written above how many sheaves there are, to a hundredth of a hit point: pages from before take no more for sheaves than lies in the feeders. */
+const SHEAVES = 10_000;
 const SPOT = 32;
 const SPOTS = 4096;
 const FAR_SIDE = 40;
@@ -574,7 +594,7 @@ export function encodeHerds(h: Herds, now: number): string {
   const pens = [...h.pens]
     .sort((a, b) => a[0] - b[0])
     .filter(([, p]) => p.species || p.feed > 0 || p.meat > 0)
-    .map(([a, p]) => [num(a), num(p.species), num(p.adults), num(p.feed, 1000), num(p.meat), num(p.breed, 1000), num(p.sheaves), ...p.young.map((y) => num(y, 1000))].join('.'));
+    .map(([a, p]) => [num(a), num(p.species), num(p.adults), num(p.feed, 1000), num(p.meat), num(p.breed, 1000), num(Math.round(p.hurt * 100) * SHEAVES + p.sheaves), ...p.young.map((y) => num(y, 1000))].join('.'));
   const gone = h.caught.filter((c) => now - c.at < RETURNS_AFTER).map((c) => [c.sx, c.sy, c.at]);
   const orders = h.orders.filter((o) => now - o.at < ORDER_LASTS).map(orderRow);
   const caught = [...gone, ...orders].map(([a, b, at]) => [num(a), num(b), num(at / 60_000)].join('.'));
@@ -590,7 +610,7 @@ export function decodeHerds(text: unknown): Herds | null {
     const v = ints(row);
     const [anchor, species, adults, feed, meat, breed, sheaves, ...young] = v;
     if (v.length < 7 || v.some((n) => !Number.isFinite(n)) || anchor >= PEN_KEYS || species > LLAMA || adults > 999 || young.length > 999) return null;
-    out.pens.set(anchor, { species, adults, feed: feed / 1000, meat, breed: Math.min(1, breed / 1000), sheaves, young: young.map((y) => Math.min(1, y / 1000)) });
+    out.pens.set(anchor, { species, adults, feed: feed / 1000, meat, breed: Math.min(1, breed / 1000), sheaves: sheaves % SHEAVES, hurt: Math.min(HEALTH, Math.floor(sheaves / SHEAVES) / 100), young: young.map((y) => Math.min(1, y / 1000)) });
   }
   for (const row of caught ? caught.split(',') : []) {
     const v = ints(row);

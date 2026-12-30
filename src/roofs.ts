@@ -28,6 +28,9 @@ const PAST = 0.15;
 
 const within = (r: Roof, x: number, y: number) => x > r.x && y > r.y && x < r.x + r.w && y < r.y + r.h;
 
+/** Whether the middle of an animal is under a roof. */
+export const underRoof = (roofs: readonly Roof[], b: Under) => roofs.some((r) => within(r, b.x, b.y));
+
 /** Whether an animal shows at all: not when it is indoors, but for one with its head or hind quarters out through a door or an opening. */
 export function showsUnder(roofs: readonly Roof[], b: Under): boolean {
   const roof = roofs.find((r) => within(r, b.x, b.y));

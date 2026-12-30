@@ -30,7 +30,11 @@ import {
   LURE,
   MOUNTAINS,
   MUSKOX,
+  copyPen,
+  joinPen,
   newPen,
+  penHealth,
+  WEAKEST,
   noHerds,
   type Pen,
   type PenPlan,
@@ -47,6 +51,7 @@ import {
   YAK_LOOK,
 } from '../src/animals';
 import { CELL_DEG } from '../src/config';
+import { HEALTH } from '../src/folk';
 import { BAKED_MEAT, BREAD, FLOUR, type Items, LOG, MEAT, noItems, setThings, totalOf, WHEAT, WORKSHOP_RECIPES } from '../src/items';
 import { decodeLive, encodeLive } from '../src/live';
 import { catchUp } from '../src/offline';
@@ -210,12 +215,37 @@ describe('the animals kept', () => {
   it('stands still with nothing to eat, and eats twice as much out of its own land', () => {
     const hungry: Pen = { ...newPen(COW), adults: 2 };
     evolve(hungry, 100, 12, false);
-    expect(hungry).toEqual({ ...newPen(COW), adults: 2 });
+    expect(hungry).toEqual({ ...newPen(COW), adults: 2, hurt: HEALTH - WEAKEST });
     const home: Pen = { ...newPen(COW), adults: 1, feed: 10 };
     const away: Pen = { ...newPen(COW), adults: 1, feed: 10 };
     evolve(home, 2, 12, false);
     evolve(away, 2, 12, true);
     expect(10 - away.feed).toBeCloseTo(2 * (10 - home.feed));
+  });
+
+  it('weakens while hungry, as people do, and heals once fed', () => {
+    const pen: Pen = { ...newPen(COW), adults: 2 };
+    evolve(pen, 1.5, 12, false);
+    expect(penHealth(pen)).toBeCloseTo(HEALTH / 2);
+    // A whole one comes: what the others lack is shared.
+    joinPen(pen);
+    expect(penHealth(pen)).toBeCloseTo((2 * 50 + 100) / 3);
+    pen.feed = 50;
+    evolve(pen, 1, 12, false);
+    expect(penHealth(pen)).toBeCloseTo(200 / 3 + 20);
+    evolve(pen, 3, 12, false);
+    expect(penHealth(pen)).toBe(HEALTH);
+    // Food for an hour of two, then hungry for the other: the same bit by bit.
+    const a: Pen = { ...newPen(COW), adults: 2, feed: 0.6 };
+    const b: Pen = copyPen(a);
+    evolve(a, 2, 12, false);
+    for (let k = 0; k < 200; k++) evolve(b, 0.01, 12, false);
+    expect(penHealth(a)).toBeCloseTo(HEALTH - 100 / 3);
+    expect(penHealth(b)).toBeCloseTo(penHealth(a), 3);
+    // Nobody is left to be hurt.
+    const empty: Pen = { ...newPen(COW), hurt: 40 };
+    evolve(empty, 1, 12, false);
+    expect(empty.hurt).toBe(0);
   });
 
   it('keeps a pair, slaughters only those for meat, and catches until there are two', () => {
@@ -231,7 +261,7 @@ describe('the animals kept', () => {
   });
 
   it('is read back as it was stored, and nothing else is taken', () => {
-    const herds: Herds = { pens: new Map([[40, { species: COW, adults: 3, young: [0.25, 0.5], feed: 1.5, sheaves: 1, meat: 4, breed: 0.125 }]]), caught: [{ sx: 7, sy: 9, at: T0 }], orders: [] };
+    const herds: Herds = { pens: new Map([[40, { species: COW, adults: 3, young: [0.25, 0.5], feed: 1.5, sheaves: 1, meat: 4, breed: 0.125, hurt: 37.25 }]]), caught: [{ sx: 7, sy: 9, at: T0 }], orders: [] };
     const text = encodeHerds(herds, T0);
     expect(text).toMatch(/^[0-9a-z.,]*\|[0-9a-z.,]*$/);
     expect(decodeHerds(text)).toEqual(herds);
@@ -305,11 +335,22 @@ describe('what the player wants done with one animal', () => {
     const { town, go, state } = run(HORSES, { zones: new Uint8Array(layoutOf(null).at.length), staff: 0, jobs: { work: 1 } });
     town.orderAnimal({ kind: HUNT, sx: herd.sx, sy: herd.sy, k: 0, at: T0 });
     let hunted = -1;
+    const health: number[] = [];
     expect(go(900, () => {
-      hunted = town.view(state.now).walkers.find((w) => w.prey)?.prey?.k ?? hunted;
+      const prey = town.view(state.now).walkers.find((w) => w.prey)?.prey;
+      hunted = prey?.k ?? hunted;
+      if (prey?.health !== undefined) {
+        health.push(prey.health);
+        // Others see it as well.
+        expect(decodeLive(town.liveText(state.now))!.people.find((p) => p.prey)!.prey!.health).toBe(Math.round(prey.health));
+      }
       return totalOf(state.items, MEAT) === SPECIES[HORSE].kill;
     })).toBe(true);
     expect(hunted).toBe(0);
+    // It loses its health while it is killed.
+    expect(health[0]).toBeGreaterThan(90);
+    expect(health.at(-1)).toBeLessThan(10);
+    expect(health.every((hp, k) => !k || hp <= health[k - 1])).toBe(true);
     expect(town.animalOrders).toHaveLength(0);
     expect(town.caughtLately).toHaveLength(1);
     go(120);

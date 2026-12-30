@@ -4115,7 +4115,7 @@ export interface Marks {
 }
 
 /** Marks on the plain canvas. */
-const marksOn = (ctx: CanvasRenderingContext2D): Marks => ({
+export const marksOn = (ctx: CanvasRenderingContext2D): Marks => ({
   rect(x, y, w, h, color, alpha) {
     ctx.globalAlpha = alpha;
     ctx.fillStyle = color;
@@ -4186,8 +4186,8 @@ export function sleepMarks(marks: Marks, p: PersonSpot, r: number, scale: number
   }
 }
 
-/** The health of one of them (see drawHealth). */
-export function healthMarks(marks: Marks, p: PersonSpot, r: number, scale: number, fade: number): void {
+/** The health of one of them, or of an animal (see drawHealth). */
+export function healthMarks(marks: Marks, p: Pick<PersonSpot, 'x' | 'y' | 'size' | 'alpha' | 'health'>, r: number, scale: number, fade: number): void {
   const near = r >= HEALTH_BAR_FROM * scale;
   const hp = p.health === undefined ? HEALTH : shownHealth(p.health);
   if (hp >= HEALTH || (!near && hp >= HEALTH_LOW)) return;
@@ -4218,7 +4218,7 @@ export interface PersonNote {
 export const pointsText = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0');
 
 /** How the one tapped on is, on a tag over them (under them where there is no room above), kept within the screen's `width` device pixels. */
-export function drawPersonTag(ctx: CanvasRenderingContext2D, p: PersonSpot, r: number, scale: number, note: PersonNote, width: number): void {
+export function drawPersonTag(ctx: CanvasRenderingContext2D, p: Pick<PersonSpot, 'x' | 'y' | 'size'>, r: number, scale: number, note: PersonNote, width: number): void {
   const pad = 10 * scale;
   const line = 17 * scale;
   const column = 30 * scale;

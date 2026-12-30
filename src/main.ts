@@ -281,8 +281,11 @@ async function main(): Promise<void> {
 
   /** The buttons beside the picked cell: rebuilt when what can be done there changes, and kept beside it as the map moves. */
   let barKey = '';
+  let barAnimal: typeof ui.animal = null;
   function updateBar(): void {
-    const { animal } = ui;
+    // An animal nothing can be done with (another player's) only shows its health: the bar is of its cell then.
+    const animal = ui.animal && ui.animalActions(ui.animal).length ? ui.animal : null;
+    barAnimal = animal;
     const actions = ui.modalOpen ? [] : animal ? ui.animalActions(animal) : selected ? ui.cellActions(selected) : [];
     const key = animal ? `${animal.key}:${actions.map((a) => a.label).join('|')}` : selected ? `${selected.col}:${selected.row}:${actions.map((a) => a.label).join('|')}` : '';
     if (key !== barKey) {
@@ -307,7 +310,7 @@ async function main(): Promise<void> {
   }
   function placeBar(): void {
     if (cellBar.hidden) return;
-    const spot = ui.animal && painter.animalSpot(ui.animal.key);
+    const spot = barAnimal && painter.animalSpot(barAnimal.key);
     if (!spot && !selected) return;
     // The middle of its left side.
     const left = spot ? { x: spot.x - spot.r, y: spot.y } : camera.worldToScreen(selected!.col, selected!.row + 0.5);
@@ -597,8 +600,8 @@ async function main(): Promise<void> {
       if (near && near.off > TAP_NEAR && ui.holds(cell, near.animal)) near = null;
       const animal = painter.tapPerson(x, y, near?.off) ? null : (near?.animal ?? null);
       const other = animal && animal.key !== ui.animal?.key ? animal : null;
-      ui.animal = other && ui.animalActions(other).length ? other : null;
-      if (animal && (ui.animal || !other)) {
+      ui.animal = other;
+      if (animal && (!other || ui.animalActions(other).length)) {
         selected = null;
         updateInfo();
         requestFrame();
