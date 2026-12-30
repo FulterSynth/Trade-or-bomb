@@ -24,6 +24,7 @@ import {
   drawHomeSites,
   drawItems,
   drawLinkArrows,
+  TIE_COLOR,
   drawPeople,
   drawRoads,
   drawSawmills,
@@ -316,6 +317,11 @@ export class Pen {
   /** The work zone of a building. */
   zoneOf(cells: Cells, x: number, y: number, w: number, h: number, color: string): void {
     drawArea(this.ctx, this.spots(cells), { x: x * this.u, y: y * this.u, w, h }, this.u, this.scale, color);
+  }
+
+  /** A farm's beds, outlined, with arrows from them to it. */
+  tiedBeds(cells: Cells, x: number, y: number, w: number, h: number): void {
+    drawArea(this.ctx, this.spots(cells), { x: x * this.u, y: y * this.u, w, h }, this.u, this.scale, TIE_COLOR, false, 0);
   }
 
   /** A pasture outside a farm: a rectangle fenced round, its gate in the south side; `feeder`: the cell one stands on. */

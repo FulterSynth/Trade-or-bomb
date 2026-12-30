@@ -3602,7 +3602,8 @@ function tradeArrow(ctx: CanvasRenderingContext2D, x: number, y: number, r: numb
 /**
  * Where a working building works: its cells washed in `color`, with a
  * white-and-dashed line round the outside of the area, and the building
- * itself framed.
+ * itself framed. With `march` they are cells tied to it (a farm's beds): the
+ * line is whole, and arrows, moved on by `march`, lead from each patch to it.
  */
 export function drawArea(
   ctx: CanvasRenderingContext2D,
@@ -3612,9 +3613,11 @@ export function drawArea(
   scale: number,
   color: string,
   links = false,
+  march: number | null = null,
 ): void {
   const u = cell;
-  if (links) drawLinks(ctx, cells, building, u, scale, color);
+  const tied = march !== null;
+  if (links && !tied) drawLinks(ctx, cells, building, u, scale, color);
   const wash = new Path2D();
   const edge = new Path2D();
   const inside = new Set(cells.map((c) => `${c.col},${c.row}`));
@@ -3633,8 +3636,8 @@ export function drawArea(
   ctx.lineWidth = 4 * scale;
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
   ctx.stroke(edge);
-  ctx.setLineDash([6 * scale, 4 * scale]);
-  ctx.lineWidth = 2.2 * scale;
+  if (!tied) ctx.setLineDash([6 * scale, 4 * scale]);
+  ctx.lineWidth = (tied ? 2.6 : 2.2) * scale;
   ctx.strokeStyle = color;
   ctx.stroke(edge);
   ctx.setLineDash([]);
@@ -3644,7 +3647,15 @@ export function drawArea(
   ctx.lineWidth = 3 * scale;
   ctx.strokeStyle = color;
   ctx.stroke();
+  if (tied) {
+    const bx = building.x + (building.w * u) / 2;
+    const by = building.y + (building.h * u) / 2;
+    for (const { x, y } of patchEnds(cells, bx, by, u)) drawLinkArrows(ctx, linkArrows(x, y, (x + bx) / 2, (y + by) / 2, bx, by, scale, march), scale, color);
+  }
 }
+
+/** A farm's beds and the arrows from them to it. */
+export const TIE_COLOR = '#2f9e3f';
 
 /** One little arrow of a link: its middle, the way it points, and how much of its full size it is. */
 export interface LinkArrow {
@@ -3723,21 +3734,14 @@ export function drawLinkArrows(ctx: CanvasRenderingContext2D, arrows: LinkArrow[
   ctx.restore();
 }
 
-/**
- * Lines from a building to each patch of cells it works (a farm to its
- * fields, wherever they are): rows of little arrows, from its middle to the
- * patch's cell nearest it, as warehouse ties are drawn.
- */
-function drawLinks(ctx: CanvasRenderingContext2D, cells: { x: number; y: number; col: number; row: number }[], b: { x: number; y: number; w: number; h: number }, u: number, scale: number, color: string): void {
-  if (!cells.length) return;
-  const bx = b.x + (b.w * u) / 2;
-  const by = b.y + (b.h * u) / 2;
+/** Of each patch of cells that touch, the middle of the cell nearest (bx, by), and how far from there it is. */
+export function patchEnds(cells: { x: number; y: number; col: number; row: number }[], bx: number, by: number, u: number): { x: number; y: number; far: number }[] {
   const index = new Map(cells.map((c, k) => [`${c.col},${c.row}`, k]));
   const seen = new Uint8Array(cells.length);
-  const ends: [number, number][] = [];
+  const ends: { x: number; y: number; far: number }[] = [];
   for (let k = 0; k < cells.length; k++) {
     if (seen[k]) continue;
-    // One patch: the cells that touch, and the one nearest the building.
+    // One patch, and its cell nearest the building.
     let best = k;
     let bestD = Infinity;
     const queue = [k];
@@ -3758,13 +3762,26 @@ function drawLinks(ctx: CanvasRenderingContext2D, cells: { x: number; y: number;
         }
       }
     }
-    // A patch right by the building needs no line.
-    if (bestD > Math.max(b.w, b.h) * u * 0.75 + u) ends.push([cells[best].x + u / 2, cells[best].y + u / 2]);
+    ends.push({ x: cells[best].x + u / 2, y: cells[best].y + u / 2, far: bestD });
   }
+  return ends;
+}
+
+/**
+ * Lines from a building to each patch of cells it works (a sawmill to its
+ * zone): rows of little arrows, from its middle to the patch's cell nearest
+ * it, as warehouse ties are drawn.
+ */
+function drawLinks(ctx: CanvasRenderingContext2D, cells: { x: number; y: number; col: number; row: number }[], b: { x: number; y: number; w: number; h: number }, u: number, scale: number, color: string): void {
+  if (!cells.length) return;
+  const bx = b.x + (b.w * u) / 2;
+  const by = b.y + (b.h * u) / 2;
+  // A patch right by the building needs no line.
+  const ends = patchEnds(cells, bx, by, u).filter(({ far }) => far > Math.max(b.w, b.h) * u * 0.75 + u);
   if (!ends.length) return;
-  drawLinkArrows(ctx, ends.flatMap(([ex, ey]) => linkArrows(bx, by, (bx + ex) / 2, (by + ey) / 2, ex, ey, scale)), scale, color);
+  drawLinkArrows(ctx, ends.flatMap(({ x: ex, y: ey }) => linkArrows(bx, by, (bx + ex) / 2, (by + ey) / 2, ex, ey, scale)), scale, color);
   ctx.fillStyle = color;
-  for (const [ex, ey] of ends) {
+  for (const { x: ex, y: ey } of ends) {
     ctx.beginPath();
     ctx.arc(ex, ey, 3.2 * scale, 0, Math.PI * 2);
     ctx.fill();

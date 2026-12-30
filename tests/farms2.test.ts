@@ -11,6 +11,7 @@ import {
   applyRoads,
   applyWork,
   applyZones,
+  bedsByFarm,
   farmOf,
   fieldsOf,
   fieldTieChanges,
@@ -18,8 +19,10 @@ import {
   homeKind,
   HOME_PART,
   layoutOf,
+  looseTies,
   RESIDENTIAL,
   ROAD,
+  strayFields,
   withHome,
   workArea,
   type ZoneGrid,
@@ -34,6 +37,35 @@ const T0 = 1_800_000_000_000;
 const OLD = T0 - 3_600_000;
 const at = (col: number, row: number) => zoneIndex(hall, col, row);
 const FLAT = () => 1;
+
+describe('beds of one farm each', () => {
+  const two = (() => {
+    let zones = applyWork(null, hall, 1003, 501, 2, 2, 2, FLAT, 'farm')!;
+    zones = applyWork(zones, hall, 1009, 501, 2, 2, 2, FLAT, 'farm')!;
+    for (const [c, r] of [[1006, 501], [1008, 501], [990, 510]]) zones[at(c, r)] = FIELD;
+    return zones;
+  })();
+  const [a, b] = [at(1003, 501), at(1009, 501)];
+
+  it('ties loose ones to the farm they go to, and leaves tied and far ones alone', () => {
+    expect([...looseTies(two, new Map([[at(1006, 501), b]]))]).toEqual([[at(1008, 501), b]]);
+    expect([...looseTies(two, null)]).toEqual([[at(1006, 501), a], [at(1008, 501), b]]);
+    // A tie to a farm that is gone counts for nothing.
+    expect(looseTies(two, new Map([[at(1006, 501), at(1000, 510)]])).get(at(1006, 501))).toBe(a);
+  });
+
+  it('lists each bed under its own farm only', () => {
+    const beds = bedsByFarm(two, new Map([[at(1006, 501), b], [at(990, 510), a]]));
+    expect(beds.get(a)).toEqual([at(990, 510)]);
+    expect(beds.get(b)).toEqual([at(1006, 501), at(1008, 501)]);
+  });
+
+  it('finds those with no farm', () => {
+    const rect = { col0: 988, row0: 500, col1: 1010, row1: 512 };
+    expect(strayFields(two, hall, rect, new Map())).toEqual([at(990, 510)]);
+    expect(strayFields(two, hall, rect, new Map([[at(990, 510), a]]))).toEqual([]);
+  });
+});
 
 describe('fields tied to their farm', () => {
   const farmZones = () => {
