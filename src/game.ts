@@ -1473,6 +1473,7 @@ export class Game {
     }
     if (o.pen && this.herdsReady) changes[`herds/${hall.uid}/${hall.key}/s/a${o.pen[0]}`] = encodePlan(o.pen[1]);
     if (Object.keys(changes).length) await update(ref(db), changes);
+    if (o.bind && this.bindReady && layoutOf(grid).buildings.some((b) => b.anchor === o.bind![0])) await this.setOutBinds(hall, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
   }
 
   /** The material of what the steward planned. */

@@ -110,7 +110,7 @@ import { materialOfItem } from './looks';
 import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { CLEARING, standing, wildLeft } from './trees';
-import type { Quotas } from './stores';
+import { type Quotas, setOutBindsInMap } from './stores';
 import { owed, owing, type TownDeal } from './trade';
 import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
@@ -1060,8 +1060,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const ledOrders: Order[] = [];
   const deeds = away.plans?.deeds ? new DeedBook(new Map(away.plans.deeds)) : null;
   /** The city as it stands, for telling what of all that was ordered is built. */
-  const stands = () => ({ zones, layout, ties, ovens, storeys });
+  const stands = () => ({ zones, layout, ties, ovens, binds, storeys });
   // Which warehouse each cell is of, and what is built of what, as the steward has more marked.
+  const binds = new Map(away.stores?.binds ?? []);
   const storeIds = away.stores?.ids.slice() ?? new Uint8Array(ZONE_CELLS);
   let looks = away.looks ?? null;
   const bedsDone = new Map<number, string | null>();
@@ -1137,7 +1138,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
     }
     stock.lay(zones, away.flat, doorCells(layout, away.door));
-    if (away.stores) stock.layStores(storeIds, away.stores.quotas, away.stores.binds, layout.buildings, ties);
+    if (away.stores) stock.layStores(storeIds, away.stores.quotas, binds, layout.buildings, ties);
     stores = [];
     loose.clear();
     for (let i = 0; i < ZONE_CELLS; i++) {
@@ -1765,6 +1766,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     marks: gather,
     stores: storeIds,
     stored: stores.reduce((n, s) => n + stock.count(s), 0),
+    held: (i) => stock.count(i),
+    binds,
+    owns: (what, i) => deeds?.owns(what, i) ?? false,
     looks,
     can: away.city!.can,
     wilds: () => {
@@ -1781,7 +1785,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (const [i, anchor] of o.ties ?? []) ties?.set(i, anchor);
     for (const [g, kind] of o.marks ?? []) {
       gather![g] = kind;
-      if (!marked.includes(g)) marked.push(g);
+      if (kind !== UNBUILD && !marked.includes(g)) marked.push(g);
       changed.gather = true;
     }
     if (o.look) {
@@ -1789,6 +1793,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       for (const [i, material] of o.look) looks[i] = material;
     }
     if (o.store) for (const { index } of o.edits) storeIds[index] = o.store;
+    if (o.what === 'move') for (const { index, to } of o.edits) if (!to) storeIds[index] = 0;
+    if (o.bind) setOutBindsInMap(binds, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
     if (o.storey !== undefined) {
       const { built, wanted } = storeysOf(storeys, o.storey);
       storeys.set(o.storey, encodeStoreys({ built, wanted: wanted + 1 })!);

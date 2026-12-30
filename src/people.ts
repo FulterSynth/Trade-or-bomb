@@ -4617,7 +4617,7 @@ export class Town {
 
   /** The city as it stands, for telling what of all that was ordered is built. */
   private get standing() {
-    return { zones: this.data.zones ?? new Uint8Array(ZONE_CELLS), layout: this.layout, ties: this.data.stores?.fields, ovens: this.data.stores?.ovens, storeys: this.data.stores?.storeys };
+    return { zones: this.data.zones ?? new Uint8Array(ZONE_CELLS), layout: this.layout, ties: this.data.stores?.fields, ovens: this.data.stores?.ovens, storeys: this.data.stores?.storeys, binds: this.data.stores?.binds };
   }
 
   /** Writes down what the leaders did, where this page runs the country and the server keeps plans. */
@@ -4653,6 +4653,9 @@ export class Town {
       marks: this.marks,
       stores: s.storeId,
       stored,
+      held: (i) => s.count(i),
+      binds: s.binds,
+      owns: (what, i) => this.deeds?.owns(what, i) ?? false,
       looks: this.data.looks,
       can: { ...can, herds: can.herds && this.herdsOn },
       wilds: () => {
