@@ -1493,6 +1493,7 @@ export class Game {
     // (What was surveyed meanwhile stays known.)
     if (o.survey !== undefined && this.minesReady && !this.storesOf(hall)?.surveys?.has(o.survey)) changes[`${base}/x/a${o.survey}`] = SURVEY_PLANNED;
     if (Object.keys(changes).length) await update(ref(db), changes);
+    if (o.trade && this.tradeReady && [...storeIdsOn(grid, this.storesOf(hall)?.cells ?? null)].includes(o.trade[0])) await this.setTrade(hall, ...o.trade);
     if (o.commander !== undefined && this.plansReady && hall.uid === this.user?.uid && !this.plansOf(hall)?.plans.has(o.commander) && layoutOf(grid).buildings.some((b) => b.anchor === o.commander && b.kind === 'barracks')) await this.setPlan(hall, o.commander, { week: false, max: new Map(), boss: LIMITED });
     if (o.bind && this.bindReady && layoutOf(grid).buildings.some((b) => b.anchor === o.bind![0])) await this.setOutBinds(hall, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
   }

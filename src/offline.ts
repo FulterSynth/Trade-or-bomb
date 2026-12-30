@@ -115,7 +115,7 @@ import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePl
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { CLEARING, standing, wildLeft } from './trees';
 import { type Quotas, setOutBindsInMap } from './stores';
-import { owed, owing, type TownDeal } from './trade';
+import { goodsFor, type Offer, owed, owing, type TownDeal } from './trade';
 import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
@@ -321,6 +321,8 @@ export interface Away {
   city?: { can: City['can']; water: Uint8Array; spared?: number };
   /** What its trade warehouses are to have of each kind of thing (see trade.ts), and what was agreed with other countries: how it stands, and how long the way there is (cells). */
   trade?: [number, [number, number][]][];
+  /** The offers themselves, for the steward. */
+  offers?: [number, Offer[]][];
   deals?: (Omit<TownDeal, 'way'> & { length: number })[];
   /** Optional progress callback (0–1), called occasionally during long offline runs (e.g. from a Web Worker). */
   onProgress?: (share: number) => void;
@@ -798,6 +800,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const mineStates = new Map<number, string>();
   const surveyLeft = new Set([...(away.stores?.surveys ?? [])].filter(([, done]) => !done).map(([cell]) => cell));
   const surveyed: number[] = [];
+  const offers = new Map<number, readonly Offer[]>(away.offers ?? []);
   const surveys = new Map(away.stores?.surveys ?? []);
   let digs = 0;
   const woodAt = (i: number, offset = 0) => {
@@ -1779,6 +1782,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     looks,
     can: away.city!.can,
     surveys,
+    trade: offers,
     under: (i) => {
       const [dc, dr] = cellAt(i);
       return away.underAt?.({ anchor: i, dc, dr, w: 1, h: 1 }, false)[0] ?? STONE;
@@ -1810,6 +1814,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (o.store) for (const { index } of o.edits) storeIds[index] = o.store;
     if (o.what === 'move') for (const { index, to } of o.edits) if (!to) storeIds[index] = 0;
     if (o.bind) setOutBindsInMap(binds, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
+    if (o.trade) {
+      offers.set(...o.trade);
+      stock.trade = new Map(stock.trade).set(o.trade[0], goodsFor(o.trade[1]));
+    }
     if (o.commander !== undefined) quotas.set(o.commander, { week: false, max: new Map(), ...quotas.get(o.commander), boss: LIMITED });
     if (o.survey !== undefined) {
       surveys.set(o.survey, false);

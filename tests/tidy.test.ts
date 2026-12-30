@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { noCrops } from '../src/crops';
-import { BAKERY, BARRACKS, BOUND, COMMANDER, DeedBook, deedsOf, HOME, isDeedPlace, MILL, MOVED, type Standing, STEWARD_DID, STORE, UNBOUND } from '../src/deeds';
+import { BAKERY, BARRACKS, BOUND, COMMANDER, DeedBook, deedsOf, HOME, isDeedPlace, MARKET, MILL, MOVED, type Standing, STEWARD_DID, STORE, UNBOUND } from '../src/deeds';
 import { reachAt, REACH_CELLS, UNBUILD } from '../src/gather';
 import { BREAD, COAL, STONE, WHEAT } from '../src/items';
 import { type City, type CityOrder, cityOrders } from '../src/mayor';
@@ -36,7 +36,7 @@ function city(more: (z: ZoneGrid, stores: Uint8Array) => void, own: readonly str
   const l: Leaders = { led: () => true, plan: (a) => plans.get(a), day: 0, tasks: new Map(), clear: () => 0, doors: new Set(), planned: true };
   return cityOrders(e, l, {
     fed: 5, hungry: 0, people: 4, room: 4, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => Math.max(...reachAt(g).map(Math.abs)) > 1 && g < REACH_CELLS, water: () => false, trees: () => 0, rocks: () => 0, wild: () => 0,
-    marks: null, stores, stored: 0, held: () => 0, binds: null, owns: (what, i) => own.includes(`${what}/${i}`), looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], surveys: null, under: () => 4, paused: false, ...over,
+    marks: null, stores, stored: 0, held: () => 0, binds: null, owns: (what, i) => own.includes(`${what}/${i}`), looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], surveys: null, trade: null, under: () => 4, paused: false, ...over,
   });
 }
 /** A city with nothing else to do at the moment has this many homes too many. */
@@ -144,6 +144,24 @@ describe('barracks', () => {
     expect(wants(stands, [mine])).toEqual(['commander']);
     expect(wants(stands, [mine, `${COMMANDER}/${at(-5, 4)}`])).toEqual([]);
     expect(wants(stands, [mine], {}, new Map([[at(-5, 4), { week: false, max: new Map(), boss: 1 }]]))).toEqual([]);
+  });
+});
+
+describe('a warehouse for trade', () => {
+  const big = { people: 60, room: 60, can: { port: false, storeys: true, herds: false, trade: true } };
+  const market = (over: Partial<City>, own: string[] = [`${STORE}/${at(6, 4)}`]) => city(() => {}, own, { ...big, ...over }).filter((o) => o.what === 'market');
+  it('goes up once there is something to spare', () => {
+    const [first] = market({});
+    expect(first.edits).toHaveLength(4);
+    expect(first.trade![0]).toBe(first.store);
+    expect(first.trade![1].map((o) => o.gk)).toEqual([BREAD]);
+    expect(market({ people: 20 })).toEqual([]);
+    expect(market({ hungry: 1 })).toEqual([]);
+  });
+  it('is not made again once the player made it an ordinary one', () => {
+    const own = [`${STORE}/${at(6, 4)}`, `${MARKET}/${at(6, 4)}`];
+    expect(market({}, own)).toEqual([]);
+    expect(market({ trade: new Map([[1, []]]) }, own)[0]).toMatchObject({ edits: [], trade: [1, [{ gk: BREAD }]] });
   });
 });
 

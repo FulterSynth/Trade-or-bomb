@@ -175,6 +175,7 @@ import { besideFeeder, feedersOf, gatePoint, middleOf, type Pasture, pasturesOf,
 import { bedCount, bedsIn as homeBeds } from './beds';
 import { type CellChange, isDoomed, keyOfSite, planSites, siteChanges, type SiteKind, type SitePlan, woodOfLogs } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachIndex, reachMiddle, reachOf, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
+import { giftOf } from './stall';
 import { goodsFor, type Offer, owed, owing, type TownDeal } from './trade';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND, THING_RADIUS } from './stock';
@@ -3365,8 +3366,13 @@ export class Town {
       orders: this.data.orders === true,
       city: this.awayCity(),
       trade: this.awayTrade(),
+      offers: this.awayOffers(),
       deals: this.awayDeals(),
     };
+  }
+
+  private awayOffers(): Away['offers'] {
+    return this.data.trade?.size ? [...this.data.trade].map(([id, offers]) => [id, [...offers]]) : undefined;
   }
 
   /** What the trade warehouses are to have, and what was agreed with other countries, for the time away reckoning. */
@@ -3491,6 +3497,7 @@ export class Town {
         orders: this.data.orders === true,
         city: this.awayCity(),
         trade: this.awayTrade(),
+        offers: this.awayOffers(),
         deals: this.awayDeals(),
       },
       seconds,
@@ -4633,6 +4640,18 @@ export class Town {
     if (changes) this.hooks.onDeeds(changes);
   }
 
+  /** The food the city's steward gives a country where `hungry` people starve, null for none (see stall.ts); told of in the log once it is given. */
+  giftFor(hungry: number): { kind: number; n: number } | null {
+    if (!this.owner || !this.caught || !this.chores || !this.market || !this.data.city || !this.carriers || sparedOn(this.citySpared, this.day) || this.people.some((p) => p.fed < this.nowSec)) return null;
+    const have = this.stock.own();
+    // What is promised already is not to spare.
+    for (const d of this.deals.values()) have[d.wk] = Math.max(0, have[d.wk] - owing(d));
+    return giftOf({ have, people: this.people.length, fed: this.market.fed }, hungry);
+  }
+  gave(kind: number, n: number): void {
+    this.deeds?.gave(kind, n, this.nowSec);
+  }
+
   /** What the steward goes by in the city itself (see mayor.ts). */
   private cityNow(can: City['can']): City {
     const s = this.stock;
@@ -4666,6 +4685,7 @@ export class Town {
         const [dc, dr] = cellAt(i);
         return this.underOf({ anchor: i, dc, dr, w: 1, h: 1 })[0];
       },
+      trade: this.data.trade,
       wilds: () => {
         const kinds = new Set(this.herdsNear().map(({ herd }) => herd.species));
         return [...kinds].map((species) => [species, this.wildLeftOf(species)] as const);

@@ -73,6 +73,9 @@ export const MOVED = 19;
 export const STOREY = 20;
 /** A working building the steward tied to a warehouse, among what is theirs. */
 export const BOUND = 31;
+/** Food the steward gave another country, and a warehouse of theirs for trade (told of with the kind of thing for the building). */
+export const GIVEN = 24;
+export const MARKET = 25;
 /** Bunks in barracks, barracks, and the commander the steward put in charge there. */
 export const BUNKS = 26;
 export const COMMANDER = 27;
@@ -231,7 +234,7 @@ function ordered(o: Order, s: Standing): { waits: Pair[]; now: { what: number; a
   if (o.kind === 'beds') return o.sow ? none : { waits: o.cells.map((i) => [BEDS, i]), now: null };
   if (o.what === 'store') return { waits: [], now: { what: STORE, at: -1 } };
   if (o.what === 'zone') return { waits: [], now: { what: SAW_ZONE, at: o.ties?.[0]?.[1] ?? -1 } };
-  if (o.what === 'gather' || o.what === 'bind' || o.what === 'move' || o.what === 'survey' || o.what === 'commander') return none;
+  if (o.what === 'gather' || o.what === 'bind' || o.what === 'move' || o.what === 'survey' || o.what === 'commander' || o.what === 'market') return none;
   if (o.what === 'storey') return { waits: [[STOREY + storeysOf(s.storeys, o.storey!).built + 1, o.storey!]], now: null };
   if (o.what === 'road' || o.what === 'pasture') return { waits: o.edits.map(({ index }) => [o.what === 'road' ? ROADS : PASTURES, index]), now: null };
   return { waits: [[o.what === 'home' ? HOME : WORKS[o.what], o.edits[0].index]], now: null };
@@ -303,7 +306,7 @@ export class DeedBook {
     if (changed) for (const { who, built } of deedsOf(this.texts)) if (who === STEWARD_DID && built && built.what <= SAWMILL && built.at >= 0) this.own.set(`${built.what}/${built.at}`, true);
     for (const [key, seen] of this.own) {
       const [what, i] = key.split('/').map(Number);
-      const there = what === STORE ? s.zones[i] === WAREHOUSE : what === BOUND ? outBindsOf(i, s.binds).length > 0 : stateOf(what === COMMANDER ? BARRACKS : what, i, s) !== 'gone';
+      const there = what === STORE || what === MARKET ? s.zones[i] === WAREHOUSE : what === BOUND ? outBindsOf(i, s.binds).length > 0 : stateOf(what === COMMANDER ? BARRACKS : what, i, s) !== 'gone';
       const lost = `own/${key}`;
       if (there) {
         if (!seen) this.own.set(key, true);
@@ -390,10 +393,20 @@ export class DeedBook {
     this.keepPending();
   }
 
+  /** The steward gave another country `n` things of `kind`. */
+  gave(kind: number, n: number, t: number): void {
+    this.add({ t, who: STEWARD_DID, ordered: { what: GIVEN, n, at: kind } });
+  }
+
   /** Keeps what the steward marks as theirs, and tells of what is moved. */
   private take(o: CityOrder, t: number): void {
     if (o.what === 'move') this.add({ t, who: STEWARD_DID, ordered: { what: MOVED, n: 1, at: -1 } });
     if (o.survey !== undefined) this.add({ t, who: STEWARD_DID, ordered: { what: SURVEY, n: 1, at: -1 } });
+    if (o.trade) {
+      for (const { gk, gn, left } of o.trade[1]) if (left) this.add({ t, who: STEWARD_DID, ordered: { what: MARKET, n: gn * left, at: gk } });
+      if (o.edits.length) for (const what of [STORE, MARKET]) this.own.set(`${what}/${o.edits[0].index}`, false);
+      this.keepOwn();
+    }
     if (o.commander !== undefined) {
       this.add({ t, who: STEWARD_DID, ordered: { what: COMMANDER, n: 1, at: o.commander } });
       this.own.set(`${COMMANDER}/${o.commander}`, false);
