@@ -4,10 +4,11 @@ import { REACH_CELLS } from '../src/gather';
 import { type Items, LOG, OAK_SAPLING, STACK, STONE, thingsOn, totalOf } from '../src/items';
 import { Town, type TownData, type TownState } from '../src/people';
 import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_ROAD, wayAtCell, type WayChunks, wayClear, wayLoad, wayPlanned } from '../src/ways';
-import { ROAD, ROAD_PLAN, ZONE_CELLS, zoneIndex } from '../src/zones';
+import { isHome, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, zoneIndex } from '../src/zones';
 
 // Nothing in the way of a road is lost: its builders fell the trees (planted
-// ones too), mine the boulders, and all of it is the country's.
+// ones too), mine the boulders, and all of it is the country's. The same goes
+// for plots marked for homes.
 
 const hall = { key: '27_13', col: 1000, row: 500 };
 const T0 = 1_800_000_000_000;
@@ -16,7 +17,7 @@ const at = (col: number, row: number) => zoneIndex(hall, col, row);
 type Land = Record<string, [trees: number, rocks: number]>;
 
 /** A town on flat grass with trees and boulders on some cells, its road planned; what it stores comes back to it. */
-function townOf(land: Land, inner: [number, number][], outer: [number, number][] = [], planted?: Grove, clock?: number) {
+function townOf(land: Land, inner: [number, number][], outer: [number, number][] = [], planted?: Grove, clock?: number, kind = ROAD_PLAN) {
   const ways = new Map<number, Uint8Array>();
   for (const [col, row] of outer) {
     const id = chunkId(col, row);
@@ -25,7 +26,7 @@ function townOf(land: Land, inner: [number, number][], outer: [number, number][]
     ways.get(id)![inChunk(col, row)] = wayPlanned(trees + rocks);
   }
   const zones = new Uint8Array(ZONE_CELLS);
-  for (const [col, row] of inner) zones[at(col, row)] = ROAD_PLAN;
+  for (const [col, row] of inner) zones[at(col, row)] = kind;
   const state = {
     zones: zones as Uint8Array,
     felled: new Uint8Array(REACH_CELLS) as Uint8Array,
@@ -174,5 +175,46 @@ describe('what is in the way of a road', () => {
     expect(INNER.every(([c, r]) => (town as unknown as { data: TownData }).data.zones![at(c, r)] === ROAD)).toBe(true);
     expect(totalOf(items, STONE)).toBe(9);
     expect(have(town, T0 + 100, isLog)).toBe(6);
+  });
+});
+
+describe('what is in the way of homes', () => {
+  // Plots with something on each: a tree and two boulders, a boulder, a grown planted tree, a young one.
+  const PLOTS: [number, number][] = [6, 7].flatMap((d): [number, number][] => [[1000 + d, 500], [1000 + d, 501]]);
+  const ON: Land = { '1006,500': [1, 2], '1007,500': [0, 1] };
+  const planted = () => {
+    const grove = noGrove();
+    grove.wood[at(1006, 501)] = 1;
+    grove.growth[at(1006, 501)] = 1;
+    grove.wood[at(1007, 501)] = 1;
+    grove.growth[at(1007, 501)] = 0.3;
+    return grove;
+  };
+
+  it('stays on a plot once it is marked', () => {
+    const { town } = townOf(ON, PLOTS, [], planted(), undefined, RESIDENTIAL);
+    expect(town.resourceAt(at(1006, 500))).toMatchObject({ trees: 1, rocks: 2 });
+    expect(town.rocksAt(at(1007, 500))).toBe(1);
+    expect(town.plantedAt(at(1006, 501))).not.toBeNull();
+    expect(town.plantedAt(at(1007, 501))).not.toBeNull();
+  });
+
+  it('is cleared by the builders, who keep the stone', () => {
+    const { town, state } = townOf(ON, PLOTS, [], planted(), undefined, RESIDENTIAL);
+    const now = run(town, 1500);
+    expect(state.mined[at(1006, 500)]).toBe(2);
+    expect(state.mined[at(1007, 500)]).toBe(1);
+    expect(have(town, now, isStone)).toBe(3);
+    expect(have(town, now, (k) => k === OAK_SAPLING)).toBe(1);
+    expect(state.grove.wood.some((w) => w > 0)).toBe(false);
+  });
+
+  it('is cleared while nobody watches too, and homes go up there', () => {
+    const { town } = townOf({ '1006,500': [2, 2], '1007,500': [2, 1], '1006,501': [1, 0], '1007,501': [1, 0] }, PLOTS, [], undefined, T0 - 6 * 3_600_000, RESIDENTIAL);
+    town.advance(T0);
+    town.advance(T0 + 100);
+    const zones = (town as unknown as { data: TownData }).data.zones!;
+    expect(PLOTS.some(([c, r]) => isHome(zones[at(c, r)]))).toBe(true);
+    expect(have(town, T0 + 100, isStone)).toBe(3);
   });
 });
