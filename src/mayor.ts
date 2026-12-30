@@ -13,7 +13,8 @@ import { type CellChange, costOf, isDoomed } from './sites';
 import { doorCells } from './stock';
 import { MAX_STORES } from './stores';
 import { MAX_STOREYS, storeysOf } from './storeys';
-import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, workAnchor, ZONE_CELLS, type ZoneGrid } from './zones';
+import { blockOf, isLot, isStreet, LOT, lotOf, LOTS, lotsIn } from './streets';
+import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, workAnchor, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // The town hall's steward runs the whole city as its player would: besides
 // giving out the work (market.ts) and ordering what goes into buildings
@@ -35,6 +36,13 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 // Nothing of the player's is pulled down or given away, and once the player
 // takes something off the map the steward leaves the map alone for a while
 // (see `paused`), but in a famine.
+//
+// They build to a plan (see streets.ts): straight streets round the town hall
+// and blocks of four lots between them. A block is for one thing: homes, or
+// working buildings with a warehouse and a yard to put things down in, or a
+// farm, or its beds. So people live side by side near the town hall, what one
+// makes lies next to whoever needs it, and all the streets stay open. Only
+// where no lot is left does something go up off the plan.
 //
 // They run the one city whose town hall they sit in: all they are told of is
 // its own ground. Worked out alike while it is watched (people.ts) and for
@@ -101,9 +109,23 @@ const MOST_WORKS = 2;
 /** Homes (of four) marked at a time. */
 const MOST_HOMES = 2;
 /** Cells across and down of what the steward builds. */
-const SIZE = 2;
+const SIZE = LOT;
 /** Cells kept free round the town hall. */
 const SQUARE = 2;
+/** Working buildings, and warehouses, in a block at most: a lot of it stays open for what they make. */
+const BLOCK_WORKS = 2;
+const BLOCK_STORES = 2;
+/** How many cells nearer a place counts for each thing in favour of it: a block already begun, a warehouse in it. */
+const BEGUN = 4;
+const BY_STORE = 3;
+/** How far round a farm the ground is kept for its beds while there is other land, and how many cells farther off that ground counts. */
+const FARMLAND = 6;
+const ON_FARMLAND = 10;
+/** How much each cell to the nearest farm or pier counts: workplaces go up on that side of town, homes on the other. */
+const TO_WORK = 0.35;
+const FAR_SIDE = 16;
+/** What a cell of road costs off the streets of the plan, to one on them. */
+const OFF_STREET = 5;
 /** How full warehouses are when they get more ground. */
 const FULL_STORE = 0.75;
 /** How far round a sawmill its zone goes, and the fewest trees it is built for. */
@@ -218,10 +240,10 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
 
   // A roof for everyone.
   const homeless = c.people - c.room;
-  const homes = (n: number): boolean => {
+  const homes = (n: number, loose = !c.can.storeys): boolean => {
     let some = false;
     for (let k = 0; k < n; k++) {
-      const at = ground.spot('home');
+      const at = ground.lot('home') ?? (loose ? ground.lot('home', true) ?? ground.loose('home') : null);
       if (!at) break;
       const cells = footprint(at.anchor, SIZE, SIZE)!;
       const look = material();
@@ -230,12 +252,12 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
       some = true;
     }
     if (some || !c.can.storeys) return some;
-    // No land left: up.
+    // No lots left: up, and only then on what land there is.
     const up = all('home').map((b) => ({ b, s: storeysOf(c.storeys, b.anchor) }));
     if (up.some(({ s }) => s.wanted > s.built)) return true;
     const [low] = up.filter(({ s }) => s.wanted < MAX_STOREYS).sort((x, y) => x.s.wanted - y.s.wanted || homeRoom(y.b) - homeRoom(x.b) || x.b.anchor - y.b.anchor);
     if (low) out.push({ kind: 'city', what: 'storey', edits: [], storey: low.b.anchor });
-    return !!low;
+    return !!low || (!loose && homes(n, true));
   };
   // Children come with homes, so no more of those than the beds and ovens there are will feed.
   const later = foodLacks({ ...larderOf(e), people: Math.max(e.people, c.room * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
@@ -344,6 +366,15 @@ function found(c: City, ok: (g: number) => boolean): boolean {
 /** Of `kinds` the one there is most of (`other`: none of any). */
 const plenty = (kinds: readonly number[], have: readonly number[], other: number): number => kinds.reduce((best, kind) => ((have[kind] ?? 0) > (have[best] ?? 0) ? kind : best), other);
 
+/** What a block of the plan is used for so far. */
+interface Block {
+  homes: number;
+  works: number;
+  stores: number;
+  farms: number;
+  beds: number;
+}
+
 /** The open land of a city, and where on it things go best. */
 class Ground {
   /** Per cell: the trees to fell for something put up there; -1 where nothing may be. */
@@ -352,13 +383,22 @@ class Ground {
   private readonly open = new Uint8Array(ZONE_CELLS);
   /** Per cell: 1 on buildings and right beside them. */
   private readonly near = new Uint8Array(ZONE_CELLS);
+  /** The same, but for buildings that stand on lots of the plan: those may have a neighbour wall to wall. */
+  private readonly odd = new Uint8Array(ZONE_CELLS);
+  /** What each block is used for. */
+  private readonly blocks = new Map<number, Block>();
+  /** Per cell: the building on it, -1 for none (see layoutOf). */
+  private at!: Int16Array;
+  private farms: Building[] = [];
+  /** Where food comes from: farms and piers. */
+  private sources: Building[] = [];
   /** Cells in front of doors, those of buildings only planned among them. */
   private doors = new Set<number>();
 
   constructor(
     private readonly grid: ZoneGrid,
     private readonly e: Estate,
-    private readonly l: Leaders,
+    l: Leaders,
     private readonly c: City,
   ) {
     this.clear = Int8Array.from({ length: ZONE_CELLS }, (_, i) => (c.reach(i) && inside(i) ? l.clear(i) : -1));
@@ -367,17 +407,52 @@ class Ground {
 
   /** Reads the ground afresh after something was marked on it. */
   read(): void {
-    const { grid, e, l, c } = this;
+    const { grid, e, c } = this;
     const layout = layoutOf(grid);
+    this.at = layout.at;
     this.near.fill(0);
-    this.doors = new Set([...l.doors, ...doorCells({ buildings: layout.buildings.map((b) => ({ ...b, planned: false })), at: layout.at }, c.door)]);
-    const round = (i: number) => {
+    this.odd.fill(0);
+    this.blocks.clear();
+    this.farms = layout.buildings.filter((b) => b.kind === 'farm');
+    this.sources = layout.buildings.filter((b) => b.kind === 'farm' || b.kind === 'port');
+    // A home on a lot turns its door to the street once it has a neighbour (see homeDoor), so none is kept clear for it.
+    const doors = layout.buildings.filter((b) => b.kind !== 'home' || !isLot(b.cells)).map((b) => ({ ...b, planned: false }));
+    this.doors = new Set(doorCells({ buildings: doors, at: layout.at }, c.door));
+    const round = (i: number, onLot: boolean) => {
       const [dc, dr] = cellAt(i);
-      for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) if (cellIndex(dc + x, dr + y) >= 0) this.near[cellIndex(dc + x, dr + y)] = 1;
+      for (let y = -1; y <= 1; y++) {
+        for (let x = -1; x <= 1; x++) {
+          const at = cellIndex(dc + x, dr + y);
+          if (at < 0) continue;
+          this.near[at] = 1;
+          if (!onLot) this.odd[at] = 1;
+        }
+      }
     };
-    for (const b of layout.buildings) b.cells.forEach(round);
-    // Plots become homes.
-    for (let i = 0; i < ZONE_CELLS; i++) if (grid[i] === RESIDENTIAL) round(i);
+    const use = (cells: Iterable<number>, what: keyof Block) => {
+      for (const block of new Set([...cells].map(blockOf))) {
+        if (block < 0) continue;
+        const b = this.blocks.get(block) ?? { homes: 0, works: 0, stores: 0, farms: 0, beds: 0 };
+        b[what]++;
+        this.blocks.set(block, b);
+      }
+    };
+    for (const b of layout.buildings) {
+      const onLot = isLot(b.cells);
+      for (const i of b.cells) round(i, onLot);
+      use(b.cells, b.kind === 'home' ? 'homes' : b.kind === 'farm' ? 'farms' : 'works');
+    }
+    const stores = new Map<number, number[]>();
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      // Plots become homes.
+      if (grid[i] === RESIDENTIAL) {
+        const lot = LOTS[lotOf(i)];
+        round(i, !!lot?.cells.every((k) => grid[k] === RESIDENTIAL || isHome(grid[k])));
+        use([i], 'homes');
+      } else if (isField(grid[i]) || isPasture(grid[i])) use([i], 'beds');
+      else if (grid[i] === WAREHOUSE) stores.set(lotOf(i), [...(stores.get(lotOf(i)) ?? []), i]);
+    }
+    for (const cells of stores.values()) use(cells, 'stores');
     for (let i = 0; i < ZONE_CELLS; i++) {
       const [dc, dr] = cellAt(i);
       const off = grid[i] !== 0 || !inside(i) || Math.max(Math.abs(dc), Math.abs(dr)) <= HALF + SQUARE || e.ties?.has(i) || this.doors.has(i);
@@ -392,11 +467,70 @@ class Ground {
 
   /** Whether a cell can be walked on, for a door to open onto it. */
   private step(i: number): boolean {
-    return inside(i) && (this.open[i] === 1 || this.grid[i] === ROAD || this.grid[i] === ROAD_PLAN || (this.grid[i] === 0 && this.clear[i] >= 0)) && layoutOf(this.grid).at[i] < 0;
+    return inside(i) && (this.open[i] === 1 || this.grid[i] === ROAD || this.grid[i] === ROAD_PLAN || (this.grid[i] === 0 && this.clear[i] >= 0)) && this.at[i] < 0;
   }
 
-  /** The best place for a square of SIZE cells, with the side its door is on: near the town hall, off the trees, a way round it left open. */
-  spot(kind: FreeWork | 'home' | 'store'): { anchor: number; door: number } | null {
+  /** The best place for a square of SIZE cells, with the side its door is on: a lot of the plan, or else wherever there is room. */
+  spot(kind: FreeWork | 'store'): { anchor: number; door: number } | null {
+    return this.lot(kind) ?? this.lot(kind, true) ?? this.loose(kind);
+  }
+
+  /** How far a cell is from the nearest farm, in cells beyond it; Infinity without one. */
+  private toFarm(i: number): number {
+    return this.farms.reduce((n, b) => Math.min(n, gapTo(b, i)), Infinity);
+  }
+
+  /**
+   * The best lot for something: homes side by side near the town hall,
+   * workplaces by a warehouse and a warehouse by workplaces, on the side
+   * of town food comes from, a farm with land round it for its beds. With `shared`, also in
+   * blocks used for something else.
+   */
+  lot(kind: FreeWork | 'home' | 'store', shared = false): { anchor: number; door: number } | null {
+    let best: { anchor: number; door: number } | null = null;
+    let least = Infinity;
+    for (const { anchor, cells, block } of LOTS) {
+      if (cells.some((i) => !this.open[i] || this.odd[i])) continue;
+      const b = this.blocks.get(block) ?? { homes: 0, works: 0, stores: 0, farms: 0, beds: 0 };
+      // A block is for one thing only.
+      if (!shared && (b.farms || b.beds)) continue;
+      const alone = !b.homes && !b.works && !b.stores;
+      const far = this.far(anchor);
+      let score = far + 1.5 * cells.reduce((n, i) => n + this.clear[i], 0);
+      if (kind === 'farm') {
+        if (!alone && !shared) continue;
+        const land = this.round(cells, FARMLAND).filter((i) => this.open[i] && !this.near[i] && !isStreet(i) && blockOf(i) !== block);
+        score += Math.abs(far - 9) - far - 0.25 * land.length + 0.25 * land.reduce((n, i) => n + this.clear[i], 0);
+      } else {
+        if (!shared && (kind === 'home' ? b.works || b.stores : b.homes)) continue;
+        // Ground to put things down on is left by workplaces.
+        const taken = lotsIn(block).filter((l) => l.cells.some((i) => !this.open[i])).length;
+        if ((kind !== 'home' || b.works || b.farms) && taken >= lotsIn(block).length - 1) continue;
+        if (!shared && kind !== 'home' && (b.works + b.stores >= lotsIn(block).length - 1 || (kind === 'store' ? b.stores >= BLOCK_STORES : b.works >= BLOCK_WORKS))) continue;
+        if (!alone) score -= BEGUN;
+        if (kind === 'store') score += b.stores ? BY_STORE : b.works ? -BY_STORE : 0;
+        else if (kind !== 'home' && b.stores) score -= BY_STORE;
+        const farm = this.toFarm(anchor);
+        const work = Math.min(FAR_SIDE, this.sources.reduce((n, s) => Math.min(n, gapTo(s, anchor)), FAR_SIDE));
+        score += (kind === 'home' ? -1 : 1) * TO_WORK * work;
+        if (farm <= FARMLAND) score += ON_FARMLAND;
+        if (kind === 'sawmill') {
+          const trees = this.sawZone(anchor, cells).reduce((n, i) => n + this.c.trees(i), 0);
+          if (trees < SAW_TREES) continue;
+          score -= 0.25 * trees;
+        }
+      }
+      if (score >= least) continue;
+      const door = this.doorFor(anchor, true);
+      if (door < 0) continue;
+      least = score;
+      best = { anchor, door };
+    }
+    return best;
+  }
+
+  /** The best place off the plan: near the town hall, off the trees, a way round it left open. */
+  loose(kind: FreeWork | 'home' | 'store'): { anchor: number; door: number } | null {
     let best: { anchor: number; door: number } | null = null;
     let least = Infinity;
     for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
@@ -404,7 +538,7 @@ class Ground {
       const cells = footprint(anchor, SIZE, SIZE);
       if (!cells || cells.some((i) => !this.open[i] || this.near[i])) continue;
       const far = this.far(anchor);
-      let score = far + 1.5 * cells.reduce((n, i) => n + this.clear[i], 0);
+      let score = far + cells.reduce((n, i) => n + 1.5 * this.clear[i] + (isStreet(i) ? OFF_STREET : 0), 0);
       if (kind === 'farm') {
         // With land round it for its beds, and out of the way of homes.
         const land = this.round(cells, 3).filter((i) => this.open[i] && !this.near[i] && !this.clear[i]);
@@ -423,8 +557,8 @@ class Ground {
     return best;
   }
 
-  /** The side of a square at `anchor` its door goes on: towards the town hall if there is open ground in front of it; -1 for none. */
-  private doorFor(anchor: number): number {
+  /** The side of a square at `anchor` its door goes on: towards the town hall if there is open ground (with `street`: a street) in front of it; -1 for none. */
+  private doorFor(anchor: number, street = false): number {
     const [dc, dr] = cellAt(anchor);
     const [x, y] = [dc + SIZE / 2 - 0.5, dr + SIZE / 2 - 0.5];
     const fronts = [
@@ -433,7 +567,7 @@ class Ground {
       [[dc, dr + SIZE], [dc + 1, dr + SIZE]],
       [[dc - 1, dr], [dc - 1, dr + 1]],
     ];
-    const [best] = STEPS.map(([sx, sy], side) => ({ side, off: x * sx + y * sy })).filter(({ side }) => fronts[side].every(([a, b]) => this.step(cellIndex(a, b)))).sort((a, b) => a.off - b.off);
+    const [best] = STEPS.map(([sx, sy], side) => ({ side, off: x * sx + y * sy })).filter(({ side }) => fronts[side].every(([a, b]) => this.step(cellIndex(a, b)) && (!street || isStreet(cellIndex(a, b))))).sort((a, b) => a.off - b.off);
     return best ? best.side : -1;
   }
 
@@ -474,7 +608,7 @@ class Ground {
 
   /** The work zone of a sawmill on `cells`: the open land round it with trees on it, or room to plant some. */
   sawZone(anchor: number, cells: readonly number[]): number[] {
-    return this.round(cells, SAW_REACH).filter((i) => i !== anchor && this.open[i] && (this.c.trees(i) > 0 || !this.near[i]));
+    return this.round(cells, SAW_REACH).filter((i) => i !== anchor && this.open[i] && !isStreet(i) && (this.c.trees(i) > 0 || !this.near[i]));
   }
 
   /** Cells for a pasture of a size right beside a farm; null where there is no room. */
@@ -489,14 +623,14 @@ class Ground {
         // Along its wall, so that the two are one, and not all round its door.
         const touching = cells.filter((i) => gapTo(b, i) === 1).length;
         if (!touching) continue;
-        const score = cells.reduce((n, i) => n + this.clear[i], 0) * 2 - touching + 0.1 * this.far(anchor);
+        const score = cells.reduce((n, i) => n + this.clear[i], 0) * 2 - touching + 3 * cells.filter(isStreet).length + 0.1 * this.far(anchor);
         if (score < least) [least, best] = [score, cells];
       }
     }
     return best;
   }
 
-  /** The cells to lay road on from `from` to the nearest road or the town hall's door, by the cheapest way; null where there is none. */
+  /** The cells to lay road on from `from` to the nearest road or the town hall's door, along the streets of the plan where it can (boulders in the way are broken up by those who lay it); null where there is none. */
   way(from: number | undefined): number[] | null {
     if (from === undefined || from < 0 || !inside(from)) return null;
     const { grid, c } = this;
@@ -504,7 +638,8 @@ class Ground {
     const prev = new Int16Array(ZONE_CELLS).fill(-1);
     const todo = new Set([from]);
     cost[from] = 0;
-    const passes = (i: number) => inside(i) && (grid[i] === ROAD || i === c.door || i === from || (grid[i] === 0 && this.clear[i] >= 0 && !this.e.ties?.has(i)));
+    const rocky = (i: number) => this.clear[i] < 0 && isStreet(i) && c.reach(i) && c.rocks(i) > 0;
+    const passes = (i: number) => inside(i) && (grid[i] === ROAD || i === c.door || i === from || (grid[i] === 0 && (this.clear[i] >= 0 || rocky(i)) && !this.e.ties?.has(i)));
     if (!passes(from) || (grid[from] !== 0 && grid[from] !== ROAD)) return null;
     while (todo.size) {
       let at = -1;
@@ -519,7 +654,7 @@ class Ground {
       for (const [x, y] of STEPS) {
         const i = cellIndex(dc + x, dr + y);
         if (i < 0 || !passes(i)) continue;
-        const next = cost[at] + 1 + 3 * Math.max(0, this.clear[i]);
+        const next = cost[at] + (isStreet(i) || grid[i] === ROAD ? 1 : OFF_STREET) + (rocky(i) ? 3 : 3 * Math.max(0, this.clear[i]));
         if (next < cost[i]) {
           cost[i] = next;
           prev[i] = at;
