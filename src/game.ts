@@ -1159,9 +1159,10 @@ export class Game {
 
   /**
    * A worker felled a tree on a cell of one of the player's halls (which grows
-   * `grown` trees): counts it, unless they are all felled already.
+   * `grown` trees): counts it, unless they are all felled already
+   * (`others`: how many other countries' people took there, see gone.ts).
    */
-  async fellTree(hall: Hall, index: number, grown: number): Promise<boolean> {
+  async fellTree(hall: Hall, index: number, grown: number, others = 0): Promise<boolean> {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.forestReady || index < 0 || index >= REACH_CELLS) return false;
     try {
@@ -1169,7 +1170,7 @@ export class Game {
         const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
         // Past the border the string grows to take those cells too.
         if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
-        const felled = Number(chars[index]) || 0;
+        const felled = Math.max(others, Number(chars[index]) || 0);
         if (felled >= grown || felled >= 4) return undefined;
         chars[index] = String(felled + 1);
         return chars.join('');
@@ -1185,7 +1186,7 @@ export class Game {
    * A worker mined a boulder on a cell of one of the player's halls (where
    * `rocks` lay): counts it, unless they are all mined already.
    */
-  async mineStone(hall: Hall, index: number, rocks: number): Promise<boolean> {
+  async mineStone(hall: Hall, index: number, rocks: number, others = 0): Promise<boolean> {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.stoneReady || index < 0 || index >= REACH_CELLS) return false;
     try {
@@ -1193,7 +1194,7 @@ export class Game {
         const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
         // Past the border the string grows to take those cells too.
         if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
-        const mined = Number(chars[index]) || 0;
+        const mined = Math.max(others, Number(chars[index]) || 0);
         if (mined >= rocks || mined >= 9) return undefined;
         chars[index] = String(mined + 1);
         return chars.join('');
@@ -1219,7 +1220,7 @@ export class Game {
    * halls (where `trees` stand), a third of a crown: counts it, unless every
    * tree there has given its three already.
    */
-  async digSapling(hall: Hall, index: number, trees: number): Promise<boolean> {
+  async digSapling(hall: Hall, index: number, trees: number, others = 0): Promise<boolean> {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.groveReady || index < 0 || index >= REACH_CELLS) return false;
     try {
@@ -1227,7 +1228,7 @@ export class Game {
         const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
         // Past the border the string grows to take those cells too.
         if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
-        const dug = parseInt(chars[index], 36) || 0;
+        const dug = Math.max(others, parseInt(chars[index], 36) || 0);
         if (dug >= THIRDS * trees || dug >= (this.saplingsReady ? MAX_CUT : OLD_MAX_CUT)) return undefined;
         chars[index] = (dug + 1).toString(36);
         return chars.join('');
