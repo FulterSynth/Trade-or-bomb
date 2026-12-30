@@ -176,7 +176,7 @@ import { bedCount, bedsIn as homeBeds } from './beds';
 import { type CellChange, isDoomed, keyOfSite, planSites, siteChanges, type SiteKind, type SitePlan, woodOfLogs } from './sites';
 import { gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachIndex, reachMiddle, reachOf, reachWay, SALVAGE, SAPLINGS_MARK, UNBUILD, WAY_TO_REACH } from './gather';
 import { giftOf } from './stall';
-import { goodsFor, type Offer, owed, owing, type TownDeal } from './trade';
+import { crewOpen, goodsFor, type Offer, owed, owing, type TownDeal } from './trade';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import { doorCells, SITE_GROUND, SITE_THINGS, Stock, STORE_GROUND, THING_RADIUS } from './stock';
 import { NO_STORES, type StoreData, storeIds } from './stores';
@@ -707,6 +707,8 @@ interface Person {
   aim: '' | 'thresh' | 'stoke' | 'feed' | 'sow' | 'lure' | 'pay';
   /** The deal with another country a carrier is off for (see trade.ts), '' for none. */
   deal: string;
+  /** The deal they are one of those sent for (see crewWork), '' for none: kept between their trips there. */
+  sentFor: string;
   /** What the player wants done with an animal that they are seeing to (see animals.ts). */
   order: AnimalOrder | null;
   /** The wild animal they are after. */
@@ -3050,6 +3052,7 @@ export class Town {
     inside: boolean;
     work: boolean;
     chop: number;
+    deal: string;
     load: number;
     beast: number;
     more: number;
@@ -3066,6 +3069,7 @@ export class Town {
       inside: this.depth(p.x, p.y) > 0,
       work: WORKING.has(p.doing.kind),
       chop: p.doing.kind === 'chop' ? p.doing.cell : -1,
+      deal: p.deal,
       load: p.load,
       beast: p.beast,
       more: p.more,
@@ -4886,6 +4890,7 @@ export class Town {
   /** Takes on the job they are given (in the town hall). */
   private change(p: Person): void {
     p.job = p.want;
+    p.sentFor = '';
     p.loops = 0;
     p.worked = false;
     this.release(p);
@@ -4973,6 +4978,7 @@ export class Town {
       beast: 0,
       aim: '',
       deal: '',
+      sentFor: '',
       order: null,
       chase: null,
       more: 0,
@@ -5460,32 +5466,87 @@ export class Town {
   private tradeWork(p: Person): boolean {
     if (!this.owner || !this.deals.size) return false;
     for (const d of this.deals.values()) {
-      if (!d.way.stands.length || (this.dealSkip.get(d.id) ?? 0) > this.clock) continue;
-      let paying = 0;
-      let fetching = 0;
-      for (const q of this.people) {
-        if (q === p || q.deal !== d.id) continue;
-        if (q.aim === 'pay') paying += q.load ? q.more + 1 : 1;
-        else fetching += carryOf(q.beast);
-      }
-      if (owed(d) > fetching) {
-        if (this.goTrade(p, d)) return true;
-        continue;
-      }
-      if (owing(d) <= paying) continue;
-      const short = d.wn - ((d.p + paying) % d.wn);
-      if (this.stock.freeCount(d.wk) < short) continue;
-      const from = this.stock.freeNear(p.x, p.y, d.wk, (i) => this.skipping(i));
-      if (from < 0 || !this.claimFor(p, from, d.wk)) continue;
-      p.aim = 'pay';
-      p.deal = d.id;
-      if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
-      p.aim = '';
-      p.deal = '';
-      this.release(p);
-      this.skipCells.set(from, this.clock + SKIP_SECONDS);
+      if (d.crew) continue;
+      const due = this.dealDue(p, d);
+      if (due && this.dealWork(p, d, due)) return true;
     }
     return false;
+  }
+
+  /** What there is to do for a deal besides what others are off for: goods paid for to fetch, payment to bring, or nothing (''). */
+  private dealDue(p: Person, d: TownDeal): '' | 'fetch' | 'pay' {
+    if (!d.way.stands.length || (this.dealSkip.get(d.id) ?? 0) > this.clock) return '';
+    let paying = 0;
+    let fetching = 0;
+    for (const q of this.people) {
+      if (q === p || q.deal !== d.id) continue;
+      if (q.aim === 'pay') paying += q.load ? q.more + 1 : 1;
+      else fetching += carryOf(q.beast);
+    }
+    if (owed(d) > fetching) return 'fetch';
+    if (owing(d) <= paying) return '';
+    const short = d.wn - ((d.p + paying) % d.wn);
+    return this.stock.freeCount(d.wk) < short ? '' : 'pay';
+  }
+
+  /** Sets a carrier off to do it; false when they can not. */
+  private dealWork(p: Person, d: TownDeal, due: 'fetch' | 'pay'): boolean {
+    if (due === 'fetch') return this.goTrade(p, d);
+    const from = this.stock.freeNear(p.x, p.y, d.wk, (i) => this.skipping(i));
+    if (from < 0 || !this.claimFor(p, from, d.wk)) return false;
+    p.aim = 'pay';
+    p.deal = d.id;
+    if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
+    p.aim = '';
+    p.deal = '';
+    this.release(p);
+    this.skipCells.set(from, this.clock + SKIP_SECONDS);
+    return false;
+  }
+
+  /**
+   * A carrier is one of those the player sent for a deal: as many of them go
+   * as were chosen, each with the animal chosen (fetched first; on foot, theirs
+   * is taken back first), before anything else there is to carry. With none
+   * of that kind fit to go in the country any more, they go as they are.
+   */
+  private crewWork(p: Person): boolean {
+    if (!this.owner || !this.deals.size) return false;
+    const was = p.sentFor;
+    p.sentFor = '';
+    for (const d of this.deals.values()) {
+      if (!d.crew || (was && was !== d.id && this.deals.has(was) && this.dealDue(p, this.deals.get(was)!))) continue;
+      if (!crewOpen(d, this.people.filter((q) => q !== p && q.sentFor === d.id && q.job === TRANSPORT).length)) continue;
+      const due = this.dealDue(p, d);
+      if (!due) continue;
+      const { beast } = d.crew;
+      if (p.beast !== beast && (!beast || this.helpers(beast))) {
+        // The animal is out with somebody else: they will go, or this one once it is back.
+        if (beast && !this.penWith(p, beast)) continue;
+        p.sentFor = d.id;
+        if (p.beast && this.stable(p)) return true;
+        if (beast) {
+          if (this.fetchBeast(p, beast)) return true;
+          p.sentFor = '';
+          continue;
+        }
+      }
+      p.sentFor = d.id;
+      if (this.dealWork(p, d, due)) return true;
+      p.sentFor = '';
+    }
+    return false;
+  }
+
+  /** How many animals of a kind are fit to go with carriers, those out with them too. */
+  helpers(species: number): number {
+    let n = 0;
+    if (this.herdsOn)
+      for (const b of this.layout.buildings) {
+        if (b.kind !== 'farm' || isDoomed(b, this.doomedFn)) continue;
+        for (const { pen } of this.pensOf(b)) if (pen.species === species) n += helpersOf(pen);
+      }
+    return n;
   }
 
   /** How much more payment for a deal a carrier can take along, with what they have and others bring. */
@@ -6611,6 +6672,8 @@ export class Town {
         return;
       }
       case TRANSPORT: {
+        // Those sent to buy something go before all else (but for their rest).
+        if (p.loops < (8 + (p.id % 4)) * tireless(p.beast) && this.crewWork(p)) return;
         if (!p.beast && this.fetchBeast(p)) return;
         if (p.loops >= (8 + (p.id % 4)) * tireless(p.beast)) {
           p.loops = 0;
@@ -8427,15 +8490,15 @@ export class Town {
     return false;
   }
 
-  /** A carrier on foot off to the nearest pen with an animal to go with them; false when there is none. */
-  private fetchBeast(p: Person): boolean {
-    if (!this.herdsOn) return false;
+  /** The nearest pasture with an animal free to go with a carrier (of one kind, or any); null when there is none. */
+  private penWith(p: Person, species = 0): Pasture | null {
+    if (!this.herdsOn) return null;
     let best: Pasture | null = null;
     let bestD = Infinity;
     for (const b of this.layout.buildings) {
       if (b.kind !== 'farm' || isDoomed(b, this.doomedFn)) continue;
       for (const { key, pasture, pen } of this.pensOf(b)) {
-        if (!SPECIES[pen.species].carry || this.skipping(SKIP_PEN + key)) continue;
+        if (!SPECIES[pen.species].carry || (species && pen.species !== species) || this.skipping(SKIP_PEN + key)) continue;
         const going = this.people.filter((q) => q !== p && q.doing.kind === 'walk' && q.doing.then.kind === 'mount' && q.doing.then.pen === key).length;
         if (helpersOf(pen) <= this.penOut(key) + going) continue;
         const [x, y] = pasture.gate ? gatePoint(pasture) : frontOf(b);
@@ -8446,6 +8509,12 @@ export class Town {
         }
       }
     }
+    return best;
+  }
+
+  /** A carrier on foot off to a pen for an animal to go with them; false when there is none. */
+  private fetchBeast(p: Person, species = 0): boolean {
+    const best = this.penWith(p, species);
     if (!best) return false;
     if (this.toPasture(p, best, { kind: 'mount', pen: best.key })) return true;
     this.skipCells.set(SKIP_PEN + best.key, this.clock + SKIP_SECONDS);
