@@ -5,7 +5,7 @@ import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { type GatherGrid, reachAt, REACH_CELLS, UNBUILD } from './gather';
 import { amountOf, ANY_STONE, COAL, IRON_ORE, isStone, isWood, LOG, POTATO, SEED, STONE, STORE_STACK, WOOD, WOODS } from './items';
 import { type Looks, materialOfItem } from './looks';
-import { FAMINE, foodLacks } from './market';
+import { foodLacks, FULL_CREW } from './market';
 import { bedsFor, type Estate, larderOf, type Leaders, pilesUp } from './orders';
 import { needsOven, ovensIn, placeForOven } from './ovens';
 import { markedPasture } from './pasture';
@@ -32,7 +32,7 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 //   3. what all that is built of: trees and boulders marked to gather, a
 //      sawmill with its work zone;
 //   4. once everyone is fed and housed, other kinds of food, room for more
-//      children, and roads.
+//      children, more workplaces for those without work, and roads.
 //
 // Only a little is under way at a time, so that what comes first is not kept
 // waiting for logs and hands by the rest. They only mark things, as the
@@ -40,8 +40,8 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 // What they put up off the plan, or did before there was one, they move, one
 // thing at a time while all is well: it is pulled down, and goes up again in
 // its place. Nothing of the player's is pulled down or given away, and once the player
-// takes something off the map the steward leaves the map alone for a while
-// (see `paused`), but in a famine.
+// takes something off the map the steward leaves that very place alone for a
+// while (see spare.ts), and goes on with the rest.
 //
 // They build to a plan (see streets.ts): straight streets round the town hall
 // and blocks of four lots between them. A block is for one thing: homes, or
@@ -124,8 +124,12 @@ export interface City {
   under: (i: number) => number;
   /** Wild animals within reach: their kind, and how many. */
   wilds: () => readonly (readonly [species: number, n: number])[];
-  /** Whether the player took something off the map lately. */
-  paused: boolean;
+  /** Whether the player took something off a cell of the hall's reach lately (see spare.ts): it is left alone. */
+  spared: (g: number) => boolean;
+  /** How many grown-ups there is no work for but, now and then, some chore. */
+  jobless: number;
+  /** How many are to grow up yet, and look for work then. */
+  children: number;
 }
 
 /** How full a warehouse a workplace is tied to may be, and how full it is when the steward unties it. */
@@ -185,6 +189,11 @@ const SOWN_FOR = 1.85;
 export const comingTo = (people: number, room: number): number => Math.max(0, Math.ceil(room * TO_FEED) - people);
 /** How many people a city has before it digs a mine, and the most surveys the steward has done to find coal. */
 const MINE_FROM = 40;
+/** From how many people on more workplaces go up for those without work, how many of all of them (as a share) that takes, from how many on (with those still to grow up) no more homes go up, and the most buildings of a kind there are to be for that. */
+const JOBS_FROM = 24;
+const JOBLESS = 0.15;
+const JOBLESS_MOST = 0.25;
+const MOST_ALIKE = 4;
 const MOST_SURVEYS = 4;
 /** How many people a city has before it trades with others. */
 const TRADE_FROM = 40;
@@ -211,8 +220,7 @@ const inside = (i: number): boolean => {
 
 /** What the steward has marked in the city now. */
 export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
-  const famine = c.hungry > 0 && c.fed < FAMINE;
-  if (!e.people || (c.paused && !famine)) return [];
+  if (!e.people) return [];
   const out: CityOrder[] = [];
   const grid: ZoneGrid = e.zones.slice();
   const ground = new Ground(grid, e, l, c);
@@ -302,7 +310,8 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   };
   // Children come with homes, so no more of those than the beds and ovens there are will feed.
   const later = foodLacks({ ...larderOf(e), people: Math.max(e.people, c.room * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
-  const feeds = c.fed >= FED && ((!later.beds && !later.ovens) || (c.fed >= PLENTY && c.room < FIRST_HOMES));
+  // Nor more than find work.
+  const feeds = c.fed >= FED && c.jobless + c.children <= Math.max(FULL_CREW, c.people * JOBLESS_MOST) && ((!later.beds && !later.ovens) || (c.fed >= PLENTY && c.room < FIRST_HOMES));
   if (homeless > 0 && (feeds || (!c.room && c.fed >= FED))) homes(Math.min(MOST_HOMES, Math.ceil(homeless / (SIZE * SIZE))));
 
   // Somewhere to keep things.
@@ -329,6 +338,15 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   if (kitchen && !works && homeless <= 0 && c.fed >= FED) {
     const other = (!piers.length && c.can.port && build('port')) || (!farms.length && build('farm')) || pasture();
     if (!other && (c.people < c.room || !feeds || !homes(1))) road();
+  }
+
+  // Work for those who have none: more places where there is something to do every day (logs for the ovens, fish, stone and coal), wherever there are fewest.
+  if (kitchen && !works && !c.hungry && c.fed >= FED && c.people >= JOBS_FROM && c.jobless >= Math.max(FULL_CREW, c.people * JOBLESS)) {
+    const more: [Building[], () => boolean][] = [[saws, () => build('sawmill')]];
+    if (c.can.port && piers.length) more.push([piers, () => build('port')]);
+    if (c.can.mines && all('mine').length) more.push([all('mine'), () => build('mine')]);
+    // (One more only where those there are have work every day, and a full crew for it.)
+    more.filter(([there]) => there.length < MOST_ALIKE && there.every((b) => e.fishers(b) >= FULL_CREW)).sort((a, b) => a[0].length - b[0].length).some(([, put]) => put());
   }
 
   // Stone and coal from under the ground, once there is plenty to eat and people to spare.
@@ -515,7 +533,7 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     const open: [g: number, far: number][] = [];
     for (let g = 0; g < REACH_CELLS; g++) {
       if (c.marks?.[g] === kind) left -= Math.max(0, there(g));
-      if (c.marks?.[g] || !c.reach(g) || (g < ZONE_CELLS && (grid[g] !== 0 || e.ties?.has(g))) || there(g) <= 0) continue;
+      if (c.marks?.[g] || !c.reach(g) || c.spared(g) || (g < ZONE_CELLS && (grid[g] !== 0 || e.ties?.has(g))) || there(g) <= 0) continue;
       const [dc, dr] = reachAt(g);
       if (Math.max(Math.abs(dc), Math.abs(dr)) > HALF) open.push([g, Math.hypot(dc, dr)]);
     }
@@ -599,7 +617,7 @@ class Ground {
     /** Cells of buildings about to go: their neighbours need no way round them. */
     private readonly leaving: ReadonlySet<number> = new Set(),
   ) {
-    this.clear = Int8Array.from({ length: ZONE_CELLS }, (_, i) => (c.reach(i) && inside(i) ? l.clear(i) : -1));
+    this.clear = Int8Array.from({ length: ZONE_CELLS }, (_, i) => (c.reach(i) && inside(i) && !c.spared(i) ? l.clear(i) : -1));
     for (const [middle, done] of c.surveys ?? []) {
       if (!done) continue;
       const [x, y] = cellAt(middle);
@@ -886,7 +904,7 @@ class Ground {
     const todo = new Set([from]);
     cost[from] = 0;
     const rocky = (i: number) => this.clear[i] < 0 && isStreet(i) && c.reach(i) && c.rocks(i) > 0;
-    const passes = (i: number) => inside(i) && (grid[i] === ROAD || i === c.door || i === from || (grid[i] === 0 && (this.clear[i] >= 0 || rocky(i)) && !this.e.ties?.has(i)));
+    const passes = (i: number) => inside(i) && (grid[i] === ROAD || i === c.door || i === from || (grid[i] === 0 && !c.spared(i) && (this.clear[i] >= 0 || rocky(i)) && !this.e.ties?.has(i)));
     if (!passes(from) || (grid[from] !== 0 && grid[from] !== ROAD)) return null;
     while (todo.size) {
       let at = -1;

@@ -36,7 +36,7 @@ function city(more: (z: ZoneGrid, stores: Uint8Array) => void, own: readonly str
   const l: Leaders = { led: () => true, plan: (a) => plans.get(a), day: 0, tasks: new Map(), clear: () => 0, doors: new Set(), planned: true };
   return cityOrders(e, l, {
     fed: 5, hungry: 0, people: 4, room: 4, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => Math.max(...reachAt(g).map(Math.abs)) > 1 && g < REACH_CELLS, water: () => false, trees: () => 0, rocks: () => 0, wild: () => 0,
-    marks: null, stores, stored: 0, held: () => 0, binds: null, owns: (what, i) => own.includes(`${what}/${i}`), looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], surveys: null, trade: null, under: () => 4, paused: false, ...over,
+    marks: null, stores, stored: 0, held: () => 0, binds: null, owns: (what, i) => own.includes(`${what}/${i}`), looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], surveys: null, trade: null, under: () => 4, spared: () => false, jobless: 0, children: 0, ...over,
   });
 }
 /** A city with nothing else to do at the moment has this many homes too many. */

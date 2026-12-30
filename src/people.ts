@@ -101,7 +101,8 @@ import { type City, cityOrders, comingTo } from './mayor';
 import { type Estate, lacksOf, type Leaders, type Order, ordersOf } from './orders';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
 import { DeedBook, type DeedTexts, postedOf } from './deeds';
-import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, sparedOn, type Tally } from './plans';
+import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
+import { cellSpared, type SparedCells } from './spare';
 import { isWood, COAL, WOOD, accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
 import { copyGrove, cutTree, decodeGrove, DIG_SAPLING, encodeGrove, GROW_TREE, type Grove, logOf, MAX_CUT, noGrove, OLD_MAX_CUT, PLANT_TREE, saplingOf, saplingsLeft, stageOf } from './grove';
 import {
@@ -787,7 +788,7 @@ export interface TownData {
   /** The country's animals (see animals.ts): what its player chose for each pen, and what the pens hold as stored; undefined where the server keeps none (nobody herds then). */
   herds?: { plans: ReadonlyMap<number, PenPlan>; /** Which pasture of its farm a cell is of. */ parts?: PastureParts; state: Herds | null } | null;
   /** How much its working buildings are to make at most, and what they made as stored (see plans.ts); undefined where the server keeps none (nothing is counted then). */
-  plans?: { plans: ReadonlyMap<number, Plan>; made: Tally | null; /** What the people of each job do first (see priorities.ts). */ first?: First; /** The day the player took something off the map, if they did (see mayor.ts). */ spared?: number; /** What its leaders did, as stored (see deeds.ts). */ deeds?: DeedTexts } | null;
+  plans?: { plans: ReadonlyMap<number, Plan>; made: Tally | null; /** What the people of each job do first (see priorities.ts). */ first?: First; /** Where the player took something off the map lately (see spare.ts). */ spared?: SparedCells; /** What its leaders did, as stored (see deeds.ts). */ deeds?: DeedTexts } | null;
   /** Whether its bosses and steward may have ovens and beds marked (see orders.ts): once the server keeps all that takes. */
   orders?: boolean;
   /** What its steward may have marked in the city itself, by what the server keeps (see mayor.ts); left out: nothing. */
@@ -4574,6 +4575,7 @@ export class Town {
       sow: this.potatoesKept(),
       shops,
       resting: this.resting,
+      ample: steward && this.crew ? this.crew.spare / Math.max(1, this.census().adults) : 0,
     });
     this.goals.clear();
     for (const s of shops) {
@@ -4621,7 +4623,7 @@ export class Town {
       plan: (anchor) => this.data.plans?.plans.get(anchor),
       day: this.day,
       tasks: this.market!.tasks,
-      clear: (i) => (this.flat[i] !== 1 || this.rocksAt(i) || this.grove.wood[i] || this.marks?.[i] ? -1 : this.treesAt(i)),
+      clear: (i) => (this.flat[i] !== 1 || (!!this.chores && cellSpared(this.data.plans?.spared, i, this.day)) || this.rocksAt(i) || this.grove.wood[i] || this.marks?.[i] ? -1 : this.treesAt(i)),
       doors: new Set(doorCells(this.layout, this.ground.door.cell)),
       planned: !!this.chores && !!this.data.city,
     };
@@ -4651,7 +4653,7 @@ export class Town {
 
   /** The food the city's steward gives a country where `hungry` people starve, null for none (see stall.ts); told of in the log once it is given. */
   giftFor(hungry: number): { kind: number; n: number } | null {
-    if (!this.owner || !this.caught || !this.chores || !this.market || !this.data.city || !this.carriers || sparedOn(this.citySpared, this.day) || this.people.some((p) => p.fed < this.nowSec)) return null;
+    if (!this.owner || !this.caught || !this.chores || !this.market || !this.data.city || !this.carriers || this.people.some((p) => p.fed < this.nowSec)) return null;
     const have = this.stock.own();
     // What is promised already is not to spare.
     for (const d of this.deals.values()) have[d.wk] = Math.max(0, have[d.wk] - owing(d));
@@ -4699,14 +4701,10 @@ export class Town {
         const kinds = new Set(this.herdsNear().map(({ herd }) => herd.species));
         return [...kinds].map((species) => [species, this.wildLeftOf(species)] as const);
       },
-      paused: sparedOn(this.citySpared, this.day),
+      spared: (g) => cellSpared(this.data.plans?.spared, g, this.day),
+      jobless: this.crew?.unplaced ?? 0,
+      children: this.people.length - this.census().adults,
     };
-  }
-
-  /** When the player took something off the map, as a plan has it. */
-  private get citySpared(): Plan | undefined {
-    const spared = this.data.plans?.spared;
-    return spared === undefined ? undefined : { week: false, max: new Map(), spared };
   }
 
   /** Whether a cell is open water of the country. */
@@ -4774,6 +4772,7 @@ export class Town {
         ...(this.burns(b) ? { fuel: bakingOvens(this.ovens(b)).reduce((n, o) => n + this.fuelLeft(b, o), 0) } : {}),
         slots: needsOven(b.kind) ? ovens * BAKERS_AN_OVEN : MAX_SLOTS,
         chores,
+        beds: b.kind === 'farm' ? this.fields.get(b.anchor)?.length : 0,
         ripe: (kind) => ripe === null || ripe.has(kind),
         tends: tends || (b.kind === 'farm' && !!this.fields.get(b.anchor)?.some((i) => this.plantable(i))),
       });

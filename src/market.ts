@@ -96,6 +96,8 @@ export interface Shop {
   ripe?: (kind: number) => boolean;
   /** Whether its workers have something to go on with that nobody is taken on for (saplings to plant). */
   tends?: boolean;
+  /** The beds of a farm. */
+  beds?: number;
   /** The fuel in its ovens, in seconds of baking (left out: it burns none). */
   fuel?: number;
 }
@@ -119,6 +121,8 @@ export interface MarketInput {
   shops: readonly Shop[];
   /** Which stocks are full, kept from one time to the next (left out: every stock is filled up at once). */
   resting?: Resting;
+  /** The part (0–1) of the people the steward has no need of (see Crew.spare): the more of them, the more is kept in store. */
+  ample?: number;
 }
 
 /** Kinds of things (food: FOOD) there was enough of, and no more is made until half of what is kept is gone. */
@@ -133,6 +137,8 @@ export interface Task {
   total: number;
   /** People it takes to make them in time (0: nothing to do, or nothing to make it of). */
   hands: number;
+  /** People there is a place for: the steward has as many work there when others have no work (see crewOf). */
+  crew?: number;
   /** The kind of thing it stands for want of (0: none), and whether its oven or millstones are missing. */
   lacks: number;
   unbuilt: boolean;
@@ -173,6 +179,8 @@ const FOOD_KEPT = 1;
 const RAW_KEPT = 0.5;
 /** The same of what grows on beds: as long as it takes to ripen. */
 const GROWN_KEPT = GROW_SECONDS / DAY;
+/** How many times more logs, stones and coal are kept where nobody has any other work. (Not food: with more of that in store a city outgrows its beds and ovens before anybody notices.) */
+const THINGS_AMPLE = 2;
 /** The part of a stock at which more of it is made. */
 const REFILL = 0.5;
 /** Logs kept for whatever is built next, and stones, where there is a mine to dig them: at least so many, and more in a big country (see builtWith). */
@@ -248,6 +256,8 @@ export function marketOf(m: MarketInput): Market {
 
   // Food: meals to the end of the day and for a day after, of any kind.
   const daily = m.people * m.meals;
+  const ample = m.ample ?? 0;
+  const plenty = 1 + THINGS_AMPLE * ample;
   const eaten = daily * m.rest + m.hungry;
   const wanted = Math.ceil(eaten + daily * FOOD_KEPT);
   const ready = FOODS.reduce((n, dish) => n + have(dish), 0);
@@ -330,7 +340,7 @@ export function marketOf(m: MarketInput): Market {
   const any = m.sites.reduce((n, [k, c]) => n + (k === WOOD ? c : 0), 0) + logsBurnt;
   const saws = makersOfWood(m.shops);
   const spare = WOODS.reduce((n, wood, k) => n + Math.max(0, have(wood) - own[k]), 0);
-  const keep = saws ? builtWith(LOGS_KEPT, m.people) : 0;
+  const keep = saws ? Math.ceil(builtWith(LOGS_KEPT, m.people) * plenty) : 0;
   const built = m.sites.reduce((n, [k, c]) => n + (k === WOOD || isWood(k) ? c : 0), 0);
   const logs = settle(WOOD, [{ who: 'build', n: built }, ...burnt[WOOD], { who: 'trade', n: WOODS.reduce((n, wood) => n + trade(wood), 0) }, { who: 'store', n: keep }], WOODS.reduce((n, wood) => n + have(wood), 0));
   const rest = Math.max(0, any + (logs.left ? keep : 0) - spare);
@@ -349,7 +359,7 @@ export function marketOf(m: MarketInput): Market {
     const ownStone = STONES.map((rock) => m.sites.reduce((n, [k, c]) => n + (k === rock ? c : 0), 0) + trade(rock));
     const anyStone = m.sites.reduce((n, [k, c]) => n + (k === ANY_STONE ? c : 0), 0);
     const spareStone = STONES.reduce((n, rock, k) => n + Math.max(0, have(rock) - ownStone[k]), 0);
-    const keepStone = builtWith(STONES_KEPT, m.people);
+    const keepStone = Math.ceil(builtWith(STONES_KEPT, m.people) * plenty);
     const stones = settle(
       ANY_STONE,
       [{ who: 'build', n: m.sites.reduce((n, [k, c]) => n + (k === ANY_STONE || isStone(k) ? c : 0), 0) }, { who: 'trade', n: STONES.reduce((n, rock) => n + trade(rock), 0) }, { who: 'store', n: keepStone }],
@@ -365,7 +375,7 @@ export function marketOf(m: MarketInput): Market {
     });
     for (const ore of [COAL, IRON_ORE]) {
       if (!makers(ore).length && !have(ore) && !trade(ore)) continue;
-      const good = settle(ore, [...(ore === COAL ? burnt[COAL] : []), { who: 'trade', n: trade(ore) }, { who: 'store', n: ORE_KEPT }]);
+      const good = settle(ore, [...(ore === COAL ? burnt[COAL] : []), { who: 'trade', n: trade(ore) }, { who: 'store', n: Math.ceil(ORE_KEPT * plenty) }]);
       give(ore, good.left);
     }
   }
@@ -402,6 +412,7 @@ export function marketOf(m: MarketInput): Market {
     task.urgent = !asked.length ? 2 : s.kind === 'sawmill' || s.kind === 'mine' ? (asked.some(({ kind }) => burns(kind)) ? 1 : 2) : s.kind === 'farm' && !daily ? 1 : 0;
     task.stocked = Math.min(1, ...asked.map(({ good }) => good.have / Math.max(1, good.need)));
     task.hands = Math.min(s.slots, Math.max(Math.ceil(work / Math.max(1, m.work)), could || s.chores ? 1 : 0));
+    task.crew = Math.min(s.slots * SHIFTS, Math.max(FULL_CREW, Math.ceil((s.beds ?? 0) / BEDS_EACH)));
     // Led, they do what is asked for; left to themselves, whatever they can.
     const free = !s.led && s.slots > 0 && s.makes.some((kind) => s.allows(kind) > 0 && (rawOf(kind).length ? rawOf(kind).some((k) => have(k) > 0) : s.ripe?.(kind) !== false));
     task.busy = task.hands > 0 || !!s.tends || free;
@@ -526,6 +537,14 @@ export const KEEP_HIRED = 600;
 const RANK: Record<WorkKind, number> = { bakery: 0, mill: 1, farm: 2, port: 3, sawmill: 4, mine: 5 };
 export const byRank = (a: { kind: WorkKind; anchor: number }, b: { kind: WorkKind; anchor: number }) => RANK[a.kind] - RANK[b.kind] || a.anchor - b.anchor;
 
+/** So many work in a building when the steward has people to spare, and at most so many for each oven or pair of millstones there (they work in turns), or one for so many beds of a big farm; and how long (seconds) a crew stays after its building last had work. */
+export const FULL_CREW = 12;
+const SHIFTS = 3;
+const BEDS_EACH = 4;
+const CREW_STAYS = DAY;
+/** When a building last had work, kept among those with nothing to do (`Idle`): under this less its cell. */
+const WORKED = -10000;
+
 /** People taken on for each building led (and for each of the steward's chores): how many, and since when some of them are not needed (null: all are). */
 export type Hired = Map<number, { n: number; since: number | null }>;
 
@@ -541,10 +560,14 @@ export const GATHER = -3;
 /** Since when there are more carriers and builders than there is work for, kept there too. */
 const IDLE_CARRY = -6;
 const IDLE_BUILD = -7;
+/** Those taken on for the chores beyond what these need, while nobody else has any work for them. */
+const MORE_CARRY = -8;
+const MORE_BUILD = -9;
+const MORE_GATHER = -10;
 /** Since when there is a famine, kept among those with nothing to do (`Idle`). */
 const HUNGER = -5;
 /** How much there is of what each building makes (see Task.stocked), as it was last counted, kept there too: under this less its cell. */
-const STOCKED = -10;
+const STOCKED = -20;
 const STOCK_STEP = 0.25;
 /** The buildings the steward put a boss in, kept there too: under this less its cell. */
 const APPOINTED = -5000;
@@ -558,10 +581,15 @@ export interface Chores {
   gather: number;
   /** So much lies about that somebody has to carry before anything more is made. */
   heaped: boolean;
+  /** How many there is something to do for at all: that many do it when they have no other work, and it is done sooner. */
+  most?: { carry: number; build: number; gather: number };
 }
 
 /** Things a carrier is taken on for, and how many of them lying about are too many. */
 const CARRIED = 18;
+/** The same while there are people to spare, and how many of those build at one site. */
+const CARRIED_LEAST = 4;
+const BUILDERS_MOST = 6;
 
 /**
  * What a city needs besides its working buildings: `loose` things lying about
@@ -571,7 +599,7 @@ const CARRIED = 18;
  */
 export function choresOf(adults: number, loose: number, fetch: boolean, sites: number, marks: number, short = false): Chores {
   const most = (share: number, n: number) => Math.min(Math.max(1, Math.ceil(adults * share)), n);
-  return { carry: most(0.3, Math.max(Math.ceil(loose / CARRIED), fetch ? 1 : 0)), build: most(0.35, sites * 2), gather: most(short ? 0.5 : 0.25, Math.ceil(marks / 2)), heaped: loose >= CARRIED };
+  return { carry: most(0.3, Math.max(Math.ceil(loose / CARRIED), fetch ? 1 : 0)), build: most(0.35, sites * 2), gather: most(short ? 0.5 : 0.25, Math.ceil(marks / 2)), heaped: loose >= CARRIED, most: { carry: Math.ceil(loose / CARRIED_LEAST), build: sites * BUILDERS_MOST, gather: marks } };
 }
 
 /** Whether building sites are short of logs or stones there are too few of, by what they lack (`sites`) and what there is (`have`). */
@@ -598,6 +626,10 @@ export interface Crew {
   /** Whether there is a famine, and how many the steward took from other work to see to the food. */
   famine: boolean;
   moved: number;
+  /** How many people the steward has no need of: they work all the same as long as there is a place for them (see Task.crew). */
+  spare: number;
+  /** Those of them with no place in any building: with no work, or helping out at the chores. */
+  unplaced: number;
 }
 
 /** Workers with no building of their own, among those lent (`Crew.lent`). */
@@ -801,6 +833,40 @@ export function crewOf(
       got.set(p.anchor, 1);
     }
   }
+  // Nobody is to be without work who could have some: those left fill up the crews of the buildings that have work day after day, and what else there is to do goes the quicker for them.
+  const extra = free;
+  let unplaced = extra;
+  if (chores) {
+    // (Those that feed the city count as at work from when they are first seen: it eats every day.)
+    for (const p of posts) if (needed(p.anchor) > 0 || tasks?.get(p.anchor)?.busy || (RANK[p.kind] < RANK.sawmill && !idle.has(WORKED - p.anchor))) idle.set(WORKED - p.anchor, t);
+    const open = ranked.filter((p) => t - (idle.get(WORKED - p.anchor) ?? -Infinity) < CREW_STAYS);
+    const { carry: c = 0, build: b = 0, gather: g = 0 } = chores.most ?? {};
+    ask(MORE_CARRY, Math.max(0, c - carry));
+    ask(MORE_BUILD, Math.max(0, b - build));
+    ask(MORE_GATHER, Math.max(0, g - (got.get(GATHER) ?? 0) - spare));
+    const left = new Map([MORE_CARRY, MORE_BUILD, MORE_GATHER].map((key) => [key, hired.get(key)!.n]));
+    for (let some = true; some && free > 0; ) {
+      some = false;
+      for (const { anchor } of open) {
+        if (free <= 0 || wants.get(anchor)! >= (tasks?.get(anchor)?.crew ?? 0)) continue;
+        free--;
+        work++;
+        wants.set(anchor, wants.get(anchor)! + 1);
+        got.set(anchor, (got.get(anchor) ?? 0) + 1);
+        unplaced--;
+        some = true;
+      }
+      for (const [key, n] of left) {
+        if (free <= 0 || n <= 0) continue;
+        free--;
+        left.set(key, n - 1);
+        if (key === MORE_CARRY) carry++;
+        else if (key === MORE_BUILD) build++;
+        else work++;
+        some = true;
+      }
+    }
+  }
   const missing = new Map(ranked.map(({ anchor }) => [anchor, hired.get(anchor)!.n - (got.get(anchor) ?? 0)] as const).filter(([, n]) => n > 0));
   const bosses = new Set(ranked.filter((p) => p.boss && wants.get(p.anchor)! > 0).map((p) => p.anchor));
   const appointed = new Set<number>();
@@ -815,5 +881,5 @@ export function crewOf(
     bosses.add(p.anchor);
   }
   const led = chores ? new Set(ranked.map((p) => p.anchor)) : bosses;
-  return { jobs: [free, carry, build, work, jobs[4], jobs[5]], wants, bosses, appointed, led, hired: got, missing, lent, famine, moved };
+  return { jobs: [free, carry, build, work, jobs[4], jobs[5]], wants, bosses, appointed, led, hired: got, missing, lent, famine, moved, spare: chores ? extra : 0, unplaced: chores ? unplaced : 0 };
 }
