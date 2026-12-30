@@ -31,7 +31,7 @@ function city(more: (z: ZoneGrid, stores: Uint8Array) => void, own: readonly str
   const have: number[] = [];
   have[BREAD] = 1000;
   have[WHEAT] = 1000;
-  const e: Estate = { zones, layout: layoutOf(zones), ties: null, ovens: new Map([[at(4, 4), 'p7000'], [at(9, 4), 'p7000']]), doomed: null, crops: noCrops(), people: 4, nights: true, have, sow: 0, fishers: () => 9, pen: () => null, eats: () => 0 };
+  const e: Estate = { zones, layout: layoutOf(zones), ties: null, ovens: new Map([[at(4, 4), 'p7000'], [at(9, 4), 'p7000']]), doomed: null, crops: noCrops(), people: 4, nights: true, have, sow: 0, fishers: () => 9, pens: () => [] };
   const l: Leaders = { led: () => true, plan: (a) => plans.get(a), day: 0, tasks: new Map(), clear: () => 0, doors: new Set(), planned: true };
   return cityOrders(e, l, {
     fed: 5, hungry: 0, people: 4, room: 4, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => Math.max(...reachAt(g).map(Math.abs)) > 1 && g < REACH_CELLS, water: () => false, trees: () => 0, rocks: () => 0, wild: () => 0,
