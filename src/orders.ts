@@ -12,6 +12,7 @@ import { HALL_SIZE, TERRITORY_R2 } from './config';
 import { cellAt } from './routes';
 import { isDoomed } from './sites';
 import { fuelOf } from './fuel';
+import { BLOCK_CELLS, blockOf, isLot } from './streets';
 import { BAKE_BREAD, GRIND_WHEAT } from './work';
 import { type Building, FEEDER_PLAN, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_TO_SOW, farmOf, type FieldTies, gapTo, isField, type Layout, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
@@ -144,6 +145,8 @@ export interface Leaders {
   clear: (i: number) => number;
   /** Cells to keep free: those in front of doors. */
   doors: ReadonlySet<number>;
+  /** Whether beds are laid to the plan of a city its steward builds (see streets.ts). */
+  planned?: boolean;
 }
 
 /** What the leaders of a country order now. */
@@ -235,7 +238,7 @@ function feederFor(e: Estate, b: Building): { i: number; k: number } | null {
   return { i: best.i, k: best.k };
 }
 
-/** Up to `n` cells for more beds of a farm: near it, side by side with those it has, on good open land. */
+/** Up to `n` cells for more beds of a farm: near it, side by side with those it has, on good open land; in a city built to a plan, whole blocks of them, row by row. */
 export function bedsFor(e: Estate, l: Leaders, b: Building, beds: readonly number[], n: number): number[] {
   const works = e.layout.buildings.filter((x) => x.kind !== 'home');
   const open = new Map<number, number>();
@@ -252,6 +255,20 @@ export function bedsFor(e: Estate, l: Leaders, b: Building, beds: readonly numbe
   }
   const mine = new Set(beds);
   const out: number[] = [];
+  // (Off the plan, as where the player built it, a farm has its beds close round it.)
+  if (l.planned && isLot(b.cells)) {
+    // The farm's own block stays its yard, and blocks with anything else but beds are left to that.
+    const field: { cost: number; cells: number[] }[] = [];
+    for (const [block, cells] of BLOCK_CELLS) {
+      if (block === blockOf(b.anchor) || cells.some((i) => e.zones[i] !== 0 && !isField(e.zones[i]))) continue;
+      const free = cells.filter((i) => open.has(i));
+      if (!free.length) continue;
+      const begun = cells.some((i) => mine.has(i));
+      field.push({ cost: free.reduce((sum, i) => sum + open.get(i)!, 0) / free.length + (cells.length - free.length) / 2 - (begun ? 100 : 0), cells: free });
+    }
+    for (const { cells } of field.sort((x, y) => x.cost - y.cost || x.cells[0] - y.cells[0])) out.push(...cells.slice(0, n - out.length));
+    if (out.length) return out;
+  }
   const [cx, cy] = [b.dc + (b.w - 1) / 2, b.dr + (b.h - 1) / 2];
   while (out.length < n && open.size) {
     let best = -1;

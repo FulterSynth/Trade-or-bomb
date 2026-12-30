@@ -1822,6 +1822,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       tasks: shopTasks!,
       clear: (i) => (!away.flat(i) || rocks(i) || planted(i) || gather?.[i] ? -1 : trees(i)),
       doors: new Set(doorCells(layout, away.door)),
+      planned: steward && !!away.city,
     };
     const orders = ordersOf(estate, leaders);
     if (steward && away.city && gather && now >= cityNextAt) {

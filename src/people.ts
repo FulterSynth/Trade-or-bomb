@@ -4603,6 +4603,7 @@ export class Town {
       tasks: this.market!.tasks,
       clear: (i) => (this.flat[i] !== 1 || this.rocksAt(i) || this.grove.wood[i] || this.marks?.[i] ? -1 : this.treesAt(i)),
       doors: new Set(doorCells(this.layout, this.ground.door.cell)),
+      planned: !!this.chores && !!this.data.city,
     };
     const city = this.chores && this.data.city && this.cityNow(this.data.city);
     if (city) estate = { ...estate, coming: comingTo(estate.people, city.room) };
