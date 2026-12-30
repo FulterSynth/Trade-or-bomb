@@ -1,4 +1,4 @@
-import { BAKERY, BOUND, HOME, MILL, STORE } from './deeds';
+import { BAKERY, BARRACKS, BOUND, COMMANDER, HOME, MILL, STORE } from './deeds';
 import { isMeatAnimal, PAIR, type PenPlan } from './animals';
 import { HALL_SIZE, TERRITORY_R2 } from './config';
 import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
@@ -52,7 +52,7 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 // its own ground. Worked out alike while it is watched (people.ts) and for
 // the time nobody was there (offline.ts).
 
-export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'mine' | 'survey' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
+export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'mine' | 'survey' | 'barracks' | 'commander' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
 
 /** One thing the steward has marked in the city: cells of its zones that change (all of them, or none), with what else goes with it. */
 export interface CityOrder {
@@ -71,6 +71,8 @@ export interface CityOrder {
   store?: number;
   /** The cell in the middle of the ground to be surveyed (see underground.ts). */
   survey?: number;
+  /** The barracks that get a commander (see army.ts). */
+  commander?: number;
   /** The home to get one more storey. */
   storey?: number;
   /** The animals a farm is to keep. */
@@ -109,8 +111,8 @@ export interface City {
   /** Whether something is the steward's own work (see DeedBook.owns). */
   owns: (what: number, i: number) => boolean;
   looks: Looks | null | undefined;
-  /** Whether the server keeps piers, storeys, animals, and mines. */
-  can: { port: boolean; storeys: boolean; herds: boolean; mines?: boolean };
+  /** Whether the server keeps piers, storeys, animals, mines, and barracks with their commanders. */
+  can: { port: boolean; storeys: boolean; herds: boolean; mines?: boolean; army?: boolean };
   /** The country's surveys, and what lies under a cell of its zones: they may ask only where a survey told of it. */
   surveys: Surveys | null | undefined;
   under: (i: number) => number;
@@ -178,6 +180,8 @@ export const comingTo = (people: number, room: number): number => Math.max(0, Ma
 /** How many people a city has before it digs a mine, and the most surveys the steward has done to find coal. */
 const MINE_FROM = 40;
 const MOST_SURVEYS = 4;
+/** How many people a city has before it gets barracks. */
+const ARMY_FROM = 50;
 /** The middles of the squares surveyed: one on each side of the town hall, cells from it. */
 const SURVEY_AT = 7;
 /** How many cells nearer a place for a mine counts for each of its cells with coal, or with iron ore, under it. */
@@ -321,6 +325,14 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
 
   // Stone and coal from under the ground, once there is plenty to eat and people to spare.
   if (c.can.mines && kitchen && !works && homeless <= 0 && !c.hungry && c.fed >= FED && c.people >= MINE_FROM && !all('mine').length) mine();
+
+  // Somebody to drive thieves off: barracks with a commander, who takes on soldiers only while anybody steals (see musterOf in army.ts).
+  if (c.can.army) {
+    if (kitchen && !works && homeless <= 0 && !c.hungry && c.fed >= FED && c.people >= ARMY_FROM && !all('barracks').length) build('barracks');
+    // (Once: whom the player dismisses stays dismissed.)
+    const b = built('barracks').find((x) => c.owns(BARRACKS, x.anchor) && !c.owns(COMMANDER, x.anchor) && !l.plan(x.anchor));
+    if (b) out.push({ kind: 'city', what: 'commander', edits: [], commander: b.anchor });
+  }
 
   // What the steward put up askew goes, one thing at a time, while everybody is fed and nothing else is under way.
   if (kitchen && !works && out.every((o) => o.what === 'road') && !c.hungry && c.fed >= 1 && !grid.includes(RESIDENTIAL) && standing.length === e.layout.buildings.length) tidy();

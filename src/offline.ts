@@ -120,7 +120,7 @@ import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, F
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
 import { DeedBook, PEOPLE_EVERY_AWAY, postedOf } from './deeds';
-import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, sparedOn, type Tally } from './plans';
+import { allowed, copyTally, countMade, dayAt, leftOfPeriod, LIMITED, madeBy, noTally, type Plan, planLeft, productsOf, sparedOn, type Tally } from './plans';
 import {
   allJobCounts,
   ARMY,
@@ -1810,6 +1810,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (o.store) for (const { index } of o.edits) storeIds[index] = o.store;
     if (o.what === 'move') for (const { index, to } of o.edits) if (!to) storeIds[index] = 0;
     if (o.bind) setOutBindsInMap(binds, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
+    if (o.commander !== undefined) quotas.set(o.commander, { week: false, max: new Map(), ...quotas.get(o.commander), boss: LIMITED });
     if (o.survey !== undefined) {
       surveys.set(o.survey, false);
       surveyLeft.add(o.survey);
@@ -1863,7 +1864,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (o.kind === 'oven') {
         const b = buildingsByAnchor.get(o.anchor)!;
         ovens.set(o.anchor, encodeOvens([...ovensIn(b, ovens), { k: o.k, side: o.side, state: 'plan' }], b.cells.length)!);
-        report.ovensOrdered++;
+        if (b.kind !== 'barracks') report.ovensOrdered++;
       } else if (o.kind === 'feeder') {
         const b = buildingsByAnchor.get(o.farm)!;
         if (o.k >= 0) ovens.set(o.farm, encodeOvens(ovensIn(b, ovens), b.cells.length, feederMarked(floorsIn(b, ovens), o.k))!);

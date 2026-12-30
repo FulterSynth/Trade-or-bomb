@@ -18,7 +18,7 @@ import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSi
 import { type Deal, DEALS_MOST, decodeOffers, encodeOffers, GIFT, type Offer, readDeal, type SellerStep } from './trade';
 import { decodeFirst, encodeFirst, type First, FIRST_PLACE } from './priorities';
 import { type DeedTexts, deedTexts } from './deeds';
-import { CITY_PLACE, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, type Plan, sparedFrom, type Tally } from './plans';
+import { CITY_PLACE, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, LIMITED, type Plan, sparedFrom, type Tally } from './plans';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
@@ -1493,6 +1493,7 @@ export class Game {
     // (What was surveyed meanwhile stays known.)
     if (o.survey !== undefined && this.minesReady && !this.storesOf(hall)?.surveys?.has(o.survey)) changes[`${base}/x/a${o.survey}`] = SURVEY_PLANNED;
     if (Object.keys(changes).length) await update(ref(db), changes);
+    if (o.commander !== undefined && this.plansReady && hall.uid === this.user?.uid && !this.plansOf(hall)?.plans.has(o.commander) && layoutOf(grid).buildings.some((b) => b.anchor === o.commander && b.kind === 'barracks')) await this.setPlan(hall, o.commander, { week: false, max: new Map(), boss: LIMITED });
     if (o.bind && this.bindReady && layoutOf(grid).buildings.some((b) => b.anchor === o.bind![0])) await this.setOutBinds(hall, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
   }
 

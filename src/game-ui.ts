@@ -18,7 +18,7 @@ import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, Logistic
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
-import { BAKERY as BUILT_BAKERY, BEDS, BOUND, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, MINE as BUILT_MINE, MOVED, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, SURVEY, TO_BUILD, TO_CARRY, TO_GATHER, UNBOUND } from './deeds';
+import { BAKERY as BUILT_BAKERY, BARRACKS as BUILT_BARRACKS, BEDS, BOUND, BUNKS, COMMANDER as COMMANDER_NAMED, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, MINE as BUILT_MINE, MOVED, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, SURVEY, TO_BUILD, TO_CARRY, TO_GATHER, UNBOUND } from './deeds';
 import { giftText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
 import { ARMY, BAKE_BREAD, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
@@ -773,6 +773,8 @@ function cityDone(done: Iterable<readonly [CityOrder['what'], number]>): string[
     sawmill: (n) => `лісопилка${times(n)}`,
     survey: (n) => `геологічна розвідка${times(n)}`,
     mine: (n) => `шахта${times(n)}`,
+    barracks: (n) => `казарма${times(n)}`,
+    commander: () => 'командир у казармі',
     home: (n) => `житло, ${cells(n)}`,
     storey: (n) => `новий поверх${times(n)}`,
     store: (n) => `склад${times(n)}`,
@@ -2186,10 +2188,12 @@ export class GameUi {
       const { what, n, at } = work;
       const count = (one: string, few: string, many: string) => (n > 1 ? `${n} ${wordFor(n, one, few, many)}` : one);
       const inside = (text: string) => (at >= 0 ? `${place(at)}: ${text}` : `${text[0].toUpperCase()}${text.slice(1)}`);
-      const works: Record<number, string> = { [BUILT_FARM]: 'ферму', [BUILT_MILL]: 'млин', [BUILT_BAKERY]: 'пекарню', [BUILT_PORT]: 'рибацький пірс', [BUILT_SAWMILL]: 'лісопилку', [BUILT_MINE]: 'шахту' };
+      const works: Record<number, string> = { [BUILT_FARM]: 'ферму', [BUILT_MILL]: 'млин', [BUILT_BAKERY]: 'пекарню', [BUILT_PORT]: 'рибацький пірс', [BUILT_SAWMILL]: 'лісопилку', [BUILT_MINE]: 'шахту', [BUILT_BARRACKS]: 'казарму' };
       if (d.ordered) {
         if (works[what]) out.push(`Замовив ${works[what]}`);
         else if (what === SURVEY) out.push('Замовив геологічну розвідку');
+        else if (what === COMMANDER_NAMED) out.push(inside('призначив командира'));
+        else if (what === BUNKS) out.push(inside(`замовив ${count('койку', 'койки', 'койок')}`));
         else if (what === BOUND) out.push(inside("прив'язав до складу"));
         else if (what === UNBOUND) out.push(inside("відв'язав від складу"));
         else if (what > STOREY) out.push(`Замовив у домівці ${what - STOREY}-й поверх`);
@@ -2203,6 +2207,7 @@ export class GameUi {
         else if (what === FEEDERS) out.push(inside(`замовив ${count('годівницю', 'годівниці', 'годівниць')}`));
         else if (what === BEDS) out.push(inside(`замовив ${count('грядку', 'грядки', 'грядок')}`));
       } else if (works[what]) out.push(`Побудував ${works[what]}`);
+      else if (what === BUNKS) out.push(inside(count('нова койка', 'нові койки', 'нових койок')));
       else if (what > STOREY) out.push(`Добудував у домівці ${what - STOREY}-й поверх`);
       else if (what === BUILT_HOME) out.push(`Побудував ${count('домівку', 'домівки', 'домівок')}`);
       else if (what === BUILT_STORE) out.push(`Поставив зону складу${n > 1 ? `: ${n} ${wordFor(n, 'склад', 'склади', 'складів')}` : ''}`);
@@ -2684,7 +2689,7 @@ export class GameUi {
       herds: this.game.herdsOf(hall) ?? null,
       plans: this.game.plansOf(hall) ?? null,
       orders: this.game.ordersReady,
-      city: this.game.cityWorks ? { port: this.game.portReady, storeys: this.game.storeysReady, herds: this.game.herdsReady, mines: this.game.minesReady } : null,
+      city: this.game.cityWorks ? { port: this.game.portReady, storeys: this.game.storeysReady, herds: this.game.herdsReady, mines: this.game.minesReady, army: this.game.barracksReady && this.game.plansReady } : null,
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),

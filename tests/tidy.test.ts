@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { noCrops } from '../src/crops';
-import { BAKERY, BOUND, DeedBook, deedsOf, HOME, isDeedPlace, MILL, MOVED, type Standing, STEWARD_DID, STORE, UNBOUND } from '../src/deeds';
+import { BAKERY, BARRACKS, BOUND, COMMANDER, DeedBook, deedsOf, HOME, isDeedPlace, MILL, MOVED, type Standing, STEWARD_DID, STORE, UNBOUND } from '../src/deeds';
 import { reachAt, REACH_CELLS, UNBUILD } from '../src/gather';
 import { BREAD, COAL, STONE, WHEAT } from '../src/items';
 import { type City, type CityOrder, cityOrders } from '../src/mayor';
@@ -127,6 +127,23 @@ describe('a mine', () => {
     expect(dug.what).toBe('mine');
     expect(dug.edits.some(({ index }) => index === coal[3])).toBe(false);
     expect(wants({ surveys: four4, under: () => WATER })).toEqual([]);
+  });
+});
+
+describe('barracks', () => {
+  const big = { people: 60, room: 60, can: { port: false, storeys: true, herds: false, army: true } };
+  const wants = (more: (z: ZoneGrid) => void, own: string[], over: Partial<City> = {}, plans = new Map<number, Plan>()) => city(more, own, { ...big, ...over }, plans).filter((o) => o.what === 'barracks' || o.what === 'commander').map((o) => o.what);
+  const stands = (z: ZoneGrid) => work(z, 'barracks', -5, 4);
+  it('go up once, in a big city', () => {
+    expect(wants(() => {}, [])).toEqual(['barracks']);
+    expect(wants(() => {}, [], { people: 30 })).toEqual([]);
+    expect(wants(stands, [])).toEqual([]);
+  });
+  it('get a commander once, where they are the steward’s', () => {
+    const mine = `${BARRACKS}/${at(-5, 4)}`;
+    expect(wants(stands, [mine])).toEqual(['commander']);
+    expect(wants(stands, [mine, `${COMMANDER}/${at(-5, 4)}`])).toEqual([]);
+    expect(wants(stands, [mine], {}, new Map([[at(-5, 4), { week: false, max: new Map(), boss: 1 }]]))).toEqual([]);
   });
 });
 
