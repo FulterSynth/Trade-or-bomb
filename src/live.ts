@@ -46,6 +46,8 @@ export interface LivePerson {
   pen?: number;
   /** The wild one they are after, running (see Prey in people.ts). */
   prey?: { x: number; y: number; turn: number; species: number; sx: number; sy: number; k?: number; health?: number } | null;
+  /** The one of a pasture they slaughter (see Victim in people.ts). */
+  victim?: { pen: number; x: number; y: number; health?: number } | null;
 }
 
 /** What the owner's browser showed at a moment. */
@@ -79,6 +81,7 @@ export function encodeLive(frame: Omit<LiveFrame, 'items'>): string {
   const y = frame.people.flatMap((w) => (w.prey ? [w.id, w.prey.species, q(w.prey.x), q(w.prey.y), Math.round(w.prey.turn * 32), w.prey.sx, w.prey.sy] : []));
   const which = frame.people.flatMap((w) => (w.prey?.k === undefined ? [] : [w.id, w.prey.k]));
   const hurt = frame.people.flatMap((w) => (w.prey?.health === undefined ? [] : [w.id, Math.round(w.prey.health)]));
+  const v = frame.people.flatMap((w) => (w.victim ? [w.id, w.victim.pen, q(w.victim.x), q(w.victim.y), w.victim.health === undefined ? -1 : Math.round(w.victim.health)] : []));
   return JSON.stringify({
     t: Math.round(frame.t),
     p,
@@ -91,6 +94,8 @@ export function encodeLive(frame: Omit<LiveFrame, 'items'>): string {
     ...(which.length ? { k: which } : {}),
     // How many hit points those being killed have left.
     ...(hurt.length ? { u: hurt } : {}),
+    // Those slaughtered on pastures: by whom, which pasture, where, and the hit points left (-1: not struck yet).
+    ...(v.length ? { v } : {}),
     h: frame.homes.flatMap(([a, w, h, s]) => [a, w, h, share(s)]),
     g: frame.progress.flatMap(([c, s]) => [c, share(s)]),
     w: frame.ways.flatMap(([c, s]) => [c, share(s)]),
@@ -133,6 +138,8 @@ export function decodeLive(text: unknown): LiveFrame | null {
   const u = ints(raw.u ?? [], 2) ?? [];
   const left = new Map(groups(u, 2, (k) => [u[k], u[k + 1]] as const));
   const prey = new Map(groups(y, 7, (k) => [y[k], { species: y[k + 1], x: y[k + 2] / SCALE, y: y[k + 3] / SCALE, turn: y[k + 4] / 32, sx: y[k + 5], sy: y[k + 6], ...(which.has(y[k]) ? { k: which.get(y[k])! } : {}), ...(left.has(y[k]) ? { health: left.get(y[k])! } : {}) }] as const));
+  const v = ints(raw.v ?? [], 5) ?? [];
+  const victims = new Map(groups(v, 5, (k) => [v[k], { pen: v[k + 1], x: v[k + 2] / SCALE, y: v[k + 3] / SCALE, ...(v[k + 4] < 0 ? {} : { health: v[k + 4] }) }] as const));
   const o = ints(raw.o ?? [], 3) ?? [];
   const placed = o.length === p.length / 2;
   const itemsText = typeof raw.i === 'string' ? raw.i : '';
@@ -149,6 +156,7 @@ export function decodeLive(text: unknown): LiveFrame | null {
       ...(placed ? { farm: o[k / 2], home: o[k / 2 + 1], pen: o[k / 2 + 2] } : {}),
       ...(herders.has(p[k]) ? { beast: herders.get(p[k])![0], more: herders.get(p[k])![1], lead: herders.get(p[k])![2] } : {}),
       ...(prey.has(p[k]) ? { prey: prey.get(p[k]) } : {}),
+      ...(victims.has(p[k]) ? { victim: victims.get(p[k]) } : {}),
     })),
     homes: groups(h, 4, (k) => [h[k], h[k + 1], h[k + 2], h[k + 3] / 1000] as [number, number, number, number]),
     progress: groups(g, 2, (k) => [g[k], g[k + 1] / 1000] as [number, number]),

@@ -70,7 +70,7 @@ import {
   PILE_SIZE,
 } from './art';
 import { ANIMAL_REACH, animalSize, BAR_OVER, animalTrunk, drawAnimalMark, drawPastures, feederInside, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
-import { type AnimalOrder, BUTCHER, type Caught, drivenOff, HERD_REACH, herdRange, herdsIn, landOf, leftOf, isAbout, llamaLook, LURE, penHealth, type PastureParts, penKey, restAt, shownFeed } from './animals';
+import { type AnimalOrder, BUTCHER, type Caught, drivenOff, HANDS, HERD_REACH, herdRange, herdsIn, landOf, leftOf, isAbout, isPenned, isSame, llamaLook, LURE, penHealth, type PastureParts, penKey, restAt, shownFeed, type Wound, woundNow } from './animals';
 import { drawMilling, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
 import { fittingIn, floorsIn, ovensIn } from './ovens';
 import type { Block } from './herd-bounds';
@@ -115,7 +115,7 @@ import { TreeLayer, WOOD_SHADE, WOOD_TINTS } from './forest';
 import type { Cell } from './grid';
 import { LandMask } from './land';
 import { JEEP_SIZE, SEATS } from './jeep';
-import { PERSON_RADIUS, type TownView } from './people';
+import { PERSON_RADIUS, type Post, type TownView, type Walker } from './people';
 import { doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
 import { MAX_TREES, type Tree, treeCount, treesOn, woodCover, wrapCol } from './trees';
@@ -313,6 +313,8 @@ export interface Scene {
   bakery?: { hall: string; anchor: number; ghost?: { k: number; side: number; valid: boolean; what?: 'oven' | 'floor'; material?: number } | null } | null;
   /** The wild animals a country caught lately (see animals.ts): their herds are that many fewer. */
   caught?(hall: HallDraw): readonly Caught[] | null;
+  /** The single animals a country's people struck. */
+  wounds?(hall: HallDraw): readonly Wound[] | null;
   /** What a country's player wants done with single animals (see animals.ts). */
   orders?(hall: HallDraw): readonly AnimalOrder[] | null;
   /** Full-detail land tiles to load even out of view (under the player's own country, whose people work on). */
@@ -650,9 +652,37 @@ interface Beast {
 }
 
 /** One animal the player can pick on the map: a wild one by its herd's square and number in it, or one on a farm's pasture (by the hall and the pasture's key, see penKey), and whether that is grown up. */
-export type AnimalId = { key: string; species: number; kin: number } & ({ wild: { sx: number; sy: number; k: number } } | { wild: null; hall: string; anchor: number; grown: boolean });
+export type AnimalId = { key: string; species: number; kin: number } & ({ wild: { sx: number; sy: number; k: number } } | { wild: null; hall: string; anchor: number; grown: boolean; /** Where it was struck, if it was. */ struck?: { x: number; y: number } });
 /** To be killed, or to be lured. */
 type AnimalMark = 'kill' | 'lure';
+/** What is left of hit points less what blows took. */
+const lessBy = (health: number | undefined, hurt = 0) => (hurt ? Math.max(0, (health ?? HEALTH) - hurt) : health);
+/** The ones of a pasture that wait to be slaughtered, and what was struck off each: as told by those at it now, else as counted last. */
+function struckOn(pen: NonNullable<Post['pens']>[number], orders: readonly AnimalOrder[], walkers: readonly Walker[]): Pick<Paddock, 'marks' | 'wounds'> {
+  const marks: NonNullable<Paddock['marks']>[number][] = orders.flatMap((o) => (o.kind === BUTCHER && o.pen === pen.key ? [o] : []));
+  const wounds = new Map(pen.wounds.map((w) => [`${w.x}/${w.y}`, w]));
+  for (const { victim: v } of walkers) {
+    if (v?.pen !== pen.key) continue;
+    if (!marks.some((m) => m.x === v.x && m.y === v.y)) marks.push({ x: v.x, y: v.y, own: true });
+    if (v.health !== undefined) wounds.set(`${v.x}/${v.y}`, { x: v.x, y: v.y, hurt: penHealth(pen) - v.health });
+  }
+  return { marks, wounds: [...wounds.values()].filter((w) => w.hurt > 0) };
+}
+/** How far somebody who strikes throws themselves at the animal (cells), for how much of the time between blows, and how near to it they are then. */
+const LUNGE = 0.13;
+const LUNGES = 0.22;
+const STRIKES_AT = 0.7;
+/** Where that has them at a moment (seconds), from where they stand: furthest just as the blow lands. */
+function lunge(w: Walker, now: number): [number, number] {
+  const at = w.victim ?? w.prey;
+  if (at?.health === undefined) return [0, 0];
+  const [dx, dy] = [at.x - w.x, at.y - w.y];
+  const far = Math.hypot(dx, dy);
+  const beat = (now / HANDS.every) % 1;
+  const out = 1 - Math.min(beat, 1 - beat) / LUNGES;
+  if (far > STRIKES_AT || far < 1e-3 || out <= 0) return [0, 0];
+  return [(dx / far) * LUNGE * out, (dy / far) * LUNGE * out];
+}
 const wildKey = (sx: number, sy: number, k: number) => `wild/${sx}/${sy}/${k}`;
 /** How near its body a tap picks an animal (CSS pixels): with a mouse or whatever else is there, and with a finger, which hides what it aims at. */
 export const TAP_NEAR = 7;
@@ -2739,7 +2769,7 @@ export class MapRenderer {
       const pads = view.posts.flatMap(({ pens }) => pens ?? []).flatMap((pen): Paddock[] => {
         const mine = pen.species ? farms.find((g) => g.key === pen.key) : undefined;
         if (!mine?.pasture) return [];
-        return [{ anchor: pen.key, species: pen.species, grown: Math.max(0, pen.adults - pen.out), young: pen.young, pasture: mine.pasture, farm: mine.farm, door: doorwayOf(mine.farm), rest, marks: orders.flatMap((o) => (o.kind === BUTCHER && o.pen === pen.key ? [o] : [])) }];
+        return [{ anchor: pen.key, species: pen.species, grown: Math.max(0, pen.adults - pen.out), young: pen.young, pasture: mine.pasture, farm: mine.farm, door: doorwayOf(mine.farm), rest, ...struckOn(pen, orders, view.walkers) }];
       });
       const healthOf = new Map(view.posts.flatMap(({ pens }) => pens ?? []).map((pen) => [pen.key, penHealth(pen)]));
       const people = new Map(view.walkers.map((w) => [w.id, w]));
@@ -2757,7 +2787,7 @@ export class MapRenderer {
         const alpha = one.alpha * (w ? w.alpha : 1);
         if (alpha <= 0.02) continue;
         const field = one.pasture && { pasture: one.pasture, col: hall.col, row: hall.row, farm: farms.find((g) => g.pasture === one.pasture)?.farm };
-        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, health: one.health ?? healthOf.get(one.pen ?? (w?.beast ? (w.pen ?? -1) : -1)), field, passing: one.passing, stays: one.stays, blocks: one.by === null ? undefined : blocks, ...(one.pen === null ? {} : { who: { key: one.name, species: one.species, kin, wild: null, hall: hall.key, anchor: one.pen, grown: one.grown >= 1 }, mark: one.marked ? 'kill' : undefined }) });
+        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, health: one.health ?? lessBy(healthOf.get(one.pen ?? (w?.beast ? (w.pen ?? -1) : -1)), one.wound?.hurt), field, passing: one.passing, stays: one.stays, blocks: one.by === null ? undefined : blocks, ...(one.pen === null ? {} : { who: { key: one.name, species: one.species, kin, wild: null, hall: hall.key, anchor: one.pen, grown: one.grown >= 1, ...(one.wound ? { struck: { x: one.wound.x, y: one.wound.y } } : {}) }, mark: one.marked ? 'kill' : undefined }) });
       }
       for (const { id, prey } of view.walkers) {
         if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, health: prey.health, blocks: inTheWay(Math.floor(hall.col + prey.x), Math.floor(hall.row + prey.y), 1), name: `${hall.key}/prey/${id}`, ...(prey.k === undefined ? {} : wildOne(prey.species, kin, { sx: prey.sx, sy: prey.sy, k: prey.k })) });
@@ -2765,6 +2795,7 @@ export class MapRenderer {
     }
     // The wild ones, but where a country drove them off or caught them.
     const caught = halls.map((hall) => scene.caught?.(hall) ?? null);
+    const wounds = halls.flatMap((hall) => (scene.wounds?.(hall) ?? []).filter((w) => !isPenned(w)));
     const hunted = new Map<string, (number | undefined)[]>();
     for (const view of views.values()) for (const { prey } of view.walkers) if (prey) hunted.set(`${prey.sx}/${prey.sy}`, [...(hunted.get(`${prey.sx}/${prey.sy}`) ?? []), prey.k]);
     // Those whose cell is out of view too, when some of a large herd may be in it.
@@ -2793,7 +2824,8 @@ export class MapRenderer {
         return { x: mx + at.x, y: my + at.y, turn: at.turn };
       };
       for (const { k, x, y, turn } of this.herdWalk.herd(`${herd.sx}/${herd.sy}`, left, after, place, t, step)) {
-        out.push({ x, y, turn, species: herd.species, kin, size: 1, alpha: 1, load: 0, more: 0, blocks, name: `${herd.sx}/${herd.sy}/${k}`, ...wildOne(herd.species, kin, { sx: herd.sx, sy: herd.sy, k }) });
+        const hurt = wounds.reduce((most, w) => (isSame(w, { sx: herd.sx, sy: herd.sy, k }) ? Math.max(most, woundNow(w, scene.now)) : most), 0);
+        out.push({ x, y, turn, species: herd.species, kin, size: 1, alpha: 1, load: 0, more: 0, health: hurt ? HEALTH - hurt : undefined, blocks, name: `${herd.sx}/${herd.sy}/${k}`, ...wildOne(herd.species, kin, { sx: herd.sx, sy: herd.sy, k }) });
       }
     }
     // Out of each other's way, those under a roof too; not the ones fading in or out at a door.
@@ -2925,7 +2957,8 @@ export class MapRenderer {
           this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });
           continue;
         }
-        const spot: PersonSpot = { x: x0 + w.x * zoom, y: y0 + w.y * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, flag: [hall.color, hall.inner], health: w.health, zs: w.asleep ? 2 : w.sleepy >= DROWSY ? 1 : 0 };
+        const [lx, ly] = lunge(w, now / 1000);
+        const spot: PersonSpot = { x: x0 + (w.x + lx) * zoom, y: y0 + (w.y + ly) * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, flag: [hall.color, hall.inner], health: w.health, zs: w.asleep ? 2 : w.sleepy >= DROWSY ? 1 : 0 };
         people.push(spot);
         if (r < HEALTH_BAR_FROM * scale || alpha < 0.5) continue;
         this.tappable.push({ hall: hall.key, id: w.id, x: spot.x / scale, y: spot.y / scale, r: (r * w.size) / scale });
@@ -3037,6 +3070,11 @@ export class MapRenderer {
   /** Where an animal was just drawn (CSS pixels, with how far it reaches, and cells), by its key; null while it is not in view. */
   animalSpot(key: string): (AnimalId & { x: number; y: number; r: number; col: number; row: number; mark?: AnimalMark }) | null {
     return this.beastSpots.find((b) => b.key === key) ?? null;
+  }
+
+  /** One of a pasture's (by its key) was picked to be slaughtered at a place (cells, from the hall's centre cell's corner). */
+  pickToKill(key: string, at: { x: number; y: number }): void {
+    this.herdWalk.picked(key, at);
   }
 
   /** Where the boards of trade warehouses in view go: over the middle of their north edge. */

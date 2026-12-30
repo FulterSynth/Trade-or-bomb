@@ -517,6 +517,7 @@ async function main(): Promise<void> {
 
   const view: MapView = {
     animalSpot: (key) => painter.animalSpot(key),
+    pickToKill: (key, at) => painter.pickToKill(key, at),
     zoom: () => camera.zoom,
     worldAt: (x, y) => camera.screenToWorld(x, y),
     refresh() {

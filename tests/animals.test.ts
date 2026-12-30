@@ -35,6 +35,12 @@ import {
   newPen,
   penHealth,
   WEAKEST,
+  HANDS,
+  hurtOf,
+  mendWounds,
+  strikeAt,
+  strikeTime,
+  woundNow,
   noHerds,
   type Pen,
   type PenPlan,
@@ -101,7 +107,7 @@ function run(hall: { key: string; col: number; row: number }, o: { plan?: PenPla
   const made = o.made ?? penAt(hall);
   const zones = o.zones ?? made.zones;
   const { anchor } = made;
-  const first: Herds = { pens: new Map(o.pen ? [[anchor, o.pen]] : []), caught: o.caught ?? [], orders: [] };
+  const first: Herds = { pens: new Map(o.pen ? [[anchor, o.pen]] : []), caught: o.caught ?? [], orders: [], wounds: [] };
   const state = { items: o.items ?? noItems(), herds: '', now: T0 };
   const data = (): TownData => ({
     zones,
@@ -261,7 +267,7 @@ describe('the animals kept', () => {
   });
 
   it('is read back as it was stored, and nothing else is taken', () => {
-    const herds: Herds = { pens: new Map([[40, { species: COW, adults: 3, young: [0.25, 0.5], feed: 1.5, sheaves: 1, meat: 4, breed: 0.125, hurt: 37.25 }]]), caught: [{ sx: 7, sy: 9, at: T0 }], orders: [] };
+    const herds: Herds = { pens: new Map([[40, { species: COW, adults: 3, young: [0.25, 0.5], feed: 1.5, sheaves: 1, meat: 4, breed: 0.125, hurt: 37.25 }]]), caught: [{ sx: 7, sy: 9, at: T0 }], orders: [], wounds: [] };
     const text = encodeHerds(herds, T0);
     expect(text).toMatch(/^[0-9a-z.,]*\|[0-9a-z.,]*$/);
     expect(decodeHerds(text)).toEqual(herds);
@@ -347,10 +353,8 @@ describe('what the player wants done with one animal', () => {
       return totalOf(state.items, MEAT) === SPECIES[HORSE].kill;
     })).toBe(true);
     expect(hunted).toBe(0);
-    // It loses its health while it is killed.
-    expect(health[0]).toBeGreaterThan(90);
-    expect(health.at(-1)).toBeLessThan(10);
-    expect(health.every((hp, k) => !k || hp <= health[k - 1])).toBe(true);
+    // Each blow takes some of its health.
+    expect([...new Set(health.map(Math.round))]).toEqual(Array.from({ length: HEALTH / HANDS.harm - 1 }, (_, n) => HEALTH - (n + 1) * HANDS.harm));
     expect(town.animalOrders).toHaveLength(0);
     expect(town.caughtLately).toHaveLength(1);
     go(120);
@@ -396,6 +400,74 @@ describe('what the player wants done with one animal', () => {
     expect(go(1200, () => totalOf(state.items, MEAT) === SPECIES[HORSE].kill)).toBe(true);
     expect(town.penAt(anchor)).toMatchObject({ adults: 2, meat: 0 });
     expect(decodeHerds(state.herds)!.orders).toEqual([]);
+  });
+
+  it('one of a pasture falls blow by blow, and the others are whole', () => {
+    const { town, go, anchor, state } = run(HORSES, { plan: { species: HORSE, keep: 2 }, pen: { ...newPen(HORSE), adults: 3, feed: 50 } });
+    town.orderAnimal({ kind: BUTCHER, pen: anchor, x: 5.5, y: 3.5, at: T0 });
+    const seen: number[] = [];
+    expect(go(600, () => {
+      const by = town.view(state.now).walkers.find((w) => w.victim?.health !== undefined);
+      if (by) {
+        seen.push(by.victim!.health!);
+        expect(town.penAt(anchor)).toMatchObject({ adults: 3, meat: 0, hurt: 0 });
+        expect(decodeLive(town.liveText(state.now))!.people.find((p) => p.victim)!.victim).toEqual({ pen: anchor, x: 5.5, y: 3.5, health: Math.round(by.victim!.health!) });
+      }
+      return town.penAt(anchor)!.meat > 0;
+    })).toBe(true);
+    expect([...new Set(seen.map(Math.round))]).toHaveLength(HEALTH / HANDS.harm - 1);
+    expect(town.penAt(anchor)!.adults).toBe(2);
+    expect(town.animalWounds).toEqual([]);
+  });
+
+  it('one let go halfway stays wounded, heals, and is finished sooner', () => {
+    const { town, go, anchor, state } = run(HORSES, { plan: { species: HORSE, keep: 2 }, pen: { ...newPen(HORSE), adults: 3, feed: 50 } });
+    const order: AnimalOrder = { kind: BUTCHER, pen: anchor, x: 5.5, y: 3.5, at: T0 };
+    town.orderAnimal(order);
+    expect(go(600, () => (town.animalWounds[0]?.hurt ?? 0) >= 40)).toBe(true);
+    town.callOff(order);
+    go(10);
+    expect(town.view(state.now).walkers.some((w) => w.victim)).toBe(false);
+    expect(town.penAt(anchor)).toMatchObject({ adults: 3, meat: 0 });
+    const [wound] = decodeHerds(state.herds)!.wounds;
+    expect(wound).toMatchObject({ pen: anchor, x: 5.5, y: 3.5 });
+    expect(wound.hurt).toBeGreaterThanOrEqual(40);
+    expect(wound.hurt).toBeLessThan(50);
+    expect(woundNow(wound, wound.at + 3_600_000)).toBeCloseTo(wound.hurt - 20);
+    town.orderAnimal(order);
+    let first = 0;
+    expect(go(600, () => {
+      first ||= town.view(state.now).walkers.find((w) => w.victim?.health !== undefined)?.victim?.health ?? 0;
+      return town.penAt(anchor)!.meat > 0;
+    })).toBe(true);
+    expect(first).toBeLessThan(60);
+  });
+
+  it('a wild one let go stays wounded', () => {
+    const herd = near(HORSES, HORSE);
+    const { town, go, state } = run(HORSES, { zones: new Uint8Array(layoutOf(null).at.length), staff: 0, jobs: { work: 1 } });
+    const order: AnimalOrder = { kind: HUNT, sx: herd.sx, sy: herd.sy, k: 0, at: T0 };
+    town.orderAnimal(order);
+    expect(go(900, () => (town.animalWounds[0]?.hurt ?? 0) >= 30)).toBe(true);
+    town.callOff(order);
+    go(10);
+    expect(town.caughtLately).toHaveLength(0);
+    expect(decodeHerds(state.herds)!.wounds[0]).toMatchObject({ sx: herd.sx, sy: herd.sy, k: 0 });
+  });
+
+  it('wounds are stored, follow the herd, and a stronger strike kills sooner', () => {
+    const herd = { sx: 1, sy: 2, col: 0, row: 0, species: COW, size: 4 };
+    const herds: Herds = { ...noHerds(), pens: new Map([[700, { ...newPen(COW), adults: 3 }]]) };
+    expect(strikeAt(herds, { sx: 1, sy: 2, k: 3 }, T0)).toBe(HEALTH - HANDS.harm);
+    expect(strikeAt(herds, { sx: 1, sy: 2, k: 3 }, T0, { harm: 25, every: 1 })).toBe(HEALTH - HANDS.harm - 25);
+    expect(strikeAt(herds, { pen: 700, x: -7.25, y: 12.03125 }, T0)).toBe(95);
+    expect(decodeHerds(encodeHerds(herds, T0))!.wounds).toEqual(herds.wounds);
+    takeWild(herds, herd, 1, T0);
+    expect(hurtOf(herds, { sx: 1, sy: 2, k: 1 }, T0)).toBe(30);
+    expect(strikeTime(HEALTH)).toBe(20);
+    expect(strikeTime(HEALTH, { harm: 25, every: 1 })).toBe(4);
+    mendWounds(herds, T0 + 5 * 3_600_000);
+    expect(herds.wounds).toEqual([]);
   });
 
   it('is far only out of reach', () => {
