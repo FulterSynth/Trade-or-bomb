@@ -187,7 +187,7 @@ const REFILL = 0.5;
 export const LOGS_KEPT = 12;
 export const STONES_KEPT = 12;
 const builtWith = (least: number, people: number): number => Math.max(least, Math.ceil(people / 2));
-/** Coal and iron ore of each, where they are dug. */
+/** Coal, where it is dug. (Not iron ore: nothing is made of it yet, so it is asked for only by trade.) */
 export const ORE_KEPT = 12;
 /** The most of one thing asked for (as much as a plan can be). */
 const MOST = 9999;
@@ -375,7 +375,7 @@ export function marketOf(m: MarketInput): Market {
     });
     for (const ore of [COAL, IRON_ORE]) {
       if (!makers(ore).length && !have(ore) && !trade(ore)) continue;
-      const good = settle(ore, [...(ore === COAL ? burnt[COAL] : []), { who: 'trade', n: trade(ore) }, { who: 'store', n: Math.ceil(ORE_KEPT * plenty) }]);
+      const good = settle(ore, [...(ore === COAL ? burnt[COAL] : []), { who: 'trade', n: trade(ore) }, { who: 'store', n: ore === COAL ? Math.ceil(ORE_KEPT * plenty) : 0 }]);
       give(ore, good.left);
     }
   }

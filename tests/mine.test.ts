@@ -294,7 +294,10 @@ describe('the demand for what mines dig', () => {
     const { left } = m.tasks.get(1)!;
     expect((left.get(STONE) ?? 0) + (left.get(SANDSTONE) ?? 0)).toBe(8 + STONES_KEPT);
     expect(left.get(COAL)).toBe(5 + ORE_KEPT);
-    expect(left.get(IRON_ORE)).toBe(ORE_KEPT);
+    // Nothing is made of iron ore yet: none is asked for, but by trade.
+    expect(left.get(IRON_ORE) ?? 0).toBe(0);
+    const sold = marketOf({ people: 0, hungry: 0, meals: 1, rest: 0.5, work: DAY, have: [], sites: [], trade: [[IRON_ORE, 7]], feed: 0, sow: 0, shops: [mine([...DIGS])] });
+    expect(sold.tasks.get(1)!.left.get(IRON_ORE)).toBe(7);
     const have: number[] = [];
     have[STONE] = 8 + STONES_KEPT;
     expect(ask([mine([STONE])], have, [[ANY_STONE, 8]]).tasks.get(1)!.total).toBe(0);

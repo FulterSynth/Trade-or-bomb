@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { chainsOf, stepSays } from '../src/chains';
-import { ANY_STONE, BREAD, COAL, FISH, FLOUR, FOODS, GRAIN, LOG, STRAW, WHEAT, WOOD } from '../src/items';
+import { ANY_STONE, BREAD, COAL, FISH, FLOUR, FOODS, GRAIN, IRON_ORE, LOG, STRAW, WHEAT, WOOD } from '../src/items';
 import { type Crew, crewOf, type Hired, type Idle, KEEP_HIRED, LEND_AFTER, LOGS_KEPT, type MarketInput, marketOf, type Resting, type Shop, type Task } from '../src/market';
 import { WORK_WOOD } from '../src/priorities';
 import type { WorkKind } from '../src/zones';
@@ -150,6 +150,12 @@ describe('the chains in their window', () => {
     // A few fish left over, and no pier: nothing is wrong with that.
     expect(narrow(chains({ have: things([FISH, 3]) })).map(([kind]) => kind)).not.toContain(FISH);
     expect(all.slice(2).map(([kind]) => kind)).toEqual([WOOD, COAL, ANY_STONE, STRAW]);
+  });
+
+  it('show iron ore, but never as missing while nothing is made of it', () => {
+    const ore = chains({ have: things([IRON_ORE, 10]), ample: 0.5, shops: [FARM, MILL, BAKERY, shop(5, 'mine', [COAL])] }).flat().find((s) => s.kind === IRON_ORE)!;
+    expect(ore).toMatchObject({ have: 10, need: 0, left: 0, narrow: false });
+    expect(stepSays(ore)).toBe('є 10, цього досить.');
   });
 
   it('tell how much there is', () => {
