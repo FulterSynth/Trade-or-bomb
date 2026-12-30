@@ -59,7 +59,7 @@ interface Start {
 function run(o: Start) {
   const state = { zones: o.zones, items: o.items ?? noItems(), plan: o.plan, now: T0 * 1000, made: '' };
   const plans = () => ({ plans: new Map(state.plan ? [[ANCHOR, state.plan]] : []), made: fuelledTally(ANCHOR, ANCHOR + 1, ANCHOR + 2) });
-  const herds = o.pen ? { plans: new Map([[ANCHOR, { species: COW, keep: 2 }]]), state: { pens: new Map([[ANCHOR, o.pen]]), caught: [], orders: [] } } : null;
+  const herds = o.pen ? { plans: new Map([[ANCHOR, { species: COW, keep: 2 }]]), state: { pens: new Map([[ANCHOR, o.pen]]), caught: [], orders: [], wounds: [] } } : null;
   const data = (): TownData => ({
     zones: state.zones,
     jobs: { work: o.staff ?? 4 },

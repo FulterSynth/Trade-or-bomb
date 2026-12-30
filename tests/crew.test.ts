@@ -57,7 +57,7 @@ function country(crew: Crew, horses: number, clock?: number) {
     staff: null,
     mixed: true,
     stores: { ...NO_STORES } as StoreData,
-    herds: { plans: new Map([[anchor, { species: HORSE, keep: 2 }]]), state: { pens: new Map([[anchor, { ...newPen(HORSE), adults: horses, feed: horses ? 50 : 0 }]]), caught: [], orders: [] } },
+    herds: { plans: new Map([[anchor, { species: HORSE, keep: 2 }]]), state: { pens: new Map([[anchor, { ...newPen(HORSE), adults: horses, feed: horses ? 50 : 0 }]]), caught: [], orders: [], wounds: [] } },
     deals: [state.deal],
     ...(clock ? { clock, ready: true } : {}),
   });

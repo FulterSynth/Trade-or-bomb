@@ -1,4 +1,4 @@
-import { COW, GOAT, HORSE, MUSKOX, PER_CELL, SHEEP } from './animals';
+import { COW, GOAT, HANDS, HORSE, MUSKOX, PER_CELL, SHEEP } from './animals';
 import { ARMY, BOSS, BUILDING, CATCH_FISH, CHOP_TREE, BUILD_ROAD, COMMANDER, DIG_MINE, MINE_STONE, STEWARD, TRANSPORT, UNEMPLOYED, WORKERS } from './work';
 import { TERRITORY_RADIUS } from './config';
 import { growText } from './crops';
@@ -644,7 +644,7 @@ export const TOPICS: readonly Topic[] = [
           p.hurtAnimal(2.25, 1.6, 55);
           p.hurtAnimal(3.5, 1.6, 20);
         }),
-        text: `У кожної тварини до ${HEALTH} здоров'я. Без корму вона слабшає, а сита одужує. Натисніть на неї, щоб побачити скільки.`,
+        text: `У кожної тварини до ${HEALTH} здоров'я. Щоб її забити, людина б'є: кожен удар знімає ${HANDS.harm}. Без корму тварина слабшає, а сита одужує.`,
       },
       {
         scene: scene(6, (p) => {

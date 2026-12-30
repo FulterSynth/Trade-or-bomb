@@ -53,6 +53,7 @@ import {
   encodeHerds,
   evolve,
   fitPen,
+  HANDS,
   headOf,
   helpersOf,
   type Herd,
@@ -60,17 +61,21 @@ import {
   type Herds,
   herdsIn,
   HUNT,
+  hurtOf,
   isAbout,
+  isPenned,
+  isSame,
   isSpecies,
+  isTooMany,
   isWildOrder,
   joinPen,
-  KILLING,
   landOf,
   layFeed,
   leftOf,
   LURE,
   LURE_AT,
   LURED_PACE,
+  mendWounds,
   MUSKOX,
   noHerds,
   ORDER_LASTS,
@@ -80,7 +85,11 @@ import {
   restAt,
   roomOn,
   SCARED_AT,
+  slaughter,
   SPECIES,
+  storedSpot,
+  STRIKE_FROM,
+  strikeAt,
   takeWild,
   tireless,
   toCatch,
@@ -92,6 +101,9 @@ import {
   lowFeed,
   type PastureParts,
   WORN,
+  worstOf,
+  type Wound as Struck,
+  woundNow,
   eats,
   isMeatAnimal,
 } from './animals';
@@ -226,7 +238,7 @@ import {
   CATCH_FISH,
   DIG_MINE,
   CATCH_WILD,
-  SLAUGHTER,
+  CARVE,
   BUILD_ROAD,
   UNBUILD_ROAD,
   BUILDING,
@@ -478,6 +490,8 @@ export interface Walker {
   pen?: number;
   /** The wild one a herder is after, running from them (or at them). */
   prey?: Prey | null;
+  /** The one of a pasture they slaughter, or go to slaughter. */
+  victim?: Victim | null;
 }
 
 /** A wild animal somebody is catching: where it is (cells, as a walker) and which way it goes (radians), its kind, and its herd's square of the map (one fewer is in the herd meanwhile). */
@@ -494,7 +508,15 @@ export interface Prey {
   health?: number;
 }
 
-/** A herder's chase: the animal, how many seconds of breath it has left, whether it is to turn on them, since when it goes on, and from when it is held. */
+/** An animal of a pasture somebody slaughters: the pasture (its key), where it stands for that (cells, as a walker), and the hit points it has left once it was struck. */
+export interface Victim {
+  pen: number;
+  x: number;
+  y: number;
+  health?: number;
+}
+
+/** A herder's chase: the animal, how many seconds of breath it has left, whether it is to turn on them, since when it goes on, and till when it is held (one to be killed: till the next blow). */
 interface Chase extends Prey {
   k: number;
   g: number;
@@ -538,7 +560,7 @@ export interface Post {
   flooded?: boolean;
   pumped?: number;
   /** What each of a farm's pastures holds (see animals.ts; by its key, see penKey), and how many of its animals are out with carriers; none for one its player picked no kind for. */
-  pens?: (Pen & { key: number; out: number })[];
+  pens?: (Pen & { key: number; out: number; /** Single ones struck: the hit points each lacks besides, and by which place it is known. */ wounds: { x: number; y: number; hurt: number }[] })[];
 }
 
 /** A country as it should be drawn at a moment. */
@@ -719,6 +741,10 @@ interface Person {
   order: AnimalOrder | null;
   /** The wild animal they are after. */
   chase: Chase | null;
+  /** The one of a pasture they slaughter, and when they strike next (Infinity: they are not there yet). */
+  victim: (Victim & { next: number }) | null;
+  /** The hit points the one they lead lacks. */
+  leadHurt: number;
   /** The marked cell they last gathered from: they see it done before they start on another. */
   patch: number;
   /** Trips since they last rested (carriers), and whether they come from work (workers). */
@@ -2646,7 +2672,7 @@ export class Town {
       w.lead = p.lead;
       w.pen = p.pen;
       w.prey = p.doing.kind === 'catch' ? p.chase : null;
-      if (p.chase?.held && p.order?.kind === HUNT) p.chase.health = HEALTH * Math.max(0, Math.min(1, (p.chase.held - this.clock) / KILLING));
+      w.victim = p.victim;
       w.work = WORKING.has(p.doing.kind);
       w.alpha = p.alpha;
       w.inside = Math.min(1, this.depth(p.x, p.y) / 0.12);
@@ -2808,6 +2834,7 @@ export class Town {
       w.pen = from.pen;
       const [fled, flees] = [from.prey, to.prey];
       w.prey = fled ? { ...fled, ...(flees ? { x: fled.x + (flees.x - fled.x) * s, y: fled.y + (flees.y - fled.y) * s, turn: Math.atan2(flees.y - fled.y, flees.x - fled.x) } : {}) } : null;
+      w.victim = (s < 0.5 ? from.victim : to.victim) ?? null;
       w.work = s < 0.5 ? from.work : to.work;
       w.inside = from.inside + (to.inside - from.inside) * s;
       w.alpha = fade;
@@ -2858,7 +2885,7 @@ export class Town {
       t: nowMs,
       people: this.people.map((p, k) => {
         const w = view.walkers[k];
-        return { id: p.id, x: w.x, y: w.y, job: w.job, load: w.load, work: w.work, inside: w.inside, beast: p.beast, more: p.more, lead: p.lead, farm: p.farm, home: p.home, pen: p.pen, prey: w.prey };
+        return { id: p.id, x: w.x, y: w.y, job: w.job, load: w.load, work: w.work, inside: w.inside, beast: p.beast, more: p.more, lead: p.lead, farm: p.farm, home: p.home, pen: p.pen, prey: w.prey, victim: w.victim };
       }),
       homes: view.homeSites.map((h) => [h.anchor, h.w, h.h, h.progress] as [number, number, number, number]),
       progress: mapProgress(view.progress),
@@ -3048,7 +3075,7 @@ export class Town {
           .map((o) => o.k);
       }
       const pens = this.pensOf(b);
-      if (pens.length) post.pens = pens.map(({ key, pen }) => ({ ...copyPen(pen), key, out: liveWalkers ? this.outOf(key, pen, liveWalkers) : this.penOut(key) }));
+      if (pens.length) post.pens = pens.map(({ key, pen }) => ({ ...copyPen(pen), key, wounds: this.woundsOn(key), out: liveWalkers ? this.outOf(key, pen, liveWalkers) : this.penOut(key) }));
       out.push(post);
     }
     return out;
@@ -3415,6 +3442,7 @@ export class Town {
       parts: this.data.herds?.parts,
       caught: this.herds.caught.map((c) => ({ ...c })),
       orders: this.herds.orders.map((o) => ({ ...o })),
+      wounds: this.herds.wounds.map((w) => ({ ...w })),
       wild: this.herdsNear()
         .filter(({ herd, g }) => ok[g] && !this.herdGone(herd, g))
         .map(({ herd, g }) => ({ herd, g })),
@@ -4993,6 +5021,8 @@ export class Town {
       sentFor: '',
       order: null,
       chase: null,
+      victim: null,
+      leadHurt: 0,
       more: 0,
       lead: 0,
       pen: -1,
@@ -5149,6 +5179,7 @@ export class Town {
     let ty = 0;
     switch (d.kind) {
       case 'inside':
+        if (p.victim) this.slaughterOn(p, p.victim, d);
         if (this.clock < d.until) break;
         // They sleep on where they live till morning, and a new job is theirs without getting up for it.
         if (d.building === p.home && this.asleep(p)) {
@@ -5382,6 +5413,7 @@ export class Town {
     }
     if (p.doing.kind !== 'walk') p.side = 0;
     if (p.doing.kind !== 'catch') p.chase = null;
+    if (p.victim && p.doing.kind !== 'inside' && !(p.doing.kind === 'walk' && 'act' in p.doing.then && p.doing.then.act === 'kill')) p.victim = null;
     const k = Math.min(1, h * 6);
     p.ox += (tx - p.ox) * k;
     p.oy += (ty - p.oy) * k;
@@ -6102,7 +6134,8 @@ export class Town {
           this.countMade(then.building, then.make);
         }
         if (then.act) this.actInPen(p, then.pen ?? then.building, then.act);
-        p.doing = { kind: 'inside', building: then.building, until: this.clock + then.stay };
+        // One they came to slaughter: they stay till it is dead and cut up.
+        p.doing = { kind: 'inside', building: then.building, until: p.victim ? Infinity : this.clock + then.stay };
         if (then.building === HALL && p.want !== p.job) this.change(p);
         break;
       case 'out':
@@ -7938,9 +7971,18 @@ export class Town {
     const fits = cells.flatMap((c, n) => (c.feeder === (act === 'feed') ? [n] : []));
     // To the one the player picked, if one was.
     const picked = act === 'kill' && p.order?.kind === BUTCHER ? p.order : null;
-    const its = picked ? cells.findIndex((c) => c.dc === Math.floor(picked.x) && c.dr === Math.floor(picked.y)) : -1;
+    const wild = act === 'kill' && !picked;
+    // One struck before is gone on with, where it was struck.
+    const worst = wild ? worstOf(this.herds, key, this.nowSec * 1000) : null;
+    const at = picked ?? (worst && !this.people.some((q) => q !== p && q.victim && isSame(q.victim, worst)) ? worst : null);
+    const its = at ? cells.findIndex((c) => c.dc === Math.floor(at.x) && c.dr === Math.floor(at.y)) : -1;
     const to = its >= 0 ? its : act === 'lead' || !fits.length ? from : fits[Math.floor(this.rand() * fits.length)];
-    const spot: Point = act === 'feed' && fits.length ? besideFeeder(pasture, to, from, (this.rand() - 0.5) * 0.5) : picked && its >= 0 ? besideOne(cells[to], picked) : jitter(middleOf(cells[to]), this.rand, 0.3);
+    const spot: Point = act === 'feed' && fits.length ? besideFeeder(pasture, to, from, (this.rand() - 0.5) * 0.5) : at && its >= 0 ? besideOne(cells[to], at) : jitter(middleOf(cells[to]), this.rand, 0.3);
+    if (act === 'kill') {
+      // It waits for them there.
+      const [x, y] = at ? [at.x, at.y] : [spot[0] < cells[to].dc + 0.5 ? spot[0] + 0.42 : spot[0] - 0.42, spot[1]].map(storedSpot);
+      p.victim = { pen: key, x, y, next: Infinity };
+    }
     const way = wayAcross(pasture, from, to);
     const mids = way.slice(0, -1).map((n) => middleOf(cells[n]));
     if (gate) return [[p.x, p.y], gatePoint(pasture), ...mids, spot];
@@ -7955,6 +7997,8 @@ export class Town {
     const pen = fitPen(had, plan);
     if (pen !== had) {
       this.herds.pens.set(key, pen);
+      // The animals of another kind were let go.
+      if (had) this.herds.wounds = this.herds.wounds.filter((w) => !isPenned(w) || w.pen !== key);
       this.herdsDirty = true;
     }
     return pen;
@@ -8002,6 +8046,7 @@ export class Town {
       this.herdsDirty = true;
     }
     if (this.herds.orders.length) this.sweepOrders();
+    mendWounds(this.herds, this.nowSec * 1000);
     for (const b of this.layout.buildings) {
       for (const { key, pasture, pen } of this.pensOf(b)) {
         const fed = pen.feed > 0;
@@ -8037,6 +8082,16 @@ export class Town {
     let n = 0;
     for (const { herd, g } of this.herdsNear()) if (herd.species === species && ok[g] && !this.herdGone(herd, g)) n += leftOf(herd, this.herds.caught, now);
     return n;
+  }
+
+  /** What single animals of a pasture lack because of blows, and by which place each is known. */
+  private woundsOn(key: number): { x: number; y: number; hurt: number }[] {
+    const now = this.nowSec * 1000;
+    return this.herds.wounds.flatMap((w) => (isPenned(w) && w.pen === key ? [{ x: w.x, y: w.y, hurt: woundNow(w, now) }] : []));
+  }
+  /** The single animals struck, for the map. */
+  get animalWounds(): readonly Struck[] {
+    return this.herds.wounds;
   }
 
   /** Which kinds were caught lately, for the map: the wild ones shown are that many fewer. */
@@ -8089,6 +8144,7 @@ export class Town {
     if (!at || k >= left || (order && !this.herds.orders.includes(order))) return;
     const { herd } = at;
     if (order?.kind !== HUNT && this.building(farmOfPen(p.pen))?.kind !== 'farm') return;
+    p.leadHurt = hurtOf(this.herds, { sx: herd.sx, sy: herd.sy, k }, now);
     takeWild(this.herds, herd, k, now);
     for (const q of this.people) if (q !== p && q.chase?.g === g) q.chase.k = renumbered(q.chase.k, k, left);
     this.herdsDirty = true;
@@ -8126,6 +8182,8 @@ export class Town {
     const at = roam(herd, k, now, this.herdReach(herd), (s) => restAt(hourAt(herd.col, s)), yard);
     const [x, y] = reachMiddle(g);
     p.chase = { x: x + at.x, y: y + at.y, turn: at.turn, species: herd.species, sx: herd.sx, sy: herd.sy, k, g, lured, wind: SPECIES[herd.species].wind, angry: !lured && herd.species === MUSKOX && this.rand() < TURNS_ON, since: this.clock, held: 0 };
+    const hurt = hurtOf(this.herds, { sx: herd.sx, sy: herd.sy, k }, now * 1000);
+    if (hurt > 0) p.chase.health = HEALTH - hurt;
   }
 
   /** How far a herd goes from its cell: hardly at all where the land round it is another or water (as the map shows it, see Renderer.beasts). */
@@ -8172,6 +8230,14 @@ export class Town {
     if (c.held) {
       p.speed = 0;
       if (this.clock < c.held) return;
+      if (p.order?.kind === HUNT && this.herds.orders.includes(p.order)) {
+        c.health = strikeAt(this.herds, { sx: c.sx, sy: c.sy, k: c.k }, this.nowSec * 1000);
+        this.herdsDirty = true;
+        if (c.health > 0) {
+          c.held += HANDS.every;
+          return;
+        }
+      }
       this.caughtOne(p, c);
       this.think(p);
       return;
@@ -8213,8 +8279,8 @@ export class Town {
       this.flee(p, c.turn, 0.5);
       return;
     }
-    if (far <= CATCH_AT || this.clock - c.since > CHASE_MOST) {
-      c.held = this.clock + (p.order?.kind === HUNT ? KILLING : CATCH_WILD);
+    if (far <= (p.order?.kind === HUNT ? STRIKE_FROM : CATCH_AT) || this.clock - c.since > CHASE_MOST) {
+      c.held = p.order?.kind === HUNT ? this.nextBlow() : this.clock + CATCH_WILD;
       return;
     }
     const s = SPECIES[c.species];
@@ -8241,13 +8307,51 @@ export class Town {
     this.folkDue = -Infinity;
   }
 
+  /** When somebody who begins to strike does so first: all strike in time with the clock, so that it is seen just then (see lunge in the renderer). */
+  private nextBlow(): number {
+    return this.clock + HANDS.every - (this.nowSec % HANDS.every);
+  }
+
+  /** Whether somebody is still to slaughter one in a pen: the player wants that one killed, or there are more than are kept. */
+  private isDue(p: Person, key: number, pen: Pen): boolean {
+    if (p.order) return this.herds.orders.includes(p.order) && pen.adults > this.penOut(key);
+    const plan = this.data.herds?.plans.get(key);
+    return !!plan && isTooMany(pen, plan);
+  }
+
+  /** A herder at the one they slaughter: blow after blow till it is dead, then they cut it up. */
+  private slaughterOn(p: Person, victim: NonNullable<Person['victim']>, d: Extract<Doing, { kind: 'inside' }>): void {
+    if (this.clock < victim.next) return;
+    const { pen: key } = victim;
+    const pen = this.penOn(key);
+    const over = (rest: number) => {
+      p.victim = null;
+      p.order = null;
+      d.until = Math.min(d.until, this.clock + rest);
+    };
+    // Called off, or no more to be killed: it is let go, wounded.
+    if (!pen || !this.isDue(p, key, pen)) return over(0);
+    this.herdsDirty = true;
+    victim.health = strikeAt(this.herds, victim, this.nowSec * 1000);
+    victim.next += HANDS.every;
+    if (victim.health > 0) return;
+    slaughter(this.herds, victim);
+    const { order } = p;
+    this.herds.orders = this.herds.orders.filter((o) => o !== order);
+    over(CARVE);
+  }
+
   /** What a herder does once in a pen. */
   private actInPen(p: Person, key: number, act: PenAct): void {
     const pasture = this.pastureOn(key);
     const pen = pasture && this.penState(pasture);
     const farm = farmOfPen(key);
     if (act === 'lead') {
-      if (pen?.species === p.lead && headOf(pen) < this.penRoom(pasture!)) joinPen(pen);
+      if (pen?.species === p.lead && headOf(pen) < this.penRoom(pasture!)) {
+        joinPen(pen);
+        if (p.leadHurt > 0) this.herds.wounds.push({ pen: key, ...this.freePlace(key, pasture!), hurt: p.leadHurt, at: this.nowSec * 1000 });
+      }
+      p.leadHurt = 0;
       p.lead = 0;
       p.pen = -1;
     } else if (!pen) return;
@@ -8256,18 +8360,15 @@ export class Town {
       layFeed(pen, p.load === WHEAT);
       p.load = 0;
     } else if (act === 'kill') {
-      const plan = this.data.herds?.plans.get(key);
-      const { order } = p;
-      p.order = null;
-      if (order) {
-        // The one the player picked, whatever the plan is.
-        if (!this.herds.orders.includes(order)) return;
+      const due = p.order ? this.isDue(p, key, pen) : toKill(pen, this.data.herds!.plans.get(key)!);
+      if (due && p.victim) p.victim.next = this.nextBlow();
+      else {
+        const { order } = p;
+        p.victim = null;
+        p.order = null;
+        // All the grown ones are out with carriers: nothing to be had of it.
         this.herds.orders = this.herds.orders.filter((o) => o !== order);
-        this.herdsDirty = true;
-        if (pen.adults <= this.penOut(key)) return;
-      } else if (!plan || !toKill(pen, plan)) return;
-      pen.adults--;
-      pen.meat += SPECIES[pen.species].kill;
+      }
     } else if (act === 'meat') {
       if (pen.meat <= 0 || p.load || this.planned(farm, MEAT) <= 0) return;
       pen.meat--;
@@ -8275,6 +8376,14 @@ export class Town {
       p.load = MEAT;
     }
     this.herdsDirty = true;
+  }
+
+  /** A place on a pasture where none of its wounded was struck, to know another by. */
+  private freePlace(key: number, pasture: Pasture): { x: number; y: number } {
+    const cell = pasture.cells.find((c) => !c.feeder) ?? pasture.cells[0];
+    const place = { pen: key, x: cell.dc + 0.25, y: cell.dr + 0.5 };
+    while (this.herds.wounds.some((w) => isSame(w, place))) place.x += 1 / 32;
+    return { x: place.x, y: place.y };
   }
 
   /** A herder carrying straw or a sheaf takes it to a feeder of a pasture of their farm, where what is left (with what is being brought) lasts the least; false where no animals are to be fed (they put it down then). */
@@ -8290,6 +8399,7 @@ export class Town {
   }
   /** Whether somebody is on their way to do something on a pasture. */
   private isAt(q: Person, key: number, act: PenAct): boolean {
+    if (act === 'kill' && q.victim?.pen === key) return true;
     return q.doing.kind === 'walk' && 'act' in q.doing.then && q.doing.then.act === act && q.doing.then.pen === key;
   }
 
@@ -8318,7 +8428,7 @@ export class Town {
     if (this.feedWork(p, b)) return true;
     return pens.some(({ key, pasture, pen }) => {
       const plan = this.data.herds!.plans.get(key)!;
-      if (toKill(pen, plan) && !at(key, 'kill') && !this.herds.orders.some((o) => o.kind === BUTCHER && o.pen === key) && this.planned(b.anchor, MEAT) > 0 && enter(pasture, 'kill', SLAUGHTER)) return true;
+      if (toKill(pen, plan) && !at(key, 'kill') && !this.herds.orders.some((o) => o.kind === BUTCHER && o.pen === key) && this.planned(b.anchor, MEAT) > 0 && enter(pasture, 'kill', CARVE)) return true;
       // Nobody hurt goes for a muskox.
       if (pen.species === MUSKOX && healthAt(p.fed, p.wound, this.nowSec) < CAREFUL) return false;
       const lured = this.herds.orders.filter((o) => o.kind === LURE && o.pen === key).length;
@@ -8390,7 +8500,7 @@ export class Town {
         const pasture = this.pastureOn(order.pen);
         if (!pasture || !this.penState(pasture) || this.skipping(SKIP_PEN + order.pen)) continue;
         p.order = order;
-        if (this.toPasture(p, pasture, { kind: 'enter', building: pasture.farm, stay: SLAUGHTER, act: 'kill', pen: order.pen })) return true;
+        if (this.toPasture(p, pasture, { kind: 'enter', building: pasture.farm, stay: CARVE, act: 'kill', pen: order.pen })) return true;
         this.skipCells.set(SKIP_PEN + order.pen, this.clock + SKIP_SECONDS);
       } else {
         const at = this.herdsNear().find(({ herd }) => herd.sx === order.sx && herd.sy === order.sy);

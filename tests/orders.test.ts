@@ -234,7 +234,7 @@ describe('what the animals eat', () => {
       const data = (): TownData => ({
         zones, jobs: { work: 3 }, founded: (T0 - 4000) * 1000, folk, meals: { first: folk.first, fed: folk.fed! } as TownData['meals'], staff: new Map([[FARM, 1], [MILL, 2]]), items, mixed: true,
         stores: { ...NO_STORES, ovens: kept } as StoreData, plans: { plans: new Map(led ? [[FARM, boss]] : []), made: noTally() },
-        herds: { plans: new Map([[FARM, { species: COW, keep: 4 }]]), state: { pens: new Map([[FARM, cows(4)]]), caught: [], orders: [] } },
+        herds: { plans: new Map([[FARM, { species: COW, keep: 4 }]]), state: { pens: new Map([[FARM, cows(4)]]), caught: [], orders: [], wounds: [] } },
       });
       const t = new Town(hall, true, () => 1, () => {}, undefined, { onItems: (next) => void (items = next.slice()) });
       t.sync(data(), 0);
@@ -252,7 +252,7 @@ describe('what the animals eat', () => {
     const folk = folkOf();
     const data: TownData = {
       zones, jobs: { work: 1 }, founded: (T0 - 4000) * 1000, folk, meals: { first: folk.first, fed: folk.fed! } as TownData['meals'], staff: new Map([[FARM, 1]]), items: lying([WHEAT, 3, 5, -9]), mixed: true, crops,
-      stores: { ...NO_STORES } as StoreData, herds: { plans: new Map([[FARM, { species: COW, keep: 4 }]]), state: { pens: new Map([[FARM, cows(4)]]), caught: [], orders: [] } },
+      stores: { ...NO_STORES } as StoreData, herds: { plans: new Map([[FARM, { species: COW, keep: 4 }]]), state: { pens: new Map([[FARM, cows(4)]]), caught: [], orders: [], wounds: [] } },
     };
     let cut = 0;
     const t = new Town(hall, true, () => 1, () => {}, undefined, { onCrops: () => void cut++ });

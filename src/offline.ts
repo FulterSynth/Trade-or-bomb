@@ -13,17 +13,19 @@ import {
   feedGoal,
   feedShort,
   headOf,
+  healthOf,
   helpersOf,
   type Herd,
   type Herds,
   HUNT,
   isMeatAnimal,
+  isSame,
   isWildOrder,
   joinPen,
-  KILLING,
   layFeed,
   leftOf,
   LURE,
+  mendWounds,
   newPen,
   nextInPen,
   type PastureParts,
@@ -33,11 +35,15 @@ import {
   type PenPlan,
   roomOn,
   runsLow,
+  slaughter,
   SPECIES,
+  strikeTime,
   takeWild,
   toCatch,
   toKill,
   wantsFeed,
+  worstOf,
+  type Wound,
 } from './animals';
 import { DAY, hourAt, sleepLeft, workLeft } from './daytime';
 import { clearBed, copyCrops, type Crops, cutAt, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, plantBed, PLANTS, seedOf, yieldAt } from './crops';
@@ -129,10 +135,10 @@ import {
   BUILD_ROAD,
   UNBUILD_ROAD,
   BUILDING,
+  CARVE,
   CATCH_FISH,
   DIG_MINE,
   CATCH_WILD,
-  SLAUGHTER,
   CHOP_TREE,
   BAKE_BREAD,
   craftSeconds,
@@ -314,7 +320,7 @@ export interface Away {
   /** When people sleep (see daytime.ts): by the time of day at column `col` of the map, from `from` (server seconds) on; null or left out for never. */
   night?: { col: number; from: number } | null;
   /** The country's animals (see animals.ts): its pens with the kind picked for each (its key, see penKey; the plan, what it holds, whether they are out of their own land there), the wild ones caught lately, the wild herds within reach by cell of it, and the land the country lies on. */
-  herds?: { pens: [number, PenPlan, Pen, boolean][]; /** Which pasture of its farm a cell is of. */ parts?: PastureParts; caught: Caught[]; orders?: AnimalOrder[]; wild: { herd: Herd; g: number }[]; land: number };
+  herds?: { pens: [number, PenPlan, Pen, boolean][]; /** Which pasture of its farm a cell is of. */ parts?: PastureParts; caught: Caught[]; orders?: AnimalOrder[]; wounds?: Wound[]; wild: { herd: Herd; g: number }[]; land: number };
   /** What its working buildings are to make at most and made so far (see plans.ts), by the days of column `col` of the map. */
   plans?: { col: number; plans: [number, Plan][]; made: Tally; /** What the people of each job do first (see priorities.ts). */ first?: First; /** What its leaders did, as stored (see deeds.ts); left out: nothing is written down. */ deeds?: [number, string][] };
   /** Whether its bosses and steward may have ovens and beds marked (see orders.ts). */
@@ -839,6 +845,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** What the player wants done with single animals. */
   const orders = (away.herds?.orders ?? []).map((o) => ({ ...o }));
   const wildAnimals = away.herds?.wild ?? [];
+  /** The animals struck but not dead yet, with the pens they may be of (see animals.ts): killing one takes as many blows as it has health for. */
+  const struck: Pick<Herds, 'wounds' | 'pens'> = { wounds: (away.herds?.wounds ?? []).map((w) => ({ ...w })), pens: new Map([...pens].map(([key, { pen }]) => [key, pen])) };
   const parts = new Map(away.herds?.parts ?? []);
   // What the working buildings made, and are to make at most.
   // Counted where the server keeps no plans too, for the steward.
@@ -1315,12 +1323,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       let to = -1;
       if (order.kind === BUTCHER) {
         if (!penAt(order.pen)) continue;
-        seconds = walk(a.cell, farmOfPen(order.pen)) + SLAUGHTER;
+        seconds = walk(a.cell, farmOfPen(order.pen)) + strikeTime(healthOf(struck, order, (start + now) * 1000)) + CARVE;
       } else {
         to = wildAnimals.findIndex(({ herd }) => herd.sx === order.sx && herd.sy === order.sy);
         if (to < 0) continue;
         const { herd, g } = wildAnimals[to];
-        if (order.kind === HUNT) seconds = walk(a.cell, g) + chaseTime(herd.species) + KILLING + HANDLE;
+        if (order.kind === HUNT) seconds = walk(a.cell, g) + chaseTime(herd.species) + strikeTime(healthOf(struck, { sx: order.sx, sy: order.sy, k: order.k }, (start + now) * 1000)) + HANDLE;
         else {
           const it = penAt(order.pen);
           if (it?.pen.species !== herd.species || headOf(it.pen) >= it.room) continue;
@@ -1348,8 +1356,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       orders.splice(orders.indexOf(order), 1);
       const it = penAt(order.pen);
       if (!it || it.pen.adults <= 0) return;
-      it.pen.adults--;
-      it.pen.meat += SPECIES[it.pen.species].kill;
+      slaughter(struck, order);
       wake(now, WORKERS, farmOfPen(order.pen));
       return;
     }
@@ -1357,10 +1364,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const at = (start + now) * 1000;
     const there = order.k < leftOf(herd, caught, at);
     if (there) {
-      const all = { pens: new Map(), caught, orders };
+      const all = { pens: new Map(), caught, orders, wounds: struck.wounds };
       takeWild(all, herd, order.k, at);
       caught.splice(0, caught.length, ...all.caught);
       orders.splice(0, orders.length, ...all.orders);
+      struck.wounds = all.wounds;
     } else orders.splice(orders.indexOf(order), 1);
     if (order.kind === LURE) {
       a.cell = farmOfPen(order.pen);
@@ -1864,6 +1872,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (o.pen) {
       const [anchor, plan] = o.pen;
       pens.set(anchor, { plan, pen: newPen(plan.species), foreign: SPECIES[plan.species].land !== away.herds?.land });
+      struck.pens.set(anchor, pens.get(anchor)!.pen);
       changed.herds = true;
     }
     report.cityOrdered[o.what] = (report.cityOrdered[o.what] ?? 0) + (o.what === 'home' || o.what === 'gather' || o.what === 'road' ? (o.marks ?? o.edits).length : 1);
@@ -2459,7 +2468,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           a.load = kind;
           a.loadFrom = to;
           seconds = walk(a.cell, to) + walk(to, b.anchor) + 2 * HANDLE;
-        } else if (act === 'kill') seconds = walk(a.cell, b.anchor) + SLAUGHTER;
+        } else if (act === 'kill') seconds = walk(a.cell, b.anchor) + strikeTime(healthOf(struck, worstOf(struck, key, (start + now) * 1000) ?? { pen: key, x: 0, y: 0 }, (start + now) * 1000)) + CARVE;
         else seconds = walk(a.cell, wildAnimals[to].g) + chaseTime(it.pen.species) + CATCH_WILD + walk(wildAnimals[to].g, b.anchor) + HANDLE;
         a.task = { kind: 'herd', pen: key, act, to, sheaf: a.load === WHEAT };
         a.nextAt = now + Math.max(1, seconds);
@@ -2798,12 +2807,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           wake(now, TRANSPORT, undefined, 1);
         } else if (task.act === 'kill') {
           if (!toKill(it.pen, it.plan)) break;
-          it.pen.adults--;
-          it.pen.meat += SPECIES[it.pen.species].kill;
+          slaughter(struck, worstOf(struck, task.pen, (start + now) * 1000) ?? { pen: task.pen, x: 0, y: 0 });
           changed.herds = true;
           wake(now, WORKERS, farmOfPen(task.pen));
         } else {
           const { herd } = wildAnimals[task.to];
+          // The last of them: its wounds go with it.
+          const last = leftOf(herd, caught, (start + now) * 1000) - 1;
+          struck.wounds = struck.wounds.filter((w) => !isSame(w, { sx: herd.sx, sy: herd.sy, k: last }));
           caught.push({ sx: herd.sx, sy: herd.sy, at: (start + now) * 1000 });
           if (headOf(it.pen) < it.room) {
             joinPen(it.pen);
@@ -3472,6 +3483,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (!hasStoreSpace && yardSpot(b, outKind) < 0) for (const id of need) blocked.add(id);
   }
   report.blockedStores = [...blocked].sort((x, y) => x - y);
+  mendWounds(struck, (start + finalSeconds) * 1000);
   away.onProgress?.(1);
 
   return {
@@ -3485,7 +3497,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     gather,
     grove,
     dug: grove ? dug : null,
-    herds: away.herds ? { pens: new Map([...pens].map(([anchor, { pen }]) => [anchor, pen])), caught, orders } : null,
+    herds: away.herds ? { pens: new Map([...pens].map(([anchor, { pen }]) => [anchor, pen])), caught, orders, wounds: struck.wounds } : null,
     made: away.plans ? made : null,
     folk,
     fell,

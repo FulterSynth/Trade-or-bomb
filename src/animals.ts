@@ -1,6 +1,6 @@
 import { CELL_DEG, CODES } from './config';
 import { BED_HOUR, DAY, HOUR, RISE_HOUR } from './daytime';
-import { HEAL_HOME, HEALTH, STARVE } from './folk';
+import { HEAL, HEAL_HOME, HEALTH, STARVE } from './folk';
 import { STORE_STACK } from './items';
 import { cellIndex } from './routes';
 import { hash, unit, wrapCol } from './trees';
@@ -310,6 +310,8 @@ export function wander(sx: number, sy: number, k: number, seconds: number, reach
 /** How fast a person runs after an animal (cells a second), and how near they come to take hold of it. */
 export const CHASE_PACE = 1.7;
 export const CATCH_AT = 0.32;
+/** How near they stand to strike one. */
+export const STRIKE_FROM = 0.45;
 /** How near (cells) one lets people come before it runs. */
 export const SCARED_AT = 2.2;
 /** An animal worn out goes at this share of its pace. */
@@ -364,10 +366,74 @@ export const isWildOrder = (o: AnimalOrder): o is WildOrder => o.kind !== BUTCHE
 export const ORDER_LASTS = 24 * 60 * 60 * 1000;
 /** Whether it is about the k-th of a wild herd. */
 export const isAbout = (o: AnimalOrder, wild: { sx: number; sy: number; k: number }): o is WildOrder => isWildOrder(o) && o.sx === wild.sx && o.sy === wild.sy && o.k === wild.k;
-/** How fast a lured one comes to the food held out to it (cells a second), how near they go to it, and the seconds killing one takes once it is held. */
+/** How fast a lured one comes to the food held out to it (cells a second), and how near they go to it. */
 export const LURED_PACE = 0.7;
 export const LURE_AT = 1.3;
-export const KILLING = 10;
+
+// ---- Blows ----
+
+/** How somebody strikes: the hit points a blow takes, and the seconds from one to the next. */
+export interface Strike {
+  harm: number;
+  every: number;
+}
+/** With bare hands. Weapons are to have their own. */
+export const HANDS: Strike = { harm: 5, every: 1 };
+/** Seconds of striking till one with so many hit points falls. */
+export const strikeTime = (health: number, by: Strike = HANDS) => Math.ceil(Math.max(0, health) / by.harm - 1e-9) * by.every;
+
+/** Which animal was struck: the k-th of a wild herd, or one of a pasture's, known by the place where it is struck (as orders have it, see PenOrder). */
+export type Struck = { sx: number; sy: number; k: number } | { pen: number; x: number; y: number };
+/** What blows took from a single animal: the hit points it lacked at a moment (milliseconds), on top of what all of its pasture lack. It heals of that since. */
+export type Wound = Struck & { hurt: number; at: number };
+export const isPenned = <T extends Struck>(w: T): w is T & { pen: number; x: number; y: number } => 'pen' in w;
+/** Whether both are about the same animal. */
+export const isSame = (a: Struck, b: Struck): boolean => (isPenned(a) ? isPenned(b) && a.pen === b.pen && a.x === b.x && a.y === b.y : !isPenned(b) && a.sx === b.sx && a.sy === b.sy && a.k === b.k);
+/** The hit points it still lacks at a moment. */
+export const woundNow = (w: Wound, now: number) => Math.max(0, w.hurt - ((isPenned(w) ? HEAL_HOME : HEAL) * Math.max(0, now - w.at)) / 3_600_000);
+/** The hit points an animal lacks because of blows. */
+export function hurtOf(h: Pick<Herds, 'wounds'>, who: Struck, now: number): number {
+  const w = h.wounds.find((it) => isSame(it, who));
+  return w ? woundNow(w, now) : 0;
+}
+/** The hit points an animal has: of a pasture's, less what they all lack. */
+export const healthOf = (h: Pick<Herds, 'wounds' | 'pens'>, who: Struck, now: number) => Math.max(0, HEALTH - (isPenned(who) ? (h.pens.get(who.pen)?.hurt ?? 0) : 0) - hurtOf(h, who, now));
+/** One blow at an animal; the hit points it has left. */
+export function strikeAt(h: Pick<Herds, 'wounds' | 'pens'>, who: Struck, now: number, by: Strike = HANDS): number {
+  const hurt = hurtOf(h, who, now) + by.harm;
+  h.wounds = h.wounds.filter((w) => !isSame(w, who));
+  h.wounds.push(isPenned(who) ? { pen: who.pen, x: who.x, y: who.y, hurt, at: now } : { sx: who.sx, sy: who.sy, k: who.k, hurt, at: now });
+  // (It heals a hair's breadth between two blows: that does not save it.)
+  const left = healthOf(h, who, now);
+  return left < 0.5 ? 0 : left;
+}
+/** The one of a pasture struck the worst, if any: whoever slaughters goes on with it. */
+export function worstOf(h: Pick<Herds, 'wounds'>, pen: number, now: number): (Wound & { pen: number; x: number; y: number }) | null {
+  let worst: (Wound & { pen: number; x: number; y: number }) | null = null;
+  for (const w of h.wounds) if (isPenned(w) && w.pen === pen && (!worst || woundNow(w, now) > woundNow(worst, now))) worst = w;
+  return worst;
+}
+/** One of a pasture's is dead: its meat lies there. */
+export function slaughter(h: Pick<Herds, 'wounds' | 'pens'>, who: { pen: number; x: number; y: number }): void {
+  const pen = h.pens.get(who.pen);
+  h.wounds = h.wounds.filter((w) => !isSame(w, who));
+  if (!pen) return;
+  pen.adults--;
+  pen.meat += SPECIES[pen.species].kill;
+}
+/** Drops the wounds that healed, and those of animals no pasture holds any more. */
+export function mendWounds(h: Pick<Herds, 'wounds' | 'pens'>, now: number): void {
+  if (!h.wounds.length) return;
+  const held = new Map<number, number>();
+  h.wounds = [...h.wounds]
+    .sort((a, b) => woundNow(b, now) - woundNow(a, now))
+    .filter((w) => {
+      if (woundNow(w, now) <= 0) return false;
+      if (!isPenned(w)) return true;
+      held.set(w.pen, (held.get(w.pen) ?? 0) + 1);
+      return held.get(w.pen)! <= (h.pens.get(w.pen)?.adults ?? 0);
+    });
+}
 
 /** Takes one off a herd after its k-th was caught or killed: it is written down among the caught, and the orders about the others go on (see renumbered). */
 export function takeWild(h: Herds, herd: Herd, k: number, now: number): void {
@@ -375,6 +441,8 @@ export function takeWild(h: Herds, herd: Herd, k: number, now: number): void {
   h.caught = h.caught.filter((c) => now - c.at < RETURNS_AFTER);
   h.caught.push({ sx: herd.sx, sy: herd.sy, at: now });
   h.orders = h.orders.filter((o) => !isAbout(o, { sx: herd.sx, sy: herd.sy, k }));
+  h.wounds = h.wounds.filter((w) => !isSame(w, { sx: herd.sx, sy: herd.sy, k }));
+  for (const w of h.wounds) if (!isPenned(w) && w.sx === herd.sx && w.sy === herd.sy) w.k = renumbered(w.k, k, left);
   for (const o of h.orders) if (isWildOrder(o) && o.sx === herd.sx && o.sy === herd.sy) o.k = renumbered(o.k, k, left);
 }
 
@@ -428,7 +496,7 @@ export interface Pen {
 
 /** Hungry animals weaken as fast as people do, but never under this many hit points: they do not die of it. */
 export const WEAKEST = 10;
-/** The hit points each animal of a pen has (0 to HEALTH); wild ones are whole. */
+/** The hit points each animal of a pen has (0 to HEALTH), but those struck (see Wound). */
 export const penHealth = (p: Pick<Pen, 'hurt'>) => HEALTH - p.hurt;
 
 export const newPen = (species = 0): Pen => ({ species, adults: 0, young: [], feed: 0, sheaves: 0, meat: 0, breed: 0, hurt: 0 });
@@ -449,9 +517,11 @@ export interface Herds {
   caught: Caught[];
   /** What its player wants done with single animals. */
   orders: AnimalOrder[];
+  /** What its people's blows took from single animals. */
+  wounds: Wound[];
 }
-export const noHerds = (): Herds => ({ pens: new Map(), caught: [], orders: [] });
-export const copyHerds = (h: Herds): Herds => ({ pens: new Map([...h.pens].map(([k, p]) => [k, copyPen(p)])), caught: h.caught.map((c) => ({ ...c })), orders: h.orders.map((o) => ({ ...o })) });
+export const noHerds = (): Herds => ({ pens: new Map(), caught: [], orders: [], wounds: [] });
+export const copyHerds = (h: Herds): Herds => ({ pens: new Map([...h.pens].map(([k, p]) => [k, copyPen(p)])), caught: h.caught.map((c) => ({ ...c })), orders: h.orders.map((o) => ({ ...o })), wounds: h.wounds.map((w) => ({ ...w })) });
 
 /** Straw or sheaves the animals of a pasture eat in an hour; out of their own land (`foreign`) twice as many. */
 export const eats = (p: Pen, foreign: boolean) => (p.adults + p.young.length / 2) * SPECIES[p.species].feed * (foreign ? 2 : 1);
@@ -490,8 +560,10 @@ export const isFed = (p: Pen) => p.feed > 1e-9;
 /** Grown animals of a pen that may go out with carriers. */
 export const helpersOf = (p: Pen) => (SPECIES[p.species]?.carry && isFed(p) ? p.adults : 0);
 
+/** Whether a pen has more grown ones for meat than are kept. */
+export const isTooMany = (p: Pen, plan: PenPlan) => isMeatAnimal(p.species) && p.adults > Math.max(PAIR, plan.keep);
 /** Whether one of a pen is to be slaughtered now: there are more grown ones than are kept, and the last meat was carried out. */
-export const toKill = (p: Pen, plan: PenPlan) => isMeatAnimal(p.species) && p.meat <= 0 && p.adults > Math.max(PAIR, plan.keep);
+export const toKill = (p: Pen, plan: PenPlan) => isTooMany(p, plan) && p.meat <= 0;
 /** Whether herders go out for a wild one: until there is a pair (or as many as the player keeps, for meat), while there is room (`coming`: those being led). */
 export function toCatch(p: Pen, plan: PenPlan, room: number, coming = 0): boolean {
   const head = headOf(p) + coming;
@@ -564,16 +636,36 @@ const SHEAVES = 10_000;
 const SPOT = 32;
 const SPOTS = 4096;
 const FAR_SIDE = 40;
+const spotCode = (x: number, y: number) => Math.round((x + FAR_SIDE) * SPOT) * SPOTS + Math.round((y + FAR_SIDE) * SPOT);
+const spotAt = (code: number) => ({ x: Math.floor(code / SPOTS) / SPOT - FAR_SIDE, y: (code % SPOTS) / SPOT - FAR_SIDE });
+/** A place as exactly as it is stored. */
+export const storedSpot = (v: number) => Math.round(v * SPOT) / SPOT;
+const wildCode = (o: { sy: number; k: number }) => (Math.floor(o.k / HEADS) * ROWS + o.sy) * HEADS + (o.k % HEADS);
 const orderRow = (o: AnimalOrder): [number, number, number] =>
-  o.kind === BUTCHER
-    ? [ORDERED * o.kind + o.pen, Math.round((o.x + FAR_SIDE) * SPOT) * SPOTS + Math.round((o.y + FAR_SIDE) * SPOT), o.at]
-    : [ORDERED * o.kind + o.sx, ((Math.floor(o.k / HEADS) * ROWS + o.sy) * HEADS + (o.k % HEADS)) * PENS + (o.kind === LURE ? o.pen : 0), o.at];
+  o.kind === BUTCHER ? [ORDERED * o.kind + o.pen, spotCode(o.x, o.y), o.at] : [ORDERED * o.kind + o.sx, wildCode(o) * PENS + (o.kind === LURE ? o.pen : 0), o.at];
+/** Wounds are written as orders are, as of two kinds more (a wild one's, one of a pasture's), with the hit points it lacks to a tenth. */
+const WILD_WOUND = 4;
+const PEN_WOUND = 5;
+const WOUNDS = 1000;
+const woundRow = (w: Wound): [number, number, number] => {
+  const hurt = Math.min(WOUNDS - 1, Math.round(w.hurt * 10));
+  return isPenned(w) ? [ORDERED * PEN_WOUND + w.pen, spotCode(w.x, w.y) * WOUNDS + hurt, w.at] : [ORDERED * WILD_WOUND + w.sx, wildCode(w) * PENS + hurt, w.at];
+};
+function woundOf([a, b]: number[], at: number): Wound | null {
+  const kind = Math.floor(a / ORDERED);
+  const first = a % ORDERED;
+  if (kind === PEN_WOUND) return first < PEN_KEYS ? { pen: first, ...spotAt(Math.floor(b / WOUNDS)), hurt: (b % WOUNDS) / 10, at } : null;
+  return kind === WILD_WOUND ? { ...wildAt(first, b), hurt: Math.min(HEALTH, (b % PENS) / 10), at } : null;
+}
+function wildAt(sx: number, b: number): { sx: number; sy: number; k: number } {
+  const row = Math.floor(b / PENS / HEADS);
+  return { sx, sy: row % ROWS, k: Math.floor(row / ROWS) * HEADS + (Math.floor(b / PENS) % HEADS) };
+}
 function orderOf([a, b]: number[], at: number): AnimalOrder | null {
   const kind = Math.floor(a / ORDERED);
   const first = a % ORDERED;
-  if (kind === BUTCHER) return first < PEN_KEYS ? { kind, pen: first, x: Math.floor(b / SPOTS) / SPOT - FAR_SIDE, y: (b % SPOTS) / SPOT - FAR_SIDE, at } : null;
-  const row = Math.floor(b / PENS / HEADS);
-  const wild = { sx: first, sy: row % ROWS, k: Math.floor(row / ROWS) * HEADS + (Math.floor(b / PENS) % HEADS), at };
+  if (kind === BUTCHER) return first < PEN_KEYS ? { kind, pen: first, ...spotAt(b), at } : null;
+  const wild = { ...wildAt(first, b), at };
   if (kind === HUNT) return { kind, ...wild };
   return kind === LURE && b % PENS < PEN_KEYS ? { kind, ...wild, pen: b % PENS } : null;
 }
@@ -587,8 +679,9 @@ export const HERDS_CHARS = 20_000;
  * each young has grown (thousandths),
  * parted by '.' in base 36; then '|' and the caught, each its herd's square
  * and the minute, the same way. The player's orders are among the caught,
- * as of squares no map has (ORDERED on for each kind of order): pages and
- * rules from before there were any pass over them and keep them.
+ * as of squares no map has (ORDERED on for each kind of order), and so are
+ * the wounds of single animals: pages and rules from before there were any
+ * pass over them.
  */
 export function encodeHerds(h: Herds, now: number): string {
   const pens = [...h.pens]
@@ -597,7 +690,8 @@ export function encodeHerds(h: Herds, now: number): string {
     .map(([a, p]) => [num(a), num(p.species), num(p.adults), num(p.feed, 1000), num(p.meat), num(p.breed, 1000), num(Math.round(p.hurt * 100) * SHEAVES + p.sheaves), ...p.young.map((y) => num(y, 1000))].join('.'));
   const gone = h.caught.filter((c) => now - c.at < RETURNS_AFTER).map((c) => [c.sx, c.sy, c.at]);
   const orders = h.orders.filter((o) => now - o.at < ORDER_LASTS).map(orderRow);
-  const caught = [...gone, ...orders].map(([a, b, at]) => [num(a), num(b), num(at / 60_000)].join('.'));
+  const wounds = h.wounds.filter((w) => woundNow(w, now) >= 0.1).map(woundRow);
+  const caught = [...gone, ...orders, ...wounds].map(([a, b, at]) => [num(a), num(b), num(at / 60_000)].join('.'));
   return `${pens.join(',')}|${caught.join(',')}`;
 }
 
@@ -619,6 +713,8 @@ export function decodeHerds(text: unknown): Herds | null {
     else {
       const order = orderOf(v, v[2] * 60_000);
       if (order) out.orders.push(order);
+      const wound = woundOf(v, v[2] * 60_000);
+      if (wound) out.wounds.push(wound);
     }
   }
   return out;

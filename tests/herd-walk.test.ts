@@ -151,4 +151,22 @@ describe('animals change hands at a walk', () => {
     for (const end = now + 2; now < end; now += 0.1) walk.town('a', 0, 0, [pad(2)], [], now);
     expect(walk.town('a', 0, 0, [pad(2)], [], now).map((b) => b.name)).not.toContain(it2.name);
   });
+
+  it('the very one picked waits, though another is nearer, and only it is wounded, also once it is let go', () => {
+    const walk = new HerdWalk();
+    const [first, second] = walk.town('a', 0, 0, [pad(3)], [], 100);
+    const at = { x: first.x, y: first.y };
+    walk.picked(second.name, at);
+    let now = 100.02;
+    const hurt = (over: Partial<Paddock>) => walk.town('a', 0, 0, [pad(3, over)], [], (now += 0.05)).filter((b) => b.wound).map((b) => b.name);
+    const wounds = [{ ...at, hurt: 40 }];
+    for (let n = 0; n < 200; n++) expect(hurt({ marks: [at], wounds })).toEqual([second.name]);
+    for (let n = 0; n < 400; n++) expect(hurt({ wounds })).toEqual([second.name]);
+    // Struck again there: it comes back for that.
+    hurt({ marks: [{ ...at, own: true }], wounds });
+    expect(hurt({ marks: [{ ...at, own: true }], wounds })).toEqual([second.name]);
+    // Dead: its bar is empty as it goes.
+    expect(walk.town('a', 0, 0, [pad(2)], [], (now += 0.05)).find((b) => b.name === second.name)!.health).toBe(0);
+    expect(hurt({})).toEqual([]);
+  });
 });

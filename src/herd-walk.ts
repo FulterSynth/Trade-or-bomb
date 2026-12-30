@@ -1,5 +1,4 @@
 import type { Point } from './buildings';
-import { HEALTH } from './folk';
 import { MEAT } from './items';
 import { gatePoint, graze, middleOf, type Pasture, wayAcross } from './pasture';
 
@@ -46,10 +45,13 @@ export interface Paddock {
   door: Point;
   /** How deep it is night there (see restAt). */
   rest: number;
-  /** Where those stand that are to be slaughtered: they wait there. */
+  /** Where those stand that are to be slaughtered: they wait there (`own`: one the farm's people picked by themselves, not the player). */
   marks?: readonly Mark[];
+  /** Those struck: the hit points each lacks, and where it was struck. */
+  wounds?: readonly Hurt[];
 }
-type Mark = { x: number; y: number };
+type Mark = { x: number; y: number; own?: boolean };
+type Hurt = { x: number; y: number; hurt: number };
 
 /** Someone who may have an animal with them (see Walker). */
 export interface Handler {
@@ -86,6 +88,8 @@ export interface Led {
   marked: boolean;
   /** Hit points one has left that was just killed, as it goes. */
   health?: number;
+  /** The hit points it lacks because it was struck, and where that was. */
+  wound?: Hurt | null;
 }
 
 /** Where a wild one is and which way it looks. */
@@ -118,6 +122,8 @@ interface Penned extends One {
   young: number | null;
   /** Where it waits to be slaughtered. */
   mark?: Mark | null;
+  /** What blows took from it. */
+  wound?: Hurt | null;
   /** Whether it still has to come to its place, and whether it keeps to its side of the farm's wall there. */
   comes: boolean;
   stays: boolean;
@@ -190,7 +196,15 @@ export class HerdWalk {
   private readonly herds = new Map<string, Seen>();
   /** Told when one of a herd (its number `gone`) is no more, and the one numbered `last` has that number now. */
   onRenumbered: ((herd: string, gone: number, last: number) => void) | null = null;
+  /** The body picked to be slaughtered at a place (see picked). */
+  private readonly chosen = new Map<string, string>();
   private readonly strays = new Map<string, One & { seen: number }>();
+
+  /** The player picked the one of this name on the map, to be slaughtered at this place: it, and not another nearer to there, waits for that. */
+  picked(name: string, at: Mark): void {
+    this.chosen.set(name, `${at.x}/${at.y}`);
+    if (this.chosen.size > 100) this.chosen.delete(this.chosen.keys().next().value!);
+  }
 
   /** The animals of one town (`key`) at a moment (seconds): on its pastures, and with its people. `col`, `row`: its hall's cell. */
   town(key: string, col: number, row: number, pads: readonly Paddock[], people: readonly Handler[], now: number): Led[] {
@@ -234,10 +248,10 @@ export class HerdWalk {
         const pad = pads.filter((p) => p.species === species && town.pens.get(p.anchor)?.list.some((m) => m.young === null) && offPasture(p.pasture, w.x, w.y) < NEAR).sort((a, b) => offPasture(a.pasture, w.x, w.y) - offPasture(b.pasture, w.x, w.y))[0];
         if (pad) {
           const pen = town.pens.get(pad.anchor)!;
-          const m = pen.list.filter((it) => it.young === null).reduce((a, b) => (Math.hypot(b.x - w.x, b.y - w.y) < Math.hypot(a.x - w.x, a.y - w.y) ? b : a));
+          const m = pen.list.filter((it) => it.young === null).reduce((a, b) => (!!a.wound !== !!b.wound ? (a.wound ? b : a) : Math.hypot(b.x - w.x, b.y - w.y) < Math.hypot(a.x - w.x, a.y - w.y) ? b : a));
           pen.list.splice(pen.list.indexOf(m), 1);
           pen.short = now + WAITS;
-          const { slot: _s, young: _y, mark: _m, comes: _c, stays: _t, ...rest } = m;
+          const { slot: _s, young: _y, mark: _m, wound: _w, comes: _c, stays: _t, ...rest } = m;
           one = { ...rest, speed: 0 };
           const [a, b] = [cellOf(pad.pasture, m.x, m.y), cellOf(pad.pasture, w.x, w.y)];
           if (a >= 0 && b >= 0) way = wayAcross(pad.pasture, a, b).slice(1, -1).map((n) => middleOf(pad.pasture.cells[n]));
@@ -268,7 +282,7 @@ export class HerdWalk {
       for (const m of town.pens.get(pad.anchor)!.list) {
         m.alpha = Math.min(1, m.alpha + h / FADE);
         goAbout(pad, m, now, h);
-        out.push({ name: m.name, x: m.x, y: m.y, turn: m.turn, species: m.species, grown: m.young ?? 1, alpha: m.alpha, pasture: cellOf(pad.pasture, m.x, m.y) >= 0 ? pad.pasture : null, by: null, passing: m.comes, stays: m.stays, pen: pad.anchor, marked: !!m.mark });
+        out.push({ name: m.name, x: m.x, y: m.y, turn: m.turn, species: m.species, grown: m.young ?? 1, alpha: m.alpha, pasture: cellOf(pad.pasture, m.x, m.y) >= 0 ? pad.pasture : null, by: null, passing: m.comes, stays: m.stays, pen: pad.anchor, marked: !!m.mark && !m.mark.own, wound: m.wound });
       }
     }
     for (const [id, trail] of town.trails) {
@@ -294,7 +308,7 @@ export class HerdWalk {
     }
     const drop = (m: Penned, killed = false) => {
       pen.list.splice(pen.list.indexOf(m), 1);
-      leave(m, m.young ?? 1, killed ? HEALTH : undefined);
+      leave(m, m.young ?? 1, killed ? 0 : undefined);
     };
     for (const m of [...pen.list]) if (m.species !== pad.species) drop(m);
     const grown = () => pen.list.filter((m) => m.young === null);
@@ -325,13 +339,19 @@ export class HerdWalk {
     while (grown().length > pad.grown && now >= pen.over) {
       const there = people.filter((w) => cellOf(pad.pasture, w.x, w.y) >= 0);
       const off = (m: Penned) => Math.min(...there.map((w) => Math.hypot(w.x - m.x, w.y - m.y)));
-      drop(grown().reduce((a, b) => (off(b) < off(a) ? b : a)), true);
+      // (The one struck, if there is one.)
+      const hurt = (m: Penned) => m.wound?.hurt ?? 0;
+      drop(grown().reduce((a, b) => (hurt(b) !== hurt(a) ? (hurt(b) > hurt(a) ? b : a) : off(b) < off(a) ? b : a)), true);
     }
     for (const at of marks) {
       if (pen.list.some((m) => m.mark && same(m.mark, at))) continue;
-      const free = grown().filter((m) => !m.mark);
+      const all = grown().filter((m) => !m.mark);
+      // The very one picked, or struck there before.
+      const its = all.filter((m) => this.chosen.get(m.name) === `${at.x}/${at.y}` || (m.wound && same(m.wound, at)));
+      const free = its.length ? its : all;
       if (free.length) free.reduce((a, b) => (Math.hypot(b.x - at.x, b.y - at.y) < Math.hypot(a.x - at.x, a.y - at.y) ? b : a)).mark = at;
     }
+    markWounds(grown(), pad.wounds ?? []);
     if (grown().length >= pad.grown) {
       pen.lacks = now;
       return;
@@ -397,6 +417,21 @@ export class HerdWalk {
       return to;
     }
     return { x: stray.x, y: stray.y, turn: stray.turn };
+  }
+}
+
+/** Which of a pasture's grown ones have which wounds: the one that waits where it was struck, else those that had one before, else the nearest to there. */
+function markWounds(grown: readonly Penned[], wounds: readonly Hurt[]): void {
+  if (!wounds.length && !grown.some((m) => m.wound)) return;
+  const before = new Map(grown.map((m) => [m, m.wound]));
+  for (const m of grown) m.wound = null;
+  const at = (a: Mark | null | undefined, b: Mark) => !!a && a.x === b.x && a.y === b.y;
+  for (const sure of [true, false]) {
+    for (const w of wounds) {
+      if (grown.some((m) => at(m.wound, w))) continue;
+      const free = grown.filter((m) => !m.wound && (!sure || at(m.mark, w) || (!m.mark && at(before.get(m), w))));
+      if (free.length) free.reduce((a, b) => (Math.hypot(b.x - w.x, b.y - w.y) < Math.hypot(a.x - w.x, a.y - w.y) ? b : a)).wound = w;
+    }
   }
 }
 

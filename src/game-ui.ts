@@ -53,7 +53,7 @@ import { cellSpared, changedCells } from './spare';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, GIFT_SHOWN, CREW_MOST, isGift, owing, sellerStep, settled, type TownDeal, TRADE_WAY, tradeWay, tripsFor } from './trade';
 import { runOfflineAsync } from './offline-runner';
 import { paintAnimal } from './animal-art';
-import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, carryOf, eats, farmOfPen, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, partOfPen, PASTURES_MOST, penHealth, penKey, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
+import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, carryOf, eats, farmOfPen, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, partOfPen, PASTURES_MOST, penHealth, penKey, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES, storedSpot } from './animals';
 import { amountOf, amountOn, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
 import { type Gone, goneRound, ownCount, type Taker, takesNear, withGone } from './gone';
 import { GROW_TREE, logOf, treeOfWood } from './grove';
@@ -828,6 +828,8 @@ function foodKindsText(foods: Foods): string {
 export interface MapView {
   /** Where an animal was just drawn (see MapRenderer.animalSpot); null while it is not in view. */
   animalSpot(key: string): ReturnType<MapRenderer['animalSpot']>;
+  /** It is that one of a pasture that is to be slaughtered at a place (see MapRenderer.pickToKill). */
+  pickToKill(key: string, at: { x: number; y: number }): void;
   /** CSS pixels per cell. */
   zoom(): number;
   /** The point of the map under a screen point, in cells (whole numbers at cell corners; x may be off by whole turns of the world). */
@@ -1768,8 +1770,11 @@ export class GameUi {
       return;
     }
     // As exactly as it is stored.
-    const part = (v: number) => Math.round(v * 32) / 32;
-    this.orderAnimal(hall, animal, { kind: BUTCHER, pen: animal.anchor, x: part(spot.col - hall.col), y: part(spot.row - hall.row), at: this.game.now() });
+    // (One struck before is known by where that was, and what it lost still counts.)
+    const struck = spot.wild ? undefined : spot.struck;
+    const at = struck ?? { x: storedSpot(spot.col - hall.col), y: storedSpot(spot.row - hall.row) };
+    this.view.pickToKill(animal.key, at);
+    this.orderAnimal(hall, animal, { kind: BUTCHER, pen: animal.anchor, ...at, at: this.game.now() });
   }
 
   /** The player's people are to do something with an animal: said at once if they cannot, or not yet. */
@@ -2648,6 +2653,10 @@ export class GameUi {
       caught: (hall) => {
         const own = this.game.halls.get(hall.key);
         return this.sim.peek(hall.key)?.caughtLately ?? (own && this.game.herdsOf(own)?.state?.caught) ?? null;
+      },
+      wounds: (draw) => {
+        const hall = this.game.halls.get(draw.key);
+        return this.sim.peek(draw.key)?.animalWounds ?? (hall && this.game.herdsOf(hall)?.state?.wounds) ?? null;
       },
       orders: (draw) => {
         const hall = this.game.halls.get(draw.key);

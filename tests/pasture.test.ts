@@ -48,7 +48,7 @@ function run(o: { zones: ZoneGrid; text?: string; plan?: PenPlan; pen?: Pen; ite
     items: state.items,
     mixed: true,
     stores: { ...NO_STORES, ovens: state.ovens } as StoreData,
-    herds: { parts: o.parts, plans: new Map([...(o.plan ? [[ANCHOR, o.plan] as const] : []), ...(o.more ?? []).map(([key, plan]) => [key, plan] as const)]), state: { pens: new Map([...(o.pen ? [[ANCHOR, o.pen] as const] : []), ...(o.more ?? []).map(([key, , pen]) => [key, pen] as const)]), caught: [], orders: [] } },
+    herds: { parts: o.parts, plans: new Map([...(o.plan ? [[ANCHOR, o.plan] as const] : []), ...(o.more ?? []).map(([key, plan]) => [key, plan] as const)]), state: { pens: new Map([...(o.pen ? [[ANCHOR, o.pen] as const] : []), ...(o.more ?? []).map(([key, , pen]) => [key, pen] as const)]), caught: [], orders: [], wounds: [] } },
   });
   const built = (changes: { index: number; to: number }[]) => {
     state.zones = state.zones.slice();
@@ -247,7 +247,7 @@ describe('wild herds', () => {
       const zones = farm([[6, 3, PASTURE], [7, 3, PASTURE], [7, 4, FEEDER]]);
       let now = T0;
       const town = new Town(hall, true, () => land, () => {}, undefined, { onItems: () => {}, onHerds: () => {} });
-      town.sync({ zones, jobs: { work: 2 }, founded: T0 - 3_600_000, staff: new Map([[ANCHOR, 2]]), items: noItems(), mixed: true, stores: { ...NO_STORES } as StoreData, herds: { plans: new Map([[ANCHOR, { species, keep: 2 }]]), state: { pens: new Map(), caught: [], orders: [] } } } as TownData, 0);
+      town.sync({ zones, jobs: { work: 2 }, founded: T0 - 3_600_000, staff: new Map([[ANCHOR, 2]]), items: noItems(), mixed: true, stores: { ...NO_STORES } as StoreData, herds: { plans: new Map([[ANCHOR, { species, keep: 2 }]]), state: { pens: new Map(), caught: [], orders: [], wounds: [] } } } as TownData, 0);
       let ran = 0;
       let last: { x: number; y: number } | null = null;
       let got = false;
@@ -428,7 +428,7 @@ describe('several pastures of a farm', () => {
     for (const [key, text] of Object.entries(raw)) expect([key, text].join()).toMatch(/^a[0-9]{1,4},[1-8]-[0-9]{1,2}$/);
     expect([...decodePlans(raw)]).toEqual([[ANCHOR, { species: COW, keep: 2 }], [SECOND, { species: SHEEP, keep: 4 }]]);
     expect(decodeParts(raw)).toEqual(new Map([...PARTS, [1088, 7]]));
-    const herds = { pens: new Map([[ANCHOR, cows()], [SECOND, sheep()]]), caught: [], orders: [{ kind: LURE, sx: 9599, sy: 4799, k: 13, pen: penKey(1088, 7), at: T0 }, { kind: BUTCHER, pen: SECOND, x: 4.5, y: 1.5, at: T0 }] };
+    const herds = { pens: new Map([[ANCHOR, cows()], [SECOND, sheep()]]), caught: [], orders: [{ kind: LURE, sx: 9599, sy: 4799, k: 13, pen: penKey(1088, 7), at: T0 }, { kind: BUTCHER, pen: SECOND, x: 4.5, y: 1.5, at: T0 }], wounds: [{ pen: SECOND, x: 4.5, y: 1.5, hurt: 35.5, at: T0 }] };
     expect(decodeHerds(encodeHerds(herds as never, T0))).toEqual(herds);
   });
 
