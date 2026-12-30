@@ -46,7 +46,7 @@ import {
 } from './stores';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, looseTies, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 15_000;
@@ -56,6 +56,8 @@ const HOST_MARGIN = 2_000;
 const HOST_LEAVE = 3_000;
 /** Pages are told apart by a part of a millisecond in the time they hold a country until: so many of them (a double keeps it exactly). */
 const SEATS = 1024;
+/** How long fields seen without a tie wait before they are tied to the farm near them. */
+const LOOSE_WAIT = 5_000;
 
 /** A working building's slots as stored: anchor cell 512 is the key `a512`. */
 export const staffKey = (anchor: number) => `a${anchor}`;
@@ -228,6 +230,8 @@ export class Game {
   /** What grows on the player's fields, waiting to be stored with the things, per hall key. */
   private cropsOut = new Map<string, string>();
   private itemsTimer = 0;
+  private looseTimer: ReturnType<typeof setTimeout> | null = null;
+  private looseFailed = false;
   /** How far the server's clock is ahead of this device's, in milliseconds. */
   private serverOffset = 0;
   /** The same as the clock here goes by it: it drifts to what the server says, never leaping (see now). */
@@ -1491,6 +1495,32 @@ export class Game {
     await set(ref(db, `plans/${user.uid}/${hall.key}/s/a${CITY_PLACE}`), !on ? null : encodePlanOf({ week: false, max: new Map(), spared: sparedFrom(dayAt(hall.col, this.now() / 1000)) }));
   }
 
+  /**
+   * Ties the player's fields that have no tie of their own to the farm they
+   * go to (see looseTies), a little after they were seen: whoever marked them
+   * may be about to say which farm they are for.
+   */
+  private tieLoose(): void {
+    if (this.looseTimer || !this.looseNow().ties.size) return;
+    this.looseTimer = setTimeout(() => {
+      this.looseTimer = null;
+      const { hall, ties } = this.looseNow();
+      if (!hall || !ties.size) return;
+      const changes: Record<string, unknown> = {};
+      for (const [cell, farm] of ties) changes[`stores/${hall.uid}/${hall.key}/f/a${cell}`] = farm + 1;
+      update(ref(db), changes).catch((error) => {
+        console.warn('Fields were not tied:', error);
+        this.looseFailed = true;
+      });
+    }, LOOSE_WAIT);
+  }
+
+  private looseNow(): { hall: Hall | null; ties: Map<number, number> } {
+    const hall = this.fieldsReady && this.storesReady && this.zonesReady && this.heard.stores && !this.looseFailed ? this.myHall : null;
+    const grid = hall && this.zonesOf(hall);
+    return { hall, ties: grid ? looseTies(grid, this.storesOf(hall)?.fields) : new Map() };
+  }
+
   /** Ties the beds just ordered to their farms, where they were laid. */
   private async tieBeds(hall: Hall, orders: readonly Order[]): Promise<void> {
     if (!this.fieldsReady) return;
@@ -1970,6 +2000,7 @@ export class Game {
           this.zonesReady = true;
           this.heard.zones = true;
           this.emit();
+          this.tieLoose();
         },
         (error) => {
           // Rules without zones yet: the map simply shows none.
@@ -2143,6 +2174,7 @@ export class Game {
         () => {
           this.fieldsReady = true;
           this.emit();
+          this.tieLoose();
         },
         (error) => {
           console.warn('features/fields is not available:', error);
@@ -2818,6 +2850,7 @@ export class Game {
           this.storesReady = true;
           this.heard.stores = true;
           this.emit();
+          this.tieLoose();
         },
         (error) => {
           console.warn('Warehouses are not available:', error);

@@ -496,6 +496,17 @@ export const TOPICS: readonly Topic[] = [
       {
         scene: scene(6, (p) => {
           p.land();
+          p.farm(0.3, 0.9, 2, 2);
+          p.beds(box(4, 0, 2, 1), 'growing');
+          p.beds(box(4, 2, 2, 2), 'growing', true);
+          p.tiedBeds([...box(4, 0, 2, 1), ...box(4, 2, 2, 2)], 0.3, 0.9, 2, 2);
+        }),
+        text: 'Грядки прив’язані до своєї ферми. Натисніть на них або на ферму: зелена стрілка покаже, куди.',
+        press: [say('Ферма')],
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
           p.beds(box(0, 0.5, 3, 3), 'growing');
           p.beds(box(3, 0.5, 3, 3), 'growing', true);
         }),

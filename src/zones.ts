@@ -1015,6 +1015,48 @@ export function fieldTieChanges(before: ZoneGrid, after: ZoneGrid, anchor: numbe
 }
 
 /**
+ * Each farm's own beds (by the farm's north-west cell), every bed under the
+ * one farm it belongs to. Farms with none are left out.
+ */
+export function bedsByFarm(grid: ZoneGrid | null | undefined, ties?: FieldTies | null): Map<number, number[]> {
+  const out = new Map<number, number[]>();
+  if (!grid) return out;
+  const layout = layoutOf(grid);
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    const k = isField(grid[i]) ? farmOf(layout, i, ties) : -1;
+    if (k < 0) continue;
+    const { anchor } = layout.buildings[k];
+    const beds = out.get(anchor);
+    if (beds) beds.push(i);
+    else out.set(anchor, [i]);
+  }
+  return out;
+}
+
+/**
+ * Ties for the fields and pastures tied to no farm that stands (marked before
+ * ties were kept, or their farm was pulled down): each to the farm it goes to
+ * now, so that one built nearer later does not take it over. Those with no
+ * farm near are left out.
+ */
+export function looseTies(grid: ZoneGrid, ties: FieldTies | null | undefined): Map<number, number> {
+  const out = new Map<number, number>();
+  const layout = layoutOf(grid);
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    if (!isField(grid[i]) && !isPasture(grid[i])) continue;
+    const k = farmOf(layout, i, ties);
+    if (k >= 0 && layout.buildings[k].anchor !== ties?.get(i)) out.set(i, layout.buildings[k].anchor);
+  }
+  return out;
+}
+
+/** The fields in `rect` with no farm at all: marking them from a farm ties them to it. */
+export function strayFields(grid: ZoneGrid, hall: { col: number; row: number }, rect: CellRect, ties: FieldTies | null | undefined): number[] {
+  const layout = layoutOf(grid);
+  return rectCells(hall, rect).flatMap(({ i }) => (isField(grid[i]) && farmOf(layout, i, ties) < 0 ? [i] : []));
+}
+
+/**
  * The grid after marking the tilled fields of the farm at `anchor` in `rect`
  * to be sown, or with `erase` after taking that mark (and what was sown)
  * off them again. The grid passed in is not changed.
