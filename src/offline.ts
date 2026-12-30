@@ -115,7 +115,7 @@ import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePl
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { CLEARING, standing, wildLeft } from './trees';
 import { type Quotas, setOutBindsInMap } from './stores';
-import { owed, owing, type TownDeal } from './trade';
+import { crewOpen, owed, owing, type TownDeal } from './trade';
 import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
@@ -1390,11 +1390,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return null;
   };
   /** The pen with an animal free to go with a carrier that takes the most, and its kind; null when there is none. */
-  const freeBeast = (): { pen: number; species: number } | null => {
+  const freeBeast = (kind = 0): { pen: number; species: number } | null => {
     let best: { pen: number; species: number } | null = null;
     for (const [anchor, { pen }] of pens) {
       const n = penAt(anchor) ? helpersOf(pen) : 0;
-      if (!n || (best && carryOf(best.species) >= carryOf(pen.species))) continue;
+      if (!n || (kind && pen.species !== kind) || (best && carryOf(best.species) >= carryOf(pen.species))) continue;
       if (n > agents.filter((q) => (q.task?.kind === 'carry' || q.task?.kind === 'trade') && q.task.pen === anchor).length) best = { pen: anchor, species: pen.species };
     }
     return best;
@@ -1409,8 +1409,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   };
 
   /** A carrier off for what was agreed with another country (see trade.ts), as Town.tradeWork; false when there is nothing to do. */
-  const tradeTask = (a: Agent, now: number): boolean => {
+  const tradeTask = (a: Agent, now: number, crewed: boolean): boolean => {
     for (const d of deals) {
+      if (!!d.crew !== crewed || (crewed && !crewOpen(d, agents.filter((q) => q.task?.kind === 'trade' && q.task.deal === d.id).length))) continue;
       let paying = 0;
       let fetching = 0;
       for (const { task } of agents) {
@@ -1423,7 +1424,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       const [hx, hy] = middle(away.door);
       if (d.gn && stock.storeNear(hx, hy, d.gk, blocks) < 0 && stock.dropNear(hx, hy, d.gk, blocks) < 0) continue;
       if (!fetch && (owing(d) <= paying || stock.freeCount(d.wk) < d.wn - ((d.p + paying) % d.wn))) continue;
-      const beast = freeBeast();
+      // The animal the player chose, while there is any fit to go: when all are out, it is waited for.
+      const kind = d.crew?.beast ?? 0;
+      const fit = kind > 0 && [...pens].some(([anchor, { pen }]) => pen.species === kind && penAt(anchor) && helpersOf(pen) > 0);
+      const beast = d.crew && !kind ? null : freeBeast(fit ? kind : 0);
+      if (fit && !beast) continue;
       const carry = beast ? carryOf(beast.species) : 1;
       let pay = 0;
       let first = -1;
@@ -2291,9 +2296,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const walk = (from: number, to: number) => walkNet.time(from, to, hubs);
 
     if (a.job === TRANSPORT) {
+      // Those sent to buy something go before all else.
+      if (deals.length && tradeTask(a, now, true)) return true;
       // What the player has done first: things of some kinds, or the trade.
       if (kindsFirst && haulTask(a, now, kindsFirst)) return true;
-      if (deals.length && tradeTask(a, now)) return true;
+      if (deals.length && tradeTask(a, now, false)) return true;
       if (stock.trade.size && (a.id % 2 || first?.transport === CARRY_TRADE) && restockTask(a, now)) return true;
       return haulTask(a, now) || restockTask(a, now);
     }
