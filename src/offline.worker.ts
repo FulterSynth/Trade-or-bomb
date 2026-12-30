@@ -58,6 +58,7 @@ export interface WorkerAway {
   orders?: boolean;
   city?: Away['city'];
   trade?: Away['trade'];
+  offers?: Away['offers'];
   deals?: Away['deals'];
 }
 
@@ -148,6 +149,7 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
     orders: w.orders,
     city: w.city,
     trade: w.trade,
+    offers: w.offers,
     deals: w.deals,
     onProgress,
   };

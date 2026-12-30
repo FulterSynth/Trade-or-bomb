@@ -115,12 +115,12 @@ import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePl
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { CLEARING, standing, wildLeft } from './trees';
 import { type Quotas, setOutBindsInMap } from './stores';
-import { crewOpen, owed, owing, type TownDeal } from './trade';
+import { crewOpen, goodsFor, type Offer, owed, owing, type TownDeal } from './trade';
 import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
 import { DeedBook, PEOPLE_EVERY_AWAY, postedOf } from './deeds';
-import { allowed, copyTally, countMade, dayAt, leftOfPeriod, madeBy, noTally, type Plan, planLeft, productsOf, sparedOn, type Tally } from './plans';
+import { allowed, copyTally, countMade, dayAt, leftOfPeriod, LIMITED, madeBy, noTally, type Plan, planLeft, productsOf, sparedOn, type Tally } from './plans';
 import {
   allJobCounts,
   ARMY,
@@ -297,7 +297,7 @@ export interface Away {
   woodAt?: (dc: number, dr: number, k: number) => number;
   stoneAt?: (dc: number, dr: number, k: number) => number;
   /** What lies under each cell of a mine, or (`dry`) under the water there (see underground.ts); left out: stone. */
-  underAt?: (b: Building, dry: boolean) => number[];
+  underAt?: (b: Pick<Building, 'anchor' | 'dc' | 'dr' | 'w' | 'h'>, dry: boolean) => number[];
   mixed?: boolean;
   /** What its buildings and homes are (to be) built of (see looks.ts). */
   looks?: Uint8Array | null;
@@ -321,6 +321,8 @@ export interface Away {
   city?: { can: City['can']; water: Uint8Array; spared?: number };
   /** What its trade warehouses are to have of each kind of thing (see trade.ts), and what was agreed with other countries: how it stands, and how long the way there is (cells). */
   trade?: [number, [number, number][]][];
+  /** The offers themselves, for the steward. */
+  offers?: [number, Offer[]][];
   deals?: (Omit<TownDeal, 'way'> & { length: number })[];
   /** Optional progress callback (0–1), called occasionally during long offline runs (e.g. from a Web Worker). */
   onProgress?: (share: number) => void;
@@ -798,6 +800,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const mineStates = new Map<number, string>();
   const surveyLeft = new Set([...(away.stores?.surveys ?? [])].filter(([, done]) => !done).map(([cell]) => cell));
   const surveyed: number[] = [];
+  const offers = new Map<number, readonly Offer[]>(away.offers ?? []);
+  const surveys = new Map(away.stores?.surveys ?? []);
   let digs = 0;
   const woodAt = (i: number, offset = 0) => {
     if (!away.woodAt) return LOG;
@@ -1782,6 +1786,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     owns: (what, i) => deeds?.owns(what, i) ?? false,
     looks,
     can: away.city!.can,
+    surveys,
+    trade: offers,
+    under: (i) => {
+      const [dc, dr] = cellAt(i);
+      return away.underAt?.({ anchor: i, dc, dr, w: 1, h: 1 }, false)[0] ?? STONE;
+    },
     wilds: () => {
       const left = new Map<number, number>();
       for (const { herd } of wildAnimals) left.set(herd.species, (left.get(herd.species) ?? 0) + leftOf(herd, caught, (start + now) * 1000));
@@ -1809,6 +1819,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (o.store) for (const { index } of o.edits) storeIds[index] = o.store;
     if (o.what === 'move') for (const { index, to } of o.edits) if (!to) storeIds[index] = 0;
     if (o.bind) setOutBindsInMap(binds, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
+    if (o.trade) {
+      offers.set(...o.trade);
+      stock.trade = new Map(stock.trade).set(o.trade[0], goodsFor(o.trade[1]));
+    }
+    if (o.commander !== undefined) quotas.set(o.commander, { week: false, max: new Map(), ...quotas.get(o.commander), boss: LIMITED });
+    if (o.survey !== undefined) {
+      surveys.set(o.survey, false);
+      surveyLeft.add(o.survey);
+    }
     if (o.storey !== undefined) {
       const { built, wanted } = storeysOf(storeys, o.storey);
       storeys.set(o.storey, encodeStoreys({ built, wanted: wanted + 1 })!);
@@ -1858,7 +1877,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (o.kind === 'oven') {
         const b = buildingsByAnchor.get(o.anchor)!;
         ovens.set(o.anchor, encodeOvens([...ovensIn(b, ovens), { k: o.k, side: o.side, state: 'plan' }], b.cells.length)!);
-        report.ovensOrdered++;
+        if (b.kind !== 'barracks') report.ovensOrdered++;
       } else if (o.kind === 'feeder') {
         const b = buildingsByAnchor.get(o.farm)!;
         if (o.k >= 0) ovens.set(o.farm, encodeOvens(ovensIn(b, ovens), b.cells.length, feederMarked(floorsIn(b, ovens), o.k))!);
@@ -3034,6 +3053,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         break;
       case 'drill':
         surveyed.push(task.cell);
+        surveys.set(task.cell, true);
         report.surveyed++;
         a.cell = task.cell;
         break;

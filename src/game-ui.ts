@@ -19,7 +19,7 @@ import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, Logistic
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
-import { BAKERY as BUILT_BAKERY, BEDS, BOUND, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, MOVED, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, TO_BUILD, TO_CARRY, TO_GATHER, UNBOUND } from './deeds';
+import { BAKERY as BUILT_BAKERY, BARRACKS as BUILT_BARRACKS, BEDS, BOUND, BUNKS, COMMANDER as COMMANDER_NAMED, GIVEN, MARKET, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, MINE as BUILT_MINE, MOVED, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, SURVEY, TO_BUILD, TO_CARRY, TO_GATHER, UNBOUND } from './deeds';
 import { giftText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
 import { ARMY, BAKE_BREAD, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
@@ -55,6 +55,7 @@ import { paintAnimal } from './animal-art';
 import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, carryOf, eats, farmOfPen, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, partOfPen, PASTURES_MOST, penKey, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
 import { amountOf, amountOn, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
 import { GROW_TREE, logOf } from './grove';
+import { GIFT_AGAIN, starving } from './stall';
 import { DRAINED, FLOODED, kindsUnder, SURVEY_RADIUS, SURVEY_SECONDS, surveyed, underAt, WATER } from './underground';
 import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
@@ -772,6 +773,11 @@ function cityDone(done: Iterable<readonly [CityOrder['what'], number]>): string[
     mill: (n) => `млин${times(n)}`,
     bakery: (n) => `пекарня${times(n)}`,
     sawmill: (n) => `лісопилка${times(n)}`,
+    survey: (n) => `геологічна розвідка${times(n)}`,
+    mine: (n) => `шахта${times(n)}`,
+    barracks: (n) => `казарма${times(n)}`,
+    commander: () => 'командир у казармі',
+    market: (n) => `виставлено на торгівлю${times(n)}`,
     home: (n) => `житло, ${cells(n)}`,
     storey: (n) => `новий поверх${times(n)}`,
     store: (n) => `склад${times(n)}`,
@@ -860,6 +866,9 @@ export interface CellAction {
 }
 
 /** The button that opens a building's window, by what the building is. */
+/** How often the steward looks whether people starve in other countries (milliseconds). */
+const GIFTS_EVERY = 60_000;
+
 /** What this device remembers under a name, where it may. */
 function stored(name: string): string | null {
   try {
@@ -1095,6 +1104,8 @@ export class GameUi {
   private storeTrade = false;
   /** One step of a deal at a time is stored (see runDeals); the ways to where countries trade, and what their towns were last told of their deals; deals the player was told about already. */
   private dealBusy = false;
+  /** When the steward next looks for a country to give food to (server milliseconds). */
+  private giftsAt = 0;
   private readonly tradeWays = new Map<string, { from: unknown[]; at: number; way: TownDeal['way'] }>();
   private readonly dealData = new Map<string, readonly TownDeal[]>();
   private readonly dealsTold = new Set<string>();
@@ -1541,6 +1552,7 @@ export class GameUi {
     window.setInterval(() => {
       this.runRaids();
       this.runDeals();
+      this.runGifts();
       this.showLog();
     }, 3000);
   }
@@ -2203,9 +2215,14 @@ export class GameUi {
       const { what, n, at } = work;
       const count = (one: string, few: string, many: string) => (n > 1 ? `${n} ${wordFor(n, one, few, many)}` : one);
       const inside = (text: string) => (at >= 0 ? `${place(at)}: ${text}` : `${text[0].toUpperCase()}${text.slice(1)}`);
-      const works: Record<number, string> = { [BUILT_FARM]: 'ферму', [BUILT_MILL]: 'млин', [BUILT_BAKERY]: 'пекарню', [BUILT_PORT]: 'рибацький пірс', [BUILT_SAWMILL]: 'лісопилку' };
+      const works: Record<number, string> = { [BUILT_FARM]: 'ферму', [BUILT_MILL]: 'млин', [BUILT_BAKERY]: 'пекарню', [BUILT_PORT]: 'рибацький пірс', [BUILT_SAWMILL]: 'лісопилку', [BUILT_MINE]: 'шахту', [BUILT_BARRACKS]: 'казарму' };
       if (d.ordered) {
         if (works[what]) out.push(`Замовив ${works[what]}`);
+        else if (what === SURVEY) out.push('Замовив геологічну розвідку');
+        else if (what === MARKET) out.push(`Виставив на торгівлю: ${itemsText(at, n)}`);
+        else if (what === GIVEN) out.push(`Подарував голодним: ${itemsText(at, n)}`);
+        else if (what === COMMANDER_NAMED) out.push(inside('призначив командира'));
+        else if (what === BUNKS) out.push(inside(`замовив ${count('койку', 'койки', 'койок')}`));
         else if (what === BOUND) out.push(inside("прив'язав до складу"));
         else if (what === UNBOUND) out.push(inside("відв'язав від складу"));
         else if (what > STOREY) out.push(`Замовив у домівці ${what - STOREY}-й поверх`);
@@ -2219,6 +2236,7 @@ export class GameUi {
         else if (what === FEEDERS) out.push(inside(`замовив ${count('годівницю', 'годівниці', 'годівниць')}`));
         else if (what === BEDS) out.push(inside(`замовив ${count('грядку', 'грядки', 'грядок')}`));
       } else if (works[what]) out.push(`Побудував ${works[what]}`);
+      else if (what === BUNKS) out.push(inside(count('нова койка', 'нові койки', 'нових койок')));
       else if (what > STOREY) out.push(`Добудував у домівці ${what - STOREY}-й поверх`);
       else if (what === BUILT_HOME) out.push(`Побудував ${count('домівку', 'домівки', 'домівок')}`);
       else if (what === BUILT_STORE) out.push(`Поставив зону складу${n > 1 ? `: ${n} ${wordFor(n, 'склад', 'склади', 'складів')}` : ''}`);
@@ -2403,6 +2421,38 @@ export class GameUi {
           .finally(() => (this.dealBusy = false));
         return;
       }
+    }
+  }
+
+  /** Now and then the steward of the player's city gives what food it has to spare to the nearest country where people starve, once a day to each (see stall.ts). */
+  private runGifts(): void {
+    const { game } = this;
+    const me = game.myHall;
+    const now = game.now();
+    if (now < this.giftsAt || game.status !== 'ready' || document.hidden || !me || !game.runs(me) || !this.stewardOn(me)) return;
+    this.giftsAt = now + GIFTS_EVERY;
+    const town = this.sim.peek(me.key);
+    if (!town?.giftFor(1)) return;
+    const given = [...game.boughtBy(me)].filter(isGift);
+    const away = (hall: Hall) => Math.hypot(wrapDx(hall.col - me.col), hall.row - me.row);
+    // (What is known of a country is from when it was last lived in: people there eat till then, and are not hungry for nobody having looked since.)
+    const poor = [...game.halls.values()]
+      .filter((hall) => this.canGive(hall) && away(hall) <= TRADE_WAY && !given.some((d) => d.seller === hall.key && (now - d.at < GIFT_AGAIN || !settled(d))))
+      .map((hall) => ({ hall, hungry: starving(game.mealsOf(hall)?.fed ?? [], Math.min(now, game.clockOf(hall) ?? 0) / 1000) }))
+      .filter(({ hungry }) => hungry > 0)
+      .sort((a, b) => away(a.hall) - away(b.hall));
+    for (const { hall, hungry } of poor) {
+      const store = this.giftStore(me, hall, 0);
+      const gift = town.giftFor(hungry);
+      if (!gift || !this.wayToTrade(me, hall, store).stands.length) continue;
+      game.give(hall, store, gift.kind, gift.n).then(
+        () => {
+          town.gave(gift.kind, gift.n);
+          this.toast(`Керівник дарує «${game.countryOf(hall)?.name ?? ''}» ${itemsText(gift.kind, gift.n)}: там голодують.`, false, 6000);
+        },
+        (error) => console.error(error),
+      );
+      return;
     }
   }
 
@@ -2701,7 +2751,7 @@ export class GameUi {
       herds: this.game.herdsOf(hall) ?? null,
       plans: this.game.plansOf(hall) ?? null,
       orders: this.game.ordersReady,
-      city: this.game.cityWorks ? { port: this.game.portReady, storeys: this.game.storeysReady, herds: this.game.herdsReady } : null,
+      city: this.game.cityWorks ? { port: this.game.portReady, storeys: this.game.storeysReady, herds: this.game.herdsReady, mines: this.game.minesReady, army: this.game.barracksReady && this.game.plansReady, trade: this.game.tradeReady } : null,
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),

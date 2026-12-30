@@ -1,9 +1,9 @@
-import { BAKERY, BOUND, HOME, MILL, STORE } from './deeds';
+import { BAKERY, BARRACKS, BOUND, COMMANDER, HOME, MARKET, MILL, STORE } from './deeds';
 import { isMeatAnimal, PAIR, type PenPlan } from './animals';
 import { HALL_SIZE, TERRITORY_R2 } from './config';
 import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { type GatherGrid, reachAt, REACH_CELLS, UNBUILD } from './gather';
-import { amountOf, ANY_STONE, isStone, isWood, LOG, POTATO, SEED, STONE, STORE_STACK, WOOD, WOODS } from './items';
+import { amountOf, ANY_STONE, COAL, IRON_ORE, isStone, isWood, LOG, POTATO, SEED, STONE, STORE_STACK, WOOD, WOODS } from './items';
 import { type Looks, materialOfItem } from './looks';
 import { FAMINE, foodLacks } from './market';
 import { bedsFor, type Estate, larderOf, type Leaders, pilesUp } from './orders';
@@ -15,6 +15,9 @@ import { doorCells } from './stock';
 import { MAX_STORES, outBindsOf } from './stores';
 import { MAX_STOREYS, storeysOf } from './storeys';
 import { blockOf, isLot, isStreet, LOT, lotOf, LOTS, lotsIn } from './streets';
+import { offersOf, restall } from './stall';
+import type { Offer } from './trade';
+import { type Surveys, surveyed, WATER } from './underground';
 import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, workAnchor, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // The town hall's steward runs the whole city as its player would: besides
@@ -51,7 +54,7 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 // its own ground. Worked out alike while it is watched (people.ts) and for
 // the time nobody was there (offline.ts).
 
-export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
+export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'mine' | 'survey' | 'barracks' | 'commander' | 'market' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
 
 /** One thing the steward has marked in the city: cells of its zones that change (all of them, or none), with what else goes with it. */
 export interface CityOrder {
@@ -68,6 +71,12 @@ export interface CityOrder {
   bind?: [anchor: number, store: number];
   /** The number of the warehouse the cells go to. */
   store?: number;
+  /** The cell in the middle of the ground to be surveyed (see underground.ts). */
+  survey?: number;
+  /** A warehouse (its number) kept for trade with other countries, and what is offered there from now on. */
+  trade?: [store: number, offers: Offer[]];
+  /** The barracks that get a commander (see army.ts). */
+  commander?: number;
   /** The home to get one more storey. */
   storey?: number;
   /** The animals a farm is to keep. */
@@ -106,8 +115,13 @@ export interface City {
   /** Whether something is the steward's own work (see DeedBook.owns). */
   owns: (what: number, i: number) => boolean;
   looks: Looks | null | undefined;
-  /** Whether the server keeps piers, storeys, and animals. */
-  can: { port: boolean; storeys: boolean; herds: boolean };
+  /** Whether the server keeps piers, storeys, animals, mines, barracks with their commanders, and trade. */
+  can: { port: boolean; storeys: boolean; herds: boolean; mines?: boolean; army?: boolean; trade?: boolean };
+  /** The warehouses kept for trade, by number, and what each offers. */
+  trade: ReadonlyMap<number, readonly Offer[]> | null | undefined;
+  /** The country's surveys, and what lies under a cell of its zones: they may ask only where a survey told of it. */
+  surveys: Surveys | null | undefined;
+  under: (i: number) => number;
   /** Wild animals within reach: their kind, and how many. */
   wilds: () => readonly (readonly [species: number, n: number])[];
   /** Whether the player took something off the map lately. */
@@ -169,6 +183,18 @@ const TO_FEED = 2.2;
 const SOWN_FOR = 1.85;
 /** How many more than live in a city now its beds and ovens are to feed. */
 export const comingTo = (people: number, room: number): number => Math.max(0, Math.ceil(room * TO_FEED) - people);
+/** How many people a city has before it digs a mine, and the most surveys the steward has done to find coal. */
+const MINE_FROM = 40;
+const MOST_SURVEYS = 4;
+/** How many people a city has before it trades with others. */
+const TRADE_FROM = 40;
+/** How many people a city has before it gets barracks. */
+const ARMY_FROM = 50;
+/** The middles of the squares surveyed: one on each side of the town hall, cells from it. */
+const SURVEY_AT = 7;
+/** How many cells nearer a place for a mine counts for each of its cells with coal, or with iron ore, under it. */
+const BY_COAL = 6;
+const BY_IRON = 2;
 /** Cells of a pasture across and down, and the animals kept on it. */
 const PEN = [3, 2] as const;
 const HERD_KEPT = 4;
@@ -281,12 +307,12 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
 
   // Somewhere to keep things.
   const shelves = c.stores.reduce((n, id) => n + (id ? 1 : 0), 0);
-  const store = (onLot = false): void => {
+  const store = (onLot = false, offers?: Offer[]): void => {
     const at = onLot ? ground.lot('store') : ground.spot('store');
     const used = new Set(c.stores);
     let id = 1;
     while (used.has(id)) id++;
-    if (at && id <= MAX_STORES) place({ kind: 'city', what: 'store', store: id, edits: footprint(at.anchor, SIZE, SIZE)!.map((index) => ({ index, from: 0, to: WAREHOUSE })) });
+    if (at && id <= MAX_STORES) place({ kind: 'city', what: offers ? 'market' : 'store', store: id, ...(offers ? { trade: [id, offers] } : {}), edits: footprint(at.anchor, SIZE, SIZE)!.map((index) => ({ index, from: 0, to: WAREHOUSE })) });
   };
   if (!shelves || c.stored > shelves * STORE_STACK * FULL_STORE) store();
 
@@ -303,6 +329,31 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   if (kitchen && !works && homeless <= 0 && c.fed >= FED) {
     const other = (!piers.length && c.can.port && build('port')) || (!farms.length && build('farm')) || pasture();
     if (!other && (c.people < c.room || !feeds || !homes(1))) road();
+  }
+
+  // Stone and coal from under the ground, once there is plenty to eat and people to spare.
+  if (c.can.mines && kitchen && !works && homeless <= 0 && !c.hungry && c.fed >= FED && c.people >= MINE_FROM && !all('mine').length) mine();
+
+  // What there is too much of is for sale, in a warehouse of its own (once: one the player makes an ordinary one again stays so).
+  if (c.can.trade && !c.hungry) {
+    const goods = { have: e.have, people: e.people, fed: c.fed };
+    const stall = c.stores.findIndex((id, i) => id > 0 && c.owns(MARKET, i));
+    const offers = stall < 0 ? undefined : c.trade?.get(c.stores[stall]);
+    if (offers) {
+      const next = restall(offers, goods);
+      if (next) out.push({ kind: 'city', what: 'market', edits: [], trade: [c.stores[stall], next] });
+    } else if (stall < 0 && kitchen && !works && homeless <= 0 && c.fed >= FED && c.people >= TRADE_FROM) {
+      const first = offersOf(goods);
+      if (first.length && !out.some((o) => o.store)) store(false, first);
+    }
+  }
+
+  // Somebody to drive thieves off: barracks with a commander, who takes on soldiers only while anybody steals (see musterOf in army.ts).
+  if (c.can.army) {
+    if (kitchen && !works && homeless <= 0 && !c.hungry && c.fed >= FED && c.people >= ARMY_FROM && !all('barracks').length) build('barracks');
+    // (Once: whom the player dismisses stays dismissed.)
+    const b = built('barracks').find((x) => c.owns(BARRACKS, x.anchor) && !c.owns(COMMANDER, x.anchor) && !l.plan(x.anchor));
+    if (b) out.push({ kind: 'city', what: 'commander', edits: [], commander: b.anchor });
   }
 
   // What the steward put up askew goes, one thing at a time, while everybody is fed and nothing else is under way.
@@ -334,7 +385,7 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
       if (grid[i] !== WAREHOUSE || !c.owns(STORE, i)) continue;
       const cells = footprint(i, SIZE, SIZE);
       const id = c.stores[i];
-      if (!cells || !id || isLot(cells) || cells.some((k) => c.stores[k] !== id) || c.stores.filter((s) => s === id).length !== cells.length) continue;
+      if (!cells || !id || c.trade?.has(id) || isLot(cells) || cells.some((k) => c.stores[k] !== id) || c.stores.filter((s) => s === id).length !== cells.length) continue;
       if (all('mill').concat(all('bakery'), all('farm'), all('sawmill'), piers).some((b) => outBindsOf(b.anchor, c.binds).includes(id)) || !fits('store', cells)) continue;
       if (c.stored > (shelves - cells.length) * STORE_STACK * FULL_STORE) {
         store(true);
@@ -409,11 +460,27 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
         continue;
       }
       if (!l.led(b.anchor) || touched(b) || !isLot(b.cells)) continue;
-      const near = [...use.keys()].find((s) => use.get(s)!.cells.every((i) => blockOf(i) === blockOf(b.anchor)) && c.owns(STORE, use.get(s)!.cells[0]) && full(s) < TIE_BELOW);
+      const near = [...use.keys()].find((s) => !c.trade?.has(s) && use.get(s)!.cells.every((i) => blockOf(i) === blockOf(b.anchor)) && c.owns(STORE, use.get(s)!.cells[0]) && full(s) < TIE_BELOW);
       if (near === undefined || (!tied.has(near) && use.size - tied.size <= FREE_STORES)) continue;
       out.push({ kind: 'city', what: 'bind', edits: [], bind: [b.anchor, near] });
       return;
     }
+  }
+
+  /** Has the ground surveyed until coal is found, and then a mine dug: never where there is water under it, or where nobody knows. */
+  function mine(): void {
+    const surveys = [...(c.surveys ?? [])];
+    if (surveys.some(([, done]) => !done)) return;
+    const at = ground.spot('mine');
+    const coal = at && footprint(at.anchor, SIZE, SIZE)!.some((i) => c.under(i) === COAL);
+    if (!coal && surveys.length < MOST_SURVEYS) {
+      const next = ground.toSurvey(surveys.map(([i]) => i));
+      if (next >= 0) {
+        out.push({ kind: 'city', what: 'survey', edits: [], survey: next });
+        return;
+      }
+    }
+    if (at) build('mine');
   }
 
   /** Fences ground by a farm for the wild animals there are most of, once there is plenty to eat. */
@@ -521,6 +588,8 @@ class Ground {
   private sources: Building[] = [];
   /** Cells in front of doors, those of buildings only planned among them. */
   private doors = new Set<number>();
+  /** Cells a survey told what lies under. */
+  private readonly known = new Set<number>();
 
   constructor(
     private readonly grid: ZoneGrid,
@@ -531,6 +600,11 @@ class Ground {
     private readonly leaving: ReadonlySet<number> = new Set(),
   ) {
     this.clear = Int8Array.from({ length: ZONE_CELLS }, (_, i) => (c.reach(i) && inside(i) ? l.clear(i) : -1));
+    for (const [middle, done] of c.surveys ?? []) {
+      if (!done) continue;
+      const [x, y] = cellAt(middle);
+      for (let i = 0; i < ZONE_CELLS; i++) if (surveyed(cellAt(i)[0] - x, cellAt(i)[1] - y)) this.known.add(i);
+    }
     this.read();
   }
 
@@ -648,12 +722,52 @@ class Ground {
           if (trees < SAW_TREES) continue;
           score -= 0.25 * trees;
         }
+        if (kind === 'mine') {
+          const ore = this.ore(cells);
+          if (ore === null) continue;
+          score -= ore;
+        }
       }
       if (score >= least) continue;
       const door = this.doorFor(anchor, true);
       if (door < 0) continue;
       least = score;
       best = { anchor, door };
+    }
+    return best;
+  }
+
+  /** How much a place is worth to a mine, in cells it counts nearer; null where there is water under it, or nobody knows what. */
+  private ore(cells: readonly number[]): number | null {
+    let worth = 0;
+    for (const i of cells) {
+      if (!this.known.has(i)) return null;
+      const kind = this.c.under(i);
+      if (kind === WATER) return null;
+      worth += kind === COAL ? BY_COAL : kind === IRON_ORE ? BY_IRON : 0;
+    }
+    return worth;
+  }
+
+  /** Where to have the ground surveyed next: on the side of town with the most open lots nobody knows the ground under; -1 for nowhere. */
+  toSurvey(done: readonly number[]): number {
+    let best = -1;
+    let most = 0;
+    for (const [sx, sy] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
+      const middle = [sx * SURVEY_AT, sy * SURVEY_AT];
+      const lots = LOTS.filter(({ cells }) => cells.every((i) => {
+        const [dc, dr] = cellAt(i);
+        return this.open[i] && !this.known.has(i) && surveyed(dc - middle[0], dr - middle[1]);
+      })).length;
+      if (lots <= most) continue;
+      // The open cell nearest the middle that people get to.
+      const near = Array.from({ length: ZONE_CELLS }, (_, i) => i)
+        .filter((i) => this.open[i] && this.c.reach(i) && !this.c.water(i) && !done.includes(i))
+        .map((i) => [i, Math.hypot(cellAt(i)[0] - middle[0], cellAt(i)[1] - middle[1])] as const)
+        .sort((a, b) => a[1] - b[1] || a[0] - b[0])[0];
+      if (!near || near[1] > 2.5) continue;
+      most = lots;
+      best = near[0];
     }
     return best;
   }
@@ -676,6 +790,10 @@ class Ground {
         const trees = this.sawZone(anchor, cells).reduce((n, i) => n + this.c.trees(i), 0);
         if (trees < SAW_TREES) continue;
         score -= 0.25 * trees;
+      } else if (kind === 'mine') {
+        const ore = this.ore(cells);
+        if (ore === null) continue;
+        score -= ore;
       }
       if (score >= least) continue;
       const door = this.doorFor(anchor);

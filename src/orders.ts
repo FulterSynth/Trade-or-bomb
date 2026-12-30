@@ -38,6 +38,8 @@ const AHEAD = 2;
 /** The most beds still to be tilled, and ovens still to be built, before more are ordered. */
 const MOST_BEDS = 6;
 const MOST_OVENS = 2;
+/** Bunks the steward has put in barracks. */
+const BUNKS = 2;
 /** How far from its farm a leader has beds laid, and how near to a working building (what it makes is put down round it). */
 const BEDS_REACH = 8;
 const YARD = 1;
@@ -182,6 +184,16 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
   // One just ordered is among those waiting.
   const ordered = out.filter((o) => o.kind === 'oven' && e.layout.buildings[e.layout.at[o.anchor]]?.kind === 'bakery').length;
   for (let n = Math.min(lacks.ovens - ordered, MOST_OVENS - waiting); n > 0 && more('bakery'); n--);
+
+  // Bunks, where the steward runs the city and there is a commander.
+  if (l.planned) {
+    for (const b of there) {
+      if (b.kind !== 'barracks' || !l.plan(b.anchor)?.boss || sparedOn(l.plan(b.anchor), l.day)) continue;
+      const bunks = ovensIn(b, e.ovens);
+      const at = bunks.length < BUNKS && placeForOven(b, bunks);
+      if (at) out.push({ kind: 'oven', anchor: b.anchor, ...at });
+    }
+  }
 
   // Something for the animals to eat from.
   for (const b of there) {
