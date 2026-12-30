@@ -55,7 +55,7 @@ import { paintAnimal } from './animal-art';
 import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, carryOf, eats, farmOfPen, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, partOfPen, PASTURES_MOST, penKey, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
 import { amountOf, amountOn, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
 import { type Gone, goneRound, ownCount, type Taker, takesNear, withGone } from './gone';
-import { GROW_TREE, logOf } from './grove';
+import { GROW_TREE, logOf, treeOfWood } from './grove';
 import { GIFT_AGAIN, starving } from './stall';
 import { DRAINED, FLOODED, kindsUnder, SURVEY_RADIUS, SURVEY_SECONDS, surveyed, underAt, WATER } from './underground';
 import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
@@ -3163,7 +3163,7 @@ export class GameUi {
   /** What a cell is marked to gather for, from what is there (boulders only once the server keeps mined stone); 0 where people cannot get to it. */
   private gatherKind(res: ReturnType<Town['resourceAt']> | undefined): number {
     if (!res || !res.reachable) return 0;
-    return gatherKindOf(res.trees, this.game.stoneReady ? res.rocks : 0, res.wild, res.loot);
+    return gatherKindOf(res.trees || (res.planted ? 1 : 0), this.game.stoneReady ? res.rocks : 0, res.wild, res.loot);
   }
 
   /** A drag of the gathering tool ended: the marks are stored, and the player told if nobody will gather. */
@@ -6942,7 +6942,7 @@ export class GameUi {
     const town = this.sim.peek(hall.key);
     if (index < 0 || !gatherable(index) || !town) return null;
     const res = town.resourceAt(index);
-    return res.trees > 0 || res.rocks > 0 || res.wild || res.loot > 0 || ![0, UNBUILD].includes(this.game.gatherOf(hall)?.[index] ?? 0) ? { hall, index } : null;
+    return res.trees > 0 || res.planted || res.rocks > 0 || res.wild || res.loot > 0 || ![0, UNBUILD].includes(this.game.gatherOf(hall)?.[index] ?? 0) ? { hall, index } : null;
   }
 
   /**
@@ -6955,11 +6955,12 @@ export class GameUi {
   private showResource(hall: Hall, country: Country, i: number): void {
     const mine = hall.uid === this.game.user?.uid;
     const town = this.townOf(hall);
-    const res = town?.resourceAt(i) ?? { trees: 0, rocks: 0, wild: false, potato: false, ready: false, tufts: 0, loot: 0, reachable: false };
+    const res = town?.resourceAt(i) ?? { trees: 0, planted: false, rocks: 0, wild: false, potato: false, ready: false, tufts: 0, loot: 0, reachable: false };
+    const tree = town?.plantedAt(i) ?? null;
     const marks = this.game.gatherOf(hall);
     const marked = (marks?.[i] ?? 0) !== 0;
     const out = isOut(i);
-    this.placeTitle.textContent = res.loot > 0 ? 'Речі в руїнах' : res.trees > 0 ? 'Дерева' : res.rocks > 0 ? 'Каміння' : res.wild ? (res.potato ? 'Дика картопля' : 'Дика пшениця') : 'Видобуток';
+    this.placeTitle.textContent = res.loot > 0 ? 'Речі в руїнах' : res.trees > 0 ? 'Дерева' : tree ? (tree.growth >= 1 ? 'Посаджене дерево' : 'Саджанець') : res.rocks > 0 ? 'Каміння' : res.wild ? (res.potato ? 'Дика картопля' : 'Дика пшениця') : 'Видобуток';
     this.placeSub.textContent = [out ? 'За кордоном' : mine ? '' : `${country.name} (${country.nick})`, marked ? 'Позначено для видобутку' : ''].filter(Boolean).join(' · ');
     const rows: string[] = [];
     if (res.loot > 0) {
@@ -6976,6 +6977,15 @@ export class GameUi {
         `<div class="place-row"><span class="job-icon" style="--job:#5b9e47" aria-hidden="true">${treeIcon(this.treeKindAt(hall.col + dc, hall.row + dr, 0))}</span>` +
           `<div class="place-text"><strong>Тут ${this.treesText(hall.col + dc, hall.row + dr, res.trees)}</strong>` +
           `<span>Одне дерево дає одну колоду. Робітник рубає його ${CHOP_MINUTES}.${this.game.woodsReady ? '' : ' Поки сервер гри не оновлено, усі колоди дубові.'}</span></div></div>`,
+      );
+    }
+    if (tree) {
+      const [dc, dr] = reachAt(i);
+      const name = treeWord(logOf(tree.wood), 1);
+      rows.push(
+        `<div class="place-row"><span class="job-icon" style="--job:#5b9e47" aria-hidden="true">${treeIcon(treeOfWood(tree.wood, this.lookup.code(wrapCol(hall.col + dc), hall.row + dr) === 3))}</span>` +
+          `<div class="place-text"><strong>${name[0].toUpperCase()}${name.slice(1)}${tree.growth >= 1 ? '' : `, виросте за ${awayText((1 - tree.growth) * GROW_TREE)}`}</strong>` +
+          `<span>${tree.growth >= 1 ? '' : 'Позначене дерево зрубають, коли виросте. '}Дає одну колоду, а на його місці росте нове.</span></div></div>`,
       );
     }
     if (res.rocks > 0) {
@@ -7005,7 +7015,7 @@ export class GameUi {
           `<span>${res.ready ? '' : 'Спершу зрубають дерево. '}Кожен кущик дає одну насінину і зникає.</span></div></div>`,
       );
     }
-    if (!res.reachable && (res.trees > 0 || res.rocks > 0 || res.wild || res.loot > 0)) {
+    if (!res.reachable && (res.trees > 0 || res.planted || res.rocks > 0 || res.wild || res.loot > 0)) {
       rows.push(
         `<div class="place-row alert"><span class="job-icon" style="--job:#9a6b45" aria-hidden="true">${SLOT_PERSON}</span>` +
           '<div class="place-text"><strong>Люди сюди не дійдуть</strong><span>Немає шляху: заважають гори, вода чи чужа земля.</span></div></div>',
@@ -7060,7 +7070,11 @@ export class GameUi {
     this.game.saveGather(hall, grid).then(
       () => {
         this.showPlace();
-        if (act !== 'stop') this.needGatherers(hall);
+        if (act === 'stop') return;
+        // A planted tree still growing: felled later.
+        const tree = kind === LOG ? town?.plantedAt(i) : null;
+        if (tree && tree.growth < 1) this.toast(`Зрубають, коли виросте: ще ${awayText((1 - tree.growth) * GROW_TREE)}.`);
+        this.needGatherers(hall);
       },
       (error) => {
         console.error(error);
@@ -7138,7 +7152,7 @@ export class GameUi {
           const name = treeWord(logOf(tree.wood), 1);
           if (!what) what = tree.growth >= 1 ? 'Посаджене дерево' : 'Саджанець';
           const left = awayText((1 - tree.growth) * GROW_TREE);
-          notes.push(tree.growth >= 1 ? `${name}, виросло: його зрубають лісники` : `${name}, виросте за ${left}`);
+          notes.push(tree.growth >= 1 ? `${name}, виросло: можна зрубати` : `${name}, виросте за ${left}`);
         }
         const saplings = trees > 0 ? town.saplingsAt(i) : 0;
         if (saplings > 0) notes.push(`можна зібрати ${itemsText(OAK_SAPLING, saplings).replace(/ дуба$/, '')}`);

@@ -21,6 +21,10 @@ import { type CellRect, ZONE_CELLS } from './zones';
 // a crown each, see grove.ts, '4' stone, '5' things lying in the player's own
 // ruins, see salvage.ts).
 //
+// A tree the foresters planted (see grove.ts) is marked like a wild one: grown,
+// it is felled once; still growing, the mark waits till it is grown. One of
+// its wood grows in its place, as after a forester, no longer marked.
+//
 // Past the border people go out for it and carry it home, onto open ground
 // of the country. Trees felled there are counted per hall like those within
 // it (forest/<uid>/<hall key>, the same cells in the same order), and so are
@@ -142,7 +146,7 @@ export function applyGather(
   return changed ? out : (grid ?? out);
 }
 
-/** What a cell is marked for, from what is on it: first the things lying there in the player's ruins, then logs while trees stand there, then stone while boulders lie there, then seed where wild wheat grows; 0 for nothing. */
+/** What a cell is marked for, from what is on it: first the things lying there in the player's ruins, then logs while trees stand there (wild ones, or one the foresters planted), then stone while boulders lie there, then seed where wild wheat grows; 0 for nothing. */
 export function gatherKindOf(trees: number, rocks: number, wild: boolean, loot = 0): number {
   return loot > 0 ? SALVAGE : trees > 0 ? LOG : rocks > 0 ? STONE : wild ? SEED : 0;
 }

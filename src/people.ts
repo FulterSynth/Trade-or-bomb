@@ -2056,6 +2056,11 @@ export class Town {
     return this.treesAt(i) > 0 || this.ripeTree(i);
   }
 
+  /** Whether any tree stands on a cell: a wild one, or one the foresters planted, grown or growing. */
+  private woody(i: number): boolean {
+    return this.treesAt(i) > 0 || (i < ZONE_CELLS && this.grove.wood[i] > 0);
+  }
+
   /** Whether a young planted tree stands in the way of planned road or a home: its builders dig it up. */
   private sproutAt(i: number): boolean {
     return i < ZONE_CELLS && this.grove.wood[i] > 0 && this.grove.growth[i] < 1 && toClear(this.data.zones?.[i] ?? 0);
@@ -4808,7 +4813,7 @@ export class Town {
 
   /** Whether there is something to gather on a marked cell. */
   private gatherable(i: number, kind: number): boolean {
-    if (kind === LOG) return this.treesAt(i) > 0;
+    if (kind === LOG) return this.fellable(i);
     if (kind === STONE) return this.canMine && this.rocksAt(i) > 0;
     if (kind === SALVAGE) return lootOn(this.loot, i) > 0;
     if (kind === SAPLINGS_MARK) return this.saplingsAt(i) > 0;
@@ -7193,7 +7198,7 @@ export class Town {
           : kind === SAPLINGS_MARK
             ? this.saplingsAt(i) <= 0 && !this.digs.has(i)
             : kind === LOG
-            ? this.treesAt(i) <= 0 && !this.chops.has(i)
+            ? !this.woody(i) && !this.chops.has(i)
             : kind === STONE
               ? this.canMine && this.rocksAt(i) <= 0 && !this.mines.has(i)
               : !this.wildHere(i);
@@ -7227,8 +7232,9 @@ export class Town {
       let begun = false;
       if (kind === LOG) {
         const by = this.chops.get(i);
-        if (this.treesAt(i) <= 0 || (by !== undefined && by !== p.id)) continue;
-        begun = this.chopDone.has(i) || this.treesAt(i) < this.grownAt[i];
+        // (A planted tree still growing waits there, marked, till it is grown.)
+        if (!this.fellable(i) || (by !== undefined && by !== p.id)) continue;
+        begun = this.chopDone.has(i) || (this.treesAt(i) > 0 && this.treesAt(i) < this.grownAt[i]);
       } else if (kind === STONE) {
         const by = this.mines.get(i);
         if (!this.canMine || this.rocksAt(i) <= 0 || (by !== undefined && by !== p.id)) continue;
@@ -7279,15 +7285,16 @@ export class Town {
 
   /**
    * What there is on a cell of the hall's reach to gather (see gather.ts):
-   * trees standing there, boulders lying there, whether wild wheat grows
+   * wild trees standing there, whether the foresters planted one there (grown
+   * or growing), boulders lying there, whether wild wheat grows
    * there, whether it gives seed now and how many tufts of it are left, and
    * whether people can get to it (see workable).
    */
-  resourceAt(i: number): { trees: number; rocks: number; wild: boolean; potato: boolean; ready: boolean; tufts: number; loot: number; reachable: boolean } {
+  resourceAt(i: number): { trees: number; planted: boolean; rocks: number; wild: boolean; potato: boolean; ready: boolean; tufts: number; loot: number; reachable: boolean } {
     const wild = this.wildHere(i);
     const tufts = wild ? wildLeft(this.wild[i], this.rawGrown[i], this.taken(i)) : 0;
     const loot = lootOn(this.loot, i);
-    return { trees: this.treesAt(i), rocks: this.rocksAt(i), wild, potato: this.potato[i] === 1, ready: wild && this.wildAt(i), tufts, loot, reachable: this.workable()[i] === 1 };
+    return { trees: this.treesAt(i), planted: this.plantedAt(i) !== null, rocks: this.rocksAt(i), wild, potato: this.potato[i] === 1, ready: wild && this.wildAt(i), tufts, loot, reachable: this.workable()[i] === 1 };
   }
 
   /**
