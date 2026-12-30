@@ -259,7 +259,7 @@ import {
   FIELD_TO_SOW,
   keepsTrees,
   openGround,
-  ROAD_PLAN,
+  toClear,
   type Layout,
   layoutOf,
   sawReach,
@@ -1477,7 +1477,7 @@ export class Town {
       // What is sown there next goes with the field.
       if (this.crops.next[i] && !isField(kind)) this.crops.next[i] = 0;
       if (!openGround(kind) && this.grove.wood[i]) {
-        // Built over, or marked for something but road: the tree planted there is gone.
+        // Built over, or marked for something but road or homes: the tree planted there is gone.
         this.grove.wood[i] = 0;
         this.grove.growth[i] = 0;
         this.groveDirty = true;
@@ -2048,9 +2048,9 @@ export class Town {
     return this.treesAt(i) > 0 || this.ripeTree(i);
   }
 
-  /** Whether a young planted tree stands in the way of planned road: its builders dig it up. */
+  /** Whether a young planted tree stands in the way of planned road or a home: its builders dig it up. */
   private sproutAt(i: number): boolean {
-    return i < ZONE_CELLS && this.grove.wood[i] > 0 && this.grove.growth[i] < 1 && this.data.zones?.[i] === ROAD_PLAN;
+    return i < ZONE_CELLS && this.grove.wood[i] > 0 && this.grove.growth[i] < 1 && toClear(this.data.zones?.[i] ?? 0);
   }
 
   /** Whether there is a sapling to dig up on a cell. */
@@ -2081,7 +2081,8 @@ export class Town {
 
   /**
    * Boulders lying on a cell of the hall's reach now, the ones just mined
-   * here aside: none where the country marked anything but road to lay,
+   * here aside: none where the country marked anything but road to lay
+   * or plots for homes (nor there while they cannot be mined, or they would be in the way for good),
    * and past the border none where road is planned or laid or where another
    * country is.
    */
@@ -2091,7 +2092,7 @@ export class Town {
     if (isOut(i)) {
       const w = reachWay(i);
       if (this.ways[w] || this.outForeign[w]) return 0;
-    } else if (this.data.zones && !openGround(this.data.zones[i])) return 0;
+    } else if (this.data.zones?.[i] && !(this.canMine && openGround(this.data.zones[i]))) return 0;
     return Math.max(0, raw - this.minedNow(i));
   }
 
@@ -5339,13 +5340,13 @@ export class Town {
 
   /** Someone felled the tree they were at: counted (by the owner's browser), and they pick up its log to put it down. */
   private fell(p: Person, cell: number): void {
-    // A grown tree the foresters planted (no wild one left there) gives its sapling back: one of its wood is planted where it stood, unless road goes there.
+    // A grown tree the foresters planted (no wild one left there) gives its sapling back: one of its wood is planted where it stood, unless road or a home goes there.
     const planted = this.treesAt(cell) <= 0 && this.ripeTree(cell);
     const wood = this.logAt(cell);
     if (this.postOf(p)?.kind === 'sawmill') this.countMade(p.farm, wood);
     this.chops.delete(cell);
     this.chopDone.delete(cell);
-    if (planted && this.data.zones?.[cell] === ROAD_PLAN) this.uproot(cell);
+    if (planted && toClear(this.data.zones?.[cell] ?? 0)) this.uproot(cell);
     else if (planted) {
       this.grove.growth[cell] = 0;
       this.groveChanged();

@@ -435,7 +435,7 @@ export class TreeLayer {
           const i = (dr + R) * ZONE_SIDE + dc + R;
           count = standing(grown, dc, dr, keepsTrees(masks[k], i), hall.felled ? hall.felled[i] : 0);
           tufts = wildLeft(seeds, grown, hall.felled ? hall.felled[i] : 0);
-          // Wild wheat goes where a country marks anything, and under its town hall; boulders too, (but not where only road is planned) and off the ground cleared round it.
+          // Wild wheat goes where a country marks anything, and under its town hall; boulders too, (but not where only road or homes are planned) and off the ground cleared round it.
           zoned = (Math.abs(dc) <= 1 && Math.abs(dr) <= 1) || (hall.zones !== null && hall.zones[i] !== 0);
           stones = rocksLeft(rocks, dc, dr, hall.zones !== null && !openGround(hall.zones[i]), hall.mined ? hall.mined[i] : 0);
           cutN = hall.cut ? hall.cut[i] : 0;
