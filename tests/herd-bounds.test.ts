@@ -14,9 +14,9 @@ const inFarm = (c: number, r: number) => c >= 0 && r >= 0 && c < farm.w && r < f
 
 /** A pasture of the cells given (column, row, whether a feeder), by a farm of 2 × 2 cells: those within it are inside. */
 function pasture(list: [number, number, boolean?][], gate: Pasture['gate'] = null): Pasture {
-  const cells = list.map(([dc, dr, feeder], i) => ({ i, dc, dr, k: inFarm(dc, dr) ? dr * farm.w + dc : -1, feeder: !!feeder }));
+  const cells = list.map(([dc, dr, feeder], i) => ({ i, dc, dr, k: inFarm(dc, dr) ? dr * farm.w + dc : -1, feeder: !!feeder, n: 0 }));
   const beside = cells.map((c) => AROUND.map(([x, y]) => cells.findIndex((o) => o.dc === c.dc + x && o.dr === c.dr + y)));
-  return { farm: 400, cells, beside, gate, apart: [] };
+  return { farm: 400, key: 400, n: 0, cells, beside, gate, apart: [] };
 }
 
 /** Whether a point is on the ground between the fence and the walls, give or take a hair. */

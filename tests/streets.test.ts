@@ -14,10 +14,10 @@ const open = new Uint8Array(REACH_CELLS);
 for (let g = 0; g < REACH_CELLS; g++) open[g] = Math.max(...reachAt(g).map(Math.abs)) > 1 ? 1 : 0;
 
 const leaders = (rocks: ReadonlySet<number> = new Set()): Leaders => ({ led: () => true, plan: () => undefined, day: 0, tasks: new Map(), clear: (i) => (rocks.has(i) ? -1 : 0), doors: new Set(), planned: true });
-const estate = (zones: ZoneGrid): Estate => ({ zones, layout: layoutOf(zones), ties: null, ovens: null, doomed: null, crops: noCrops(), people: 4, nights: true, have: [], sow: 0, fishers: () => 0, pen: () => null, eats: () => 0 });
+const estate = (zones: ZoneGrid): Estate => ({ zones, layout: layoutOf(zones), ties: null, ovens: null, doomed: null, crops: noCrops(), people: 4, nights: true, have: [], sow: 0, fishers: () => 0, pens: () => [] });
 const city = (more: Partial<City> = {}): City => ({
   fed: 2, hungry: 0, people: 4, room: 0, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => open[g] === 1, water: () => false, trees: () => 0, rocks: () => 0, wild: () => 0,
-  marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], paused: false, ...more,
+  marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, held: () => 0, binds: null, owns: () => false, looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], paused: false, ...more,
 });
 const put = (zones: ZoneGrid, kind: FreeWork, dc: number, dr: number, door = 2) => {
   for (const [k, i] of [at(dc, dr), at(dc + 1, dr), at(dc, dr + 1), at(dc + 1, dr + 1)].entries()) zones[i] = !k ? workAnchor(kind, true, door) : k < 2 ? WORK_PART_W : WORK_PART_N;

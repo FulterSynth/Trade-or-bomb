@@ -9,7 +9,9 @@ import {
   copyPen,
   eats,
   evolve,
+  farmOfPen,
   feedGoal,
+  feedShort,
   headOf,
   helpersOf,
   type Herd,
@@ -21,17 +23,19 @@ import {
   layFeed,
   leftOf,
   LURE,
-  nextInPen,
   newPen,
+  nextInPen,
+  type PastureParts,
+  PASTURES_MOST,
   type Pen,
+  penKey,
   type PenPlan,
   roomOn,
+  runsLow,
   SPECIES,
   takeWild,
   toCatch,
   toKill,
-  feedShort,
-  runsLow,
   wantsFeed,
 } from './animals';
 import { DAY, hourAt, sleepLeft, workLeft } from './daytime';
@@ -103,14 +107,14 @@ import { addFuel, burnsFor, fuelIn, STOKE, STOKE_BELOW } from './fuel';
 import { BAKERS_AN_OVEN, bakingOvens, encodeOvens, fitted, floorsIn, needsOven, ovensIn } from './ovens';
 import { type City, type CityOrder, cityOrders, comingTo } from './mayor';
 import { bedChange, type Estate, feederMarked, type Leaders, type Order, ordersOf } from './orders';
-import { feedersOf, type Pasture, pastureOf } from './pasture';
+import { feedersOf, type Pasture, pasturesOf } from './pasture';
 import { encodeStoreys, storeysOf } from './storeys';
 import { bedMade, noBeds, storeyAdded, storeyOff } from './beds';
 import { materialOfItem } from './looks';
 import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { CLEARING, standing, wildLeft } from './trees';
-import type { Quotas } from './stores';
+import { type Quotas, setOutBindsInMap } from './stores';
 import { crewOpen, owed, owing, type TownDeal } from './trade';
 import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
@@ -307,8 +311,8 @@ export interface Away {
   ruins?: boolean;
   /** When people sleep (see daytime.ts): by the time of day at column `col` of the map, from `from` (server seconds) on; null or left out for never. */
   night?: { col: number; from: number } | null;
-  /** The country's animals (see animals.ts): its pens with the kind picked for each (its cell, the plan, what it holds, whether they are out of their own land there), the wild ones caught lately, the wild herds within reach by cell of it, and the land the country lies on. */
-  herds?: { pens: [number, PenPlan, Pen, boolean][]; caught: Caught[]; orders?: AnimalOrder[]; wild: { herd: Herd; g: number }[]; land: number };
+  /** The country's animals (see animals.ts): its pens with the kind picked for each (its key, see penKey; the plan, what it holds, whether they are out of their own land there), the wild ones caught lately, the wild herds within reach by cell of it, and the land the country lies on. */
+  herds?: { pens: [number, PenPlan, Pen, boolean][]; /** Which pasture of its farm a cell is of. */ parts?: PastureParts; caught: Caught[]; orders?: AnimalOrder[]; wild: { herd: Herd; g: number }[]; land: number };
   /** What its working buildings are to make at most and made so far (see plans.ts), by the days of column `col` of the map. */
   plans?: { col: number; plans: [number, Plan][]; made: Tally; /** What the people of each job do first (see priorities.ts). */ first?: First; /** What its leaders did, as stored (see deeds.ts); left out: nothing is written down. */ deeds?: [number, string][] };
   /** Whether its bosses and steward may have ovens and beds marked (see orders.ts). */
@@ -829,6 +833,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** What the player wants done with single animals. */
   const orders = (away.herds?.orders ?? []).map((o) => ({ ...o }));
   const wildAnimals = away.herds?.wild ?? [];
+  const parts = new Map(away.herds?.parts ?? []);
   // What the working buildings made, and are to make at most.
   // Counted where the server keeps no plans too, for the steward.
   const made = away.plans ? copyTally(away.plans.made) : away.jobs?.steward ? noTally() : null;
@@ -1060,8 +1065,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const ledOrders: Order[] = [];
   const deeds = away.plans?.deeds ? new DeedBook(new Map(away.plans.deeds)) : null;
   /** The city as it stands, for telling what of all that was ordered is built. */
-  const stands = () => ({ zones, layout, ties, ovens, storeys });
+  const stands = () => ({ zones, layout, ties, ovens, binds, storeys });
   // Which warehouse each cell is of, and what is built of what, as the steward has more marked.
+  const binds = new Map(away.stores?.binds ?? []);
   const storeIds = away.stores?.ids.slice() ?? new Uint8Array(ZONE_CELLS);
   let looks = away.looks ?? null;
   const bedsDone = new Map<number, string | null>();
@@ -1137,7 +1143,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       }
     }
     stock.lay(zones, away.flat, doorCells(layout, away.door));
-    if (away.stores) stock.layStores(storeIds, away.stores.quotas, away.stores.binds, layout.buildings, ties);
+    if (away.stores) stock.layStores(storeIds, away.stores.quotas, binds, layout.buildings, ties);
     stores = [];
     loose.clear();
     for (let i = 0; i < ZONE_CELLS; i++) {
@@ -1166,8 +1172,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
     pastures = new Map();
     for (const b of layout.buildings) {
-      const pasture = b.kind === 'farm' && !b.planned && pens.size ? pastureOf(zones, layout, b, ties, ovens) : null;
-      if (pasture) pastures.set(b.anchor, pasture);
+      if (b.kind === 'farm' && !b.planned && pens.size) for (const pasture of pasturesOf(zones, layout, b, ties, ovens, parts)) pastures.set(pasture.key, pasture);
     }
     // Cache representative cells of warehouses as hubs so carrier lookups are O(1).
     const seenStore = new Set<number>();
@@ -1250,13 +1255,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return yard >= 0 || stock.carries(b, kind) ? yard : dropSpot(middle(from)[0], middle(from)[1], kind, undefined, stock.needFrom(b));
   };
 
-  /** What the pasture of the farm at `anchor` holds, if it has one and a kind was picked for it; with the room and the feeders on it. */
-  const penAt = (anchor: number) => {
-    const it = pens.get(anchor);
-    const b = it ? buildingsByAnchor.get(anchor) : undefined;
-    const pasture = pastures.get(anchor);
-    return it && b && pasture ? { ...it, b, room: roomOn(pasture.cells.length, feedersOf(pasture)), feeders: feedersOf(pasture) } : null;
+  /** What a pasture holds (by its key, see penKey), if it stands and a kind was picked for it; with the room and the feeders on it. */
+  const penAt = (key: number) => {
+    const it = pens.get(key);
+    const b = it ? buildingsByAnchor.get(farmOfPen(key)) : undefined;
+    const pasture = pastures.get(key);
+    return it && b && pasture ? { ...it, key, b, room: roomOn(pasture.cells.length, feedersOf(pasture)), feeders: feedersOf(pasture) } : null;
   };
+  /** What each of a farm's pastures holds. */
+  const pensOf = (farm: number) => Array.from({ length: pens.size && PASTURES_MOST }, (_, n) => penAt(penKey(farm, n))).filter((it) => it !== null);
   /** Herders at `act` for a pen now. */
   const herdersAt = (pen: number, act: string) => agents.filter((q) => q.task?.kind === 'herd' && q.task.pen === pen && q.task.act === act).length;
   /** The nearest wild herd of a kind with one left that nobody is after. */
@@ -1288,7 +1295,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       let to = -1;
       if (order.kind === BUTCHER) {
         if (!penAt(order.pen)) continue;
-        seconds = walk(a.cell, order.pen) + SLAUGHTER;
+        seconds = walk(a.cell, farmOfPen(order.pen)) + SLAUGHTER;
       } else {
         to = wildAnimals.findIndex(({ herd }) => herd.sx === order.sx && herd.sy === order.sy);
         if (to < 0) continue;
@@ -1303,7 +1310,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           if (from < 0 || !takeItem(from, kind!)) continue;
           a.load = kind!;
           a.loadFrom = from;
-          seconds = walk(a.cell, from) + HANDLE + walk(from, g) + CATCH_WILD + 2 + walk(g, order.pen) + HANDLE;
+          seconds = walk(a.cell, from) + HANDLE + walk(from, g) + CATCH_WILD + 2 + walk(g, farmOfPen(order.pen)) + HANDLE;
         }
       }
       a.task = { kind: 'order', order, to };
@@ -1317,13 +1324,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const finishOrder = (a: Agent, order: AnimalOrder, to: number, now: number): void => {
     changed.herds = true;
     if (order.kind === BUTCHER) {
-      a.cell = order.pen;
+      a.cell = farmOfPen(order.pen);
       orders.splice(orders.indexOf(order), 1);
       const it = penAt(order.pen);
       if (!it || it.pen.adults <= 0) return;
       it.pen.adults--;
       it.pen.meat += SPECIES[it.pen.species].kill;
-      wake(now, WORKERS, order.pen);
+      wake(now, WORKERS, farmOfPen(order.pen));
       return;
     }
     const { herd, g } = wildAnimals[to];
@@ -1336,12 +1343,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       orders.splice(0, orders.length, ...all.orders);
     } else orders.splice(orders.indexOf(order), 1);
     if (order.kind === LURE) {
-      a.cell = order.pen;
+      a.cell = farmOfPen(order.pen);
       const it = penAt(order.pen);
       if (there && it && it.pen.species === herd.species && headOf(it.pen) < it.room) {
         it.pen.adults++;
         report.animalsCaught++;
-        wake(now, WORKERS, order.pen);
+        wake(now, WORKERS, farmOfPen(order.pen));
       }
       return;
     }
@@ -1357,11 +1364,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
   };
   /** What herders have to do at a pen now, the most pressing first: carry meat out, bring straw or a sheaf, slaughter one, catch one; with `low`, only to feed animals that have next to nothing left. */
-  const herdWork = (anchor: number, now: number, low = false): { act: 'feed' | 'kill' | 'meat' | 'catch'; to: number } | null => {
-    const it = penAt(anchor);
+  const herdWork = (key: number, now: number, low = false): { act: 'feed' | 'kill' | 'meat' | 'catch'; to: number } | null => {
+    const it = penAt(key);
     if (!it) return null;
     const { pen, plan, foreign, b, room, feeders } = it;
-    const coming = herdersAt(anchor, 'feed');
+    const { anchor } = b;
+    const coming = herdersAt(key, 'feed');
     if (low && !runsLow(pen, foreign, coming)) return null;
     if (!low && pen.meat > 0 && planned(anchor, MEAT, now) > 0) {
       const to = yardSpot(b, MEAT);
@@ -1374,8 +1382,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (from >= 0) return { act: 'feed', to: from };
     }
     if (low) return null;
-    if (toKill(pen, plan) && !herdersAt(anchor, 'kill') && !orders.some((o) => o.kind === BUTCHER && o.pen === anchor) && planned(anchor, MEAT, now) > 0) return { act: 'kill', to: -1 };
-    if (toCatch(pen, plan, room, herdersAt(anchor, 'catch') + orders.filter((o) => o.kind === LURE && o.pen === anchor).length)) {
+    if (toKill(pen, plan) && !herdersAt(key, 'kill') && !orders.some((o) => o.kind === BUTCHER && o.pen === key) && planned(anchor, MEAT, now) > 0) return { act: 'kill', to: -1 };
+    if (toCatch(pen, plan, room, herdersAt(key, 'catch') + orders.filter((o) => o.kind === LURE && o.pen === key).length)) {
       const k = herdNear(anchor, pen.species, now);
       if (k >= 0) return { act: 'catch', to: k };
     }
@@ -1562,7 +1570,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (kind === WHEAT || kind === GRAIN || kind === FLOUR || kind === FISH || kind === POTATO || kind === MEAT || kind === SEED || kind === SAPLING || kind === 7 || kind === 8 || kind === 9) {
       wake(now, WORKERS, undefined, 2);
     }
-    if (kind === WHEAT || kind === STRAW) for (const [anchor, { pen, foreign }] of pens) if (wantsFeed(pen, foreign, penAt(anchor)?.feeders ?? 0)) wake(now, WORKERS, anchor, 1);
+    if (kind === WHEAT || kind === STRAW) for (const [anchor, { pen, foreign }] of pens) if (wantsFeed(pen, foreign, penAt(anchor)?.feeders ?? 0)) wake(now, WORKERS, farmOfPen(anchor), 1);
   };
 
   /** More plants a bed takes: marked to sow, or growing and short of them. */
@@ -1589,7 +1597,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (!pens.size || fedFor < FAMINE) return 0;
     let n = 0;
     for (const [anchor, { pen, foreign }] of pens) {
-      if (!goals.has(anchor) || !agents.some((q) => q.post === anchor && q.job === WORKERS)) continue;
+      if (!goals.has(farmOfPen(anchor)) || !agents.some((q) => q.post === farmOfPen(anchor) && q.job === WORKERS)) continue;
       n += feedShort(pen, foreign, penAt(anchor)?.feeders ?? 0, herdersAt(anchor, 'feed'));
     }
     return n ? Math.max(0, n - stock.freeCount(STRAW)) : 0;
@@ -1698,8 +1706,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           if (kind === SEED) chores = true;
           else ripeNow.add(kind);
         }
-        const it = penAt(b.anchor);
-        if (it) {
+        for (const it of pensOf(b.anchor)) {
           chores = true;
           feed += (eats(it.pen, it.foreign) * DAY) / 3600;
           if (isMeatAnimal(it.pen.species)) kinds.add(MEAT);
@@ -1770,6 +1777,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     marks: gather,
     stores: storeIds,
     stored: stores.reduce((n, s) => n + stock.count(s), 0),
+    held: (i) => stock.count(i),
+    binds,
+    owns: (what, i) => deeds?.owns(what, i) ?? false,
     looks,
     can: away.city!.can,
     wilds: () => {
@@ -1783,10 +1793,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const runCity = (o: CityOrder) => {
     for (const { index, to } of o.edits) zones[index] = to;
     changed.zones ||= o.edits.length > 0;
-    for (const [i, anchor] of o.ties ?? []) ties?.set(i, anchor);
+    for (const [i, anchor] of o.ties ?? []) {
+      ties?.set(i, anchor);
+      parts.delete(i);
+    }
     for (const [g, kind] of o.marks ?? []) {
       gather![g] = kind;
-      if (!marked.includes(g)) marked.push(g);
+      if (kind !== UNBUILD && !marked.includes(g)) marked.push(g);
       changed.gather = true;
     }
     if (o.look) {
@@ -1794,6 +1807,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       for (const [i, material] of o.look) looks[i] = material;
     }
     if (o.store) for (const { index } of o.edits) storeIds[index] = o.store;
+    if (o.what === 'move') for (const { index, to } of o.edits) if (!to) storeIds[index] = 0;
+    if (o.bind) setOutBindsInMap(binds, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
     if (o.storey !== undefined) {
       const { built, wanted } = storeysOf(storeys, o.storey);
       storeys.set(o.storey, encodeStoreys({ built, wanted: wanted + 1 })!);
@@ -1815,11 +1830,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const estate: Estate = {
       zones, layout, ties, ovens, doomed, crops, fert: away.fert, people: living, coming: steward && away.city ? comingTo(living, housing.room + inBunks) : 0, nights: !!away.night, have, sow,
       fishers: (b) => wantStaff.get(b.anchor) ?? 0,
-      pen: (b) => penAt(b.anchor)?.pen ?? null,
-      eats: (b) => {
-        const it = penAt(b.anchor);
-        return it ? (eats(it.pen, it.foreign) * DAY) / 3600 : 0;
-      },
+      parts,
+      pens: (b) => pensOf(b.anchor).map(({ key, pen, foreign }) => ({ key, pen, eats: (eats(pen, foreign) * DAY) / 3600 })),
     };
     const leaders: Leaders = {
       led: (anchor) => steward || bossy.includes(anchor),
@@ -2371,10 +2383,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         return true;
       }
 
-      /** What there is to do on a farm's pasture. */
-      const herding = (b: Building, low = false): boolean => {
-        const work = herdWork(b.anchor, now, low);
-        const it = pens.get(b.anchor);
+      /** What there is to do on a farm's pastures. */
+      const herding = (b: Building, low = false): boolean => pensOf(b.anchor).some(({ key }) => herdingAt(b, key, low));
+      const herdingAt = (b: Building, key: number, low: boolean): boolean => {
+        const work = herdWork(key, now, low);
+        const it = pens.get(key);
         if (!work || !it) return false;
         const { act, to } = work;
         let seconds: number;
@@ -2394,7 +2407,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           seconds = walk(a.cell, to) + walk(to, b.anchor) + 2 * HANDLE;
         } else if (act === 'kill') seconds = walk(a.cell, b.anchor) + SLAUGHTER;
         else seconds = walk(a.cell, wildAnimals[to].g) + chaseTime(it.pen.species) + CATCH_WILD + walk(wildAnimals[to].g, b.anchor) + HANDLE;
-        a.task = { kind: 'herd', pen: b.anchor, act, to, sheaf: a.load === WHEAT };
+        a.task = { kind: 'herd', pen: key, act, to, sheaf: a.load === WHEAT };
         a.nextAt = now + Math.max(1, seconds);
         heap.update(a);
         return true;
@@ -2713,13 +2726,13 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         break;
       case 'herd': {
         const it = penAt(task.pen);
-        a.cell = task.act === 'meat' ? task.to : task.pen;
+        a.cell = task.act === 'meat' ? task.to : farmOfPen(task.pen);
         if (task.act === 'meat') {
           putItem(task.to, MEAT);
           wakeForItem(now, task.to, MEAT);
         } else if (!it) {
           // The pen went meanwhile: the sheaf is laid down there, a wild one runs off.
-          if (task.act === 'feed') putItem(task.pen, task.sheaf ? WHEAT : STRAW);
+          if (task.act === 'feed') putItem(farmOfPen(task.pen), task.sheaf ? WHEAT : STRAW);
         } else if (task.act === 'feed') {
           layFeed(it.pen, task.sheaf);
           changed.herds = true;
@@ -2731,7 +2744,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           it.pen.adults--;
           it.pen.meat += SPECIES[it.pen.species].kill;
           changed.herds = true;
-          wake(now, WORKERS, task.pen);
+          wake(now, WORKERS, farmOfPen(task.pen));
         } else {
           const { herd } = wildAnimals[task.to];
           caught.push({ sx: herd.sx, sy: herd.sy, at: (start + now) * 1000 });
@@ -2740,7 +2753,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
             report.animalsCaught++;
           }
           changed.herds = true;
-          wake(now, WORKERS, task.pen);
+          wake(now, WORKERS, farmOfPen(task.pen));
         }
         break;
       }
@@ -3227,7 +3240,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       report.animalsBorn += born;
       changed.herds = true;
       if (!born && !grown && wantsFeed(pen, foreign, it.feeders) === short) continue;
-      wake(now, WORKERS, anchor);
+      wake(now, WORKERS, farmOfPen(anchor));
     }
     if (sownCells.size) {
       let ripened = false;

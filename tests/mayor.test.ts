@@ -51,12 +51,12 @@ const OVENS = new Map([[at(5, 4), 'p7000'], [at(-4, 4), 'p7000']]);
 const { trees, rocks, wild, water } = land();
 const estate = (more: Partial<Estate> = {}): Estate => {
   const zones = more.zones ?? town();
-  return { zones, layout: layoutOf(zones), ties: null, ovens: null, doomed: null, crops: noCrops(), people: 4, nights: true, have: [], sow: 0, fishers: () => 0, pen: () => null, eats: () => 0, ...more };
+  return { zones, layout: layoutOf(zones), ties: null, ovens: null, doomed: null, crops: noCrops(), people: 4, nights: true, have: [], sow: 0, fishers: () => 0, pens: () => [], ...more };
 };
 const leaders: Leaders = { led: () => true, plan: () => undefined, day: 0, tasks: new Map(), clear: (i) => (rocks[i] ? -1 : trees[i]), doors: new Set() };
 const city = (more: Partial<City> = {}): City => ({
   fed: 0, hungry: 0, people: 4, room: 0, storeys: null, sites: [], fuel: 0, door: DOOR, reach: () => true, water: (i) => !!water[i], trees: (g) => trees[g], rocks: (g) => rocks[g], wild: (g) => (wild[g] ? SEED : 0),
-  marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, looks: null, can: { port: true, storeys: true, herds: true }, wilds: () => [], paused: false, ...more,
+  marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, held: () => 0, binds: null, owns: () => false, looks: null, can: { port: true, storeys: true, herds: true }, wilds: () => [], paused: false, ...more,
 });
 const kinds = (orders: CityOrder[]) => orders.map((o) => o.what);
 
