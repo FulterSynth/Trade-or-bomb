@@ -922,7 +922,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       : gather![i] === SAPLINGS_MARK
         ? saplingsHere(i) <= 0
         : gather![i] === LOG
-        ? trees(i) <= 0
+        ? trees(i) + planted(i) <= 0
         : gather![i] === STONE
           ? !!away.rocks && rocks(i) <= 0
           : gather![i] === SEED
@@ -1230,6 +1230,18 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const cutCap = away.saplings ? MAX_CUT : OLD_MAX_CUT;
   /** Saplings left to take from the wild trees of a cell: three a tree, a third of its crown each. */
   const saplingsHere = (i: number) => (grove ? saplingsLeft(trees(i), dug[i], cutCap) : 0);
+  /** The log of the tree felled next on a cell, besides those someone is at: a wild one while any stands there, otherwise the one planted there. */
+  const logOn = (i: number) => (trees(i) > (busyTrees.get(i) ?? 0) ? woodAt(i, busyTrees.get(i) ?? 0) : logOf(grove!.wood[i]));
+  /** A grown planted tree was felled: one of its wood is planted in its place, unless road or a home goes there. */
+  const fellPlanted = (i: number) => {
+    if (!grove) return;
+    if (toClear(zones[i])) {
+      grove.wood[i] = 0;
+      groveCells.delete(i);
+    }
+    grove.growth[i] = 0;
+    changed.grove = true;
+  };
   let wildSaplings: number[] | null = null;
   const saplingNear = (to: number): number => {
     if (!wildSaplings) {
@@ -2560,7 +2572,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         // Tied to a warehouse, only trees whose logs there is room for in it are felled.
         const tied = stock.needFrom(b) !== null;
         const cuts = quotas.has(b.anchor) ? WOODS.filter((w) => open(b.anchor, w, now)) : null;
-        const logOn = (i: number) => (trees(i) > (busyTrees.get(i) ?? 0) ? woodAt(i, busyTrees.get(i) ?? 0) : logOf(grove!.wood[i]));
         const cx = b.dc + b.w / 2;
         const cy = b.dr + b.h / 2;
         // Forestry: plant a sapling on open ground around the sawmill: one lying in a warehouse or anywhere else, or (`digs`) one dug under a wild tree.
@@ -2655,7 +2666,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
                 : gk === STONE
                 ? rocks(i) - (busyRocks.get(i) ?? 0)
                 : gk === LOG
-                  ? trees(i) - (busyTrees.get(i) ?? 0)
+                  ? trees(i) + (ripe(i) ? 1 : 0) - (busyTrees.get(i) ?? 0)
                   : tufts(i) - (busyWild.get(i) ?? 0);
           if (avail <= 0) continue;
           const d = dist(i, away.door) * (gk === SALVAGE ? 0.05 : 1) * (gathersFirst(gk, first) ? FIRST_PULL : 1);
@@ -2670,7 +2681,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           const salvBusy = busySalvage.get(best) ?? 0;
           const thing =
             gk === LOG
-              ? woodAt(best, busyTrees.get(best) ?? 0)
+              ? logOn(best)
               : gk === STONE
                 ? stoneAt(best, busyRocks.get(best) ?? 0)
                 : gk === SALVAGE
@@ -2997,15 +3008,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (task.wild) {
           felled[task.tree]++;
           changed.felled = true;
-        } else if (grove) {
-          if (toClear(zones[task.tree])) {
-            // Road or a home goes there: none is planted in its place.
-            grove.wood[task.tree] = 0;
-            groveCells.delete(task.tree);
-          }
-          grove.growth[task.tree] = 0;
-          changed.grove = true;
-        }
+        } else fellPlanted(task.tree);
+        if (gather?.[task.tree] === LOG && trees(task.tree) <= 0) markDone(task.tree);
         putItem(task.to, task.wood);
         count(task.mill, task.wood, now);
         report.logs++;
@@ -3104,8 +3108,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           report.stone++;
         } else if (task.gatherKind === LOG) {
           dec(busyTrees, task.cell);
-          felled[task.cell]++;
-          changed.felled = true;
+          if (trees(task.cell) > 0) {
+            felled[task.cell]++;
+            changed.felled = true;
+          } else fellPlanted(task.cell);
+          // The tree planted is felled once: the one growing in its place is not marked.
+          if (trees(task.cell) <= 0) markDone(task.cell);
           report.logs++;
         } else {
           dec(busyWild, task.cell);
