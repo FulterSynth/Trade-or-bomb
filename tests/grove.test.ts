@@ -7,7 +7,7 @@ import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { treeKindOf, woodOfTree } from '../src/trees';
-import { applySawmill, applyZones, RESIDENTIAL, SAWMILL, sawReach, layoutOf, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
+import { applySawmill, applyZones, SAWMILL, sawReach, layoutOf, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 import { NO_STORES } from '../src/stores';
 import { awayStores, sawTies } from './fit';
 
@@ -223,7 +223,7 @@ describe('foresters', () => {
     grove.wood[cell] = 1;
     grove.growth[cell] = 0.5;
     const { town, state, data } = millTown(() => 0, grove);
-    state.zones = applyZones(state.zones, hall, { col0: 1006, row0: 508, col1: 1006, row1: 508 }, RESIDENTIAL, false, TUNDRA)!;
+    state.zones = applyZones(state.zones, hall, { col0: 1006, row0: 508, col1: 1006, row1: 508 }, WAREHOUSE, false, TUNDRA)!;
     town.sync(data(), 0);
     expect(town.groveState.wood[cell]).toBe(0);
   });

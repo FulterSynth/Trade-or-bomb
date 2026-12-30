@@ -4,7 +4,7 @@ import { treeCount, wildSeeds, wildWheat } from '../src/trees';
 import { CHUNK_CELLS, chunkId, inChunk, WAY_DOOMED, WAY_PLAN, WAY_ROAD, wayPlanned } from '../src/ways';
 import { rockCount } from '../src/rocks';
 import { paintList, TreeList } from '../src/tree-painter';
-import { FIELD, ROAD, ROAD_PLAN, ZONE_CELLS, zoneIndex } from '../src/zones';
+import { FIELD, HOME, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, zoneIndex } from '../src/zones';
 
 // Grassland everywhere, loaded in full.
 const land = { byte: () => 1, isDetailed: () => true } as unknown as ConstructorParameters<typeof TreeLayer>[0];
@@ -72,6 +72,9 @@ describe('boulders in the way of a road', () => {
     expect(drawn(col, row, own(0)).rocks).toBe(lying);
     expect(drawn(col, row, own(ROAD_PLAN)).rocks).toBe(lying);
     expect(drawn(col, row, own(ROAD)).rocks).toBe(0);
+    // Plots for homes likewise, till the home stands.
+    expect(drawn(col, row, own(RESIDENTIAL)).rocks).toBe(lying);
+    expect(drawn(col, row, own(HOME)).rocks).toBe(0);
     expect(drawn(col, row, own(FIELD)).rocks).toBe(0);
   });
 
