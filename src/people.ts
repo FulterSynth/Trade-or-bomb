@@ -2081,7 +2081,7 @@ export class Town {
   /** Whether a sawmill's forester can plant on a cell: open flat ground in its reach, not its yard or round the town hall, with nothing on it or on its way there, and nothing marked. */
   private plantSpot(mill: Building, i: number): boolean {
     const zones = this.data.zones;
-    if (!zones || zones[i] !== 0 || !this.flat[i] || this.grove.wood[i] || this.marks?.[i] || this.stock.kept[i] || this.stock.inYard(mill, i)) return false;
+    if (!zones || zones[i] !== 0 || !this.flat[i] || this.grove.wood[i] || this.marks?.[i] || this.stock.kept[i] || this.stock.keptClear(mill, i)) return false;
     if (this.treesAt(i) > 0 || this.rocksAt(i) > 0 || this.stock.count(i) > 0 || this.stock.incoming[i] > 0) return false;
     const [dc, dr] = cellAt(i);
     return Math.abs(dc) > CLEARING || Math.abs(dr) > CLEARING;
@@ -4724,10 +4724,11 @@ export class Town {
     const out: Shop[] = [];
     // A sapling to plant, or one to dig up; looked for once, and only where some sawmill may ask.
     let found: boolean | null = null;
+    const stocked = this.groveOn && this.stock.freeNear(0, 0, SAPLING) >= 0;
     const sapling = (): boolean => {
       if (found !== null) return found;
       const reach = this.workable();
-      return (found = this.stock.freeNear(0, 0, SAPLING) >= 0 || reach.some((ok, i) => !!ok && this.saplingsAt(i) > 0));
+      return (found = stocked || reach.some((ok, i) => !!ok && this.saplingsAt(i) > 0));
     };
     for (const b of this.layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, this.doomedFn)) continue;
@@ -4735,8 +4736,13 @@ export class Town {
       const ovens = b.kind === 'port' || b.kind === 'mine' || b.kind === 'sawmill' ? 0 : bakingOvens(this.ovens(b)).length;
       let makes: readonly number[] = productsOf(b.kind);
       let chores = false;
-      if (b.kind === 'sawmill') makes = [...this.woodsRound(b.anchor)];
-      else if (b.kind === 'mine') makes = this.kindsUnder(b);
+      let tends = false;
+      if (b.kind === 'sawmill') {
+        makes = [...this.woodsRound(b.anchor)];
+        tends = this.groveOn && sapling() && sawReach(this.data.zones, b, this.data.stores?.fields).some((i) => this.plantSpot(b, i));
+        // Saplings lie ready and there is ground for them: somebody is to plant them, whether logs are wanted or not.
+        chores = tends && stocked;
+      } else if (b.kind === 'mine') makes = this.kindsUnder(b);
       else if (b.kind === 'farm') {
         const kinds = new Set<number>();
         for (const i of this.fields.get(b.anchor) ?? []) {
@@ -4764,7 +4770,7 @@ export class Town {
         slots: needsOven(b.kind) ? ovens * BAKERS_AN_OVEN : MAX_SLOTS,
         chores,
         ripe: (kind) => ripe === null || ripe.has(kind),
-        tends: b.kind === 'sawmill' ? this.groveOn && sapling() && sawReach(this.data.zones, b, this.data.stores?.fields).some((i) => this.plantSpot(b, i)) : b.kind === 'farm' && !!this.fields.get(b.anchor)?.some((i) => this.plantable(i)),
+        tends: tends || (b.kind === 'farm' && !!this.fields.get(b.anchor)?.some((i) => this.plantable(i))),
       });
     }
     return out;
@@ -7072,6 +7078,21 @@ export class Town {
   }
 
   /**
+   * A sawmill's forester fetches a sapling lying in a warehouse or anywhere
+   * else, to plant it on open ground of the sawmill's zone. False when there
+   * is none, or nowhere to plant it.
+   */
+  private fetchSapling(p: Person, mill: Building): boolean {
+    if (!this.groveOn) return false;
+    const from = this.stock.freeNear(p.x, p.y, SAPLING, (i) => this.skipping(i));
+    if (from < 0 || !this.plantWanted(mill, p) || !this.claimFor(p, from, SAPLING)) return false;
+    if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
+    this.release(p);
+    this.skipCells.set(from, this.clock + SKIP_SECONDS);
+    return false;
+  }
+
+  /**
    * A sawmill's forester with no tree to fell gets a sapling to plant round
    * the sawmill, while there is open ground there: one lying about, else
    * one dug under the wild tree nearest them (the tree stands on; anywhere
@@ -7079,13 +7100,8 @@ export class Town {
    * plant or nothing to plant.
    */
   private plantWork(p: Person, mill: Building): boolean {
+    if (this.fetchSapling(p, mill)) return true;
     if (!this.groveOn || !this.plantWanted(mill, p)) return false;
-    const from = this.stock.freeNear(p.x, p.y, SAPLING, (i) => this.skipping(i));
-    if (from >= 0 && this.claimFor(p, from, SAPLING)) {
-      if (this.goNextTo(p, from, { kind: 'pickup', cell: from })) return true;
-      this.release(p);
-      this.skipCells.set(from, this.clock + SKIP_SECONDS);
-    }
     const reach = this.workable();
     let best = -1;
     let bestD = Infinity;
@@ -7493,15 +7509,17 @@ export class Town {
   }
 
   /**
-   * A day at the sawmill: felling the trees around it one by one, nearest
-   * first, and laying each log down by it. With no room left there, they
-   * first clear the sawmill's yard of trees (those logs go wherever there is
+   * A day at the sawmill: planting the saplings that lie in the warehouses
+   * while there is open ground in its zone (unless the ovens are out of
+   * fuel), then felling the trees around it one by one, nearest first, and
+   * laying each log down by it. With no room left there, they first clear the sawmill's yard of trees (those logs go wherever there is
    * room), and once it is all logs they wait by the door for the carriers;
    * once no trees are left in reach, they work in the shed, with a rest at
    * home now and then. Tied to a warehouse, they carry each log there
    * instead, and with no room left in it the trees stay standing.
    */
   private sawWork(p: Person, mill: Building): void {
+    if (!this.market?.fuelShort && this.fetchSapling(p, mill)) return;
     // Room by the sawmill for a log: an empty place, or one by a stack of its wood.
     const fits = WOODS.filter((wood) => this.stock.yardOf(mill, wood, this.blockFn) >= 0);
     const room = fits.length > 0;

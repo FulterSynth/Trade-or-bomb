@@ -1232,6 +1232,15 @@ export class Stock {
     return gap >= 1 && gap <= YARD;
   }
 
+  /**
+   * Whether cell `i` is left free of planted trees for a sawmill's logs: its
+   * yard; tied to warehouses it lays none there (see carries), and only the
+   * cells right round its walls stay free, to walk by.
+   */
+  keptClear(b: Building, i: number): boolean {
+    return this.inYard(b, i) && (!this.needFrom(b) || gapTo(b, i) <= 1);
+  }
+
   /** The cell with things nobody has come for, outside warehouses and building sites, nearest (x, y); -1 when there is none. */
   looseNear(x: number, y: number, skip: (i: number) => boolean = () => false): number {
     let best = -1;
