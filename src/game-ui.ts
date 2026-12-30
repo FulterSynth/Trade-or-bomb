@@ -54,6 +54,7 @@ import { runOfflineAsync } from './offline-runner';
 import { paintAnimal } from './animal-art';
 import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, carryOf, eats, farmOfPen, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, partOfPen, PASTURES_MOST, penKey, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
 import { amountOf, amountOn, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
+import { type Gone, goneRound, ownCount, type Taker, takesNear, withGone } from './gone';
 import { GROW_TREE, logOf } from './grove';
 import { GIFT_AGAIN, starving } from './stall';
 import { DRAINED, FLOODED, kindsUnder, SURVEY_RADIUS, SURVEY_SECONDS, surveyed, underAt, WATER } from './underground';
@@ -1134,6 +1135,9 @@ export class GameUi {
   /** Where on the screen a drag drawing out a building of any size started (a tap there may move its door instead). */
   private dragFrom = { x: NaN, y: NaN };
   /** Per hall, other countries' built road its people may walk (see roadsOf), and what it was worked out from. */
+  /** What other countries took past each hall's border (see gone.ts), and what that was worked out from; and the hall's own counts together with it. */
+  private goneCache = new Map<string, { from: unknown[]; gone: Gone | null }>();
+  private takenCache = new Map<string, { from: unknown[]; taken: Taken }>();
   private roadsCache = new Map<string, { from: unknown[]; list: readonly (readonly [number, number])[] | null; cells: ReadonlySet<number> }>();
   private othersCache = new Map<string, { key: string; list: { col: number; row: number }[]; halls: number; ways: unknown }>();
 
@@ -1195,7 +1199,7 @@ export class GameUi {
       grown: (col, row) => (land.isDetailed(col, row) ? treeCount(wrapCol(col), row, land.byte(col, row)) : 0),
       fell: (key, index, grown) => {
         const hall = hallOf(key);
-        if (hall) this.game.fellTree(hall, index, grown).catch((error) => console.error(error));
+        if (hall) this.game.fellTree(hall, index, grown, this.goneOf(hall)?.felled[index]).catch((error) => console.error(error));
       },
       rocks: (col, row) => {
         if (!land.isDetailed(col, row)) return 0;
@@ -1205,11 +1209,11 @@ export class GameUi {
       },
       mine: (key, index, rocks) => {
         const hall = hallOf(key);
-        if (hall) this.game.mineStone(hall, index, rocks).catch((error) => console.error(error));
+        if (hall) this.game.mineStone(hall, index, rocks, this.goneOf(hall)?.mined[index]).catch((error) => console.error(error));
       },
       dig: (key, index, trees) => {
         const hall = hallOf(key);
-        if (hall) this.game.digSapling(hall, index, trees).catch((error) => console.error(error));
+        if (hall) this.game.digSapling(hall, index, trees, this.goneOf(hall)?.dug[index]).catch((error) => console.error(error));
       },
       grove: (key, text) => {
         const hall = hallOf(key);
@@ -1256,7 +1260,16 @@ export class GameUi {
       },
       caughtUp: (key, after) => {
         const hall = hallOf(key);
-        if (hall) this.game.saveCatchUp(hall, after);
+        if (!hall) return;
+        // What others took is theirs to count: only what the people here took meanwhile is stored.
+        const { game } = this;
+        const taken = this.takenOf(hall);
+        this.game.saveCatchUp(hall, {
+          ...after,
+          felled: ownCount(after.felled, taken.felled, game.felledOf(hall)),
+          mined: ownCount(after.mined, taken.mined, game.minedOf(hall)),
+          dug: after.dug && ownCount(after.dug, taken.dug, game.dugOf(hall)),
+        });
       },
       ways: (key, chunk, text) => {
         const hall = hallOf(key);
@@ -2733,18 +2746,19 @@ export class GameUi {
     const leads = this.game.leads(hall);
     // Listened for by whoever runs the country too: its people go on from what was shown last.
     const live = this.game.liveOf(hall);
+    const taken = this.takenOf(hall);
     return {
       zones: this.game.zonesOf(hall),
       jobs: (mine && this.pendingJobs) || country.jobs || null,
       founded: typeof country.created === 'number' ? country.created : null,
-      felled: this.game.felledOf(hall),
+      felled: taken.felled,
       // Without the server keeping mined stone nobody mines.
-      mined: this.game.stoneReady ? this.game.minedOf(hall) : undefined,
+      mined: this.game.stoneReady ? taken.mined : undefined,
       woods: this.game.woodsReady,
       mixed: this.game.mixedReady,
       looks: this.game.looksOf(hall) ?? null,
       grove: this.game.groveOf(hall),
-      dug: this.game.dugOf(hall),
+      dug: taken.dug,
       saplings: this.game.saplingsReady,
       folk: this.game.folkOf(hall),
       meals: this.game.mealsOf(hall),
@@ -2813,6 +2827,52 @@ export class GameUi {
     }
     this.othersCache.set(hall.key, { key, list, halls, ways });
     return list;
+  }
+
+  /** What other countries' people, and those of towns now in ruins, took past a hall's border: gone for this one too (see gone.ts). The same while nothing changes. */
+  private goneOf(hall: Hall): Gone | null {
+    const { game } = this;
+    const near: Taker[] = [];
+    const from: unknown[] = [this.land.version];
+    for (const halls of [game.halls, game.ruins]) {
+      for (const other of halls.values()) {
+        if (other.key === hall.key) continue;
+        const taker: Taker = {
+          col: other.col,
+          row: other.row,
+          fell: other.fell,
+          zones: game.zonesOf(other),
+          felled: game.felledOf(other),
+          mined: game.minedOf(other),
+          dug: game.dugOf(other) ?? null,
+          ways: game.waysOf(other),
+        };
+        if (!takesNear(hall, taker)) continue;
+        near.push(taker);
+        // A living country's zones do not matter: nobody else gathers on its land.
+        from.push(other.key, taker.fell, taker.fell === undefined ? null : taker.zones, taker.felled, taker.mined, taker.dug, taker.ways);
+      }
+    }
+    const old = this.goneCache.get(hall.key);
+    if (old && sameList(old.from, from)) return old.gone;
+    const byteAt = (col: number, row: number) => (this.land.isDetailed(col, row) ? this.land.byte(col, row) : 0);
+    const grown = (col: number, row: number) => (byteAt(col, row) % CODES ? treeCount(wrapCol(col), row, byteAt(col, row)) : 0);
+    const rocks = (col: number, row: number) => (byteAt(col, row) % CODES ? rockCount(wrapCol(col), row, byteAt(col, row), grown(col, row)) : 0);
+    const gone = near.length ? goneRound(hall, near, grown, rocks) : null;
+    this.goneCache.set(hall.key, { from, gone });
+    return gone;
+  }
+
+  /** Trees felled (and wild plants gathered), boulders mined and saplings dug in a hall's reach, by its own people or, past its border, by anyone. */
+  private takenOf(hall: Hall): Taken {
+    const { game } = this;
+    const gone = this.goneOf(hall);
+    const from = [gone, game.felledOf(hall), game.minedOf(hall), game.dugOf(hall)] as const;
+    const old = this.takenCache.get(hall.key);
+    if (old && sameList(old.from, from)) return old.taken;
+    const taken: Taken = { felled: withGone(from[1], gone, 'felled'), mined: withGone(from[2], gone, 'mined'), dug: withGone(from[3], gone, 'dug') };
+    this.takenCache.set(hall.key, { from: [...from], taken });
+    return taken;
   }
 
   /**
@@ -3285,8 +3345,7 @@ export class GameUi {
   private roadsAfterDrag(hall: Hall, drag: { erase: boolean; cells: Cell[] }): { grid: ZoneGrid; edit: WayEdit; added: number } {
     const inner = applyRoads(this.game.zonesOf(hall), hall, drag.cells, drag.erase, this.lookup.code);
     // Trees and boulders on the land as loaded in full (less those gatherers took); until then a cell cannot take road (-1).
-    const felled = this.game.felledOf(hall);
-    const mined = this.game.minedOf(hall);
+    const { felled, mined } = this.takenOf(hall);
     const things = (col: number, row: number) => {
       if (!this.land.isDetailed(col, row)) return -1;
       const g = reachOf(hall, col, row);
@@ -9561,3 +9620,12 @@ function foundErrorText(error: unknown): string {
   if (code.includes('network') || code.includes('disconnect')) return 'Немає зв’язку із сервером. Перевірте інтернет.';
   return 'Не вдалося заснувати країну. Спробуйте ще раз.';
 }
+
+/** What was taken from a hall's reach (see takenOf); undefined where the server keeps no such count. */
+interface Taken {
+  felled: Uint8Array | null;
+  mined: Uint8Array | null;
+  dug: Uint8Array | null | undefined;
+}
+/** Whether two lists hold the very same things. */
+const sameList = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((v, k) => v === b[k]);
