@@ -1,6 +1,7 @@
 import { doorAlong, type Point } from './buildings';
 import { cellAt, cellIndex, underHall } from './routes';
-import { encodeOvens, type Floor, floorFits, floorsIn, ovensIn } from './ovens';
+import { type Floor, floorFits, floorsIn, ovensIn } from './ovens';
+import { type PastureParts, PASTURES_MOST, penKey } from './animals';
 import { hash, unit } from './trees';
 import {
   type Building,
@@ -9,7 +10,6 @@ import {
   FEEDER_PLAN,
   farmOf,
   type FieldTies,
-  gapTo,
   isFree,
   isPasture,
   type Layout,
@@ -18,6 +18,7 @@ import {
   PASTURE_PLAN,
   rectCells,
   zoneable,
+  zoneIndex,
   type ZoneGrid,
 } from './zones';
 
@@ -32,10 +33,14 @@ import {
 // holds, and they come to it. The cells outside are kept among the zones
 // (PASTURE and after, tied to the farm as its fields are), those inside with
 // what else the farm is fitted out with (ovens.ts, Floor).
+//
+// A farm can have several pastures, each with its own gate, feeders and kind
+// of animals: ground marked where it touches none of them is a new one
+// (PastureParts says which each cell is of). Where two meet there is a fence.
 
 /** Logs a cell of pasture is fenced with, and a feeder built of: one each. */
 export const PASTURE_LOGS = 1;
-/** Cells of pasture a farm can have outside its walls. */
+/** Cells a pasture can have outside its farm's walls. */
 export const PASTURE_MOST = 24;
 
 /** One of the cells of a pasture. */
@@ -48,6 +53,8 @@ export interface PastureCell {
   k: number;
   /** Whether a feeder stands on it. */
   feeder: boolean;
+  /** Which of the farm's pastures it is of (0: the first). */
+  n: number;
 }
 
 /** A gate in the fence: the cell it leads into (by its place among the pasture's cells) and the side it is on (0 north, 1 east, 2 south, 3 west). */
@@ -58,6 +65,9 @@ export interface Gate {
 
 export interface Pasture {
   farm: number;
+  /** What its animals are kept under (see penKey), and which of the farm's pastures it is. */
+  key: number;
+  n: number;
   /** The cells animals get to: all of one piece. */
   cells: PastureCell[];
   /** For each of them, the places of those beside it to the north, east, south and west (-1: none). */
@@ -74,33 +84,33 @@ const STEPS: readonly Point[] = [
   [-1, 0],
 ];
 
-/** The pasture cells of a farm there are or are to be, inside and out: each with whether it is still to be fenced. */
-export function markedPasture(zones: ZoneGrid | null, layout: Layout, farm: Building, ties: FieldTies | null | undefined, kept: ReadonlyMap<number, string> | null | undefined): (PastureCell & { planned: boolean })[] {
+/** The cells of a farm's pastures there are or are to be, inside and out: each with whether it is still to be fenced. */
+export function markedPasture(zones: ZoneGrid | null, layout: Layout, farm: Building, ties: FieldTies | null | undefined, kept: ReadonlyMap<number, string> | null | undefined, parts?: PastureParts | null): (PastureCell & { planned: boolean })[] {
   const out: (PastureCell & { planned: boolean })[] = [];
   if (farm.kind !== 'farm' || farm.planned || !zones) return out;
   for (const f of floorsIn(farm, kept)) {
     const i = farm.cells[f.k];
     const [dc, dr] = cellAt(i);
-    out.push({ i, dc, dr, k: f.k, feeder: f.feeder && f.state !== 'plan', planned: !f.feeder && f.state === 'plan' });
+    out.push({ i, dc, dr, k: f.k, feeder: f.feeder && f.state !== 'plan', n: parts?.get(i) ?? 0, planned: !f.feeder && f.state === 'plan' });
   }
   const me = layout.at[farm.anchor];
   for (let i = 0; i < zones.length; i++) {
     if (!isPasture(zones[i]) || farmOf(layout, i, ties) !== me) continue;
     const [dc, dr] = cellAt(i);
-    out.push({ i, dc, dr, k: -1, feeder: zones[i] === FEEDER, planned: zones[i] === PASTURE_PLAN });
+    out.push({ i, dc, dr, k: -1, feeder: zones[i] === FEEDER, n: parts?.get(i) ?? 0, planned: zones[i] === PASTURE_PLAN });
   }
   return out;
 }
 
-/** Those of `cells` that hang together with the one at `from`, by their places. */
-function joined(cells: readonly { dc: number; dr: number }[], from: number): Set<number> {
+/** Those of `cells` that hang together with the one at `from`, by their places, the nearest first; only by way of those that `may` be. */
+function joined(cells: readonly { dc: number; dr: number }[], from: number, may: (n: number) => boolean = () => true): Set<number> {
   const at = new Map(cells.map((c, n) => [cellIndex(c.dc, c.dr), n]));
-  const got = new Set([from]);
-  const todo = [from];
+  const got = new Set(may(from) ? [from] : []);
+  const todo = [...got];
   for (const n of todo) {
     for (const [x, y] of STEPS) {
       const to = at.get(cellIndex(cells[n].dc + x, cells[n].dr + y));
-      if (to === undefined || got.has(to)) continue;
+      if (to === undefined || got.has(to) || !may(to)) continue;
       got.add(to);
       todo.push(to);
     }
@@ -111,21 +121,28 @@ function joined(cells: readonly { dc: number; dr: number }[], from: number): Set
 /** Whether cells are all of one piece. */
 export const inOnePiece = (cells: readonly { dc: number; dr: number }[]) => !cells.length || joined(cells, 0).size === cells.length;
 
+/** Which of the farm's pastures these cells are of, in order. */
+export const partsIn = (cells: readonly { n: number }[]) => [...new Set(cells.map((c) => c.n))].sort((a, b) => a - b);
+
 /**
- * The pasture of a farm as it stands; null while it has none. `open` says
- * whether people can stand on a cell outside it, by the land (its gate
+ * The pastures of a farm as they stand, the first of them first. `open` says
+ * whether people can stand on a cell outside them, by the land (a gate
  * leads onto one that is).
  */
-export function pastureOf(
+export function pasturesOf(
   zones: ZoneGrid | null,
   layout: Layout,
   farm: Building,
   ties: FieldTies | null | undefined,
   kept: ReadonlyMap<number, string> | null | undefined,
+  parts?: PastureParts | null,
   open: (dc: number, dr: number) => boolean = () => true,
-): Pasture | null {
-  const all = markedPasture(zones, layout, farm, ties, kept).filter((c) => !c.planned);
-  if (!all.length) return null;
+): Pasture[] {
+  const cells = markedPasture(zones, layout, farm, ties, kept, parts).filter((c) => !c.planned);
+  return partsIn(cells).map((n) => pastureFrom(cells.filter((c) => c.n === n), n, zones, layout, farm, open));
+}
+
+function pastureFrom(all: readonly PastureCell[], part: number, zones: ZoneGrid | null, layout: Layout, farm: Building, open: (dc: number, dr: number) => boolean): Pasture {
   // The biggest piece is the pasture (they are built one after another, and may not have met yet).
   let main = new Set<number>();
   const seen = new Set<number>();
@@ -138,7 +155,7 @@ export function pastureOf(
   const cells = all.filter((_, n) => main.has(n));
   const at = new Map(cells.map((c, n) => [c.i, n]));
   const beside = cells.map((c) => STEPS.map(([x, y]) => at.get(cellIndex(c.dc + x, c.dr + y)) ?? -1));
-  return { farm: farm.anchor, cells, beside, gate: gateOf(cells, zones, layout, farm, open), apart: all.filter((_, n) => !main.has(n)) };
+  return { farm: farm.anchor, key: penKey(farm.anchor, part), n: part, cells, beside, gate: gateOf(cells, zones, layout, farm, open), apart: all.filter((_, n) => !main.has(n)) };
 }
 
 /** Where a pasture's gate is: on the outer side of one of its cells outside, onto road if there is any by it, else nearest the farm's door; null without a part outside (or with no way out of it). */
@@ -242,7 +259,7 @@ export function graze(p: Pasture, k: number, seconds: number, rest: number): Gra
   const pens = plain.length ? plain : p.cells.map((_, n) => n);
   const home = pens[(k * 7 + Math.floor(k / pens.length)) % pens.length];
   const feeders = p.cells.flatMap((c, n) => (c.feeder ? [n] : []));
-  const own = hash(p.farm, k, 77);
+  const own = hash(p.key, k, 77);
   // Three to a cell, each in a corner of its own.
   const seat = (n: number, h: number): Point => {
     const [x, y] = middleOf(p.cells[n]);
@@ -251,7 +268,7 @@ export function graze(p: Pasture, k: number, seconds: number, rest: number): Gra
     return [x + Math.cos(a) * r, y + Math.sin(a) * r];
   };
   // At night side by side across their cell, one a little ahead of another, looking either way.
-  const lie = unit(hash(p.farm, home, 5)) * Math.PI * 2;
+  const lie = unit(hash(p.key, home, 5)) * Math.PI * 2;
   const row = (((Math.floor(k / pens.length) + 1) % 3) - 1) * 0.23;
   const ahead = (unit(hash(own, 3, 11)) - 0.5) * 0.16;
   const [hx, hy] = middleOf(p.cells[home]);
@@ -317,63 +334,8 @@ export function graze(p: Pasture, k: number, seconds: number, rest: number): Gra
 
 // ---- Marking it ----
 
-/** Whether cell (dc, dr) is right by a farm's wall. */
-const byWall = (farm: Building, c: { dc: number; dr: number }) => {
-  const across = c.dc >= farm.dc && c.dc < farm.dc + farm.w;
-  const down = c.dr >= farm.dr && c.dr < farm.dr + farm.h;
-  return (across || down) && gapTo(farm, cellIndex(c.dc, c.dr)) === 1;
-};
-
-/**
- * The grid after marking the open flat cells of `rect` as pasture of the
- * farm at `anchor`: only those that make one piece with what it has (with
- * none yet, with a cell by its wall), and not the ones in `keep` (in front
- * of doors). Null when none of them can be.
- */
-export function applyPasture(
-  grid: ZoneGrid,
-  hall: { col: number; row: number },
-  rect: CellRect,
-  anchor: number,
-  code: (col: number, row: number) => number,
-  ties: FieldTies | null | undefined,
-  kept: ReadonlyMap<number, string> | null | undefined,
-  keep: ReadonlySet<number>,
-): ZoneGrid | null {
-  const layout = layoutOf(grid);
-  const farm = layout.buildings[layout.at[anchor]];
-  if (!farm || farm.kind !== 'farm' || farm.planned) return null;
-  const has = markedPasture(grid, layout, farm, ties, kept);
-  const fresh = rectCells(hall, rect)
-    .filter(({ i, col, row }) => isFree(grid[i]) && zoneable(hall, col, row, code) && !keep.has(i))
-    .map(({ i }) => ({ i, dc: cellAt(i)[0], dr: cellAt(i)[1] }));
-  const all: { i: number; dc: number; dr: number }[] = [...has, ...fresh];
-  const from = has.length ? 0 : fresh.findIndex((c) => byWall(farm, c));
-  if (from < 0 || !fresh.length) return null;
-  const piece = joined(all, from);
-  let room = PASTURE_MOST - has.filter((c) => c.k < 0).length;
-  const out = grid.slice();
-  let any = false;
-  // Those nearest first, as far as there may be more.
-  for (const n of piece) {
-    if (n < has.length || room <= 0) continue;
-    out[all[n].i] = PASTURE_PLAN;
-    room--;
-    any = true;
-  }
-  return any ? out : null;
-}
-
 /** Why a cell of pasture cannot be had or be cleared. */
-export type PastureProblem = 'apart' | 'taken' | 'way' | 'split' | 'unbuilt' | 'feeder' | 'room';
-
-/** What is wrong with cell `k` inside a farm becoming pasture; null when it can. */
-export function floorProblem(zones: ZoneGrid | null, layout: Layout, farm: Building, ties: FieldTies | null | undefined, kept: ReadonlyMap<number, string> | null | undefined, k: number): PastureProblem | null {
-  if (floorsIn(farm, kept).some((f) => f.k === k)) return 'taken';
-  if (!floorFits(farm, ovensIn(farm, kept), k)) return 'way';
-  const [dc, dr] = cellAt(farm.cells[k]);
-  return inOnePiece([...markedPasture(zones, layout, farm, ties, kept), { dc, dr }]) ? null : 'apart';
-}
+export type PastureProblem = 'apart' | 'way' | 'split' | 'unbuilt' | 'feeder' | 'room' | 'many';
 
 /** What a drag over a farm and the land round it makes of its pasture: the zones and what is kept of the farm's inside after it. */
 export interface PastureEdit {
@@ -382,6 +344,10 @@ export interface PastureEdit {
   /** Cells outside now to be pulled down, and those that were and are kept after all. */
   doom: number[];
   keep: number[];
+  /** Of which pasture each new cell is (null: of the first, where it was of another before). */
+  parts: Map<number, number | null>;
+  /** The new pasture it makes (0: the first), or null. */
+  fresh: number | null;
   /** How many cells changed. */
   n: number;
   /** Why some could not (the first of them). */
@@ -395,53 +361,76 @@ export interface PastureGround {
   farm: Building;
   ties: FieldTies | null | undefined;
   kept: ReadonlyMap<number, string> | null | undefined;
+  parts?: PastureParts | null;
   /** Whether a cell outside is marked to be pulled down. */
   doomed: (i: number) => boolean;
 }
 
-/** More pasture for a farm: the cells of `rect` that can be, inside it and outside. What was to be cleared there stays. */
+/**
+ * More pasture for a farm: the open flat cells of `rect` that can be, inside
+ * it and outside, but those in `closed` (in front of doors). Where they touch
+ * a pasture of the farm they make that one bigger (of several, the one
+ * nearest to where the drag began); where they touch none they are a new one.
+ * Either way only those that hang together. What was to be cleared there stays.
+ */
 export function markPasture(g: PastureGround, rect: CellRect, code: (col: number, row: number) => number, closed: ReadonlySet<number>): PastureEdit {
   const { hall, farm } = g;
-  const over = new Set(rectCells(hall, rect).map((c) => c.i));
+  const over = rectCells(hall, rect);
+  const within = new Set(over.map((c) => c.i));
   const ovens = ovensIn(farm, g.kept);
-  const ties = new Map(g.ties ?? []);
-  const kept = new Map(g.kept ?? []);
-  let zones = g.zones;
+  const has = markedPasture(g.zones, layoutOf(g.zones), farm, g.ties, g.kept, g.parts);
+  const taken = new Set(has.map((c) => c.i));
+  const zones = g.zones.slice();
   let n = 0;
-  let problem: PastureProblem | null = null;
-  let floors = floorsIn(farm, g.kept).map((f) => {
-    if (f.state !== 'down' || !over.has(farm.cells[f.k])) return f;
+  const floors = floorsIn(farm, g.kept).map((f) => {
+    if (f.state !== 'down' || !within.has(farm.cells[f.k])) return f;
     n++;
     return { ...f, state: 'built' as const };
   });
-  const keep = [...over].filter((i) => isPasture(zones[i]) && g.doomed(i));
+  const keep = [...within].filter((i) => taken.has(i) && isPasture(zones[i]) && g.doomed(i));
   n += keep.length;
-  // Part by part, inside and outside in turn, as long as one more joins on.
-  for (let more = true; more; ) {
-    more = false;
-    const text = encodeOvens(ovens, farm.cells.length, floors);
-    if (text) kept.set(farm.anchor, text);
-    const after = applyPasture(zones, hall, rect, farm.anchor, code, ties, kept, closed);
-    if (after) {
-      for (let i = 0; i < after.length; i++) if (after[i] !== zones[i]) ties.set(i, farm.anchor), n++;
-      zones = after;
-      more = true;
-    }
-    const layout = layoutOf(zones);
-    for (let k = 0; k < farm.cells.length; k++) {
-      if (!over.has(farm.cells[k]) || floors.some((f) => f.k === k)) continue;
-      const why = floorProblem(zones, layout, farm, ties, kept, k);
-      if (why) {
-        problem ??= why;
-        continue;
-      }
-      floors = [...floors, { k, feeder: false, state: 'plan' }];
-      kept.set(farm.anchor, encodeOvens(ovens, farm.cells.length, floors)!);
-      more = true;
-      n++;
-    }
+  const edit: PastureEdit = { zones, floors, doom: [], keep, parts: new Map(), fresh: null, n, problem: null };
+
+  const free: { i: number; dc: number; dr: number; k: number }[] = [];
+  for (const { i, col, row } of over) {
+    if (taken.has(i)) continue;
+    const [dc, dr] = cellAt(i);
+    const k = farm.cells.indexOf(i);
+    if (k >= 0) {
+      if (floorFits(farm, ovens, k)) free.push({ i, dc, dr, k });
+      else edit.problem = 'way';
+    } else if (isFree(zones[i]) && zoneable(hall, col, row, code) && !closed.has(i)) free.push({ i, dc, dr, k });
   }
-  return { zones, floors, doom: [], keep, n, problem };
+  if (!free.length) return edit;
+
+  // Nearest to where the drag began.
+  const begun = cellAt(zoneIndex(hall, rect.col0, rect.row0));
+  const off = (c: { dc: number; dr: number }) => Math.abs(c.dc - begun[0]) + Math.abs(c.dr - begun[1]);
+  const nearest = <T extends { dc: number; dr: number }>(list: readonly T[]): T => list.reduce((a, b) => (off(b) < off(a) ? b : a));
+  const touched = has.filter((c) => within.has(c.i) || free.some((f) => Math.abs(f.dc - c.dc) + Math.abs(f.dr - c.dr) === 1));
+  let part: number;
+  if (touched.length) part = nearest(touched).n;
+  else {
+    const used = partsIn(has);
+    part = Array.from({ length: PASTURES_MOST }, (_, k) => k).find((k) => !used.includes(k)) ?? -1;
+    if (part < 0) return { ...edit, problem: 'many' };
+    edit.fresh = part;
+  }
+  const mine = has.filter((c) => c.n === part);
+  const all: { i: number; dc: number; dr: number; k: number }[] = [...mine, ...free];
+  let room = PASTURE_MOST - mine.filter((c) => c.k < 0).length;
+  // Those nearest first, as far as there may be more; beyond ground there is no room for, none.
+  const got = joined(all, mine.length ? 0 : all.indexOf(nearest(free)), (to) => to < mine.length || all[to].k >= 0 || room-- > 0);
+  for (const at of got) {
+    if (at < mine.length) continue;
+    const { i, k } = all[at];
+    if (k < 0) zones[i] = PASTURE_PLAN;
+    else floors.push({ k, feeder: false, state: 'plan' });
+    if (part || g.parts?.has(i)) edit.parts.set(i, part || null);
+    edit.n++;
+  }
+  if (!edit.problem && free.some((f, at) => f.k >= 0 && !got.has(mine.length + at))) edit.problem = 'apart';
+  return edit;
 }
 
 /** Less pasture: what was only planned goes at once, the rest is to be pulled down. One with a feeder on it waits till that is gone, and what stays must be of one piece. */
@@ -451,8 +440,8 @@ export function clearPasture(g: PastureGround, rect: CellRect): PastureEdit {
   const zones = g.zones.slice();
   const layout = layoutOf(g.zones);
   const floors = floorsIn(farm, g.kept);
-  const none: PastureEdit = { zones: g.zones, floors, doom: [], keep: [], n: 0, problem: null };
-  const cells = markedPasture(g.zones, layout, farm, g.ties, g.kept);
+  const none: PastureEdit = { zones: g.zones, floors, doom: [], keep: [], parts: new Map(), fresh: null, n: 0, problem: null };
+  const cells = markedPasture(g.zones, layout, farm, g.ties, g.kept, g.parts);
   const feeders = new Set([...cells.filter((c) => c.feeder || g.zones[c.i] === FEEDER_PLAN).map((c) => c.i), ...floors.filter((f) => f.feeder).map((f) => farm.cells[f.k])]);
   const off = cells.filter((c) => over.has(c.i) && !(c.k < 0 && g.doomed(c.i)));
   const going = off.filter((c) => !feeders.has(c.i));
@@ -468,7 +457,7 @@ export function clearPasture(g: PastureGround, rect: CellRect): PastureEdit {
     else doom.push(c.i);
   }
   const inside = new Map(going.filter((c) => c.k >= 0).map((c) => [c.k, c.planned]));
-  return { zones, floors: floors.flatMap((f) => (!inside.has(f.k) ? [f] : inside.get(f.k) ? [] : [{ ...f, state: 'down' as const }])), doom, keep: [], n: going.length, problem: off.length > going.length ? 'feeder' : null };
+  return { zones, floors: floors.flatMap((f) => (!inside.has(f.k) ? [f] : inside.get(f.k) ? [] : [{ ...f, state: 'down' as const }])), doom, keep: [], parts: new Map(), fresh: null, n: going.length, problem: off.length > going.length ? 'feeder' : null };
 }
 
 /** Feeders on the cells of a pasture within `rect`, or (`erase`) those there called off or to be taken down. One cell is always left for the animals. */
@@ -477,13 +466,13 @@ export function markFeeders(g: PastureGround, rect: CellRect, erase: boolean): P
   const over = new Set(rectCells(hall, rect).map((c) => c.i));
   const zones = g.zones.slice();
   const layout = layoutOf(g.zones);
-  const cells = markedPasture(g.zones, layout, farm, g.ties, g.kept);
+  const cells = markedPasture(g.zones, layout, farm, g.ties, g.kept, g.parts);
   let floors = floorsIn(farm, g.kept);
   const [doom, keep]: number[][] = [[], []];
   let n = 0;
   let problem: PastureProblem | null = null;
   const hasFeeder = (c: PastureCell) => c.feeder || zones[c.i] === FEEDER_PLAN || floors.some((f) => f.k === c.k && f.feeder);
-  let bare = cells.filter((c) => !c.planned && !hasFeeder(c)).length;
+  const bare = new Map(partsIn(cells).map((part) => [part, cells.filter((c) => c.n === part && !c.planned && !hasFeeder(c)).length]));
   for (const c of cells) {
     if (!over.has(c.i)) continue;
     const floor = floors.find((f) => f.k === c.k);
@@ -506,20 +495,20 @@ export function markFeeders(g: PastureGround, rect: CellRect, erase: boolean): P
       problem ??= 'unbuilt';
       continue;
     }
-    if (bare <= 1) {
+    if (bare.get(c.n)! <= 1) {
       problem ??= 'room';
       continue;
     }
     if (floor) set({ k: floor.k, feeder: true, state: 'plan' });
     else zones[c.i] = FEEDER_PLAN;
-    bare--;
+    bare.set(c.n, bare.get(c.n)! - 1);
     n++;
   }
-  return { zones, floors, doom, keep, n, problem };
+  return { zones, floors, doom, keep, parts: new Map(), fresh: null, n, problem };
 }
 
-/** Whether what is left of a pasture without the cells `gone` is still of one piece. */
-export const standsWithout = (cells: readonly PastureCell[], gone: ReadonlySet<number>) => inOnePiece(cells.filter((c) => !gone.has(c.i)));
+/** Whether what is left of each of a farm's pastures without the cells `gone` is still of one piece. */
+export const standsWithout = (cells: readonly PastureCell[], gone: ReadonlySet<number>) => partsIn(cells).every((n) => inOnePiece(cells.filter((c) => c.n === n && !gone.has(c.i))));
 
 /** What a cell of pasture outside turns into when what is marked there is done, or (`off`) taken back or down. */
 export const pastureNext = (kind: number, off: boolean) => (off ? (kind === FEEDER || kind === FEEDER_PLAN ? PASTURE : 0) : kind === FEEDER_PLAN ? FEEDER : PASTURE);

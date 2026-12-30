@@ -34,6 +34,7 @@ const NEAR = 1;
 
 /** A pasture and what it holds: those not out with carriers, and how far each young has grown. */
 export interface Paddock {
+  /** Its key (see penKey). */
   anchor: number;
   species: number;
   grown: number;

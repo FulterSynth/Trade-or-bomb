@@ -1,4 +1,4 @@
-import { FEEDER_HOLDS, headOf, meatADay, type Pen, roomOn } from './animals';
+import { FEEDER_HOLDS, headOf, meatADay, partOfPen, type PastureParts, type Pen, roomOn } from './animals';
 import { type Crops, PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { DAY, RISE_HOUR, workLeft } from './daytime';
 import { FULL } from './folk';
@@ -61,10 +61,11 @@ export interface Estate {
   /** What there is of each kind of thing, and how many potatoes of that are to be planted. */
   have: readonly number[];
   sow: number;
-  /** Fishermen at a pier, what a farm's pasture holds, and how many sheaves (or bundles of straw) its animals eat in a day. */
+  /** Which pasture of its farm a cell is of. */
+  parts?: PastureParts | null;
+  /** Fishermen at a pier; and what each of a farm's pastures holds (by its key), with how many sheaves (or bundles of straw) its animals eat in a day. */
   fishers: (b: Building) => number;
-  pen: (b: Building) => Pen | null;
-  eats: (b: Building) => number;
+  pens: (b: Building) => readonly { key: number; pen: Pen; eats: number }[];
 }
 
 /** What a country can feed its people with (see foodLacks); with `sown`, of its beds only those sown or to be sown. */
@@ -87,9 +88,10 @@ export function larderOf(e: Estate, sown = false): Larder {
     if (b.kind === 'bakery') ovens += standing(ovensIn(b, e.ovens)).length;
     else if (b.kind === 'port' && !b.planned) fishers += e.fishers(b);
     else if (b.kind === 'farm' && !b.planned) {
-      const pen = e.pen(b);
-      if (pen) meat += meatADay(pen);
-      feed += e.eats(b);
+      for (const { pen, eats } of e.pens(b)) {
+        meat += meatADay(pen);
+        feed += eats;
+      }
       threshed ||= bakingOvens(ovensIn(b, e.ovens)).length > 0;
     }
   }
@@ -184,8 +186,10 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
   // Something for the animals to eat from.
   for (const b of there) {
     if (b.kind !== 'farm' || !l.led(b.anchor) || sparedOn(l.plan(b.anchor), l.day)) continue;
-    const at = feederFor(e, b);
-    if (at) out.push({ kind: 'feeder', farm: b.anchor, ...at });
+    for (const it of e.pens(b)) {
+      const at = feederFor(e, b, it);
+      if (at) out.push({ kind: 'feeder', farm: b.anchor, ...at });
+    }
   }
 
   // Beds: for people of use only where somebody grinds and bakes what grows on them.
@@ -212,7 +216,7 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
   }
   let left = Math.min(bedsShort(false), MOST_BEDS - untilled);
   // To farms that keep no animals first, then to those with fewest beds.
-  for (const b of [...farms].sort((x, y) => Number(!!e.pen(x)) - Number(!!e.pen(y)) || fields.get(x.anchor)!.length - fields.get(y.anchor)!.length || x.anchor - y.anchor)) {
+  for (const b of [...farms].sort((x, y) => Number(e.pens(x).length > 0) - Number(e.pens(y).length > 0) || fields.get(x.anchor)!.length - fields.get(y.anchor)!.length || x.anchor - y.anchor)) {
     if (left <= 0) break;
     const cells = bedsFor(e, l, b, fields.get(b.anchor)!, left);
     if (!cells.length) continue;
@@ -222,16 +226,14 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
   return out;
 }
 
-/** Where one more feeder goes on a farm's pasture: in a corner of it, near the farm; null where there are enough, or no room for one. */
-function feederFor(e: Estate, b: Building): { i: number; k: number } | null {
-  const pen = e.pen(b);
-  if (!pen) return null;
+/** Where one more feeder goes on one of a farm's pastures: in a corner of it, near the farm; null where there are enough, or no room for one. */
+function feederFor(e: Estate, b: Building, { key, pen, eats }: { key: number; pen: Pen; eats: number }): { i: number; k: number } | null {
   const floors = floorsIn(b, e.ovens);
-  const cells = markedPasture(e.zones, e.layout, b, e.ties, e.ovens).filter((c) => !c.planned);
+  const cells = markedPasture(e.zones, e.layout, b, e.ties, e.ovens, e.parts).filter((c) => !c.planned && c.n === partOfPen(key));
   const taken = cells.filter((c) => c.feeder || e.zones[c.i] === FEEDER_PLAN || floors.some((f) => f.k === c.k && f.feeder));
   const bare = cells.filter((c) => !taken.includes(c) && (c.k < 0 ? !e.doomed?.(c.i) : floors.some((f) => f.k === c.k && f.state === 'built')));
   // The first in any case, as long as a cell is left for the animals; more only while all of them have room without it.
-  if (bare.length < 2 || taken.length >= Math.max(1, Math.ceil((e.eats(b) * FEEDERS_HOLD) / FEEDER_HOLDS))) return null;
+  if (bare.length < 2 || taken.length >= Math.max(1, Math.ceil((eats * FEEDERS_HOLD) / FEEDER_HOLDS))) return null;
   if (taken.length && headOf(pen) > roomOn(cells.length, taken.length + 1)) return null;
   const beside = (c: { dc: number; dr: number }) => cells.filter((o) => Math.abs(o.dc - c.dc) + Math.abs(o.dr - c.dr) === 1).length;
   const [best] = bare.map((c) => ({ i: c.i, k: c.k, cost: beside(c) + 0.1 * gapTo(b, c.i) })).sort((x, y) => x.cost - y.cost || x.i - y.i);

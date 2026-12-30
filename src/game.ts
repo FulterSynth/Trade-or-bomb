@@ -13,7 +13,7 @@ import { type Crops, decodeCrops, encodeCrops } from './crops';
 import { auth, db } from './firebase';
 import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, encodeMined, type GatherGrid, REACH_CELLS } from './gather';
 import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, MAX_CUT, OLD_MAX_CUT, planted, THIRDS } from './grove';
-import { decodeHerds, decodePlans, encodeHerds, encodePlan, type Herds, type PenPlan } from './animals';
+import { decodeHerds, decodeParts, decodePlans, encodeHerds, encodePart, encodePlan, farmOfPen, type Herds, partSlot, type PastureParts, type PenPlan } from './animals';
 import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
 import { type Deal, DEALS_MOST, decodeOffers, encodeOffers, GIFT, type Offer, readDeal, type SellerStep } from './trade';
 import { decodeFirst, encodeFirst, type First, FIRST_PLACE } from './priorities';
@@ -149,8 +149,8 @@ export class Game {
   readonly meals = new Map<string, Meals>();
   private mealsTexts = new Map<string, string>();
   mealsReady = false;
-  /** Each hall's animals (see animals.ts), by `<owner uid>/<hall key>`: the kind picked for each pen, and what the pens hold; and whether the server keeps them (nobody can build pens until then). */
-  private readonly herds = new Map<string, { plans: ReadonlyMap<number, PenPlan>; state: Herds | null; text: string; planText: string }>();
+  /** Each hall's animals (see animals.ts), by `<owner uid>/<hall key>`: the kind picked for each pen (by its key, see penKey), which pasture of its farm a cell is of, and what the pens hold; and whether the server keeps them (nobody can build pens until then). */
+  private readonly herds = new Map<string, { plans: ReadonlyMap<number, PenPlan>; parts: PastureParts; state: Herds | null; text: string; planText: string }>();
   herdsReady = false;
   private herdsOut = new Map<string, string>();
   /** Each hall's production plans and what its working buildings made (see plans.ts), by `<owner uid>/<hall key>`; and whether the server keeps them (nobody can set any until then). */
@@ -475,7 +475,7 @@ export class Game {
   }
 
   /** The animals of a hall's country: undefined where the server keeps none (or has not answered yet). The same object while nothing about them changes. */
-  herdsOf(hall: Hall): { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } | undefined {
+  herdsOf(hall: Hall): { plans: ReadonlyMap<number, PenPlan>; parts: PastureParts; state: Herds | null } | undefined {
     return this.herdsReady ? (this.herds.get(`${hall.uid}/${hall.key}`) ?? NO_HERDS) : undefined;
   }
 
@@ -488,11 +488,22 @@ export class Game {
   }
 
   /** Picks which animals one of the player's pens keeps, and how many grown ones are left alive (see animals.ts). */
-  async setPen(hall: Hall, anchor: number, plan: PenPlan): Promise<void> {
+  async setPen(hall: Hall, key: number, plan: PenPlan): Promise<void> {
     const user = this.user;
     if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
     if (!this.herdsReady) throw new Error('Animals are not available yet');
-    await set(ref(db, `herds/${user.uid}/${hall.key}/s/a${anchor}`), encodePlan(plan));
+    await set(ref(db, `herds/${user.uid}/${hall.key}/s/a${key}`), encodePlan(plan));
+  }
+
+  /** Stores which of a farm's pastures cells marked now are of (see PastureEdit); the one kept under `fresh`, if any, is new: no kind is picked for it. */
+  async saveParts(hall: Hall, parts: ReadonlyMap<number, number | null>, fresh: number | null): Promise<void> {
+    const user = this.user;
+    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    const base = `herds/${user.uid}/${hall.key}/s`;
+    const changes: Record<string, string | null> = {};
+    for (const [cell, n] of parts) changes[`${base}/a${partSlot(cell)}`] = encodePart(n);
+    if (fresh !== null && this.herdsOf(hall)?.plans.has(fresh)) changes[`${base}/a${fresh}`] = null;
+    if (Object.keys(changes).length) await update(ref(db), changes);
   }
 
   /** The production plans of a hall and what its working buildings made: undefined where the server keeps none (or has not answered yet). The same object while nothing about them changes. */
@@ -1268,11 +1279,15 @@ export class Game {
       const bakeries = new Set(layoutOf(grid).buildings.filter((b) => fittingIn(b.kind) || b.kind === 'mine' || b.kind === 'home').map((b) => b.anchor));
       for (const anchor of ovens.keys()) if (!bakeries.has(anchor)) changes[`${base}/v/a${anchor}`] = null;
     }
-    // And what was picked for the pasture of a farm no longer there.
-    const plans = this.herdsOf(hall)?.plans;
-    if (plans?.size) {
+    // And what was picked for the pastures of a farm no longer there, and which of them cells were of.
+    const { plans, parts } = this.herdsOf(hall) ?? NO_HERDS;
+    if (plans.size) {
       const there = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'farm').map((b) => b.anchor));
-      for (const anchor of plans.keys()) if (!there.has(anchor)) changes[`herds/${hall.uid}/${hall.key}/s/a${anchor}`] = null;
+      for (const key of plans.keys()) if (!there.has(farmOfPen(key))) changes[`herds/${hall.uid}/${hall.key}/s/a${key}`] = null;
+    }
+    if (parts.size) {
+      const layout = layoutOf(grid);
+      for (const cell of parts.keys()) if (!isPasture(grid[cell]) && layout.buildings[layout.at[cell]]?.kind !== 'farm') changes[`herds/${hall.uid}/${hall.key}/s/a${partSlot(cell)}`] = null;
     }
     // The production plan of a building no longer there, too.
     const quotas = this.plansOf(hall)?.plans;
@@ -1466,6 +1481,9 @@ export class Game {
     const base = `stores/${hall.uid}/${hall.key}`;
     const grid = this.zonesOf(hall);
     for (const [cell, anchor] of o.ties ?? []) if (layoutOf(grid).buildings.some((b) => b.anchor === anchor)) changes[`${base}/f/a${cell}`] = anchor + 1;
+    // The steward's pasture is its farm's first.
+    const parts = this.herdsOf(hall)?.parts;
+    if (o.pen) for (const [cell] of o.ties ?? []) if (parts?.has(cell)) changes[`herds/${hall.uid}/${hall.key}/s/a${partSlot(cell)}`] = null;
     if (o.store) {
       const ids = storeIdsOn(grid, this.storesOf(hall)?.cells ?? null);
       for (const { index } of o.edits) if (grid?.[index] === WAREHOUSE) ids[index] = o.store;
@@ -2549,8 +2567,8 @@ export class Game {
               const old = before.get(id);
               // What did not change keeps its object, so the towns know.
               const state = old && old.text === text ? old.state : decodeHerds(text);
-              const plans = old && old.planText === planText ? old.plans : decodePlans(raw?.s);
-              this.herds.set(id, old && old.state === state && old.plans === plans ? old : { plans, state, text, planText });
+              const { plans, parts } = old && old.planText === planText ? old : { plans: decodePlans(raw?.s), parts: decodeParts(raw?.s) };
+              this.herds.set(id, old && old.state === state && old.plans === plans ? old : { plans, parts, state, text, planText });
             }
           }
           this.herdsReady = true;
@@ -2965,7 +2983,7 @@ function readRaid(raw: unknown): Raid | null {
 }
 
 /** A country without animals. */
-const NO_HERDS: { plans: ReadonlyMap<number, PenPlan>; state: Herds | null } = { plans: new Map(), state: null };
+const NO_HERDS: { plans: ReadonlyMap<number, PenPlan>; parts: PastureParts; state: Herds | null } = { plans: new Map(), parts: new Map(), state: null };
 
 /** A country with nothing planned and nothing made. */
 const NO_PLANS: { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; made: Tally | null } = { plans: new Map(), first: {}, made: null };

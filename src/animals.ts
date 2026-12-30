@@ -377,6 +377,22 @@ export function takeWild(h: Herds, herd: Herd, k: number, now: number): void {
   for (const o of h.orders) if (isWildOrder(o) && o.sx === herd.sx && o.sy === herd.sy) o.k = renumbered(o.k, k, left);
 }
 
+// ---- Which pasture ----
+
+/**
+ * A farm can have several pastures, each with animals of its own. The first
+ * is known by the farm's north-west cell, as when there was but one; the
+ * n-th after it by that cell and n times ZONE_CELLS.
+ */
+export const PASTURES_MOST = 8;
+export const penKey = (farm: number, n: number) => farm + n * ZONE_CELLS;
+/** The north-west cell of the farm a pasture is of, and which of its pastures it is. */
+export const farmOfPen = (key: number) => key % ZONE_CELLS;
+export const partOfPen = (key: number) => Math.floor(key / ZONE_CELLS);
+const PEN_KEYS = PASTURES_MOST * ZONE_CELLS;
+/** Which of its farm's pastures a cell is of, by cell; one that is not there is of the first. */
+export type PastureParts = ReadonlyMap<number, number>;
+
 // ---- On the pasture ----
 
 /** Animals a cell of pasture holds, grown or young (one a feeder stands on: none). */
@@ -413,7 +429,7 @@ export const headOf = (p: Pen) => p.adults + p.young.length;
 /** The fewest grown ones that are kept: a pair. */
 export const PAIR = 2;
 
-/** A country's animals: its pens by their north-west cells, and the wild ones it caught lately. */
+/** A country's animals: its pens by their keys (see penKey), and the wild ones it caught lately. */
 export interface Herds {
   pens: Map<number, Pen>;
   caught: Caught[];
@@ -437,7 +453,8 @@ export const feedGoal = (p: Pen, foreign: boolean, feeders: number) => (headOf(p
 export const wantsFeed = (p: Pen, foreign: boolean, feeders: number, coming = 0) => p.feed + coming < feedGoal(p, foreign, feeders);
 /** Hours of food in the feeders under which the animals are fed before anything else is done on the farm. */
 const RUNS_LOW = 1;
-export const runsLow = (p: Pen, foreign: boolean, coming = 0) => headOf(p) > 0 && p.feed + coming < eats(p, foreign) * RUNS_LOW;
+export const lowFeed = (p: Pen, foreign: boolean) => eats(p, foreign) * RUNS_LOW;
+export const runsLow = (p: Pen, foreign: boolean, coming = 0) => headOf(p) > 0 && p.feed + coming < lowFeed(p, foreign);
 /** Hours of food (half a day of the game) mills leave sheaves for, where somebody leads the farm. */
 const FEED_KEPT = 2;
 /** How many sheaves or bundles of straw a pasture's feeders are short of that. */
@@ -534,11 +551,11 @@ const orderRow = (o: AnimalOrder): [number, number, number] =>
 function orderOf([a, b]: number[], at: number): AnimalOrder | null {
   const kind = Math.floor(a / ORDERED);
   const first = a % ORDERED;
-  if (kind === BUTCHER) return first < ZONE_CELLS ? { kind, pen: first, x: Math.floor(b / SPOTS) / SPOT - FAR_SIDE, y: (b % SPOTS) / SPOT - FAR_SIDE, at } : null;
+  if (kind === BUTCHER) return first < PEN_KEYS ? { kind, pen: first, x: Math.floor(b / SPOTS) / SPOT - FAR_SIDE, y: (b % SPOTS) / SPOT - FAR_SIDE, at } : null;
   const row = Math.floor(b / PENS / HEADS);
   const wild = { sx: first, sy: row % ROWS, k: Math.floor(row / ROWS) * HEADS + (Math.floor(b / PENS) % HEADS), at };
   if (kind === HUNT) return { kind, ...wild };
-  return kind === LURE && b % PENS < ZONE_CELLS ? { kind, ...wild, pen: b % PENS } : null;
+  return kind === LURE && b % PENS < PEN_KEYS ? { kind, ...wild, pen: b % PENS } : null;
 }
 /** The most characters the rules take. */
 export const HERDS_CHARS = 20_000;
@@ -572,7 +589,7 @@ export function decodeHerds(text: unknown): Herds | null {
   for (const row of pens ? pens.split(',') : []) {
     const v = ints(row);
     const [anchor, species, adults, feed, meat, breed, sheaves, ...young] = v;
-    if (v.length < 7 || v.some((n) => !Number.isFinite(n)) || anchor >= ZONE_CELLS || species > LLAMA || adults > 999 || young.length > 999) return null;
+    if (v.length < 7 || v.some((n) => !Number.isFinite(n)) || anchor >= PEN_KEYS || species > LLAMA || adults > 999 || young.length > 999) return null;
     out.pens.set(anchor, { species, adults, feed: feed / 1000, meat, breed: Math.min(1, breed / 1000), sheaves, young: young.map((y) => Math.min(1, y / 1000)) });
   }
   for (const row of caught ? caught.split(',') : []) {
@@ -587,20 +604,36 @@ export function decodeHerds(text: unknown): Herds | null {
   return out;
 }
 
-/** A pen's plan as stored (s/a<cell>): "kind-how many are kept". */
+/** A pen's plan as stored (s/a<its key>): "kind-how many are kept". */
 export const encodePlan = (p: PenPlan) => `${p.species}-${p.keep}`;
 export function decodePlan(text: unknown): PenPlan | null {
   const m = typeof text === 'string' ? /^([1-8])-(\d{1,2})$/.exec(text) : null;
   return m ? { species: +m[1], keep: Math.max(PAIR, +m[2]) } : null;
 }
-/** The plans of a hall's pens as stored, by their cells. */
+/** The plans of a hall's pens as stored, by their keys. */
 export function decodePlans(raw: unknown): Map<number, PenPlan> {
   const out = new Map<number, PenPlan>();
   if (raw && typeof raw === 'object') {
     for (const [key, text] of Object.entries(raw as Record<string, unknown>)) {
       const anchor = /^a\d{1,4}$/.test(key) ? +key.slice(1) : -1;
       const plan = decodePlan(text);
-      if (plan && anchor >= 0 && anchor < ZONE_CELLS) out.set(anchor, plan);
+      if (plan && anchor >= 0 && anchor < PEN_KEYS) out.set(anchor, plan);
+    }
+  }
+  return out;
+}
+
+/** Under which key among the plans it is kept which of its farm's pastures a cell is of, and how: "which-0" (nothing for the first). */
+export const partSlot = (cell: number) => PEN_KEYS + cell;
+export const encodePart = (n: number | null) => (n ? `${n}-0` : null);
+/** Which pasture each cell is of, as stored with the plans. */
+export function decodeParts(raw: unknown): Map<number, number> {
+  const out = new Map<number, number>();
+  if (raw && typeof raw === 'object') {
+    for (const [key, text] of Object.entries(raw as Record<string, unknown>)) {
+      const cell = /^a\d{4}$/.test(key) ? +key.slice(1) - PEN_KEYS : -1;
+      const n = typeof text === 'string' && /^[1-7]-0$/.test(text) ? +text[0] : 0;
+      if (n && cell >= 0 && cell < ZONE_CELLS) out.set(cell, n);
     }
   }
   return out;

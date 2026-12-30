@@ -15,9 +15,9 @@ const worst = (bodies: Body[]) => {
 const met = (bodies: Body[]) => bodies.reduce((n, a, i) => n + bodies.slice(0, i).filter((b) => gapOf(a, b).gap < -0.04).length, 0);
 /** A pasture of w × h cells, a feeder on the cells given. */
 function field(w: number, h: number, feeders: number[] = []): Pasture {
-  const cells = Array.from({ length: w * h }, (_, n) => ({ i: n, dc: n % w, dr: Math.floor(n / w), k: -1, feeder: feeders.includes(n) }));
+  const cells = Array.from({ length: w * h }, (_, n) => ({ i: n, dc: n % w, dr: Math.floor(n / w), k: -1, feeder: feeders.includes(n), n: 0 }));
   const beside = cells.map(({ dc, dr }) => [dr > 0 ? (dr - 1) * w + dc : -1, dc < w - 1 ? dr * w + dc + 1 : -1, dr < h - 1 ? (dr + 1) * w + dc : -1, dc > 0 ? dr * w + dc - 1 : -1]);
-  return { farm: 400, cells, beside, gate: null, apart: [] };
+  return { farm: 400, key: 400, n: 0, cells, beside, gate: null, apart: [] };
 }
 
 describe('animals keep out of each other', () => {

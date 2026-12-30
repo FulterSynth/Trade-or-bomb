@@ -7,9 +7,9 @@ import { gatePoint, type Pasture } from '../src/pasture';
 
 /** A pasture of w × h cells from the hall's centre cell on, its gate in the west of the first; a farm north of it. */
 function field(w: number, h: number, feeders: number[] = []): Pasture {
-  const cells = Array.from({ length: w * h }, (_, n) => ({ i: n, dc: n % w, dr: Math.floor(n / w), k: -1, feeder: feeders.includes(n) }));
+  const cells = Array.from({ length: w * h }, (_, n) => ({ i: n, dc: n % w, dr: Math.floor(n / w), k: -1, feeder: feeders.includes(n), n: 0 }));
   const beside = cells.map(({ dc, dr }) => [dr > 0 ? (dr - 1) * w + dc : -1, dc < w - 1 ? dr * w + dc + 1 : -1, dr < h - 1 ? (dr + 1) * w + dc : -1, dc > 0 ? dr * w + dc - 1 : -1]);
-  return { farm: 400, cells, beside, gate: { at: 0, side: 3 }, apart: [] };
+  return { farm: 400, key: 400, n: 0, cells, beside, gate: { at: 0, side: 3 }, apart: [] };
 }
 const farm = { dc: 0, dr: -2, w: 2, h: 2 };
 const pad = (grown: number, over: Partial<Paddock> = {}): Paddock => ({ anchor: 400, species: COW, grown, young: [], pasture: field(3, 3, [4]), farm, door: [1, -2], rest: 0, ...over });
