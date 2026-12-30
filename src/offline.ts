@@ -159,6 +159,7 @@ import {
   MAX_SLOTS,
   ROAD,
   ROAD_PLAN,
+  toClear,
   sawReach,
   treeMask,
   type WorkKind,
@@ -2170,7 +2171,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       // Wait if trees are still being felled by another builder on this site.
       if (site.cells.some((c) => trees(c) > 0)) continue;
 
-      // Then what else is in a road's way: trees foresters planted (young ones are dug up) and boulders.
+      // Then what else is in the way of a road or a home: trees foresters planted (young ones are dug up) and boulders.
       const inWay = site.cells.find((c) => planted(c) > (busyTrees.get(c) ?? 0) || rocks(c) > (busyRocks.get(c) ?? 0));
       if (inWay !== undefined) {
         const rock = !planted(inWay);
@@ -2954,8 +2955,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           felled[task.tree]++;
           changed.felled = true;
         } else if (grove) {
-          if (zones[task.tree] === ROAD_PLAN) {
-            // Road goes there: none is planted in its place.
+          if (toClear(zones[task.tree])) {
+            // Road or a home goes there: none is planted in its place.
             grove.wood[task.tree] = 0;
             groveCells.delete(task.tree);
           }
