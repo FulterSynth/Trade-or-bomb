@@ -241,8 +241,8 @@ describe('a city with a steward', () => {
     const t = new Town(hall, true, () => 1, () => {}, undefined, { onDeeds: (changes) => changes.forEach((text, place) => texts.set(place, text)), onOrder: () => {} });
     t.sync(data, 0);
     for (let k = 0; k < 100; k++) t.advance(T0 * 1000 + k * 200);
-    // Nothing to bake and nothing to carry: neither the three carriers nor the three bakers of the player's are kept.
-    expect(t.bossed[1]).toBe(0);
+    // Nothing to bake and nothing to carry: of the player's three carriers and three bakers one is kept, to carry what is made next.
+    expect(t.bossed[1]).toBe(1);
     expect(t.posts().find((p) => p.anchor === bakery)?.want).toBe(0);
     expect(deedsOf(texts as Map<number, string>).some((d) => d.built?.what === STORE)).toBe(true);
   });

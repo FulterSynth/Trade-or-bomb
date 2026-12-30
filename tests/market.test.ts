@@ -589,7 +589,7 @@ describe('people the steward has no need of', () => {
   it('fill up the crews of buildings with work, and stay between two batches', () => {
     const kept = [0, 12, new Map(), new Map()] as const;
     const now = crew(1, 0, ...kept);
-    expect([now.wants.get(1), now.wants.get(2), now.jobs[0], now.spare, now.unplaced]).toEqual([6, 0, 6, 11, 6]);
+    expect([now.wants.get(1), now.wants.get(2), now.jobs[0], now.spare, now.unplaced]).toEqual([6, 0, 4, 11, 6]);
     expect(crew(0, 2 * KEEP_HIRED, ...kept).wants.get(1)).toBe(6);
     // With nothing to do there for more than a day they go.
     expect(crew(0, 2 * KEEP_HIRED + 2 * DAY, ...kept).wants.get(1)).toBe(0);
@@ -600,6 +600,21 @@ describe('people the steward has no need of', () => {
   it('are not taken from those who are needed', () => {
     const now = crew(5, 0, 0, 5);
     expect([now.wants.get(1), now.jobs[0], now.spare]).toEqual([5, 0, 0]);
+  });
+  it('carry before they fill up crews, and some are always there to carry', () => {
+    const bakeries = Array.from({ length: 10 }, (_, k) => ({ anchor: k + 1, kind: 'bakery' as const, want: 0, boss: false }));
+    const now = (loose: number) => crewOf([60, 0, 0, 0, 1, 0], bakeries, new Map(bakeries.map((b) => [b.anchor, task(1, 12)])), new Map(), 0, choresOf(60, loose, false, 0, 0), 0, new Map()).jobs;
+    expect(now(0)).toEqual([0, 9, 0, 51, 1, 0]);
+    // As many as there is to carry for, but nobody the bakeries need.
+    expect(now(120)[1]).toBe(30);
+    expect(now(2000)).toEqual([0, 50, 0, 10, 1, 0]);
+  });
+  it('have no boss put over them where the player sent one away, and a boss with nothing to do is not kept', () => {
+    const led = (over: object, hands = 2) => crewOf([3, 0, 0, 0, 1, 0], [{ anchor: 1, kind: 'mine' as const, want: 0, boss: false, ...over }], new Map([[1, task(hands, 6)]]), new Map(), 0, choresOf(3, 0, false, 0, 0), 0, new Map());
+    expect([...led({}).appointed]).toEqual([1]);
+    expect([...led({ dismissed: true }).bosses]).toEqual([]);
+    expect([...led({ boss: true }).bosses]).toEqual([1]);
+    expect(led({ boss: true }, 0).wants.get(1)).toBe(0);
   });
   it('are at the bakery from the start, before there is anything to bake', () => {
     const now = crew(0, 0);

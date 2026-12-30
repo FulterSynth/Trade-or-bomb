@@ -119,8 +119,8 @@ import { crewOpen, goodsFor, type Offer, owed, owing, type TownDeal } from './tr
 import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
-import { DeedBook, PEOPLE_EVERY_AWAY, postedOf } from './deeds';
-import { allowed, copyTally, countMade, dayAt, leftOfPeriod, LIMITED, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
+import { BOSS_NAMED, DeedBook, PEOPLE_EVERY_AWAY, postedOf } from './deeds';
+import { allowed, copyTally, countMade, dayAt, leftOfPeriod, LIMITED, madeBy, noTally, type Plan, planLeft, productsOf, type Tally, withBoss } from './plans';
 import { cellSpared, type SparedCells } from './spare';
 import {
   allJobCounts,
@@ -846,7 +846,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const first = away.plans?.first;
   const kindsFirst = carriedFirst(first);
   // The buildings with a boss (see market.ts): how many of each thing they are to have made today, and whom the bosses took on.
-  const bossy = made ? [...quotas].filter(([, plan]) => plan.boss).map(([anchor]) => anchor) : [];
+  let bossy = made ? [...quotas].filter(([, plan]) => plan.boss).map(([anchor]) => anchor) : [];
   const goals = new Map<number, Map<number, number>>();
   const hired: Hired = new Map();
   const muster: Muster = { thieves: 0, since: null };
@@ -1847,6 +1847,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       stock.trade = new Map(stock.trade).set(o.trade[0], goodsFor(o.trade[1]));
     }
     if (o.commander !== undefined) quotas.set(o.commander, { week: false, max: new Map(), ...quotas.get(o.commander), boss: LIMITED });
+    if (o.boss !== undefined) {
+      quotas.set(o.boss, withBoss(quotas.get(o.boss)));
+      bossy = [...bossy, o.boss];
+    }
     if (o.survey !== undefined) {
       surveys.set(o.survey, false);
       surveyLeft.add(o.survey);
@@ -1871,7 +1875,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const order = (now: number, steward: boolean, have: readonly number[], sow: number) => {
     const estate: Estate = {
       zones, layout, ties, ovens, doomed, crops, fert: away.fert, people: living, coming: steward && away.city ? comingTo(living, housing.room + inBunks) : 0, nights: !!away.night, have, sow,
-      fishers: (b) => wantStaff.get(b.anchor) ?? 0,
+      fishers: (b) => (steward ? crewed : wantStaff).get(b.anchor) ?? 0,
       parts,
       pens: (b) => pensOf(b.anchor).map(({ key, pen, foreign }) => ({ key, pen, eats: (eats(pen, foreign) * DAY) / 3600 })),
     };
@@ -1924,11 +1928,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
   /** What the city has to do besides its working buildings, for its steward, as Town.choresNow. */
   const choresNow = (): Chores => {
-    let lying = 0;
-    if (stores.some((s) => stock.count(s) + heldRoom[s] < STORE_STACK)) for (const c of loose) lying += stock.count(c);
     const going = sites.filter((s) => s.farm < 0 && !stock.stuck(s.cells, trees)).length;
     const way = ways && wayPlan.some((k) => isWayWork(ways.values[k])) ? 1 : 0;
-    return choresOf(adults - wantJobs[ARMY], lying, deals.length > 0, going + way, marksNow(), waitsForThings(stock.sitesShort(), stock.own()));
+    return choresOf(adults - wantJobs[ARMY], stores.length && loose.size ? stock.toBring(blocks) : 0, deals.length > 0, going + way, marksNow(), waitsForThings(stock.sitesShort(), stock.own()));
   };
 
   /** How many marked cells there is something to gather on. */
@@ -1945,6 +1947,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
   /** How many there is no work for, and the part of the people the steward has no need of, as they were last shared out. */
   let jobless = 0;
+  /** How many the steward had in each building then. */
+  let crewed: ReadonlyMap<number, number> = new Map();
   let ample = 0;
 
   /** Shares the people out: as the player did, with those the bosses and the steward take on. */
@@ -1969,7 +1973,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     reckon(now, steward);
     const shops = layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, doomed))
-      .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: wantStaff.get(b.anchor) ?? 0, boss: bossy.includes(b.anchor) }));
+      .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: wantStaff.get(b.anchor) ?? 0, boss: bossy.includes(b.anchor), dismissed: deeds?.owns(BOSS_NAMED, b.anchor) }));
     const crew = crewOf(wantJobs, shops, shopTasks, hired, now, steward ? choresNow() : null, marksNow(), idling, fedFor, first);
     report.movedToFood = Math.max(report.movedToFood, crew.moved);
     if (steward) {
@@ -1980,6 +1984,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     jobless = crew.unplaced;
     ample = crew.spare / Math.max(1, adults);
     wantStaff = crew.wants;
+    crewed = crew.wants;
     inCharge = crew.bosses;
     deeds?.settle(stands(), (anchor) => crew.bosses.has(anchor), start + now);
     deeds?.post(postedOf(crew, steward), start + now, PEOPLE_EVERY_AWAY);

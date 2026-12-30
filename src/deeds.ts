@@ -84,6 +84,8 @@ export const BARRACKS = 28;
 export const SURVEY = 29;
 /** One untied again. */
 export const UNBOUND = 30;
+/** A boss the steward put in charge of a working building. */
+export const BOSS_NAMED = 32;
 const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL, mine: MINE, barracks: BARRACKS };
 
 /** Seconds between two entries on where people were sent. */
@@ -234,7 +236,7 @@ function ordered(o: Order, s: Standing): { waits: Pair[]; now: { what: number; a
   if (o.kind === 'beds') return o.sow ? none : { waits: o.cells.map((i) => [BEDS, i]), now: null };
   if (o.what === 'store') return { waits: [], now: { what: STORE, at: -1 } };
   if (o.what === 'zone') return { waits: [], now: { what: SAW_ZONE, at: o.ties?.[0]?.[1] ?? -1 } };
-  if (o.what === 'gather' || o.what === 'bind' || o.what === 'move' || o.what === 'survey' || o.what === 'commander' || o.what === 'market') return none;
+  if (o.what === 'gather' || o.what === 'bind' || o.what === 'move' || o.what === 'survey' || o.what === 'commander' || o.what === 'boss' || o.what === 'market') return none;
   if (o.what === 'storey') return { waits: [[STOREY + storeysOf(s.storeys, o.storey!).built + 1, o.storey!]], now: null };
   if (o.what === 'road' || o.what === 'pasture') return { waits: o.edits.map(({ index }) => [o.what === 'road' ? ROADS : PASTURES, index]), now: null };
   return { waits: [[o.what === 'home' ? HOME : WORKS[o.what], o.edits[0].index]], now: null };
@@ -306,7 +308,7 @@ export class DeedBook {
     if (changed) for (const { who, built } of deedsOf(this.texts)) if (who === STEWARD_DID && built && built.what <= SAWMILL && built.at >= 0) this.own.set(`${built.what}/${built.at}`, true);
     for (const [key, seen] of this.own) {
       const [what, i] = key.split('/').map(Number);
-      const there = what === STORE || what === MARKET ? s.zones[i] === WAREHOUSE : what === BOUND ? outBindsOf(i, s.binds).length > 0 : stateOf(what === COMMANDER ? BARRACKS : what, i, s) !== 'gone';
+      const there = what === STORE || what === MARKET ? s.zones[i] === WAREHOUSE : what === BOUND ? outBindsOf(i, s.binds).length > 0 : what === BOSS_NAMED ? s.layout.buildings[s.layout.at[i]]?.anchor === i : stateOf(what === COMMANDER ? BARRACKS : what, i, s) !== 'gone';
       const lost = `own/${key}`;
       if (there) {
         if (!seen) this.own.set(key, true);
@@ -410,6 +412,11 @@ export class DeedBook {
     if (o.commander !== undefined) {
       this.add({ t, who: STEWARD_DID, ordered: { what: COMMANDER, n: 1, at: o.commander } });
       this.own.set(`${COMMANDER}/${o.commander}`, false);
+      this.keepOwn();
+    }
+    if (o.boss !== undefined) {
+      this.add({ t, who: STEWARD_DID, ordered: { what: BOSS_NAMED, n: 1, at: o.boss } });
+      this.own.set(`${BOSS_NAMED}/${o.boss}`, false);
       this.keepOwn();
     }
     if (o.bind) this.add({ t, who: STEWARD_DID, ordered: { what: o.bind[1] ? BOUND : UNBOUND, n: 1, at: o.bind[0] } });
