@@ -7,7 +7,8 @@ import { type Away, catchUp, type CaughtUp } from '../src/offline';
 import { type Estate, type Leaders, type Order, pilesUp } from '../src/orders';
 import { noCrops } from '../src/crops';
 import { Town, type TownData } from '../src/people';
-import { CITY_PLACE, dayAt, decodePlansOf, noTally, sparedFrom } from '../src/plans';
+import { CITY_PLACE, dayAt, decodePlansOf, LIMITED, noTally, sparedFrom } from '../src/plans';
+import { BOSS_NAMED, DeedBook, deedsOf } from '../src/deeds';
 import { FULL_CREW } from '../src/market';
 import { cellSpared, decodeSpared, encodeSpared, spareMore } from '../src/spare';
 import { cellIndex } from '../src/routes';
@@ -92,6 +93,17 @@ describe('the steward of a city', () => {
     expect(kinds(cityOrders(e, leaders, city({ fed: 1, people: 20, room: 16 })))).not.toContain('home');
   });
 
+  it('puts a boss in charge where many work, but not again where the player sent one away', () => {
+    const zones = town(...KITCHEN);
+    const bosses = (over: Partial<City> = {}, crew = 3, plan: Leaders['plan'] = () => undefined) =>
+      cityOrders(estate({ zones, ovens: OVENS, people: 20, fishers: () => crew }), { ...leaders, plan }, city({ fed: 2, people: 20, room: 20, can: { port: true, storeys: true, herds: true, bosses: true }, ...over })).flatMap((o) => (o.boss === undefined ? [] : [o.boss]));
+    expect(bosses().sort()).toEqual(KITCHEN.map(([, x, y]) => at(x, y)).sort());
+    expect(bosses({}, 1)).toEqual([]);
+    expect(bosses({ owns: (what) => what === BOSS_NAMED })).toEqual([]);
+    expect(bosses({}, 3, () => ({ week: false, max: new Map(), boss: LIMITED }))).toEqual([]);
+    expect(bosses({ can: { port: true, storeys: true, herds: true } })).toEqual([]);
+  });
+
   it('goes on after the player took something off the map, but leaves that place alone', () => {
     const home = (spared: City['spared']) => cityOrders(estate(), leaders, city({ fed: 1, spared })).flatMap((o) => o.edits.map((x) => x.index));
     const free = home(() => false);
@@ -126,6 +138,14 @@ describe('the steward of a city', () => {
     const more = (stored: number) => cityOrders(estate({ zones, ovens: OVENS }), leaders, city({ fed: 1, room: 4, stores, stored })).find((o) => o.what === 'store');
     expect(more(20)).toBeUndefined();
     expect(more(100)!.store).toBe(2);
+    // One kept for trade is no room for the rest, however empty.
+    for (const [x, y] of [[-6, 0], [-5, 0], [-6, 1], [-5, 1]]) {
+      zones[at(x, y)] = WAREHOUSE;
+      stores[at(x, y)] = 2;
+    }
+    const trading = (trade: City['trade']) => cityOrders(estate({ zones, ovens: OVENS }), leaders, city({ fed: 1, room: 4, stores, stored: 100, trade })).find((o) => o.what === 'store');
+    expect(trading(null)).toBeUndefined();
+    expect(trading(new Map([[2, []]]))!.store).toBe(3);
   });
 
   it('has more millstones made when sheaves pile up and there is no bread', () => {
@@ -163,6 +183,17 @@ describe('a new country left to its steward', () => {
     expect(report.ate).toBeGreaterThan(50);
     const there = new Set(layoutOf(zones).buildings.filter((b) => !b.planned).map((b) => b.kind));
     for (const kind of ['farm', 'mill', 'bakery', 'sawmill', 'home', ...(sea ? ['port'] : [])]) expect(there).toContain(kind);
+  }, 60_000);
+
+  it('has bosses put in charge, whom the log tells of', () => {
+    const { report, orders, deeds } = catchUp(away(false, { city: { can: { port: true, storeys: true, herds: false, bosses: true }, water: land().water }, plans: { col: hall.col, plans: [], made: noTally(), deeds: [] } as Away['plans'] }), 14 * 3600);
+    const named = (orders ?? []).flatMap((o) => (o.kind === 'city' && o.boss !== undefined ? [o.boss] : []));
+    expect(named.length).toBeGreaterThan(1);
+    expect(new Set(named).size).toBe(named.length);
+    expect(report.cityOrdered.boss).toBe(named.length);
+    const book = deeds!.kept;
+    expect(deedsOf(book).filter((d) => d.ordered?.what === BOSS_NAMED).length).toBe(named.length);
+    expect(named.every((anchor) => new DeedBook(book).owns(BOSS_NAMED, anchor))).toBe(true);
   }, 60_000);
 
   it('has nothing marked without one, or where the server does not keep it', () => {

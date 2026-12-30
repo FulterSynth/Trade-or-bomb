@@ -100,7 +100,7 @@ import { waitsForThings, type Chores, choresOf, type Crew, crewOf, FAMINE, type 
 import { type City, cityOrders, comingTo } from './mayor';
 import { type Estate, lacksOf, type Leaders, type Order, ordersOf } from './orders';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
-import { DeedBook, type DeedTexts, postedOf } from './deeds';
+import { BOSS_NAMED, DeedBook, type DeedTexts, postedOf } from './deeds';
 import { allowed, copyTally, countMade, dayAt, decodeTally, encodeTally, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
 import { cellSpared, type SparedCells } from './spare';
 import { isWood, COAL, WOOD, accepts, amountOn, decodeItems, DIGS, FISH, FOODS, POTATO, totalOf, encodeItems, isSapling, type Items, KNOWN_ITEMS, LOG, noItems, SAPLING, SEED, WHEAT, STACK, STONE, STORE_STACK, woodIndex, WOODS, WORKSHOP_INPUT, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, madeOf, outputsOf, BREAD, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, GRAIN, MEAT, STRAW } from './items';
@@ -4792,16 +4792,10 @@ export class Town {
   /** What the city has to do besides its working buildings, for its steward. */
   private choresNow(): Chores {
     const s = this.stock;
-    let loose = 0;
-    let room = false;
-    for (let i = 0; i < ZONE_CELLS; i++) {
-      if (s.ground[i] === STORE_GROUND) room ||= s.count(i) < STORE_STACK;
-      else if (s.count(i) && s.ground[i] !== SITE_GROUND) loose += s.count(i);
-    }
     const now = this.lastMs;
     const sites = [...this.sites.values()].filter((site) => site.farm < 0 && !(site.doneAt && now - site.doneAt < CONFIRM_MS) && !s.stuck(site.cells, (i) => this.treesAt(i))).length;
     const ways = this.wayPlanned.some((w) => isWayWork(this.ways[w])) ? 1 : 0;
-    return choresOf(this.census().adults - allJobCounts(this.census().adults, this.jobs)[ARMY], room ? loose : 0, this.deals.size > 0, sites + ways, this.marksNow(), waitsForThings(s.sitesShort(), s.own()));
+    return choresOf(this.census().adults - allJobCounts(this.census().adults, this.jobs)[ARMY], s.toBring(this.blockFn), this.deals.size > 0, sites + ways, this.marksNow(), waitsForThings(s.sitesShort(), s.own()));
   }
 
   /** How many marked cells there is something to gather on. */
@@ -4824,7 +4818,7 @@ export class Town {
     const staff = this.data.staff;
     const posts = this.layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, this.doomedFn))
-      .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: jobs[STEWARD] ? 0 : (staff?.get(b.anchor) ?? (b.worked ? 1 : 0)), boss: this.hasBoss(b.anchor) }));
+      .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: jobs[STEWARD] ? 0 : (staff?.get(b.anchor) ?? (b.worked ? 1 : 0)), boss: this.hasBoss(b.anchor), dismissed: this.deeds?.owns(BOSS_NAMED, b.anchor) }));
     const chores = jobs[STEWARD] ? this.chores : null;
     if (!chores && !this.recruits.size && !posts.some((post) => post.boss)) {
       this.hired.clear();

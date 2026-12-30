@@ -19,7 +19,7 @@ import { type Crew, type Deal, DEALS_MOST, decodeOffers, encodeOffers, GIFT, typ
 import { decodeFirst, encodeFirst, type First, FIRST_PLACE } from './priorities';
 import { type DeedTexts, deedTexts } from './deeds';
 import { decodeSpared, encodeSpared, type SparedCells, spareMore } from './spare';
-import { CITY_PLACE, dayAt, decodePlansOf, decodeTally, encodePlanOf, encodeTally, LIMITED, type Plan, type Tally } from './plans';
+import { CITY_PLACE, dayAt, decodePlansOf, decodeTally, encodePlanOf, encodeTally, LIMITED, type Plan, type Tally, withBoss } from './plans';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
@@ -1497,6 +1497,10 @@ export class Game {
     if (Object.keys(changes).length) await update(ref(db), changes);
     if (o.trade && this.tradeReady && [...storeIdsOn(grid, this.storesOf(hall)?.cells ?? null)].includes(o.trade[0])) await this.setTrade(hall, ...o.trade);
     if (o.commander !== undefined && this.plansReady && hall.uid === this.user?.uid && !this.plansOf(hall)?.plans.has(o.commander) && layoutOf(grid).buildings.some((b) => b.anchor === o.commander && b.kind === 'barracks')) await this.setPlan(hall, o.commander, { week: false, max: new Map(), boss: LIMITED });
+    if (o.boss !== undefined && this.plansReady && layoutOf(grid).buildings.some((b) => b.anchor === o.boss && !b.planned && isWorkplace(b.kind))) {
+      const plan = this.plansOf(hall)?.plans.get(o.boss);
+      if (!plan?.boss) await set(ref(db, `plans/${hall.uid}/${hall.key}/s/a${o.boss}`), encodePlanOf(withBoss(plan)));
+    }
     if (o.bind && this.bindReady && layoutOf(grid).buildings.some((b) => b.anchor === o.bind![0])) await this.setOutBinds(hall, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
   }
 

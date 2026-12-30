@@ -1257,6 +1257,32 @@ export class Stock {
     return best;
   }
 
+  /** How many things lie about that carriers could bring to the warehouses now: no more of a kind than those have room for (and a trade warehouse asks for). */
+  toBring(trees: (i: number) => number): number {
+    const stores: number[] = [];
+    const lying = new Map<ReadonlySet<number> | null, number[]>();
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (this.ground[i] === STORE_GROUND) stores.push(i);
+      else if (this.counts[i] && this.ground[i] !== SITE_GROUND) {
+        const need = this.needOf(i);
+        const kinds = lying.get(need) ?? new Array<number>(KINDS).fill(0);
+        for (let k = 0; k < this.counts[i]; k++) kinds[this.lying[i * STACK + k]]++;
+        lying.set(need, kinds);
+      }
+    }
+    let n = 0;
+    let places = 0;
+    for (const i of stores) places += Math.max(0, this.cap(i) - this.counts[i]);
+    for (const [need, kinds] of lying)
+      for (let kind = 1; kind < KINDS; kind++) {
+        if (!kinds[kind]) continue;
+        let room = 0;
+        for (const i of stores) if (room < kinds[kind] && this.admits(i, need)) room += this.room(i, kind, trees(i));
+        n += Math.min(room, kinds[kind]);
+      }
+    return Math.min(n, places);
+  }
+
   /** Things of each kind kept in warehouses, brought to building sites, and lying about elsewhere. */
   totals(): { kept: number[]; loose: number[]; sites: number[] } {
     const kept: number[] = [];

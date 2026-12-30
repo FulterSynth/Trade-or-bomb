@@ -129,6 +129,12 @@ export const allowed = (plan: Plan | undefined, t: Tally, day: number, anchor: n
   plan?.boss === ALONE || (steward && plan?.aside) ? (plan.max.get(kind) === 0 ? 0 : Infinity) : planLeft(plan, t, day, anchor, kind);
 
 /** Whether the limits of a building that somebody leads are the leader's: the player set none, or had them wait. */
+/** A plan with a boss put in charge: numbers that waited go on waiting. */
+export const withBoss = (old: Plan | undefined): Plan => {
+  const { boss, aside, ...plan } = old ?? { week: false, max: new Map<number, number>() };
+  return { ...plan, boss: boss === ALONE || aside ? ALONE : LIMITED };
+};
+
 export const leaderSets = (plan: Plan | undefined): boolean => !plan || plan.boss === ALONE || !!plan.aside || ![...plan.max.values()].some((n) => n > 0);
 
 /** The mark that leaders are to order nothing for a building for now, made on `day`; and whether it holds on a day. */

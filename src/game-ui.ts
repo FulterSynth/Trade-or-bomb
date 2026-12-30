@@ -19,7 +19,7 @@ import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, Logistic
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
-import { BAKERY as BUILT_BAKERY, BARRACKS as BUILT_BARRACKS, BEDS, BOUND, BUNKS, COMMANDER as COMMANDER_NAMED, GIVEN, MARKET, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, MINE as BUILT_MINE, MOVED, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, SURVEY, TO_BUILD, TO_CARRY, TO_GATHER, UNBOUND } from './deeds';
+import { BAKERY as BUILT_BAKERY, BARRACKS as BUILT_BARRACKS, BEDS, BOSS_NAMED, BOUND, BUNKS, COMMANDER as COMMANDER_NAMED, GIVEN, MARKET, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, MINE as BUILT_MINE, MOVED, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, SURVEY, TO_BUILD, TO_CARRY, TO_GATHER, UNBOUND } from './deeds';
 import { giftText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
 import { ARMY, BAKE_BREAD, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
@@ -48,7 +48,7 @@ import { type Ask, type Asker, type Good, isGlut, signOf, SPARE, type Trouble } 
 import type { CityOrder } from './mayor';
 import type { Order } from './orders';
 import { BUILD_HOMES, BUILD_RAZE, BUILD_ROADS, BUILD_WORKS, CARRY_FOOD, CARRY_GOODS, CARRY_TRADE, type FirstJob, WORK_FOOD, WORK_STONE, WORK_WOOD } from './priorities';
-import { ALONE, chainOf, leaderSets, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf, sparedFrom } from './plans';
+import { ALONE, chainOf, leaderSets, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf, sparedFrom, withBoss } from './plans';
 import { cellSpared, changedCells } from './spare';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, GIFT_SHOWN, CREW_MOST, isGift, owing, sellerStep, settled, type TownDeal, TRADE_WAY, tradeWay, tripsFor } from './trade';
 import { runOfflineAsync } from './offline-runner';
@@ -779,6 +779,7 @@ function cityDone(done: Iterable<readonly [CityOrder['what'], number]>): string[
     mine: (n) => `шахта${times(n)}`,
     barracks: (n) => `казарма${times(n)}`,
     commander: () => 'командир у казармі',
+    boss: (n) => `начальник робочого місця${times(n)}`,
     market: (n) => `виставлено на торгівлю${times(n)}`,
     home: (n) => `житло, ${cells(n)}`,
     storey: (n) => `новий поверх${times(n)}`,
@@ -2236,6 +2237,7 @@ export class GameUi {
         else if (what === MARKET) out.push(`Виставив на торгівлю: ${itemsText(at, n)}`);
         else if (what === GIVEN) out.push(`Подарував голодним: ${itemsText(at, n)}`);
         else if (what === COMMANDER_NAMED) out.push(inside('призначив командира'));
+        else if (what === BOSS_NAMED) out.push(inside('призначив начальника'));
         else if (what === BUNKS) out.push(inside(`замовив ${count('койку', 'койки', 'койок')}`));
         else if (what === BOUND) out.push(inside("прив'язав до складу"));
         else if (what === UNBOUND) out.push(inside("відв'язав від складу"));
@@ -2766,7 +2768,7 @@ export class GameUi {
       herds: this.game.herdsOf(hall) ?? null,
       plans: this.game.plansOf(hall) ?? null,
       orders: this.game.ordersReady,
-      city: this.game.cityWorks ? { port: this.game.portReady, storeys: this.game.storeysReady, herds: this.game.herdsReady, mines: this.game.minesReady, army: this.game.barracksReady && this.game.plansReady, trade: this.game.tradeReady } : null,
+      city: this.game.cityWorks ? { port: this.game.portReady, storeys: this.game.storeysReady, herds: this.game.herdsReady, mines: this.game.minesReady, army: this.game.barracksReady && this.game.plansReady, trade: this.game.tradeReady, bosses: this.game.plansReady } : null,
       staff: this.game.staffOf(hall),
       items: this.game.itemsOf(hall),
       itemsEpoch: this.game.itemsEpochOf(hall),
@@ -4973,7 +4975,7 @@ export class GameUi {
     // Whoever leads the building after, numbers that waited go on waiting.
     const waits = boss === ALONE || !!aside;
     if (act === 'boss-off') this.storePlan(hall, b, { ...plan, ...(waits && hasNumbers(old) ? { aside: true } : {}) });
-    else this.storePlan(hall, b, { ...plan, boss: waits ? ALONE : LIMITED });
+    else this.storePlan(hall, b, withBoss(old));
     this.slideUntil = 0;
     this.showPlace();
   }

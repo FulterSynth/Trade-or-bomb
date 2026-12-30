@@ -356,6 +356,26 @@ describe('a working building tied to a warehouse', () => {
     expect(after.report.blockedStores).toEqual([]);
   });
 
+  it('counts what lies about as something to carry only while a warehouse has room for it', () => {
+    const { zones, near, far } = town0();
+    const ids = storeIds(zones, null);
+    const stock = new Stock();
+    stock.lay(zones, () => true, []);
+    stock.layStores(ids, new Map(), new Map(), layoutOf(zones).buildings);
+    const items = noItems();
+    setThings(items, at(995, 505), LOG, 3);
+    setThings(items, at(995, 507), LOG, 3);
+    stock.items = items;
+    expect(stock.toBring(() => 0)).toBe(6);
+    const all = [...near, ...far];
+    for (const i of all) setThings(items, i, LOG, STORE_STACK);
+    stock.items = items;
+    expect(stock.toBring(() => 0)).toBe(0);
+    setThings(items, all[0], LOG, STORE_STACK - 2);
+    stock.items = items;
+    expect(stock.toBring(() => 0)).toBe(2);
+  });
+
   it('splits legacy 9-item open-ground piles into 3-item piles on rebalance without losing items', () => {
     const { zones, near } = town0();
     const ids = storeIds(zones, null);

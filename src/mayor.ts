@@ -1,11 +1,11 @@
-import { BAKERY, BARRACKS, BOUND, COMMANDER, HOME, MARKET, MILL, STORE } from './deeds';
+import { BAKERY, BARRACKS, BOSS_NAMED, BOUND, COMMANDER, HOME, MARKET, MILL, STORE } from './deeds';
 import { isMeatAnimal, PAIR, type PenPlan } from './animals';
 import { HALL_SIZE, TERRITORY_R2 } from './config';
 import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { type GatherGrid, reachAt, REACH_CELLS, UNBUILD } from './gather';
 import { amountOf, ANY_STONE, COAL, IRON_ORE, isStone, isWood, LOG, POTATO, SEED, STONE, STORE_STACK, WOOD, WOODS } from './items';
 import { type Looks, materialOfItem } from './looks';
-import { foodLacks, FULL_CREW } from './market';
+import { BOSS_FROM, foodLacks, FULL_CREW } from './market';
 import { bedsFor, type Estate, larderOf, type Leaders, pilesUp } from './orders';
 import { needsOven, ovensIn, placeForOven } from './ovens';
 import { markedPasture } from './pasture';
@@ -18,7 +18,7 @@ import { blockOf, isLot, isStreet, LOT, lotOf, LOTS, lotsIn } from './streets';
 import { offersOf, restall } from './stall';
 import type { Offer } from './trade';
 import { type Surveys, surveyed, WATER } from './underground';
-import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, workAnchor, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, workAnchor, ZONE_CELLS, type ZoneGrid, isWorkplace } from './zones';
 
 // The town hall's steward runs the whole city as its player would: besides
 // giving out the work (market.ts) and ordering what goes into buildings
@@ -54,7 +54,7 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 // its own ground. Worked out alike while it is watched (people.ts) and for
 // the time nobody was there (offline.ts).
 
-export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'mine' | 'survey' | 'barracks' | 'commander' | 'market' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
+export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'mine' | 'survey' | 'barracks' | 'commander' | 'boss' | 'market' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
 
 /** One thing the steward has marked in the city: cells of its zones that change (all of them, or none), with what else goes with it. */
 export interface CityOrder {
@@ -77,6 +77,8 @@ export interface CityOrder {
   trade?: [store: number, offers: Offer[]];
   /** The barracks that get a commander (see army.ts). */
   commander?: number;
+  /** The working building that gets a boss (see market.ts), as its player would put one there. */
+  boss?: number;
   /** The home to get one more storey. */
   storey?: number;
   /** The animals a farm is to keep. */
@@ -116,7 +118,7 @@ export interface City {
   owns: (what: number, i: number) => boolean;
   looks: Looks | null | undefined;
   /** Whether the server keeps piers, storeys, animals, mines, barracks with their commanders, and trade. */
-  can: { port: boolean; storeys: boolean; herds: boolean; mines?: boolean; army?: boolean; trade?: boolean };
+  can: { port: boolean; storeys: boolean; herds: boolean; mines?: boolean; army?: boolean; trade?: boolean; bosses?: boolean };
   /** The warehouses kept for trade, by number, and what each offers. */
   trade: ReadonlyMap<number, readonly Offer[]> | null | undefined;
   /** The country's surveys, and what lies under a cell of its zones: they may ask only where a survey told of it. */
@@ -315,7 +317,13 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   if (homeless > 0 && (feeds || (!c.room && c.fed >= FED))) homes(Math.min(MOST_HOMES, Math.ceil(homeless / (SIZE * SIZE))));
 
   // Somewhere to keep things.
-  const shelves = c.stores.reduce((n, id) => n + (id ? 1 : 0), 0);
+  // (What is kept for trade takes only what is on offer: no room there for anything else.)
+  let shelves = 0;
+  let kept = c.stored;
+  c.stores.forEach((id, i) => {
+    if (id && c.trade?.has(id)) kept -= c.held(i);
+    else if (id) shelves++;
+  });
   const store = (onLot = false, offers?: Offer[]): void => {
     const at = onLot ? ground.lot('store') : ground.spot('store');
     const used = new Set(c.stores);
@@ -323,7 +331,7 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     while (used.has(id)) id++;
     if (at && id <= MAX_STORES) place({ kind: 'city', what: offers ? 'market' : 'store', store: id, ...(offers ? { trade: [id, offers] } : {}), edits: footprint(at.anchor, SIZE, SIZE)!.map((index) => ({ index, from: 0, to: WAREHOUSE })) });
   };
-  if (!shelves || c.stored > shelves * STORE_STACK * FULL_STORE) store();
+  if (!shelves || kept > shelves * STORE_STACK * FULL_STORE) store();
 
   // Logs: a sawmill, once there is something to eat; and one with no work zone gets it.
   const saws = all('sawmill');
@@ -374,14 +382,22 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     if (b) out.push({ kind: 'city', what: 'commander', edits: [], commander: b.anchor });
   }
 
+  // Where many work one of them is put in charge, and leads on there without a steward too. (Once: whom the player dismisses stays dismissed.)
+  if (c.can.bosses) {
+    for (const b of standing) {
+      if (b.planned || !isWorkplace(b.kind) || l.plan(b.anchor)?.boss || c.owns(BOSS_NAMED, b.anchor) || e.fishers(b) < BOSS_FROM) continue;
+      out.push({ kind: 'city', what: 'boss', edits: [], boss: b.anchor });
+    }
+  }
+
   // What the steward put up askew goes, one thing at a time, while everybody is fed and nothing else is under way.
-  if (kitchen && !works && out.every((o) => o.what === 'road') && !c.hungry && c.fed >= 1 && !grid.includes(RESIDENTIAL) && standing.length === e.layout.buildings.length) tidy();
+  if (kitchen && !works && out.every((o) => o.what === 'road' || o.what === 'boss') && !c.hungry && c.fed >= 1 && !grid.includes(RESIDENTIAL) && standing.length === e.layout.buildings.length) tidy();
   tie();
 
   /** Whether the player set something for a building themselves. */
   function touched(b: Building): boolean {
     const plan = l.plan(b.anchor);
-    return !!plan && (plan.max.size > 0 || !!plan.boss || !!plan.aside) || (outBindsOf(b.anchor, c.binds).length > 0 && !c.owns(BOUND, b.anchor));
+    return !!plan && (plan.max.size > 0 || (!!plan.boss && !c.owns(BOSS_NAMED, b.anchor)) || !!plan.aside) || (outBindsOf(b.anchor, c.binds).length > 0 && !c.owns(BOUND, b.anchor));
   }
 
   function tidy(): boolean {
@@ -405,7 +421,7 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
       const id = c.stores[i];
       if (!cells || !id || c.trade?.has(id) || isLot(cells) || cells.some((k) => c.stores[k] !== id) || c.stores.filter((s) => s === id).length !== cells.length) continue;
       if (all('mill').concat(all('bakery'), all('farm'), all('sawmill'), piers).some((b) => outBindsOf(b.anchor, c.binds).includes(id)) || !fits('store', cells)) continue;
-      if (c.stored > (shelves - cells.length) * STORE_STACK * FULL_STORE) {
+      if (kept > (shelves - cells.length) * STORE_STACK * FULL_STORE) {
         store(true);
         return true;
       }

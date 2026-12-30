@@ -590,6 +590,8 @@ const CARRIED = 18;
 /** The same while there are people to spare, and how many of those build at one site. */
 const CARRIED_LEAST = 4;
 const BUILDERS_MOST = 6;
+/** The part of the people who carry when they have no other work, whether anything lies about just now or not. */
+const CARRIERS_READY = 0.15;
 
 /**
  * What a city needs besides its working buildings: `loose` things lying about
@@ -628,7 +630,7 @@ export interface Crew {
   moved: number;
   /** How many people the steward has no need of: they work all the same as long as there is a place for them (see Task.crew). */
   spare: number;
-  /** Those of them with no place in any building: with no work, or helping out at the chores. */
+  /** How many more they are than there are places for in the buildings with work. */
   unplaced: number;
 }
 
@@ -640,13 +642,13 @@ export const SPARE = -4;
  * the working buildings with the workers the player wants there, in the order
  * they are filled. A boss is one of the workers of the building; where the
  * player put nobody, someone they took on. `hired` and `idle` are kept from one
- * time to the next; `marks` is how many workers with no building have something
+ * time to the next (`dismissed`: a boss the steward had put there was sent away by the player); `marks` is how many workers with no building have something
  * to gather, and `fed` for how many days there is food (see Market); `first`
  * is what the player has the workers do before the rest.
  */
 export function crewOf(
   jobs: Readonly<JobCounts>,
-  posts: readonly { anchor: number; kind: WorkKind; want: number; boss: boolean }[],
+  posts: readonly { anchor: number; kind: WorkKind; want: number; boss: boolean; dismissed?: boolean }[],
   tasks: ReadonlyMap<number, Task> | null,
   hired: Hired,
   t: number,
@@ -689,8 +691,8 @@ export function crewOf(
   };
   for (const p of ranked) {
     const own = wants.get(p.anchor)!;
-    // A boss is there even with nothing to do; the steward sends nobody for nothing.
-    ask(p.anchor, Math.max(own || !p.boss ? 0 : 1, needed(p.anchor) - own));
+    // A boss is there even with nothing to do; the steward sends nobody for nothing, bosses neither.
+    ask(p.anchor, Math.max(own || !p.boss || chores ? 0 : 1, needed(p.anchor) - own));
   }
   if (chores) {
     ask(CARRY, Math.max(0, chores.carry - carry));
@@ -833,7 +835,7 @@ export function crewOf(
       got.set(p.anchor, 1);
     }
   }
-  // Nobody is to be without work who could have some: those left fill up the crews of the buildings that have work day after day, and what else there is to do goes the quicker for them.
+  // Nobody is to be without work who could have some: what there is to carry, build and gather goes the quicker for those left, and the rest fill up the crews of the buildings that have work day after day.
   const extra = free;
   let unplaced = extra;
   if (chores) {
@@ -841,28 +843,29 @@ export function crewOf(
     for (const p of posts) if (needed(p.anchor) > 0 || tasks?.get(p.anchor)?.busy || (RANK[p.kind] < RANK.sawmill && !idle.has(WORKED - p.anchor))) idle.set(WORKED - p.anchor, t);
     const open = ranked.filter((p) => t - (idle.get(WORKED - p.anchor) ?? -Infinity) < CREW_STAYS);
     const { carry: c = 0, build: b = 0, gather: g = 0 } = chores.most ?? {};
-    ask(MORE_CARRY, Math.max(0, c - carry));
+    // Carriers first, as many as there are things to carry, and always some at hand: whatever all the others make has to get to a warehouse.
+    ask(MORE_CARRY, Math.max(0, Math.max(c, Math.ceil(jobs.slice(0, 4).reduce((n, k) => n + k, 0) * CARRIERS_READY)) - carry));
     ask(MORE_BUILD, Math.max(0, b - build));
     ask(MORE_GATHER, Math.max(0, g - (got.get(GATHER) ?? 0) - spare));
-    const left = new Map([MORE_CARRY, MORE_BUILD, MORE_GATHER].map((key) => [key, hired.get(key)!.n]));
+    const more = (key: number): number => {
+      const n = Math.min(free, hired.get(key)!.n);
+      free -= n;
+      return n;
+    };
+    const room = (anchor: number) => Math.max(0, (tasks?.get(anchor)?.crew ?? 0) - wants.get(anchor)!);
+    unplaced = Math.max(0, extra - open.reduce((n, { anchor }) => n + room(anchor), 0));
+    carry += more(MORE_CARRY);
+    build += more(MORE_BUILD);
+    work += more(MORE_GATHER);
+    // Then the crews, one each in turn.
     for (let some = true; some && free > 0; ) {
       some = false;
       for (const { anchor } of open) {
-        if (free <= 0 || wants.get(anchor)! >= (tasks?.get(anchor)?.crew ?? 0)) continue;
+        if (free <= 0 || !room(anchor)) continue;
         free--;
         work++;
         wants.set(anchor, wants.get(anchor)! + 1);
         got.set(anchor, (got.get(anchor) ?? 0) + 1);
-        unplaced--;
-        some = true;
-      }
-      for (const [key, n] of left) {
-        if (free <= 0 || n <= 0) continue;
-        free--;
-        left.set(key, n - 1);
-        if (key === MORE_CARRY) carry++;
-        else if (key === MORE_BUILD) build++;
-        else work++;
         some = true;
       }
     }
@@ -872,7 +875,7 @@ export function crewOf(
   const appointed = new Set<number>();
   for (const p of posts) {
     const n = wants.get(p.anchor)!;
-    if (!chores || p.boss || !n || (n < BOSS_FROM && !idle.has(APPOINTED - p.anchor))) {
+    if (!chores || p.boss || p.dismissed || !n || (n < BOSS_FROM && !idle.has(APPOINTED - p.anchor))) {
       idle.delete(APPOINTED - p.anchor);
       continue;
     }
