@@ -855,6 +855,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let fedFor = Infinity;
   /** Logs builders leave to the ovens, as Town.fuelKept. */
   let fuelKept = 0;
+  /** Whether the ovens are out of fuel: trees are felled before saplings are planted then. */
+  let fuelShort = false;
   /** Logs the ovens are to burn soon (see City.fuel). */
   let burnt = 0;
   let bossNextAt = 0;
@@ -1218,7 +1220,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     !busyPlant.has(i) &&
     !gather?.[i] &&
     !stock.kept[i] &&
-    !stock.inYard(b, i) &&
+    !stock.keptClear(b, i) &&
     trees(i) <= 0 &&
     rocks(i) <= 0 &&
     stock.count(i) <= 0 &&
@@ -1671,7 +1673,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     let feed = 0;
     let sow = 0;
     let found: boolean | null = null;
-    const sapling = () => (found ??= !!grove && (stock.freeNear(0, 0, SAPLING) >= 0 || dug.some((_, i) => (!away.reach || !!away.reach[i]) && saplingsHere(i) > 0)));
+    const stocked = !!grove && stock.freeNear(0, 0, SAPLING) >= 0;
+    const sapling = () => (found ??= !!grove && (stocked || dug.some((_, i) => (!away.reach || !!away.reach[i]) && saplingsHere(i) > 0)));
     for (const b of layout.buildings) {
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, doomed)) continue;
       const baking = b.kind === 'port' || b.kind === 'mine' || b.kind === 'sawmill' ? 0 : bakingOvens(ovensIn(b, ovens)).length;
@@ -1690,6 +1693,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const reach = sawReaches.get(b.anchor) ?? [];
         ripeNow = new Set(reach.some((i) => trees(i) > 0 || ripe(i)) ? WOODS : []);
         tends = sapling() && reach.some((i) => plantSpot(b, i));
+        // Saplings lie ready and there is ground for them: somebody is to plant them.
+        chores = tends && stocked;
       } else if (b.kind === 'mine') makes = kindsUnder(underOf(b));
       else if (b.kind === 'farm') {
         const kinds = new Set<number>();
@@ -1753,6 +1758,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     fedFor = market.fed;
     fuelKept = shops.some((s) => s.led) ? market.fuelKept : 0;
     burnt = Math.max(market.fuelKept, market.fuelShort);
+    fuelShort = market.fuelShort > 0;
     goals.clear();
     for (const s of shops) {
       if (!s.led) continue;
@@ -2557,6 +2563,52 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const logOn = (i: number) => (trees(i) > (busyTrees.get(i) ?? 0) ? woodAt(i, busyTrees.get(i) ?? 0) : logOf(grove!.wood[i]));
         const cx = b.dc + b.w / 2;
         const cy = b.dr + b.h / 2;
+        // Forestry: plant a sapling on open ground around the sawmill: one lying in a warehouse or anywhere else, or (`digs`) one dug under a wild tree.
+        const plant = (digs: boolean): boolean => {
+          if (!grove || (!digs && stock.freeNear(cx, cy, SAPLING) < 0)) return false;
+          let bestSpot = -1;
+          let bestSD = Infinity;
+          for (const i of reach) {
+            if (!plantSpot(b, i)) continue;
+            const [mx, my] = middle(i);
+            const d = Math.hypot(mx - cx, my - cy);
+            if (d < bestSD) {
+              bestSD = d;
+              bestSpot = i;
+            }
+          }
+          if (bestSpot >= 0) {
+            const [sx, sy] = middle(bestSpot);
+            const from = stock.freeNear(sx, sy, SAPLING);
+            const source = from >= 0 || !digs ? -1 : saplingNear(bestSpot);
+            if (from >= 0 || source >= 0) {
+              let sapling = 0;
+              let dig = false;
+              if (from >= 0) {
+                sapling = takeItem(from, SAPLING);
+                if (!sapling) return false;
+                a.load = sapling;
+                a.loadFrom = from;
+              } else {
+                dig = true;
+                sapling = nextSapling(source);
+                inc(busyDig, source);
+              }
+              busyPlant.add(bestSpot);
+              a.task = { kind: 'saw_plant', mill: b.anchor, spot: bestSpot, source: dig ? source : from, dig, sapling };
+              a.nextAt =
+                now +
+                (dig
+                  ? walk(a.cell, source) + DIG_SAPLING + walk(source, bestSpot) + PLANT_TREE
+                  : walk(a.cell, from) + HANDLE + walk(from, bestSpot) + PLANT_TREE + HANDLE);
+              heap.update(a);
+              return true;
+            }
+          }
+          return false;
+        };
+        // The saplings there are come first, unless the ovens are out of fuel.
+        if (!fuelShort && plant(false)) return true;
         let bestTree = -1;
         let bestD = Infinity;
         for (const i of reach) {
@@ -2583,49 +2635,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
             return true;
           }
         }
-        // Forestry: plant a sapling on open ground around the sawmill.
-        if (grove) {
-          let bestSpot = -1;
-          let bestSD = Infinity;
-          for (const i of reach) {
-            if (!plantSpot(b, i)) continue;
-            const [mx, my] = middle(i);
-            const d = Math.hypot(mx - cx, my - cy);
-            if (d < bestSD) {
-              bestSD = d;
-              bestSpot = i;
-            }
-          }
-          if (bestSpot >= 0) {
-            const [sx, sy] = middle(bestSpot);
-            const from = stock.freeNear(sx, sy, SAPLING);
-            const source = from >= 0 ? -1 : saplingNear(bestSpot);
-            if (from >= 0 || source >= 0) {
-              let sapling = 0;
-              let dig = false;
-              if (from >= 0) {
-                sapling = takeItem(from, SAPLING);
-                if (!sapling) return false;
-                a.load = sapling;
-                a.loadFrom = from;
-              } else {
-                dig = true;
-                sapling = nextSapling(source);
-                inc(busyDig, source);
-              }
-              busyPlant.add(bestSpot);
-              a.task = { kind: 'saw_plant', mill: b.anchor, spot: bestSpot, source: dig ? source : from, dig, sapling };
-              a.nextAt =
-                now +
-                (dig
-                  ? walk(a.cell, source) + DIG_SAPLING + walk(source, bestSpot) + PLANT_TREE
-                  : walk(a.cell, from) + HANDLE + walk(from, bestSpot) + PLANT_TREE + HANDLE);
-              heap.update(a);
-              return true;
-            }
-          }
-        }
-        return false;
+        return plant(true);
       }
 
       // Free workers: gather marked resources and salvage ruins loot.

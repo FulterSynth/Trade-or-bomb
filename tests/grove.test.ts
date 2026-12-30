@@ -7,7 +7,7 @@ import { catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { treeKindOf, woodOfTree } from '../src/trees';
-import { applySawmill, applyZones, SAWMILL, sawReach, layoutOf, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
+import { applySawmill, applyZones, gapTo, SAWMILL, sawReach, layoutOf, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
 import { NO_STORES } from '../src/stores';
 import { awayStores, sawTies } from './fit';
 
@@ -226,6 +226,98 @@ describe('foresters', () => {
     state.zones = applyZones(state.zones, hall, { col0: 1006, row0: 508, col1: 1006, row1: 508 }, WAREHOUSE, false, TUNDRA)!;
     town.sync(data(), 0);
     expect(town.groveState.wood[cell]).toBe(0);
+  });
+});
+
+describe('saplings in a warehouse', () => {
+  const STORE = at(1000, 509);
+  const wild = [at(1007, 503), at(1007, 504), at(1007, 505)];
+  /** The sawmill, a warehouse with five fir saplings in it, and wild trees in the sawmill's zone. */
+  const zones = () => applyZones(millZones(), hall, { col0: 1000, row0: 509, col1: 1000, row1: 509 }, WAREHOUSE, false, TUNDRA)!;
+  const items = () => {
+    const out = noItems();
+    setThings(out, STORE, FIR_SAPLING, 5);
+    return out;
+  };
+  const ids = () => {
+    const out = new Uint8Array(ZONE_CELLS);
+    out[STORE] = 1;
+    return out;
+  };
+
+  function live(bound: boolean, reach = 4, trees = wild) {
+    const grid = zones();
+    const things = items();
+    let felled = 0;
+    const town: Town = new Town(hall, true, TUNDRA, () => {}, { grown: (col, row) => (trees.includes(at(col, row)) ? 1 : 0), felled: () => felled++ });
+    town.sync(
+      {
+        zones: grid,
+        jobs: { work: 1 },
+        founded: OLD,
+        felled: new Uint8Array(REACH_CELLS),
+        staff: new Map([[MILL, 1]]),
+        stores: { ...NO_STORES, cells: ids(), fields: sawTies(grid, reach), ...(bound ? { binds: new Map([[MILL, 1]]) } : {}) },
+        items: things,
+        woods: true,
+        grove: noGrove(),
+        dug: new Uint8Array(REACH_CELLS),
+        saplings: true,
+      },
+      0,
+    );
+    return { town, grid, felled: () => felled };
+  }
+
+  it('are fetched and planted in the zone before the trees there are felled', () => {
+    const { town, felled } = live(false);
+    let before = -1;
+    run(town, T0, 1500, () => {
+      if (before < 0 && felled()) before = town.groveState.wood.filter((w) => w).length;
+    });
+    // All five were in the ground by the time the first tree fell.
+    expect(before).toBe(5);
+  });
+
+  it('are planted close to a sawmill tied to a warehouse too, but not right by its walls', () => {
+    // Its zone is no deeper than the yard, where a sawmill that is not tied lays its logs.
+    const loose = live(false, 2, []);
+    run(loose.town, T0, 900);
+    expect(loose.town.groveState.wood.some((w) => w > 0)).toBe(false);
+    const tied = live(true, 2, []);
+    run(tied.town, T0, 900);
+    const mill = layoutOf(tied.grid).buildings.find((b) => b.kind === 'sawmill')!;
+    const cells = [...tied.town.groveState.wood.keys()].filter((i) => tied.town.groveState.wood[i]);
+    expect(cells.length).toBe(5);
+    expect(cells.every((i) => gapTo(mill, i) === 2)).toBe(true);
+  });
+
+  it('are planted first while nobody watches too', () => {
+    const grid = zones();
+    const grown = new Uint8Array(REACH_CELLS);
+    for (const i of wild) grown[i] = 1;
+    const after = catchUp(
+      {
+        zones: grid,
+        felled: null,
+        items: items(),
+        staff: new Map([[MILL, 1]]),
+        stores: { ...awayStores(grid), ids: ids() },
+        jobs: { work: 1 },
+        people: 4,
+        seed: 7,
+        grown,
+        flat: () => true,
+        door: cellIndex(0, 2),
+        woodAt: firAt,
+        grove: noGrove(),
+        dug: new Uint8Array(REACH_CELLS),
+        saplings: true,
+      },
+      600,
+    );
+    expect(planted(after.grove!, millReach(grid)).length).toBe(5);
+    expect(total(after.items, FIR_SAPLING)).toBe(0);
   });
 });
 
