@@ -246,6 +246,18 @@ export interface LogisticsBuildingMark {
   label?: string;
 }
 
+/** How far the arrows of links have moved by now. */
+const linkMarch = (now: number, scale: number) => (now / 1000) * 28 * scale;
+
+/** Where a building works: its cells, its colour, and the building itself; with `links`: a line from it to each patch of its cells; `tied`: arrows from each patch to it (a farm's beds). */
+export interface AreaDraw {
+  cells: { col: number; row: number }[];
+  color: string;
+  building: { col: number; row: number; w: number; h: number };
+  links?: boolean;
+  tied?: boolean;
+}
+
 /** Logistics links, warehouse fill badges, and building highlights drawn on the top overlay. */
 export interface LogisticsOverlay {
   links: LogisticsLink[];
@@ -280,13 +292,10 @@ export interface Scene {
   under?: { cells: { col: number; row: number; kind: number; bad: boolean }[]; squares: { col: number; row: number; r: number; state: 'done' | 'plan' | 'pick' | 'bad' }[] } | null;
   /** How much wheat the land there would give, per cell, while fields are marked or sown: sheaves a cell, and fertility (1: ordinary). */
   fertility?: { col: number; row: number; sheaves: number; value: number }[] | null;
-  /** Where a building works: its cells, its colour, and the building itself; with `links`: a line from it to each patch of its cells (a farm to its fields). */
-  area: {
-    cells: { col: number; row: number }[];
-    color: string;
-    building: { col: number; row: number; w: number; h: number };
-    links?: boolean;
-  } | null;
+  /** Where a building works. */
+  area: AreaDraw | null;
+  /** The beds of every farm, each farm's tied to it, while all ties are shown. */
+  beds?: AreaDraw[] | null;
   /** Logistics links, warehouse badges, and building marks shown on selection, while binding, or in logistics mode. */
   logistics?: LogisticsOverlay | null;
   /** Roofs on the buildings; off, the insides show and who is in them. */
@@ -979,7 +988,7 @@ export class MapRenderer {
       chip.gpu.setAlpha(1);
       this.dropPatches(chip);
       // Tags and marks, on the plain canvas over it, only when they change.
-      const still = !scene.area && !scene.logistics && !scene.reach && !scene.under && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
+      const still = !scene.area && !scene.beds?.length && !scene.logistics && !scene.reach && !scene.under && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
       const top: unknown[] | null = still
         ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.crew?.workers, b.crew?.want, b.sign?.text]), ...signs.flatMap((s) => [s.x, s.y, ...s.offers.flatMap((o) => [o.gk, o.gn, o.wk, o.wn, o.deals])]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
         : null;
@@ -996,7 +1005,13 @@ export class MapRenderer {
     );
     for (const f of felling) drawFelling(ctx, f.x, f.y, zoom, scale, f.share, f.stone);
     for (const b of marked) drawAnimalMark(ctx, b.x * scale, b.y * scale, b.r * scale, scale, b.key === this.pickedAnimal, b.mark);
-    if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y);
+    for (const beds of scene.beds ?? []) {
+      // The farm picked has its own drawn below.
+      const at = scene.area?.tied ? scene.area.building : null;
+      if (at?.col !== beds.building.col || at.row !== beds.building.row) this.drawArea(beds, zoom, scale, near, Y, now);
+    }
+    if (scene.area) this.drawArea(scene.area, zoom, scale, near, Y, now);
+    if (scene.beds?.length || (scene.area?.tied && scene.area.cells.length)) this.animating = true;
     if (scene.logistics) {
       this.drawLogistics(scene.logistics, zoom, scale, near, Y, now);
       if (scene.logistics.links.length) this.animating = true;
@@ -3062,10 +3077,10 @@ export class MapRenderer {
   }
 
   /** Where a working building works: its cells and the building, outlined. */
-  private drawArea(area: NonNullable<Scene['area']>, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+  private drawArea(area: AreaDraw, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number, now: number): void {
     const cells = area.cells.map((c) => ({ x: near(c.col), y: Y(c.row), col: c.col, row: c.row }));
     const b = area.building;
-    drawArea(this.ctx, cells, { x: near(b.col), y: Y(b.row), w: b.w, h: b.h }, zoom, scale, area.color, area.links);
+    drawArea(this.ctx, cells, { x: near(b.col), y: Y(b.row), w: b.w, h: b.h }, zoom, scale, area.color, area.links, area.tied ? linkMarch(now, scale) : null);
   }
 
   /** Logistics links, warehouse capacity badges, and building frames. */
@@ -3114,7 +3129,7 @@ export class MapRenderer {
     }
 
     // 3. Links: rows of little arrows marching from one end to the other.
-    const march = (now / 1000) * 28 * scale;
+    const march = linkMarch(now, scale);
     for (const link of log.links) {
       const x1 = near(link.fromCol);
       const y1 = Y(link.fromRow);

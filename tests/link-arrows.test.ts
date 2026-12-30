@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { linkArrows } from '../src/art';
+import { linkArrows, patchEnds } from '../src/art';
 
 const straight = (length: number, march = 0, scale = 1) => linkArrows(0, 0, length / 2, 0, length, 0, scale, march);
 
@@ -38,5 +38,13 @@ describe("a link's arrows", () => {
 
   it('are as many on a sharper screen', () => {
     expect(straight(400, 0, 2)).toHaveLength(straight(200).length);
+  });
+});
+
+describe('patches of beds tied to a farm', () => {
+  it('each send one arrow row from their cell nearest the farm, one right beside it too', () => {
+    const cell = (col: number, row: number) => ({ col, row, x: col * 10, y: row * 10 });
+    const ends = patchEnds([cell(2, 0), cell(3, 0), cell(8, 0), cell(7, 0), cell(7, 1)], 10, 5, 10);
+    expect(ends.map(({ x, y }) => [x, y])).toEqual([[25, 5], [75, 5]]);
   });
 });

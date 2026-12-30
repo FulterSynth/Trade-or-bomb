@@ -1,5 +1,5 @@
 import { BED_HOUR, clockText, DAY, HOUR, hourAt, RISE_HOUR, upUntil } from './daytime';
-import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type PersonNote, pointsText, type RegionSpot, roundRect, type ThingSpot, ZONE_STYLE } from './art';
+import { cellHash, drawItems, drawStores, EDGE_E, EDGE_N, EDGE_S, EDGE_W, GATHER_COLOR, JOB_COLORS, type PersonNote, pointsText, type RegionSpot, roundRect, type ThingSpot, TIE_COLOR, ZONE_STYLE } from './art';
 import { BED_THINGS, bedCount, bedThings } from './beds';
 import { bakingOvens, fittedLeaves, fittedOf, fittingIn, type Floor, floorsIn, needsOven, OVEN_STONES, ovenProblem, placeForOven, type OvenProblem, type Oven, ovensIn, ovensStand, roomForOven, sideFor } from './ovens';
 import { MAX_STOREYS, type Storeys, storeysOf } from './storeys';
@@ -109,6 +109,8 @@ import {
   FIELD_TILLED,
   FIELD_TO_SOW,
   fieldsOf,
+  bedsByFarm,
+  strayFields,
   homeRoom,
   inZone,
   isField,
@@ -2526,7 +2528,8 @@ export class GameUi {
       ghost: placing(mode) ? this.farmGhost(hover) : null,
       reach: (mode === FIELD_MODE || mode === SOW_MODE) && !this.game.fieldsReady ? this.fieldReach() : null,
       fertility: mode === FIELD_MODE || mode === SOW_MODE ? this.fertilityCells(mode === SOW_MODE) : null,
-      area: mode === AREA_MODE ? this.areaCells(this.areaOf, drag) : mode === DOOR_MODE ? this.doorArea() : mode === OVEN_MODE || grazing(mode) ? this.ovenArea() : mode === 0 ? this.areaCells(this.workplaceShown(selected)) : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : null,
+      area: mode === AREA_MODE ? this.areaCells(this.areaOf, drag) : mode === DOOR_MODE ? this.doorArea() : mode === OVEN_MODE || grazing(mode) ? this.ovenArea() : mode === 0 ? this.areaCells(this.workplaceShown(selected)) : (mode === FIELD_MODE || mode === SOW_MODE) && this.game.fieldsReady ? this.farmFieldsArea() : pickingBind(mode) ? this.boundBeds() : null,
+      beds: this.allBeds(),
       under: mode === SURVEY_MODE || mode === MINE_MODE ? this.underShown(hover) : null,
       logistics: this.logisticsOverlay(hover, selected),
       roofs: this.roofs,
@@ -2885,7 +2888,7 @@ export class GameUi {
       const marked = isRoad(here) ? this.game.gatherOf(hall)?.[at] === UNBUILD : way === WAY_DOOMED;
       erase = !marked && (isRoad(here) || way > 0);
     }
-    else if (mode === FIELD_MODE) erase = isField(here);
+    else if (mode === FIELD_MODE) erase = isField(here) && !(this.game.fieldsReady && this.strayField(hall, zoneIndex(hall, cell.col, cell.row)));
     else if (mode === SOW_MODE) erase = (here === FIELD_TO_SOW || here === FIELD_SOWN) && (this.cropsAt(hall)?.next[zoneIndex(hall, cell.col, cell.row)] === 1) === this.sowPotato;
     else if (mode === STORE_MODE) erase = here === WAREHOUSE;
     else if (grazing(mode)) erase = this.pastureMarked(hall, zoneIndex(hall, cell.col, cell.row));
@@ -3859,7 +3862,26 @@ export class GameUi {
     const b = hall ? this.buildingOf(hall, this.fieldFarm) : null;
     if (!hall || !b) return null;
     const cells = fieldsOf(this.game.zonesOf(hall), b.anchor, this.fieldTies(hall)).map((i) => zoneCell(hall, i));
-    return { cells, color: FIELD_COLOR, building: { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h }, links: true };
+    return { cells, color: TIE_COLOR, building: { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h }, tied: true };
+  }
+
+  /** Every farm's beds tied to it, while all ties of the player's town are shown. */
+  private allBeds(): Scene['beds'] {
+    const hall = this.logisticsOn && !this.zoneMode && !this.choosing && !this.cutscene ? this.game.myHall : null;
+    const grid = hall && this.game.zonesOf(hall);
+    if (!hall || !grid) return null;
+    const layout = layoutOf(grid);
+    return [...bedsByFarm(grid, this.fieldTies(hall))].map(([anchor, beds]) => {
+      const b = layout.buildings[layout.at[anchor]];
+      return { cells: beds.map((i) => zoneCell(hall, i)), color: TIE_COLOR, building: { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h }, tied: true };
+    });
+  }
+
+  /** The beds of the farm whose ties are being picked. */
+  private boundBeds(): Scene['area'] {
+    const pick = this.bindPick;
+    const hall = pick && this.game.halls.get(pick.key);
+    return hall && this.buildingOf(hall, pick.anchor)?.kind === 'farm' ? this.areaCells(pick) : null;
   }
 
   /** The cells round the farm whose fields are being marked, as far as fields may go. */
@@ -3887,7 +3909,13 @@ export class GameUi {
     }
     this.updateBanner();
     this.view.refresh();
-    if (!before || sameZones(before, after)) {
+    const farm = this.fieldFarm;
+    // Beds left with no farm become this one's.
+    const strays =
+      sow || drag.erase || !before || !this.game.fieldsReady
+        ? []
+        : strayFields(before, hall, { col0: drag.start.col, row0: drag.start.row, col1: drag.end.col, row1: drag.end.row }, this.fieldTies(hall));
+    if (!before || (sameZones(before, after) && !strays.length)) {
       if (drag.erase) return;
       this.toast(
         sow
@@ -3899,9 +3927,9 @@ export class GameUi {
       );
       return;
     }
-    const farm = this.fieldFarm;
     // New fields are tied to this farm, wherever they are; fields taken off lose their tie.
     const ties = sow ? new Map<number, number | null>() : fieldTieChanges(before, after, farm, this.game.storesOf(hall)?.fields);
+    for (const i of strays) ties.set(i, farm);
     this.game.saveFields(hall, after, ties).then(
       () => {
         const b = this.buildingOf(hall, farm);
@@ -3963,7 +3991,10 @@ export class GameUi {
       .map((i) => zoneCell(hall, i))
       // Not over the town hall, where nobody works.
       .filter((c) => Math.max(Math.abs(c.col - hall.col), Math.abs(c.row - hall.row)) > 1);
-    return { cells, color: AREA_COLORS[b.kind] ?? FIELD_COLOR, building: { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h }, links: !!ties && (b.kind === 'farm' || markedZone(b, ties).length > 0) };
+    const building = { col: hall.col + b.dc, row: hall.row + b.dr, w: b.w, h: b.h };
+    // Before ties are kept a farm's area is the land its fields may take, not its beds.
+    if (b.kind === 'farm' && ties) return { cells, color: TIE_COLOR, building, tied: true };
+    return { cells, color: AREA_COLORS[b.kind] ?? FIELD_COLOR, building, links: !!ties && markedZone(b, ties).length > 0 };
   }
 
   /** The colour of the work zone being marked. */
@@ -7151,7 +7182,7 @@ export class GameUi {
       else text = `Тут ${SHOP_NAMES[shop].acc} не вміститься.\nПотрібна вільна рівна земля своєї країни, без доріг і будинків.`;
     } else if (this.zoneMode === FIELD_MODE) {
       text = this.game.fieldsReady
-        ? 'Вскопати грядки: проведіть по вільній рівній землі своєї країни.\nПоле прив’язується до цієї ферми, лінія від ферми веде до нього. Почніть на полі, щоб стерти.'
+        ? 'Вскопати грядки: проведіть по вільній рівній землі своєї країни.\nВони прив’яжуться до цієї ферми: зелена стрілка веде від них до неї. Почніть на грядці, щоб стерти.'
         : `Поле ферми: проведіть по вільній землі поруч із фермою.\nНе далі ${FIELD_REACH} клітинок від неї. Почніть на полі, щоб стерти.`;
     } else if (this.zoneMode) {
       text = `${ZONE_NAMES[this.zoneMode as 1 | 2]} зона: проведіть по своїй землі, щоб позначити клітинки.\nПочніть на позначеній, щоб стерти.`;
