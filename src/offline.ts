@@ -297,7 +297,7 @@ export interface Away {
   woodAt?: (dc: number, dr: number, k: number) => number;
   stoneAt?: (dc: number, dr: number, k: number) => number;
   /** What lies under each cell of a mine, or (`dry`) under the water there (see underground.ts); left out: stone. */
-  underAt?: (b: Building, dry: boolean) => number[];
+  underAt?: (b: Pick<Building, 'anchor' | 'dc' | 'dr' | 'w' | 'h'>, dry: boolean) => number[];
   mixed?: boolean;
   /** What its buildings and homes are (to be) built of (see looks.ts). */
   looks?: Uint8Array | null;
@@ -798,6 +798,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const mineStates = new Map<number, string>();
   const surveyLeft = new Set([...(away.stores?.surveys ?? [])].filter(([, done]) => !done).map(([cell]) => cell));
   const surveyed: number[] = [];
+  const surveys = new Map(away.stores?.surveys ?? []);
   let digs = 0;
   const woodAt = (i: number, offset = 0) => {
     if (!away.woodAt) return LOG;
@@ -1777,6 +1778,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     owns: (what, i) => deeds?.owns(what, i) ?? false,
     looks,
     can: away.city!.can,
+    surveys,
+    under: (i) => {
+      const [dc, dr] = cellAt(i);
+      return away.underAt?.({ anchor: i, dc, dr, w: 1, h: 1 }, false)[0] ?? STONE;
+    },
     wilds: () => {
       const left = new Map<number, number>();
       for (const { herd } of wildAnimals) left.set(herd.species, (left.get(herd.species) ?? 0) + leftOf(herd, caught, (start + now) * 1000));
@@ -1804,6 +1810,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (o.store) for (const { index } of o.edits) storeIds[index] = o.store;
     if (o.what === 'move') for (const { index, to } of o.edits) if (!to) storeIds[index] = 0;
     if (o.bind) setOutBindsInMap(binds, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
+    if (o.survey !== undefined) {
+      surveys.set(o.survey, false);
+      surveyLeft.add(o.survey);
+    }
     if (o.storey !== undefined) {
       const { built, wanted } = storeysOf(storeys, o.storey);
       storeys.set(o.storey, encodeStoreys({ built, wanted: wanted + 1 })!);
@@ -3027,6 +3037,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         break;
       case 'drill':
         surveyed.push(task.cell);
+        surveys.set(task.cell, true);
         report.surveyed++;
         a.cell = task.cell;
         break;

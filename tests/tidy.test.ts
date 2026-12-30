@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { noCrops } from '../src/crops';
 import { BAKERY, BOUND, DeedBook, deedsOf, HOME, isDeedPlace, MILL, MOVED, type Standing, STEWARD_DID, STORE, UNBOUND } from '../src/deeds';
 import { reachAt, REACH_CELLS, UNBUILD } from '../src/gather';
-import { BREAD, WHEAT } from '../src/items';
+import { BREAD, COAL, STONE, WHEAT } from '../src/items';
 import { type City, type CityOrder, cityOrders } from '../src/mayor';
 import type { Estate, Leaders } from '../src/orders';
 import { decodePlansOf, type Plan } from '../src/plans';
 import { cellIndex } from '../src/routes';
 import { blockOf, isLot, LOTS } from '../src/streets';
+import { WATER } from '../src/underground';
 import { footprint, HOME_BIG, HOME_PART, layoutOf, RESIDENTIAL, ROAD, WAREHOUSE, workAnchor, WORK_PART_N, WORK_PART_W, ZONE_CELLS, type FreeWork, type ZoneGrid } from '../src/zones';
 
 // The steward moves what they put up askew to its place in the plan, never what is the player's, and ties workplaces to warehouses.
@@ -35,7 +36,7 @@ function city(more: (z: ZoneGrid, stores: Uint8Array) => void, own: readonly str
   const l: Leaders = { led: () => true, plan: (a) => plans.get(a), day: 0, tasks: new Map(), clear: () => 0, doors: new Set(), planned: true };
   return cityOrders(e, l, {
     fed: 5, hungry: 0, people: 4, room: 4, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => Math.max(...reachAt(g).map(Math.abs)) > 1 && g < REACH_CELLS, water: () => false, trees: () => 0, rocks: () => 0, wild: () => 0,
-    marks: null, stores, stored: 0, held: () => 0, binds: null, owns: (what, i) => own.includes(`${what}/${i}`), looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], paused: false, ...over,
+    marks: null, stores, stored: 0, held: () => 0, binds: null, owns: (what, i) => own.includes(`${what}/${i}`), looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], surveys: null, under: () => 4, paused: false, ...over,
   });
 }
 /** A city with nothing else to do at the moment has this many homes too many. */
@@ -98,6 +99,34 @@ describe('ties to warehouses', () => {
     const full = { binds: new Map([[at(4, 4), 1]]), held: () => 1000 };
     expect(binds(city(stores, [...own, `${BOUND}/${at(4, 4)}`], full))).toEqual([[at(4, 4), 0]]);
     expect(binds(city(stores, own, full))).toEqual([]);
+  });
+});
+
+describe('a mine', () => {
+  const big = { people: 60, room: 60, can: { port: false, storeys: true, herds: false, mines: true } };
+  const wants = (over: Partial<City>) => city(() => {}, [], { ...big, ...over }).filter((o) => o.what === 'mine' || o.what === 'survey');
+  const side = cellIndex(-7, 7);
+  it('waits for a survey, one at a time', () => {
+    const [survey] = wants({});
+    expect(survey).toMatchObject({ what: 'survey', edits: [] });
+    expect(wants({ surveys: new Map([[survey.survey!, false]]) })).toEqual([]);
+    expect(wants({ people: 20 })).toEqual([]);
+    expect(wants({ can: { ...big.can, mines: false } })).toEqual([]);
+  });
+  it('goes up over coal where a survey told of it, on dry ground only', () => {
+    const coal = four(-5, 4);
+    const under = (i: number) => (coal.includes(i) ? COAL : STONE);
+    const [mine] = wants({ surveys: new Map([[side, true]]), under });
+    expect(mine.edits.map(({ index }) => index)).toEqual(coal);
+    // Water under one corner of it: elsewhere is looked for coal.
+    const wet = (i: number) => (i === coal[3] ? WATER : under(i));
+    expect(wants({ surveys: new Map([[side, true]]), under: wet })[0].what).toBe('survey');
+    // Four surveys and no coal: stone will do, and nothing where it is all water.
+    const four4 = new Map([[side, true], [cellIndex(7, 7), true], [cellIndex(-7, -7), true], [cellIndex(7, -7), true]]);
+    const dug = wants({ surveys: four4, under: wet })[0];
+    expect(dug.what).toBe('mine');
+    expect(dug.edits.some(({ index }) => index === coal[3])).toBe(false);
+    expect(wants({ surveys: four4, under: () => WATER })).toEqual([]);
   });
 });
 

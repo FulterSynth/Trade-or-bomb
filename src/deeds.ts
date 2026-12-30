@@ -55,6 +55,7 @@ export const PORT = 4;
 export const SAWMILL = 5;
 export const STORE = 6;
 export const HOME = 7;
+export const MINE = 8;
 export const ROADS = 9;
 export const PASTURES = 10;
 export const OVEN = 11;
@@ -72,9 +73,11 @@ export const MOVED = 19;
 export const STOREY = 20;
 /** A working building the steward tied to a warehouse, among what is theirs. */
 export const BOUND = 31;
+/** Ground the steward had surveyed. */
+export const SURVEY = 29;
 /** One untied again. */
 export const UNBOUND = 30;
-const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL };
+const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL, mine: MINE };
 
 /** Seconds between two entries on where people were sent. */
 export const PEOPLE_EVERY = 600;
@@ -190,7 +193,7 @@ function stateOf(what: number, i: number, s: Standing): { at: number } | 'waits'
   const b: Building | undefined = s.layout.buildings[s.layout.at[i]];
   const z = s.zones[i];
   const farm = () => s.layout.buildings[farmOf(s.layout, i, s.ties)]?.anchor ?? -1;
-  if (what <= SAWMILL) return !b || WORKS[b.kind] !== what || b.anchor !== i ? 'gone' : b.planned ? 'waits' : { at: i };
+  if (what <= SAWMILL || what === MINE) return !b || WORKS[b.kind] !== what || b.anchor !== i ? 'gone' : b.planned ? 'waits' : { at: i };
   if (what === HOME) return b?.kind === 'home' && !b.planned ? { at: -1 } : z === RESIDENTIAL || b?.kind === 'home' ? 'waits' : 'gone';
   if (what > STOREY) return b?.kind !== 'home' ? 'gone' : storeysOf(s.storeys, b.anchor).built >= what - STOREY ? { at: b.anchor } : storeysOf(s.storeys, b.anchor).wanted >= what - STOREY ? 'waits' : 'gone';
   if (what === ROADS) return z === ROAD ? { at: -1 } : z === ROAD_PLAN ? 'waits' : 'gone';
@@ -224,7 +227,7 @@ function ordered(o: Order, s: Standing): { waits: Pair[]; now: { what: number; a
   if (o.kind === 'beds') return o.sow ? none : { waits: o.cells.map((i) => [BEDS, i]), now: null };
   if (o.what === 'store') return { waits: [], now: { what: STORE, at: -1 } };
   if (o.what === 'zone') return { waits: [], now: { what: SAW_ZONE, at: o.ties?.[0]?.[1] ?? -1 } };
-  if (o.what === 'gather' || o.what === 'bind' || o.what === 'move') return none;
+  if (o.what === 'gather' || o.what === 'bind' || o.what === 'move' || o.what === 'survey') return none;
   if (o.what === 'storey') return { waits: [[STOREY + storeysOf(s.storeys, o.storey!).built + 1, o.storey!]], now: null };
   if (o.what === 'road' || o.what === 'pasture') return { waits: o.edits.map(({ index }) => [o.what === 'road' ? ROADS : PASTURES, index]), now: null };
   return { waits: [[o.what === 'home' ? HOME : WORKS[o.what], o.edits[0].index]], now: null };
@@ -386,6 +389,7 @@ export class DeedBook {
   /** Keeps what the steward marks as theirs, and tells of what is moved. */
   private take(o: CityOrder, t: number): void {
     if (o.what === 'move') this.add({ t, who: STEWARD_DID, ordered: { what: MOVED, n: 1, at: -1 } });
+    if (o.survey !== undefined) this.add({ t, who: STEWARD_DID, ordered: { what: SURVEY, n: 1, at: -1 } });
     if (o.bind) this.add({ t, who: STEWARD_DID, ordered: { what: o.bind[1] ? BOUND : UNBOUND, n: 1, at: o.bind[0] } });
     const home = o.what === 'home' || (o.what === 'move' && o.edits[0]?.to === RESIDENTIAL);
     const what = home ? HOME : o.what === 'store' ? STORE : o.what === 'bind' ? BOUND : WORKS[o.what];

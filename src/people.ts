@@ -4661,6 +4661,11 @@ export class Town {
       owns: (what, i) => this.deeds?.owns(what, i) ?? false,
       looks: this.data.looks,
       can: { ...can, herds: can.herds && this.herdsOn },
+      surveys: this.surveyedHere.size ? new Map([...(this.data.stores?.surveys ?? []), ...[...this.surveyedHere].map((cell) => [cell, true] as const)]) : this.data.stores?.surveys,
+      under: (i) => {
+        const [dc, dr] = cellAt(i);
+        return this.underOf({ anchor: i, dc, dr, w: 1, h: 1 })[0];
+      },
       wilds: () => {
         const kinds = new Set(this.herdsNear().map(({ herd }) => herd.species));
         return [...kinds].map((species) => [species, this.wildLeftOf(species)] as const);
@@ -7646,14 +7651,14 @@ export class Town {
 
   /** What lies under each cell of each mine, by its anchor and size (it never changes). */
   private readonly unders = new Map<string, number[]>();
-  private underOf(b: Building, dry = false): number[] {
+  private underOf(b: Pick<Building, 'anchor' | 'dc' | 'dr' | 'w' | 'h'>, dry = false): number[] {
     const key = `${b.anchor}/${b.w}/${b.h}/${dry}`;
     let under = this.unders.get(key);
     if (!under) this.unders.set(key, (under = underMine(this.hall, b, this.code, dry)));
     return under;
   }
   /** What a mine digs from each of its cells: what lies under the water too. */
-  private dryUnder(b: Building): number[] {
+  private dryUnder(b: Pick<Building, 'anchor' | 'dc' | 'dr' | 'w' | 'h'>): number[] {
     return this.underOf(b, true);
   }
 
