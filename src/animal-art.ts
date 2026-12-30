@@ -45,6 +45,8 @@ const BORN_SIZE = 0.5;
 export const animalSize = (grown: number) => (grown >= 1 ? 1 : BORN_SIZE + (0.9 - BORN_SIZE) * (Math.round(Math.max(0, grown) * 4) / 4));
 /** How far an animal's picture reaches from its middle, in cells. */
 export const ANIMAL_REACH = 0.5;
+/** How far over the middle of a grown one its bar of health is: as over a person of this radius (cells, see healthMarks). */
+export const BAR_OVER = 0.2;
 /** The colours of one's body, for the 3D view. */
 export const animalColors = (species: number, kin = 0) => {
   const { fill, face, long, wide, neck } = lookOf(species, kin);

@@ -1,4 +1,5 @@
 import type { Point } from './buildings';
+import { HEALTH } from './folk';
 import { MEAT } from './items';
 import { gatePoint, graze, middleOf, type Pasture, wayAcross } from './pasture';
 
@@ -83,6 +84,8 @@ export interface Led {
   /** The farm whose pasture it lives on, while it is there on its own; and whether it is to be slaughtered. */
   pen: number | null;
   marked: boolean;
+  /** Hit points one has left that was just killed, as it goes. */
+  health?: number;
 }
 
 /** Where a wild one is and which way it looks. */
@@ -135,7 +138,7 @@ interface Town {
   pens: Map<number, Pen>;
   trails: Map<number, Trail>;
   /** Those on the way out of sight. */
-  going: (One & { grown: number })[];
+  going: (One & { grown: number; health?: number })[];
   prey: Map<number, NonNullable<Handler['prey']>>;
 }
 
@@ -199,7 +202,7 @@ export class HerdWalk {
     town.last = now;
     if (this.towns.size > 300) for (const [k, t] of this.towns) if (Math.abs(now - t.last) > LONG_AGO) this.towns.delete(k);
     const name = () => `${key}/${this.names++}`;
-    const leave = (one: One, grown = 1) => void town.going.push({ ...one, grown });
+    const leave = (one: One, grown = 1, health?: number) => void town.going.push({ ...one, grown, health });
 
     // Handed over: those nobody has with them any more stay on the pasture they were brought to.
     const having = new Map(people.map((w) => [w.id, w]));
@@ -248,7 +251,7 @@ export class HerdWalk {
       if (w?.prey) continue;
       const herd = `${prey.sx}/${prey.sy}`;
       const killed = w?.load === MEAT;
-      if (killed) leave({ name: `${key}/prey/${id}`, x: prey.x, y: prey.y, turn: prey.turn, species: prey.species, speed: 0, alpha: 1 });
+      if (killed) leave({ name: `${key}/prey/${id}`, x: prey.x, y: prey.y, turn: prey.turn, species: prey.species, speed: 0, alpha: 1 }, 1, 0);
       if (killed || fromWild.has(id)) this.taken.set(herd, [...(this.taken.get(herd) ?? []), { k: prey.k, until: now + WAITS }]);
       else this.freed.set(herd, { k: prey.k, at: [col + prey.x, row + prey.y] });
     }
@@ -276,12 +279,12 @@ export class HerdWalk {
       out.push({ name: trail.name, x: trail.x, y: trail.y, turn: trail.turn, species: trail.species, grown: 1, alpha: trail.alpha, pasture: on?.pasture ?? null, by: id, passing: true, stays: false, pen: null, marked: false });
     }
     town.going = town.going.filter((g) => (g.alpha -= h / FADE) > 0);
-    for (const g of town.going) out.push({ name: g.name, x: g.x, y: g.y, turn: g.turn, species: g.species, grown: g.grown, alpha: g.alpha, pasture: null, by: null, passing: true, stays: false, pen: null, marked: false });
+    for (const g of town.going) out.push({ name: g.name, x: g.x, y: g.y, turn: g.turn, species: g.species, grown: g.grown, alpha: g.alpha, pasture: null, by: null, passing: true, stays: false, pen: null, marked: false, health: g.health && g.health * Math.max(0, g.alpha) });
     return out;
   }
 
   /** Has a pasture's bodies be as many as it holds. */
-  private count(town: Town, pad: Paddock, people: readonly Handler[], now: number, leave: (one: One, grown?: number) => void, name: () => string): void {
+  private count(town: Town, pad: Paddock, people: readonly Handler[], now: number, leave: (one: One, grown?: number, health?: number) => void, name: () => string): void {
     const place = (slot: number, young: number | null): Penned => ({ ...graze(pad.pasture, slot, now, pad.rest), name: name(), species: pad.species, speed: WALK, alpha: 1, slot, young, comes: false });
     let pen = town.pens.get(pad.anchor);
     if (!pen) {
@@ -289,9 +292,9 @@ export class HerdWalk {
       town.pens.set(pad.anchor, (pen = { list, over: 0, short: 0, lacks: 0 }));
       return;
     }
-    const drop = (m: Penned) => {
+    const drop = (m: Penned, killed = false) => {
       pen.list.splice(pen.list.indexOf(m), 1);
-      leave(m, m.young ?? 1);
+      leave(m, m.young ?? 1, killed ? HEALTH : undefined);
     };
     for (const m of [...pen.list]) if (m.species !== pad.species) drop(m);
     const grown = () => pen.list.filter((m) => m.young === null);
@@ -315,14 +318,14 @@ export class HerdWalk {
     const same = (a: Mark, b: Mark) => a.x === b.x && a.y === b.y;
     const done = pen.list.filter((m) => m.mark && !marks.some((at) => same(at, m.mark!)));
     for (const m of done) {
-      if (grown().length > pad.grown) drop(m);
+      if (grown().length > pad.grown) drop(m, true);
       else m.mark = null;
     }
     // Or the one nearest to somebody there.
     while (grown().length > pad.grown && now >= pen.over) {
       const there = people.filter((w) => cellOf(pad.pasture, w.x, w.y) >= 0);
       const off = (m: Penned) => Math.min(...there.map((w) => Math.hypot(w.x - m.x, w.y - m.y)));
-      drop(grown().reduce((a, b) => (off(b) < off(a) ? b : a)));
+      drop(grown().reduce((a, b) => (off(b) < off(a) ? b : a)), true);
     }
     for (const at of marks) {
       if (pen.list.some((m) => m.mark && same(m.mark, at))) continue;

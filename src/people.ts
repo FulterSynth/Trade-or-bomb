@@ -63,6 +63,7 @@ import {
   isAbout,
   isSpecies,
   isWildOrder,
+  joinPen,
   KILLING,
   landOf,
   layFeed,
@@ -473,6 +474,8 @@ export interface Walker {
   beast: number;
   more: number;
   lead: number;
+  /** The pen that animal is of (its key, see penKey). */
+  pen?: number;
   /** The wild one a herder is after, running from them (or at them). */
   prey?: Prey | null;
 }
@@ -487,6 +490,8 @@ export interface Prey {
   sy: number;
   /** Which of its herd it is; left out where a page from before there were orders (see animals.ts) shows it: the last. */
   k?: number;
+  /** Hit points it has left while it is being killed; left out: whole. */
+  health?: number;
 }
 
 /** A herder's chase: the animal, how many seconds of breath it has left, whether it is to turn on them, since when it goes on, and from when it is held. */
@@ -2639,7 +2644,9 @@ export class Town {
       w.beast = p.beast;
       w.more = p.more;
       w.lead = p.lead;
+      w.pen = p.pen;
       w.prey = p.doing.kind === 'catch' ? p.chase : null;
+      if (p.chase?.held && p.order?.kind === HUNT) p.chase.health = HEALTH * Math.max(0, Math.min(1, (p.chase.held - this.clock) / KILLING));
       w.work = WORKING.has(p.doing.kind);
       w.alpha = p.alpha;
       w.inside = Math.min(1, this.depth(p.x, p.y) / 0.12);
@@ -2798,6 +2805,7 @@ export class Town {
       w.beast = (s < 0.5 ? from.beast : to.beast) ?? 0;
       w.more = (s < 0.5 ? from.more : to.more) ?? 0;
       w.lead = (s < 0.5 ? from.lead : to.lead) ?? 0;
+      w.pen = from.pen;
       const [fled, flees] = [from.prey, to.prey];
       w.prey = fled ? { ...fled, ...(flees ? { x: fled.x + (flees.x - fled.x) * s, y: fled.y + (flees.y - fled.y) * s, turn: Math.atan2(flees.y - fled.y, flees.x - fled.x) } : {}) } : null;
       w.work = s < 0.5 ? from.work : to.work;
@@ -8239,7 +8247,7 @@ export class Town {
     const pen = pasture && this.penState(pasture);
     const farm = farmOfPen(key);
     if (act === 'lead') {
-      if (pen?.species === p.lead && headOf(pen) < this.penRoom(pasture!)) pen.adults++;
+      if (pen?.species === p.lead && headOf(pen) < this.penRoom(pasture!)) joinPen(pen);
       p.lead = 0;
       p.pen = -1;
     } else if (!pen) return;

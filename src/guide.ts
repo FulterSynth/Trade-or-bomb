@@ -4,7 +4,7 @@ import { TERRITORY_RADIUS } from './config';
 import { growText } from './crops';
 import { BED_HOUR, DAY, RISE_HOUR } from './daytime';
 import { MAX_AWAY } from './offline';
-import { BIRTH_EVERY, FULL, GRACE, GROW_UP, HEAL, HEAL_HOME, STARVE } from './folk';
+import { BIRTH_EVERY, FULL, GRACE, GROW_UP, HEAL, HEAL_HOME, HEALTH, STARVE } from './folk';
 import { GROW_TREE } from './grove';
 import { box, type Pen, PINK, RED, type Scene } from './guide-art';
 import {
@@ -635,6 +635,16 @@ export const TOPICS: readonly Topic[] = [
         }),
         text: 'Їдять тварини з годівниці: солому або снопи. Ситі пари дають приплід.',
         press: [say('Ферма'), say('Будувати'), say('Годівниця')],
+      },
+      {
+        scene: scene(4.5, (p) => {
+          p.land();
+          p.animals([[COW, 1, 1.6, 0], [COW, 2.25, 1.6, 0], [COW, 3.5, 1.6, 0]]);
+          p.hurtAnimal(1, 1.6, 90);
+          p.hurtAnimal(2.25, 1.6, 55);
+          p.hurtAnimal(3.5, 1.6, 20);
+        }),
+        text: `У кожної тварини до ${HEALTH} здоров'я. Без корму вона слабшає, а сита одужує. Натисніть на неї, щоб побачити скільки.`,
       },
       {
         scene: scene(6, (p) => {

@@ -19,6 +19,7 @@ import {
   HUNT,
   isMeatAnimal,
   isWildOrder,
+  joinPen,
   KILLING,
   layFeed,
   leftOf,
@@ -1365,7 +1366,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       a.cell = farmOfPen(order.pen);
       const it = penAt(order.pen);
       if (there && it && it.pen.species === herd.species && headOf(it.pen) < it.room) {
-        it.pen.adults++;
+        joinPen(it.pen);
         report.animalsCaught++;
         wake(now, WORKERS, farmOfPen(order.pen));
       }
@@ -2805,7 +2806,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           const { herd } = wildAnimals[task.to];
           caught.push({ sx: herd.sx, sy: herd.sy, at: (start + now) * 1000 });
           if (headOf(it.pen) < it.room) {
-            it.pen.adults++;
+            joinPen(it.pen);
             report.animalsCaught++;
           }
           changed.herds = true;

@@ -27,6 +27,8 @@ import {
   drawJeep,
   drawBodies,
   drawHealth,
+  healthMarks,
+  marksOn,
   drawPersonTag,
   type PersonNote,
   drawPeople,
@@ -67,13 +69,14 @@ import {
   TUNDRA,
   PILE_SIZE,
 } from './art';
-import { ANIMAL_REACH, animalSize, animalTrunk, drawAnimalMark, drawPastures, feederInside, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
-import { type AnimalOrder, BUTCHER, type Caught, drivenOff, HERD_REACH, herdRange, herdsIn, landOf, leftOf, isAbout, llamaLook, LURE, type PastureParts, penKey, restAt, shownFeed } from './animals';
+import { ANIMAL_REACH, animalSize, BAR_OVER, animalTrunk, drawAnimalMark, drawPastures, feederInside, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
+import { type AnimalOrder, BUTCHER, type Caught, drivenOff, HERD_REACH, herdRange, herdsIn, landOf, leftOf, isAbout, llamaLook, LURE, penHealth, type PastureParts, penKey, restAt, shownFeed } from './animals';
 import { drawMilling, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
 import { fittingIn, floorsIn, ovensIn } from './ovens';
 import type { Block } from './herd-bounds';
 import { type Body, HerdRoom, type Trunk } from './herd-room';
-import { type Roof, roofsOver, showsUnder } from './roofs';
+import { type Roof, roofsOver, showsUnder, underRoof } from './roofs';
+import { HEALTH } from './folk';
 import { roam, standingIn, wayRound, YARD, yardOf } from './herd-way';
 import { HerdWalk, type Paddock } from './herd-walk';
 import { markedPasture, partsIn, type Pasture, type PastureCell, pasturesOf } from './pasture';
@@ -104,7 +107,7 @@ import {
 import { Atlas, GpuAtlas } from './atlas';
 import { darkness, DROWSY, hourAt } from './daytime';
 import { type Gpu, packed, type Surface, type Tex, wipe } from './gpu';
-import { gpuBodies, gpuPeople, gpuPlants, gpuThings } from './gpu-art';
+import { gpuBodies, gpuPeople, gpuPlants, gpuThings, marksBy } from './gpu-art';
 import { drawNight, gpuNight, type Lamp, nightColor } from './night';
 import { around, Sprites } from './sprites';
 import { nearCol, type TownLayer, type TownPainter, TownTiles } from './town-tiles';
@@ -280,6 +283,8 @@ export interface Scene {
   ruinBodies?(ruin: RuinDraw, now: number): Point[] | null;
   /** What to write over a person tapped on (their country's hall, their number); null for nothing. */
   person?(hall: string, id: number): PersonNote | null;
+  /** What to write over the animal picked, with so many hit points. */
+  animal?(animal: AnimalId, health: number): PersonNote;
   /** What lies in a town in ruins, left where it lay (see salvage.ts), as it is now; null for nothing. */
   ruinItems?(ruin: RuinDraw): Items | null;
   /** Where the player is about to found a country, and whether the place is free. */
@@ -640,6 +645,8 @@ interface Beast {
   /** What a tap on it picks (none for those with somebody), and what the player wants done with it. */
   who?: AnimalId;
   mark?: AnimalMark;
+  /** Its hit points, 0 to HEALTH. Left out: whole. */
+  health?: number;
 }
 
 /** One animal the player can pick on the map: a wild one by its herd's square and number in it, or one on a farm's pasture (by the hall and the pasture's key, see penKey), and whether that is grown up. */
@@ -688,7 +695,7 @@ export class MapRenderer {
   /** The animals as last drawn that can be picked: where (CSS pixels, and cells), and how much ground they take up. */
   /** Where the signs over working buildings and the boards of trade warehouses were last drawn (CSS pixels), and the building's cell under each. */
   private boards: { x: number; y: number; w: number; h: number; col: number; row: number }[] = [];
-  private beastSpots: (AnimalId & { x: number; y: number; r: number; col: number; row: number; turn: number; trunk: Trunk; mark?: AnimalMark })[] = [];
+  private beastSpots: (AnimalId & { x: number; y: number; r: number; col: number; row: number; turn: number; trunk: Trunk; mark?: AnimalMark; health?: number })[] = [];
   /** The animal picked (its key): a ring shows round it. It may have another key once it was drawn (another of its herd is gone), or none (it is gone itself). */
   pickedAnimal: string | null = null;
   /** How the animals in view keep out of each other. */
@@ -970,12 +977,14 @@ export class MapRenderer {
     if (views.size) this.drawFires(halls, views, zoom, scale, near, Y, now, scene.roofs);
     // Under the people, so that the arrow does not hide the baker at his oven.
     if (scene.bakery) this.showBakery(halls, zoom, scale, near, Y);
+    let hurt: Beast[] = [];
     if (camera.zoom >= ANIMALS_MIN_ZOOM) {
       const roofs = scene.roofs ? this.roofsOf(halls, views) : [];
       const beasts = this.beasts(camera, halls, ruins, views, scene).filter((b) => showsUnder(roofs, b));
       this.drawAnimals(beasts, zoom, scale, near, Y);
-      this.beastSpots = beasts.flatMap((b) => (b.who && b.trunk ? [{ ...b.who, x: near(b.x) / scale, y: Y(b.y) / scale, r: (Math.max(b.trunk.front, -b.trunk.back) + b.trunk.r) * (zoom / scale), col: b.x, row: b.y, turn: b.turn, trunk: b.trunk, mark: b.mark }] : []));
+      this.beastSpots = beasts.flatMap((b) => (b.who && b.trunk ? [{ ...b.who, x: near(b.x) / scale, y: Y(b.y) / scale, r: (Math.max(b.trunk.front, -b.trunk.back) + b.trunk.r) * (zoom / scale), col: b.x, row: b.y, turn: b.turn, trunk: b.trunk, mark: b.mark, health: b.health }] : []));
       if (!this.solid) this.coverAnimals(roofsOver(roofs, beasts), camera, zoom, near, Y);
+      hurt = beasts.filter((b) => b.health !== undefined && b.health < HEALTH && !this.solid && !underRoof(roofs, b));
     }
     else {
       this.beastSpots = [];
@@ -983,6 +992,7 @@ export class MapRenderer {
     }
     const marked = this.beastSpots.filter((b) => b.mark || b.key === this.pickedAnimal);
     if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
+    if (hurt.length) this.drawHurt(hurt, zoom, scale, near, Y);
     this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
     const badges = views.size && camera.zoom >= BADGES_MIN_ZOOM ? this.badgeSpots(halls, views, [hover, selected], zoom, scale, near, Y) : [];
     const signs = scene.signs?.length && camera.zoom >= BADGES_MIN_ZOOM ? this.signSpots(scene.signs, zoom, scale, near, Y) : [];
@@ -1030,6 +1040,11 @@ export class MapRenderer {
     if (hover) this.outline(near(hover.col), Y(hover.row), zoom, scale, 2, css(palette.hover, 0.85));
     // Set as the people are drawn (which the compiler cannot see).
     const tag = this.tag as { spot: PersonSpot; r: number } | null;
+    const picked = this.pickedAnimal === null ? undefined : this.beastSpots.find((b) => b.key === this.pickedAnimal);
+    if (picked && scene.animal) {
+      const r = PERSON_RADIUS * zoom;
+      drawPersonTag(ctx, { x: picked.x * scale, y: picked.y * scale, size: (picked.r * scale) / r }, r, scale, scene.animal(picked, picked.health ?? HEALTH), this.vw);
+    }
     if (tag && this.tapped) {
       const note = scene.person?.(this.tapped.hall, this.tapped.id);
       if (note) drawPersonTag(ctx, tag.spot, tag.r, scale, note, this.vw);
@@ -2726,6 +2741,7 @@ export class MapRenderer {
         if (!mine?.pasture) return [];
         return [{ anchor: pen.key, species: pen.species, grown: Math.max(0, pen.adults - pen.out), young: pen.young, pasture: mine.pasture, farm: mine.farm, door: doorwayOf(mine.farm), rest, marks: orders.flatMap((o) => (o.kind === BUTCHER && o.pen === pen.key ? [o] : [])) }];
       });
+      const healthOf = new Map(view.posts.flatMap(({ pens }) => pens ?? []).map((pen) => [pen.key, penHealth(pen)]));
       const people = new Map(view.walkers.map((w) => [w.id, w]));
       // What those with somebody keep out of: not a farm whose pasture is reached by its door.
       const blocks = view.walkers.some((w) => w.beast || w.lead)
@@ -2741,10 +2757,10 @@ export class MapRenderer {
         const alpha = one.alpha * (w ? w.alpha : 1);
         if (alpha <= 0.02) continue;
         const field = one.pasture && { pasture: one.pasture, col: hall.col, row: hall.row, farm: farms.find((g) => g.pasture === one.pasture)?.farm };
-        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, field, passing: one.passing, stays: one.stays, blocks: one.by === null ? undefined : blocks, ...(one.pen === null ? {} : { who: { key: one.name, species: one.species, kin, wild: null, hall: hall.key, anchor: one.pen, grown: one.grown >= 1 }, mark: one.marked ? 'kill' : undefined }) });
+        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, health: one.health ?? healthOf.get(one.pen ?? (w?.beast ? (w.pen ?? -1) : -1)), field, passing: one.passing, stays: one.stays, blocks: one.by === null ? undefined : blocks, ...(one.pen === null ? {} : { who: { key: one.name, species: one.species, kin, wild: null, hall: hall.key, anchor: one.pen, grown: one.grown >= 1 }, mark: one.marked ? 'kill' : undefined }) });
       }
       for (const { id, prey } of view.walkers) {
-        if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, blocks: inTheWay(Math.floor(hall.col + prey.x), Math.floor(hall.row + prey.y), 1), name: `${hall.key}/prey/${id}`, ...(prey.k === undefined ? {} : wildOne(prey.species, kin, { sx: prey.sx, sy: prey.sy, k: prey.k })) });
+        if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, health: prey.health, blocks: inTheWay(Math.floor(hall.col + prey.x), Math.floor(hall.row + prey.y), 1), name: `${hall.key}/prey/${id}`, ...(prey.k === undefined ? {} : wildOne(prey.species, kin, { sx: prey.sx, sy: prey.sy, k: prey.k })) });
       }
     }
     // The wild ones, but where a country drove them off or caught them.
@@ -2856,6 +2872,15 @@ export class MapRenderer {
       if (b.load && b.more) pack(ctx);
       ctx.restore();
     }
+  }
+
+  /** The bars of health over animals not whole, as over people. */
+  private drawHurt(beasts: readonly Beast[], zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const marks = this.chip ? marksBy(this.chip.gpu) : marksOn(this.ctx);
+    const r = Math.max(1.6 * scale, PERSON_RADIUS * zoom);
+    const fade = smoothstep(ANIMALS_MIN_ZOOM * scale, (ANIMALS_MIN_ZOOM + 3) * scale, zoom);
+    for (const b of beasts) healthMarks(marks, { x: near(b.x), y: Y(b.y), size: (BAR_OVER * b.size * zoom) / r, alpha: b.alpha, health: b.health }, r, scale, fade);
+    this.ctx.globalAlpha = 1;
   }
 
   /**

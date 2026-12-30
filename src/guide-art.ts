@@ -20,6 +20,8 @@ import {
   drawGroundSigns,
   drawHall,
   drawHealth,
+  healthMarks,
+  marksOn,
   drawHomes,
   drawHomeSites,
   drawItems,
@@ -51,7 +53,7 @@ import {
   TO_SOW,
   type WorkshopSpot,
 } from './art';
-import { drawAnimalMark, drawFeeder, drawPastures, paintAnimal, paintPack, type PastureSide } from './animal-art';
+import { BAR_OVER, drawAnimalMark, drawFeeder, drawPastures, paintAnimal, paintPack, type PastureSide } from './animal-art';
 import { CELL_PARTS, TERRITORY_RADIUS } from './config';
 import { itemSpot } from './items';
 import type { TroubleSign } from './market';
@@ -357,6 +359,12 @@ export class Pen {
       paintAnimal(this.ctx, species, kin, size ?? 1, this.u);
       this.ctx.restore();
     }
+  }
+
+  /** The bar of health over an animal. */
+  hurtAnimal(x: number, y: number, health: number): void {
+    healthMarks(marksOn(this.ctx), { x: x * this.u, y: y * this.u, size: BAR_OVER / PERSON_RADIUS, alpha: 1, health }, PERSON_RADIUS * this.u, this.scale, 1);
+    this.ctx.globalAlpha = 1;
   }
 
   /** What an animal carries on its back. */

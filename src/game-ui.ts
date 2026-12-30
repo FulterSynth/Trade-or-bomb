@@ -53,7 +53,7 @@ import { cellSpared, changedCells } from './spare';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, GIFT_SHOWN, CREW_MOST, isGift, owing, sellerStep, settled, type TownDeal, TRADE_WAY, tradeWay, tripsFor } from './trade';
 import { runOfflineAsync } from './offline-runner';
 import { paintAnimal } from './animal-art';
-import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, carryOf, eats, farmOfPen, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, partOfPen, PASTURES_MOST, penKey, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
+import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, carryOf, eats, farmOfPen, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, partOfPen, PASTURES_MOST, penHealth, penKey, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
 import { amountOf, amountOn, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
 import { type Gone, goneRound, ownCount, type Taker, takesNear, withGone } from './gone';
 import { GROW_TREE, logOf, treeOfWood } from './grove';
@@ -2660,6 +2660,7 @@ export class GameUi {
         return dead?.length ? dead : null;
       },
       person: (key, id) => this.personNote(key, id),
+      animal: (animal, health) => ({ title: `${animalNames(animal.species, animal.kin).title}: здоров'я ${shownHealth(health)} зі ${HEALTH}`, lines: [] }),
       ruinItems: (draw) => {
         const ruin = this.game.ruins.get(draw.key);
         return ruin ? this.ruinItemsOf(ruin) : null;
@@ -5141,6 +5142,7 @@ export class GameUi {
       chips.push(chip(PASTURE_COLOR, PAW_ICON, 'Тварин', `${head} з ${room}`, !head));
       if (pen.young.length) chips.push(chip('#b98a4e', PAW_ICON, 'З них малих', pen.young.length));
       if (head) chips.push(chip(STRAW_COLOR, FEEDER_ICON, 'Корму на', hoursText(pen.feed / eats(pen, pen.foreign)), !isFed(pen)));
+      if (head && shownHealth(penHealth(pen)) < HEALTH) chips.push(chip('#d9527a', MOOD_ICONS.health, "Здоров'я", `${shownHealth(penHealth(pen))} зі ${HEALTH}`, !isFed(pen)));
       if (pen.out) chips.push(chip(JOB_COLORS[TRANSPORT], TRUCK_ICON, 'З носіями', pen.out));
       if (pen.meat) chips.push(chip(ITEM_LOOKS[MEAT].color, ITEM_LOOKS[MEAT].icon, "М'яса тут", pen.meat));
       // Until there is a pair, more are caught.

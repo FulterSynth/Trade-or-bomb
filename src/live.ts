@@ -45,7 +45,7 @@ export interface LivePerson {
   home?: number;
   pen?: number;
   /** The wild one they are after, running (see Prey in people.ts). */
-  prey?: { x: number; y: number; turn: number; species: number; sx: number; sy: number; k?: number } | null;
+  prey?: { x: number; y: number; turn: number; species: number; sx: number; sy: number; k?: number; health?: number } | null;
 }
 
 /** What the owner's browser showed at a moment. */
@@ -78,6 +78,7 @@ export function encodeLive(frame: Omit<LiveFrame, 'items'>): string {
   const b = frame.people.filter((w) => w.beast || w.lead).flatMap((w) => [w.id, w.beast ?? 0, w.more ?? 0, w.lead ?? 0]);
   const y = frame.people.flatMap((w) => (w.prey ? [w.id, w.prey.species, q(w.prey.x), q(w.prey.y), Math.round(w.prey.turn * 32), w.prey.sx, w.prey.sy] : []));
   const which = frame.people.flatMap((w) => (w.prey?.k === undefined ? [] : [w.id, w.prey.k]));
+  const hurt = frame.people.flatMap((w) => (w.prey?.health === undefined ? [] : [w.id, Math.round(w.prey.health)]));
   return JSON.stringify({
     t: Math.round(frame.t),
     p,
@@ -88,6 +89,8 @@ export function encodeLive(frame: Omit<LiveFrame, 'items'>): string {
     ...(frame.people.some((w) => w.farm !== undefined) ? { o: frame.people.flatMap((w) => [w.farm ?? -1, w.home ?? -1, w.pen ?? -1]) } : {}),
     // Which of its herd each of these is.
     ...(which.length ? { k: which } : {}),
+    // How many hit points those being killed have left.
+    ...(hurt.length ? { u: hurt } : {}),
     h: frame.homes.flatMap(([a, w, h, s]) => [a, w, h, share(s)]),
     g: frame.progress.flatMap(([c, s]) => [c, share(s)]),
     w: frame.ways.flatMap(([c, s]) => [c, share(s)]),
@@ -127,7 +130,9 @@ export function decodeLive(text: unknown): LiveFrame | null {
   const y = ints(raw.y ?? [], 7) ?? [];
   const nth = ints(raw.k ?? [], 2) ?? [];
   const which = new Map(groups(nth, 2, (k) => [nth[k], nth[k + 1]] as const));
-  const prey = new Map(groups(y, 7, (k) => [y[k], { species: y[k + 1], x: y[k + 2] / SCALE, y: y[k + 3] / SCALE, turn: y[k + 4] / 32, sx: y[k + 5], sy: y[k + 6], ...(which.has(y[k]) ? { k: which.get(y[k])! } : {}) }] as const));
+  const u = ints(raw.u ?? [], 2) ?? [];
+  const left = new Map(groups(u, 2, (k) => [u[k], u[k + 1]] as const));
+  const prey = new Map(groups(y, 7, (k) => [y[k], { species: y[k + 1], x: y[k + 2] / SCALE, y: y[k + 3] / SCALE, turn: y[k + 4] / 32, sx: y[k + 5], sy: y[k + 6], ...(which.has(y[k]) ? { k: which.get(y[k])! } : {}), ...(left.has(y[k]) ? { health: left.get(y[k])! } : {}) }] as const));
   const o = ints(raw.o ?? [], 3) ?? [];
   const placed = o.length === p.length / 2;
   const itemsText = typeof raw.i === 'string' ? raw.i : '';
