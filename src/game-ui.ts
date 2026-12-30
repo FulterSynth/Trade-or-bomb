@@ -7,7 +7,8 @@ import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
 import { ColorWheel } from './color-wheel';
 import { foldText } from './note';
-import { CHUNK_COLS, CLAIM_CHUNK, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
+import { CHUNK_COLS, CLAIM_CHUNK, COARSE_COLS, COARSE_ROWS, COARSE_STEP, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
+import { landmassOf } from './landmass';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
 import { type Crops, fertility, growText, MAX_FERTILITY, PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import type { Country, Game, Raid } from './game';
@@ -5710,7 +5711,8 @@ export class GameUi {
       const country = this.game.countryOf(hall)!;
       rows.push(
         `<div class="buy-offer${open ? ' open' : ''}${most > 0 ? '' : ' off'}"><button type="button" class="trade-row${most > 0 ? '' : ' off'}" data-act="open-${key}" aria-expanded="${open}">${this.termsOf(offer, most)}` +
-          `<small class="trade-note">${country.name} (${country.nick}) · ${far} кл.${most <= 0 ? ' · товару зараз немає' : far > TRADE_WAY ? ' · задалеко' : ''}</small></button>${open ? this.buyForm(me, hall, store, offer, most, far) : ''}</div>`,
+          `<small class="trade-note"><u>${country.name} (${country.nick})</u>${most <= 0 ? ' · товару зараз немає' : far > TRADE_WAY ? ' · задалеко' : ''}</small>` +
+          `<small class="trade-note">${far} ${cellsWord(far)} від вас · ${this.overWater(me, hall) ? 'треба перетинати воду' : 'воду перетинати не треба'}</small></button>${open ? this.buyForm(me, hall, store, offer, most, far) : ''}</div>`,
       );
     }
     const mine = [...this.game.boughtBy(me)].filter((d) => !isGift(d) && d.a !== 0 && d.n && !settled(d));
@@ -5769,10 +5771,8 @@ export class GameUi {
         const [what, way] = arg.split('-');
         if (what === 'n' || what === 'people') buying[what] = choice[what] + (way === 'more' ? 1 : -1);
       } else if (verb === 'show') {
-        const cell = storeCells(this.storeIdsOf(hall)).get(store)?.[0];
         this.closeModal(this.buyModal);
-        const at = cell === undefined ? hall : zoneCell(hall, cell);
-        this.view.flyTo(at.col, at.row, HALL_VIEW_ZOOM, 900);
+        this.flyToStore(hall, store);
       } else if (verb === 'buy' && most > 0) {
         const { n, people, beast } = choice;
         const short = this.sparing(me)(offer.wk) < offer.wn;
@@ -5784,8 +5784,56 @@ export class GameUi {
       }
     }
     this.showMarketplace();
-    // All there is to choose in it comes into view.
-    if (verb === 'open') byId('buy-body').querySelector('.buy-offer.open')?.scrollIntoView({ block: 'nearest' });
+    if (verb !== 'open' || !buying.open) return;
+    // All there is to choose in it comes into view, and the map goes to where it is.
+    const card = this.buyModal.querySelector<HTMLElement>('.hall-card')!;
+    const row = card.querySelector<HTMLElement>('.buy-offer.open');
+    row?.scrollIntoView({ block: row.offsetHeight > card.clientHeight ? 'start' : 'nearest' });
+    const at = this.offersNow(me).find(({ key }) => key === buying.open);
+    if (at) this.flyToStore(at.hall, at.store, card.getBoundingClientRect());
+  }
+
+  /** The map goes to a warehouse of another country: to the middle of the screen, or of what a window by the left side or at the bottom leaves of it. */
+  private flyToStore(hall: Hall, store: number, cover?: DOMRect): void {
+    const cell = storeCells(this.storeIdsOf(hall)).get(store)?.[0];
+    const { col, row } = cell === undefined ? hall : zoneCell(hall, cell);
+    const zoom = Math.max(this.view.zoom(), HALL_VIEW_ZOOM);
+    const beside = !!cover && cover.right < innerWidth * 0.7;
+    const above = !!cover && !beside && cover.top > innerHeight * 0.2;
+    this.view.flyTo(wrapCol(Math.round(col - (beside ? cover.right / 2 / zoom : 0))), Math.round(row + (above ? (innerHeight - cover.top) / 2 / zoom : 0)), zoom, 900);
+  }
+
+  /** The land the player's hall is on, by the coarse map of the whole world, and whether there is water on the way to each country, once looked into. */
+  private shore: { key: string; on: (col: number, row: number) => boolean } | null = null;
+  private readonly waters = new Map<string, boolean>();
+  private watersAt = 0;
+
+  /**
+   * Whether one has to cross water to get to another country. The coarse map
+   * tells it at once; near enough to walk, a narrow strait is looked for on
+   * the map itself, for one country at a time, and again once it was seen
+   * from near (its map has loaded then).
+   */
+  private overWater(me: Hall, hall: Hall): boolean {
+    if (this.shore?.key !== me.key) {
+      const { coarse } = this.land;
+      const at = (n: number) => Math.floor(n / COARSE_STEP);
+      const on = landmassOf(COARSE_COLS, COARSE_ROWS, (i) => coarse[i] % CODES === 0, at(me.col), at(me.row));
+      this.shore = { key: me.key, on: (col, row) => on(at(col), at(row)) };
+      this.waters.clear();
+    }
+    const rough = !this.shore.on(hall.col, hall.row);
+    if (Math.hypot(wrapDx(hall.col - me.col), hall.row - me.row) > TRADE_WAY) return rough;
+    const key = `${hall.key}/${this.land.isDetailed(hall.col, hall.row)}`;
+    const known = this.waters.get(key);
+    if (known !== undefined) return known;
+    const now = performance.now();
+    if (now - this.watersAt < 200) return rough;
+    const land = (col: number, row: number) => (this.lookup.code(col, row) ? 1 : 0);
+    const over = !tradeWay([[hall.col, hall.row]], me, land, wrapCol, (a, b) => wrapDx(b - a));
+    this.waters.set(key, over);
+    this.watersAt = performance.now();
+    return over;
   }
 
   /** A number typed in the market. */

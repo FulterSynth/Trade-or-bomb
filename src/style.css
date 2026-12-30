@@ -4318,6 +4318,7 @@ button.plan-period:focus-visible {
 .drawer {
   place-items: stretch start;
   padding: 0;
+  background: none;
 }
 
 .drawer .hall-card {
@@ -4426,6 +4427,23 @@ button.plan-period:focus-visible {
 .buy-beast:focus-visible {
   outline: 3px solid var(--map-sea);
   outline-offset: 2px;
+}
+
+.buy-offer .trade-note + .trade-note {
+  margin-top: -6px;
+}
+
+/* On a phone an opened offer leaves the map over it in view: it is where the offer is. */
+@media (max-width: 640px) {
+  .drawer:has(.buy-offer.open) {
+    padding-top: 34vh;
+  }
+
+  .drawer:has(.buy-offer.open) .hall-card {
+    width: 100%;
+    padding-top: 16px;
+    border-radius: 24px 24px 0 0;
+  }
 }
 
 /* A gift: what there is to give, how much of it, and what is on its way already. */
