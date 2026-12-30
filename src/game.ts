@@ -1059,16 +1059,7 @@ export class Game {
     }
     // The beds they made in homes.
     if (this.ovensReady) for (const [anchor, text] of after.beds ?? []) changes[`stores/${hall.uid}/${hall.key}/v/a${anchor}`] = text;
-    // And the ovens they built in bakeries, or took apart, one by one: the player may have changed the rest meanwhile.
-    const ovens = after.ovens ?? [];
     const orders = after.orders ?? [];
-    // (Feeders outside are among the zones.)
-    const fitted = orders.filter((o) => o.kind === 'oven' || (o.kind === 'feeder' && o.k >= 0));
-    if (ovens.length || fitted.length) void (async () => {
-      // Those their leaders ordered first, or there would be none to build.
-      await this.placeOrders(hall, fitted);
-      for (const { anchor, k, built, material } of ovens) await this.ovenBuilt(hall, anchor, k, built, material);
-    })().catch((error) => console.error(error));
     // Mines that were flooded or pumped dry, and the ground surveyed.
     if (this.minesReady) {
       for (const [anchor, state] of after.mines ?? []) changes[`stores/${hall.uid}/${hall.key}/v/a${anchor}`] = state;
@@ -1077,7 +1068,23 @@ export class Game {
     if (this.clockReady) changes[`clock/${hall.uid}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
     update(ref(db), changes).catch((error) => console.error(error));
-    if (after.changed.zones && this.zonesReady) this.saveZoneEdits(hall, after).then(() => this.tieBeds(hall, orders)).then(() => this.placeAfter(hall, orders)).catch((error) => console.error(error));
+    void (async () => {
+      const zoned = after.changed.zones && this.zonesReady;
+      // The buildings first: what the leaders had fitted out may stand in one marked while nobody watched, too.
+      if (zoned) await this.saveZoneEdits(hall, after);
+      await this.fitAfter(hall, after).catch((error) => console.error(error));
+      if (!zoned) return;
+      await this.tieBeds(hall, orders);
+      await this.placeAfter(hall, orders);
+    })().catch((error) => console.error(error));
+  }
+
+  /** The ovens built in bakeries (millstones in mills, and so on) while nobody watched, or taken apart, one by one: the player may have changed the rest meanwhile. */
+  private async fitAfter(hall: Hall, after: CaughtUp): Promise<void> {
+    // Those their leaders ordered first, or there would be none to build. (Feeders outside are among the zones.)
+    const fitted = (after.orders ?? []).filter((o) => o.kind === 'oven' || (o.kind === 'feeder' && o.k >= 0));
+    if (fitted.length) await this.placeOrders(hall, fitted);
+    for (const { anchor, k, built, material } of after.ovens ?? []) await this.ovenBuilt(hall, anchor, k, built, material);
   }
 
   /** What goes with all the steward had marked in the city while nobody watched. */
