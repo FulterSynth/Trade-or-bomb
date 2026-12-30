@@ -72,6 +72,8 @@ export const MOVED = 19;
 export const STOREY = 20;
 /** A working building the steward tied to a warehouse, among what is theirs. */
 export const BOUND = 31;
+/** One untied again. */
+export const UNBOUND = 30;
 const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL };
 
 /** Seconds between two entries on where people were sent. */
@@ -384,6 +386,7 @@ export class DeedBook {
   /** Keeps what the steward marks as theirs, and tells of what is moved. */
   private take(o: CityOrder, t: number): void {
     if (o.what === 'move') this.add({ t, who: STEWARD_DID, ordered: { what: MOVED, n: 1, at: -1 } });
+    if (o.bind) this.add({ t, who: STEWARD_DID, ordered: { what: o.bind[1] ? BOUND : UNBOUND, n: 1, at: o.bind[0] } });
     const home = o.what === 'home' || (o.what === 'move' && o.edits[0]?.to === RESIDENTIAL);
     const what = home ? HOME : o.what === 'store' ? STORE : o.what === 'bind' ? BOUND : WORKS[o.what];
     if (!what || (!o.bind && !o.edits.length)) return;

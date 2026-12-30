@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { noCrops } from '../src/crops';
-import { BAKERY, BOUND, DeedBook, deedsOf, HOME, isDeedPlace, MILL, MOVED, type Standing, STEWARD_DID, STORE } from '../src/deeds';
+import { BAKERY, BOUND, DeedBook, deedsOf, HOME, isDeedPlace, MILL, MOVED, type Standing, STEWARD_DID, STORE, UNBOUND } from '../src/deeds';
 import { reachAt, REACH_CELLS, UNBUILD } from '../src/gather';
 import { BREAD, WHEAT } from '../src/items';
 import { type City, type CityOrder, cityOrders } from '../src/mayor';
@@ -135,5 +135,8 @@ describe('what is the steward’s', () => {
     expect(old.owns(MILL, at(5, 5))).toBe(true);
     old.order([{ kind: 'city', what: 'move', edits: [], marks: [[at(5, 5), UNBUILD]] }], stands(zones), nobody, T0);
     expect(deedsOf(old.kept).find((d) => d.ordered)).toMatchObject({ who: STEWARD_DID, ordered: { what: MOVED, n: 1 } });
+    old.order([{ kind: 'city', what: 'bind', edits: [], bind: [at(5, 5), 1] }], stands(zones), nobody, T0 + 3600);
+    old.order([{ kind: 'city', what: 'bind', edits: [], bind: [at(5, 5), 0] }], stands(zones), nobody, T0 + 7200);
+    expect(deedsOf(old.kept).slice(0, 2).map((d) => d.ordered)).toEqual([{ what: UNBOUND, n: 1, at: at(5, 5) }, { what: BOUND, n: 1, at: at(5, 5) }]);
   });
 });
