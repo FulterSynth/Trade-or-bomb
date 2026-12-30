@@ -8,6 +8,8 @@ import { type Estate, type Leaders, type Order, pilesUp } from '../src/orders';
 import { noCrops } from '../src/crops';
 import { Town, type TownData } from '../src/people';
 import { CITY_PLACE, dayAt, decodePlansOf, noTally, sparedFrom } from '../src/plans';
+import { FULL_CREW } from '../src/market';
+import { cellSpared, decodeSpared, encodeSpared, spareMore } from '../src/spare';
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
 import { applyWork, type FreeWork, layoutOf, RESIDENTIAL, WAREHOUSE, workAnchor, ZONE_CELLS, type ZoneGrid } from '../src/zones';
@@ -56,7 +58,7 @@ const estate = (more: Partial<Estate> = {}): Estate => {
 const leaders: Leaders = { led: () => true, plan: () => undefined, day: 0, tasks: new Map(), clear: (i) => (rocks[i] ? -1 : trees[i]), doors: new Set() };
 const city = (more: Partial<City> = {}): City => ({
   fed: 0, hungry: 0, people: 4, room: 0, storeys: null, sites: [], fuel: 0, door: DOOR, reach: () => true, water: (i) => !!water[i], trees: (g) => trees[g], rocks: (g) => rocks[g], wild: (g) => (wild[g] ? SEED : 0),
-  marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, held: () => 0, binds: null, owns: () => false, looks: null, can: { port: true, storeys: true, herds: true }, wilds: () => [], surveys: null, trade: null, under: () => 4, paused: false, ...more,
+  marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, held: () => 0, binds: null, owns: () => false, looks: null, can: { port: true, storeys: true, herds: true }, wilds: () => [], surveys: null, trade: null, under: () => 4, spared: () => false, jobless: 0, children: 0, ...more,
 });
 const kinds = (orders: CityOrder[]) => orders.map((o) => o.what);
 
@@ -90,12 +92,28 @@ describe('the steward of a city', () => {
     expect(kinds(cityOrders(e, leaders, city({ fed: 1, people: 20, room: 16 })))).not.toContain('home');
   });
 
-  it('leaves the map alone after the player took something off it, but in a famine', () => {
-    expect(cityOrders(estate(), leaders, city({ fed: 1, paused: true }))).toEqual([]);
-    expect(cityOrders(estate(), leaders, city({ fed: 0, hungry: 2, paused: true })).length).toBeGreaterThan(0);
-    // Nothing baked yet, but nobody hungry.
-    expect(cityOrders(estate(), leaders, city({ fed: 0, paused: true }))).toEqual([]);
+  it('goes on after the player took something off the map, but leaves that place alone', () => {
+    const home = (spared: City['spared']) => cityOrders(estate(), leaders, city({ fed: 1, spared })).flatMap((o) => o.edits.map((x) => x.index));
+    const free = home(() => false);
+    const off = new Set(free);
+    const other = home((g) => off.has(g));
+    expect(free.length).toBeGreaterThan(0);
+    expect(other.length).toBeGreaterThan(0);
+    expect(other.filter((i) => off.has(i))).toEqual([]);
+    const marks = (spared: City['spared']) => cityOrders(estate(), leaders, city({ fed: 1, spared })).flatMap((o) => (o.marks ?? []).map(([g]) => g));
+    const first = new Set(marks(() => false));
+    expect(first.size).toBeGreaterThan(0);
+    expect(marks((g) => first.has(g)).filter((g) => first.has(g))).toEqual([]);
     expect(decodePlansOf({ [`a${CITY_PLACE}`]: 'd.98-42' }).size).toBe(0);
+  });
+
+  it('has a workplace more put up for those without work', () => {
+    const zones = town(...KITCHEN, ['sawmill', -6, -4]);
+    const more = (jobless: number, crew = FULL_CREW) => kinds(cityOrders(estate({ zones, ovens: OVENS, people: 60, fishers: () => crew }), leaders, city({ fed: 2, people: 60, room: 60, jobless })));
+    expect(more(30)).toContain('sawmill');
+    expect(more(0)).not.toContain('sawmill');
+    // One more of a kind only where those there are have work every day.
+    expect(more(30, 0)).not.toContain('sawmill');
   });
 
   it('gets one more warehouse, with a number of its own, when the first is full', () => {
@@ -193,10 +211,26 @@ describe('a watched city', () => {
     expect(run({ jobs: {} })).toEqual([]);
     expect(run({ city: null })).toEqual([]);
   });
-  it('is still seen to in a famine, whatever the player took off the map', () => {
-    const spared = sparedFrom(dayAt(hall.col, T0));
-    const plans = { plans: new Map(), spared, made: null };
-    expect(run({ plans }, true).length).toBeGreaterThan(0);
-    expect(run({ plans })).toEqual([]);
+  it('is built on after the player took something off the map', () => {
+    const day = dayAt(hall.col, T0);
+    const all = Array.from({ length: ZONE_CELLS }, (_, i) => i);
+    expect(run({ plans: { plans: new Map(), spared: spareMore(null, [5, 6], day), made: null } }).slice(0, 2)).toEqual(['farm', 'bakery']);
+    expect(run({ plans: { plans: new Map(), spared: new Map(all.map((i) => [i, sparedFrom(day)])), made: null } }).filter((what) => what !== 'gather' && what !== 'road')).toEqual([]);
+  });
+});
+
+describe('places the player took something off', () => {
+  it('are kept in the form the server takes, until the end of the next day', () => {
+    const cells = spareMore(spareMore(null, [1, 2, 10_123], 7), Array.from({ length: 60 }, (_, k) => 200 + k), 8);
+    const texts = encodeSpared(cells);
+    for (const text of texts.values()) if (text) expect(text.length <= 200 && /^[dw]([.][0-9]{1,2}-[0-9]{1,4})*$/.test(text)).toBe(true);
+    const stored = Object.fromEntries([...texts].flatMap(([place, text]) => (text ? [[`a${place}`, text]] : [])));
+    expect(new Map([...decodeSpared(stored)].sort((a, b) => a[0] - b[0]))).toEqual(new Map([...cells].sort((a, b) => a[0] - b[0])));
+    expect(decodePlansOf(stored).size).toBe(0);
+    expect([cellSpared(cells, 10_123, 7), cellSpared(cells, 10_123, 8), cellSpared(cells, 10_123, 9), cellSpared(cells, 3, 8)]).toEqual([true, true, false, false]);
+    // Those of days gone by are forgotten.
+    expect([...spareMore(cells, [3], 10).keys()]).toEqual([3]);
+    // Never more than there is room for.
+    expect([...encodeSpared(spareMore(null, Array.from({ length: 1000 }, (_, k) => k), 7)).values()].every((text) => text !== null)).toBe(true);
   });
 });

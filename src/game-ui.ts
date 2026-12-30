@@ -48,7 +48,8 @@ import { type Ask, type Asker, type Good, isGlut, signOf, SPARE, type Trouble } 
 import type { CityOrder } from './mayor';
 import type { Order } from './orders';
 import { BUILD_HOMES, BUILD_RAZE, BUILD_ROADS, BUILD_WORKS, CARRY_FOOD, CARRY_GOODS, CARRY_TRADE, type FirstJob, WORK_FOOD, WORK_STONE, WORK_WOOD } from './priorities';
-import { ALONE, chainOf, leaderSets, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf, sparedFrom, sparedOn } from './plans';
+import { ALONE, chainOf, leaderSets, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf, sparedFrom } from './plans';
+import { cellSpared, changedCells } from './spare';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, GIFT_SHOWN, CREW_MOST, isGift, owing, sellerStep, settled, type TownDeal, TRADE_WAY, tradeWay, tripsFor } from './trade';
 import { runOfflineAsync } from './offline-runner';
 import { paintAnimal } from './animal-art';
@@ -3091,7 +3092,7 @@ export class GameUi {
     const store = this.zoneMode === STORE_MODE;
     const before = this.game.zonesOf(hall);
     let after = this.zonesAfterDrag(hall, drag);
-    if (drag.erase && !sameZones(before, after)) this.spareCity(hall);
+    if (drag.erase) this.spareCity(hall, changedCells(before, after));
     this.view.refresh();
     // Homes are not wiped away with their zone: builders pull them down. Marking the zone again over a home marked so keeps it.
     if (this.zoneMode === RESIDENTIAL) {
@@ -3179,7 +3180,7 @@ export class GameUi {
       this.toast('Видобуток поки не зберігається: сервер гри ще не оновлено.', true);
       return;
     }
-    if (drag.erase) this.spareCity(hall);
+    if (drag.erase) this.spareCity(hall, changedCells(before, after));
     this.game.saveGather(hall, after).then(
       () => {
         if (!drag.erase) this.needGatherers(hall);
@@ -3261,7 +3262,7 @@ export class GameUi {
     }
     const zonesChanged = !sameZones(before, grid);
     const waysChanged = edit.changed.length > 0;
-    if (drag.erase && (zonesChanged || unbuild)) this.spareCity(hall);
+    if (drag.erase) this.spareCity(hall, [...changedCells(before, grid), ...(unbuild ? changedCells(this.game.gatherOf(hall), unbuild.marks) : [])]);
     const beyond = edit.added;
     if (unbuild && !zonesChanged && !waysChanged) return;
     if (!zonesChanged && !waysChanged) {
@@ -4347,9 +4348,9 @@ export class GameUi {
       );
   }
 
-  /** The player took something off the map: the steward leaves the map alone for a while (see mayor.ts). */
-  private spareCity(hall: Hall): void {
-    this.game.spareCity(hall).catch((error) => console.error(error));
+  /** The player took something off the map: the steward leaves these cells alone for a while (see spare.ts). */
+  private spareCity(hall: Hall, cells: readonly number[]): void {
+    this.game.spareCity(hall, cells).catch((error) => console.error(error));
   }
 
   /** Tells the player what the bosses or the steward just had marked for the builders (see orders.ts). */
@@ -6646,7 +6647,7 @@ export class GameUi {
 
   /** The player has one of their buildings pulled down: its builders do it. */
   private raze(hall: Hall, b: Building): void {
-    this.spareCity(hall);
+    this.spareCity(hall, b.cells);
     this.markRaze(hall, b.cells, true, () => {
       this.closePlace();
       if (!this.nobodyDoes(hall, BUILDING)) this.toast('Будівельники знесуть будівлю. Передумали? Відкрийте її й натисніть «Не зносити».', false, 5000);
@@ -6671,7 +6672,7 @@ export class GameUi {
     const after = grid.map((kind, i) => (kind === WAREHOUSE && ids[i] === id ? 0 : kind));
     const { ids: left, gone } = this.storeIdsAfter(hall, after);
     this.closePlace();
-    this.spareCity(hall);
+    this.spareCity(hall, changedCells(grid, after));
     this.game.saveZones(hall, after, left, gone).then(
       () => this.toast('Склад прибрано. Речі, що були на ньому, лежать на землі.', false, 4200),
       (error) => {
@@ -6907,7 +6908,7 @@ export class GameUi {
     } else if (act === 'cancel') {
       this.closePlace();
       this.game.saveZones(hall, withoutFarm(grid, b.anchor)).catch(failed);
-      this.spareCity(hall);
+      this.spareCity(hall, b.cells);
     } else if (act === 'slot-led') {
       this.toast('Людей розставляє керівник міста.\nЩоб ставити їх самому, зніміть керівника в ратуші.', false, 5000);
     } else if (act === 'slot-more' || act === 'slot-less') {
@@ -7066,7 +7067,7 @@ export class GameUi {
     }
     const grid = (this.game.gatherOf(hall) ?? new Uint8Array(REACH_CELLS)).slice();
     grid[i] = kind;
-    if (act === 'stop') this.spareCity(hall);
+    if (act === 'stop') this.spareCity(hall, [i]);
     this.game.saveGather(hall, grid).then(
       () => {
         this.showPlace();
@@ -7797,9 +7798,10 @@ export class GameUi {
     this.hallStewardToggle.setAttribute('aria-pressed', String(appointed));
     put(this.hallStewardToggle, appointed ? CROWN_ICON : SLOT_PLUS);
     this.hallStewardToggle.setAttribute('aria-label', !mine ? 'Керівник' : appointed ? 'Керівник у ратуші, натисніть, щоб зняти' : 'Керівника немає, натисніть, щоб поставити');
-    // Why they mark nothing, after the player took something off the map.
+    // Where they put up nothing, after the player took something off the map.
     const spared = mine && appointed ? this.game.plansOf(hall)?.spared : undefined;
-    byId('hall-steward-note').hidden = !sparedOn(spared === undefined ? undefined : { week: false, max: new Map(), spared }, dayAt(hall.col, this.game.now() / 1000));
+    const today = dayAt(hall.col, this.game.now() / 1000);
+    byId('hall-steward-note').hidden = ![...(spared?.keys() ?? [])].some((g) => cellSpared(spared, g, today));
     this.hallSteward.hidden = !mine && !appointed;
     this.hallStewardToggle.disabled = !mine || (!appointed && adults < 1);
   }
@@ -8222,7 +8224,7 @@ export class GameUi {
     if (!was) {
       jobs.steward = 1;
       // Whatever was taken off the map before, they may start at once.
-      this.game.spareCity(hall, false).catch((error) => console.error(error));
+      this.game.spareCity(hall, null).catch((error) => console.error(error));
       this.toast('Керівник тепер керує всім містом.\nСпершу дбає, щоб люди жили, мали їжу й дах, потім про їхнє щастя. Сам ставить будівлі, житло, склади й дороги, позначає видобуток і розставляє людей. Що він робить, видно в журналі, на вкладці «Керівники».', false, 7000);
     }
     this.pendingJobs = jobs;

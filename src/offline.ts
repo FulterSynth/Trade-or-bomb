@@ -120,7 +120,8 @@ import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, F
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
 import { BUILD_ROADS, buildTask, CARRY_TRADE, carriedFirst, FIRST_PULL, type First, gathersFirst, shareHands } from './priorities';
 import { DeedBook, PEOPLE_EVERY_AWAY, postedOf } from './deeds';
-import { allowed, copyTally, countMade, dayAt, leftOfPeriod, LIMITED, madeBy, noTally, type Plan, planLeft, productsOf, sparedOn, type Tally } from './plans';
+import { allowed, copyTally, countMade, dayAt, leftOfPeriod, LIMITED, madeBy, noTally, type Plan, planLeft, productsOf, type Tally } from './plans';
+import { cellSpared, type SparedCells } from './spare';
 import {
   allJobCounts,
   ARMY,
@@ -318,7 +319,7 @@ export interface Away {
   /** Whether its bosses and steward may have ovens and beds marked (see orders.ts). */
   orders?: boolean;
   /** What its steward may do about the city itself (see mayor.ts; left out: nothing): what the server keeps, the open water (by cell of the hall's square), and the day the player took something off the map, if they did. */
-  city?: { can: City['can']; water: Uint8Array; spared?: number };
+  city?: { can: City['can']; water: Uint8Array; spared?: SparedCells };
   /** What its trade warehouses are to have of each kind of thing (see trade.ts), and what was agreed with other countries: how it stands, and how long the way there is (cells). */
   trade?: [number, [number, number][]][];
   /** The offers themselves, for the steward. */
@@ -1744,6 +1745,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         ...(burns(b) ? { fuel: bakingOvens(ovensIn(b, ovens)).reduce((n, o) => n + fuelLeft(b, o), 0) } : {}),
         slots: needsOven(b.kind) ? baking * BAKERS_AN_OVEN : MAX_SLOTS,
         chores,
+        beds: b.kind === 'farm' ? farmFields.get(b.anchor)?.length : 0,
         ripe: (kind) => !ripeNow || ripeNow.has(kind),
         tends,
       });
@@ -1765,6 +1767,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       sow,
       shops,
       resting,
+      ample: steward ? ample : 0,
     });
     shopTasks = market.tasks;
     fedFor = market.fed;
@@ -1815,7 +1818,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       for (const { herd } of wildAnimals) left.set(herd.species, (left.get(herd.species) ?? 0) + leftOf(herd, caught, (start + now) * 1000));
       return [...left];
     },
-    paused: sparedOn(away.city!.spared === undefined ? undefined : { week: false, max: new Map(), spared: away.city!.spared }, dayNow(now)),
+    spared: (g) => cellSpared(away.city!.spared, g, dayNow(now)),
+    jobless,
+    children: living - adults,
   });
   /** Has something the steward wants marked in the city. */
   const runCity = (o: CityOrder) => {
@@ -1875,7 +1880,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       plan: (anchor) => quotas.get(anchor),
       day: dayNow(now),
       tasks: shopTasks!,
-      clear: (i) => (!away.flat(i) || rocks(i) || planted(i) || gather?.[i] ? -1 : trees(i)),
+      clear: (i) => (!away.flat(i) || (steward && cellSpared(away.city?.spared, i, dayNow(now))) || rocks(i) || planted(i) || gather?.[i] ? -1 : trees(i)),
       doors: new Set(doorCells(layout, away.door)),
       planned: steward && !!away.city,
     };
@@ -1938,6 +1943,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return marks;
   };
 
+  /** How many there is no work for, and the part of the people the steward has no need of, as they were last shared out. */
+  let jobless = 0;
+  let ample = 0;
+
   /** Shares the people out: as the player did, with those the bosses and the steward take on. */
   const shareJobs = (now: number) => {
     jobsDirty = false;
@@ -1968,6 +1977,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       report.stewardHired = Math.max(report.stewardHired, wantJobs[UNEMPLOYED] - crew.jobs[UNEMPLOYED]);
     }
     wantJobs = crew.jobs;
+    jobless = crew.unplaced;
+    ample = crew.spare / Math.max(1, adults);
     wantStaff = crew.wants;
     inCharge = crew.bosses;
     deeds?.settle(stands(), (anchor) => crew.bosses.has(anchor), start + now);

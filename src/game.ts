@@ -18,7 +18,8 @@ import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSi
 import { type Crew, type Deal, DEALS_MOST, decodeOffers, encodeOffers, GIFT, type Offer, packOffer, readDeal, type SellerStep } from './trade';
 import { decodeFirst, encodeFirst, type First, FIRST_PLACE } from './priorities';
 import { type DeedTexts, deedTexts } from './deeds';
-import { CITY_PLACE, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, LIMITED, type Plan, sparedFrom, type Tally } from './plans';
+import { decodeSpared, encodeSpared, type SparedCells, spareMore } from './spare';
+import { CITY_PLACE, dayAt, decodePlansOf, decodeTally, encodePlanOf, encodeTally, LIMITED, type Plan, type Tally } from './plans';
 import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
@@ -154,7 +155,7 @@ export class Game {
   herdsReady = false;
   private herdsOut = new Map<string, string>();
   /** Each hall's production plans and what its working buildings made (see plans.ts), by `<owner uid>/<hall key>`; and whether the server keeps them (nobody can set any until then). */
-  private readonly plans = new Map<string, { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; deeds: DeedTexts; made: Tally | null; text: string; planText: string; deedText: string }>();
+  private readonly plans = new Map<string, { plans: ReadonlyMap<number, Plan>; first: First; spared?: SparedCells; deeds: DeedTexts; made: Tally | null; text: string; planText: string; deedText: string }>();
   plansReady = false;
   private madeOut = new Map<string, string>();
   /** Whether the server keeps logs of every wood and homes built of them (the rules have features/woods): until then every tree gives an oak log. */
@@ -507,7 +508,7 @@ export class Game {
   }
 
   /** The production plans of a hall and what its working buildings made: undefined where the server keeps none (or has not answered yet). The same object while nothing about them changes. */
-  plansOf(hall: Hall): { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; deeds?: DeedTexts; made: Tally | null } | undefined {
+  plansOf(hall: Hall): { plans: ReadonlyMap<number, Plan>; first: First; spared?: SparedCells; deeds?: DeedTexts; made: Tally | null } | undefined {
     return this.plansReady ? (this.plans.get(`${hall.uid}/${hall.key}`) ?? NO_PLANS) : undefined;
   }
 
@@ -1512,11 +1513,13 @@ export class Game {
     return this.ordersReady && this.storesReady && this.gatherReady;
   }
 
-  /** The player took something off the map of a city its steward runs: they leave the map alone until the day after its end (see mayor.ts); not `on`: they may go on at once. */
-  async spareCity(hall: Hall, on = true): Promise<void> {
+  /** The player took something off `cells` of a city its steward runs: they leave these alone until the day after its end (see spare.ts); null: they may use all of them again at once. */
+  async spareCity(hall: Hall, cells: readonly number[] | null): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.plansReady || (on ? !this.countryOf(hall)?.jobs?.steward : this.plansOf(hall)?.spared === undefined)) return;
-    await set(ref(db, `plans/${user.uid}/${hall.key}/s/a${CITY_PLACE}`), !on ? null : encodePlanOf({ week: false, max: new Map(), spared: sparedFrom(dayAt(hall.col, this.now() / 1000)) }));
+    const old = this.plansOf(hall)?.spared;
+    if (!user || hall.uid !== user.uid || !this.plansReady || (cells ? !cells.length || !this.countryOf(hall)?.jobs?.steward : !old?.size)) return;
+    const texts = encodeSpared(cells ? spareMore(old, cells, dayAt(hall.col, this.now() / 1000)) : new Map());
+    await update(ref(db, `plans/${user.uid}/${hall.key}/s`), Object.fromEntries([[`a${CITY_PLACE}`, null], ...[...texts].map(([place, text]) => [`a${place}`, text])]));
   }
 
   /**
@@ -2609,7 +2612,7 @@ export class Game {
               const made = old && old.text === text ? old.made : decodeTally(text);
               const plans = old && old.planText === planText ? old.plans : decodePlansOf(raw?.s);
               const first = old && old.planText === planText ? old.first : decodeFirst((raw?.s as Record<string, unknown> | undefined)?.[`a${FIRST_PLACE}`]);
-              const spared = old && old.planText === planText ? old.spared : decodePlanOf((raw?.s as Record<string, unknown> | undefined)?.[`a${CITY_PLACE}`])?.spared;
+              const spared = old && old.planText === planText ? old.spared : decodeSpared(raw?.s);
               this.plans.set(id, old && old.made === made && old.plans === plans && old.deedText === deedText ? old : { plans, first, spared, deeds, made, text, planText, deedText });
             }
           }
@@ -2991,7 +2994,7 @@ function readRaid(raw: unknown): Raid | null {
 const NO_HERDS: { plans: ReadonlyMap<number, PenPlan>; parts: PastureParts; state: Herds | null } = { plans: new Map(), parts: new Map(), state: null };
 
 /** A country with nothing planned and nothing made. */
-const NO_PLANS: { plans: ReadonlyMap<number, Plan>; first: First; spared?: number; made: Tally | null } = { plans: new Map(), first: {}, made: null };
+const NO_PLANS: { plans: ReadonlyMap<number, Plan>; first: First; spared?: SparedCells; made: Tally | null } = { plans: new Map(), first: {}, made: null };
 
 /** A country without trade warehouses. */
 const NO_TRADE: ReadonlyMap<number, readonly Offer[]> = new Map();

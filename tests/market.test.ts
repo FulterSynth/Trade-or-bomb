@@ -250,8 +250,8 @@ describe('a boss', () => {
     expect([put(1), put(2), put(1), put(0), put(1), put(3, true)]).toEqual([[], [1], [1], [], [], []]);
     // Whoever is left over goes where there is something to do that nobody is asked for.
     expect(crewOf([9, 0, 0, 0, 1, 0], [post(1, 0, false)], new Map([[1, { ...task(0), busy: true }]]), new Map(), 0, chores).wants.get(1)).toBe(1);
-    expect(choresOf(10, 0, false, 0, 0)).toEqual({ carry: 0, build: 0, gather: 0, heaped: false });
-    expect(choresOf(10, 40, false, 1, 3)).toEqual({ carry: 3, build: 2, gather: 2, heaped: true });
+    expect(choresOf(10, 0, false, 0, 0)).toMatchObject({ carry: 0, build: 0, gather: 0, heaped: false });
+    expect(choresOf(10, 40, false, 1, 3)).toEqual({ carry: 3, build: 2, gather: 2, heaped: true, most: { carry: 10, build: 6, gather: 3 } });
   });
 
   it('is kept in the plan, with how they take the player\'s numbers', () => {
@@ -366,16 +366,18 @@ describe('a building with a boss while watched', () => {
   it('is led by the steward from the town hall where it has none', () => {
     const { town, go, made } = run(undefined, flour(), 0, 0, 1);
     go(60);
-    expect(town.bossAt(ANCHOR)).toMatchObject({ steward: true, seated: false, hired: 1 });
-    // Nobody there is purple but the steward, who stays in the hall.
-    expect(town.view(T0 * 1000 + 60_000).walkers.filter((w) => w.job === BOSS).length).toBe(0);
+    expect(town.bossAt(ANCHOR)).toMatchObject({ steward: true, seated: true });
+    // Whoever has no other work is there too, one of them in charge.
+    expect(town.bossAt(ANCHOR)!.hired).toBeGreaterThan(1);
+    expect(town.view(T0 * 1000 + 60_000).walkers.filter((w) => w.job === BOSS).length).toBe(1);
     go(2400);
     expect(made()).toBeGreaterThanOrEqual(10);
     expect(made()).toBeLessThanOrEqual(16);
     expect(totalOf(town.itemsNow(), FLOUR)).toBeGreaterThan(5);
-    // Enough of it all: nobody is kept there for nothing.
+    // Enough of it all: they stay till the next batch, and bake no more for it.
     go(700);
-    expect(town.bossed[3]).toBeLessThanOrEqual(1);
+    expect(town.bossed[3]).toBeGreaterThan(1);
+    expect(made()).toBeLessThanOrEqual(16);
   }, 60_000);
 
   it('keeps to the number of the player with the steward too', () => {
@@ -577,5 +579,30 @@ describe('a farm with a boss, or led by the steward', () => {
       // More than all that stood on the beds at first.
       expect(report.wheat).toBeGreaterThan(36);
     }
+  });
+});
+
+describe('people the steward has no need of', () => {
+  const posts = [{ anchor: 1, kind: 'bakery' as const, want: 0, boss: false }, { anchor: 2, kind: 'mine' as const, want: 0, boss: false }];
+  const task = (hands: number, crew: number): Task => ({ left: new Map(), total: hands, hands, crew, lacks: 0, unbuilt: false, busy: hands > 0 });
+  const crew = (hands: number, t: number, sites = 0, free = 12, hired: Hired = new Map(), idle: Idle = new Map()) => crewOf([free, 0, 0, 0, 1, 0], posts, new Map([[1, task(hands, 6)], [2, task(0, 6)]]), hired, t, choresOf(free, 0, false, sites, 0), 0, idle);
+  it('fill up the crews of buildings with work, and stay between two batches', () => {
+    const kept = [0, 12, new Map(), new Map()] as const;
+    const now = crew(1, 0, ...kept);
+    expect([now.wants.get(1), now.wants.get(2), now.jobs[0], now.spare, now.unplaced]).toEqual([6, 0, 6, 11, 6]);
+    expect(crew(0, 2 * KEEP_HIRED, ...kept).wants.get(1)).toBe(6);
+    // With nothing to do there for more than a day they go.
+    expect(crew(0, 2 * KEEP_HIRED + 2 * DAY, ...kept).wants.get(1)).toBe(0);
+  });
+  it('help build, more of them than one site takes otherwise', () => {
+    expect(crew(0, 0, 1).jobs[2]).toBe(6);
+  });
+  it('are not taken from those who are needed', () => {
+    const now = crew(5, 0, 0, 5);
+    expect([now.wants.get(1), now.jobs[0], now.spare]).toEqual([5, 0, 0]);
+  });
+  it('are at the bakery from the start, before there is anything to bake', () => {
+    const now = crew(0, 0);
+    expect([now.wants.get(1), now.wants.get(2)]).toEqual([6, 0]);
   });
 });

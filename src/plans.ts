@@ -2,6 +2,7 @@ import { GRID_COLS } from './config';
 import { DAY } from './daytime';
 import { DIGS, FISH, FLOUR, GRAIN, MEAT, WHEAT, WOODS, WORKSHOP_RECIPES } from './items';
 import { isDeedPlace } from './deeds';
+import { isSparedPlace } from './spare';
 import { FIRST_PLACE } from './priorities';
 import type { Building } from './zones';
 
@@ -48,7 +49,7 @@ const ASIDE = 3;
 /** Likewise, what says that leaders are to order nothing for now, with the day that was said. */
 const SPARED_MARK = 98;
 const DAYS_KEPT = 10000;
-/** Where that is kept for the city itself (see mayor.ts): among the plans, under a cell no building can have, as FIRST_PLACE is. */
+/** Where that was once kept for the city itself, among the plans, under a cell no building can have, as FIRST_PLACE is (now it is kept for each cell, see spare.ts). */
 export const CITY_PLACE = 9998;
 /** In what was made, the number that stands for the fuel in an oven, under the oven's cell. */
 const FUEL_MARK = 97;
@@ -171,7 +172,7 @@ export function decodePlansOf(value: unknown): Map<number, Plan> {
   const out = new Map<number, Plan>();
   if (!value || typeof value !== 'object') return out;
   for (const [key, text] of Object.entries(value)) {
-    const plan = /^a\d{1,4}$/.test(key) && key !== `a${FIRST_PLACE}` && key !== `a${CITY_PLACE}` && !isDeedPlace(Number(key.slice(1))) ? decodePlanOf(text) : null;
+    const plan = /^a\d{1,4}$/.test(key) && key !== `a${FIRST_PLACE}` && key !== `a${CITY_PLACE}` && !isDeedPlace(Number(key.slice(1))) && !isSparedPlace(Number(key.slice(1))) ? decodePlanOf(text) : null;
     if (plan) out.set(Number(key.slice(1)), plan);
   }
   return out;
