@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { BUTT, COW, GOAT, HERD_REACH, herdsIn, MUSKOX, newPen, type Pen, type PenPlan, restAt, roomOn, shownFeed, wander } from '../src/animals';
+import { BUTCHER, BUTT, COW, decodeHerds, decodeParts, decodePlans, encodeHerds, encodePart, GOAT, HERD_REACH, herdsIn, LURE, MUSKOX, newPen, partSlot, type Pen, penKey, type PenPlan, SHEEP, restAt, roomOn, shownFeed, wander } from '../src/animals';
 import { feedFrom, founders, HEALTH, healthAt, strike } from '../src/folk';
-import { FLOUR, GRAIN, type Items, LOG, noItems, SEED, setThings, STRAW, totalOf, WHEAT, WORKSHOP_RECIPES } from '../src/items';
+import { FLOUR, GRAIN, type Items, LOG, MEAT, noItems, SEED, setThings, STRAW, totalOf, WHEAT, WORKSHOP_RECIPES } from '../src/items';
 import { catchUp } from '../src/offline';
 import { decodeFloors, decodeOvens, encodeOvens, fitted, floorFits, ovenProblem, readOvens } from '../src/ovens';
-import { applyPasture, clearPasture, feedersOf, graze, markFeeders, markPasture, type PastureGround, pastureOf } from '../src/pasture';
+import { clearPasture, feedersOf, graze, markFeeders, markPasture, type PastureGround, pasturesOf } from '../src/pasture';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { planSites } from '../src/sites';
@@ -29,7 +29,7 @@ function farm(cells: [number, number, number][] = [], w = 3, h = 2): ZoneGrid {
   return zones;
 }
 const farmIn = (zones: ZoneGrid) => layoutOf(zones).buildings.find((b) => b.anchor === ANCHOR)!;
-const pasture = (zones: ZoneGrid, text?: string) => pastureOf(zones, layoutOf(zones), farmIn(zones), null, new Map(text ? [[ANCHOR, text]] : []));
+const pasture = (zones: ZoneGrid, text?: string) => pasturesOf(zones, layoutOf(zones), farmIn(zones), null, new Map(text ? [[ANCHOR, text]] : []))[0];
 const ground = (zones: ZoneGrid, text?: string, doomed: number[] = []): PastureGround => ({ zones, hall: HALL, farm: farmIn(zones), ties: null, kept: new Map(text ? [[ANCHOR, text]] : []), doomed: (i) => doomed.includes(i) });
 
 function lying(...what: [number, number, number, number][]): Items {
@@ -38,7 +38,7 @@ function lying(...what: [number, number, number, number][]): Items {
   return items;
 }
 
-function run(o: { zones: ZoneGrid; text?: string; plan?: PenPlan; pen?: Pen; items?: Items; jobs?: TownData['jobs']; staff?: number }) {
+function run(o: { zones: ZoneGrid; text?: string; plan?: PenPlan; pen?: Pen; items?: Items; jobs?: TownData['jobs']; staff?: number; parts?: Map<number, number>; more?: [number, PenPlan, Pen][] }) {
   const state = { items: o.items ?? noItems(), zones: o.zones, ovens: new Map(o.text ? [[ANCHOR, o.text]] : []), now: T0 };
   const data = (): TownData => ({
     zones: state.zones,
@@ -48,7 +48,7 @@ function run(o: { zones: ZoneGrid; text?: string; plan?: PenPlan; pen?: Pen; ite
     items: state.items,
     mixed: true,
     stores: { ...NO_STORES, ovens: state.ovens } as StoreData,
-    herds: { plans: new Map(o.plan ? [[ANCHOR, o.plan]] : []), state: { pens: new Map(o.pen ? [[ANCHOR, o.pen]] : []), caught: [], orders: [] } },
+    herds: { parts: o.parts, plans: new Map([...(o.plan ? [[ANCHOR, o.plan] as const] : []), ...(o.more ?? []).map(([key, plan]) => [key, plan] as const)]), state: { pens: new Map([...(o.pen ? [[ANCHOR, o.pen] as const] : []), ...(o.more ?? []).map(([key, , pen]) => [key, pen] as const)]), caught: [], orders: [] } },
   });
   const built = (changes: { index: number; to: number }[]) => {
     state.zones = state.zones.slice();
@@ -76,7 +76,7 @@ function run(o: { zones: ZoneGrid; text?: string; plan?: PenPlan; pen?: Pen; ite
 
 describe('where a pasture is', () => {
   it('outside only: has a gate in its fence, and nothing leads into the farm', () => {
-    const p = pasture(farm([[6, 3, PASTURE], [7, 3, PASTURE], [7, 4, FEEDER]]))!;
+    const p = pasture(farm([[6, 3, PASTURE], [7, 3, PASTURE], [7, 4, FEEDER]]));
     expect(p.cells).toHaveLength(3);
     expect(p.gate).not.toBeNull();
     expect(p.cells.every((c) => c.k < 0)).toBe(true);
@@ -84,7 +84,7 @@ describe('where a pasture is', () => {
   });
 
   it('inside only: is gone to by the farm’s own door', () => {
-    const p = pasture(farm(), 'pee0000')!;
+    const p = pasture(farm(), 'pee0000');
     expect(p.cells.map((c) => c.k)).toEqual([0, 1]);
     expect(p.gate).toBeNull();
   });
@@ -122,9 +122,8 @@ describe('marking a pasture', () => {
     expect(edit.n).toBe(4);
   });
 
-  it('begins by the wall, and keeps off doorways', () => {
-    expect(markPasture(ground(farm()), rect(8, 3, 9, 3), FLAT, new Set()).n).toBe(0);
-    expect(applyPasture(farm(), HALL, rect(4, 5), ANCHOR, FLAT, null, null, new Set([at(4, 5)]))).toBeNull();
+  it('keeps off doorways', () => {
+    expect(markPasture(ground(farm()), rect(4, 5), FLAT, new Set([at(4, 5)])).n).toBe(0);
   });
 
   it('leaves room for a thresher and whoever works at it', () => {
@@ -326,7 +325,7 @@ describe('a thresher', () => {
 });
 
 describe('while nobody watches', () => {
-  const away = (zones: ZoneGrid, text: string | undefined, plan: PenPlan | null, pen: Pen | null, items: Items, hours: number, staff = 1) =>
+  const away = (zones: ZoneGrid, text: string | undefined, plan: PenPlan | null, pen: Pen | null, items: Items, hours: number, staff = 1, more: { parts?: Map<number, number>; pens?: [number, PenPlan, Pen, boolean][] } = {}) =>
     catchUp(
       {
         zones,
@@ -342,7 +341,7 @@ describe('while nobody watches', () => {
         mixed: true,
         start: T0 / 1000,
         stores: { ids: new Uint8Array(zones.length), quotas: new Map(), ovens: new Map(text ? [[ANCHOR, text]] : []) },
-        herds: { pens: plan ? [[ANCHOR, plan, pen ?? newPen(plan.species), false]] : [], caught: [], wild: [], land: 0 },
+        herds: { parts: more.parts, pens: [...(plan ? [[ANCHOR, plan, pen ?? newPen(plan.species), false] as [number, PenPlan, Pen, boolean]] : []), ...(more.pens ?? [])], caught: [], wild: [], land: 0 },
       },
       hours * 3600,
     );
@@ -361,5 +360,87 @@ describe('while nobody watches', () => {
     expect(totalOf(fed.items, STRAW)).toBeLessThan(9);
     const bare = away(farm([[6, 3, PASTURE], [7, 3, PASTURE]]), undefined, plan, cows(), lying([STRAW, 9, 1, 5]), 2);
     expect(totalOf(bare.items, STRAW)).toBe(9);
+  });
+
+  it('the animals of each of a farm’s pastures are fed', () => {
+    const [plan, sheep] = [{ species: COW, keep: 2 }, { species: SHEEP, keep: 2 }];
+    const after = away(TWO(), undefined, plan, { ...newPen(COW), adults: 2 }, lying([STRAW, 27, 1, 5]), 2, 1, { parts: PARTS, pens: [[SECOND, sheep, { ...newPen(SHEEP), adults: 2 }, false]] });
+    expect(after.herds!.pens.get(ANCHOR)!.feed).toBeGreaterThan(0);
+    expect(after.herds!.pens.get(SECOND)!.feed).toBeGreaterThan(0);
+    expect(after.herds!.pens.get(SECOND)!.species).toBe(SHEEP);
+  });
+});
+
+/** A farm with a pasture east of it and another north of it, which is its second. */
+const SECOND = penKey(ANCHOR, 1);
+const TWO = () => farm([[7, 3, PASTURE], [8, 3, PASTURE], [8, 4, FEEDER], [3, 1, PASTURE], [4, 1, PASTURE], [5, 1, FEEDER]]);
+const PARTS = new Map([[at(3, 1), 1], [at(4, 1), 1], [at(5, 1), 1]]);
+
+describe('several pastures of a farm', () => {
+  const marks = (zones: ZoneGrid, parts: Map<number, number> = new Map(), text?: string): PastureGround => ({ ...ground(zones, text), parts });
+  const cows = (): Pen => ({ ...newPen(COW), adults: 2 });
+  const sheep = (): Pen => ({ ...newPen(SHEEP), adults: 2 });
+  const both = { zones: TWO(), parts: PARTS, plan: { species: COW, keep: 2 }, pen: cows() };
+
+  it('ground marked apart from what there is is another one, and beside it more of the same', () => {
+    const one = farm([[7, 3, PASTURE], [8, 3, PASTURE]]);
+    const other = markPasture(marks(one), rect(3, 1, 5, 1), FLAT, new Set());
+    expect(other.fresh).toBe(1);
+    expect([...other.parts]).toEqual([3, 4, 5].map((dc) => [at(dc, 1), 1]));
+    const more = markPasture(marks(TWO(), PARTS), rect(4, 0), FLAT, new Set());
+    expect(more.fresh).toBeNull();
+    expect([...more.parts]).toEqual([[at(4, 0), 1]]);
+    // Of the first: nothing to say of it, but where it was of another once.
+    expect(markPasture(marks(TWO(), PARTS), rect(9, 3), FLAT, new Set()).parts.size).toBe(0);
+    expect([...markPasture(marks(one, new Map([[at(9, 3), 1]])), rect(9, 3), FLAT, new Set()).parts]).toEqual([[at(9, 3), null]]);
+    // Touching both, it is of the one the drag began by.
+    expect(new Set(markPasture(marks(TWO(), PARTS), rect(6, 1, 9, 2), FLAT, new Set()).parts.values())).toEqual(new Set([1]));
+  });
+
+  it('is inside the farm too, each of its own', () => {
+    const edit = markPasture(marks(farm([[7, 3, PASTURE]])), rect(3, 3), FLAT, new Set());
+    expect(edit.fresh).toBe(1);
+    expect(edit.floors).toEqual([{ k: 0, feeder: false, state: 'plan' }]);
+    expect([...edit.parts]).toEqual([[at(3, 3), 1]]);
+  });
+
+  it('there are up to eight, each cleared and given feeders by itself', () => {
+    const spots = Array.from({ length: 8 }, (_, n): [number, number, number] => [-8 + 2 * n, -6, PASTURE]);
+    const parts = new Map(spots.map(([dc, dr], n) => [at(dc, dr), n]));
+    const ties = new Map(spots.map(([dc, dr]) => [at(dc, dr), ANCHOR]));
+    expect(markPasture({ ...marks(farm(spots), parts), ties }, rect(-8, -9), FLAT, new Set()).problem).toBe('many');
+    expect(clearPasture(marks(TWO(), PARTS), rect(3, 1)).doom).toEqual([at(3, 1)]);
+    expect(clearPasture(marks(TWO(), PARTS), rect(4, 1)).problem).toBe('split');
+    expect(markFeeders(marks(TWO(), PARTS), rect(3, 1, 4, 1), false).problem).toBe('room');
+  });
+
+  it('each has its gate, its key and its cells', () => {
+    const zones = TWO();
+    const list = pasturesOf(zones, layoutOf(zones), farmIn(zones), null, null, PARTS);
+    expect(list.map((p) => [p.key, p.cells.length, !!p.gate])).toEqual([[ANCHOR, 3, true], [SECOND, 3, true]]);
+  });
+
+  it('is kept in the database as its rules have it', () => {
+    const raw: Record<string, string> = { [`a${ANCHOR}`]: '1-2', [`a${SECOND}`]: '7-4' };
+    for (const [cell, n] of PARTS) raw[`a${partSlot(cell)}`] = encodePart(n)!;
+    raw[`a${partSlot(1088)}`] = encodePart(7)!;
+    // As in database.rules.json, herds/.../s.
+    for (const [key, text] of Object.entries(raw)) expect([key, text].join()).toMatch(/^a[0-9]{1,4},[1-8]-[0-9]{1,2}$/);
+    expect([...decodePlans(raw)]).toEqual([[ANCHOR, { species: COW, keep: 2 }], [SECOND, { species: SHEEP, keep: 4 }]]);
+    expect(decodeParts(raw)).toEqual(new Map([...PARTS, [1088, 7]]));
+    const herds = { pens: new Map([[ANCHOR, cows()], [SECOND, sheep()]]), caught: [], orders: [{ kind: LURE, sx: 9599, sy: 4799, k: 13, pen: penKey(1088, 7), at: T0 }, { kind: BUTCHER, pen: SECOND, x: 4.5, y: 1.5, at: T0 }] };
+    expect(decodeHerds(encodeHerds(herds as never, T0))).toEqual(herds);
+  });
+
+  it('every one is fed by the farm’s workers', () => {
+    const t = run({ ...both, more: [[SECOND, { species: SHEEP, keep: 2 }, sheep()]], items: lying([STRAW, 9, 1, 5]) });
+    expect(t.go(1500, () => t.town.penAt(ANCHOR)!.feed > 0.5 && t.town.penAt(SECOND)!.feed > 0.5)).toBe(true);
+    expect([t.town.penAt(ANCHOR)!.species, t.town.penAt(SECOND)!.species]).toEqual([COW, SHEEP]);
+  });
+
+  it('more than are kept are slaughtered on each, and the meat is carried out', () => {
+    const t = run({ ...both, more: [[SECOND, { species: SHEEP, keep: 2 }, { ...sheep(), adults: 3, feed: 20 }]], pen: { ...cows(), feed: 20 } });
+    expect(t.go(2500, () => totalOf(t.state.items, MEAT) === 4)).toBe(true);
+    expect([t.town.penAt(ANCHOR)!.adults, t.town.penAt(SECOND)!.adults]).toEqual([2, 2]);
   });
 });

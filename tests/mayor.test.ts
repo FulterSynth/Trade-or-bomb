@@ -51,7 +51,7 @@ const OVENS = new Map([[at(5, 4), 'p7000'], [at(-4, 4), 'p7000']]);
 const { trees, rocks, wild, water } = land();
 const estate = (more: Partial<Estate> = {}): Estate => {
   const zones = more.zones ?? town();
-  return { zones, layout: layoutOf(zones), ties: null, ovens: null, doomed: null, crops: noCrops(), people: 4, nights: true, have: [], sow: 0, fishers: () => 0, pen: () => null, eats: () => 0, ...more };
+  return { zones, layout: layoutOf(zones), ties: null, ovens: null, doomed: null, crops: noCrops(), people: 4, nights: true, have: [], sow: 0, fishers: () => 0, pens: () => [], ...more };
 };
 const leaders: Leaders = { led: () => true, plan: () => undefined, day: 0, tasks: new Map(), clear: (i) => (rocks[i] ? -1 : trees[i]), doors: new Set() };
 const city = (more: Partial<City> = {}): City => ({

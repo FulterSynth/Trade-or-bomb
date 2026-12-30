@@ -83,7 +83,7 @@ function town(): ZoneGrid {
 describe('orders', () => {
   const estate = (more: Partial<Estate> = {}): Estate => {
     const zones = more.zones ?? town();
-    return { zones, layout: layoutOf(zones), ties: null, ovens: null, doomed: null, crops: noCrops(), people: 20, nights: true, have: [], sow: 0, fishers: () => 0, pen: () => null, eats: () => 0, ...more };
+    return { zones, layout: layoutOf(zones), ties: null, ovens: null, doomed: null, crops: noCrops(), people: 20, nights: true, have: [], sow: 0, fishers: () => 0, pens: () => [], ...more };
   };
   const leaders = (more: Partial<Leaders> = {}): Leaders => ({ led: () => true, plan: () => undefined, day: DAY0, tasks: new Map([[MILL, task(1, { unbuilt: true })], [BAKERY, task(1, { unbuilt: true })]]), clear: () => 0, doors: new Set(), ...more });
   const ovens = (orders: Order[]) => orders.flatMap((o) => (o.kind === 'oven' ? [o.anchor] : [])).sort();
@@ -160,7 +160,7 @@ describe('what the animals eat', () => {
     const have: number[] = [];
     have[BREAD] = 99;
     return ordersOf(
-      { zones, layout: layoutOf(zones), ties: null, ovens: kept, doomed: null, crops: noCrops(), people: 20, nights: true, have, sow: 0, fishers: () => 0, pen: (b) => (b.anchor === FARM ? cows(adults) : null), eats: (b) => (b.anchor === FARM ? eats(cows(adults), false) * 4 : 0), ...more },
+      { zones, layout: layoutOf(zones), ties: null, ovens: kept, doomed: null, crops: noCrops(), people: 20, nights: true, have, sow: 0, fishers: () => 0, pens: (b) => (b.anchor === FARM ? [{ key: FARM, pen: cows(adults), eats: eats(cows(adults), false) * 4 }] : []), ...more },
       { led: () => true, plan: () => undefined, day: DAY0, tasks: new Map(), clear: () => 0, doors: new Set(), ...l },
     );
   };
@@ -174,7 +174,7 @@ describe('what the animals eat', () => {
     for (const kind of [FEEDER, FEEDER_PLAN]) expect(feeders(orders(grazed(three[0], three[1], [8, -7, kind]), 2))).toEqual([]);
     // Not on the only cell there is, nor before the player picked the animals.
     expect(feeders(orders(grazed(three[0]), 2))).toEqual([]);
-    expect(feeders(orders(grazed(...three), 2, { pen: () => null }))).toEqual([]);
+    expect(feeders(orders(grazed(...three), 2, { pens: () => [] }))).toEqual([]);
   });
 
   it('is another feeder only for a big herd', () => {

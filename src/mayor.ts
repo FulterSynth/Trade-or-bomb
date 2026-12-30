@@ -291,7 +291,7 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
 
   /** Fences ground by a farm for the wild animals there are most of, once there is plenty to eat. */
   function pasture(): boolean {
-    if (!c.can.herds || c.fed < 1 || standing.some((b) => b.kind === 'farm' && (e.pen(b) || markedPasture(grid, e.layout, b, e.ties, e.ovens).length))) return false;
+    if (!c.can.herds || c.fed < 1 || standing.some((b) => b.kind === 'farm' && (e.pens(b).length || markedPasture(grid, e.layout, b, e.ties, e.ovens).length))) return false;
     const [most] = c.wilds().filter(([species, n]) => isMeatAnimal(species) && n >= PAIR).sort((a, b) => b[1] - a[1]);
     if (!most) return false;
     for (const b of built('farm')) {
