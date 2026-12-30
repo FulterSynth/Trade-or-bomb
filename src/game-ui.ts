@@ -48,11 +48,11 @@ import type { CityOrder } from './mayor';
 import type { Order } from './orders';
 import { BUILD_HOMES, BUILD_RAZE, BUILD_ROADS, BUILD_WORKS, CARRY_FOOD, CARRY_GOODS, CARRY_TRADE, type FirstJob, WORK_FOOD, WORK_STONE, WORK_WOOD } from './priorities';
 import { ALONE, chainOf, leaderSets, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf, sparedFrom, sparedOn } from './plans';
-import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, GIFT_SHOWN, isGift, owing, sellerStep, settled, type TownDeal, tradeWay } from './trade';
+import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, GIFT_SHOWN, CREW_MOST, isGift, owing, sellerStep, settled, type TownDeal, TRADE_WAY, tradeWay, tripsFor } from './trade';
 import { runOfflineAsync } from './offline-runner';
 import { paintAnimal } from './animal-art';
-import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, eats, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
-import { amountOf, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
+import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, carryOf, eats, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES } from './animals';
+import { amountOf, amountOn, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
 import { GROW_TREE, logOf } from './grove';
 import { DRAINED, FLOODED, kindsUnder, SURVEY_RADIUS, SURVEY_SECONDS, surveyed, underAt, WATER } from './underground';
 import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
@@ -930,6 +930,10 @@ export const STEAL_EVERY = 15;
 interface OfferDraft extends Offer {
   pick: 'g' | 'w' | null;
 }
+/** Said where a trade warehouse can not be walked to. */
+const NO_WAY = 'Ваші люди сюди не дійдуть: задалеко, або шлях перегороджує вода чи гори.';
+/** A carrier alone, as the map shows them. */
+const WALK_PICTURE = `<svg class="animal-picture" viewBox="0 0 54 36" aria-hidden="true"><circle cx="27" cy="18" r="10" fill="${JOB_COLORS[TRANSPORT]}" stroke="#ffffff" stroke-width="2.5"/></svg>`;
 /** Least time (milliseconds) between looking for the way to a trade warehouse again after something was built. */
 const WAY_AGAIN = 10_000;
 
@@ -1076,7 +1080,7 @@ export class GameUi {
   private storeIdCache = new Map<string, { zones: ZoneGrid | null; stores: StoreData | null; ids: Uint8Array }>();
   /** The home or farm whose window is open: its hall and north-west cell. */
   /** The building whose window is open (by its north-west cell), whether its seed chooser shows (`herd`: that of its animals), and whether a warehouse's split of its room shows; or (`res`) a cell with trees or wild wheat. */
-  private placeShown: { key: string; anchor: number; choose?: boolean; herd?: boolean; split?: boolean; res?: boolean; windows?: boolean; raze?: boolean; build?: boolean; more?: boolean; pick?: number; offer?: OfferDraft; count?: Map<string, number> } | null = null;
+  private placeShown: { key: string; anchor: number; choose?: boolean; herd?: boolean; split?: boolean; res?: boolean; windows?: boolean; raze?: boolean; build?: boolean; more?: boolean; pick?: number; offer?: OfferDraft } | null = null;
   /** The storey of a home looked into with the roofs off (see Scene.floor), until the roofs go back on. */
   private floorPick: { hall: string; anchor: number; floor: number } | null = null;
   /** The place window is left as it is until then (performance.now()): a slider in it is being moved. */
@@ -1431,6 +1435,7 @@ export class GameUi {
     window.setInterval(() => {
       const hall = this.game.myHall;
       if (hall && this.game.status === 'ready') this.townOf(hall);
+      this.wakeSellers();
       if (++ticks % 12 === 0) this.keepTown();
       // People are born, grow up and die by themselves: counted again every second.
       const count = ticks % 4 === 0;
@@ -1438,6 +1443,7 @@ export class GameUi {
         this.showPopulation();
         this.showChains();
         this.showGift();
+        this.showMarketplace();
         if (!this.moodModal.hidden) this.showMood();
       }
       // Towns in ruins fall apart further as time goes by (and their last people's bodies go): drawn again then.
@@ -1475,6 +1481,18 @@ export class GameUi {
       this.openModal(this.chainsModal);
       this.showChains();
     });
+    this.buyOpen.addEventListener('click', () => this.openMarketplace());
+    byId('buy-close').addEventListener('click', () => this.closeModal(this.buyModal));
+    byId('buy-body').addEventListener('click', (event) => {
+      const act = (event.target as Element).closest<HTMLElement>('[data-act]')?.dataset.act;
+      if (!act) return;
+      this.buyAction(act);
+      byId('buy-body').querySelector<HTMLElement>(`[data-act="${act}"]`)?.focus({ preventScroll: true });
+    });
+    byId('buy-body').addEventListener('change', (event) => this.buyTyped(event.target as HTMLInputElement));
+    byId('buy-body').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.target.blur();
+    });
     byId('gift-close').addEventListener('click', () => this.closeModal(this.giftModal));
     byId('gift-body').addEventListener('click', (event) => {
       const act = (event.target as Element).closest<HTMLElement>('[data-act]')?.dataset.act;
@@ -1502,7 +1520,7 @@ export class GameUi {
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
     byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
     this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
-    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.chainsModal, this.giftModal, this.guideModal]) {
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.chainsModal, this.giftModal, this.buyModal, this.guideModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal === this.hallModal) this.closeHall();
@@ -1536,7 +1554,7 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.chainsModal.hidden || !this.giftModal.hidden || !this.guideModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.chainsModal.hidden || !this.giftModal.hidden || !this.buyModal.hidden || !this.guideModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
@@ -2377,10 +2395,10 @@ export class GameUi {
   private dealsFor(hall: Hall): readonly TownDeal[] | null {
     if (!this.game.tradeReady || !this.game.runs(hall)) return null;
     const out: TownDeal[] = [];
-    for (const { id, seller, store, gk, gn, wk, wn, a, p, t } of this.game.boughtBy(hall)) {
+    for (const { id, seller, store, crew, gk, gn, wk, wn, a, p, t } of this.game.boughtBy(hall)) {
       const there = this.game.halls.get(seller) ?? this.game.ruins.get(seller);
       if (!a || !there || settled({ gn, wn, a, p, t })) continue;
-      out.push({ id, gk, gn, wk, wn, a, p, t, way: this.wayToTrade(hall, there, store) });
+      out.push({ id, crew, gk, gn, wk, wn, a, p, t, way: this.wayToTrade(hall, there, store) });
     }
     const old = this.dealData.get(hall.key);
     const same = (x: TownDeal, y: TownDeal | undefined) => !!y && x.id === y.id && x.a === y.a && x.p === y.p && x.t === y.t && x.way === y.way;
@@ -2462,6 +2480,7 @@ export class GameUi {
     else if (!this.logModal.hidden) this.closeModal(this.logModal);
     else if (!this.chainsModal.hidden) this.closeModal(this.chainsModal);
     else if (!this.giftModal.hidden) this.closeModal(this.giftModal);
+    else if (!this.buyModal.hidden) this.closeModal(this.buyModal);
     else if (!this.guideModal.hidden) this.closeGuide();
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
     else if (!this.sheet.hidden && !this.founding) this.closeSheet();
@@ -5579,32 +5598,215 @@ export class GameUi {
     return (
       `<div class="trade-row deal">${this.thingChip(d.wk, (d.a ?? d.n) * d.wn)}<span class="trade-arrow" aria-hidden="true">${ARROW_ICON}</span>${this.thingChip(d.gk, (d.a ?? d.n) * d.gn)}` +
       `${off ? `<span class="trade-buttons"><button type="button" class="button secondary" data-act="deal-off-${d.id}">Скасувати</button></span>` : ''}` +
-      `<small class="trade-note">${who ? `${who}: ` : ''}${text}</small></div>`
+      `<small class="trade-note">${who ? `${who}: ` : ''}${text}${mine && d.crew ? `. Людей: ${d.crew.people}, ${d.crew.beast ? animalNames(d.crew.beast, llamaLook(this.game.myHall?.col ?? 0, this.game.myHall?.row ?? 0)).one : 'пішки'}` : ''}</small></div>`
     );
   }
 
-  /** Another country's trade warehouse: its offers, each to be taken up so many times, and the player's deals there. */
+  /** Another country's trade warehouse: its offers, each to be bought in the window of the market, and the player's deals there. */
   private foreignOffers(hall: Hall, id: number, offers: readonly Offer[], town: Town | null): string[] {
     const me = this.game.myHall;
     const rows: string[] = [];
     if (!offers.length) rows.push('<div class="trade-empty">Тут ще нічого не міняють.</div>');
     const way = me ? this.wayToTrade(me, hall, id) : null;
-    const have = this.haveOf();
     for (const o of offers) {
       const most = dealsLeft(o, town?.goodsIn(id, o.gk) ?? 0);
-      const n = Math.max(1, Math.min(most, this.placeShown?.count?.get(o.id) ?? 1));
       const can = me && way?.stands.length && most > 0;
-      const note = most <= 0 ? 'Товару зараз немає' : can ? `Віддасте ${itemsText(o.wk, n * o.wn)}, отримаєте ${itemsText(o.gk, n * o.gn)}. У вас ${have(o.wk)}.` : '';
       rows.push(
-        `<div class="trade-row${most > 0 ? '' : ' off'}">${this.thingChip(o.wk, o.wn)}<span class="trade-arrow" aria-label="на">${ARROW_ICON}</span>${this.thingChip(o.gk, o.gn)}<b class="trade-left" title="Скільки сділок можна зробити">×${most}</b>` +
-          `${can ? `<span class="trade-buttons">${this.stepper(`buy:${o.id}`, n, most, 'Скільки разів')}<button type="button" class="button primary" data-act="buy-${o.id}">Купити</button></span>` : ''}` +
-          `${note ? `<small class="trade-note${can && have(o.wk) < o.wn ? ' short' : ''}">${note}</small>` : ''}</div>`,
+        `<div class="trade-row${most > 0 ? '' : ' off'}">${this.termsOf(o, most)}` +
+          `${can ? `<span class="trade-buttons"><button type="button" class="button primary" data-act="buy-${o.id}">Купити</button></span>` : ''}` +
+          `${most > 0 ? '' : '<small class="trade-note">Товару зараз немає</small>'}</div>`,
       );
     }
-    if (me && offers.length && !way?.stands.length) rows.push('<div class="trade-empty">Ваші люди сюди не дійдуть: задалеко, або шлях перегороджує вода чи гори.</div>');
-    else if (me && offers.length && !(this.sim.peek(me.key)?.carriers ?? 0)) rows.push('<div class="trade-empty">Купують транспортувальники, а їх у вас немає: дайте людям роботу «Транспортування» в ратуші.</div>');
+    if (me && offers.length && !way?.stands.length) rows.push(`<div class="trade-empty">${NO_WAY}</div>`);
     for (const d of this.game.deals.get(hall.key)?.values() ?? []) if (d.uid === this.game.user?.uid && d.store === id && !isGift(d) && d.a !== 0 && d.n && !settled(d)) rows.push(this.dealRow(d, '', true));
     return rows;
+  }
+
+  /** What is brought for what, and how many times over that can be done now. */
+  private termsOf(o: Offer, most: number): string {
+    return `${this.thingChip(o.wk, o.wn)}<span class="trade-arrow" aria-label="на">${ARROW_ICON}</span>${this.thingChip(o.gk, o.gn)}<b class="trade-left" title="Скільки сділок можна зробити">×${most}</b>`;
+  }
+
+  /**
+   * The market: every offer of every other country in a window on the left,
+   * opened by the button «Купити»: all of them, or those giving the kind
+   * picked; the offer opened (`<hall>/<warehouse>/<its id>`), and how many
+   * times it is taken up, by how many carriers, with which animal (0: on foot).
+   */
+  private readonly buyModal = byId('buy-window');
+  private readonly buyOpen = byId<HTMLButtonElement>('buy-open');
+  private buying = { kind: 0, open: '', n: 1, people: 1, beast: 0 };
+
+  private openMarketplace(open = ''): void {
+    this.setZoneMode(0);
+    this.buying = { kind: 0, open, n: 1, people: 1, beast: 0 };
+    this.openModal(this.buyModal);
+    this.showMarketplace();
+    byId('buy-body').querySelector('.buy-offer.open')?.scrollIntoView({ block: 'center' });
+  }
+
+  /** What is offered in the world now, the nearest first and what can not be had last: goods as the database has them, for most of those countries are not in view. */
+  private offersNow(me: Hall): { key: string; hall: Hall; store: number; offer: Offer; most: number; far: number }[] {
+    const { game } = this;
+    const out: { key: string; hall: Hall; store: number; offer: Offer; most: number; far: number }[] = [];
+    for (const hall of game.halls.values()) {
+      const trade = hall.uid !== me.uid && game.countryOf(hall) ? game.tradeOf(hall) : undefined;
+      if (!trade?.size) continue;
+      const items = game.itemsOf(hall);
+      const stores = storeCells(this.storeIdsOf(hall));
+      for (const [store, offers] of trade) {
+        const cells = stores.get(store);
+        if (!cells) continue;
+        const at = zoneCell(hall, cells[0]);
+        const far = Math.round(Math.hypot(wrapDx(at.col - me.col), at.row - me.row));
+        for (const offer of offers) {
+          const goods = items ? cells.reduce((n, i) => n + amountOn(items, i, offer.gk), 0) : 0;
+          out.push({ key: `${hall.key}/${store}/${offer.id}`, hall, store, offer, most: dealsLeft(offer, goods), far });
+        }
+      }
+    }
+    const can = ({ most, far }: { most: number; far: number }) => Number(most > 0 && far <= TRADE_WAY);
+    return out.sort((a, b) => can(b) - can(a) || a.far - b.far || (a.key < b.key ? -1 : 1));
+  }
+
+  /** What the player can choose for an offer: the most of each, with what is chosen brought within that. */
+  private buyChoice(me: Hall, o: Offer, most: number): { n: number; people: number; peopleMost: number; beast: number; helpers: (species: number) => number } {
+    const { buying } = this;
+    const town = this.sim.peek(me.key);
+    const helpers = (species: number) => town?.helpers(species) ?? 0;
+    if (buying.beast && !helpers(buying.beast)) buying.beast = 0;
+    const { beast } = buying;
+    const n = Math.max(1, Math.min(most, buying.n));
+    const peopleMost = Math.max(1, Math.min(CREW_MOST, town?.carriers ?? 0, beast ? helpers(beast) : CREW_MOST, tripsFor(o, n, carryOf(beast))));
+    return { n, people: Math.min(peopleMost, buying.people), peopleMost, beast, helpers };
+  }
+
+  private showMarketplace(): void {
+    const me = this.game.myHall;
+    this.buyOpen.hidden = !me || !this.game.tradeReady;
+    if (this.buyModal.hidden) return;
+    if (!me || !this.game.tradeReady) {
+      this.closeModal(this.buyModal);
+      return;
+    }
+    const body = byId('buy-body');
+    // Left alone while a number is typed.
+    if (document.activeElement instanceof HTMLInputElement && body.contains(document.activeElement)) return;
+    const { buying } = this;
+    const all = this.offersNow(me);
+    const kinds = new Map<number, number>();
+    for (const { offer, most } of all) if (most > 0) kinds.set(offer.gk, (kinds.get(offer.gk) ?? 0) + 1);
+    const rows = [
+      `<div class="trade-kinds">${KNOWN_ITEMS.map((k) => {
+        const n = kinds.get(k) ?? 0;
+        return `<button type="button" class="trade-pick${k === buying.kind ? ' on' : ''}${n ? '' : ' none'}" data-act="kind-${k}" aria-pressed="${k === buying.kind}" style="--job:${ITEM_LOOKS[k].color}" title="${ITEM_TITLES[k]}" aria-label="${ITEM_TITLES[k]}: ${n}"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[k].icon}</span>${n ? `<b>${n}</b>` : ''}</button>`;
+      }).join('')}</div>`,
+    ];
+    const list = buying.kind ? all.filter(({ offer }) => offer.gk === buying.kind) : all;
+    rows.push(`<strong class="buy-head">${buying.kind ? ITEM_TITLES[buying.kind] : 'Усі пропозиції'}</strong>`);
+    if (!list.length) rows.push(`<div class="trade-empty">${buying.kind ? 'Цього зараз ніхто не продає.' : 'Зараз ніхто нічого не продає.'}</div>`);
+    for (const { key, hall, store, offer, most, far } of list) {
+      const open = key === buying.open;
+      const country = this.game.countryOf(hall)!;
+      rows.push(
+        `<div class="buy-offer${open ? ' open' : ''}${most > 0 ? '' : ' off'}"><button type="button" class="trade-row${most > 0 ? '' : ' off'}" data-act="open-${key}" aria-expanded="${open}">${this.termsOf(offer, most)}` +
+          `<small class="trade-note">${country.name} (${country.nick}) · ${far} кл.${most <= 0 ? ' · товару зараз немає' : far > TRADE_WAY ? ' · задалеко' : ''}</small></button>${open ? this.buyForm(me, hall, store, offer, most, far) : ''}</div>`,
+      );
+    }
+    const mine = [...this.game.boughtBy(me)].filter((d) => !isGift(d) && d.a !== 0 && d.n && !settled(d));
+    if (mine.length) rows.push('<strong class="buy-head">Ваші покупки</strong>');
+    for (const d of mine) {
+      const seller = this.game.halls.get(d.seller);
+      rows.push(this.dealRow(d, (seller && this.game.countryOf(seller)?.name) ?? '', true));
+    }
+    fillHtml(body, rows.join(''));
+  }
+
+  /** The offer opened in the market: how many times, how many people, with which animal, and what comes of it. */
+  private buyForm(me: Hall, hall: Hall, store: number, o: Offer, most: number, far: number): string {
+    const show = '<button type="button" class="button secondary place-action" data-act="show">На мапі</button>';
+    // Too far even as the crow flies: no need to look for the way.
+    const way = far <= TRADE_WAY && this.wayToTrade(me, hall, store).stands.length > 0;
+    if (most <= 0 || !way) return `<div class="buy-form">${way ? '' : `<div class="trade-empty">${NO_WAY}</div>`}<div class="place-actions">${show}</div></div>`;
+    const { n, people, peopleMost, beast, helpers } = this.buyChoice(me, o, most);
+    const look = llamaLook(me.col, me.row);
+    const spare = this.sparing(me)(o.wk);
+    const short = spare < n * o.wn;
+    const line = (title: string, what: string, value: number, top: number) => `<div class="trade-times"><strong>${title}</strong>${this.stepper(what, value, top, title)}</div>`;
+    const beasts = [0, ...SPECIES.filter((s) => s.carry).map((s) => s.id)].map((id) => {
+      const has = id ? helpers(id) : 0;
+      const name = id ? animalNames(id, look).title : 'Пішки';
+      return (
+        `<button type="button" role="radio" class="buy-beast${id === beast ? ' on' : ''}" data-act="beast-${id}" aria-checked="${id === beast}"${id && !has ? ' disabled' : ''} aria-label="${name}${id ? `: є ${has}` : ''}, несе ${carryOf(id)}">` +
+        `${id ? animalPicture(id, look) : WALK_PICTURE}<span>${name}</span><small>несе ${carryOf(id)}${id ? ` · є ${has}` : ''}</small></button>`
+      );
+    });
+    return (
+      `<div class="buy-form">${line('Скільки разів', 'n', n, most)}${line('Скільки людей', 'people', people, peopleMost)}` +
+      `<div class="buy-beasts" role="radiogroup" aria-label="Тварина">${beasts.join('')}</div>` +
+      `<small class="trade-note${short ? ' short' : ''}">Віддасте ${itemsText(o.wk, n * o.wn)}, отримаєте ${itemsText(o.gk, n * o.gn)}. У вас ${spare}. Ходок на людину: ${Math.ceil(tripsFor(o, n, carryOf(beast)) / people)}.</small>` +
+      `${this.sim.peek(me.key)?.carriers ? '' : '<div class="trade-empty">Купують транспортувальники, а їх у вас немає: дайте людям роботу «Транспортування» в ратуші.</div>'}` +
+      `<div class="place-actions"><button type="button" class="button primary place-action" data-act="buy">Купити</button>${show}</div></div>`
+    );
+  }
+
+  private buyAction(act: string): void {
+    const me = this.game.myHall;
+    if (!me) return;
+    const { buying } = this;
+    const [verb] = act.split('-', 1);
+    const arg = act.slice(verb.length + 1);
+    const found = this.offersNow(me).find(({ key }) => key === buying.open);
+    if (verb === 'kind') buying.kind = Number(arg) === buying.kind ? 0 : Number(arg);
+    else if (verb === 'open') Object.assign(buying, { open: arg === buying.open ? '' : arg, n: 1, people: 1, beast: 0 });
+    else if (verb === 'deal') {
+      for (const d of this.game.boughtBy(me)) if (`off-${d.id}` === arg) this.game.callOff(d).then(() => this.showMarketplace(), (error) => this.tradeFailed(error));
+    } else if (found) {
+      const { hall, store, offer, most } = found;
+      const choice = this.buyChoice(me, offer, most);
+      if (verb === 'beast') buying.beast = Number(arg);
+      else if (verb === 'num') {
+        const [what, way] = arg.split('-');
+        if (what === 'n' || what === 'people') buying[what] = choice[what] + (way === 'more' ? 1 : -1);
+      } else if (verb === 'show') {
+        const cell = storeCells(this.storeIdsOf(hall)).get(store)?.[0];
+        this.closeModal(this.buyModal);
+        const at = cell === undefined ? hall : zoneCell(hall, cell);
+        this.view.flyTo(at.col, at.row, HALL_VIEW_ZOOM, 900);
+      } else if (verb === 'buy' && most > 0) {
+        const { n, people, beast } = choice;
+        const short = this.sparing(me)(offer.wk) < offer.wn;
+        buying.open = '';
+        this.game.buy(hall, store, offer, n, { people, beast }).then(
+          () => this.toast(short ? `Домовляємось. Бракує оплати.\nТранспортувальники підуть, щойно у вас буде ${itemsText(offer.wk, offer.wn)}.` : 'Домовляємось.\nТранспортувальники понесуть оплату й заберуть товар.', short, 5000),
+          (error) => this.tradeFailed(error),
+        );
+      }
+    }
+    this.showMarketplace();
+    // All there is to choose in it comes into view.
+    if (verb === 'open') byId('buy-body').querySelector('.buy-offer.open')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** A number typed in the market. */
+  private buyTyped(input: HTMLInputElement): void {
+    const what = input.dataset.num;
+    if (what === 'n' || what === 'people') this.buying[what] = Math.max(1, Math.min(Number(input.dataset.most) || 1, Number.parseInt(input.value, 10) || 1));
+    input.blur();
+    this.showMarketplace();
+  }
+
+  /**
+   * Sellers answer for their goods themselves; with one away and nobody
+   * looking at their country, the buyer's page takes it on until it has.
+   */
+  private wakeSellers(): void {
+    const me = this.game.myHall;
+    if (!me || !this.game.tradeReady || document.hidden) return;
+    for (const d of this.game.boughtBy(me)) {
+      const seller = d.a === null ? this.game.halls.get(d.seller) : undefined;
+      if (seller) this.townOf(seller);
+    }
   }
 
   /** The window for giving things to another country: whose hall, the warehouse picked (0: the nearest), what and how many. */
@@ -5684,7 +5886,7 @@ export class GameUi {
     const kinds = KNOWN_ITEMS.filter((kind) => spare(kind) > 0);
     if (!kinds.includes(gift.kind)) gift.kind = 0;
     const rows: string[] = [];
-    if (!this.wayToTrade(me, hall, this.giftStore(me, hall, gift.store)).stands.length) rows.push('<div class="trade-empty">Ваші люди сюди не дійдуть: задалеко, або шлях перегороджує вода чи гори.</div>');
+    if (!this.wayToTrade(me, hall, this.giftStore(me, hall, gift.store)).stands.length) rows.push(`<div class="trade-empty">${NO_WAY}</div>`);
     else if (!kinds.length) rows.push('<div class="trade-empty">Вам поки нічого дарувати.</div>');
     else {
       if (!(this.sim.peek(me.key)?.carriers ?? 0)) rows.push('<div class="trade-empty">Подарунки носять транспортувальники, а їх у вас немає: дайте людям роботу «Транспортування» в ратуші.</div>');
@@ -5756,21 +5958,11 @@ export class GameUi {
     const offers = this.game.tradeOf(hall)?.get(id) ?? [];
     const save = (list: readonly Offer[] | null) => this.game.setTrade(hall, id, list).then(() => this.showPlace(), (error) => this.tradeFailed(error));
     const [verb, arg = '', way = ''] = act.split('-');
-    if (verb === 'num') this.setTradeNumber(arg, this.tradeNumber(arg) + (way === 'more' ? 1 : -1), Infinity);
+    if (verb === 'num') this.setTradeNumber(arg, this.tradeNumber(arg) + (way === 'more' ? 1 : -1));
     else if (verb === 'buy') {
-      const offer = offers.find((o) => o.id === arg);
-      const most = offer ? dealsLeft(offer, this.sim.peek(hall.key)?.goodsIn(id, offer.gk) ?? 0) : 0;
-      const n = Math.min(most, this.tradeNumber(`buy:${arg}`));
-      if (offer && n > 0)
-        this.game.buy(hall, id, offer, n).then(
-          () => {
-            shown.count?.delete(arg);
-            const short = this.haveOf()(offer.wk) < offer.wn;
-            this.toast(short ? `Домовляємось. Бракує оплати.\nТранспортувальники підуть, щойно у вас буде ${itemsText(offer.wk, offer.wn)}.` : 'Домовляємось.\nТранспортувальники понесуть оплату й заберуть товар.', short, 5000);
-            this.showPlace();
-          },
-          (error) => this.tradeFailed(error),
-        );
+      this.closePlace();
+      this.openMarketplace(`${hall.key}/${id}/${arg}`);
+      return true;
     } else if (verb === 'deal') {
       const deal = this.game.deals.get(hall.key)?.get(act.slice(9));
       if (deal) this.game.callOff(deal).then(() => this.showPlace(), (error) => this.tradeFailed(error));
@@ -5807,27 +5999,22 @@ export class GameUi {
     return true;
   }
 
-  /** The numbers set in a trade warehouse's window: of the offer being put together ('g', 'w', 'left'), or how many times one is to be taken up ('buy:<its id>'). */
+  /** The numbers of the offer being put together in a trade warehouse's window ('g', 'w', 'left'). */
   private tradeNumber(what: string): number {
     const shown = this.placeShown;
-    if (what.startsWith('buy:')) return shown?.count?.get(what.slice(4)) ?? 1;
     const o = shown?.offer;
     return !o ? 1 : what === 'g' ? o.gn : what === 'w' ? o.wn : o.left;
   }
-  private setTradeNumber(what: string, n: number, most: number): void {
+  private setTradeNumber(what: string, n: number): void {
     const shown = this.placeShown;
     if (!shown) return;
-    if (what.startsWith('buy:')) {
-      (shown.count ??= new Map()).set(what.slice(4), Math.max(1, Math.min(most, n)));
-      return;
-    }
     const o = shown.offer;
     if (!o) return;
     if (what === 'left') o.left = Math.max(1, Math.min(DEALS_MOST, n));
     else o[what === 'g' ? 'gn' : 'wn'] = Math.max(1, Math.min(OFFER_MOST, n));
   }
   private tradeTyped(input: HTMLInputElement): void {
-    this.setTradeNumber(input.dataset.num ?? '', Number.parseInt(input.value, 10) || 1, Number(input.dataset.most) || 1);
+    this.setTradeNumber(input.dataset.num ?? '', Number.parseInt(input.value, 10) || 1);
     input.blur();
     this.showPlace();
   }
@@ -6901,6 +7088,7 @@ export class GameUi {
       this.closeModal(this.logModal);
       this.closeModal(this.chainsModal);
       this.closeModal(this.giftModal);
+      this.closeModal(this.buyModal);
       this.closeGuide();
       this.closeHall();
     }
@@ -6960,12 +7148,14 @@ export class GameUi {
     this.showPopulation();
     this.dock.hidden = mine === null;
     this.showChains();
+    this.showMarketplace();
     if (mine === null) {
       this.closeModal(this.buildModal);
       this.closeModal(this.moodModal);
       this.closeModal(this.logModal);
       this.closeModal(this.chainsModal);
       this.closeModal(this.giftModal);
+      this.closeModal(this.buyModal);
       this.setZoneMode(0);
     }
     if (this.hallShown) {

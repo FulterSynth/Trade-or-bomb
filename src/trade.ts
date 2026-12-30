@@ -47,6 +47,25 @@ export interface Offer {
   left: number;
 }
 
+/** Who its buyer sent for a deal: how many carriers, and the kind of animal each goes with (0: on foot). */
+export interface Crew {
+  people: number;
+  beast: number;
+}
+/** The most carriers sent for one deal. */
+export const CREW_MOST = 26;
+
+/**
+ * The offer taken up and who was sent, as the deal keeps them in one: the
+ * offer's id, then a capital letter for how many (A one, B two) and a digit
+ * for the animal. A deal made without choosing has the id alone.
+ */
+export const packOffer = (id: string, crew?: Crew): string => (crew ? `${id}${String.fromCharCode(64 + Math.max(1, Math.min(CREW_MOST, crew.people)))}${crew.beast}` : id);
+export function unpackOffer(text: string): { offer: string; crew?: Crew } {
+  const [, id, people, beast] = /^([0-9a-z]+)([A-Z])(\d)$/.exec(text) ?? [];
+  return id ? { offer: id, crew: { people: people.charCodeAt(0) - 64, beast: Number(beast) } } : { offer: text };
+}
+
 export interface Deal {
   id: string;
   /** The buyer, and their hall; the seller's hall and its trade warehouse (its number), and the offer taken up. */
@@ -55,6 +74,8 @@ export interface Deal {
   seller: string;
   store: number;
   offer: string;
+  /** Who was sent for it; none when that was left to whoever is free. */
+  crew?: Crew;
   gk: number;
   gn: number;
   wk: number;
@@ -103,7 +124,7 @@ export function readDeal(id: string, seller: string, raw: unknown, storeOf: (key
     hall: v.h,
     seller,
     store: storeOf(v.s),
-    offer: v.o,
+    ...unpackOffer(v.o),
     gk: v.gk as number,
     // The database keeps one at the least.
     gn: v.o === GIFT ? 0 : v.gn,
@@ -131,12 +152,27 @@ export const owed = (d: Terms) => Math.max(0, Math.floor(d.p / d.wn) * d.gn - d.
 /** Whether its buyer has nothing more to do for it. */
 export const settled = (d: Terms) => d.a !== null && !owing(d) && !owed(d);
 
+/** How often one carrier who takes `carry` at a time goes there for `n` deals: with payment, and for what that paid for. */
+export function tripsFor(o: Pick<Offer, 'gn' | 'wn'>, n: number, carry: number): number {
+  const d = { gn: o.gn, wn: o.wn, a: n, p: 0, t: 0 };
+  let trips = 0;
+  for (; !settled(d); trips++) {
+    if (!owed(d)) d.p += Math.min(carry, owing(d));
+    d.t += Math.min(carry, owed(d));
+  }
+  return trips;
+}
+
+/** Whether one more may set out for a deal with a crew, `going` of it being on their way or getting ready. */
+export const crewOpen = (d: { crew?: Crew }, going: number) => !!d.crew && going < d.crew.people;
+
 /** How many more deals of an offer can be made with `goods` of what it gives in the warehouse. */
 export const dealsLeft = (o: Offer, goods: number) => Math.min(o.left, Math.floor(goods / o.gn));
 
 /** A deal as its buyer's town has it (see Town): the terms, how it stands, and the way to the warehouse. */
 export interface TownDeal {
   id: string;
+  crew?: Crew;
   gk: number;
   gn: number;
   wk: number;

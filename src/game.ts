@@ -15,7 +15,7 @@ import { decodeFelled, decodeGather, decodeMined, encodeFelled, encodeGather, en
 import { decodeDug, decodeGrove, encodeDug, encodeGrove, type Grove, MAX_CUT, OLD_MAX_CUT, planted, THIRDS } from './grove';
 import { decodeHerds, decodePlans, encodeHerds, encodePlan, type Herds, type PenPlan } from './animals';
 import { decodeFolk, decodeMeals, encodeFolk, encodeMeals, type Folk, foundersSince, type Meals } from './folk';
-import { type Deal, DEALS_MOST, decodeOffers, encodeOffers, GIFT, type Offer, readDeal, type SellerStep } from './trade';
+import { type Crew, type Deal, DEALS_MOST, decodeOffers, encodeOffers, GIFT, type Offer, packOffer, readDeal, type SellerStep } from './trade';
 import { decodeFirst, encodeFirst, type First, FIRST_PLACE } from './priorities';
 import { type DeedTexts, deedTexts } from './deeds';
 import { CITY_PLACE, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, type Plan, sparedFrom, type Tally } from './plans';
@@ -843,13 +843,13 @@ export class Game {
     for (const list of this.deals.values()) for (const d of list.values()) if (d.hall === hall.key && d.uid === hall.uid) yield d;
   }
 
-  /** The player takes up an offer of another country's trade warehouse, `n` times over: its side answers for how many of them there are goods. */
-  async buy(seller: Hall, store: number, offer: Offer, n: number): Promise<void> {
+  /** The player takes up an offer of another country's trade warehouse, `n` times over: its side answers for how many of them there are goods. `crew` is who goes there. */
+  async buy(seller: Hall, store: number, offer: Offer, n: number, crew?: Crew): Promise<void> {
     const user = this.user;
     const mine = this.myHall;
     if (!user || !mine || !this.tradeReady) throw new Error('Trade is not available');
     const { id, gk, gn, wk, wn } = offer;
-    await push(ref(db, `deals/${seller.key}`), { u: user.uid, h: mine.key, s: storeKey(store), o: id, gk, gn, wk, wn, n, at: serverTimestamp() });
+    await push(ref(db, `deals/${seller.key}`), { u: user.uid, h: mine.key, s: storeKey(store), o: packOffer(id, crew), gk, gn, wk, wn, n, at: serverTimestamp() });
   }
 
   /** The player gives another country `n` things of `kind`: their carriers are to bring those to its warehouse `store`. */
