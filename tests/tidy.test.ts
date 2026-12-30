@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest';
+import { noCrops } from '../src/crops';
+import { BAKERY, BOUND, DeedBook, deedsOf, HOME, isDeedPlace, MILL, MOVED, type Standing, STEWARD_DID, STORE } from '../src/deeds';
+import { reachAt, REACH_CELLS, UNBUILD } from '../src/gather';
+import { BREAD, WHEAT } from '../src/items';
+import { type City, type CityOrder, cityOrders } from '../src/mayor';
+import type { Estate, Leaders } from '../src/orders';
+import { decodePlansOf, type Plan } from '../src/plans';
+import { cellIndex } from '../src/routes';
+import { blockOf, isLot, LOTS } from '../src/streets';
+import { footprint, HOME_BIG, HOME_PART, layoutOf, RESIDENTIAL, ROAD, WAREHOUSE, workAnchor, WORK_PART_N, WORK_PART_W, ZONE_CELLS, type FreeWork, type ZoneGrid } from '../src/zones';
+
+// The steward moves what they put up askew to its place in the plan, never what is the player's, and ties workplaces to warehouses.
+
+const at = (dc: number, dr: number) => cellIndex(dc, dr);
+const T0 = 1_800_000_000;
+const four = (dc: number, dr: number) => footprint(at(dc, dr), 2, 2)!;
+const work = (z: ZoneGrid, kind: FreeWork, dc: number, dr: number) => four(dc, dr).forEach((i, k) => (z[i] = !k ? workAnchor(kind, true, 2) : k < 2 ? WORK_PART_W : WORK_PART_N));
+const home = (z: ZoneGrid, dc: number, dr: number) => four(dc, dr).forEach((i, k) => (z[i] = k ? HOME_PART : HOME_BIG));
+
+/** A pier and a bakery in their places, a warehouse beside the bakery, plus whatever `more` puts up. */
+function city(more: (z: ZoneGrid, stores: Uint8Array) => void, own: readonly string[], over: Partial<City> = {}, plans = new Map<number, Plan>()): CityOrder[] {
+  const zones: ZoneGrid = new Uint8Array(ZONE_CELLS);
+  const stores = new Uint8Array(ZONE_CELLS);
+  work(zones, 'port', 14, 1);
+  work(zones, 'farm', 9, -5);
+  work(zones, 'mill', 9, 4);
+  work(zones, 'bakery', 4, 4);
+  for (const i of four(6, 4)) [zones[i], stores[i]] = [WAREHOUSE, 1];
+  more(zones, stores);
+  const have: number[] = [];
+  have[BREAD] = 1000;
+  have[WHEAT] = 1000;
+  const e: Estate = { zones, layout: layoutOf(zones), ties: null, ovens: new Map([[at(4, 4), 'p7000'], [at(9, 4), 'p7000']]), doomed: null, crops: noCrops(), people: 4, nights: true, have, sow: 0, fishers: () => 9, pen: () => null, eats: () => 0 };
+  const l: Leaders = { led: () => true, plan: (a) => plans.get(a), day: 0, tasks: new Map(), clear: () => 0, doors: new Set(), planned: true };
+  return cityOrders(e, l, {
+    fed: 5, hungry: 0, people: 4, room: 4, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => Math.max(...reachAt(g).map(Math.abs)) > 1 && g < REACH_CELLS, water: () => false, trees: () => 0, rocks: () => 0, wild: () => 0,
+    marks: null, stores, stored: 0, held: () => 0, binds: null, owns: (what, i) => own.includes(`${what}/${i}`), looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], paused: false, ...over,
+  });
+}
+/** A city with nothing else to do at the moment has this many homes too many. */
+const moves = (orders: CityOrder[]) => orders.filter((o) => o.what === 'move');
+const busy = { people: 0, room: 100 };
+
+describe('a building askew', () => {
+  const askew = (z: ZoneGrid) => home(z, -5, -6);
+  it('is moved by the steward who put it up: its plot first, then it is pulled down', () => {
+    const [move] = moves(city(askew, [`${HOME}/${at(-5, -6)}`], busy));
+    expect(move.marks).toEqual(four(-5, -6).map((i) => [i, UNBUILD]));
+    expect(move.edits.every((x) => x.from === 0 && x.to === RESIDENTIAL) && isLot(move.edits.map((x) => x.index))).toBe(true);
+  });
+  it('stays where the player put it, or while people go hungry', () => {
+    expect(moves(city(askew, [], busy))).toEqual([]);
+    expect(moves(city(askew, [`${HOME}/${at(-5, -6)}`], { ...busy, hungry: 1 }))).toEqual([]);
+    expect(moves(city(askew, [`${HOME}/${at(-5, -6)}`], { ...busy, fed: 0.9 }))).toEqual([]);
+  });
+  it('stays if it stands in its place, whoever built it', () => {
+    expect(moves(city((z) => home(z, -5, -5), [`${HOME}/${at(-5, -5)}`], busy))).toEqual([]);
+  });
+  it('is a mill or a bakery only once another stands, and not one the player set something for', () => {
+    const own = [`${BAKERY}/${at(-5, 6)}`, `${MILL}/${at(-5, 6)}`];
+    const more = (z: ZoneGrid) => work(z, 'bakery', -5, 5);
+    const mine = [`${BAKERY}/${at(-5, 5)}`, ...own];
+    expect(moves(city(more, mine, busy))[0]?.marks?.map(([i]) => i)).toEqual(four(-5, 5));
+    expect(moves(city(more, mine, busy, new Map([[at(-5, 5), { week: false, max: new Map([[BREAD, 5]]) }]])))).toEqual([]);
+  });
+  it('is not pulled down while there is no lot for the next one, which would stand askew again', () => {
+    const own = [`${BAKERY}/${at(-5, 5)}`];
+    const full = (z: ZoneGrid) => {
+      work(z, 'bakery', -5, 5);
+      for (const l of LOTS) for (const i of l.cells) if (!z[i]) z[i] = ROAD;
+    };
+    expect(moves(city((z) => work(z, 'bakery', -5, 5), own, busy))).toHaveLength(1);
+    expect(moves(city(full, own, busy))).toEqual([]);
+  });
+  it('is a warehouse only while the rest hold what there is', () => {
+    const more = (z: ZoneGrid, s: Uint8Array) => four(-5, 5).forEach((i) => ([z[i], s[i]] = [WAREHOUSE, 2]));
+    const own = [`${STORE}/${at(-5, 5)}`];
+    expect(moves(city(more, own, busy))[0]?.edits).toEqual(four(-5, 5).map((index) => ({ index, from: WAREHOUSE, to: 0 })));
+    expect(moves(city(more, own, { ...busy, stored: 100 }))).toEqual([]);
+  });
+});
+
+describe('ties to warehouses', () => {
+  const stores = (z: ZoneGrid, s: Uint8Array) => {
+    for (const [id, x, y] of [[2, -12, -12], [3, -12, 11]]) for (const i of four(x, y)) [z[i], s[i]] = [WAREHOUSE, id];
+  };
+  const binds = (orders: CityOrder[]) => orders.flatMap((o) => (o.bind ? [o.bind] : []));
+  const own = [`${STORE}/${at(6, 4)}`];
+  it('go from a bakery to the warehouse in its block, while others are free', () => {
+    expect(blockOf(at(4, 4))).toBe(blockOf(at(6, 4)));
+    expect(binds(city(stores, own))).toEqual([[at(4, 4), 1]]);
+    expect(binds(city(() => {}, own))).toEqual([]);
+    // The player's warehouse is left as it is.
+    expect(binds(city(stores, []))).toEqual([]);
+  });
+  it('are taken off before it is full, but never the player’s', () => {
+    const full = { binds: new Map([[at(4, 4), 1]]), held: () => 1000 };
+    expect(binds(city(stores, [...own, `${BOUND}/${at(4, 4)}`], full))).toEqual([[at(4, 4), 0]]);
+    expect(binds(city(stores, own, full))).toEqual([]);
+  });
+});
+
+describe('what is the steward’s', () => {
+  const stands = (zones: ZoneGrid): Standing => ({ zones, layout: layoutOf(zones), ties: null, ovens: null, storeys: null });
+  const bare: ZoneGrid = new Uint8Array(ZONE_CELLS);
+  const plot = bare.slice();
+  for (const i of four(4, 4)) plot[i] = RESIDENTIAL;
+  const built = bare.slice();
+  home(built, 4, 4);
+  const order: CityOrder = { kind: 'city', what: 'home', edits: four(4, 4).map((index) => ({ index, from: 0, to: RESIDENTIAL })) };
+  const nobody = () => false;
+
+  it('is kept over a reload, and forgotten once it is gone, so that what the player builds there is the player’s', () => {
+    let book = new DeedBook();
+    book.order([order], stands(bare), nobody, T0);
+    book.settle(stands(plot), nobody, T0 + 5);
+    book.settle(stands(built), nobody, T0 + 100);
+    expect(book.owns(HOME, at(4, 4))).toBe(true);
+    for (const [place, text] of book.kept) expect(isDeedPlace(place) && /^[dw]([.][0-9]{1,2}-[0-9]{1,4})*$/.test(text) && text.length <= 200).toBe(true);
+    expect(decodePlansOf(Object.fromEntries([...book.kept].map(([p, t]) => [`a${p}`, t]))).size).toBe(0);
+    book = new DeedBook(book.kept);
+    book.settle(stands(built), nobody, T0 + 200);
+    expect(book.owns(HOME, at(4, 4))).toBe(true);
+    book.settle(stands(bare), nobody, T0 + 210);
+    book.settle(stands(plot), nobody, T0 + 215);
+    expect(book.owns(HOME, at(4, 4))).toBe(false);
+  });
+  it('takes over the workplaces the log told of before, and tells of what is moved', () => {
+    const zones = bare.slice();
+    work(zones, 'mill', 5, 5);
+    const old = new DeedBook(new Map([[9060, 'd.2-3000.0-0.0-0.2-1.0-' + (at(5, 5) + 1)]]));
+    expect(old.owns(MILL, at(5, 5))).toBe(false);
+    old.settle(stands(zones), nobody, T0);
+    expect(old.owns(MILL, at(5, 5))).toBe(true);
+    old.order([{ kind: 'city', what: 'move', edits: [], marks: [[at(5, 5), UNBUILD]] }], stands(zones), nobody, T0);
+    expect(deedsOf(old.kept).find((d) => d.ordered)).toMatchObject({ who: STEWARD_DID, ordered: { what: MOVED, n: 1 } });
+  });
+});

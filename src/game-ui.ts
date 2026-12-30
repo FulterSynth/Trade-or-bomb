@@ -18,7 +18,7 @@ import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, Logistic
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
-import { BAKERY as BUILT_BAKERY, BEDS, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, TO_BUILD, TO_CARRY, TO_GATHER } from './deeds';
+import { BAKERY as BUILT_BAKERY, BEDS, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, MOVED, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, TO_BUILD, TO_CARRY, TO_GATHER } from './deeds';
 import { giftText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
 import { ARMY, BAKE_BREAD, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
@@ -778,6 +778,8 @@ function cityDone(done: Iterable<readonly [CityOrder['what'], number]>): string[
     pasture: (n) => `пасовище${times(n)}`,
     road: (n) => `дорога, ${cells(n)}`,
     gather: (n) => `видобуток, ${cells(n)}`,
+    bind: (n) => `прив'язка до складу${times(n)}`,
+    move: (n) => `перенесення на рівне місце${times(n)}`,
   };
   return (Object.keys(words) as CityOrder['what'][]).flatMap((what) => (sum.has(what) ? [words[what](sum.get(what)!)] : []));
 }
@@ -2178,6 +2180,7 @@ export class GameUi {
         if (works[what]) out.push(`Замовив ${works[what]}`);
         else if (what > STOREY) out.push(`Замовив у домівці ${what - STOREY}-й поверх`);
         else if (what === BUILT_HOME) out.push(`Поставив житлову зону на ${count('домівку', 'домівки', 'домівок')}`);
+        else if (what === MOVED) out.push(`Почав переносити на рівне місце: ${n} ${wordFor(n, 'будівлю', 'будівлі', 'будівель')}`);
         else if (what === ROADS) out.push(`Замовив дорогу: ${n} ${cellsWord(n)}`);
         else if (what === PASTURES) out.push(inside(`поставив зону пасовища, ${n} ${cellsWord(n)}`));
         else if (what === CUT || what === QUARRY || what === PICK) out.push(`Поставив зону видобутку: ${what === CUT ? 'дерева' : what === QUARRY ? 'каміння' : 'дикі рослини'}, ${n} ${cellsWord(n)}`);

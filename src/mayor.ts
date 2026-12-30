@@ -1,7 +1,8 @@
+import { BAKERY, BOUND, HOME, MILL, STORE } from './deeds';
 import { isMeatAnimal, PAIR, type PenPlan } from './animals';
 import { HALL_SIZE, TERRITORY_R2 } from './config';
 import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
-import { type GatherGrid, reachAt, REACH_CELLS } from './gather';
+import { type GatherGrid, reachAt, REACH_CELLS, UNBUILD } from './gather';
 import { amountOf, ANY_STONE, isStone, isWood, LOG, POTATO, SEED, STONE, STORE_STACK, WOOD, WOODS } from './items';
 import { type Looks, materialOfItem } from './looks';
 import { FAMINE, foodLacks } from './market';
@@ -11,7 +12,7 @@ import { markedPasture } from './pasture';
 import { cellAt, cellIndex } from './routes';
 import { type CellChange, costOf, isDoomed } from './sites';
 import { doorCells } from './stock';
-import { MAX_STORES } from './stores';
+import { MAX_STORES, outBindsOf } from './stores';
 import { MAX_STOREYS, storeysOf } from './storeys';
 import { blockOf, isLot, isStreet, LOT, lotOf, LOTS, lotsIn } from './streets';
 import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, workAnchor, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -33,7 +34,9 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 // Only a little is under way at a time, so that what comes first is not kept
 // waiting for logs and hands by the rest. They only mark things, as the
 // player would, on open land; the people build them out of what there is.
-// Nothing of the player's is pulled down or given away, and once the player
+// What they put up off the plan, or did before there was one, they move, one
+// thing at a time while all is well: it is pulled down, and goes up again in
+// its place. Nothing of the player's is pulled down or given away, and once the player
 // takes something off the map the steward leaves the map alone for a while
 // (see `paused`), but in a famine.
 //
@@ -48,7 +51,7 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 // its own ground. Worked out alike while it is watched (people.ts) and for
 // the time nobody was there (offline.ts).
 
-export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture';
+export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
 
 /** One thing the steward has marked in the city: cells of its zones that change (all of them, or none), with what else goes with it. */
 export interface CityOrder {
@@ -61,6 +64,8 @@ export interface CityOrder {
   marks?: [cell: number, kind: number][];
   /** The material what is planned here is to be built of. */
   look?: [cell: number, material: number][];
+  /** A working building to be tied to a warehouse (by its number; 0: to none again). */
+  bind?: [anchor: number, store: number];
   /** The number of the warehouse the cells go to. */
   store?: number;
   /** The home to get one more storey. */
@@ -95,6 +100,11 @@ export interface City {
   /** Which warehouse each cell is of, and how many things they hold in all. */
   stores: Uint8Array;
   stored: number;
+  /** How many things lie on a cell. */
+  held: (i: number) => number;
+  binds: ReadonlyMap<number, number> | null | undefined;
+  /** Whether something is the steward's own work (see DeedBook.owns). */
+  owns: (what: number, i: number) => boolean;
   looks: Looks | null | undefined;
   /** Whether the server keeps piers, storeys, and animals. */
   can: { port: boolean; storeys: boolean; herds: boolean };
@@ -104,6 +114,11 @@ export interface City {
   paused: boolean;
 }
 
+/** How full a warehouse a workplace is tied to may be, and how full it is when the steward unties it. */
+const TIE_BELOW = 0.5;
+const UNTIE_FROM = 0.85;
+/** The fewest warehouses tied to nothing that are left for everything else. */
+const FREE_STORES = 2;
 /** Working buildings being put up at a time. */
 const MOST_WORKS = 2;
 /** Homes (of four) marked at a time. */
@@ -266,13 +281,14 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
 
   // Somewhere to keep things.
   const shelves = c.stores.reduce((n, id) => n + (id ? 1 : 0), 0);
-  if (!shelves || c.stored > shelves * STORE_STACK * FULL_STORE) {
-    const at = ground.spot('store');
+  const store = (onLot = false): void => {
+    const at = onLot ? ground.lot('store') : ground.spot('store');
     const used = new Set(c.stores);
     let id = 1;
     while (used.has(id)) id++;
     if (at && id <= MAX_STORES) place({ kind: 'city', what: 'store', store: id, edits: footprint(at.anchor, SIZE, SIZE)!.map((index) => ({ index, from: 0, to: WAREHOUSE })) });
-  }
+  };
+  if (!shelves || c.stored > shelves * STORE_STACK * FULL_STORE) store();
 
   // Logs: a sawmill, once there is something to eat; and one with no work zone gets it.
   const saws = all('sawmill');
@@ -287,6 +303,117 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   if (kitchen && !works && homeless <= 0 && c.fed >= FED) {
     const other = (!piers.length && c.can.port && build('port')) || (!farms.length && build('farm')) || pasture();
     if (!other && (c.people < c.room || !feeds || !homes(1))) road();
+  }
+
+  // What the steward put up askew goes, one thing at a time, while everybody is fed and nothing else is under way.
+  if (kitchen && !works && out.every((o) => o.what === 'road') && !c.hungry && c.fed >= 1 && !grid.includes(RESIDENTIAL) && standing.length === e.layout.buildings.length) tidy();
+  tie();
+
+  /** Whether the player set something for a building themselves. */
+  function touched(b: Building): boolean {
+    const plan = l.plan(b.anchor);
+    return !!plan && (plan.max.size > 0 || !!plan.boss || !!plan.aside) || (outBindsOf(b.anchor, c.binds).length > 0 && !c.owns(BOUND, b.anchor));
+  }
+
+  function tidy(): boolean {
+    const askew = (b: Building, what: number) => !b.planned && b.w === SIZE && b.h === SIZE && !isLot(b.cells) && c.owns(what, b.anchor) && !touched(b);
+    // What else is to go in time is no neighbour to keep away from.
+    const leaving = new Set(standing.filter((b) => askew(b, b.kind === 'home' ? HOME : b.kind === 'mill' ? MILL : b.kind === 'bakery' ? BAKERY : 0)).flatMap((b) => b.cells));
+    /** The lot there is for it once it is gone. */
+    const fits = (kind: FreeWork | 'home' | 'store', cells: readonly number[]): readonly number[] | null => {
+      const after = grid.slice();
+      for (const i of cells) after[i] = 0;
+      const free = new Ground(after, e, l, c, leaving);
+      const at = free.lot(kind) ?? free.lot(kind, true);
+      return at && footprint(at.anchor, SIZE, SIZE);
+    };
+    const pull = (cells: readonly number[]) => out.push({ kind: 'city', what: 'move', edits: [], marks: cells.map((i) => [i, UNBUILD]) });
+
+    // Warehouses, while the rest hold what there is.
+    for (let i = 0; i < ZONE_CELLS; i++) {
+      if (grid[i] !== WAREHOUSE || !c.owns(STORE, i)) continue;
+      const cells = footprint(i, SIZE, SIZE);
+      const id = c.stores[i];
+      if (!cells || !id || isLot(cells) || cells.some((k) => c.stores[k] !== id) || c.stores.filter((s) => s === id).length !== cells.length) continue;
+      if (all('mill').concat(all('bakery'), all('farm'), all('sawmill'), piers).some((b) => outBindsOf(b.anchor, c.binds).includes(id)) || !fits('store', cells)) continue;
+      if (c.stored > (shelves - cells.length) * STORE_STACK * FULL_STORE) {
+        store(true);
+        return true;
+      }
+      place({ kind: 'city', what: 'move', edits: cells.map((index) => ({ index, from: WAREHOUSE, to: 0 })) });
+      return true;
+    }
+    // Mills and bakeries, once another stands in its place and there are ovens enough.
+    if (lacks.ovens <= 0) {
+      for (const [kind, what] of [['mill', MILL], ['bakery', BAKERY]] as const) {
+        // (With no lot for it, the next one would stand askew again.)
+        const b = built(kind).find((x) => askew(x, what) && fits(kind, x.cells));
+        if (!b) continue;
+        if (built(kind).some((x) => isLot(x.cells))) {
+          pull(b.cells);
+          return true;
+        }
+        const at = fits(kind, []);
+        if (at && at.every((i) => grid[i] === 0) && build(kind)) return true;
+      }
+    }
+    // Homes: the plot for the new one is marked at once. Where that is to be on the old one's own ground, only as long as food lets it go up again.
+    const less = foodLacks({ ...larderOf(e), people: Math.max(e.people, (c.room - SIZE * SIZE) * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
+    for (const b of built('home')) {
+      if (!askew(b, HOME) || storeysOf(c.storeys, b.anchor).wanted !== 1) continue;
+      const cells = fits('home', b.cells);
+      if (!cells) continue;
+      const apart = cells.every((i) => grid[i] === 0);
+      if (!apart && (less.beds > 0 || less.ovens > 0)) continue;
+      const look = material();
+      const looks = apart ? cells.filter((i) => look !== (c.looks?.[i] ?? 0)) : [];
+      place({
+        kind: 'city',
+        what: 'move',
+        edits: apart ? cells.map((index) => ({ index, from: 0, to: RESIDENTIAL })) : [],
+        marks: b.cells.map((i) => [i, UNBUILD]),
+        ...(looks.length ? { look: looks.map((i) => [i, look]) } : {}),
+      });
+      return true;
+    }
+    // No lot for any: another storey on a home that stands in its place, instead of one that does not.
+    const up = all('home').map((b) => ({ b, s: storeysOf(c.storeys, b.anchor) }));
+    const old = up.find(({ b, s }) => askew(b, HOME) && s.wanted === 1);
+    const [low] = up.filter(({ b, s }) => isLot(b.cells) && s.wanted < MAX_STOREYS).sort((x, y) => x.s.wanted - y.s.wanted || x.b.anchor - y.b.anchor);
+    if (!old || !low || !c.can.storeys || up.some(({ s }) => s.wanted > s.built)) return false;
+    out.push({ kind: 'city', what: 'move', edits: [], storey: low.b.anchor, marks: old.b.cells.map((i) => [i, UNBUILD]) });
+    return true;
+  }
+
+  /** Ties mills and bakeries to the warehouse in their block, so that what they make goes straight there; and unties them before it is full. */
+  function tie(): void {
+    const use = new Map<number, { held: number; cells: number[] }>();
+    c.stores.forEach((id, i) => {
+      if (!id) return;
+      const u = use.get(id) ?? { held: 0, cells: [] };
+      u.held += c.held(i);
+      u.cells.push(i);
+      use.set(id, u);
+    });
+    const full = (id: number) => use.get(id)!.held / (use.get(id)!.cells.length * STORE_STACK);
+    const tied = new Set(standing.flatMap((b) => outBindsOf(b.anchor, c.binds)));
+    for (const b of [...built('mill'), ...built('bakery')]) {
+      const [id] = outBindsOf(b.anchor, c.binds);
+      if (id) {
+        // (Another warehouse than the one beside it is the player's pick.)
+        if (use.get(id)?.cells.some((i) => blockOf(i) !== blockOf(b.anchor))) continue;
+        if (c.owns(BOUND, b.anchor) && (!use.has(id) || full(id) >= UNTIE_FROM)) {
+          out.push({ kind: 'city', what: 'bind', edits: [], bind: [b.anchor, 0] });
+          return;
+        }
+        continue;
+      }
+      if (!l.led(b.anchor) || touched(b) || !isLot(b.cells)) continue;
+      const near = [...use.keys()].find((s) => use.get(s)!.cells.every((i) => blockOf(i) === blockOf(b.anchor)) && c.owns(STORE, use.get(s)!.cells[0]) && full(s) < TIE_BELOW);
+      if (near === undefined || (!tied.has(near) && use.size - tied.size <= FREE_STORES)) continue;
+      out.push({ kind: 'city', what: 'bind', edits: [], bind: [b.anchor, near] });
+      return;
+    }
   }
 
   /** Fences ground by a farm for the wild animals there are most of, once there is plenty to eat. */
@@ -400,6 +527,8 @@ class Ground {
     private readonly e: Estate,
     l: Leaders,
     private readonly c: City,
+    /** Cells of buildings about to go: their neighbours need no way round them. */
+    private readonly leaving: ReadonlySet<number> = new Set(),
   ) {
     this.clear = Int8Array.from({ length: ZONE_CELLS }, (_, i) => (c.reach(i) && inside(i) ? l.clear(i) : -1));
     this.read();
@@ -438,9 +567,9 @@ class Ground {
       }
     };
     for (const b of layout.buildings) {
-      const onLot = isLot(b.cells);
+      const onLot = isLot(b.cells) || this.leaving.has(b.anchor);
       for (const i of b.cells) round(i, onLot);
-      use(b.cells, b.kind === 'home' ? 'homes' : b.kind === 'farm' ? 'farms' : 'works');
+      if (!this.leaving.has(b.anchor)) use(b.cells, b.kind === 'home' ? 'homes' : b.kind === 'farm' ? 'farms' : 'works');
     }
     const stores = new Map<number, number[]>();
     for (let i = 0; i < ZONE_CELLS; i++) {

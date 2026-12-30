@@ -1,10 +1,12 @@
 import type { Crew } from './market';
+import type { CityOrder } from './mayor';
 import type { Order } from './orders';
 import { isStone, isWood, SEED } from './items';
 import { floorsIn, ovensIn } from './ovens';
+import { outBindsOf } from './stores';
 import { storeysOf } from './storeys';
 import { BUILDING, TRANSPORT, WORKERS } from './work';
-import { type Building, type FieldTies, farmOf, FEEDER, FEEDER_PLAN, FIELD, isField, type Layout, PASTURE, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, type FieldTies, farmOf, FEEDER, FEEDER_PLAN, FIELD, isField, type Layout, PASTURE, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // What the leaders of a city did, for the log's «Керівники»: whom the steward
 // (or a boss) sent where, whom they put in charge of a building, what they
@@ -31,8 +33,11 @@ const ORDERED_AT = 9210;
 const ORDERED_KEPT = 120;
 const GATHER_AT = 9330;
 const GATHER_KEPT = 40;
+/** What of all that stands (or is marked) there the steward put up, by what it is and its first cell: only that do they move again (see mayor.ts). */
+const OWN_AT = 9370;
+const OWN_KEPT = 40;
 /** The cells all of this is kept under. */
-export const isDeedPlace = (place: number): boolean => place >= PEOPLE_AT && place < GATHER_AT + GATHER_KEPT;
+export const isDeedPlace = (place: number): boolean => place >= PEOPLE_AT && place < OWN_AT + OWN_KEPT;
 
 /** Pairs a kept text has room for (200 characters at most). */
 const PAIRS = 24;
@@ -61,8 +66,12 @@ export const SAW_ZONE = 15;
 export const CUT = 16;
 export const QUARRY = 17;
 export const PICK = 18;
+/** A building (or a warehouse) taken off to be put up again in its place in the plan. */
+export const MOVED = 19;
 /** A home's storey: this and which one it is. */
 export const STOREY = 20;
+/** A working building the steward tied to a warehouse, among what is theirs. */
+export const BOUND = 31;
 const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL };
 
 /** Seconds between two entries on where people were sent. */
@@ -157,7 +166,7 @@ export function deedTexts(value: unknown): Map<number, string> {
 export function deedsOf(texts: DeedTexts): Deed[] {
   const out: { place: number; deed: Deed }[] = [];
   for (const [place, text] of texts) {
-    const deed = place < PENDING_AT || place >= ORDERED_AT ? decodeDeed(text) : null;
+    const deed = place < PENDING_AT || (place >= ORDERED_AT && place < OWN_AT) ? decodeDeed(text) : null;
     if (deed) out.push({ place, deed });
   }
   return out.sort((a, b) => b.deed.t - a.deed.t || a.place - b.place).map(({ deed }) => deed);
@@ -170,6 +179,8 @@ export interface Standing {
   ties: FieldTies | null | undefined;
   ovens: ReadonlyMap<number, string> | null | undefined;
   storeys: ReadonlyMap<number, string> | null | undefined;
+  /** Which warehouses working buildings are tied to (see outBindsOf). */
+  binds?: ReadonlyMap<number, number> | null;
 }
 
 /** Whether something ordered on a cell stands by now, and by (or in) which building; 'gone' when there is nothing of it. */
@@ -211,7 +222,7 @@ function ordered(o: Order, s: Standing): { waits: Pair[]; now: { what: number; a
   if (o.kind === 'beds') return o.sow ? none : { waits: o.cells.map((i) => [BEDS, i]), now: null };
   if (o.what === 'store') return { waits: [], now: { what: STORE, at: -1 } };
   if (o.what === 'zone') return { waits: [], now: { what: SAW_ZONE, at: o.ties?.[0]?.[1] ?? -1 } };
-  if (o.what === 'gather') return none;
+  if (o.what === 'gather' || o.what === 'bind' || o.what === 'move') return none;
   if (o.what === 'storey') return { waits: [[STOREY + storeysOf(s.storeys, o.storey!).built + 1, o.storey!]], now: null };
   if (o.what === 'road' || o.what === 'pasture') return { waits: o.edits.map(({ index }) => [o.what === 'road' ? ROADS : PASTURES, index]), now: null };
   return { waits: [[o.what === 'home' ? HOME : WORKS[o.what], o.edits[0].index]], now: null };
@@ -242,10 +253,13 @@ export class DeedBook {
   private pending: Pair[] = [];
   private readonly lost = new Map<string, number>();
   private posted: Posted | null = null;
+  /** What the steward put up, `what/cell`, and whether it was seen there since it was marked. */
+  private readonly own = new Map<string, boolean>();
 
   constructor(texts: DeedTexts = new Map()) {
     this.texts = new Map(texts);
     for (let k = 0; k < PENDING_KEPT; k++) this.pending.push(...read(this.texts.get(PENDING_AT + k) ?? '').filter(([, i]) => i < ZONE_CELLS));
+    for (let k = 0; k < OWN_KEPT; k++) for (const [what, i] of read(this.texts.get(OWN_AT + k) ?? '')) if (what) this.own.set(`${what}/${i}`, false);
     const kept = Array.from({ length: POSTS_KEPT }, (_, k) => read(this.texts.get(POSTS_AT + k) ?? '')).flat();
     if (kept[0]?.[0] === 99) {
       const people = new Map<number, number>();
@@ -261,6 +275,40 @@ export class DeedBook {
   /** All that is kept, as it is now. */
   get kept(): DeedTexts {
     return this.texts;
+  }
+
+  /** Whether something on a cell is the steward's own work: a building by its first cell (HOME, STORE, MILL ...), or a tie (BOUND). */
+  owns(what: number, i: number): boolean {
+    return this.own.has(`${what}/${i}`);
+  }
+
+  private keepOwn(): void {
+    // The first pair says that this is kept at all.
+    this.spread(OWN_AT, OWN_KEPT, [[0, 0], ...[...this.own.keys()].map((key) => key.split('/').map(Number) as Pair)]);
+  }
+
+  /** Forgets what is no longer there, so that what the player puts up on the same ground later is the player's. */
+  private lookOver(s: Standing, t: number): void {
+    let changed = !this.texts.has(OWN_AT);
+    // From before this was kept: the workplaces the log tells of.
+    if (changed) for (const { who, built } of deedsOf(this.texts)) if (who === STEWARD_DID && built && built.what <= SAWMILL && built.at >= 0) this.own.set(`${built.what}/${built.at}`, true);
+    for (const [key, seen] of this.own) {
+      const [what, i] = key.split('/').map(Number);
+      const there = what === STORE ? s.zones[i] === WAREHOUSE : what === BOUND ? outBindsOf(i, s.binds).length > 0 : stateOf(what, i, s) !== 'gone';
+      const lost = `own/${key}`;
+      if (there) {
+        if (!seen) this.own.set(key, true);
+        this.lost.delete(lost);
+        continue;
+      }
+      const since = this.lost.get(lost) ?? t;
+      this.lost.set(lost, since);
+      if (!seen && t - since < LOST_AFTER) continue;
+      this.lost.delete(lost);
+      this.own.delete(key);
+      changed = true;
+    }
+    if (changed) this.keepOwn();
   }
 
   /** What changed since this was last asked, to be stored (null: nothing is kept there any more). */
@@ -316,6 +364,7 @@ export class DeedBook {
   order(orders: readonly Order[], s: Standing, boss: (anchor: number) => boolean, t: number): void {
     for (const o of orders) {
       const { waits, now } = ordered(o, s);
+      if (o.kind === 'city') this.take(o, t);
       if (now) this.add({ t, who: STEWARD_DID, built: { ...now, n: 1 } });
       if (o.kind === 'city' && o.what === 'gather')
         for (const [what, of] of [[CUT, isWood], [QUARRY, isStone], [PICK, (kind: number) => kind === SEED]] as const) {
@@ -332,6 +381,18 @@ export class DeedBook {
     this.keepPending();
   }
 
+  /** Keeps what the steward marks as theirs, and tells of what is moved. */
+  private take(o: CityOrder, t: number): void {
+    if (o.what === 'move') this.add({ t, who: STEWARD_DID, ordered: { what: MOVED, n: 1, at: -1 } });
+    const home = o.what === 'home' || (o.what === 'move' && o.edits[0]?.to === RESIDENTIAL);
+    const what = home ? HOME : o.what === 'store' ? STORE : o.what === 'bind' ? BOUND : WORKS[o.what];
+    if (!what || (!o.bind && !o.edits.length)) return;
+    const key = `${what}/${o.bind ? o.bind[0] : o.edits[0].index}`;
+    if (o.bind && !o.bind[1]) this.own.delete(key);
+    else this.own.set(key, false);
+    this.keepOwn();
+  }
+
   private keepPending(): void {
     this.pending = this.pending.slice(-PENDING_KEPT * PAIRS);
     this.spread(PENDING_AT, PENDING_KEPT, this.pending);
@@ -339,6 +400,7 @@ export class DeedBook {
 
   /** Writes down what of all that was ordered stands by `t`; what is fitted out in a building with a boss is the boss's. */
   settle(s: Standing, boss: (anchor: number) => boolean, t: number): void {
+    this.lookOver(s, t);
     if (!this.pending.length) return;
     const left = this.pending.filter(([what, i]) => {
       const state = stateOf(what, i, s);
