@@ -1548,11 +1548,10 @@ export class GameUi {
     });
     byId('mood-close').addEventListener('click', () => this.closeModal(this.moodModal));
     this.buildJobs();
-    // The player's own people keep working while their country is out of view.
+    // The player's own people keep working while their cities are out of view.
     let ticks = 0;
     window.setInterval(() => {
-      const hall = this.game.myHall;
-      if (hall && this.game.status === 'ready') this.townOf(hall);
+      if (this.game.status === 'ready') for (const hall of this.game.myCities) this.townOf(hall);
       this.wakeSellers();
       if (++ticks % 12 === 0) this.keepTown();
       // People are born, grow up and die by themselves: counted again every second.
@@ -3184,12 +3183,18 @@ export class GameUi {
     return [-r, r].every((dr) => [-r, r].every((dc) => this.land.isDetailed(hall.col + dc, hall.row + dr)));
   }
 
-  /** Full-detail land tiles under the player's own country: its people need its trees and land even while it is out of view. */
+  /** Full-detail land tiles under the player's own cities: their people need their trees and land even while they are out of view. */
   private keepTiles(): number[] {
-    const hall = this.game.myHall;
-    if (!hall) return NO_TILES;
-    const r = WAY_R;
+    const cities = this.game.myCities;
+    if (!cities.length) return NO_TILES;
     const ids = new Set<number>();
+    for (const hall of cities) this.tilesUnder(hall, ids);
+    return [...ids];
+  }
+
+  private tilesUnder(hall: Hall, ids: Set<number>): void {
+    const r = WAY_R;
+    const most = ids.size + 24;
     for (const dr of [-r, r]) {
       for (const dc of [-r, r]) {
         const col = (((hall.col + dc) % GRID_COLS) + GRID_COLS) % GRID_COLS;
@@ -3199,14 +3204,13 @@ export class GameUi {
     }
     // And under road planned far out: its builders clear the trees and boulders there.
     for (const [id, chunk] of this.game.waysOf(hall) ?? []) {
-      if (ids.size >= 24) break;
+      if (ids.size >= most) break;
       if (!chunk.some(isWayPlan)) continue;
       const [c0, r0] = chunkCorner(id);
       for (const row of [r0, Math.min(GRID_ROWS, r0 + WAY_CHUNK) - 1]) {
         for (const col of [c0, c0 + WAY_CHUNK - 1]) ids.add(Math.floor(row / TILE_SIZE) * TILE_COLS + Math.floor(col / TILE_SIZE));
       }
     }
-    return [...ids];
   }
 
   // Zones

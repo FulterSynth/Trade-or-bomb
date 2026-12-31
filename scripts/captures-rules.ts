@@ -5,7 +5,7 @@
 // published; run again it changes nothing more:
 //   npx tsx scripts/captures-rules.ts [file]
 import { readFileSync, writeFileSync } from 'node:fs';
-import { ANNEXED, FREED, PROTEST, RISE_AFTER, SATELLITE } from '../src/capture';
+import { ANNEXED, FREED, PROTEST, RISE_AFTER, RISE_AGAIN, SATELLITE } from '../src/capture';
 import { ADMIN_NICK } from '../src/config';
 import { nickToEmail } from '../src/nick';
 import { RISING } from '../src/war';
@@ -129,7 +129,7 @@ const rises = [
   `${uidOf('$hall')} === auth.uid`,
   "!data.child('up').exists()",
   `${was('at')} + ${RISE_AFTER} <= now`,
-  `(!data.child('l').exists() || ${was('l')} + ${RISE_AFTER} <= now)`,
+  `(!data.child('l').exists() || ${was('l')} + ${RISE_AGAIN} <= now)`,
   `${is('l')} === now`,
   `${root}.child('battles/' + ${is('up')} + '/k').val() === ${RISING}`,
   `${root}.child('battles/' + ${is('up')} + '/h').val() === $hall`,

@@ -272,7 +272,7 @@ export function protestOf(b: Battle | null | undefined, now: number): { from: nu
 
 /** Whether an army sent to a city its people hold is on its way there by `due` or fights them: whether they are free waits for how that ends. */
 export const contested = (battles: Iterable<Battle>, rising: Battle, due: number, now: number): boolean =>
-  [...battles].some((m) => m.kind === MOVE && m.hall === rising.hall && m.back === null && m.at > rising.at && arrives(m) <= due && (!m.met || m.met.taken || now < doneAt(m)));
+  [...battles].some((m) => m.kind === MOVE && m.hall === rising.hall && m.back === null && arrives(m) > doneAt(rising) && arrives(m) <= due && (!m.met || m.met.taken || now < doneAt(m)));
 
 /** How many of each side were killed, and how many ran home wounded. */
 export function losses(b: Battle): { dead: [number, number]; hurt: [number, number] } {

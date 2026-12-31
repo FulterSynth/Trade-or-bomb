@@ -30,8 +30,9 @@ export const ASSIMILATION = 3 * 24 * 3600_000;
 /** Points of happiness it takes at first from those annexed, and from those of a satellite. */
 export const ANNEXED_GRIEF = 40;
 export const SATELLITE_GRIEF = 20;
-/** From when a satellite was taken, or last rose, until its people can rise (milliseconds). */
+/** From when a satellite was taken until its people can rise, and from when they last rose until they can again (milliseconds). */
 export const RISE_AFTER = 24 * 3600_000;
+export const RISE_AGAIN = 3 * 24 * 3600_000;
 /** How long those risen gather before they storm the town hall, and how long they must hold it (milliseconds). */
 export const GATHER = 60_000;
 export const PROTEST = 10 * 60_000;
@@ -75,7 +76,7 @@ export function captureGrief(c: Capture | null | undefined, now: number, own = f
 }
 
 /** When a satellite's people can rise next. */
-export const riseFrom = (c: Capture): number => Math.max(c.at, c.rose ?? 0) + RISE_AFTER;
+export const riseFrom = (c: Capture): number => Math.max(c.at + RISE_AFTER, (c.rose ?? 0) + RISE_AGAIN);
 
 /** Who of a city's people rise: the unhappiest first, as large a share of them as they are unhappy on average. `joy`: from 0 to 100. */
 export function risers<T extends { joy: number }>(people: readonly T[]): T[] {

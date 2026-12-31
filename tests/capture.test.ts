@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type Fighter, fight, groundText, postsRound } from '../src/battle';
-import { ANNEXED, ANNEXED_GRIEF, ASSIMILATION, captureGrief, FREED, GATHER, PROTEST, readCapture, RISE_AFTER, riseFrom, risers, SATELLITE, SATELLITE_GRIEF } from '../src/capture';
+import { ANNEXED, ANNEXED_GRIEF, ASSIMILATION, captureGrief, FREED, GATHER, PROTEST, readCapture, RISE_AFTER, RISE_AGAIN, riseFrom, risers, SATELLITE, SATELLITE_GRIEF } from '../src/capture';
 import { SPEAR, SWORD } from '../src/items';
 import { moodOf } from '../src/mood';
 import { armsHome, arrives, battleText, contested, DEFEND, doneAt, encodeFates, encodeFighters, encodeGuests, figuresOf, guestsAt, guestToll, homeAt, membersOf, MOVE, namesCity, outOf, ownDefenders, phaseOf, protestOf, readBattle, RISING, stays } from '../src/war';
@@ -40,7 +40,7 @@ describe('a city taken', () => {
 
   it('can rise a day after it was taken, and a day after it last did', () => {
     expect(riseFrom(readCapture('B', taken())!)).toBe(T0 + RISE_AFTER);
-    expect(riseFrom(readCapture('B', taken({ l: T0 + 30 * HOUR }))!)).toBe(T0 + 30 * HOUR + RISE_AFTER);
+    expect(riseFrom(readCapture('B', taken({ l: T0 + 30 * HOUR }))!)).toBe(T0 + 30 * HOUR + RISE_AGAIN);
   });
 
   it('rises with the more people the unhappier they are, those first', () => {

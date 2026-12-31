@@ -4625,6 +4625,9 @@ button.plan-period:focus-visible {
 .hall-capture:not([hidden]) {
   display: grid;
   gap: 10px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--ui-chip);
 }
 
 .army-guest {
@@ -4634,6 +4637,11 @@ button.plan-period:focus-visible {
   gap: 10px;
   color: var(--ui-text);
   font-weight: 700;
+}
+
+.hall-capture .button.secondary,
+.army-side .button.secondary {
+  background: var(--ui-bg);
 }
 
 .army-chips {

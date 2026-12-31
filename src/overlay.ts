@@ -116,7 +116,11 @@ export class Overlay {
 
   draw(camera: Camera, markers: Marker[], riot?: Riot): void {
     const { ctx } = this;
-    if (riot) this.drawRiot(camera, riot);
+    if (riot) {
+      ctx.save();
+      this.drawRiot(camera, riot);
+      ctx.restore();
+    }
     if (!markers.length) return;
     // CSS pixels, whatever resolution the map is drawn at.
     const scale = this.canvas.width / camera.width;

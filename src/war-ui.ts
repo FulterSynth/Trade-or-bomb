@@ -113,6 +113,8 @@ const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))}\u00a0х
 /** Tries given to a write that must come through before a country is lived on. */
 const TRIES = 3;
 const RETRY_AFTER = 3000;
+/** How long an army must have had no business where it is before it turns back (milliseconds). */
+const ODD_FOR = 3000;
 /** How long before an army is there it is settled whom it meets (milliseconds). */
 const MEET_BEFORE = 4000;
 
@@ -124,6 +126,7 @@ export class WarRoom {
   /** After a write that failed, the next one waits until then (page milliseconds): a country only just taken on may not be this page's yet for the server. */
   private rests = 0;
   private readonly said = new Set<string>();
+  private readonly odd = new Map<string, number>();
   /** The army being made ready: from which hall, against which one (or, `move`, to stay there), how many go, and the weapons picked for them. */
   private plan: { from: string; key: string; move: boolean; n: number; arms: Arms } | null = null;
   /** Free places round a hall for soldiers staying there, by hall, and the zones they were worked out from. */
@@ -380,7 +383,10 @@ export class WarRoom {
   openMove(hall: Hall): void {
     const others = this.circle(hall).filter((it) => it.key !== hall.key);
     if (!others.length) return;
-    if (this.risingIn(hall, this.host.game.now())) this.prepare(others[0], hall, true);
+    const now = this.host.game.now();
+    const most = others.map((it) => ({ it, n: this.soldiers(it, now).length })).sort((x, y) => y.n - x.n)[0];
+    // Out of it, unless its soldiers are what it lacks.
+    if (this.risingIn(hall, now) || (most.n > 0 && !this.soldiers(hall, now).length)) this.prepare(most.it, hall, true);
     else this.prepare(hall, others[0], true);
   }
 
@@ -782,7 +788,7 @@ export class WarRoom {
       const side = hall && game.sideOf(hall);
       const c = hall && game.captureOf(hall);
       // Peace was made, the other country is no more, or either city has changed hands: they turn back.
-      if (phase === 'out' && !b.met && (b.kind === RISING ? runsHall && c?.rising !== b.id : runsFrom && (!hall || game.sideOf(from!) !== b.uid || (b.kind === MOVE ? side !== b.uid : side !== b.foe || !game.atWar(b.uid, b.foe, now))))) return this.write(b.id, game.callBack(b));
+      if (phase === 'out' && !b.met && this.lasts(b.id, b.kind === RISING ? runsHall && c?.rising !== b.id : runsFrom && (!hall || game.sideOf(from!) !== b.uid || (b.kind === MOVE ? side !== b.uid : side !== b.foe || !game.atWar(b.uid, b.foe, now))))) return this.write(b.id, game.callBack(b));
       const rebels = c?.rising && c.rising !== b.id ? game.battles.get(c.rising) : undefined;
       // Soldiers moved fight only where rebels have the hall as they come.
       const meets = b.kind !== MOVE || (!!rebels && b.left === null && side === b.uid && stays(rebels, arrives(b)));
@@ -800,9 +806,9 @@ export class WarRoom {
         return this.write(b.id, game.meetArmy(b, defenders, sally, ground, fight(b.army, defenders, ground, angle, sally, b.id), guests));
       }
       if (hall && b.back === null && now >= doneAt(b)) {
-        // The town hall is theirs, and the city with it.
-        if (b.kind === ASSAULT && b.met!.taken && !b.holds && !b.home && side === b.foe && side !== b.uid && game.capturesReady) return this.write(b.id, game.capture(b, hall));
-        if (b.kind === MOVE && b.met?.taken && rebels && rebels.at < b.at) {
+        // The town hall is theirs, and the city with it (their own page writes it first).
+        if (b.kind === ASSAULT && (runsFrom || now - doneAt(b) > 6000) && b.met!.taken && !b.holds && !b.home && side === b.foe && side !== b.uid && game.capturesReady) return this.write(b.id, game.capture(b, hall));
+        if (b.kind === MOVE && b.met?.taken && rebels && (b.met.guests.some((g) => g.id === rebels.id) || rebels.at < b.at)) {
           if (runsHall || game.holds(hall)) return this.write(b.id, game.crush(hall, rebels));
           continue;
         }
@@ -816,7 +822,7 @@ export class WarRoom {
         }
       }
       // Nothing keeps them there any more: none are left, or the city is not theirs.
-      if (phase === 'stays' && b.left === null && (!hall || (b.kind === RISING ? c?.rising !== b.id : side !== b.uid || (!!rebels && !!protestOf(rebels, now)) || !membersOf(game.battles.values(), b).length))) return this.write(b.id, game.leaveCity(b));
+      if (phase === 'stays' && b.left === null && this.lasts(b.id, !hall || (b.kind === RISING ? c?.rising !== b.id : side !== b.uid || (!!rebels && !b.met?.guests.some((g) => g.id === rebels.id) && !!protestOf(rebels, now)) || !membersOf(game.battles.values(), b).length))) return this.write(b.id, game.leaveCity(b));
       if (b.met && runsFrom && !b.told && this.tell(b, from!, 'ra')) return;
       if (b.met && runsHall && !b.foeTold && this.tell(b, hall!, 'rd')) return;
       for (const g of b.met?.guests ?? []) {
@@ -836,6 +842,13 @@ export class WarRoom {
     if (Date.now() - this.looked < 10_000) return;
     this.looked = Date.now();
     for (const hall of game.halls.values()) if (game.leads(hall) && stanceOf(game.staffOf(hall)) === ATTACK && this.lead(hall, now)) return;
+  }
+
+  /** Whether something odd about an army has been so for a while: what is written of it and of its city at once is not heard at once. */
+  private lasts(id: string, odd: boolean): boolean {
+    if (!odd) this.odd.delete(id);
+    else if (!this.odd.has(id)) this.odd.set(id, Date.now());
+    return odd && Date.now() - this.odd.get(id)! > ODD_FOR;
   }
 
   /** Whether another battle still needs what is known of this one: which of an army fell as its guests, or whose the guests were. */
