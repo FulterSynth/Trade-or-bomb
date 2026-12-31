@@ -6,8 +6,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { GROUND_CHARS } from '../src/battle';
 import { ADMIN_NICK } from '../src/config';
 import { nickToEmail } from '../src/nick';
-import { WAR, WAR_DELAY } from '../src/relations';
-import { BATTLE_SHOWN, MARCH_LEAST, MARCH_MOST, MOVE, RISING } from '../src/war';
+import { ALLIED, WAR, WAR_DELAY } from '../src/relations';
+import { AID, ATTACK, BATTLE_SHOWN, GENERAL_POST, MARCH_LEAST, MARCH_MOST, MOVE, RISING } from '../src/war';
 
 const admin = `auth != null && auth.token.email === '${nickToEmail(ADMIN_NICK)}'`;
 /** The writer's page runs the country of a hall: its player (unless it was annexed), whoever took it in war (see captures-rules.ts), or whoever holds it while they are away. */
@@ -17,9 +17,9 @@ const created = (uid: string) => `root.child('countries/' + ${uid} + '/created')
 /** The two countries of today are at war, begun by now (the smaller uid first). */
 const warOf = (a: string, b: string) => {
   const at = `root.child('relations/' + ${a} + '/' + ${b} + '/at').val()`;
-  return `root.child('relations/' + ${a} + '/' + ${b} + '/s').val() === ${WAR} && ${at} + ${WAR_DELAY} <= now && ${at} >= ${created(a)} && ${at} >= ${created(b)}`;
+  return `root.child('relations/' + ${a} + '/' + ${b} + '/s').val() === ${WAR} && ${at} + ${WAR_DELAY} <= newData.child('s').val() && ${at} >= ${created(a)} && ${at} >= ${created(b)}`;
 };
-const later = ['c', 'd', 'p', 'g', 'e', 'ra', 'rd', 'rb', 'o', 'rc', 'rg', 'z'];
+const later = ['c', 'd', 'p', 'g', 'e', 'ra', 'rd', 'rb', 'o', 'rc', 'rg', 'rl', 'z'];
 /** Whose word counts for a city: the player who took it in war, or else its own. */
 const side = (hall: string) => `(root.child('captures/' + ${hall} + '/w').exists() ? root.child('captures/' + ${hall} + '/w').val() : root.child('halls/' + ${hall} + '/uid').val())`;
 const k = "newData.child('k')";
@@ -30,6 +30,15 @@ const war = [
 ].join(' && ');
 /** Soldiers go to another city of their side, to stay there. */
 const moves = `${k}.val() === ${MOVE} && ${u} === ${v} && ${f} !== ${h}`;
+/** Soldiers go to a city of an ally, to stay there. */
+const allies = (a: string, b: string) => `root.child('relations/' + ${a} + '/' + ${b} + '/s').val() === ${ALLIED} && root.child('relations/' + ${a} + '/' + ${b} + '/at').val() >= ${created(a)} && root.child('relations/' + ${a} + '/' + ${b} + '/at').val() >= ${created(b)}`;
+const aids = `${k}.val() === ${AID} && ${u} !== ${v} && (${u} < ${v} ? (${allies(u, v)}) : (${allies(v, u)}))`;
+/** A general told to attack goes against a city in the time nobody had the game open too: neither country was lived in since. */
+const quiet = (hall: string) => {
+  const clock = `root.child('clock/' + root.child('halls/' + ${hall} + '/uid').val() + '/' + ${hall})`;
+  return `(!${clock}.exists() || ${clock}.val() <= newData.child('s').val())`;
+};
+const past = `(!${k}.exists() && newData.child('s').isNumber() && newData.child('s').val() < now && newData.child('s').val() + ${BATTLE_SHOWN} > now && root.child('staff/' + root.child('halls/' + ${f} + '/uid').val() + '/' + ${f} + '/a${GENERAL_POST}').val() === ${ATTACK} && ${quiet(f)} && ${quiet(h)})`;
 /** A satellite's people rise in it, as its capture says too. */
 const rises = `${k}.val() === ${RISING} && ${f} === ${h} && ${u} === root.child('halls/' + ${h} + '/uid').val() && ${u} !== ${v} && newData.parent().parent().child('captures/' + ${h} + '/up').val() === $id`;
 
@@ -39,8 +48,8 @@ const setsOut = [
   runs(f),
   `${side(h)} === ${v}`,
   `!root.child('halls/' + ${h} + '/fell').exists()`,
-  "newData.child('s').val() === now",
-  `((${side(f)} === ${u} && ((${war}) || (${moves}))) || (${rises}))`,
+  `(newData.child('s').val() === now || ${past})`,
+  `((${side(f)} === ${u} && ((${war}) || (${moves}) || (${aids}))) || (${rises}))`,
   ...later.map((k) => `!newData.child('${k}').exists()`),
 ].join(' && ');
 /** It goes on, or is forgotten long after. */
@@ -72,7 +81,7 @@ const battles = {
     p: { '.validate': `(newData.val() === 1 || newData.val() === 2) && ${met}` },
     g: { '.validate': `newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{${GROUND_CHARS}}$/) && ${met}` },
     e: { '.validate': `newData.isString() && newData.val().length <= 16000 && newData.val().matches(/^[0-9]{1,6},[01](;[0-9]{1,3},[0-9]{1,6},[0-9]{1,6},-?[0-9]{1,5},-?[0-9]{1,5})*$/) && ${met}` },
-    k: { '.validate': `(newData.val() === ${MOVE} || newData.val() === ${RISING}) && ${same}` },
+    k: { '.validate': `(newData.val() === ${MOVE} || newData.val() === ${RISING} || newData.val() === ${AID}) && ${same}` },
     // Which armies staying there defended it too, and how many of each.
     o: { '.validate': `newData.isString() && newData.val().length <= 2000 && newData.val().matches(/^[A-Za-z0-9_-]+:[0-9]{1,3}(;[A-Za-z0-9_-]+:[0-9]{1,3})*$/) && ${met}` },
     // The city is theirs (see captures-rules.ts), and they stay there; till then.
@@ -82,6 +91,7 @@ const battles = {
     ra: { '.validate': by('f') },
     rd: { '.validate': by('h') },
     rb: { '.validate': by('f') },
+    rl: { '.validate': by('h') },
     $other: { '.validate': false },
   },
 };

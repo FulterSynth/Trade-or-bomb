@@ -8,7 +8,7 @@ import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { bedMade, noBeds, storeyAdded, storeyOff } from './beds';
 import { increment, limitToLast, orderByKey, query, type Unsubscribe, onValue, push, ref, remove, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import type { Course, Fighter } from './battle';
-import { ATTACK, type Battle, DEFEND, encodeFates, encodeFighters, encodeGuests, GENERAL_POST, type Guests, MOVE, readBattle, RISING } from './war';
+import { ATTACK, type Battle, DEFEND, encodeFates, encodeFighters, encodeGuests, GENERAL_POST, type Guests, type MOVE, type AID, readBattle, RISING } from './war';
 import { CHASED, DRIVEN, entryId, type Happening, LOG_KEPT, LOG_SHOWN_MS, type LogEntry, readEntry, STOLEN } from './events';
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
@@ -267,6 +267,8 @@ export class Game {
   private readonly claims = new Map<string, number>();
   /** Satellites this page takes over from their own player's for a moment (see take). */
   private readonly taking = new Set<string>();
+  /** The same as this page first heard it (see watchedUntil). */
+  private watched = 0;
   /** This page was left (closed, or put away on a phone): it runs no country. */
   private left = false;
   /** The last thing shown of each country as stored, once the database has answered (null: nothing). */
@@ -736,6 +738,33 @@ export class Game {
     }
   }
 
+  /** Whether another page runs a country now. */
+  heldByOther(key: string): boolean {
+    const held = this.hosts.get(key);
+    return !!held && !this.ours(held) && held.until > this.now();
+  }
+
+  /** This page needs a country it took on no more. */
+  letGo(key: string): void {
+    const held = this.hosts.get(key);
+    const until = Math.floor(this.now()) + HOST_LEAVE + this.seat;
+    if (!this.user || !this.hostOk || !this.ours(held) || held!.until <= until) return;
+    set(ref(db, `host/${key}`), { uid: this.user.uid, until }).catch((error) => console.warn('Could not leave a country:', error));
+  }
+
+  /** Whether this page was left (see leave). */
+  get away(): boolean {
+    return this.left;
+  }
+
+  /** Until when some other page ran any country, as far as this page knows (server milliseconds; now, while one does). */
+  watchedUntil(): number {
+    const now = this.now();
+    let last = 0;
+    for (const held of this.hosts.values()) if (!this.ours(held)) last = Math.max(last, Math.min(now, held.until));
+    return Math.max(last, this.watched);
+  }
+
   /** This page is closed or put away: the countries it runs are left to whoever looks at them. */
   leave(): void {
     if (this.left) return;
@@ -1054,12 +1083,12 @@ export class Game {
     return this.atWar(this.sideOf(a), this.sideOf(b), now);
   }
 
-  /** An army sets out from a hall this page runs against another, or (`move`) to stay in another city of the same side. `items`: what lies round the hall without the weapons they took, stored in the same write; null when they took none. `way`: how long they are on their way (milliseconds). */
-  async sendArmy(hall: Hall, target: Hall, army: readonly Fighter[], items: Items | null, way: number, move = false): Promise<void> {
+  /** An army sets out from a hall this page runs against another, or (`kind`) to stay in another city of the same side or of an ally. `at`: in the past, for a general of a time nobody was there. `items`: what lies round the hall without the weapons they took, stored in the same write; null when they took none. `way`: how long they are on their way (milliseconds). */
+  async sendArmy(hall: Hall, target: Hall, army: readonly Fighter[], items: Items | null, way: number, kind: typeof MOVE | typeof AID | null = null, at: number | null = null): Promise<void> {
     if (!this.runs(hall) || !this.battlesReady) throw new Error('not running');
     const id = push(ref(db, 'battles')).key;
     const changes: Record<string, unknown> = {
-      [`battles/${id}`]: { u: this.sideOf(hall), f: hall.key, v: this.sideOf(target), h: target.key, s: serverTimestamp(), m: way, a: encodeFighters(army), ...(move ? { k: MOVE } : {}) },
+      [`battles/${id}`]: { u: this.sideOf(hall), f: hall.key, v: this.sideOf(target), h: target.key, s: at === null ? serverTimestamp() : Math.floor(at), m: way, a: encodeFighters(army), ...(kind ? { k: kind } : {}) },
       ...this.itemsWith(hall, items),
     };
     await update(ref(db), changes);
@@ -1092,6 +1121,12 @@ export class Game {
   async armyHome(b: Battle, hall: Hall, items: Items | null): Promise<void> {
     if (!this.runs(hall)) throw new Error('not running');
     await update(ref(db), { [`battles/${b.id}/rb`]: true, ...this.itemsWith(hall, items) });
+  }
+
+  /** The weapons of those killed in a battle lie by the town hall (`items`: with them). */
+  async layLoot(b: Battle, hall: Hall, items: Items): Promise<void> {
+    if (!this.runs(hall)) throw new Error('not running');
+    await update(ref(db), { [`battles/${b.id}/rl`]: true, ...this.itemsWith(hall, items) });
   }
 
   /** An army that stayed in another city leaves it for home. */
@@ -3131,12 +3166,14 @@ export class Game {
       onValue(
         ref(db, 'host'),
         (snapshot) => {
+          const first = !this.heard.host;
           this.hosts.clear();
           const value = (snapshot.val() ?? {}) as Record<string, { uid?: unknown; until?: unknown }>;
           for (const [key, held] of Object.entries(value)) {
             if (held && typeof held.uid === 'string' && typeof held.until === 'number') this.hosts.set(key, { uid: held.uid, until: held.until });
           }
           this.heard.host = true;
+          if (first) this.watched = this.watchedUntil();
           this.emit();
         },
         (error) => {

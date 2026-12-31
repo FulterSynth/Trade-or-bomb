@@ -4,7 +4,7 @@ import { hexToRgb } from './colors';
 import { mustered, musterOf, withArmy } from './army';
 import type { Country, Game } from './game';
 import { copyFolk, encodeMeals, fedFloorOf, feedFrom, GROW_UP, HEALTH, healthAt, hurt, killed, lifeOf, shownHealth } from './folk';
-import { BOW, SPEAR, SWORD, totalOf } from './items';
+import { BOW, SPEAR, SWORD, totalOf, without } from './items';
 import { type Lot, moodOf } from './mood';
 import type { Town } from './people';
 import { warFrom } from './relations';
@@ -13,6 +13,8 @@ import { WEAPONS } from './smithy';
 import { type City, Land } from './march';
 import { type Hall, wrapDx } from './territory';
 import {
+  AID,
+  allyText,
   armsHome,
   arrives,
   ASSAULT,
@@ -34,6 +36,7 @@ import {
   guestsAt,
   guestToll,
   homeAt,
+  lootOf,
   lostOf,
   marchTime,
   roadOf,
@@ -52,6 +55,7 @@ import {
   staysFrom,
   STRONGER,
   tollOf,
+  visits,
 } from './war';
 import { GRID_COLS, GRID_ROWS } from './config';
 import type { ZoneGrid } from './zones';
@@ -99,6 +103,8 @@ export interface WarNews {
   /** Not over yet: it stands on top. */
   now: boolean;
   back: boolean;
+  /** The city of an ally that soldiers can be sent to. */
+  help?: Hall;
 }
 
 export const SWORDS_ICON =
@@ -129,6 +135,13 @@ const NEAR_WAY = 60;
 const ODD_FOR = 3000;
 /** How long before an army is there it is settled whom it meets (milliseconds). */
 const MEET_BEFORE = 4000;
+/** A country nobody runs is taken on this long before something of a battle is due there (milliseconds). */
+const WARD_BEFORE = 9000;
+/** Without this page seeing to the armies for longer than this, there was nobody here (milliseconds). */
+const SLEPT = 90_000;
+/** How often generals looked round in the time nobody was there, and how long this page takes at most to work that out (milliseconds). */
+const PAST_STEP = 10 * 60_000;
+const PAST_TAKES = 25_000;
 
 export class WarRoom {
   private readonly modal = byId('attack-window');
@@ -140,7 +153,7 @@ export class WarRoom {
   private readonly said = new Set<string>();
   private readonly odd = new Map<string, number>();
   /** The army being made ready: from which hall, against which one (or, `move`, to stay there), how many go, and the weapons picked for them. */
-  private plan: { from: string; key: string; move: boolean; n: number; arms: Arms } | null = null;
+  private plan: { from: string; key: string; move: boolean; aid: boolean; n: number; arms: Arms } | null = null;
   /** Free places round a hall for soldiers staying there, by hall, and the zones they were worked out from. */
   /** The ground each army goes over: when it was last looked at, and what stood there. */
   private readonly lands = new Map<string, { seen: number; stands: string; land: Land }>();
@@ -156,6 +169,12 @@ export class WarRoom {
   rebels: FighterDraw[] = [];
   /** When each country's general last looked round (page milliseconds). */
   private looked = 0;
+  /** When this page last saw to the armies (server milliseconds). */
+  private ranAt = 0;
+  /** The time nobody had the game open, while what generals did in it is worked out: from when, and when this page began to; undefined before that is known. */
+  private past: { from: number; began: number } | null | undefined = undefined;
+  /** Countries nobody runs, taken on for what is due of their battles. */
+  private readonly wards = new Set<string>();
 
   constructor(private readonly host: WarHost) {
     byId('attack-close').addEventListener('click', () => host.close(this.modal));
@@ -237,7 +256,7 @@ export class WarRoom {
     const posts = this.postsOf(hall);
     for (const g of guestsAt(game.battles.values(), hall.key, now)) {
       // While rebels have the hall nobody else is there to defend it.
-      if (g.id === b?.id || (rising ? g.id !== rising.id : g.kind === RISING || g.uid !== game.sideOf(hall))) continue;
+      if (g.id === b?.id || (rising ? g.id !== rising.id : g.kind === RISING || !this.friendly(g, hall))) continue;
       const some = this.membersNow(g, now).slice(0, MOST_FIGHTERS - all.length);
       if (!some.length) continue;
       guests.push({ id: g.id, n: some.length });
@@ -247,6 +266,12 @@ export class WarRoom {
       }
     }
     return { all, guests };
+  }
+
+  /** Whether an army is of the side a city is of, or was sent there by an ally of it. */
+  private friendly(b: Battle, hall: Hall): boolean {
+    const side = this.host.game.sideOf(hall);
+    return b.kind === AID ? b.foe === side && this.host.game.allied(b.uid, side) : b.uid === side;
   }
 
   /** Those still with an army staying in a city, as well as they are by now. */
@@ -341,12 +366,21 @@ export class WarRoom {
     const { game } = this.host;
     if (!game.leads(hall)) return false;
     const now = game.now();
+    if (this.past !== null && game.battlesReady && this.warring(hall)) return true;
     for (const b of game.battles.values()) {
       if ((this.failed.get(b.id) ?? 0) >= TRIES || now < arrives(b)) continue;
       if (b.met && b.met.guests.some((g) => !b.guestsTold.has(g.id) && game.battles.get(g.id)?.from === hall.key)) return true;
-      if (b.kind === MOVE && !b.met) continue;
+      if (visits(b) && !b.met) continue;
       if ((b.hall === hall.key && !b.foeTold) || (b.from === hall.key && !b.told)) return true;
     }
+    return false;
+  }
+
+  /** Whether a city is at war where a general attacks by themselves: that comes before its time away. */
+  private warring(hall: Hall): boolean {
+    const { game } = this.host;
+    const attacks = (it: Hall) => stanceOf(game.staffOf(it)) === ATTACK;
+    for (const it of game.halls.values()) if (it.key !== hall.key && (attacks(hall) || attacks(it)) && game.hostile(hall, it)) return true;
     return false;
   }
 
@@ -396,6 +430,7 @@ export class WarRoom {
     const { game } = this.host;
     if (!game.myHall) return [];
     if (game.holds(hall)) return this.canMove(hall) ? [{ label: 'Перекинути військо', icon: MARCH_ICON, run: () => this.openMove(hall) }] : [];
+    if (!game.lordOf(game.user!.uid) && game.allied(game.user!.uid, game.sideOf(hall))) return [{ label: 'Послати на захист', icon: SHIELD_ICON, run: () => this.openAid(hall) }];
     if (this.host.game.lordOf(game.user!.uid) || warFrom(game.relationWith(game.sideOf(hall))) === null) return [];
     return [{ label: 'Напасти', icon: SWORDS_ICON, run: () => this.open(hall) }];
   }
@@ -418,18 +453,27 @@ export class WarRoom {
     for (const b of game.battles.values()) {
       const [from, hall] = [game.halls.get(b.from), game.halls.get(b.hall)];
       const mine = b.uid === me || (b.kind !== RISING && from?.home === me && b.foe !== me);
-      if (!mine && (b.kind === MOVE || (b.foe !== me && hall?.home !== me))) continue;
       const phase = phaseOf(b, now);
+      if (!mine && b.foe !== me && hall?.home !== me && game.allied(me, b.foe)) {
+        // An ally is attacked: it is for the player to say whether to help.
+        const text = allyText(b, game.countries.get(b.uid)?.nick ?? 'когось', now, this.host.when);
+        const on = phase === 'out' || phase === 'waits' || phase === 'fight';
+        const t = phase === 'out' ? b.at : on ? arrives(b) : doneAt(b);
+        const country = game.countries.get(b.foe);
+        if (text && (on || now - t <= BATTLE_SHOWN)) out.push({ battle: b, country, name: country?.nick ?? 'когось', mine: false, t, text, bad: on || !!b.met?.taken, now: on, back: false, ...(phase === 'out' && hall && !game.lordOf(me) ? { help: hall } : {}) });
+        continue;
+      }
+      if (!mine && (b.kind === MOVE || (b.foe !== me && hall?.home !== me))) continue;
       const since = staysFrom(b);
       const t = b.back ?? (b.kind === RISING && b.left !== null ? b.left : since !== null && now >= since ? since : b.met && phase !== 'fight' ? doneAt(b) : phase === 'out' ? b.at : arrives(b));
       const text = battleText(b, mine, now, this.host.when);
-      const on = phase === 'out' || phase === 'waits' || phase === 'fight' || (b.kind === RISING && phase === 'stays');
+      const on = phase === 'out' || phase === 'waits' || phase === 'fight' || (b.kind === RISING && phase === 'stays') || (b.kind === AID && phase === 'stays');
       if (!text || (!on && now - t > BATTLE_SHOWN)) continue;
       const country = game.countries.get(mine ? b.foe : b.uid);
       const freed = b.kind === RISING && !!b.met?.taken && !!hall && !hall.lord;
-      const bad = on ? !mine : b.kind === RISING ? freed !== mine : b.kind === MOVE ? !!b.met && !b.met.taken : !!b.met && b.met.taken !== mine;
+      const bad = b.kind === AID ? false : on ? !mine : b.kind === RISING ? freed !== mine : b.kind === MOVE ? !!b.met && !b.met.taken : !!b.met && b.met.taken !== mine;
       const name = namesCity(b, mine) ? (hall ? this.host.cityName(hall) : 'місто') : (country?.nick ?? 'когось');
-      out.push({ battle: b, country, name, mine, t, text, bad, now: on, back: mine && b.uid === me && b.kind !== RISING && phase === 'out' && !b.met });
+      out.push({ battle: b, country, name, mine, t, text, bad, now: on, back: mine && b.uid === me && b.kind !== RISING && ((phase === 'out' && !b.met) || (b.kind === AID && phase === 'stays' && b.left === null)) });
     }
     return out;
   }
@@ -459,9 +503,15 @@ export class WarRoom {
     else this.prepare(hall, others[0], true);
   }
 
-  private prepare(from: Hall, to: Hall, move: boolean): void {
+  /** The window of sending soldiers to defend a city of an ally. */
+  openAid(hall: Hall): void {
+    const mine = this.host.game.myHall;
+    if (mine) this.prepare(mine, hall, false, true);
+  }
+
+  private prepare(from: Hall, to: Hall, move: boolean, aid = false): void {
     this.prize = null;
-    this.plan = { from: from.key, key: to.key, move, n: this.soldiers(from, this.host.game.now()).length, arms: {} };
+    this.plan = { from: from.key, key: to.key, move, aid, n: this.soldiers(from, this.host.game.now()).length, arms: {} };
     this.host.open(this.modal);
     this.show();
   }
@@ -528,14 +578,14 @@ export class WarRoom {
     const hall = plan && game.halls.get(plan.key);
     const country = hall && game.countryOf(hall);
     const r = hall ? game.relationWith(game.sideOf(hall)) : null;
-    const start = plan?.move ? 0 : warFrom(r);
+    const start = plan?.move ? 0 : plan?.aid ? (hall && game.user && game.allied(game.user.uid, game.sideOf(hall)) ? 0 : null) : warFrom(r);
     if (!plan || !mine || !hall || !country || start === null || !game.holds(mine) || (plan.move && !this.circle(mine).includes(hall))) {
       this.host.close(this.modal);
       return;
     }
     const now = game.now();
-    const { move } = plan;
-    byId('attack-title').textContent = move ? 'Перекинути військо' : 'Напад на місто';
+    const { move, aid } = plan;
+    byId('attack-title').textContent = aid ? 'Допомога союзнику' : move ? 'Перекинути військо' : 'Напад на місто';
     byId('attack-to').textContent = move ? '' : `${country.name} (${country.nick})`;
     const foes = this.defence(hall, now).all;
     const all = this.soldiers(mine, now);
@@ -567,7 +617,7 @@ export class WarRoom {
       if (phase === 'out') rows.push(`<div class="relation-buttons"><button type="button" class="button secondary relation-button" data-act="recall" data-id="${going.id}"><span>Відкликати</span></button></div>`);
     }
     const rising = move && this.risingIn(hall, now);
-    if (!move || rising) rows.push(`<div class="army-side" style="--job:#c8412c"><strong>${rising ? 'Повстанців' : 'Захисників'}: ${foes.length}</strong>${this.chips(armsOf(foes), foes.length)}</div>`);
+    if (!move || rising) rows.push(`<div class="army-side" style="--job:${aid ? '#3f9e48' : '#c8412c'}"><strong>${rising ? 'Повстанців' : aid ? 'Захисників зараз' : 'Захисників'}: ${foes.length}</strong>${this.chips(armsOf(foes), foes.length)}</div>`);
     if (!going) {
       rows.push(
         `<div class="army-side" style="--job:#2f6fd0"><strong>Ваших піде: <output>${plan.n}</output> з ${all.length}</strong>` +
@@ -586,7 +636,7 @@ export class WarRoom {
       );
       const guests = move ? this.guestsIn(mine, now) : 0;
       if (guests) rows.push(`<p class="army-note">У місті ще ${guests} з інших ваших міст. Їх відправляє додому кнопка «Додому» в ратуші.</p>`);
-      const begun = move || game.hostile(mine, hall, now);
+      const begun = move || aid || game.hostile(mine, hall, now);
       const takes = `Дорога триває ${minutes(this.timeOf(mine, hall))}.`;
       const note = !begun
         ? `Війна почнеться ${this.host.when(start)}.`
@@ -594,11 +644,11 @@ export class WarRoom {
           ? 'У цьому місті немає солдатів, здатних битися. Набирають їх у казармі.'
           : rising
             ? `${takes} Військо спробує вибити повстанців з ратуші.`
-            : move
+            : move || aid
               ? `${takes} Солдати стоятимуть біля ратуші й захищатимуть місто, доки їх не відкличете.`
               : `${takes} Поранені тікають додому, вбиті гинуть назавжди. Якщо військо пробʼється в ратушу, місто стане вашим.`;
       rows.push(`<p class="army-note">${note}</p>`);
-      rows.push(`<div class="relation-buttons"><button type="button" class="button ${move ? 'primary' : 'danger'} relation-button" data-act="go"${begun && plan.n && !this.busy && game.battlesReady && (!move || game.capturesReady) ? '' : ' disabled'}>${move ? MARCH_ICON : SWORDS_ICON}<span>${move ? 'Відправити' : 'В атаку'}</span></button></div>`);
+      rows.push(`<div class="relation-buttons"><button type="button" class="button ${move || aid ? 'primary' : 'danger'} relation-button" data-act="go"${begun && plan.n && !this.busy && game.battlesReady && (!(move || aid) || game.capturesReady) ? '' : ' disabled'}>${aid ? SHIELD_ICON : move ? MARCH_ICON : SWORDS_ICON}<span>${move || aid ? 'Відправити' : 'В атаку'}</span></button></div>`);
       if (!game.battlesReady || (move && !game.capturesReady)) rows.push('<p class="army-note">Поки не можна: сервер гри ще не оновлено.</p>');
     }
     this.fill(this.body, rows.join(''));
@@ -715,7 +765,7 @@ export class WarRoom {
     // The commanders first, then the healthiest.
     const who = all.sort((a, b) => Number(b.leads) - Number(a.leads) || b.hp - a.hp).slice(0, plan.n);
     const arms = this.armsFor(who.length, this.stock(mine), !!stanceOf(game.staffOf(mine)));
-    if (await this.march(mine, hall, who, arms, plan.move)) {
+    if (await this.march(mine, hall, who, arms, plan.move ? MOVE : plan.aid ? AID : null)) {
       this.host.toast('Військо вирушило.\nЩо з ним, видно в журналі.', false, 5000);
       this.host.close(this.modal);
     } else this.host.toast('Військо не вийшло. Спробуйте ще раз за мить.', true);
@@ -733,15 +783,15 @@ export class WarRoom {
     }
   }
 
-  private async march(from: Hall, to: Hall, who: Omit<Fighter, 'arm'>[], arms: Arms, move = false): Promise<boolean> {
+  private async march(from: Hall, to: Hall, who: Omit<Fighter, 'arm'>[], arms: Arms, kind: typeof MOVE | typeof AID | null = null): Promise<boolean> {
     const { game } = this.host;
     const town = this.host.town(from.key);
-    if (!who.length || !town?.caughtUp || !game.leads(from) || !(move ? game.sideOf(from) === game.sideOf(to) : game.hostile(from, to))) return false;
+    if (!who.length || !town?.caughtUp || !game.leads(from) || !(kind === MOVE ? game.sideOf(from) === game.sideOf(to) : kind === AID ? game.allied(game.sideOf(from), game.sideOf(to)) : game.hostile(from, to))) return false;
     const some = WEAPONS.some((kind) => (arms[kind] ?? 0) > 0);
     if (some && !town.takeArms(arms)) return false;
     this.busy = true;
     try {
-      await game.sendArmy(from, to, armed(who, arms), some ? town.itemsNow() : null, this.timeOf(from, to), move);
+      await game.sendArmy(from, to, armed(who, arms), some ? town.itemsNow() : null, this.timeOf(from, to), kind);
       return true;
     } catch (error) {
       console.error(error);
@@ -786,7 +836,7 @@ export class WarRoom {
     if (game.holds(hall) && this.canMove(hall)) buttons.push(button('move', MARCH_ICON, this.risingIn(hall, now) ? 'Послати військо' : 'Перекинути військо'));
     if (buttons.length) rows.push(`<div class="relation-buttons">${buttons.join('')}</div>`);
     for (const g of guestsAt(game.battles.values(), hall.key, now)) {
-      if (g.kind === RISING || g.uid !== game.sideOf(hall)) continue;
+      if (g.kind === RISING || !this.friendly(g, hall)) continue;
       const from = game.halls.get(g.from);
       const members = membersOf(game.battles.values(), g);
       rows.push(`<div class="army-guest"><span>Стоять солдати, ${from ? escapeHtml(this.host.cityName(from)) : 'інше місто'}: <b>${members.length}</b></span>${g.uid === me ? button('home', '', 'Додому', 'secondary', false, g.id) : ''}</div>`);
@@ -905,8 +955,16 @@ export class WarRoom {
   run(): void {
     const { game } = this.host;
     if (this.busy || Date.now() < this.rests || !game.battlesReady || !game.settled || game.status !== 'ready') return;
+    if (game.away) return;
     const now = game.now();
     this.warn(now);
+    if (now - this.ranAt > SLEPT) {
+      // Nobody runs any country here since: if no other page did either, that time is still to be worked out.
+      const from = Math.max(this.ranAt, game.watchedUntil(), now - BATTLE_SHOWN + 60_000);
+      this.past = now - from > SLEPT ? { from, began: Date.now() } : null;
+    }
+    this.ranAt = now;
+    this.mind(now);
     for (const b of game.battles.values()) {
       if ((this.failed.get(b.id) ?? 0) >= TRIES) continue;
       const from = game.halls.get(b.from);
@@ -917,10 +975,10 @@ export class WarRoom {
       const side = hall && game.sideOf(hall);
       const c = hall && game.captureOf(hall);
       // Peace was made, the other country is no more, or either city has changed hands: they turn back.
-      if (phase === 'out' && !b.met && this.lasts(b.id, b.kind === RISING ? runsHall && c?.rising !== b.id : runsFrom && (!hall || game.sideOf(from!) !== b.uid || (b.kind === MOVE ? side !== b.uid : side !== b.foe || !game.atWar(b.uid, b.foe, now))))) return this.write(b.id, game.callBack(b));
+      if (phase === 'out' && !b.met && this.lasts(b.id, b.kind === RISING ? runsHall && c?.rising !== b.id : runsFrom && (!hall || game.sideOf(from!) !== b.uid || (b.kind === MOVE ? side !== b.uid : b.kind === AID ? !this.friendly(b, hall) : side !== b.foe || !game.atWar(b.uid, b.foe, now))))) return this.write(b.id, game.callBack(b));
       const rebels = c?.rising && c.rising !== b.id ? game.battles.get(c.rising) : undefined;
       // Soldiers moved fight only where rebels have the hall as they come.
-      const meets = b.kind !== MOVE || (!!rebels && b.left === null && side === b.uid && stays(rebels, arrives(b)));
+      const meets = !visits(b) || (b.kind === MOVE && !!rebels && b.left === null && side === b.uid && stays(rebels, arrives(b)));
       // A moment before they are there, so that the battle begins as they come.
       if (!b.met && b.back === null && meets && now > arrives(b) - MEET_BEFORE) {
         // Those who run the country attacked know best who is there: they go first.
@@ -954,12 +1012,21 @@ export class WarRoom {
         }
       }
       // Nothing keeps them there any more: none are left, or the city is not theirs.
-      if (phase === 'stays' && b.left === null && this.lasts(b.id, !hall || (b.kind === RISING ? c?.rising !== b.id : side !== b.uid || (!!rebels && !b.met?.guests.some((g) => g.id === rebels.id) && !!protestOf(rebels, now)) || (!membersOf(game.battles.values(), b).length && ![...game.battles.values()].some((m) => m.hall === b.hall && m.met && now < doneAt(m)))))) return this.write(b.id, game.leaveCity(b));
+      if (phase === 'stays' && b.left === null && this.lasts(b.id, !hall || (b.kind === RISING ? c?.rising !== b.id : (b.kind === AID ? !this.friendly(b, hall) : side !== b.uid) || (!!rebels && !b.met?.guests.some((g) => g.id === rebels.id) && !!protestOf(rebels, now)) || (!membersOf(game.battles.values(), b).length && ![...game.battles.values()].some((m) => m.hall === b.hall && m.met && now < doneAt(m)))))) return this.write(b.id, game.leaveCity(b));
       if (b.met && runsFrom && !b.told && this.tell(b, from!, 'ra')) return;
       if (b.met && runsHall && !b.foeTold && this.tell(b, hall!, 'rd')) return;
       for (const g of b.met?.guests ?? []) {
         const home = b.guestsTold.has(g.id) ? undefined : game.halls.get(game.battles.get(g.id)?.from ?? '');
         if (home && game.leads(home) && this.tell(b, home, `rg/${g.id}`)) return;
+      }
+      // The weapons of those killed fall where the city's people find them.
+      if (b.met && runsHall && !b.looted && now >= doneAt(b)) {
+        const loot = lootOf(b);
+        const town = this.host.town(b.hall);
+        if (Object.keys(loot).length && town?.caughtUp) {
+          town.dropArms(loot);
+          return this.write(b.id, game.layLoot(b, hall!, town.itemsNow()));
+        }
       }
       if (phase === 'over' && runsFrom && !b.home) {
         const town = this.host.town(b.from);
@@ -971,9 +1038,13 @@ export class WarRoom {
       }
       if (phase === 'over' && now - homeAt(b) > BATTLE_SHOWN && (b.back !== null || ((b.told || !from) && (b.foeTold || !hall))) && (b.home || !from) && !this.needed(b, now)) return this.write(b.id, game.forgetBattle(b));
     }
+    if (this.past) return this.workOut(now);
     if (Date.now() - this.looked < 10_000) return;
     this.looked = Date.now();
-    for (const hall of game.halls.values()) if (game.leads(hall) && stanceOf(game.staffOf(hall)) === ATTACK && this.lead(hall, now)) return;
+    for (const hall of game.halls.values()) {
+      if (stanceOf(game.staffOf(hall)) !== ATTACK || game.heldByOther(hall.key)) continue;
+      if (this.host.town(hall.key) ? game.leads(hall) && this.lead(hall, now) : this.sendAway(hall, now, null)) return;
+    }
   }
 
   /** Whether something odd about an army has been so for a while: what is written of it and of its city at once is not heard at once. */
@@ -1011,27 +1082,114 @@ export class WarRoom {
     return true;
   }
 
+  /**
+   * Countries nobody runs whose battles are due: this page takes each on for
+   * as long as it takes, whether it is looked at or not, so that wars go on
+   * while anybody at all is there.
+   */
+  private mind(now: number): void {
+    const { game } = this.host;
+    const due = new Set<string>();
+    for (const b of game.battles.values()) {
+      if ((this.failed.get(b.id) ?? 0) >= TRIES || b.back !== null || now < arrives(b) - WARD_BEFORE) continue;
+      if (!b.met) {
+        if (!visits(b)) due.add(b.hall).add(b.from);
+        continue;
+      }
+      if (!b.told) due.add(b.from);
+      if (!b.foeTold) due.add(b.hall);
+      for (const g of b.met.guests) if (!b.guestsTold.has(g.id)) due.add(game.battles.get(g.id)?.from ?? '');
+      if (this.unclaimed(b)) due.add(b.from);
+    }
+    for (const key of due) {
+      const hall = game.halls.get(key);
+      if (!hall || game.heldByOther(key) || this.host.town(key)) continue;
+      this.wards.add(key);
+      game.host(hall);
+    }
+    for (const key of this.wards) {
+      if (due.has(key)) continue;
+      this.wards.delete(key);
+      if (!this.host.town(key)) game.letGo(key);
+    }
+  }
+
+  /** Whether a battle was won and the city still waits to be written down as taken. */
+  private unclaimed(b: Battle): boolean {
+    const { game } = this.host;
+    const hall = game.halls.get(b.hall);
+    return b.kind === ASSAULT && !!b.met?.taken && !b.holds && !b.home && !!hall && game.halls.has(b.from) && game.sideOf(hall) === b.foe && b.foe !== b.uid && game.capturesReady;
+  }
+
+  /** What generals told to attack did while nobody had the game open: one attack after another, the earliest first, each fought out before the next (see run). */
+  private workOut(now: number): void {
+    const { game } = this.host;
+    const past = this.past!;
+    if (Date.now() - past.began > PAST_TAKES) {
+      this.past = null;
+      return;
+    }
+    // What went before comes first.
+    for (const b of game.battles.values()) {
+      if ((this.failed.get(b.id) ?? 0) >= TRIES || b.back !== null || now < arrives(b)) continue;
+      if (b.met ? (!b.told && game.halls.has(b.from)) || (!b.foeTold && game.halls.has(b.hall)) || (this.unclaimed(b) && now >= doneAt(b)) : !visits(b)) return;
+    }
+    const halls = [...game.halls.values()].filter((hall) => stanceOf(game.staffOf(hall)) === ATTACK && !game.heldByOther(hall.key) && this.warring(hall) && (this.failed.get(`past ${hall.key}`) ?? 0) < TRIES);
+    for (let t = past.from; halls.length && t < now; t += PAST_STEP) for (const hall of halls) if (this.sendAway(hall, now, t)) return;
+    this.past = null;
+  }
+
+  /** The general of a country nobody lives in now sends its army out, `past`: as it was then. True when they go, or as soon as this page runs the country. */
+  private sendAway(hall: Hall, now: number, past: number | null): boolean {
+    const { game } = this.host;
+    if ((this.failed.get(`past ${hall.key}`) ?? 0) >= TRIES) return false;
+    const goal = this.goalOf(hall, past ?? now, true);
+    if (!goal) return false;
+    if (!game.leads(hall)) {
+      this.wards.add(hall.key);
+      game.host(hall);
+      // Looked at again as soon as it is.
+      this.looked = 0;
+      return true;
+    }
+    const items = game.itemsOf(hall);
+    const some = WEAPONS.some((kind) => (goal.arms[kind] ?? 0) > 0);
+    const left = some && items ? without(items, goal.arms) : null;
+    if (some && !left) return false;
+    this.write(`past ${hall.key}`, game.sendArmy(hall, goal.to, armed(goal.who, goal.arms), left, this.timeOf(hall, goal.to), null, past));
+    return true;
+  }
+
   /** A general told to attack sends the army against a city of the enemy, when it is the stronger one. True when it went. */
   private lead(hall: Hall, now: number): boolean {
     const { game } = this.host;
     if (!this.host.town(hall.key)?.caughtUp) return false;
-    for (const b of game.battles.values()) if (b.from === hall.key && b.kind !== RISING && !stays(b, now) && now < homeAt(b) + GENERAL_RESTS) return false;
-    // Not while somebody comes for their own city.
-    for (const b of game.battles.values()) if (b.hall === hall.key && ['out', 'waits', 'fight'].includes(phaseOf(b, now))) return false;
-    const who = this.soldiers(hall, now).filter((f) => f.hp >= 2 * FIT);
-    if (!who.length) return false;
-    const arms = handOut(who.length, this.stock(hall));
-    const might = mightOf(armed(who, arms));
-    const goals = [...game.halls.values()]
-      .filter((it) => game.countryOf(it) && game.hostile(hall, it, now))
-      .map((it) => ({ it, foe: mightOf(this.defence(it, now).all), way: marchTime(hall, it) }))
-      .filter(({ foe }) => might >= STRONGER * foe)
-      .sort((a, b) => a.way - b.way || a.foe - b.foe);
-    if (!goals.length) return false;
-    void this.march(hall, goals[0].it, who, arms).then((went) => {
+    const goal = this.goalOf(hall, now, false);
+    if (!goal) return false;
+    void this.march(hall, goal.to, goal.who, goal.arms).then((went) => {
       if (went && game.holds(hall)) this.host.toast('Генерал послав військо в атаку.\nПодробиці в журналі.', false, 5000);
     });
     return true;
+  }
+
+  /** Against which city the general of a country goes at `now`, with whom and with which weapons; `stored`: as the database has the countries. */
+  private goalOf(hall: Hall, now: number, stored: boolean): { to: Hall; who: Omit<Fighter, 'arm'>[]; arms: Arms } | null {
+    const { game } = this.host;
+    if (stored && now < (game.clockOf(hall) ?? 0)) return null;
+    for (const b of game.battles.values()) if (b.from === hall.key && b.kind !== RISING && !stays(b, now) && now < homeAt(b) + GENERAL_RESTS) return null;
+    // Not while somebody comes for their own city.
+    for (const b of game.battles.values()) if (b.hall === hall.key && ['out', 'waits', 'fight'].includes(phaseOf(b, now))) return null;
+    const who = (stored ? this.stored(hall, now) : this.soldiers(hall, now)).filter((f) => f.hp >= 2 * FIT);
+    if (!who.length) return null;
+    const arms = handOut(who.length, this.stock(hall));
+    const might = mightOf(armed(who, arms));
+    const goals = [...game.halls.values()]
+      .filter((it) => game.countryOf(it) && game.hostile(hall, it, now) && (!stored || now >= (game.clockOf(it) ?? 0)))
+      .map((it) => ({ it, foe: mightOf(this.defence(it, now, stored).all), way: marchTime(hall, it) }))
+      .filter(({ foe }) => might >= STRONGER * foe)
+      .sort((a, b) => a.way - b.way || a.foe - b.foe);
+    if (!goals.length) return null;
+    return { to: goals[0].it, who, arms };
   }
 
   /** The player is told of an army coming for them as it sets out. */

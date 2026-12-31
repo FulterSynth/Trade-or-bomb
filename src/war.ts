@@ -78,13 +78,15 @@ export const STRONGER = 1.2;
 export const ASSAULT = 0;
 export const MOVE = 1;
 export const RISING = 2;
+/** Soldiers sent to an ally's city, to defend it till they are called home. */
+export const AID = 3;
 
 /** Which armies staying in a city defended it along with its own people, and how many of each: they are listed after them, in this order. */
 export type Guests = readonly { id: string; n: number }[];
 
 export interface Battle {
   id: string;
-  kind: typeof ASSAULT | typeof MOVE | typeof RISING;
+  kind: typeof ASSAULT | typeof MOVE | typeof RISING | typeof AID;
   /** The attacker and their hall; the defender and the hall attacked. */
   uid: string;
   from: string;
@@ -106,6 +108,8 @@ export interface Battle {
   told: boolean;
   foeTold: boolean;
   guestsTold: ReadonlySet<string>;
+  /** The weapons of those killed lie by the town hall. */
+  looted: boolean;
   home: boolean;
 }
 
@@ -154,16 +158,18 @@ export function readBattle(id: string, raw: unknown): Battle | null {
   const course = decodeFates(v.e);
   const met =
     defenders && course && typeof v.g === 'string' && v.g.length === GROUND_CHARS && course.fates.length === army.length + defenders.length ? { defenders, guests: decodeGuests(v.o), sally: v.p === ATTACK, ground: v.g, ...course } : null;
-  const kind = v.k === MOVE ? MOVE : v.k === RISING ? RISING : ASSAULT;
-  return { id, kind, uid: v.u, from: v.f, foe: v.v, hall: v.h, at: v.s, way: v.m, army, back: isNum(v.c) ? v.c : null, met, holds: v.rc === true, left: isNum(v.z) ? v.z : null, told: v.ra === true, foeTold: v.rd === true, guestsTold: new Set(Object.keys((v.rg ?? {}) as object)), home: v.rb === true };
+  const kind = v.k === MOVE ? MOVE : v.k === RISING ? RISING : v.k === AID ? AID : ASSAULT;
+  return { id, kind, uid: v.u, from: v.f, foe: v.v, hall: v.h, at: v.s, way: v.m, army, back: isNum(v.c) ? v.c : null, met, holds: v.rc === true, left: isNum(v.z) ? v.z : null, told: v.ra === true, foeTold: v.rd === true, guestsTold: new Set(Object.keys((v.rg ?? {}) as object)), looted: v.rl === true, home: v.rb === true };
 }
 
 // When
 
 /** When the army is at the hall (server milliseconds); Infinity when it was called back. */
 export const arrives = (b: Battle): number => (b.back !== null ? Infinity : b.at + b.way);
+/** Whether an army goes to stay in a city of its own side or of an ally, not against it. */
+export const visits = (b: Pick<Battle, 'kind'>): boolean => b.kind === MOVE || b.kind === AID;
 /** When its battle is over; as it comes to the hall when there was none (Infinity: not known yet, or called back). */
-export const doneAt = (b: Battle): number => (b.met ? arrives(b) + b.met.seconds * 1000 : b.kind === MOVE ? arrives(b) : Infinity);
+export const doneAt = (b: Battle): number => (b.met ? arrives(b) + b.met.seconds * 1000 : visits(b) ? arrives(b) : Infinity);
 /** From when an army stays in the city it went to: having taken it, or sent there to stay; null when it does not. */
 export function staysFrom(b: Battle): number | null {
   if (b.back !== null || (b.met && !b.met.taken) || (b.kind === ASSAULT && !b.holds)) return null;
@@ -191,7 +197,7 @@ export function phaseOf(b: Battle, now: number): Phase {
   if (b.back !== null) return 'back';
   if (now < arrives(b)) return 'out';
   if (stays(b, now)) return 'stays';
-  if (!b.met) return b.kind === MOVE ? 'back' : 'waits';
+  if (!b.met) return visits(b) ? 'back' : 'waits';
   return now < doneAt(b) ? 'fight' : 'back';
 }
 
@@ -277,6 +283,14 @@ export const guestToll = (b: Battle, id: string) => tally(b, guestsIn(b, id));
 export function armsHome(b: Battle, battles: Iterable<Battle> = []): Arms {
   const lost = lostOf(battles, b);
   return armsOf(b.army.filter((f) => lost.get(f.id) !== Infinity));
+}
+
+/** The weapons that lie by the town hall after a battle: of the attackers killed, and of the guests. */
+export function lootOf(b: Battle): Arms {
+  if (!b.met) return {};
+  const { defenders, fates } = b.met;
+  const own = ownDefenders(b);
+  return armsOf([...b.army.filter((_, k) => !fates[k].hp), ...defenders.filter((_, k) => k >= own && !fates[b.army.length + k].hp)]);
 }
 
 /** The uprising that holds or fights for a city's town hall, and when its people are free, unless they are put down (null: they do not have the hall yet, or no more). */
@@ -530,12 +544,26 @@ function lossText(b: Battle, mine: boolean): string {
   return `У вас: ${lost(mine ? 0 : 1)}. У ворога: ${lost(mine ? 1 : 0)}`;
 }
 
+/** What the log tells an ally of whoever is attacked; `who`: the attacker's name. The name of the ally stands between. */
+export function allyText(b: Battle, who: string, now: number, clock: (t: number) => string): [string, string] | null {
+  if (b.kind !== ASSAULT || b.back !== null) return null;
+  const phase = phaseOf(b, now);
+  if (phase === 'out') return ['На місто вашого союзника ', ` йде військо гравця ${who}: ${b.army.length}. Буде там ${clock(arrives(b))}`];
+  if (phase === 'waits' || phase === 'fight') return ['Йде бій за ратушу вашого союзника ', ` з військом гравця ${who}`];
+  return b.met!.taken ? ['Місто вашого союзника ', ` взяв ${who}`] : ['Союзник ', ` відбився від війська гравця ${who}`];
+}
+
 /** Whether what is told of a battle names the city it is for instead of the other player. */
 export const namesCity = (b: Battle, mine: boolean): boolean => b.kind === MOVE || (b.kind === RISING && !mine);
 
 /** The same of an army sent to another city of its own side, and of an uprising (`mine`: the player's people rose). */
 function homeText(b: Battle, mine: boolean, now: number, clock: (t: number) => string): [string, string] | null {
   const phase = phaseOf(b, now);
+  if (b.kind === AID) {
+    if (b.back !== null || b.left !== null) return mine ? ['Ваше військо повертається від союзника ', ''] : ['Військо союзника ', ' пішло додому'];
+    if (phase === 'out') return mine ? ['Ваше військо йде на допомогу союзнику ', `. Буде там ${clock(arrives(b))}`] : ['Вам на допомогу йде військо союзника ', `: ${b.army.length}. Буде тут ${clock(arrives(b))}`];
+    return mine ? ['Ваше військо захищає місто союзника ', ''] : ['Ваше місто захищає військо союзника ', `: ${b.army.length}`];
+  }
   if (b.kind === MOVE) {
     if (b.back !== null) return ['Військо, що йшло в ', ', повертається'];
     if (phase === 'out') return ['Ваше військо йде в ', `. Буде там ${clock(arrives(b))}`];
