@@ -4550,6 +4550,92 @@ button.plan-period:focus-visible {
   accent-color: var(--job);
 }
 
+.city-pick {
+  display: grid;
+  gap: 6px;
+  color: var(--ui-muted);
+  font-weight: 800;
+  font-size: 14px;
+}
+
+.city-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.city-chip {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--ui-chip);
+  color: var(--ui-text);
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.city-chip b {
+  color: var(--ui-muted);
+}
+
+.city-chip[aria-pressed='true'] {
+  background: #2f6fd0;
+  color: #fff;
+}
+
+.city-chip[aria-pressed='true'] b {
+  color: inherit;
+}
+
+/* The player's cities, under the counters: which one is run now. */
+.cities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: min(420px, 100%);
+  pointer-events: auto;
+}
+
+.cities[hidden] {
+  display: none;
+}
+
+.cities .city-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  background: var(--ui-bg);
+  box-shadow: var(--ui-shadow, 0 2px 8px rgb(24 50 74 / 18%));
+}
+
+.cities .city-chip[aria-pressed='true'] {
+  background: #2f6fd0;
+}
+
+.city-dot {
+  width: 12px;
+  height: 12px;
+  border: 3px solid var(--outer);
+  border-radius: 4px;
+  background: var(--inner);
+}
+
+.hall-capture:not([hidden]) {
+  display: grid;
+  gap: 10px;
+}
+
+.army-guest {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ui-text);
+  font-weight: 700;
+}
+
 .army-chips {
   display: flex;
   flex-wrap: wrap;

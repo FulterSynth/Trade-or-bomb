@@ -19,28 +19,31 @@ function noLivingCountry(uid: string): string {
 const founded = (uid: string) => `root.child('countries/' + ${uid} + '/created').val()`;
 /** The record stored is about the two countries that stand now. */
 const related = `(data.exists() && data.child('at').val() >= ${founded('$a')} && data.child('at').val() >= ${founded('$b')})`;
-const stateWas = (s: number) => (s === PEACE ? `(!${related} || data.child('s').val() === ${PEACE})` : `(${related} && data.child('s').val() === ${s})`);
+const stateWas = (s: number) => `data.child('s').val() === ${s}`;
 const kept = (...fields: string[]) => fields.map((f) => `newData.child('${f}').val() === data.child('${f}').val()`).join(' && ');
 /** A new state, brought about by the player now, with nothing offered any more. */
 const turned = (s: number) => `newData.child('s').val() === ${s} && newData.child('by').val() === auth.uid && newData.child('at').val() === now && !newData.child('o').exists()`;
 const offering = (o: number) => `newData.child('o').val() === ${o} && newData.child('u').val() === auth.uid && newData.child('t').val() === now`;
 const offeredMe = (o: number) => `data.child('o').val() === ${o} && data.child('u').val() !== auth.uid`;
+/** War is declared (but not on an ally). */
+const declares = turned(WAR);
+const unchanged = kept('s', 'by', 'at');
 /** All that may happen to a relation, whoever of the two does it. */
 const relationSteps = [
-  // War is declared, but not on an ally.
-  `${stateWas(PEACE)} && ${turned(WAR)}`,
+  `${stateWas(PEACE)} && ${declares}`,
   // Peace is offered in a war, an alliance in peace, unless the other side has offered it already.
-  `${stateWas(WAR)} && !data.child('o').exists() && ${kept('s', 'by', 'at')} && ${offering(END_WAR)}`,
-  `${related} && ${stateWas(PEACE)} && !data.child('o').exists() && ${kept('s', 'by', 'at')} && ${offering(ALLY)}`,
-  `!${related} && newData.child('s').val() === ${PEACE} && newData.child('by').val() === auth.uid && newData.child('at').val() === now && ${offering(ALLY)}`,
+  `!data.child('o').exists() && ${unchanged} && ((${stateWas(WAR)} && ${offering(END_WAR)}) || (${stateWas(PEACE)} && ${offering(ALLY)}))`,
   // The other side agrees.
   `${stateWas(WAR)} && ${offeredMe(END_WAR)} && ${turned(PEACE)}`,
-  `${related} && ${stateWas(PEACE)} && ${offeredMe(ALLY)} && ${turned(ALLIED)}`,
+  `${stateWas(PEACE)} && ${offeredMe(ALLY)} && ${turned(ALLIED)}`,
   // An offer is refused, or taken back.
-  `${related} && data.child('o').exists() && !newData.child('o').exists() && ${kept('s', 'by', 'at')}`,
+  `data.child('o').exists() && !newData.child('o').exists() && ${unchanged}`,
   // An alliance is left.
   `${stateWas(ALLIED)} && ${turned(PEACE)}`,
 ];
+/** Of two countries that were nothing to one another yet. */
+const firstSteps = [declares, `newData.child('s').val() === ${PEACE} && newData.child('by').val() === auth.uid && newData.child('at').val() === now && ${offering(ALLY)}`];
+const anyOf = (steps: string[]) => `(${steps.map((step) => `(${step})`).join(' || ')})`;
 const relationWrite = [
   'auth != null',
   '(auth.uid === $a || auth.uid === $b)',
@@ -48,7 +51,7 @@ const relationWrite = [
   'newData.exists()',
   `!${noLivingCountry('$a')}`,
   `!${noLivingCountry('$b')}`,
-  `(${relationSteps.map((step) => `(${step})`).join(' || ')})`,
+  `(${related} ? ${anyOf(relationSteps)} : ${anyOf(firstSteps)})`,
 ].join(' && ');
 /** News says what the write it comes with did. */
 const relationNews = [

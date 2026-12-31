@@ -13,6 +13,7 @@ import {
   spotIn,
   workSpot,
 } from './buildings';
+import type { Soul } from './mood';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
 import type { Arms, Fighter } from './battle';
@@ -4509,6 +4510,18 @@ export class Town {
       if (p.job !== ARMY || this.out.has(p.id) || !this.grown(p) || hp < FIT || p.death < now + (2.5 * MARCH_MOST) / 1000) return [];
       const [x, y] = this.depth(p.x, p.y) > 0 ? this.ground.door.out : [p.x, p.y];
       return [{ id: p.id, hp, x, y, general: this.isGeneral(p) }];
+    });
+  }
+
+  /** The grown-ups who could rise against those who hold their city, as they are now, with what their happiness depends on. */
+  rebels(nowMs: number): (Omit<Fighter, 'arm'> & { soul: Soul })[] {
+    const now = nowMs / 1000;
+    const housed = this.housedIds;
+    return this.people.flatMap((p) => {
+      const hp = shownHealth(healthAt(p.fed, p.wound, now));
+      if (this.out.has(p.id) || !this.grown(p) || hp < FIT || p.death < now + 1800) return [];
+      const [x, y] = this.depth(p.x, p.y) > 0 ? this.ground.door.out : [p.x, p.y];
+      return [{ id: p.id, hp, x, y, general: false, soul: { home: housed.has(p.id), fed: p.fed, wound: p.wound } }];
     });
   }
 

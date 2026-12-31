@@ -1,34 +1,50 @@
-import { type Arms, armed, armsOf, fight, type Fighter, groundText, handOut } from './battle';
+import { type Arms, armed, armsOf, fight, type Fighter, groundText, handOut, postsRound } from './battle';
+import { ANNEXED, captureGrief, FREED, GATHER, riseFrom, risers, SATELLITE } from './capture';
 import { hexToRgb } from './colors';
 import { mustered, musterOf, withArmy } from './army';
 import type { Country, Game } from './game';
 import { copyFolk, encodeMeals, fedFloorOf, feedFrom, GROW_UP, HEALTH, healthAt, hurt, killed, lifeOf, shownHealth } from './folk';
 import { BOW, SPEAR, SWORD, totalOf } from './items';
+import { type Lot, moodOf } from './mood';
 import type { Town } from './people';
-import { fighting, warFrom } from './relations';
+import { warFrom } from './relations';
 import type { FighterDraw } from './renderer';
 import { WEAPONS } from './smithy';
 import { type Hall, wrapDx } from './territory';
 import {
   armsHome,
   arrives,
+  ASSAULT,
   ATTACK,
   type Battle,
   BATTLE_SHOWN,
   battleText,
+  comesFrom,
+  contested,
   DEFEND,
+  doneAt,
   figuresOf,
   FIT,
   GENERAL_POST,
   GENERAL_RESTS,
+  type Guests,
+  guestsAt,
+  guestToll,
   homeAt,
   marchTime,
+  membersOf,
   mightOf,
   MOST_FIGHTERS,
+  MOVE,
+  namesCity,
   outOf,
   phaseOf,
+  protestOf,
+  RISING,
   type Stance,
   stanceOf,
+  stays,
+  staysFrom,
   STRONGER,
   tollOf,
 } from './war';
@@ -47,6 +63,11 @@ export interface WarHost {
   jobs(hall: Hall): Partial<Jobs> | null;
   posts(hall: Hall): Map<number, number>;
   commanders(hall: Hall): number[];
+  /** What the people of a city share that makes them happy or not. */
+  lot(hall: Hall): Lot;
+  cityName(hall: Hall): string;
+  /** Whether some window is open. */
+  occupied(): boolean;
   toast(text: string, error?: boolean, ms?: number): void;
   open(modal: HTMLElement): void;
   close(modal: HTMLElement): void;
@@ -60,6 +81,8 @@ export interface WarHost {
 export interface WarNews {
   battle: Battle;
   country: Country | undefined;
+  /** Whose name stands between the two halves of the text: the other player's, or the city's. */
+  name: string;
   mine: boolean;
   t: number;
   text: [string, string];
@@ -75,11 +98,16 @@ const SHIELD_ICON =
   '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l7 2.6v5.2c0 4.4-2.9 7.6-7 9.2-4.1-1.6-7-4.8-7-9.2V6.1z"/></svg>';
 /** The general as on the map: purple with a red dot. */
 export const GENERAL_ICON = '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="#7b4fc9" stroke="#fff" stroke-width="2.4"/><circle cx="12" cy="12" r="4" fill="#b02a30"/></svg>';
+const MARCH_ICON =
+  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h14M13 4l4 4-4 4M21 16H7M11 12l-4 4 4 4"/></svg>';
+const FIST_ICON =
+  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 11V6.5a1.6 1.6 0 0 1 3.2 0V5.6a1.6 1.6 0 0 1 3.2 0v.9a1.6 1.6 0 0 1 3.2 0V12c0 2.4-1.2 3.6-2.2 4.4V21H8.6v-4.2C6.6 15.6 6 14 6 12.5c0-1 .5-1.5 1-1.5zM10.2 6.5V10M13.4 6.5V10M7 11h5.5"/></svg>';
 const PLUS = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 const HAND_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 11V9.5a2 2 0 0 1 4 0V8a2 2 0 0 1 4 0v1a2 2 0 0 1 4 0v5.5a5.5 5.5 0 0 1-5.5 5.5H11a5 5 0 0 1-5-5z"/><path d="M10 9.5V12M14 9v3"/></svg>';
 const ARM_NAMES: Record<number, string> = { [SWORD]: 'Мечі', [SPEAR]: 'Списи', [BOW]: 'Луки' };
 
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))}\u00a0хв`;
 /** Tries given to a write that must come through before a country is lived on. */
@@ -96,8 +124,14 @@ export class WarRoom {
   /** After a write that failed, the next one waits until then (page milliseconds): a country only just taken on may not be this page's yet for the server. */
   private rests = 0;
   private readonly said = new Set<string>();
-  /** The attack being made ready: against which hall, how many go, and the weapons picked for them. */
-  private plan: { key: string; n: number; arms: Arms } | null = null;
+  /** The army being made ready: from which hall, against which one (or, `move`, to stay there), how many go, and the weapons picked for them. */
+  private plan: { from: string; key: string; move: boolean; n: number; arms: Arms } | null = null;
+  /** Free places round a hall for soldiers staying there, by hall, and the zones they were worked out from. */
+  private readonly posts = new Map<string, { zones: unknown; posts: (readonly [number, number])[] }>();
+  /** The city just taken, while the player is asked what it shall be. */
+  private prize: string | null = null;
+  /** Those over whom a fist is raised, as last drawn. */
+  rebels: FighterDraw[] = [];
   /** When each country's general last looked round (page milliseconds). */
   private looked = 0;
 
@@ -169,10 +203,57 @@ export class WarRoom {
     return Object.fromEntries(WEAPONS.map((kind) => [kind, items ? totalOf(items, kind) : 0]));
   }
 
-  /** Those who would defend a hall now, each with the weapon they would take from its warehouses. */
-  private defence(hall: Hall, now: number): Fighter[] {
-    const who = this.soldiers(hall, now);
-    return armed(who, handOut(who.length, this.stock(hall)));
+  /** Those who would defend a hall now: its own, each with the weapon they would take from its warehouses (`stored`: as the database has them), then those of the armies staying there. Of an uprising only the latter: the city's own soldiers keep out of it. */
+  private defence(hall: Hall, now: number, stored = false, b?: Battle): { all: Fighter[]; guests: Guests } {
+    const { game } = this.host;
+    const rising = this.risingIn(hall, now);
+    const own = b?.kind === RISING || (b?.kind === MOVE && rising) ? [] : stored ? this.stored(hall, now) : this.soldiers(hall, now);
+    const all = armed(own, handOut(own.length, this.stock(hall)));
+    const guests: { id: string; n: number }[] = [];
+    const posts = this.postsOf(hall);
+    for (const g of guestsAt(game.battles.values(), hall.key, now)) {
+      // While rebels have the hall nobody else is there to defend it.
+      if (g.id === b?.id || (rising ? g.id !== rising.id : g.kind === RISING || g.uid !== game.sideOf(hall))) continue;
+      const some = this.membersNow(g, now).slice(0, MOST_FIGHTERS - all.length);
+      if (!some.length) continue;
+      guests.push({ id: g.id, n: some.length });
+      for (const f of some) {
+        const [x, y] = posts.length ? posts[all.length % posts.length] : [0.5, 3.5];
+        all.push({ ...f, general: false, x, y });
+      }
+    }
+    return { all, guests };
+  }
+
+  /** Those still with an army staying in a city, as well as they are by now. */
+  private membersNow(b: Battle, now: number): Fighter[] {
+    const { game } = this.host;
+    const from = game.halls.get(b.from);
+    const folk = from && game.folkOf(from);
+    const members = membersOf(game.battles.values(), b);
+    if (!from || !folk) return members;
+    const meals = game.mealsOf(from);
+    const t = now / 1000;
+    return members.flatMap((f) => {
+      if (!this.alive(from, folk, meals, f.id, t)) return [];
+      const hp = Math.min(HEALTH, shownHealth(healthAt(undefined, meals?.wounds?.get(f.id), t)));
+      return hp < FIT ? [] : [{ ...f, hp }];
+    });
+  }
+
+  /** The uprising that has a city's town hall now. */
+  private risingIn(hall: Hall, now: number): Battle | null {
+    const { game } = this.host;
+    const up = game.captureOf(hall)?.rising;
+    const b = up ? game.battles.get(up) : undefined;
+    return b && protestOf(b, now) ? b : null;
+  }
+
+  private postsOf(hall: Hall): (readonly [number, number])[] {
+    const zones = this.host.game.zonesOf(hall);
+    let it = this.posts.get(hall.key);
+    if (!it || it.zones !== zones) this.posts.set(hall.key, (it = { zones, posts: postsRound(groundText(zones)) }));
+    return it.posts;
   }
 
   // What the rest of the interface asks
@@ -192,6 +273,8 @@ export class WarRoom {
     const now = game.now();
     for (const b of game.battles.values()) {
       if ((this.failed.get(b.id) ?? 0) >= TRIES || now < arrives(b)) continue;
+      if (b.met && b.met.guests.some((g) => !b.guestsTold.has(g.id) && game.battles.get(g.id)?.from === hall.key)) return true;
+      if (b.kind === MOVE && !b.met) continue;
       if ((b.hall === hall.key && !b.foeTold) || (b.from === hall.key && !b.told)) return true;
     }
     return false;
@@ -199,67 +282,139 @@ export class WarRoom {
 
   /** Everyone of the armies to draw. */
   figures(): FighterDraw[] {
+    this.rebels = [];
     const { game } = this.host;
     const now = game.now();
     const out: FighterDraw[] = [];
+    /** How many soldiers stay round each hall already. */
+    const about = new Map<string, number>();
     for (const b of game.battles.values()) {
       const [from, hall] = [game.halls.get(b.from), game.halls.get(b.hall)];
       if (!from || !hall || now > homeAt(b) + 40 * 60_000) continue;
       const [own, foe] = [game.countryOf(from), game.countryOf(hall)];
       if (!own || !foe) continue;
-      for (const f of figuresOf(b, { dx: wrapDx(from.col - hall.col), dy: from.row - hall.row }, now)) {
-        const c = f.attacker ? own : foe;
-        out.push({ x: hall.col + f.x, y: hall.row + f.y, job: f.fighter.general ? GENERAL : ARMY, load: f.fighter.arm, work: f.strikes, walks: f.walks, alpha: f.alpha, health: f.hp, dead: f.dead, color: hexToRgb(c.color), inner: hexToRgb(c.inner ?? c.color) });
+      const rebels = b.kind === RISING && now < homeAt(b);
+      let stay: Parameters<typeof figuresOf>[3] = null;
+      if (staysFrom(b) !== null && now >= staysFrom(b)!) {
+        const taken = about.get(hall.key) ?? 0;
+        const members = new Set(membersOf(game.battles.values(), b).map((f) => f.id));
+        about.set(hall.key, taken + members.size);
+        // Those fighting by the hall now are drawn with the battle.
+        const fights = [...game.battles.values()].some((m) => m.hall === b.hall && now >= arrives(m) && m.met && now < doneAt(m) && m.met.guests.some((g) => g.id === b.id));
+        stay = { posts: this.postsOf(hall), from: taken, gone: new Set(b.army.filter((f) => fights || !members.has(f.id)).map((f) => f.id)) };
+      }
+      const guestOf: (Country | null)[] = (b.met?.guests ?? []).flatMap((g) => {
+        const home = game.halls.get(game.battles.get(g.id)?.from ?? '');
+        return new Array<Country | null>(g.n).fill(home ? game.countryOf(home) : null);
+      });
+      const ownFoes = (b.met?.defenders.length ?? 0) - guestOf.length;
+      const guestFighters = new Map(b.met?.defenders.slice(ownFoes).map((f, k) => [f, guestOf[k]] as const));
+      const crushes = b.kind === MOVE && !!b.met;
+      for (const f of figuresOf(b, { dx: wrapDx(from.col - hall.col), dy: from.row - hall.row }, now, stay)) {
+        const c = f.attacker ? own : (guestFighters.get(f.fighter) ?? foe);
+        out.push({ x: hall.col + f.x, y: hall.row + f.y, job: f.fighter.general ? GENERAL : ARMY, load: f.fighter.arm, work: f.strikes, walks: f.walks, alpha: f.alpha, health: f.hp, dead: f.dead, color: hexToRgb(c.color), inner: hexToRgb(c.inner ?? c.color), rebel: !f.dead && (f.attacker ? rebels : crushes) });
       }
     }
+    this.rebels = out.filter((f) => f.rebel);
     return out;
   }
 
-  /** The button of crossed swords beside a cell of a country at war with the player's. */
+  /** The button of crossed swords beside a cell of a country at war with the player's; beside one of their own cities, that of moving soldiers. */
   actions(hall: Hall): { label: string; icon: string; run: () => void }[] {
     const { game } = this.host;
-    if (!game.myHall || hall.uid === game.user?.uid || warFrom(game.relationWith(hall.uid)) === null) return [];
+    if (!game.myHall) return [];
+    if (game.holds(hall)) return this.canMove(hall) ? [{ label: 'Перекинути військо', icon: MARCH_ICON, run: () => this.openMove(hall) }] : [];
+    if (this.host.game.lordOf(game.user!.uid) || warFrom(game.relationWith(game.sideOf(hall))) === null) return [];
     return [{ label: 'Напасти', icon: SWORDS_ICON, run: () => this.open(hall) }];
+  }
+
+  /** The cities soldiers of a hall's city can be moved between. */
+  private circle(hall: Hall): Hall[] {
+    const { game } = this.host;
+    return game.myCities.filter((it) => game.sideOf(it) === game.sideOf(hall));
+  }
+  private canMove(hall: Hall): boolean {
+    return hall.lord !== undefined && hall.lord !== this.host.game.user?.uid ? false : this.circle(hall).length > 1;
   }
 
   /** What the log tells of the player's battles. */
   news(now: number): WarNews[] {
     const { game } = this.host;
     const me = game.user?.uid;
+    if (!me) return [];
     const out: WarNews[] = [];
     for (const b of game.battles.values()) {
-      const mine = b.uid === me;
-      if (!mine && b.foe !== me) continue;
+      const [from, hall] = [game.halls.get(b.from), game.halls.get(b.hall)];
+      const mine = b.uid === me || (b.kind !== RISING && from?.home === me && b.foe !== me);
+      if (!mine && (b.kind === MOVE || (b.foe !== me && hall?.home !== me))) continue;
       const phase = phaseOf(b, now);
-      const t = b.back ?? (b.met && phase !== 'fight' ? arrives(b) + b.met.seconds * 1000 : phase === 'out' ? b.at : arrives(b));
+      const since = staysFrom(b);
+      const t = b.back ?? (b.kind === RISING && b.left !== null ? b.left : since !== null && now >= since ? since : b.met && phase !== 'fight' ? doneAt(b) : phase === 'out' ? b.at : arrives(b));
       const text = battleText(b, mine, now, this.host.when);
-      if (!text || now - t > BATTLE_SHOWN) continue;
-      const on = phase === 'out' || phase === 'waits' || phase === 'fight';
-      out.push({ battle: b, country: game.countries.get(mine ? b.foe : b.uid), mine, t, text, bad: on ? !mine : !!b.met && b.met.taken !== mine, now: on, back: mine && phase === 'out' && !b.met });
+      const on = phase === 'out' || phase === 'waits' || phase === 'fight' || (b.kind === RISING && phase === 'stays');
+      if (!text || (!on && now - t > BATTLE_SHOWN)) continue;
+      const country = game.countries.get(mine ? b.foe : b.uid);
+      const freed = b.kind === RISING && !!b.met?.taken && !!hall && !hall.lord;
+      const bad = on ? !mine : b.kind === RISING ? freed !== mine : b.kind === MOVE ? !!b.met && !b.met.taken : !!b.met && b.met.taken !== mine;
+      const name = namesCity(b, mine) ? (hall ? this.host.cityName(hall) : 'місто') : (country?.nick ?? 'когось');
+      out.push({ battle: b, country, name, mine, t, text, bad, now: on, back: mine && b.uid === me && b.kind !== RISING && phase === 'out' && !b.met });
     }
     return out;
   }
 
   recall(b: Battle): void {
-    if (b.met || phaseOf(b, this.host.game.now()) !== 'out') return;
-    this.write(b.id, this.host.game.callBack(b), () => this.host.toast('Військо повертається додому.'));
+    const { game } = this.host;
+    const phase = phaseOf(b, game.now());
+    if (b.kind === RISING || (phase === 'stays' ? b.left !== null : b.met || phase !== 'out')) return;
+    this.write(b.id, phase === 'stays' ? game.leaveCity(b) : game.callBack(b), () => this.host.toast('Військо повертається додому.'));
   }
 
   // The window of an attack
 
   open(hall: Hall): void {
     const mine = this.host.game.myHall;
-    if (!mine) return;
-    const n = this.soldiers(mine, this.host.game.now()).length;
-    this.plan = { key: hall.key, n, arms: {} };
+    if (mine) this.prepare(mine, hall, false);
+  }
+
+  /** The window of moving soldiers out of a city, or, where rebels hold it, into it. */
+  openMove(hall: Hall): void {
+    const others = this.circle(hall).filter((it) => it.key !== hall.key);
+    if (!others.length) return;
+    if (this.risingIn(hall, this.host.game.now())) this.prepare(others[0], hall, true);
+    else this.prepare(hall, others[0], true);
+  }
+
+  private prepare(from: Hall, to: Hall, move: boolean): void {
+    this.prize = null;
+    this.plan = { from: from.key, key: to.key, move, n: this.soldiers(from, this.host.game.now()).length, arms: {} };
     this.host.open(this.modal);
     this.show();
   }
 
+  /** One of the two ends of the way is picked: the other one gives way when it is the same. */
+  private pick(end: 'from' | 'key', key: string): void {
+    const { plan } = this;
+    if (!plan || plan[end] === key) return;
+    const other = end === 'from' ? 'key' : 'from';
+    if (plan[other] === key) plan[other] = plan[end];
+    plan[end] = key;
+    const from = this.host.game.halls.get(plan.from);
+    plan.arms = {};
+    plan.n = from ? this.soldiers(from, this.host.game.now()).length : 0;
+  }
+
   private act(act: string, id: string): void {
     const { plan } = this;
+    if (act === 'keep' || act === 'annex') {
+      const hall = this.prize ? this.host.game.halls.get(this.prize) : undefined;
+      this.prize = null;
+      this.host.close(this.modal);
+      if (hall && act === 'annex') this.annex(hall);
+      return;
+    }
     if (!plan) return;
     if (act === 'go') void this.send();
+    else if (act === 'from' || act === 'key') this.pick(act, id);
     else if (act === 'recall') {
       const b = this.host.game.battles.get(id);
       if (b) this.recall(b);
@@ -291,20 +446,23 @@ export class WarRoom {
 
   show(): void {
     if (this.modal.hidden) return;
+    if (this.prize) return this.showPrize(this.prize);
     const { game } = this.host;
     const { plan } = this;
-    const mine = game.myHall;
+    const mine = plan && game.halls.get(plan.from);
     const hall = plan && game.halls.get(plan.key);
     const country = hall && game.countryOf(hall);
-    const r = hall ? game.relationWith(hall.uid) : null;
-    const from = warFrom(r);
-    if (!plan || !mine || !hall || !country || from === null) {
+    const r = hall ? game.relationWith(game.sideOf(hall)) : null;
+    const start = plan?.move ? 0 : warFrom(r);
+    if (!plan || !mine || !hall || !country || start === null || !game.holds(mine) || (plan.move && !this.circle(mine).includes(hall))) {
       this.host.close(this.modal);
       return;
     }
     const now = game.now();
-    byId('attack-to').textContent = `${country.name} (${country.nick})`;
-    const foes = this.defence(hall, now);
+    const { move } = plan;
+    byId('attack-title').textContent = move ? 'Перекинути військо' : 'Напад на місто';
+    byId('attack-to').textContent = move ? '' : `${country.name} (${country.nick})`;
+    const foes = this.defence(hall, now).all;
     const all = this.soldiers(mine, now);
     const general = all.some((f) => f.general);
     plan.n = Math.min(plan.n, all.length);
@@ -312,14 +470,20 @@ export class WarRoom {
     const arms = this.armsFor(plan.n, stock, general);
     const held = WEAPONS.reduce((n, kind) => n + arms[kind], 0);
     const rows: string[] = [];
-    const going = [...game.battles.values()].find((b) => b.from === mine.key && b.hall === hall.key && now < homeAt(b));
+    const going = [...game.battles.values()].find((b) => b.from === mine.key && b.hall === hall.key && now < homeAt(b) && !stays(b, now));
+    const cities = this.circle(mine);
+    const choice = (title: string, end: 'from' | 'key', picked: string) =>
+      `<div class="city-pick"><span>${title}</span><div class="city-chips">${cities.map((it) => `<button type="button" class="city-chip" data-act="${end}" data-id="${it.key}" aria-pressed="${it.key === picked}">${escapeHtml(this.host.cityName(it))} <b>${this.soldiers(it, now).length}</b></button>`).join('')}</div></div>`;
+    if (cities.length > 1) rows.push(choice('Звідки', 'from', mine.key));
+    if (move) rows.push(choice('Куди', 'key', hall.key));
     if (going) {
       const phase = phaseOf(going, now);
       const says = phase === 'out' ? `Ваше військо в дорозі: ${going.army.length}. Буде там ${this.host.when(arrives(going))}.` : phase === 'back' ? 'Ваше військо повертається додому.' : 'Йде бій за ратушу.';
       rows.push(`<p class="relation-ask">${says}</p>`);
       if (phase === 'out') rows.push(`<div class="relation-buttons"><button type="button" class="button secondary relation-button" data-act="recall" data-id="${going.id}"><span>Відкликати</span></button></div>`);
     }
-    rows.push(`<div class="army-side" style="--job:#c8412c"><strong>Захисників: ${foes.length}</strong>${this.chips(armsOf(foes), foes.length)}</div>`);
+    const rising = move && this.risingIn(hall, now);
+    if (!move || rising) rows.push(`<div class="army-side" style="--job:#c8412c"><strong>${rising ? 'Повстанців' : 'Захисників'}: ${foes.length}</strong>${this.chips(armsOf(foes), foes.length)}</div>`);
     if (!going) {
       rows.push(
         `<div class="army-side" style="--job:#2f6fd0"><strong>Ваших піде: <output>${plan.n}</output> з ${all.length}</strong>` +
@@ -336,17 +500,43 @@ export class WarRoom {
               }).join('')}</div>`) +
           '</div>',
       );
-      const begun = fighting(r, now);
+      const begun = move || game.hostile(mine, hall, now);
+      const takes = `Дорога триває ${minutes(marchTime(mine, hall))}.`;
       const note = !begun
-        ? `Війна почнеться ${this.host.when(from)}.`
+        ? `Війна почнеться ${this.host.when(start)}.`
         : !all.length
-          ? 'У вас немає солдатів, здатних битися. Набирають їх у казармі.'
-          : `Дорога триває ${minutes(marchTime(mine, hall))}. Поранені тікають додому, вбиті гинуть назавжди. Захоплювати міста ще не можна: переможці повернуться додому.`;
+          ? 'У цьому місті немає солдатів, здатних битися. Набирають їх у казармі.'
+          : rising
+            ? `${takes} Військо спробує вибити повстанців з ратуші.`
+            : move
+              ? `${takes} Солдати стоятимуть біля ратуші й захищатимуть місто, доки їх не відкличете.`
+              : `${takes} Поранені тікають додому, вбиті гинуть назавжди. Якщо військо пробʼється в ратушу, місто стане вашим.`;
       rows.push(`<p class="army-note">${note}</p>`);
-      rows.push(`<div class="relation-buttons"><button type="button" class="button danger relation-button" data-act="go"${begun && plan.n && !this.busy && game.battlesReady ? '' : ' disabled'}>${SWORDS_ICON}<span>В атаку</span></button></div>`);
-      if (!game.battlesReady) rows.push('<p class="army-note">Поки не можна: сервер гри ще не оновлено.</p>');
+      rows.push(`<div class="relation-buttons"><button type="button" class="button ${move ? 'primary' : 'danger'} relation-button" data-act="go"${begun && plan.n && !this.busy && game.battlesReady && (!move || game.capturesReady) ? '' : ' disabled'}>${move ? MARCH_ICON : SWORDS_ICON}<span>${move ? 'Відправити' : 'В атаку'}</span></button></div>`);
+      if (!game.battlesReady || (move && !game.capturesReady)) rows.push('<p class="army-note">Поки не можна: сервер гри ще не оновлено.</p>');
     }
     this.fill(this.body, rows.join(''));
+  }
+
+  /** The city is theirs: a satellite, or of their own country. */
+  private showPrize(key: string): void {
+    const { game } = this.host;
+    const hall = game.halls.get(key);
+    const c = hall && game.captureOf(hall);
+    if (!hall || c?.by !== game.user?.uid || c?.hold !== SATELLITE || c.rising) {
+      this.prize = null;
+      this.host.close(this.modal);
+      return;
+    }
+    byId('attack-title').textContent = 'Місто захоплено!';
+    byId('attack-to').textContent = this.host.cityName(hall);
+    const nick = escapeHtml(game.countries.get(hall.home)?.nick ?? '');
+    const now = game.now();
+    this.fill(
+      this.body,
+      `<div class="army-side" style="--job:#3f9e48"><strong>Сателіт</strong><small>${nick} грає далі, а ви керуєте містом нарівні й вирішуєте про війну та союзи. Люди втрачають ${captureGrief({ ...c, hold: SATELLITE }, now)} щастя, за три дні це минеться. Анексувати можна будь-коли пізніше.</small><button type="button" class="button primary relation-button" data-act="keep"><span>Зробити сателітом</span></button></div>` +
+        `<div class="army-side" style="--job:#c8412c"><strong>Анексія</strong><small>Люди й землі стають вашими, а ${nick} засновує нову країну. Люди втрачають ${captureGrief({ ...c, hold: ANNEXED }, now)} щастя, за три дні це минеться.</small><button type="button" class="button secondary relation-button" data-act="annex"><span>Анексувати</span></button></div>`,
+    );
   }
 
   /** Fills in what changed, leaving the slider alone while it is dragged. */
@@ -379,29 +569,45 @@ export class WarRoom {
   private async send(): Promise<void> {
     const { game } = this.host;
     const { plan } = this;
-    const mine = game.myHall;
+    const mine = plan && game.halls.get(plan.from);
     const hall = plan && game.halls.get(plan.key);
     if (!plan || !mine || !hall || this.busy || !plan.n) return;
+    if (!(await this.takeOver(mine))) {
+      this.host.toast('Військо не вийшло. Спробуйте ще раз за мить.', true);
+      return;
+    }
     const now = game.now();
     const all = this.soldiers(mine, now);
     // The general first, then the healthiest.
     const who = all.sort((a, b) => Number(b.general) - Number(a.general) || b.hp - a.hp).slice(0, plan.n);
     const arms = this.armsFor(who.length, this.stock(mine), who.some((f) => f.general));
-    if (await this.march(mine, hall, who, arms)) {
+    if (await this.march(mine, hall, who, arms, plan.move)) {
       this.host.toast('Військо вирушило.\nЩо з ним, видно в журналі.', false, 5000);
       this.host.close(this.modal);
     } else this.host.toast('Військо не вийшло. Спробуйте ще раз за мить.', true);
   }
 
-  private async march(from: Hall, to: Hall, who: Omit<Fighter, 'arm'>[], arms: Arms): Promise<boolean> {
+  /** This page runs a city of the player's from now on, whoever did: false when that did not come about. */
+  private async takeOver(hall: Hall): Promise<boolean> {
+    this.busy = true;
+    try {
+      if (!(await this.host.game.take(hall))) return false;
+      for (let k = 0; k < 25 && !this.host.town(hall.key)?.caughtUp; k++) await new Promise((done) => setTimeout(done, 200));
+      return !!this.host.town(hall.key)?.caughtUp;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async march(from: Hall, to: Hall, who: Omit<Fighter, 'arm'>[], arms: Arms, move = false): Promise<boolean> {
     const { game } = this.host;
     const town = this.host.town(from.key);
-    if (!who.length || !town?.caughtUp || !game.leads(from) || !game.atWar(from.uid, to.uid)) return false;
+    if (!who.length || !town?.caughtUp || !game.leads(from) || !(move ? game.sideOf(from) === game.sideOf(to) : game.hostile(from, to))) return false;
     const some = WEAPONS.some((kind) => (arms[kind] ?? 0) > 0);
     if (some && !town.takeArms(arms)) return false;
     this.busy = true;
     try {
-      await game.sendArmy(from, to, armed(who, arms), some ? town.itemsNow() : null);
+      await game.sendArmy(from, to, armed(who, arms), some ? town.itemsNow() : null, move);
       return true;
     } catch (error) {
       console.error(error);
@@ -411,6 +617,107 @@ export class WarRoom {
       this.busy = false;
       this.host.changed();
     }
+  }
+
+  // A city taken in war, in the town hall window
+
+  /** What a city taken is, what can be done with it, and which soldiers of other cities stay there. */
+  cityHtml(hall: Hall): string {
+    const { game } = this.host;
+    const now = game.now();
+    const me = game.user?.uid;
+    const c = game.captureOf(hall);
+    const rows: string[] = [];
+    const button = (act: string, icon: string, label: string, look = 'secondary', off = false, id = '') => `<button type="button" class="button ${look} relation-button" data-war="${act}" data-id="${id}"${off || this.busy ? ' disabled' : ''}>${icon}<span>${label}</span></button>`;
+    const buttons: string[] = [];
+    if (c && c.hold !== FREED && game.holds(hall)) {
+      const lord = c.by === me;
+      const grief = captureGrief(c, now, hall.uid === hall.home && !hall.lord);
+      const up = c.rising ? game.battles.get(c.rising) : undefined;
+      const protest = protestOf(up, now);
+      const sad = grief ? ` Люди сумують за своєю владою: −${grief} щастя, за три дні минеться.` : '';
+      if (up && !protest) rows.push(`<p class="relation-ask">${lord ? 'Місто повстало проти вас.' : 'Ваш народ повстав.'} Повстанців: ${up.army.length}.</p>`);
+      else if (protest) rows.push(`<p class="relation-ask">Ратуша в руках повстанців. Місто буде вільне ${this.host.when(protest.due)}${lord ? ', якщо не послати військо' : ', якщо їх не придушать'}.</p>`);
+      else if (c.hold === SATELLITE) {
+        const other = game.countries.get(lord ? hall.home : c.by)?.nick ?? '';
+        rows.push(`<p class="army-note">${lord ? `Ваш сателіт. Ви керуєте всім нарівні з гравцем ${escapeHtml(other)}.` : `Місто захопив ${escapeHtml(other)}. Ви граєте далі, але про війну й союзи вирішує загарбник.`}${sad}</p>`);
+      } else if (hall.uid !== hall.home) rows.push(`<p class="army-note">Місто приєднане до вашої країни.${sad}</p>`);
+      if (lord && c.hold === SATELLITE && !c.rising) buttons.push(button('annex', '', 'Анексувати'));
+      if (!lord && c.hold === SATELLITE && hall.home === me && !c.rising) {
+        const from = riseFrom(c);
+        buttons.push(button('rise', FIST_ICON, 'Повстання', 'danger', now < from));
+        rows.push(`<p class="army-note">${now < from ? `Повстати можна ${this.host.when(from)}.` : `Повстане ${this.rebelsOf(hall).length} невдоволених: що менше щастя, то більше людей. Ратушу треба втримати 10 хв.`}</p>`);
+      }
+    }
+    if (game.holds(hall) && this.canMove(hall)) buttons.push(button('move', MARCH_ICON, this.risingIn(hall, now) ? 'Послати військо' : 'Перекинути військо'));
+    if (buttons.length) rows.push(`<div class="relation-buttons">${buttons.join('')}</div>`);
+    for (const g of guestsAt(game.battles.values(), hall.key, now)) {
+      if (g.kind === RISING || g.uid !== game.sideOf(hall)) continue;
+      const from = game.halls.get(g.from);
+      const members = membersOf(game.battles.values(), g);
+      rows.push(`<div class="army-guest"><span>Стоять солдати, ${from ? escapeHtml(this.host.cityName(from)) : 'інше місто'}: <b>${members.length}</b></span>${g.uid === me ? button('home', '', 'Додому', 'secondary', false, g.id) : ''}</div>`);
+    }
+    return rows.join('');
+  }
+
+  /** A button of that part was pressed. */
+  cityAct(hall: Hall, act: string, id: string): void {
+    const { game } = this.host;
+    if (act === 'move') this.openMove(hall);
+    else if (act === 'home') {
+      const b = game.battles.get(id);
+      if (b) this.recall(b);
+    } else if (act === 'annex') this.annex(hall);
+    else if (act === 'rise') void this.rise(hall);
+  }
+
+  annex(hall: Hall): void {
+    this.write(`annex ${hall.key}`, this.host.game.annex(hall), undefined, () => this.host.toast('Сервер цього не зберіг. Спробуйте ще раз.', true));
+  }
+
+  private rebelsOf(hall: Hall): Omit<Fighter, 'arm'>[] {
+    const now = this.host.game.now();
+    const town = this.host.town(hall.key);
+    if (!town?.caughtUp) return [];
+    const lot = this.host.lot(hall);
+    return risers(town.rebels(now).map((p) => ({ ...p, joy: moodOf(p.soul, lot, now / 1000).total })))
+      .slice(0, MOST_FIGHTERS)
+      .map(({ id, hp, x, y, general }) => ({ id, hp, x, y, general }));
+  }
+
+  private async rise(hall: Hall): Promise<void> {
+    const { game } = this.host;
+    if (this.busy) return;
+    const refused = () => this.host.toast('Повстання не почалося. Спробуйте ще раз за мить.', true);
+    if (!(await this.takeOver(hall))) return refused();
+    const town = this.host.town(hall.key);
+    const who = this.rebelsOf(hall);
+    if (!town || !who.length) return refused();
+    const arms = handOut(who.length, this.stock(hall));
+    const some = WEAPONS.some((kind) => (arms[kind] ?? 0) > 0);
+    if (some && !town.takeArms(arms)) return refused();
+    this.write(
+      `rise ${hall.key}`,
+      game.rise(hall, armed(who, arms), GATHER, some ? town.itemsNow() : null),
+      () => this.host.toast('Повстання!\nЛюди збираються біля ратуші.', false, 6000),
+      () => {
+        if (some) town.putArms(arms);
+        refused();
+      },
+    );
+  }
+
+  /** The circle of protest over each town hall rebels hold, from 0 to 1. */
+  protests(): { hall: Hall; share: number; due: number }[] {
+    const { game } = this.host;
+    const now = game.now();
+    const out: { hall: Hall; share: number; due: number }[] = [];
+    for (const c of game.captures.values()) {
+      const hall = c.rising ? game.halls.get(c.hall) : undefined;
+      const it = hall && protestOf(game.battles.get(c.rising!), now);
+      if (hall && it) out.push({ hall, share: Math.min(1, (now - it.from) / (it.due - it.from)), due: it.due });
+    }
+    return out;
   }
 
   // The general in the town hall window
@@ -439,7 +746,7 @@ export class WarRoom {
   showGeneral(hall: Hall): void {
     const { game } = this.host;
     const box = byId('hall-general');
-    const mine = hall.uid === game.user?.uid;
+    const mine = game.holds(hall);
     const stance = stanceOf(game.staffOf(hall));
     box.hidden = (!mine && !stance) || (mine && !game.staffReady);
     if (box.hidden) return;
@@ -472,48 +779,78 @@ export class WarRoom {
       const [runsFrom, runsHall] = [!!from && game.leads(from), !!hall && game.leads(hall)];
       if (!runsFrom && !runsHall) continue;
       const phase = phaseOf(b, now);
-      // Peace was made, or the other country is no more: they turn back.
-      if (phase === 'out' && !b.met && runsFrom && (!hall || !game.atWar(b.uid, b.foe, now))) return this.write(b.id, game.callBack(b));
+      const side = hall && game.sideOf(hall);
+      const c = hall && game.captureOf(hall);
+      // Peace was made, the other country is no more, or either city has changed hands: they turn back.
+      if (phase === 'out' && !b.met && (b.kind === RISING ? runsHall && c?.rising !== b.id : runsFrom && (!hall || game.sideOf(from!) !== b.uid || (b.kind === MOVE ? side !== b.uid : side !== b.foe || !game.atWar(b.uid, b.foe, now))))) return this.write(b.id, game.callBack(b));
+      const rebels = c?.rising && c.rising !== b.id ? game.battles.get(c.rising) : undefined;
+      // Soldiers moved fight only where rebels have the hall as they come.
+      const meets = b.kind !== MOVE || (!!rebels && b.left === null && side === b.uid && stays(rebels, arrives(b)));
       // A moment before they are there, so that the battle begins as they come.
-      if (!b.met && b.back === null && now > arrives(b) - MEET_BEFORE) {
+      if (!b.met && b.back === null && meets && now > arrives(b) - MEET_BEFORE) {
         // Those who run the country attacked know best who is there: they go first.
         const held = game.hosts.get(b.hall);
         if (!runsHall && held && held.until > now && now - arrives(b) < 20_000) continue;
         const town = hall && this.host.town(hall.key);
         // Its people just being brought up to now: as stored.
-        const defenders = hall ? (runsHall && town?.caughtUp ? this.defence(hall, now) : this.storedDefence(hall, arrives(b))) : [];
+        const { all: defenders, guests } = !hall ? { all: [], guests: [] } : runsHall && town?.caughtUp && now - arrives(b) < 60_000 ? this.defence(hall, now, false, b) : this.defence(hall, arrives(b), true, b);
         const sally = !!hall && stanceOf(game.staffOf(hall)) === ATTACK && defenders.some((f) => f.general);
         const ground = groundText(hall ? game.zonesOf(hall) : null);
-        const angle = hall && from ? Math.atan2(from.row - hall.row, wrapDx(from.col - hall.col)) : 0;
-        return this.write(b.id, game.meetArmy(b, defenders, sally, ground, fight(b.army, defenders, ground, angle, sally, b.id)));
+        const angle = hall && from ? comesFrom(b, { dx: wrapDx(from.col - hall.col), dy: from.row - hall.row }) : 0;
+        return this.write(b.id, game.meetArmy(b, defenders, sally, ground, fight(b.army, defenders, ground, angle, sally, b.id), guests));
       }
-      if (b.met && runsFrom && !b.told && this.tell(b, from!, true)) return;
-      if (b.met && runsHall && !b.foeTold && this.tell(b, hall!, false)) return;
+      if (hall && b.back === null && now >= doneAt(b)) {
+        // The town hall is theirs, and the city with it.
+        if (b.kind === ASSAULT && b.met!.taken && !b.holds && !b.home && side === b.foe && side !== b.uid && game.capturesReady) return this.write(b.id, game.capture(b, hall));
+        if (b.kind === MOVE && b.met?.taken && rebels && rebels.at < b.at) {
+          if (runsHall || game.holds(hall)) return this.write(b.id, game.crush(hall, rebels));
+          continue;
+        }
+        if (b.kind === RISING && c?.rising === b.id) {
+          const it = protestOf(b, now);
+          if (!it) {
+            if (runsHall || game.holds(hall)) return this.write(b.id, game.crush(hall, b));
+            continue;
+          }
+          if (runsHall && now >= it.due && !contested(game.battles.values(), b, it.due, now)) return this.write(b.id, game.free(hall, b));
+        }
+      }
+      // Nothing keeps them there any more: none are left, or the city is not theirs.
+      if (phase === 'stays' && b.left === null && (!hall || (b.kind === RISING ? c?.rising !== b.id : side !== b.uid || (!!rebels && !!protestOf(rebels, now)) || !membersOf(game.battles.values(), b).length))) return this.write(b.id, game.leaveCity(b));
+      if (b.met && runsFrom && !b.told && this.tell(b, from!, 'ra')) return;
+      if (b.met && runsHall && !b.foeTold && this.tell(b, hall!, 'rd')) return;
+      for (const g of b.met?.guests ?? []) {
+        const home = b.guestsTold.has(g.id) ? undefined : game.halls.get(game.battles.get(g.id)?.from ?? '');
+        if (home && game.leads(home) && this.tell(b, home, `rg/${g.id}`)) return;
+      }
       if (phase === 'over' && runsFrom && !b.home) {
         const town = this.host.town(b.from);
         if (!town?.caughtUp) continue;
-        const arms = armsHome(b);
+        const arms = armsHome(b, game.battles.values());
         const some = Object.keys(arms).length > 0;
         if (some) town.putArms(arms);
         return this.write(b.id, game.armyHome(b, from!, some ? town.itemsNow() : null), undefined, () => some && town.takeArms(arms));
       }
-      if (phase === 'over' && now - homeAt(b) > BATTLE_SHOWN && (b.back !== null || ((b.told || !from) && (b.foeTold || !hall))) && (b.home || !from)) return this.write(b.id, game.forgetBattle(b));
+      if (phase === 'over' && now - homeAt(b) > BATTLE_SHOWN && (b.back !== null || ((b.told || !from) && (b.foeTold || !hall))) && (b.home || !from) && !this.needed(b, now)) return this.write(b.id, game.forgetBattle(b));
     }
     if (Date.now() - this.looked < 10_000) return;
     this.looked = Date.now();
     for (const hall of game.halls.values()) if (game.leads(hall) && stanceOf(game.staffOf(hall)) === ATTACK && this.lead(hall, now)) return;
   }
 
-  private storedDefence(hall: Hall, now: number): Fighter[] {
-    const who = this.stored(hall, now);
-    return armed(who, handOut(who.length, this.stock(hall)));
+  /** Whether another battle still needs what is known of this one: which of an army fell as its guests, or whose the guests were. */
+  private needed(b: Battle, now: number): boolean {
+    const { battles, halls } = this.host.game;
+    if (b.met?.guests.some((g) => battles.has(g.id) && now < homeAt(battles.get(g.id)!))) return true;
+    for (const m of battles.values()) if (halls.has(b.from) && m.met?.guests.some((g) => g.id === b.id) && !m.guestsTold.has(b.id)) return true;
+    return false;
   }
 
   /** Puts the dead and wounded of one side into its country's record of meals. False when that has to wait. */
-  private tell(b: Battle, hall: Hall, attackers: boolean): boolean {
+  private tell(b: Battle, hall: Hall, of: 'ra' | 'rd' | `rg/${string}`): boolean {
     const { game } = this.host;
     const town = this.host.town(hall.key);
-    const toll = tollOf(b, attackers);
+    const toll = of === 'ra' || of === 'rd' ? tollOf(b, of === 'ra') : guestToll(b, of.slice(3));
     let meals: string | null = null;
     if (town?.caughtUp) meals = town.suffer(toll);
     else {
@@ -525,7 +862,7 @@ export class WarRoom {
         meals = encodeMeals(f);
       }
     }
-    this.write(b.id, game.tellToll(b, hall, attackers, meals));
+    this.write(b.id, game.tellToll(b, hall, of, meals));
     return true;
   }
 
@@ -533,7 +870,7 @@ export class WarRoom {
   private lead(hall: Hall, now: number): boolean {
     const { game } = this.host;
     if (!this.host.town(hall.key)?.caughtUp) return false;
-    for (const b of game.battles.values()) if (b.from === hall.key && now < homeAt(b) + GENERAL_RESTS) return false;
+    for (const b of game.battles.values()) if (b.from === hall.key && b.kind !== RISING && !stays(b, now) && now < homeAt(b) + GENERAL_RESTS) return false;
     // Not while somebody comes for their own city.
     for (const b of game.battles.values()) if (b.hall === hall.key && ['out', 'waits', 'fight'].includes(phaseOf(b, now))) return false;
     const who = this.soldiers(hall, now).filter((f) => f.general || f.hp >= 2 * FIT);
@@ -541,13 +878,13 @@ export class WarRoom {
     const arms = handOut(who.length, this.stock(hall));
     const might = mightOf(armed(who, arms));
     const goals = [...game.halls.values()]
-      .filter((it) => it.uid !== hall.uid && game.countryOf(it) && game.atWar(hall.uid, it.uid, now))
-      .map((it) => ({ it, foe: mightOf(this.defence(it, now)), way: marchTime(hall, it) }))
+      .filter((it) => game.countryOf(it) && game.hostile(hall, it, now))
+      .map((it) => ({ it, foe: mightOf(this.defence(it, now).all), way: marchTime(hall, it) }))
       .filter(({ foe }) => might >= STRONGER * foe)
       .sort((a, b) => a.way - b.way || a.foe - b.foe);
     if (!goals.length) return false;
     void this.march(hall, goals[0].it, who, arms).then((went) => {
-      if (went && hall.uid === game.user?.uid) this.host.toast('Генерал повів військо в атаку.\nПодробиці в журналі.', false, 5000);
+      if (went && game.holds(hall)) this.host.toast('Генерал повів військо в атаку.\nПодробиці в журналі.', false, 5000);
     });
     return true;
   }
@@ -555,11 +892,36 @@ export class WarRoom {
   /** The player is told of an army coming for them as it sets out. */
   private warn(now: number): void {
     const { game } = this.host;
+    const me = game.user?.uid;
+    for (const c of game.captures.values()) {
+      const hall = game.halls.get(c.hall);
+      const id = `${c.hall}/${c.hold}/${c.at}`;
+      if (!hall || this.said.has(id)) continue;
+      const mine = c.by === me;
+      // Whoever took it is asked once nothing else is open.
+      if (mine && c.hold === SATELLITE && now - (c.annexed ?? c.at) < 120_000 && this.host.occupied()) continue;
+      this.said.add(id);
+      if ((!mine && hall.home !== me) || now - (c.annexed ?? c.at) > 120_000) continue;
+      const city = this.host.cityName(hall);
+      const by = game.countries.get(c.by)?.nick ?? '';
+      if (mine && c.hold === SATELLITE) {
+        this.prize = hall.key;
+        this.host.open(this.modal);
+        this.show();
+      } else if (mine) this.host.toast(c.hold === FREED ? `${city}: повстання перемогло, місто вільне.` : `${city} тепер у вашій країні.`, c.hold === FREED, 7000);
+      else this.host.toast(c.hold === FREED ? 'Воля! Ваше місто знову вільне.' : c.hold === SATELLITE ? `Ваше місто захопив ${by}. Ви граєте далі, а за добу народ зможе повстати.` : `Ваше місто анексував ${by}.`, c.hold !== FREED, 9000);
+    }
     for (const b of game.battles.values()) {
-      if (b.foe !== game.user?.uid || this.said.has(b.id)) continue;
+      if (this.said.has(b.id) || b.uid === me) continue;
+      const hall = game.halls.get(b.hall);
+      if (b.foe !== me && hall?.home !== me) continue;
       this.said.add(b.id);
       if (phaseOf(b, now) !== 'out') continue;
-      this.host.toast(`На ваше місто йде військо: ${b.army.length}!\nБуде тут ${this.host.when(arrives(b))}.`, true, 8000);
+      const city = hall ? this.host.cityName(hall) : 'місто';
+      if (b.kind === RISING) this.host.toast(`Повстання, ${city}!\nЛюдей збирається біля ратуші: ${b.army.length}.`, true, 8000);
+      else if (b.kind === MOVE) {
+        if (hall && game.captureOf(hall)?.rising) this.host.toast(`Проти повстанців іде військо: ${b.army.length}!\nБуде тут ${this.host.when(arrives(b))}.`, true, 8000);
+      } else this.host.toast(`На ваше місто йде військо: ${b.army.length}!\nБуде тут ${this.host.when(arrives(b))}.`, true, 8000);
     }
   }
 

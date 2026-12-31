@@ -9,7 +9,7 @@ describe('a person’s happiness', () => {
   it('is 100 with a home, food, health and every kind of food, and adds up from its causes', () => {
     expect(moodOf({ home: true, fed: NOW + 60 }, all, NOW).total).toBe(100);
     const poor = moodOf({ home: false, fed: NOW + 60 }, { kinds: 1, starved: false }, NOW);
-    expect(poor.points).toEqual({ home: 0, full: 30, health: 20, food: 5, hunger: 0, starved: 0 });
+    expect(poor.points).toEqual({ home: 0, full: 30, health: 20, food: 5, hunger: 0, starved: 0, foreign: 0 });
     expect(poor.total).toBe(55);
   });
 

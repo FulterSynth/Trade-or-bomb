@@ -30,7 +30,7 @@ const flat: MapLookup = { code: () => 1, isDetailed: () => true };
 
 function hall(col: number, row: number, uid = 'u'): Hall {
   const { cx, cy, key } = claimChunk(col, row);
-  return { key, uid, col, row, cx, cy };
+  return { key, uid, home: uid, col, row, cx, cy };
 }
 
 describe('territory', () => {

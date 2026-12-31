@@ -14,7 +14,8 @@ import { type Crops, fertility, growText, MAX_FERTILITY, PLANTS, POTATO_YIELD, w
 import type { Country, Game, Raid } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
-import type { Marker } from './overlay';
+import type { Marker, Riot } from './overlay';
+import { captureGrief } from './capture';
 import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene, TradeSign } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
@@ -65,7 +66,7 @@ import {
   ALLIED, DECLARED, END_WAR, fighting, LEFT_ALLIANCE, MADE_ALLIANCE, MADE_PEACE, type Move, movesOf, newsOf, newsText, offerText, PEACE, REFUSED_ALLIANCE, type Relation, WAR as AT_WAR, WAR_BEGAN, WAR_DELAY, warFrom,
 } from './relations';
 import { DRAINED, FLOODED, kindsUnder, SURVEY_RADIUS, SURVEY_SECONDS, surveyed, underAt, WATER } from './underground';
-import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
+import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FOREIGN_GRIEF, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf, givesBack, isDoomed } from './sites';
@@ -856,6 +857,7 @@ const MOOD_ICONS = {
   food: moodIcon('<path d="M7 4v16M4.5 4v4.5a2.5 2.5 0 0 0 5 0V4M17 20v-7M17 13c-2 0-3-1.8-3-4.5S15.2 4 17 4z"/>'),
   hunger: moodIcon('<path d="M4.5 11h15a7.5 7.5 0 0 1-15 0z"/><path d="M9 20h6"/>'),
   starved: moodIcon('<path d="M12 4v16M7 9h10"/>'),
+  foreign: moodIcon('<path d="M7 21V4M7 5h11l-3 3.5 3 3.5H7"/>'),
 };
 
 /** Food ready to eat, by kind. */
@@ -1102,7 +1104,7 @@ export class GameUi {
   /** The hall whose window is open. */
   private hallShown: Hall | null = null;
   /** Jobs the player has set and not yet seen come back from the server. */
-  private pendingJobs: Jobs | null = null;
+  private pendingJobs: { hall: Hall; jobs: Jobs } | null = null;
   private jobsTimer = 0;
 
   /** Where the new country's hall will stand, while the found sheet is open. */
@@ -1226,6 +1228,9 @@ export class GameUi {
       toast: (text, error, ms) => this.toast(text, error, ms),
       open: (modal) => this.openModal(modal),
       close: (modal) => this.closeModal(modal),
+      lot: (hall) => this.lotOf(hall),
+      cityName,
+      occupied: () => this.modalOpen,
       when: (t) => whenText(t, game.now()),
       look: (kind) => ITEM_LOOKS[kind],
       changed: () => {
@@ -1271,7 +1276,7 @@ export class GameUi {
         const hall = hallOf(key);
         if (!hall) return;
         this.game.setMine(hall, anchor, state).catch((error) => console.error(error));
-        if (hall.uid !== this.game.user?.uid) return;
+        if (!this.game.holds(hall)) return;
         if (state === FLOODED) this.toast(`Шахту затопило!${drowned ? ` ${wordFor(drowned, 'Потонула', 'Потонули', 'Потонуло')} ${drowned} ${wordFor(drowned, 'людина', 'людини', 'людей')}.` : ''}\nЇї робітники відкачають воду.`, true, 8000);
         else if (state === DRAINED) this.toast('Воду з шахти відкачано.\nЇї більше не затопить.', false, 5600);
       },
@@ -1279,7 +1284,7 @@ export class GameUi {
         const hall = hallOf(key);
         if (!hall) return;
         this.game.setSurvey(hall, cell, true).catch((error) => console.error(error));
-        if (hall.uid === this.game.user?.uid) this.toast('Розвідку закінчено.\nНатисніть «Геологічна розвідка», щоб побачити, що під землею.', false, 6000);
+        if (this.game.holds(hall)) this.toast('Розвідку закінчено.\nНатисніть «Геологічна розвідка», щоб побачити, що під землею.', false, 6000);
       },
       // Trees and boulders as the map shows them: none until the land there has loaded in full.
       grown: (col, row) => (land.isDetailed(col, row) ? treeCount(wrapCol(col), row, land.byte(col, row)) : 0),
@@ -1726,6 +1731,11 @@ export class GameUi {
       return true;
     }
     // Otherwise a tap only picks the cell: what can be done there shows beside it (see cellActions).
+    if (cell && !this.choosing && !this.cutscene) {
+      // In another city of theirs: it is run from now on (its hall is only picked, as things and soldiers are sent there from this one).
+      const hall = this.game.myCities.length > 1 ? ownerOf(this.game.halls.values(), cell.col, cell.row) : null;
+      if (hall && this.game.holds(hall) && !onHallFootprint(cell, hall)) this.turnTo(hall);
+    }
     if (!this.choosing || this.founding) return false;
     // On a phone, people tap the map to put the keyboard away while naming the
     // country: that tap only closes the keyboard and leaves the place alone.
@@ -1764,12 +1774,12 @@ export class GameUi {
   cellActions(cell: Cell): CellAction[] {
     if (this.choosing || this.cutscene || this.game.status !== 'ready' || this.zoneMode) return [];
     const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
-    if (hall && this.game.countryOf(hall)) return [{ label: 'Ратуша', primary: true, run: () => this.openHall(hall) }, ...(this.canGive(hall) ? [{ label: 'Подарувати', run: () => this.openGift(hall) }] : []), ...this.relationActions(hall)];
+    if (hall && this.game.countryOf(hall)) return [{ label: 'Ратуша', primary: true, run: () => this.openHall(hall) }, ...(this.canGive(hall) ? [{ label: this.game.holds(hall) ? 'Перевезти речі' : 'Подарувати', run: () => this.openGift(hall) }] : []), ...this.relationActions(hall)];
     const actions: CellAction[] = [];
     const place = this.placeAt(cell);
     if (place) {
       actions.push({ label: this.placeLabel(place.hall, place.anchor), primary: true, run: () => this.openPlace(place.hall, place.anchor, false, place.pen) });
-      if (place.hall.uid === this.game.user?.uid && this.game.bindReady) {
+      if (this.game.holds(place.hall) && this.game.bindReady) {
         const b = this.buildingOf(place.hall, place.anchor);
         if (b && isWorkplace(b.kind) && !b.planned && !this.razed(place.hall, b)) {
           const downKind = b.kind === 'farm' ? 'mill' : b.kind === 'mill' ? 'bakery' : null;
@@ -1790,7 +1800,7 @@ export class GameUi {
     if (own && at >= 0 && this.strayField(own, at)) actions.push({ label: 'Прибрати поле', run: () => this.clearStray(own, at) });
     const res = this.resourceAt(cell);
     if (res) {
-      const mine = res.hall.uid === this.game.user?.uid;
+      const mine = this.game.holds(res.hall);
       const set = this.game.gatherOf(res.hall)?.[res.index] ?? 0;
       const mark = set === UNBUILD ? 0 : set;
       const marked = mark !== 0;
@@ -1899,7 +1909,7 @@ export class GameUi {
 
   /** Whether anybody works at all, or may once it is their turn. */
   private staffed(hall: Hall): boolean {
-    return ((this.pendingJobs ?? this.game.countryOf(hall)?.jobs)?.work ?? 0) > 0;
+    return ((this.pendingFor(hall) ?? this.game.jobsOf(hall))?.work ?? 0) > 0;
   }
 
   /** Whether people can get to a wild one; the player is told why not. */
@@ -2038,7 +2048,6 @@ export class GameUi {
     const game = this.game;
     if (this.raidBusy || !game.raidsReady || game.status !== 'ready' || document.hidden) return;
     const now = game.now();
-    const me = game.user?.uid;
     for (const [key, thieves] of game.raids) {
       const hall = game.halls.get(key);
       if (!hall || !game.runs(hall)) continue;
@@ -2046,7 +2055,8 @@ export class GameUi {
       if (!town?.caughtUp) continue;
       for (const [thief, raid] of thieves) {
         // Allies do not steal from one another: a raid begun before the alliance is over.
-        if (game.allied(hall.uid, thief)) {
+        const from = game.halls.get(raid.from);
+        if (game.allied(game.sideOf(hall), from ? game.sideOf(from) : thief)) {
           this.raidBusy = true;
           game
             .endRaid(hall, thief)
@@ -2065,7 +2075,7 @@ export class GameUi {
         const out = game.loot.get(thief);
         if (out && [...out.values()].some((l) => l.from === key)) continue;
         const kind = town.stealFrom(raid.cell);
-        if (kind && hall.uid === me && !game.barracksReady && !this.robbedSeen.has(`${key}/${thief}`)) {
+        if (kind && game.holds(hall) && !game.barracksReady && !this.robbedSeen.has(`${key}/${thief}`)) {
           this.robbedSeen.add(`${key}/${thief}`);
           const by = [...game.countries.values()].find((c) => c.capital === raid.from);
           this.toast(`У вас крадуть${by ? `: ${by.name} (${by.nick})` : '!'}`, true, 6000);
@@ -2268,7 +2278,7 @@ export class GameUi {
       bad: it.bad,
       icon: WAR_LOOK,
       text: it.text,
-      name: it.country?.nick ?? 'когось',
+      name: it.name,
       hall: this.game.halls.has(it.battle.hall) ? it.battle.hall : '',
       time: new Date(it.t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
       ...(it.back ? { recall: it.battle } : {}),
@@ -2353,7 +2363,7 @@ export class GameUi {
 
   /** The log's «Керівники»: the player's cities, and in each all its leaders did (see deeds.ts), the newest first. */
   private showLeaders(now: number): void {
-    const cities = [...this.game.halls.values()].filter((hall) => hall.uid === this.game.user?.uid);
+    const cities = [...this.game.halls.values()].filter((hall) => this.game.holds(hall));
     const hall = cities.find((it) => it.key === this.logCity);
     byId('log-city').hidden = !hall;
     const clock = (t: number) => new Date(t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' });
@@ -2454,11 +2464,10 @@ export class GameUi {
 
   /** The player's raid, for a hall of theirs: the cell of its reach their people steal from, and how many things wait for them there. */
   private raidOf(hall: Hall): TownData['raid'] {
-    const uid = hall.uid;
-    if (uid !== this.game.user?.uid && !this.game.runs(hall)) return null;
+    if (!this.game.runs(hall)) return null;
     for (const [key, thieves] of this.game.raids) {
-      const raid = thieves.get(uid);
-      if (!raid || raid.from !== hall.key) continue;
+      const [uid, raid] = [...thieves].find(([, it]) => it.from === hall.key) ?? [];
+      if (!uid || !raid) continue;
       const robbed = this.game.halls.get(key);
       if (!robbed) continue;
       const { col, row } = zoneCell(robbed, raid.cell);
@@ -2481,13 +2490,13 @@ export class GameUi {
     const hall = this.game.halls.get(key);
     if (!hall || !this.game.runs(hall)) return 0;
     for (const [robbed, thieves] of this.game.raids) {
-      const raid = thieves.get(hall.uid);
-      if (!raid || raid.from !== key) continue;
-      for (const [id, l] of this.game.loot.get(hall.uid) ?? []) {
+      const [thief, raid] = [...thieves].find(([, it]) => it.from === key) ?? [];
+      if (!thief || !raid) continue;
+      for (const [id, l] of this.game.loot.get(thief) ?? []) {
         if (l.from !== robbed || this.lootTaken.has(id)) continue;
         this.lootTaken.add(id);
-        this.game.dropLoot(hall, id).catch((error) => console.error(error));
-        if (hall.uid === this.game.user?.uid) this.toast('Вкрали й несуть додому.', false, 2500);
+        this.game.dropLoot(hall, thief, id).catch((error) => console.error(error));
+        if (this.game.holds(hall)) this.toast('Вкрали й несуть додому.', false, 2500);
         return l.kind;
       }
     }
@@ -2513,12 +2522,12 @@ export class GameUi {
   private raidActions(cell: Cell): CellAction[] {
     const mine = this.game.myHall;
     const hall = ownerOf(this.game.halls.values(), cell.col, cell.row);
-    if (!mine || !hall || hall.key === mine.key || hall.uid === mine.uid || hall.fell !== undefined || !this.game.countryOf(hall)) return [];
+    if (!mine || !hall || hall.key === mine.key || this.game.holds(hall) || hall.fell !== undefined || !this.game.countryOf(hall)) return [];
     const i = zoneIndex(hall, cell.col, cell.row);
     if (i < 0) return [];
     const raid = this.game.raidOn(hall);
     if (raid && raid.cell === i) return [{ label: 'Не красти', run: () => this.raid(hall, -1) }];
-    if (this.game.allied(mine.uid, hall.uid)) return [{ label: 'Вкрасти', run: () => this.toast('Союзники не крадуть одне в одного.', true) }];
+    if (this.game.allied(this.game.sideOf(mine), this.game.sideOf(hall))) return [{ label: 'Вкрасти', run: () => this.toast('Союзники не крадуть одне в одного.', true) }];
     const town = this.sim.peek(hall.key);
     const things = town ? town.thingsAt(i).reduce((n, t) => n + t.n, 0) : 0;
     if (things <= 0) return [];
@@ -2598,10 +2607,10 @@ export class GameUi {
         if (!step || (step.take && !town.giveOut(d.store, d.gk, step.take))) continue;
         const back = town.takeIn(d.store, d.gk, step.back);
         const paid = town.takeIn(d.store, d.wk, step.pay);
-        if (step.take && hall.uid === me && buyer) {
+        if (step.take && game.holds(hall) && buyer) {
           this.toast(`«${game.countryOf(buyer)?.name ?? ''}» купує у вас: ${itemsTextAcc(d.gk, step.take)} за ${itemsTextAcc(d.wk, step.a * d.wn)}.`, false, 6000);
         }
-        if (isGift(d) && d.a === null && step.a && hall.uid === me && buyer) this.toast(`«${game.countryOf(buyer)?.name ?? ''}» дарує вам: ${itemsTextAcc(d.wk, step.a)}.`, false, 6000);
+        if (isGift(d) && d.a === null && step.a && game.holds(hall) && buyer) this.toast(`«${game.countryOf(buyer)?.name ?? ''}» дарує вам: ${itemsTextAcc(d.wk, step.a)}.`, false, 6000);
         this.dealBusy = true;
         game
           .settleDeal(hall, d, step, paid, step.take || back || paid ? town.itemsNow() : null)
@@ -2631,7 +2640,7 @@ export class GameUi {
     const away = (hall: Hall) => Math.hypot(wrapDx(hall.col - me.col), hall.row - me.row);
     // (What is known of a country is from when it was last lived in: people there eat till then, and are not hungry for nobody having looked since.)
     const poor = [...game.halls.values()]
-      .filter((hall) => this.canGive(hall) && game.relationWith(hall.uid)?.state !== AT_WAR && away(hall) <= TRADE_WAY && !given.some((d) => d.seller === hall.key && (now - d.at < GIFT_AGAIN || !settled(d))))
+      .filter((hall) => this.canGive(hall) && !game.holds(hall) && game.relationWith(game.sideOf(hall))?.state !== AT_WAR && away(hall) <= TRADE_WAY && !given.some((d) => d.seller === hall.key && (now - d.at < GIFT_AGAIN || !settled(d))))
       .map((hall) => ({ hall, hungry: starving(game.mealsOf(hall)?.fed ?? [], Math.min(now, game.clockOf(hall) ?? 0) / 1000) }))
       .filter(({ hungry }) => hungry > 0)
       .sort((a, b) => away(a.hall) - away(b.hall));
@@ -2824,6 +2833,7 @@ export class GameUi {
       },
       absent: (hall) => this.war.out(hall),
       fighters: () => this.war.figures(),
+      riot: this.war.rebels.length > 0 || this.war.protests().length > 0,
       ruins: this.ruinList,
       now: this.game.now(),
       // The last people of a country lie where they fell for a while after it died out (where this page saw them die).
@@ -2904,7 +2914,7 @@ export class GameUi {
   private lootOf(hall: Hall): Loot | null {
     const ruins: { key: string; col: number; row: number; items: Items | null | undefined }[] = [];
     for (const ruin of this.game.ruins.values()) {
-      if (ruin.uid !== hall.uid || ruin.key === hall.key) continue;
+      if (ruin.home !== hall.home || ruin.key === hall.key) continue;
       // Only those near enough for the hall's reach to touch their square.
       const dc = Math.abs(wrapDx(ruin.col - hall.col));
       const dr = Math.abs(ruin.row - hall.row);
@@ -2921,26 +2931,31 @@ export class GameUi {
   /** What lies in a town in ruins: as the people of its player's country have it while they fetch it (one picked up goes at once), otherwise as stored. */
   ruinItemsOf(ruin: Hall): Items | null {
     const me = this.game.myHall;
-    if (me && me.uid === ruin.uid) {
+    if (me && me.home === ruin.home) {
       const local = this.sim.peek(me.key)?.lootIn(ruin.key);
       if (local) return local;
     }
     return this.game.itemsOf(ruin) ?? null;
   }
 
+  /** When a city was founded: with its country, unless it came to another one since. */
+  private foundedAt(hall: Hall, country: Country): number | null {
+    const at = country.capital === hall.key ? country.created : (hall.at ?? country.created);
+    return typeof at === 'number' && Number.isFinite(at) ? at : null;
+  }
+
   /** What a country's people go by: its zones, jobs, felled trees and the rest as stored; null for a hall without a country. */
   private townData(hall: Hall): TownData | null {
     const country = this.game.countryOf(hall);
     if (!country) return null;
-    const mine = hall.uid === this.game.user?.uid;
     const leads = this.game.leads(hall);
     // Listened for by whoever runs the country too: its people go on from what was shown last.
     const live = this.game.liveOf(hall);
     const taken = this.takenOf(hall);
     return {
       zones: this.game.zonesOf(hall),
-      jobs: (mine && this.pendingJobs) || country.jobs || null,
-      founded: typeof country.created === 'number' ? country.created : null,
+      jobs: this.pendingFor(hall) ?? this.game.jobsOf(hall),
+      founded: this.foundedAt(hall, country),
       felled: taken.felled,
       // Without the server keeping mined stone nobody mines.
       mined: this.game.stoneReady ? taken.mined : undefined,
@@ -3149,10 +3164,13 @@ export class GameUi {
 
   /** Keeps where the player's own people are and what lies where in the browser, for the page to carry on from when it opens again. */
   private keepTown(): void {
-    const hall = this.game.myHall;
     const uid = this.game.user?.uid;
-    const state = hall && uid ? this.sim.peek(hall.key)?.state() : null;
-    if (!hall || !uid || !state) return;
+    if (uid) for (const hall of this.game.myCities) this.keepTownOf(hall, uid);
+  }
+
+  private keepTownOf(hall: Hall, uid: string): void {
+    const state = this.sim.peek(hall.key)?.state();
+    if (!state) return;
     try {
       localStorage.setItem(townStateKey(uid, hall.key), JSON.stringify(state));
     } catch {
@@ -3494,7 +3512,7 @@ export class GameUi {
    * server does not keep such marks yet or nothing changes.
    */
   private unbuildAfter(hall: Hall, before: ZoneGrid | null, after: ZoneGrid, keep: number[]): { grid: ZoneGrid; marks: GatherGrid; doomed: number } | null {
-    if (!this.game.unbuildReady || !before || hall.uid !== this.game.user?.uid) return null;
+    if (!this.game.unbuildReady || !before || !this.game.holds(hall)) return null;
     const old = this.game.gatherOf(hall);
     const marks = old ? old.slice() : new Uint8Array(REACH_CELLS);
     const grid = after.slice();
@@ -4546,7 +4564,7 @@ export class GameUi {
 
   /** Tells the player what the bosses or the steward just had marked for the builders (see orders.ts). */
   private orderedNote(hall: Hall, all: readonly Order[]): void {
-    if (hall.uid !== this.game.user?.uid) return;
+    if (!this.game.holds(hall)) return;
     const city = cityDone(all.flatMap((o) => (o.kind === 'city' && o.what !== 'gather' ? [[o.what, o.what === 'home' || o.what === 'road' ? o.edits.length : 1] as [CityOrder['what'], number]] : [])));
     // What is gathered shows on the map, and changes all the time.
     if (city.length) this.toast(`Керівник міста: ${city.join(', ')}.`, false, 5000);
@@ -5437,7 +5455,7 @@ export class GameUi {
     const n = Number(/^pen-(?:choose|minus|plus)-(\d)$/.exec(act)?.[1] ?? shown?.herd ?? 0);
     const key = penKey(b.anchor, n);
     const plan = this.game.herdsOf(hall)?.plans.get(key);
-    if (!shown || hall.uid !== this.game.user?.uid) return;
+    if (!shown || !this.game.holds(hall)) return;
     const save = (next: PenPlan) => {
       this.game.setPen(hall, key, next).then(
         () => this.showPlace(),
@@ -5570,6 +5588,7 @@ export class GameUi {
   }
 
   private openPlace(hall: Hall, anchor: number, res = false, pen?: number): void {
+    this.turnTo(hall);
     this.setZoneMode(0);
     if (this.placeShown?.anchor !== anchor) this.limitsAsked = '';
     this.placeShown = { key: hall.key, anchor, res, ...(pen === undefined ? {} : { pen }) };
@@ -5604,7 +5623,7 @@ export class GameUi {
       this.closePlace();
       return;
     }
-    const mine = hall.uid === this.game.user?.uid;
+    const mine = this.game.holds(hall);
     const town = this.townOf(hall);
     const { col, row } = zoneCell(hall, b.anchor);
     const land = this.lookup.code(col, row);
@@ -5756,7 +5775,7 @@ export class GameUi {
    * slider per kind of thing sets the room kept for it, the rest takes anything.
    */
   private showStore(hall: Hall, country: Country, anchor: number): void {
-    const mine = hall.uid === this.game.user?.uid;
+    const mine = this.game.holds(hall);
     const town = this.townOf(hall);
     const ids = this.storeIdsOf(hall);
     const id = ids[anchor];
@@ -6001,7 +6020,7 @@ export class GameUi {
     const { game } = this;
     const out: { key: string; hall: Hall; store: number; offer: Offer; most: number; far: number }[] = [];
     for (const hall of game.halls.values()) {
-      const trade = hall.uid !== me.uid && game.countryOf(hall) ? game.tradeOf(hall) : undefined;
+      const trade = !game.holds(hall) && hall.key !== me.key && game.countryOf(hall) ? game.tradeOf(hall) : undefined;
       if (!trade?.size) continue;
       const items = game.itemsOf(hall);
       const stores = storeCells(this.storeIdsOf(hall));
@@ -6213,7 +6232,7 @@ export class GameUi {
 
   /** Whether the player can give things to a hall's country. */
   private canGive(hall: Hall): boolean {
-    return this.game.tradeReady && !!this.game.myHall && hall.uid !== this.game.user?.uid && !!this.game.countryOf(hall);
+    return this.game.tradeReady && !!this.game.myHall && hall.key !== this.game.myHall.key && !!this.game.countryOf(hall);
   }
   private openGift(hall: Hall, store = 0): void {
     this.gift = { key: hall.key, store, kind: 0, n: 1 };
@@ -6234,8 +6253,10 @@ export class GameUi {
   /** «Відносини» with the country a hall is of, unless it is the player's own (or they have none). */
   private relationActions(hall: Hall): CellAction[] {
     const country = this.game.countryOf(hall);
-    if (!this.game.myHall || !country || hall.uid === this.game.user?.uid || hall.fell !== undefined) return [];
-    return [...this.war.actions(hall), { label: 'Відносини', run: () => this.openRelation(hall.uid) }];
+    if (!this.game.myHall || !country || hall.fell !== undefined) return [];
+    if (this.game.holds(hall)) return this.war.actions(hall);
+    // Of a satellite, with whoever decides for it.
+    return [...this.war.actions(hall), { label: 'Відносини', run: () => this.openRelation(this.game.sideOf(hall)) }];
   }
 
   private openRelation(uid: string): void {
@@ -6257,7 +6278,8 @@ export class GameUi {
     byId('relation-to').textContent = `${country.name} (${country.nick})`;
     const now = game.now();
     const r = game.relationWith(country.uid);
-    const moves = movesOf(r, game.user?.uid ?? '');
+    const lord = game.lordOf(game.user?.uid ?? '');
+    const moves = lord ? [] : movesOf(r, game.user?.uid ?? '');
     const from = warFrom(r);
     // The question was about how things stood before.
     if (shown.sure && !moves.includes(shown.sure)) shown.sure = null;
@@ -6274,6 +6296,7 @@ export class GameUi {
     const rows = [
       `<div class="relation-state" style="--job:${look.color}"><span class="job-icon" aria-hidden="true">${look.icon}</span><span><strong>${name}</strong>${note ? `<small>${note}</small>` : ''}</span></div>`,
     ];
+    if (lord) rows.push(`<p class="army-note">Ваше місто сателіт: про війну й союзи вирішує ${escapeHtml(lord.nick)}.</p>`);
     const buttons = (html: string[]) => rows.push(`<div class="relation-buttons">${html.join('')}</div>`);
     const button = (move: Move | 'gift' | 'no', label: string, style = 'secondary', icon = '') =>
       `<button type="button" class="button ${style} relation-button" data-act="${move}"${this.relationBusy ? ' disabled' : ''}>${icon}<span>${label}</span></button>`;
@@ -6445,7 +6468,8 @@ export class GameUi {
       this.closeModal(this.giftModal);
       return;
     }
-    byId('gift-to').textContent = `${country.name} (${country.nick})`;
+    byId('gift-title').textContent = this.game.holds(hall) ? 'Перевезти речі' : 'Подарувати';
+    byId('gift-to').textContent = this.game.holds(hall) ? cityName(hall) : `${country.name} (${country.nick})`;
     const spare = this.sparing(me);
     const kinds = KNOWN_ITEMS.filter((kind) => spare(kind) > 0);
     if (!kinds.includes(gift.kind)) gift.kind = 0;
@@ -6518,7 +6542,7 @@ export class GameUi {
   private tradeAction(hall: Hall, id: number, act: string): boolean {
     const shown = this.placeShown;
     if (!shown) return false;
-    const mine = hall.uid === this.game.user?.uid;
+    const mine = this.game.holds(hall);
     const offers = this.game.tradeOf(hall)?.get(id) ?? [];
     const save = (list: readonly Offer[] | null) => this.game.setTrade(hall, id, list).then(() => this.showPlace(), (error) => this.tradeFailed(error));
     const [verb, arg = '', way = ''] = act.split('-');
@@ -6617,7 +6641,7 @@ export class GameUi {
   /** A warehouse's slider let go: the room kept for its kind is stored. */
   private quotaSet(hall: Hall, id: number, input: HTMLInputElement): void {
     this.slideUntil = 0;
-    if (hall.uid !== this.game.user?.uid) return;
+    if (!this.game.holds(hall)) return;
     const kind = Number(input.dataset.kind);
     const q = Number(input.value);
     if (q === (this.game.storesOf(hall)?.quotas.get(id)?.get(kind) ?? 0)) return;
@@ -6649,7 +6673,7 @@ export class GameUi {
       return;
     }
     if (this.tradeAction(hall, id, act)) return;
-    if (hall.uid !== this.game.user?.uid) return;
+    if (!this.game.holds(hall)) return;
     if (act === 'raze' || act === 'raze-no') {
       if (this.placeShown) this.placeShown.raze = act === 'raze';
       this.showPlace();
@@ -7206,7 +7230,7 @@ export class GameUi {
       return;
     }
     const grid = this.game.zonesOf(hall);
-    if (!grid || hall.uid !== this.game.user?.uid) return;
+    if (!grid || !this.game.holds(hall)) return;
     const failed = (error: unknown) => {
       console.error(error);
       this.toast('Сервер не зберіг зміну: правила бази ще не оновлено.', true);
@@ -7331,7 +7355,7 @@ export class GameUi {
    * wild wheat gathered, it goes.
    */
   private showResource(hall: Hall, country: Country, i: number): void {
-    const mine = hall.uid === this.game.user?.uid;
+    const mine = this.game.holds(hall);
     const town = this.townOf(hall);
     const res = town?.resourceAt(i) ?? { trees: 0, planted: false, rocks: 0, wild: false, potato: false, ready: false, tufts: 0, loot: 0, reachable: false };
     const tree = town?.plantedAt(i) ?? null;
@@ -7421,7 +7445,7 @@ export class GameUi {
 
   /** A button in the window of trees or wild wheat: gather from this cell once or not, or mark an area to gather from. */
   private resourceAction(hall: Hall, i: number, act: string): void {
-    if (hall.uid !== this.game.user?.uid) return;
+    if (!this.game.holds(hall)) return;
     if (act === 'area') {
       this.closePlace();
       this.setZoneMode(GATHER_MODE);
@@ -7462,6 +7486,18 @@ export class GameUi {
   }
 
   /** Countries to mark on the overlay. */
+  /** Those risen and the circles over the town halls they hold, for the overlay. */
+  riot(): Riot {
+    const now = this.game.now();
+    return {
+      rebels: this.war.rebels.map(({ x, y, color, inner }) => ({ x, y, color: rgbCss(color), inner: rgbCss(inner) })),
+      circles: this.war.protests().map(({ hall, share, due }) => {
+        const left = Math.max(0, Math.ceil((due - now) / 1000));
+        return { col: hall.col, row: hall.row, share, color: this.game.countryOf(hall)?.color ?? '#d62f32', time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` };
+      }),
+    };
+  }
+
   markers(): Marker[] {
     return this.markerList;
   }
@@ -7473,7 +7509,7 @@ export class GameUi {
     const hall = onHall ?? ownerOf(halls.values(), cell.col, cell.row);
     const country = hall && this.game.countryOf(hall);
     if (!country) return null;
-    return { name: country.name, nick: country.nick, color: country.color, inner: country.inner ?? country.color, onHall: onHall !== null, mine: hall.uid === this.game.user?.uid };
+    return { name: country.name, nick: country.nick, color: country.color, inner: country.inner ?? country.color, onHall: onHall !== null, mine: this.game.holds(hall) };
   }
 
   /**
@@ -7601,7 +7637,7 @@ export class GameUi {
       const items = i >= 0 ? this.ruinItemsOf(ruin) : null;
       if (!items || !items[i * STACK]) continue;
       const left = kindsOn(items, i);
-      notes.push(`${ruin.uid === this.game.user?.uid ? 'з ваших руїн' : `з руїн${ruin.name ? ` «${ruin.name}»` : ''}`} лежить ${left.map(({ kind, n }) => itemsText(kind, n)).join(', ')}`);
+      notes.push(`${ruin.home === this.game.user?.uid ? 'з ваших руїн' : `з руїн${ruin.name ? ` «${ruin.name}»` : ''}`} лежить ${left.map(({ kind, n }) => itemsText(kind, n)).join(', ')}`);
       if (!what) what = 'Покинуті речі';
     }
     if (rocks > 0) {
@@ -7687,13 +7723,15 @@ export class GameUi {
       const country = game.countryOf(hall);
       const outer = country?.color ?? '';
       const inner = country?.inner ?? outer;
+      const lord = hall.lord ? game.countries.get(hall.lord) : undefined;
       this.halls.push({
         key: hall.key,
-        mine: hall.uid === uid,
+        mine: game.holds(hall),
         col: hall.col,
         row: hall.row,
         color: hexToRgb(outer),
         inner: hexToRgb(inner),
+        ...(lord ? { lord: { color: hexToRgb(lord.color), inner: hexToRgb(lord.inner ?? lord.color) } } : {}),
         zones: game.zonesOf(hall),
         looks: game.looksOf(hall) ?? null,
         land: hall.land ?? null,
@@ -7708,12 +7746,12 @@ export class GameUi {
         ties: game.storesOf(hall)?.fields ?? null,
         parts: game.herdsOf(hall)?.parts ?? null,
         doors: game.storesOf(hall)?.doors ?? null,
-        gather: hall.uid === uid ? game.gatherOf(hall) : null,
+        gather: game.holds(hall) ? game.gatherOf(hall) : null,
         ways: game.waysOf(hall),
         reach: wayReach(hall, game.waysOf(hall)),
       });
       if (country) {
-        this.markerList.push({ col: hall.col, row: hall.row, name: country.name, city: hall.city, color: outer, inner, mine: hall.uid === uid });
+        this.markerList.push({ col: hall.col, row: hall.row, name: country.name, city: hall.city, color: outer, inner, mine: game.holds(hall) });
       }
     }
 
@@ -7725,6 +7763,7 @@ export class GameUi {
     this.clockButton.hidden = mine === null;
     this.foodButton.hidden = mine === null || !this.hungerOn(mine);
     this.showPopulation();
+    this.showCities();
     this.dock.hidden = mine === null;
     this.showChains();
     this.showMarketplace();
@@ -7957,11 +7996,12 @@ export class GameUi {
       text = `${ZONE_NAMES[this.zoneMode as 1 | 2]} зона: проведіть по своїй землі, щоб позначити клітинки.\nПочніть на позначеній, щоб стерти.`;
     } else if (this.choosing && this.sheet.hidden) {
       // Their country died out: they start again, anywhere free (on its ruins too).
-      const fallen = this.game.myRuin ? 'Ваш народ вимер, місто стає руїнами. ' : '';
+      const lost = this.game.me && this.game.halls.get(this.game.me.capital);
+      const fallen = this.game.myRuin ? 'Ваш народ вимер, місто стає руїнами. ' : lost ? `Ваше місто анексував ${this.game.countryOf(lost)?.nick ?? 'інший гравець'}. ` : '';
       text =
         this.view.zoom() < CHOOSE_MIN_ZOOM
           ? `${fallen}Оберіть, де буде ваша ${fallen ? 'нова ' : ''}країна: натисніть на мапу, щоб наблизитися.`
-          : `${fallen}Натисніть на рівну землю, щоб поставити там ратушу${fallen ? ' нової країни (можна й на руїнах)' : ''}.`;
+          : `${fallen}Натисніть на рівну землю, щоб поставити там ратушу${fallen ? ` нової країни${lost ? '' : ' (можна й на руїнах)'}` : ''}.`;
     }
     if (text && this.placingKind() && !this.dragZone) text += `${text.includes('\n') ? '' : '\n'}${this.materialNote()}`;
     this.showBanner(text);
@@ -8047,13 +8087,25 @@ export class GameUi {
       }
       this.hallJobs.push({ job, row, input, meter, value });
     });
+    byId('hall-capture').addEventListener('click', (e) => {
+      const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-war]');
+      if (button && !button.disabled && this.hallShown) this.war.cityAct(this.hallShown, button.dataset.war!, button.dataset.id ?? '');
+    });
+    byId('cities').addEventListener('click', (e) => {
+      const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-city]');
+      const hall = button && this.game.halls.get(button.dataset.city!);
+      if (!hall) return;
+      this.setZoneMode(0);
+      this.turnTo(hall);
+      this.view.flyTo(hall.col, hall.row, HALL_VIEW_ZOOM, 900);
+    });
     byId('hall-stores-fold').addEventListener('click', () => this.toggleFold('stores'));
   }
 
   /** Has the people of a job do one of their tasks first, or, picked already, none in particular. */
   private pickFirst(job: FirstJob, task: number): void {
     const hall = this.hallShown;
-    if (!hall || hall.uid !== this.game.user?.uid) return;
+    if (!hall || !this.game.holds(hall)) return;
     const old = this.game.plansOf(hall)?.first ?? {};
     const on = old[job] !== task;
     const { who, tasks } = FIRSTS[job];
@@ -8073,6 +8125,7 @@ export class GameUi {
   }
 
   private openHall(hall: Hall): void {
+    this.turnTo(hall);
     this.setZoneMode(0);
     this.showHall(hall);
     this.openModal(this.hallModal);
@@ -8086,15 +8139,19 @@ export class GameUi {
 
   /** The jobs a hall's country asked for: null until its player first shares them out. */
   private jobsOf(hall: Hall): Partial<Jobs> | null {
-    const mine = hall.uid === this.game.user?.uid;
-    return withArmy((mine && this.pendingJobs) || this.game.countryOf(hall)?.jobs || null, this.garrisonsOf(hall));
+    return withArmy(this.pendingFor(hall) ?? this.game.jobsOf(hall), this.garrisonsOf(hall));
+  }
+
+  /** The numbers the player just set for a city, while they are not stored yet. */
+  private pendingFor(hall: Hall): Jobs | null {
+    return this.pendingJobs?.hall.key === hall.key ? this.pendingJobs.jobs : null;
   }
 
   /** Fills the window in for a hall: its people and what they do. */
   private showHall(hall: Hall): void {
     this.hallShown = hall;
     const country = this.game.countryOf(hall);
-    const mine = hall.uid === this.game.user?.uid;
+    const mine = this.game.holds(hall);
     const people = this.peopleOf(hall);
     const total = people.living;
     // Jobs go to the grown-ups only.
@@ -8181,6 +8238,9 @@ export class GameUi {
     byId('hall-steward-note').hidden = ![...(spared?.keys() ?? [])].some((g) => cellSpared(spared, g, today));
     this.hallSteward.hidden = !mine && !appointed;
     this.war.showGeneral(hall);
+    const taken = this.war.cityHtml(hall);
+    byId('hall-capture').hidden = !taken;
+    fillHtml(byId('hall-capture'), taken);
     this.hallStewardToggle.disabled = !mine || (!appointed && adults < 1);
   }
 
@@ -8360,6 +8420,7 @@ export class GameUi {
     return {
       kinds: Object.values(this.foodsIn(hall)).filter((n) => n > 0).length,
       starved: !!folk && starvedLately(folk, hall.key, this.game.now() / 1000),
+      foreign: captureGrief(this.game.captureOf(hall), this.game.now(), hall.uid === hall.home && !hall.lord),
     };
   }
 
@@ -8398,16 +8459,38 @@ export class GameUi {
     const sleep = town.sleepOf(id);
     if (sleep) lines.push({ points: null, text: sleep.asleep ? 'спить' : `сонливість ${Math.min(100, Math.round(sleep.sleepy * 100))}%` });
     if (points.hunger) lines.push({ points: points.hunger, text: 'голод' });
+    if (points.foreign) lines.push({ points: points.foreign, text: 'чужа влада' });
     if (points.starved) lines.push({ points: points.starved, text: 'хтось помер з голоду' });
     return { title: `Щастя ${total}%`, lines };
   }
 
   /** The cities of the player's country (a hall each), the capital first. */
   private myCities(): Hall[] {
-    const { me, myHall } = this.game;
-    if (!me || !myHall) return [];
-    const others = [...this.game.halls.values()].filter((hall) => hall.uid === me.uid && hall.key !== myHall.key);
-    return [myHall, ...others.sort((a, b) => cityName(a).localeCompare(cityName(b), 'uk'))];
+    return this.game.myCities;
+  }
+
+  /** Turns to one of the player's cities: what is counted, built and ordered is that one's from now on. */
+  private turnTo(hall: Hall): void {
+    if (!this.game.holds(hall) || this.game.myHall?.key === hall.key) return;
+    this.flushJobs();
+    this.game.choose(hall.key);
+  }
+
+  /** The player's cities to pick from, once there is more than one: the one picked is flown to. */
+  private showCities(): void {
+    const box = byId('cities');
+    const cities = this.myCities();
+    const current = this.game.myHall?.key;
+    box.hidden = cities.length < 2;
+    fillHtml(
+      box,
+      cities
+        .map((hall) => {
+          const country = this.game.countryOf(hall);
+          return `<button type="button" class="city-chip" data-city="${hall.key}" aria-pressed="${hall.key === current}" title="${hall.lord && hall.lord === this.game.user?.uid ? 'Сателіт' : 'Ваше місто'}" style="--outer:${country?.color ?? '#888'};--inner:${country?.inner ?? country?.color ?? '#888'}"><span class="city-dot" aria-hidden="true"></span>${escapeHtml(cityName(hall))}</button>`;
+        })
+        .join(''),
+    );
   }
 
   /** Fills the happiness window in: how happy the player's people are altogether, and each of their cities, which opens to show what makes it so. */
@@ -8481,7 +8564,8 @@ export class GameUi {
       row(MOOD_ICONS.food, '#4a8fc2', 'Різна їжа', `${foodKindsText(this.foodsIn(hall))}; кожен вид дає ${FOOD_JOY}`, points.food, FOOD_JOY * FOOD_KINDS) +
       '<h4>Забирає радість</h4>' +
       row(MOOD_ICONS.hunger, '#d62f32', 'Голод', mood.hungry ? `голодують ${mood.hungry} з ${people}, що довше, то гірше` : 'ніхто не голодує', points.hunger, HUNGER_GRIEF) +
-      row(MOOD_ICONS.starved, '#5b6670', 'Смерть з голоду', this.lotOf(hall).starved ? `сумують усі, ${LIE / 60} хвилин` : 'останнім часом такого не було', points.starved, STARVED_GRIEF)
+      row(MOOD_ICONS.starved, '#5b6670', 'Смерть з голоду', this.lotOf(hall).starved ? `сумують усі, ${LIE / 60} хвилин` : 'останнім часом такого не було', points.starved, STARVED_GRIEF) +
+      row(MOOD_ICONS.foreign, '#7b4fc9', 'Чужа влада', this.lotOf(hall).foreign ? 'звикають три дні, щодня легше' : 'місто живе під своєю', points.foreign, FOREIGN_GRIEF)
     );
   }
 
@@ -8564,7 +8648,7 @@ export class GameUi {
   /** A job slider moved: at most as many people as are not busy with the other jobs, the steward and the soldiers left out. */
   private jobInput(key: 'transport' | 'build' | 'work', input: HTMLInputElement): void {
     const hall = this.hallShown;
-    if (!hall || hall.uid !== this.game.user?.uid) return;
+    if (!hall || !this.game.holds(hall)) return;
     const total = this.peopleOf(hall).adults;
     const current = this.jobsOf(hall);
     // With a steward the numbers are theirs.
@@ -8577,7 +8661,7 @@ export class GameUi {
     input.value = String(next);
     if (next === jobs[key]) return;
     jobs[key] = next;
-    this.pendingJobs = jobs;
+    this.pendingJobs = { hall, jobs };
     this.showHall(hall);
     this.sync();
     clearTimeout(this.jobsTimer);
@@ -8587,7 +8671,7 @@ export class GameUi {
   /** Appoints or dismisses the town hall steward (1 adult, who leads the whole city; see market.ts). */
   private toggleSteward(): void {
     const hall = this.hallShown;
-    if (!hall || hall.uid !== this.game.user?.uid) return;
+    if (!hall || !this.game.holds(hall)) return;
     const total = this.peopleOf(hall).adults;
     const current = this.jobsOf(hall);
     const was = stewardCount(total, current) > 0;
@@ -8605,7 +8689,7 @@ export class GameUi {
       this.game.spareCity(hall, null).catch((error) => console.error(error));
       this.toast('Керівник тепер керує всім містом.\nСпершу дбає, щоб люди жили, мали їжу й дах, потім про їхнє щастя. Сам ставить будівлі, житло, склади й дороги, позначає видобуток і розставляє людей. Що він робить, видно в журналі, на вкладці «Керівники».', false, 7000);
     }
-    this.pendingJobs = jobs;
+    this.pendingJobs = { hall, jobs };
     this.showHall(hall);
     this.sync();
     this.flushJobs();
@@ -8738,16 +8822,16 @@ export class GameUi {
   /** Stores the jobs the player set, if any are waiting. */
   private flushJobs(): void {
     clearTimeout(this.jobsTimer);
-    const jobs = this.pendingJobs;
-    if (!jobs) return;
+    const pending = this.pendingJobs;
+    if (!pending) return;
     this.game
-      .saveJobs(jobs)
+      .saveJobs(pending.hall, pending.jobs)
       .catch((error) => {
         console.error(error);
         this.toast('Сервер не зберіг розподіл людей.\nПеревірте правило countries/$uid/jobs/steward у Firebase.', true);
       })
       .finally(() => {
-        if (this.pendingJobs === jobs) {
+        if (this.pendingJobs === pending) {
           this.pendingJobs = null;
           this.sync();
           if (this.hallShown) this.showHall(this.hallShown);
@@ -8955,7 +9039,7 @@ export class GameUi {
     const pick = this.bindPick;
     const hall = pick && this.game.halls.get(pick.key);
     const grid = hall && this.game.zonesOf(hall);
-    if (!pick || !hall || !grid || hall.uid !== this.game.user?.uid) {
+    if (!pick || !hall || !grid || !this.game.holds(hall)) {
       this.setZoneMode(0);
       return;
     }
@@ -9877,6 +9961,9 @@ export class GameUi {
 const giftFill = (n: number, most: number): string => (most > 1 ? (n - 1) / (most - 1) : 1).toFixed(4);
 
 /** Puts new content in, only when it differs from what is there. */
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const rgbCss = (c: readonly number[]) => `rgb(${c.map((v) => Math.round(v * 255)).join(' ')})`;
+
 function fillHtml(box: HTMLElement, html: string): void {
   if (box.dataset.html === html) return;
   box.dataset.html = html;

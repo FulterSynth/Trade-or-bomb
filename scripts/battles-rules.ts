@@ -7,33 +7,44 @@ import { GROUND_CHARS } from '../src/battle';
 import { ADMIN_NICK } from '../src/config';
 import { nickToEmail } from '../src/nick';
 import { WAR, WAR_DELAY } from '../src/relations';
-import { BATTLE_SHOWN, MARCH_LEAST, MARCH_MOST } from '../src/war';
+import { BATTLE_SHOWN, MARCH_LEAST, MARCH_MOST, MOVE, RISING } from '../src/war';
 
 const admin = `auth != null && auth.token.email === '${nickToEmail(ADMIN_NICK)}'`;
-/** The writer's page runs the country of a hall: its player, or whoever holds it while they are away. */
-const runs = (hall: string) => `(root.child('halls/' + ${hall} + '/uid').val() === auth.uid || (root.child('host/' + ${hall} + '/uid').val() === auth.uid && root.child('host/' + ${hall} + '/until').val() > now))`;
+/** The writer's page runs the country of a hall: its player (unless it was annexed), whoever took it in war (see captures-rules.ts), or whoever holds it while they are away. */
+const runs = (hall: string) => `((root.child('halls/' + ${hall} + '/uid').val() === auth.uid && root.child('captures/' + ${hall} + '/k').val() !== 2) || root.child('captures/' + ${hall} + '/w').val() === auth.uid || (root.child('host/' + ${hall} + '/uid').val() === auth.uid && root.child('host/' + ${hall} + '/until').val() > now))`;
 const [u, v, f, h] = ['u', 'v', 'f', 'h'].map((k) => `newData.child('${k}').val()`);
-const pair = (field: string) => `(${u} < ${v} ? root.child('relations/' + ${u} + '/' + ${v} + '/${field}') : root.child('relations/' + ${v} + '/' + ${u} + '/${field}')).val()`;
 const created = (uid: string) => `root.child('countries/' + ${uid} + '/created').val()`;
-const later = ['c', 'd', 'p', 'g', 'e', 'ra', 'rd', 'rb'];
+/** The two countries of today are at war, begun by now (the smaller uid first). */
+const warOf = (a: string, b: string) => {
+  const at = `root.child('relations/' + ${a} + '/' + ${b} + '/at').val()`;
+  return `root.child('relations/' + ${a} + '/' + ${b} + '/s').val() === ${WAR} && ${at} + ${WAR_DELAY} <= now && ${at} >= ${created(a)} && ${at} >= ${created(b)}`;
+};
+const later = ['c', 'd', 'p', 'g', 'e', 'ra', 'rd', 'rb', 'o', 'rc', 'rg', 'z'];
+/** Whose word counts for a city: the player who took it in war, or else its own. */
+const side = (hall: string) => `(root.child('captures/' + ${hall} + '/w').exists() ? root.child('captures/' + ${hall} + '/w').val() : root.child('halls/' + ${hall} + '/uid').val())`;
+const k = "newData.child('k')";
+const war = [
+  `!${k}.exists()`,
+  `${u} !== ${v}`,
+  `(${u} < ${v} ? (${warOf(u, v)}) : (${warOf(v, u)}))`,
+].join(' && ');
+/** Soldiers go to another city of their side, to stay there. */
+const moves = `${k}.val() === ${MOVE} && ${u} === ${v} && ${f} !== ${h}`;
+/** A satellite's people rise in it, as its capture says too. */
+const rises = `${k}.val() === ${RISING} && ${f} === ${h} && ${u} === root.child('halls/' + ${h} + '/uid').val() && ${u} !== ${v} && newData.parent().parent().child('captures/' + ${h} + '/up').val() === $id`;
 
-/** An army sets out, from a hall the writer runs, against one of a country at war with it. */
+/** An army sets out from a hall the writer runs: against a city of a country at war with it, to another of its own, or against those who hold its own. */
 const setsOut = [
   '!data.exists()',
   runs(f),
-  `root.child('halls/' + ${f} + '/uid').val() === ${u}`,
-  `root.child('halls/' + ${h} + '/uid').val() === ${v}`,
+  `${side(h)} === ${v}`,
   `!root.child('halls/' + ${h} + '/fell').exists()`,
-  `${u} !== ${v}`,
   "newData.child('s').val() === now",
-  `${pair('s')} === ${WAR}`,
-  `${pair('at')} + ${WAR_DELAY} <= now`,
-  `${pair('at')} >= ${created(u)}`,
-  `${pair('at')} >= ${created(v)}`,
+  `((${side(f)} === ${u} && ((${war}) || (${moves}))) || (${rises}))`,
   ...later.map((k) => `!newData.child('${k}').exists()`),
 ].join(' && ');
-const goesOn = `data.exists() && newData.exists() && (${runs("data.child('f').val()")} || ${runs("data.child('h').val()")})`;
-const forgotten = `data.exists() && !newData.exists() && data.child('s').val() + ${BATTLE_SHOWN} < now && (data.child('u').val() === auth.uid || data.child('v').val() === auth.uid || ${runs("data.child('f').val()")} || ${runs("data.child('h').val()")})`;
+/** It goes on, or is forgotten long after. */
+const goesOn = `data.exists() && (newData.exists() || data.child('s').val() + ${BATTLE_SHOWN} < now) && (${runs("data.child('f').val()")} || ${runs("data.child('h').val()")} || (!newData.exists() && (data.child('u').val() === auth.uid || data.child('v').val() === auth.uid)))`;
 
 const same = '(!data.exists() || newData.val() === data.val())';
 const up = 'newData.parent()';
@@ -47,7 +58,7 @@ const battles = {
   '.read': 'auth != null',
   '.write': `${admin} && !newData.exists()`,
   $id: {
-    '.write': `auth != null && ((${setsOut}) || (${goesOn}) || (${forgotten}))`,
+    '.write': `auth != null && ((${setsOut}) || (${goesOn}))`,
     '.validate': "newData.hasChildren(['u', 'f', 'v', 'h', 's', 'm', 'a'])",
     u: { '.validate': `newData.isString() && ${same}` },
     f: { '.validate': `newData.isString() && ${same}` },
@@ -61,6 +72,13 @@ const battles = {
     p: { '.validate': `(newData.val() === 1 || newData.val() === 2) && ${met}` },
     g: { '.validate': `newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{${GROUND_CHARS}}$/) && ${met}` },
     e: { '.validate': `newData.isString() && newData.val().length <= 16000 && newData.val().matches(/^[0-9]{1,6},[01](;[0-9]{1,3},[0-9]{1,6},[0-9]{1,6},-?[0-9]{1,5},-?[0-9]{1,5})*$/) && ${met}` },
+    k: { '.validate': `(newData.val() === ${MOVE} || newData.val() === ${RISING}) && ${same}` },
+    // Which armies staying there defended it too, and how many of each.
+    o: { '.validate': `newData.isString() && newData.val().length <= 2000 && newData.val().matches(/^[A-Za-z0-9_-]+:[0-9]{1,3}(;[A-Za-z0-9_-]+:[0-9]{1,3})*$/) && ${met}` },
+    // The city is theirs (see captures-rules.ts), and they stay there; till then.
+    rc: { '.validate': `newData.val() === true && (data.exists() || newData.parent().parent().parent().child('captures/' + ${up}.child('h').val() + '/b').val() === $id)` },
+    z: { '.validate': `newData.isNumber() && (newData.val() === data.val() || (!data.exists() && newData.val() === now))` },
+    rg: { $army: { '.write': `auth != null && newData.val() === true && ${runs("root.child('battles/' + $army + '/f').val()")}`, '.validate': 'newData.val() === true' } },
     ra: { '.validate': by('f') },
     rd: { '.validate': by('h') },
     rb: { '.validate': by('f') },

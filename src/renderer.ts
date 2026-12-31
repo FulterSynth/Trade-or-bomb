@@ -168,6 +168,8 @@ export interface HallDraw {
   row: number;
   /** Outer colour: the border's outer side, the hall's roof, the flag's upper half. */
   color: Rgb;
+  /** Of a satellite: the colours of the country that took it, which its border and land are in. */
+  lord?: { color: Rgb; inner: Rgb };
   /** Inner colour: the border's inner side, the faint fill, the dome, the flag's lower half. */
   inner: Rgb;
   zones: ZoneGrid | null;
@@ -323,6 +325,8 @@ export interface Scene {
   absent?(hall: HallDraw): ReadonlyMap<number, unknown> | null;
   /** The armies on their way and at battle now. */
   fighters?(): FighterDraw[];
+  /** People have risen somewhere: what the overlay draws of it moves on every frame. */
+  riot?: boolean;
   /** The people, building sites and founding jeep of a country at `now` (milliseconds), stepped forward to then. */
   town(hall: HallDraw, now: number): TownView | null;
 }
@@ -351,6 +355,8 @@ export interface FighterDraw {
   dead: boolean;
   color: Rgb;
   inner: Rgb;
+  /** One of those risen: a fist goes over them with their flag (see overlay.ts). */
+  rebel?: boolean;
 }
 
 /** From this zoom (CSS pixels per cell) on, people walk the streets. */
@@ -1053,7 +1059,7 @@ export class MapRenderer {
       chip.gpu.setAlpha(1);
       this.dropPatches(chip);
       // Tags and marks, on the plain canvas over it, only when they change.
-      const still = !scene.area && !scene.beds?.length && !scene.logistics && !scene.reach && !scene.under && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
+      const still = !scene.riot && !scene.area && !scene.beds?.length && !scene.logistics && !scene.reach && !scene.under && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
       const top: unknown[] | null = still
         ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.crew?.workers, b.crew?.want, b.sign?.text]), ...signs.flatMap((s) => [s.x, s.y, ...s.offers.flatMap((o) => [o.gk, o.gn, o.wk, o.wn, o.deals])]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
         : null;
@@ -1299,11 +1305,11 @@ export class MapRenderer {
         for (const hall of [...this.roadHalls].sort(byKey)) {
           if (!reaches(hall, HALF + 1)) continue;
           any = true;
-          deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, this.views.get(hall.key)?.door ?? this.doorOf(hall));
+          deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, ...(hall.lord ? [...hall.lord.color, ...hall.lord.inner] : [null]), this.views.get(hall.key)?.door ?? this.doorOf(hall));
         }
         return any ? deps : null;
       }
-      const looks = (hall: HallDraw) => deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, hall.zones, hall.land, hall.ways, hall.looks, hall.storeys, hall.ovens, hall.ties, hall.parts, hall.doors);
+      const looks = (hall: HallDraw) => deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, ...(hall.lord ? [...hall.lord.color, ...hall.lord.inner] : [null]), hall.zones, hall.land, hall.ways, hall.looks, hall.storeys, hall.ovens, hall.ties, hall.parts, hall.doors);
       // Always in the same order, whichever is nearest to the camera.
       for (const hall of [...this.roadHalls].sort(byKey)) {
         const own = reaches(hall, RADIUS + 1 + DRAWN_PAST);
@@ -1355,13 +1361,13 @@ export class MapRenderer {
       const shows = (hall: HallDraw) => near(hall.col) + far >= 0 && near(hall.col) - far <= this.vw && Y(hall.row) + far >= 0 && Y(hall.row) - far <= this.vh;
       const withHalls = zoom >= HALLS_MIN_ZOOM * scale;
       if (layer === 'floor') {
-        for (const hall of halls) if (shows(hall)) this.fillTerritory(near(hall.col), Y(hall.row), zoom, hall.inner, TERRITORY_FILL, hall.land);
+        for (const hall of halls) if (shows(hall)) this.fillTerritory(near(hall.col), Y(hall.row), zoom, (hall.lord ?? hall).inner, TERRITORY_FILL, hall.land);
         this.roadRuins.forEach((ruin, k) => this.drawRuin(ruin as RuinDraw, this.stages[k], scene.halls, zoom, scale, near, Y, !scene.roofs, withHalls));
       }
       if (layer !== 'halls') for (const hall of halls) if (shows(hall) || hall.ways || hall.gather) this.drawZones(hall, this.views.get(hall.key) ?? null, zoom, scale, near, Y, !scene.roofs, -1, 'all', layer);
       if (layer === 'roofs') {
         const border = Math.min(3.5 * scale, Math.max(2, 0.14 * zoom));
-        for (const hall of halls) if (shows(hall)) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, hall.color, hall.inner, hall.land);
+        for (const hall of halls) if (shows(hall)) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, (hall.lord ?? hall).color, (hall.lord ?? hall).inner, hall.land);
       }
       if (layer === 'halls') {
         for (const hall of halls) if (shows(hall)) drawHall(ctx, near(hall.col) - HALF * zoom, Y(hall.row) - HALF * zoom, zoom, hall.color, hall.inner, 1, this.views.get(hall.key)?.door ?? this.doorOf(hall), !scene.roofs);
@@ -1490,11 +1496,11 @@ export class MapRenderer {
     const border = Math.min(3.5 * scale, Math.max(2, 0.14 * zoom));
     // Zoomed far out the overlay marks countries with dots instead.
     if (TERRITORY_RADIUS * camera.zoom >= 4) {
-      for (const hall of halls) this.fillTerritory(near(hall.col), Y(hall.row), zoom, hall.inner, TERRITORY_FILL, hall.land);
+      for (const hall of halls) this.fillTerritory(near(hall.col), Y(hall.row), zoom, (hall.lord ?? hall).inner, TERRITORY_FILL, hall.land);
       // Towns in ruins have no border; living countries' land and buildings go over them.
       ruins.forEach((ruin, k) => this.drawRuin(ruin, stages[k], scene.halls, zoom, scale, near, Y, !scene.roofs, camera.zoom >= HALLS_MIN_ZOOM));
       for (const hall of halls) this.drawZones(hall, views.get(hall.key) ?? null, zoom, scale, near, Y, !scene.roofs);
-      for (const hall of halls) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, hall.color, hall.inner, hall.land);
+      for (const hall of halls) this.drawBorder(near(hall.col), Y(hall.row), zoom, border, (hall.lord ?? hall).color, (hall.lord ?? hall).inner, hall.land);
       // What towns in ruins left lying about lies where it lay, on living countries' land too.
       if (scene.ruinItems) for (const ruin of ruins) this.drawRuinItems(scene.ruinItems(ruin), near(ruin.col), Y(ruin.row), zoom, scale);
     }
@@ -2999,7 +3005,7 @@ export class MapRenderer {
       }
       const bob = f.walks ? Math.abs(Math.sin((now / 1000) * 7 + f.x + f.y * 3)) : 0;
       if (this.solid) this.solids.people.push({ x: f.x, y: f.y, job: f.job, load: f.load, work: f.work, alpha: f.alpha, bob, size: 1, pale: 0, hunger: 0, nation: f.color });
-      else people.push({ x, y, job: f.job, load: f.load, work: f.work, alpha: f.alpha, bob, size: 1, pale: 0, flag: [f.color, f.inner], health: f.health });
+      else people.push({ x, y, job: f.job, load: f.load, work: f.work, alpha: f.alpha, bob, size: 1, pale: 0, ...(f.rebel ? {} : { flag: [f.color, f.inner] as [Rgb, Rgb] }), health: f.health });
     }
     // The dead lie under the feet of the living.
     const { chip } = this;
