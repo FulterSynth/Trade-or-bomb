@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { feedFrom, founders, GRACE } from '../src/folk';
 import { reachAt, REACH_CELLS } from '../src/gather';
-import { FLOUR, LOG, noItems, SEED, STONE, WHEAT } from '../src/items';
+import { FLOUR, LOG, noItems, OAK_SAPLING, SEED, STONE, WHEAT } from '../src/items';
 import { type City, type CityOrder, cityOrders } from '../src/mayor';
 import { type Away, catchUp, type CaughtUp } from '../src/offline';
 import { type Estate, type Leaders, type Order, pilesUp } from '../src/orders';
@@ -91,6 +91,22 @@ describe('the steward of a city', () => {
     expect(home.edits.map((x) => x.to)).toEqual(Array(4).fill(RESIDENTIAL));
     // Nor more of them than there are beds to feed: here nothing is sown.
     expect(kinds(cityOrders(e, leaders, city({ fed: 1, people: 20, room: 16 })))).not.toContain('home');
+  });
+
+  it('has a wood planted where there is none near, or the ovens would go cold', () => {
+    const e = (have: number[] = []) => estate({ zones: town(...KITCHEN), ovens: OVENS, have });
+    const saw = (have: number[], tree: (g: number) => number) => cityOrders(e(have), { ...leaders, clear: (i) => (rocks[i] ? -1 : tree(i)) }, city({ fed: 1, trees: tree })).find((o) => o.what === 'sawmill');
+    const few = (g: number) => (trees[g] && reachAt(g)[1] === 9 ? 1 : 0);
+    // A few trees give saplings enough to start with, and so do saplings in store.
+    const lone = saw([], few)!;
+    expect(lone.ties!.length).toBeGreaterThanOrEqual(24);
+    const stock: number[] = [];
+    stock[OAK_SAPLING] = 3;
+    expect(saw(stock, () => 0)).toBeDefined();
+    // Nothing to plant: no use for one.
+    expect(saw([], () => 0)).toBeUndefined();
+    // By a wood where there is one.
+    expect(saw([], (g) => trees[g])!.ties!.reduce((n, [g]) => n + trees[g], 0)).toBeGreaterThanOrEqual(12);
   });
 
   it('puts a boss in charge where many work, but not again where the player sent one away', () => {

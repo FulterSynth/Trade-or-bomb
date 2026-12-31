@@ -3,7 +3,7 @@ import { isMeatAnimal, PAIR, type PenPlan } from './animals';
 import { HALL_SIZE, TERRITORY_R2 } from './config';
 import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { type GatherGrid, reachAt, REACH_CELLS, UNBUILD } from './gather';
-import { amountOf, ANY_STONE, COAL, IRON_ORE, isStone, isWood, LOG, POTATO, SEED, STONE, STORE_STACK, WOOD, WOODS } from './items';
+import { amountOf, ANY_STONE, COAL, IRON_ORE, isStone, isWood, LOG, POTATO, SEED, SAPLING, STONE, STORE_STACK, WOOD, WOODS } from './items';
 import { type Looks, materialOfItem } from './looks';
 import { BOSS_FROM, foodLacks, FULL_CREW } from './market';
 import { bedsFor, type Estate, larderOf, type Leaders, pilesUp } from './orders';
@@ -163,9 +163,10 @@ const FAR_SIDE = 16;
 const OFF_STREET = 5;
 /** How full warehouses are when they get more ground. */
 const FULL_STORE = 0.75;
-/** How far round a sawmill its zone goes, and the fewest trees it is built for. */
+/** How far round a sawmill its zone goes, and the fewest trees it is built for; and where there are nowhere so many, the fewest cells to plant trees on. */
 const SAW_REACH = 4;
 const SAW_TREES = 12;
+const SAW_ROOM = 24;
 /** Logs and stones the steward has gathered besides what is waited for, while nobody else brings any. */
 const SPARE_LOGS = 6;
 const SPARE_STONES = 4;
@@ -250,9 +251,9 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     out.push(order);
   };
   /** Plans a working building where it fits best: whether there was a place. */
-  const build = (kind: FreeWork & CityWork): boolean => {
+  const build = (kind: FreeWork & CityWork, planted = false): boolean => {
     if (works >= MOST_WORKS) return false;
-    const at = kind === 'port' ? ground.pier() : ground.spot(kind);
+    const at = kind === 'port' ? ground.pier() : ground.spot(kind, planted);
     if (!at) return false;
     const cells = footprint(at.anchor, SIZE, SIZE)!;
     const look = material();
@@ -335,7 +336,8 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
 
   // Logs: a sawmill, once there is something to eat; and one with no work zone gets it.
   const saws = all('sawmill');
-  if (kitchen && !saws.length) build('sawmill');
+  // (Where no wood is near, its foresters plant one, or the ovens go cold and everyone starves once the last tree is felled.)
+  if (kitchen && !saws.length && !build('sawmill') && (have(SAPLING) || !noTrees)) build('sawmill', true);
   for (const b of saws) {
     if (!l.led(b.anchor) || markedZone(b, e.ties).length) continue;
     const cells = ground.sawZone(b.anchor, b.cells);
@@ -708,8 +710,20 @@ class Ground {
   }
 
   /** The best place for a square of SIZE cells, with the side its door is on: a lot of the plan, or else wherever there is room. */
-  spot(kind: FreeWork | 'store'): { anchor: number; door: number } | null {
+  spot(kind: FreeWork | 'store', planted = false): { anchor: number; door: number } | null {
+    this.planted = planted;
     return this.lot(kind) ?? this.lot(kind, true) ?? this.loose(kind);
+  }
+
+  /** Whether a sawmill is to stand where trees can be planted, for want of a wood. */
+  private planted = false;
+
+  /** What the zone of a sawmill on `cells` is worth, in cells it counts nearer; null where it is of no use. */
+  private wood(anchor: number, cells: readonly number[]): number | null {
+    const zone = this.sawZone(anchor, cells);
+    const trees = zone.reduce((n, i) => n + this.c.trees(i), 0);
+    if (this.planted ? zone.length < SAW_ROOM : trees < SAW_TREES) return null;
+    return 0.25 * (this.planted ? zone.length : trees);
   }
 
   /** How far a cell is from the nearest farm, in cells beyond it; Infinity without one. */
@@ -752,9 +766,9 @@ class Ground {
         score += (kind === 'home' ? -1 : 1) * TO_WORK * work;
         if (farm <= FARMLAND) score += ON_FARMLAND;
         if (kind === 'sawmill') {
-          const trees = this.sawZone(anchor, cells).reduce((n, i) => n + this.c.trees(i), 0);
-          if (trees < SAW_TREES) continue;
-          score -= 0.25 * trees;
+          const wood = this.wood(anchor, cells);
+          if (wood === null) continue;
+          score -= wood;
         }
         if (kind === 'mine') {
           const ore = this.ore(cells);
@@ -821,9 +835,9 @@ class Ground {
         const land = this.round(cells, 3).filter((i) => this.open[i] && !this.near[i] && !this.clear[i]);
         score += Math.abs(far - 9) - far - 0.25 * Math.min(30, land.length);
       } else if (kind === 'sawmill') {
-        const trees = this.sawZone(anchor, cells).reduce((n, i) => n + this.c.trees(i), 0);
-        if (trees < SAW_TREES) continue;
-        score -= 0.25 * trees;
+        const wood = this.wood(anchor, cells);
+        if (wood === null) continue;
+        score -= wood;
       } else if (kind === 'mine') {
         const ore = this.ore(cells);
         if (ore === null) continue;
