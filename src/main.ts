@@ -295,7 +295,11 @@ async function main(): Promise<void> {
           const button = document.createElement('button');
           button.type = 'button';
           button.className = `cell-action${action.primary ? ' primary' : ''}`;
-          button.textContent = action.label;
+          if (action.icon) {
+            button.innerHTML = action.icon;
+            button.append(' ');
+          }
+          button.append(action.label);
           button.addEventListener('click', () => {
             action.run();
             updateBar();

@@ -15,6 +15,8 @@ import {
 } from './buildings';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
+import type { Arms, Fighter } from './battle';
+import { FIT, GENERAL_POST, MARCH_MOST } from './war';
 import { type Alarm, bedsIn, bunked, commanded, garrisons, GUARD_NEAR, type Muster, mustered, musterOf, restNow, RUN, type Watch, withArmy } from './army';
 import { encodeLive, framesAt, type LiveFrame, type LivePerson, LIVE_HOLD, LIVE_STALE, playAt } from './live';
 import {
@@ -139,6 +141,8 @@ import {
   healthAt,
   hungerAt,
   hungryAt,
+  hurt,
+  shownHealth,
   LIE,
   lifeOf,
   moveWounded,
@@ -256,6 +260,7 @@ import {
   SOW_FIELD,
   BOSS,
   COMMANDER,
+  GENERAL,
   type JobCounts,
   STEWARD,
   TRANSPORT,
@@ -461,7 +466,7 @@ const RESUME_SLACK_MS = 10_000;
 export interface Walker {
   x: number;
   y: number;
-  job: Job | typeof BOSS | typeof COMMANDER;
+  job: Job | typeof BOSS | typeof COMMANDER | typeof GENERAL;
   /** What they carry (a kind of thing, 0 nothing). */
   load: number;
   /** Building, working a field or felling a tree. */
@@ -839,6 +844,8 @@ export interface TownData {
   raid?: { cell: number; waiting: number } | null;
   /** Who robs this country now, the longest at it first (see army.ts). Kept the same array while nothing about it changes. */
   alarms?: readonly Alarm[] | null;
+  /** Who of the country is off with an army or fights for the hall now (see outOf in war.ts), and where these were seen last; null or left out for nobody. */
+  out?: ReadonlyMap<number, { x: number; y: number } | null> | null;
   /** The warehouses kept for trade and what each offers (see trade.ts), by their number. Kept the same object while nothing about them changes. */
   trade?: ReadonlyMap<number, readonly Offer[]> | null;
   /** What was agreed with other countries that the country's carriers are to pay for and fetch. Kept the same array while nothing about it changes. */
@@ -1108,6 +1115,8 @@ export class Town {
   private bunkedNow = 0;
   /** The barracks each soldier belongs to. */
   private readonly quarters = new Map<number, number>();
+  /** Who is off with an army or fights for the hall (see TownData.out). */
+  private readonly out = new Map<number, { x: number; y: number } | null>();
   /** Which soldier is off to guard each robbed cell, by who robs it, and until when a cell none of them could reach is left. */
   private readonly guards = new Map<string, number>();
   private readonly guardSkip = new Map<string, number>();
@@ -2458,7 +2467,7 @@ export class Town {
   /** People of a frame, as TownState.people has them. */
   private rowsOf(people: readonly LivePerson[]): number[][] {
     return people.map((w) => {
-      const job = w.job === BOSS ? WORKERS : w.job === COMMANDER ? ARMY : w.job;
+      const job = w.job === BOSS ? WORKERS : w.job === COMMANDER || w.job === GENERAL ? ARMY : w.job;
       let place = NOWHERE;
       if (w.inside > 0.5) {
         const b = this.builtAt(cellOfPoint(w.x, w.y));
@@ -2666,7 +2675,7 @@ export class Town {
       w.health = healthAt(p.fed, p.wound, now);
       w.x = p.x + p.ox + p.cx;
       w.y = p.y + p.oy + p.cy;
-      w.job = this.isBoss(p) ? BOSS : this.isCommander(p) ? COMMANDER : p.job;
+      w.job = this.isBoss(p) ? BOSS : this.isGeneral(p) ? GENERAL : this.isCommander(p) ? COMMANDER : p.job;
       w.load = p.load;
       w.beast = p.beast;
       w.more = p.more;
@@ -3795,6 +3804,7 @@ export class Town {
       this.unsettled = true;
     }
     if (this.corpses.length && this.corpses.some((body) => body.until <= this.nowSec)) this.corpses = this.corpses.filter((body) => body.until > this.nowSec);
+    this.takeOut();
     // Jobs and slots change rarely: shared out again when they do, and once a second besides.
     if (!this.unsettled && this.clock < this.settleAt) return;
     this.unsettled = false;
@@ -4095,13 +4105,18 @@ export class Town {
       const b = this.builtAt(cellOfPoint(p.x, p.y));
       if (b) [x, y] = frontOf(b);
     }
-    // What they and their animal carried falls there; the animal goes back to its pen by itself, a wild one runs off.
+    this.layDown(p, x, y);
+    // Whoever fell in battle lies where they fought (see figuresOf).
+    if (until > this.nowSec && !this.out.has(p.id)) this.corpses.push({ id: p.id, x, y, until });
+  }
+
+  /** What someone and their animal carried is laid by (x, y); the animal goes back to its pen by itself, a wild one runs off. */
+  private layDown(p: Person, x: number, y: number): void {
     for (let n = p.load ? 1 + p.more : 0; n > 0; n--) {
       const cell = this.stock.dropNear(x, y, p.load, this.blockFn);
       if (cell >= 0 && this.stock.put(cell, p.load, x, y)) this.moved(cell);
     }
     p.load = p.more = p.beast = p.lead = 0;
-    if (until > this.nowSec) this.corpses.push({ id: p.id, x, y, until });
   }
 
   /** The home a child is born in: the one where most grown-ups live (at least two), or any home. */
@@ -4447,6 +4462,102 @@ export class Town {
     return p.job === ARMY && this.leaders.size > 0 && this.leaders.get(this.quarters.get(p.id) ?? -1) === p.id;
   }
 
+  /** Whether someone is the country's general (see war.ts). */
+  private isGeneral(p: Person): boolean {
+    return p.job === ARMY && this.quarters.get(p.id) === GENERAL_POST;
+  }
+
+  // Armies and battles (see war.ts)
+
+  /** Takes up who is off with an army or fights for the hall: they are drawn there (see figuresOf) and do nothing here till they are back. */
+  private takeOut(): void {
+    const out = this.data.out;
+    if (!out?.size && !this.out.size) return;
+    for (const p of this.people) {
+      const at = out?.get(p.id);
+      const was = this.out.get(p.id);
+      if (at !== undefined) {
+        this.out.set(p.id, at);
+        if (was !== undefined) continue;
+        this.layDown(p, p.x, p.y);
+        this.gone(p);
+        p.x = p.y = 0.5;
+        p.ox = p.oy = p.cx = p.cy = p.side = p.speed = 0;
+        p.place = HALL;
+        p.alpha = 0;
+        p.doing = { kind: 'inside', building: HALL, until: Infinity };
+      } else if (was !== undefined) {
+        this.out.delete(p.id);
+        // Those who fought by the hall go on from there, where one can stand; an army is home as it comes out of the town hall.
+        const cell = was ? cellOfPoint(was.x, was.y) : -1;
+        if (was && cell >= 0 && this.depth(was.x, was.y) <= 0 && !this.blockFn(cell)) {
+          [p.x, p.y] = [was.x, was.y];
+          p.place = NOWHERE;
+          p.alpha = 1;
+          this.idle(p, 1 + this.rand() * 2);
+        } else p.doing = { kind: 'inside', building: HALL, until: this.clock + 0.2 + this.rand() * 4 };
+      }
+    }
+    for (const id of [...this.out.keys()]) if (!out?.has(id)) this.out.delete(id);
+  }
+
+  /** The soldiers who can fight now, wherever they are about the country; the general among them. */
+  fighters(nowMs: number): Omit<Fighter, 'arm'>[] {
+    const now = nowMs / 1000;
+    return this.people.flatMap((p) => {
+      const hp = shownHealth(healthAt(p.fed, p.wound, now));
+      if (p.job !== ARMY || this.out.has(p.id) || !this.grown(p) || hp < FIT || p.death < now + (2.5 * MARCH_MOST) / 1000) return [];
+      const [x, y] = this.depth(p.x, p.y) > 0 ? this.ground.door.out : [p.x, p.y];
+      return [{ id: p.id, hp, x, y, general: this.isGeneral(p) }];
+    });
+  }
+
+  /** What a battle did to people of this country goes into its record of meals (see hurt in folk.ts), which is returned to be stored; null when nothing changed. */
+  suffer(toll: readonly { id: number; hp: number; t: number }[]): string | null {
+    const f = this.folk;
+    if (!f || !this.caught) return null;
+    const housed = this.housedIds;
+    let changed = false;
+    for (const { id, hp, t } of toll) if (hurt(f, id, t, hp, housed.has(id))) changed = true;
+    if (!changed) return null;
+    this.folkDue = -Infinity;
+    return encodeMeals(f);
+  }
+
+  /** Weapons are taken out of the country's things for an army: all of them, or none and false when there are not as many. */
+  takeArms(arms: Arms): boolean {
+    const wanted = Object.entries(arms).map(([kind, n]) => [Number(kind), n] as const);
+    const free = (kind: number) => {
+      let n = 0;
+      for (let i = 0; i < ZONE_CELLS; i++) n += this.stock.free(i, kind);
+      return n;
+    };
+    if (!this.caught || wanted.some(([kind, n]) => n > 0 && free(kind) < n)) return false;
+    for (const [kind, n] of wanted) {
+      let left = n;
+      for (let i = 0; i < ZONE_CELLS && left > 0; i++) {
+        while (left > 0 && this.stock.free(i, kind) > 0 && this.stock.take(i, kind)) {
+          left--;
+          this.moved(i);
+        }
+      }
+    }
+    return true;
+  }
+
+  /** An army's weapons are laid in the warehouses again, or by the town hall. */
+  putArms(arms: Arms): void {
+    const [x, y] = this.ground.door.out;
+    for (const [kind, n] of Object.entries(arms)) {
+      for (let k = 0; k < n; k++) {
+        const store = this.stock.storeNear(x, y, Number(kind), this.blockFn);
+        const to = store >= 0 ? store : this.stock.dropNear(x, y, Number(kind), this.blockFn);
+        if (to < 0 || !this.stock.put(to, Number(kind))) break;
+        this.moved(to);
+      }
+    }
+  }
+
   /** How many soldiers all the commanders took on. */
   get recruited(): number {
     return [...this.recruits.values()].reduce((n, k) => n + k, 0);
@@ -4493,15 +4604,16 @@ export class Town {
 
   /** Says which barracks each soldier belongs to, and sends the nearest free one to each cell being robbed: one who is up, or else one those on watch wake. */
   private standGuard(): void {
-    const soldiers = this.people.filter((p) => p.job === ARMY);
+    const army = this.people.filter((p) => p.job === ARMY);
+    const soldiers = this.out.size ? army.filter((p) => !this.out.has(p.id)) : army;
     this.quarters.clear();
     this.leaders.clear();
     let k = 0;
     const post = (anchor: number, n: number) => {
-      for (let j = 0; j < n && k < soldiers.length; j++, k++) {
-        this.quarters.set(soldiers[k].id, anchor);
+      for (let j = 0; j < n && k < army.length; j++, k++) {
+        this.quarters.set(army[k].id, anchor);
         // The oldest of a barracks with a commander is the one (people are kept in the order they were born).
-        if (this.commanders.includes(anchor) && !this.leaders.has(anchor)) this.leaders.set(anchor, soldiers[k].id);
+        if (this.commanders.includes(anchor) && !this.leaders.has(anchor)) this.leaders.set(anchor, army[k].id);
       }
     };
     for (const [anchor, n] of this.garrison) post(anchor, Math.min(n, this.ownSoldiers - k));
@@ -4613,7 +4725,8 @@ export class Town {
       sow: this.potatoesKept(),
       shops,
       resting: this.resting,
-      soldiers: this.people.filter((p) => p.job === ARMY).length,
+      // Those off with an army have theirs with them.
+      soldiers: this.people.filter((p) => p.job === ARMY && !this.out.has(p.id)).length,
       ample: steward && this.crew ? this.crew.spare / Math.max(1, this.census().adults) : 0,
     });
     this.goals.clear();
@@ -5172,6 +5285,10 @@ export class Town {
   // What people do
 
   private step(p: Person, h: number): void {
+    if (this.out.size && this.out.has(p.id)) {
+      p.alpha = 0;
+      return;
+    }
     if (p.alpha < 1) p.alpha = Math.min(1, p.alpha + h * 1.5);
     p.sleepy = this.sleepOn(this.nowSec) ? sleepier(p.sleepy, h, this.inBed(p)) : 0;
     if (!p.load && LEFT_AT_NIGHT.has(p.doing.kind) && this.asleep(p)) {

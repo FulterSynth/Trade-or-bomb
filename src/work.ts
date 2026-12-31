@@ -16,6 +16,10 @@ export const ARMY = 5;
 export const BOSS = 6;
 /** How the commander of a barracks is shown (one of its soldiers, see army.ts): not a job of its own. */
 export const COMMANDER = 7;
+/** How the general is shown (a soldier posted to the town hall, see war.ts): not a job of its own. */
+export const GENERAL = 8;
+/** Whether somebody is shown with a mark of their rank over their job's colour. */
+export const isLeader = (job: number): boolean => job === BOSS || job === COMMANDER || job === GENERAL;
 
 /** Whether a job has work to do about the country (carrying, building, the working buildings). */
 export const labours = (job: Job): boolean => job === TRANSPORT || job === BUILDING || job === WORKERS;

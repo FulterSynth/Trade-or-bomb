@@ -26,6 +26,7 @@ import { bakingOvens, ovensIn } from './ovens';
 import type { Plan } from './plans';
 import { isDoomed } from './sites';
 import { ARMY, type JobCounts, type Jobs, STEWARD, UNEMPLOYED } from './work';
+import { GENERAL_POST, stanceOf } from './war';
 import type { Layout } from './zones';
 
 /** How near a robbed cell (cells) its guard stands, and how near it thieves must come to be driven off. */
@@ -67,9 +68,11 @@ export interface Alarm {
   cell: number;
 }
 
-/** Soldiers wanted in each barracks that stands (by its north-west cell), those marked to pull down left out. */
+/** Soldiers wanted in each barracks that stands (by its north-west cell), and the general at GENERAL_POST; those marked to pull down left out. */
 export function garrisons(layout: Layout, staff: ReadonlyMap<number, number> | null | undefined, doomed: ((i: number) => boolean) | null): Map<number, number> {
   const out = new Map<number, number>();
+  // The general first (see war.ts): a soldier who keeps by the town hall.
+  if (stanceOf(staff)) out.set(GENERAL_POST, 1);
   for (const b of layout.buildings) {
     if (b.kind !== 'barracks' || b.planned || isDoomed(b, doomed)) continue;
     const want = staff?.get(b.anchor) ?? 0;

@@ -297,6 +297,26 @@ export function strike(f: Folk, id: number, t: number, points: number, home: boo
 }
 
 /**
+ * What a battle did to person `id` (see war.ts): at `t` (server seconds) they
+ * had no more than `hp` hit points left, or were dead (0). Whoever fights is
+ * not hungry till then. False when that is so already, nobody needs food
+ * here, they are not listed, or they died before.
+ */
+export function hurt(f: Folk, id: number, t: number, hp: number, home: boolean): boolean {
+  const k = id - f.first;
+  if (!f.fed || k < 0 || k >= f.fed.length || killed(f.fed[k], f.wounds?.get(id))) return false;
+  if (hp <= 0) return kill(f, id, t);
+  const at = Math.floor(t);
+  const was = f.wounds?.get(id);
+  if (HEALTH - (was ? Math.max(0, was.whole - at) * healing(was) : 0) <= hp) return false;
+  f.fed[k] = Math.max(f.fed[k], at);
+  const w: Wound = { whole: 0, home };
+  w.whole = Math.ceil(at + (HEALTH - hp) / healing(w));
+  (f.wounds ??= new Map()).set(id, w);
+  return true;
+}
+
+/**
  * Person `id` dies at `t` (server seconds), whatever their health was (a
  * flooded mine drowns them): kept as someone hungry from then on with no hit
  * points left, which nobody else ever is (see `killed`), so that everyone's

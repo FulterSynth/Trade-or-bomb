@@ -7,6 +7,8 @@ import { placeDoors } from './buildings';
 import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { bedMade, noBeds, storeyAdded, storeyOff } from './beds';
 import { increment, limitToLast, orderByKey, query, type Unsubscribe, onValue, push, ref, remove, runTransaction, serverTimestamp, set, update } from 'firebase/database';
+import type { Course, Fighter } from './battle';
+import { ATTACK, type Battle, DEFEND, encodeFates, encodeFighters, GENERAL_POST, marchTime, readBattle } from './war';
 import { CHASED, DRIVEN, entryId, type Happening, LOG_KEPT, LOG_SHOWN_MS, type LogEntry, readEntry, STOLEN } from './events';
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
@@ -25,7 +27,7 @@ import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
 import { decodeLooks, encodeLooks, type Looks } from './looks';
 import { emailToNick } from './nick';
-import { ALLIED, changesOf, liveAs, type Move, pairOf, readRelation, type Relation } from './relations';
+import { ALLIED, changesOf, fighting, liveAs, type Move, pairOf, readRelation, type Relation } from './relations';
 import { abandonedFall, isDoomed } from './ruins';
 import { refoundItems } from './salvage';
 import type { CaughtUp } from './offline';
@@ -280,6 +282,10 @@ export class Game {
   /** What each two players are to one another as stored (see relations.ts), by `<uid>/<uid>`, the smaller first; and whether the server keeps it (rules without relations yet). */
   private readonly relations = new Map<string, Relation>();
   relationsReady = false;
+  /** Armies sent against other cities, with the battles they fought (see war.ts), by number; whether the server keeps them (nobody can be sent until then), and whether it has answered. */
+  readonly battles = new Map<string, Battle>();
+  private battleTexts = new Map<string, string>();
+  battlesReady = false;
   /** Whether the server keeps barracks and the country's log (the rules have features/barracks, take zones up to EXTRA_CHARS' last, and events): until then none can be planned. */
   barracksReady = false;
   /** Whether the server keeps mines and what they dig (the rules have features/mines, take zones up to EXTRA_CHARS' last, and coal and iron ore wherever things are kept): until then none can be planned. */
@@ -951,6 +957,59 @@ export class Game {
     await update(ref(db, `relations/${pair}`), changes);
   }
 
+  // Armies (see war.ts)
+
+  /** Whether two players are at war by now. */
+  atWar(a: string, b: string, now = this.now()): boolean {
+    const [one, two] = [this.countries.get(a), this.countries.get(b)];
+    return !!one && !!two && a !== b && fighting(this.relationOf(one, two), now);
+  }
+
+  /** An army sets out from a hall this page runs against another. `items`: what lies round the hall without the weapons they took, stored in the same write; null when they took none. */
+  async sendArmy(hall: Hall, target: Hall, army: readonly Fighter[], items: Items | null): Promise<void> {
+    if (!this.runs(hall) || !this.battlesReady) throw new Error('not running');
+    const id = push(ref(db, 'battles')).key;
+    const changes: Record<string, unknown> = {
+      [`battles/${id}`]: { u: hall.uid, f: hall.key, v: target.uid, h: target.key, s: serverTimestamp(), m: marchTime(hall, target), a: encodeFighters(army) },
+      ...this.itemsWith(hall, items),
+    };
+    await update(ref(db), changes);
+  }
+
+  /** The things round a hall, to store in one write with something else (nothing for null). */
+  private itemsWith(hall: Hall, items: Items | null): Record<string, unknown> {
+    if (!items) return {};
+    this.itemsOut.delete(hall.key);
+    return { [`items/${hall.uid}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null };
+  }
+
+  /** An army that is not there yet turns back. */
+  async callBack(b: Battle): Promise<void> {
+    await set(ref(db, `battles/${b.id}/c`), serverTimestamp());
+  }
+
+  /** An army came to the hall it was sent against: who defends it, and how the battle goes. Written once, by whichever page is first. */
+  async meetArmy(b: Battle, defenders: readonly Fighter[], sally: boolean, ground: string, course: Pick<Course, 'seconds' | 'taken' | 'fates'>): Promise<void> {
+    await update(ref(db, `battles/${b.id}`), { d: encodeFighters(defenders), p: sally ? ATTACK : DEFEND, g: ground, e: encodeFates(course) });
+  }
+
+  /** The dead and wounded of one side of a battle are in its country's record of meals (`meals`, null: nobody was hurt): both stored at once. */
+  async tellToll(b: Battle, hall: Hall, attackers: boolean, meals: string | null): Promise<void> {
+    if (!this.runs(hall)) throw new Error('not running');
+    await update(ref(db), { [`battles/${b.id}/${attackers ? 'ra' : 'rd'}`]: true, ...(meals ? { [`meals/${hall.uid}/${hall.key}`]: meals } : {}) });
+  }
+
+  /** An army is home, its weapons in the warehouses again (`items`: with them; null: it brought none). */
+  async armyHome(b: Battle, hall: Hall, items: Items | null): Promise<void> {
+    if (!this.runs(hall)) throw new Error('not running');
+    await update(ref(db), { [`battles/${b.id}/rb`]: true, ...this.itemsWith(hall, items) });
+  }
+
+  /** A battle long over, with all of it seen to, is forgotten. */
+  async forgetBattle(b: Battle): Promise<void> {
+    await set(ref(db, `battles/${b.id}`), null);
+  }
+
   /** The player's raid on a hall's country, if any. */
   raidOn(hall: Hall): Raid | null {
     const uid = this.user?.uid;
@@ -1388,7 +1447,7 @@ export class Game {
     const changes = this.leftovers(hall, grid, storeIdsOn(grid, this.storesOf(hall)?.cells ?? null));
     if (this.staffReady) {
       const built = new Set(layoutOf(grid).buildings.map((b) => b.anchor));
-      for (const anchor of this.staffOf(hall).keys()) if (!built.has(anchor)) changes[`staff/${hall.uid}/${hall.key}/${staffKey(anchor)}`] = null;
+      for (const anchor of this.staffOf(hall).keys()) if (!built.has(anchor) && anchor !== GENERAL_POST) changes[`staff/${hall.uid}/${hall.key}/${staffKey(anchor)}`] = null;
     }
     if (Object.keys(changes).length) await update(ref(db), changes);
   }
@@ -1902,6 +1961,7 @@ export class Game {
       all.loot = null;
     }
     if (this.relationsReady) all.relations = null;
+    if (this.battlesReady) all.battles = null;
     if (this.barracksReady) all.events = null;
     this.itemsOut.clear();
     this.cropsOut.clear();
@@ -1924,6 +1984,9 @@ export class Game {
     this.raidsReady = false;
     this.relations.clear();
     this.relationsReady = false;
+    this.battles.clear();
+    this.battleTexts.clear();
+    this.battlesReady = false;
     this.barracksReady = false;
     this.minesReady = false;
     this.smithyReady = false;
@@ -2825,6 +2888,35 @@ export class Game {
         },
       ),
       onValue(
+        ref(db, 'battles'),
+        (snapshot) => {
+          const before = new Map(this.battles);
+          const texts = this.battleTexts;
+          this.battles.clear();
+          this.battleTexts = new Map();
+          for (const [id, raw] of Object.entries((snapshot.val() ?? {}) as Record<string, unknown>)) {
+            // What did not change keeps its object.
+            const text = JSON.stringify(raw);
+            const b = texts.get(id) === text ? before.get(id) : readBattle(id, raw);
+            if (!b) continue;
+            this.battles.set(id, b);
+            this.battleTexts.set(id, text);
+          }
+          this.battlesReady = true;
+          this.heard.battles = true;
+          this.emit();
+        },
+        (error) => {
+          // Rules without battles yet: no army can be sent.
+          console.warn('Battles are not available:', error);
+          if (this.user === user) {
+            this.battlesReady = false;
+            this.heard.battles = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
         ref(db, 'loot'),
         (snapshot) => {
           this.loot.clear();
@@ -3111,6 +3203,7 @@ const NOT_HEARD = {
   gather: false,
   ways: false,
   host: false,
+  battles: false,
 };
 /** A crops string with anything growing on it (one with nothing is not stored). */
 const GROWING = /[^0]/;

@@ -18,6 +18,8 @@ import type { Marker } from './overlay';
 import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene, TradeSign } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
+import type { Battle } from './war';
+import { WarRoom } from './war-ui';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
 import { BAKERY as BUILT_BAKERY, BARRACKS as BUILT_BARRACKS, BEDS, BOSS_NAMED, BOUND, BUNKS, COMMANDER as COMMANDER_NAMED, GIVEN, MARKET, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, MINE as BUILT_MINE, MOVED, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, SMELTER as BUILT_SMELTER, SMITHY as BUILT_SMITHY, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, SURVEY, TO_BUILD, TO_CARRY, TO_GATHER, UNBOUND } from './deeds';
 import { giftText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
@@ -908,6 +910,8 @@ export interface CellInfo {
 export interface CellAction {
   label: string;
   primary?: boolean;
+  /** A picture before the words. */
+  icon?: string;
   run: () => void;
 }
 
@@ -1212,6 +1216,23 @@ export class GameUi {
     private readonly view: MapView,
   ) {
     paintThingIcons();
+    this.war = new WarRoom({
+      game,
+      town: (key) => this.sim.peek(key),
+      adults: (hall) => this.peopleOf(hall).adults,
+      jobs: (hall) => this.jobsOf(hall),
+      posts: (hall) => this.garrisonsOf(hall),
+      commanders: (hall) => commanded(layoutOf(game.zonesOf(hall)), game.plansOf(hall)?.plans, null),
+      toast: (text, error, ms) => this.toast(text, error, ms),
+      open: (modal) => this.openModal(modal),
+      close: (modal) => this.closeModal(modal),
+      when: (t) => whenText(t, game.now()),
+      look: (kind) => ITEM_LOOKS[kind],
+      changed: () => {
+        this.war.show();
+        this.showLog();
+      },
+    });
     byId('food-icon').innerHTML = thingIcon(BREAD);
     this.lookup = {
       code: (col, row) => land.byte(col, row) % CODES,
@@ -1618,7 +1639,7 @@ export class GameUi {
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
     byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
     this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
-    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.chainsModal, this.giftModal, this.relationModal, this.buyModal, this.guideModal]) {
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.chainsModal, this.giftModal, this.relationModal, this.war.window, this.buyModal, this.guideModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal === this.hallModal) this.closeHall();
@@ -1631,10 +1652,15 @@ export class GameUi {
 
   /** Starts following the game state. */
   start(): void {
-    this.game.subscribe(() => this.sync());
+    this.game.subscribe(() => {
+      this.sync();
+      this.war.run();
+    });
     this.sync();
     window.setInterval(() => {
       this.runRaids();
+      this.war.run();
+      this.war.show();
       this.runDeals();
       this.runGifts();
       this.tellRelations();
@@ -1654,7 +1680,7 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.chainsModal.hidden || !this.giftModal.hidden || !this.relationModal.hidden || !this.buyModal.hidden || !this.guideModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.chainsModal.hidden || !this.giftModal.hidden || !this.relationModal.hidden || !this.war.window.hidden || !this.buyModal.hidden || !this.guideModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
@@ -2160,12 +2186,13 @@ export class GameUi {
     const lacks = this.lacksNow(now);
     const gifts = this.giftsNow(now);
     const { news, offers } = this.relationsNow(now);
-    const newest = Math.max(0, ...list.map((e) => e.t), ...gifts.map(({ d }) => d.at), ...news.map((it) => it.t), ...offers.map((it) => it.t), ...lacks.map((l) => l.since));
+    const battles = this.war.news(now);
+    const newest = Math.max(0, ...battles.map((it) => it.t), ...list.map((e) => e.t), ...gifts.map(({ d }) => d.at), ...news.map((it) => it.t), ...offers.map((it) => it.t), ...lacks.map((l) => l.since));
     if (open && newest > this.logSeen) {
       this.logSeen = newest;
       keep('log-seen', String(this.logSeen));
     }
-    const fresh = list.filter((e) => e.t > this.logSeen).length + gifts.filter(({ d, mine }) => !mine && d.at > this.logSeen).length + [...news, ...offers].filter((it) => !it.mine && it.t > this.logSeen).length + lacks.filter((l) => l.since > this.logSeen).length;
+    const fresh = list.filter((e) => e.t > this.logSeen).length + gifts.filter(({ d, mine }) => !mine && d.at > this.logSeen).length + [...news, ...offers, ...battles].filter((it) => !it.mine && it.t > this.logSeen).length + lacks.filter((l) => l.since > this.logSeen).length;
     const badge = this.logOpen.querySelector<HTMLElement>('b')!;
     badge.hidden = !fresh;
     badge.textContent = String(fresh);
@@ -2235,12 +2262,25 @@ export class GameUi {
         time: new Date(d.at).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
       };
     });
-    const lines: { day: string; bad: boolean; icon: { icon: string; color: string }; text: [string, string]; name: string; hall: string; time: string; acts?: { move: Move; uid: string }[] }[] = [
+    const fought = battles.map((it) => ({
+      t: it.t,
+      day: it.now ? 'Зараз' : dayName(it.t, now),
+      bad: it.bad,
+      icon: WAR_LOOK,
+      text: it.text,
+      name: it.country?.nick ?? 'когось',
+      hall: this.game.halls.has(it.battle.hall) ? it.battle.hall : '',
+      time: new Date(it.t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
+      ...(it.back ? { recall: it.battle } : {}),
+      on: it.now,
+    }));
+    const lines: { day: string; bad: boolean; icon: { icon: string; color: string }; text: [string, string]; name: string; hall: string; time: string; acts?: { move: Move; uid: string }[]; recall?: Battle }[] = [
+      ...fought.filter((it) => it.on),
       ...offered,
       ...lacking,
-      ...[...happened, ...given, ...dealt].sort((a, b) => b.t - a.t),
+      ...[...happened, ...given, ...dealt, ...fought.filter((it) => !it.on)].sort((a, b) => b.t - a.t),
     ];
-    const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.name, l.hall, l.time, l.acts]));
+    const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.name, l.hall, l.time, l.acts, !!l.recall]));
     if (this.logList.dataset.key === key) return;
     this.logList.dataset.key = key;
     const note = (className: string, text: string): HTMLElement => {
@@ -2254,7 +2294,7 @@ export class GameUi {
       return;
     }
     this.logList.replaceChildren(
-      ...lines.flatMap(({ day, bad, icon, text, name, hall, time, acts }, k) => {
+      ...lines.flatMap(({ day, bad, icon, text, name, hall, time, acts, recall }, k) => {
         const line = document.createElement('li');
         line.className = `log-line${bad ? ' bad' : ''}`;
         line.style.setProperty('--job', icon.color);
@@ -2282,6 +2322,17 @@ export class GameUi {
               return button;
             }),
           );
+          line.append(row);
+        }
+        if (recall) {
+          const row = document.createElement('span');
+          row.className = 'log-acts';
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'button secondary place-action';
+          button.textContent = 'Відкликати';
+          button.addEventListener('click', () => this.war.recall(recall));
+          row.append(button);
           line.append(row);
         }
         return day === lines[k - 1]?.day ? [line] : [note('log-day', day), line];
@@ -2689,6 +2740,7 @@ export class GameUi {
     else if (!this.chainsModal.hidden) this.closeModal(this.chainsModal);
     else if (!this.giftModal.hidden) this.closeModal(this.giftModal);
     else if (!this.relationModal.hidden) this.closeModal(this.relationModal);
+    else if (!this.war.window.hidden) this.closeModal(this.war.window);
     else if (!this.buyModal.hidden) this.closeModal(this.buyModal);
     else if (!this.guideModal.hidden) this.closeGuide();
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
@@ -2770,6 +2822,8 @@ export class GameUi {
         const town = hall && this.townOf(hall);
         return town ? town.view(this.game.now()) : null;
       },
+      absent: (hall) => this.war.out(hall),
+      fighters: () => this.war.figures(),
       ruins: this.ruinList,
       now: this.game.now(),
       // The last people of a country lie where they fell for a while after it died out (where this page saw them die).
@@ -2912,6 +2966,7 @@ export class GameUi {
       loot: this.lootOf(hall),
       raid: this.raidOf(hall),
       alarms: this.alarmsOf(hall),
+      out: this.war.out(hall),
       trade: this.game.tradeOf(hall) ?? null,
       deals: this.dealsFor(hall),
       ways: this.game.waysOf(hall),
@@ -2923,7 +2978,7 @@ export class GameUi {
       live: leads ? null : live,
       awaited: !leads && this.game.hosting,
       // People wait until everything stored about the country, and its land, is in (the player's own to catch up on time away, others' to get going, see Town.warmUp).
-      ready: this.game.settled && this.game.liveHeard(hall) && this.landAround(hall),
+      ready: this.game.settled && this.game.liveHeard(hall) && this.landAround(hall) && (!!this.sim.peek(hall.key)?.caughtUp || !this.war.waits(hall)),
     };
   }
 
@@ -6173,11 +6228,14 @@ export class GameUi {
   /** News and offers the player was told of as they came. */
   private readonly relationsTold = new Set<string>();
 
+  /** Armies, battles and the general (see war-ui.ts). */
+  private readonly war: WarRoom;
+
   /** «Відносини» with the country a hall is of, unless it is the player's own (or they have none). */
   private relationActions(hall: Hall): CellAction[] {
     const country = this.game.countryOf(hall);
     if (!this.game.myHall || !country || hall.uid === this.game.user?.uid || hall.fell !== undefined) return [];
-    return [{ label: 'Відносини', run: () => this.openRelation(hall.uid) }];
+    return [...this.war.actions(hall), { label: 'Відносини', run: () => this.openRelation(hall.uid) }];
   }
 
   private openRelation(uid: string): void {
@@ -8122,6 +8180,7 @@ export class GameUi {
     const today = dayAt(hall.col, this.game.now() / 1000);
     byId('hall-steward-note').hidden = ![...(spared?.keys() ?? [])].some((g) => cellSpared(spared, g, today));
     this.hallSteward.hidden = !mine && !appointed;
+    this.war.showGeneral(hall);
     this.hallStewardToggle.disabled = !mine || (!appointed && adults < 1);
   }
 
