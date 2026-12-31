@@ -310,6 +310,9 @@ export function itemsText(kind: number, n: number): string {
   return `${n} ${word}`;
 }
 
+/** The same as what is given or got: "1 колоду", "3 колоди". */
+export const itemsTextAcc = (kind: number, n: number): string => itemsText(kind, n).replace(/^(\d+) (\S+)а(?: (\S+)а)?(?= |$)/, (_, count, a, b) => `${count} ${a}у${b ? ` ${b}у` : ''}`);
+
 /** What joins the runs of a cell holding things of different kinds: '-'. */
 const JOIN = 45;
 /** The most characters a cell takes stored: a run for each thing, of two characters, joined. */
