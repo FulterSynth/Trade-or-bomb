@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
     <title>Trade or Bomb</title>
-    <meta name="game-version" content="d92daf495816" />
+    <meta name="game-version" content="a3530f727d88" />
     <meta name="description" content="Онлайн-стратегія на одній великій мапі Землі." />
     <meta name="theme-color" content="#74c3d5" />
     <link
@@ -14,8 +14,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-B1hMP3CO.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-hiZgjaip.css">
+    <script type="module" crossorigin src="./assets/index-DvltW6lA.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DahPDpsX.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -68,6 +68,7 @@
           <span id="clock-time">00:00</span>
         </button>
       </div>
+      <div class="cities" id="cities" role="group" aria-label="Ваші міста" hidden></div>
     </div>
 
     <div class="notes">
@@ -374,6 +375,7 @@
           <button type="submit" class="button primary" id="hall-city-save">Назвати</button>
           <p class="auth-error" id="hall-city-error" role="alert" hidden></p>
         </form>
+        <div class="hall-capture" id="hall-capture" hidden></div>
         <div class="hall-pop hall-people">
           <span class="hall-pop-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><circle cx="12" cy="7.5" r="3.6" /><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z" /></svg>
