@@ -284,6 +284,8 @@ export class Game {
   barracksReady = false;
   /** Whether the server keeps mines and what they dig (the rules have features/mines, take zones up to EXTRA_CHARS' last, and coal and iron ore wherever things are kept): until then none can be planned. */
   minesReady = false;
+  /** Whether the server keeps smithies and what they make (the rules have features/smithy, take zones up to EXTRA_CHARS' last, and iron and weapons wherever things are kept): until then none can be planned. */
+  smithyReady = false;
   /** What happened to the player's country lately (see events.ts), the oldest first. */
   log: readonly LogEntry[] = [];
   /** When this browser last tried to take on or hold each hall (page milliseconds). */
@@ -1924,6 +1926,7 @@ export class Game {
     this.relationsReady = false;
     this.barracksReady = false;
     this.minesReady = false;
+    this.smithyReady = false;
     this.log = [];
     this.hostTried.clear();
     for (const sub of this.liveSubs.values()) sub.off();
@@ -2437,6 +2440,21 @@ export class Game {
           console.warn('Mines are not available:', error);
           if (this.user === user) {
             this.minesReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        // Nothing is kept there either: rules that let it be read keep smithies, iron and weapons.
+        ref(db, 'features/smithy'),
+        () => {
+          this.smithyReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Smithies are not available:', error);
+          if (this.user === user) {
+            this.smithyReady = false;
             this.emit();
           }
         },

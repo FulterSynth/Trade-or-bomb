@@ -55,6 +55,7 @@ const KIND_LOOKS: Record<string, { wall: string; roof: string; roofKind: RoofKin
   bakery: { wall: '#b0a89a', roof: '#c9a160', roofKind: 'gable', walls: 'stone', top: 'thatch' },
   barracks: { wall: '#a8a39a', roof: '#96303a', roofKind: 'gable', walls: 'stone', top: 'shingles' },
   mine: { wall: '#6b5f50', roof: '#786c5c', roofKind: 'gable', walls: 'logs', top: 'shingles' },
+  smithy: { wall: '#8d8780', roof: '#566170', roofKind: 'gable', walls: 'stone', top: 'slate' },
   port: { wall: '#8a6a48', roof: '#41657a', roofKind: 'gable', walls: 'logs', top: 'shingles' },
 };
 
@@ -1283,9 +1284,13 @@ const THING_LOOKS: Record<number, { shape: ThingShape; color: string }> = {
   107: { shape: 'fullbush', color: '#a3a548' },
   24: { shape: 'block', color: '#35353c' },
   25: { shape: 'block', color: '#a4522f' },
+  26: { shape: 'block', color: '#7d8995' },
+  27: { shape: 'blade', color: '#d3dbe2' },
+  28: { shape: 'blade', color: '#c08a4e' },
+  29: { shape: 'blade', color: '#94552a' },
 };
 
-type ThingShape = 'log' | 'sheaf' | 'block' | 'sack' | 'loaf' | 'fish' | 'sapling' | 'shoot' | 'young' | 'tall' | 'ripe' | 'sprout' | 'bush' | 'fullbush';
+type ThingShape = 'blade' | 'log' | 'sheaf' | 'block' | 'sack' | 'loaf' | 'fish' | 'sapling' | 'shoot' | 'young' | 'tall' | 'ripe' | 'sprout' | 'bush' | 'fullbush';
 
 
 /** A tuft of wheat `h` high: blades fanning out from its foot, and once ripe, stalks with heavy ears leaning over. */
@@ -1332,6 +1337,11 @@ function thingGeometry(shape: ThingShape): { geo: THREE.BufferGeometry; across: 
       const g = new THREE.BoxGeometry(0.14, 0.09, 0.11);
       g.translate(0, 0.045, 0);
       return { geo: g, across: 0.11, top: 0.09 };
+    }
+    case 'blade': {
+      const g = new THREE.BoxGeometry(0.28, 0.025, 0.04);
+      g.translate(0, 0.0125, 0);
+      return { geo: g, across: 0.05, top: 0.025 };
     }
     case 'shoot':
     case 'young':

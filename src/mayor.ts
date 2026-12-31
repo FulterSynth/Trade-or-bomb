@@ -54,7 +54,7 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 // its own ground. Worked out alike while it is watched (people.ts) and for
 // the time nobody was there (offline.ts).
 
-export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'mine' | 'survey' | 'barracks' | 'commander' | 'boss' | 'market' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
+export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'mine' | 'smithy' | 'survey' | 'barracks' | 'commander' | 'boss' | 'market' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
 
 /** One thing the steward has marked in the city: cells of its zones that change (all of them, or none), with what else goes with it. */
 export interface CityOrder {
@@ -117,8 +117,8 @@ export interface City {
   /** Whether something is the steward's own work (see DeedBook.owns). */
   owns: (what: number, i: number) => boolean;
   looks: Looks | null | undefined;
-  /** Whether the server keeps piers, storeys, animals, mines, barracks with their commanders, and trade. */
-  can: { port: boolean; storeys: boolean; herds: boolean; mines?: boolean; army?: boolean; trade?: boolean; bosses?: boolean };
+  /** Whether the server keeps piers, storeys, animals, mines, smithies, barracks with their commanders, and trade. */
+  can: { port: boolean; storeys: boolean; herds: boolean; mines?: boolean; smithy?: boolean; army?: boolean; trade?: boolean; bosses?: boolean };
   /** The warehouses kept for trade, by number, and what each offers. */
   trade: ReadonlyMap<number, readonly Offer[]> | null | undefined;
   /** The country's surveys, and what lies under a cell of its zones: they may ask only where a survey told of it. */
@@ -362,9 +362,12 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   // Stone and coal from under the ground, once there is plenty to eat and people to spare.
   if (c.can.mines && kitchen && !works && homeless <= 0 && !c.hungry && c.fed >= FED && c.people >= MINE_FROM && !all('mine').length) mine();
 
+  // Weapons, once a mine or barracks stand.
+  if (c.can.smithy && kitchen && !works && homeless <= 0 && !c.hungry && c.fed >= FED && c.people >= MINE_FROM && !all('smithy').length && (built('mine').length || built('barracks').length)) build('smithy');
+
   // What there is too much of is for sale, in a warehouse of its own (once: one the player makes an ordinary one again stays so).
   if (c.can.trade && !c.hungry) {
-    const goods = { have: e.have, people: e.people, fed: c.fed };
+    const goods = { have: e.have, people: e.people, fed: c.fed, forges: all('smithy').length > 0 };
     const stall = c.stores.findIndex((id, i) => id > 0 && c.owns(MARKET, i));
     const offers = stall < 0 ? undefined : c.trade?.get(c.stores[stall]);
     if (offers) {
@@ -563,8 +566,8 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     }
   };
   const saw = built('sawmill').some((b) => markedZone(b, e.ties).some((i) => c.trees(i) > 0));
-  // The first oven and the first millstones take stones too.
-  const hearths = ['bakery', 'mill'].filter((kind) => !all(kind).some((b) => ovensIn(b, e.ovens).length)).length;
+  // The first oven, the first millstones and the first smelter take stones too.
+  const hearths = ['bakery', 'mill', ...(built('smithy').length ? ['smithy'] : [])].filter((kind) => !all(kind).some((b) => ovensIn(b, e.ovens).length)).length;
   mark(logs + c.fuel + (saw ? 0 : SPARE_LOGS) - have(WOOD), LOG, (g) => c.trees(g));
   mark(stones + SPARE_STONES + 2 * hearths - have(ANY_STONE), STONE, (g) => (c.trees(g) > 0 ? 0 : c.rocks(g)));
   // Potatoes growing wild (marked as all that grows wild is, see gather.ts) are baked as they are; seed is fetched from afar where beds wait for it.

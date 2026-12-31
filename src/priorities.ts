@@ -1,4 +1,5 @@
 import { COAL, FISH, FLOUR, FOODS, GRAIN, IRON_ORE, isStone, isWood, LOG, MEAT, POTATO, SEED, STONE, WHEAT } from './items';
+import { FORGED } from './smithy';
 import type { SiteKind, SitePlan } from './sites';
 import type { WorkKind } from './zones';
 import { SAPLINGS_MARK } from './gather';
@@ -67,7 +68,7 @@ const EATEN = new Set([...FOODS, WHEAT, GRAIN, FLOUR, FISH, POTATO, MEAT]);
 /** Which things lying about carriers fetch before anything else; null when it is not things that go first. */
 export function carriedFirst(first: First | undefined): ((kind: number) => boolean) | null {
   if (first?.transport === CARRY_FOOD) return (kind) => EATEN.has(kind);
-  if (first?.transport === CARRY_GOODS) return (kind) => isWood(kind) || isStone(kind) || kind === COAL || kind === IRON_ORE;
+  if (first?.transport === CARRY_GOODS) return (kind) => isWood(kind) || isStone(kind) || kind === COAL || kind === IRON_ORE || FORGED.includes(kind);
   return null;
 }
 
@@ -83,7 +84,7 @@ export function buildTask(site: Pick<SitePlan, 'kind'>, inHome: boolean): number
 export function worksFirst(kind: WorkKind, first: First | undefined): boolean {
   if (first?.work === WORK_WOOD) return kind === 'sawmill';
   if (first?.work === WORK_STONE) return kind === 'mine';
-  return first?.work === WORK_FOOD && kind !== 'sawmill' && kind !== 'mine';
+  return first?.work === WORK_FOOD && kind !== 'sawmill' && kind !== 'mine' && kind !== 'smithy';
 }
 
 /** Whether what is marked to gather on a cell (see gather.ts) is of the workers' first task. */

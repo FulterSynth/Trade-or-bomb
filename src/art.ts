@@ -7,7 +7,7 @@ import { bedOf, doorAlong, HALL_TABLE, homeBox, type Point, portBox, SHAFT, TABL
 import { hexToRgb } from './colors';
 import { CELL_PARTS } from './config';
 import { HEALTH, shownHealth } from './folk';
-import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, FISH, IRON_ORE, GRAIN, MEAT, STRAW, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
+import { BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BOW, BREAD, COAL, FISH, IRON, IRON_ORE, SPEAR, SWORD, GRAIN, MEAT, STRAW, POTATO, FIR_LOG, FIR_SAPLING, FLOUR, isSapling, isStone, isWood, OAK_SAPLING, PALM_LOG, PALM_SAPLING, SANDSTONE, SEED, STONE, STORE_STACK, WHEAT } from './items';
 import type { TroubleSign } from './market';
 import { oval } from './oval';
 import { frond, star as firStar } from './tree-painter';
@@ -1709,7 +1709,7 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
 export interface WorkshopSpot {
   x: number;
   y: number;
-  kind: 'mill' | 'bakery' | 'port' | 'barracks' | 'mine';
+  kind: 'mill' | 'bakery' | 'port' | 'barracks' | 'mine' | 'smithy';
   w: number;
   h: number;
   /** A port: the side of the shore it is fastened to. */
@@ -1730,11 +1730,12 @@ export interface WorkshopSpot {
 }
 
 /** The old look (of no one material) of a mill, a bakery and barracks: being built, seen from far, the roof and its darker half, the walls, their shaded side, the floor and the door. */
-const SHOP_COLORS: Record<'mill' | 'bakery' | 'barracks' | 'mine', { frame: string; rising: string; far: string; roof: string; dark: string; wall: string; side: string; floor: string; door: string }> = {
+const SHOP_COLORS: Record<'mill' | 'bakery' | 'barracks' | 'mine' | 'smithy', { frame: string; rising: string; far: string; roof: string; dark: string; wall: string; side: string; floor: string; door: string }> = {
   mill: { frame: '#5f625f', rising: 'rgba(150, 150, 140, 0.6)', far: '#a9a69c', roof: '#8a8a82', dark: '#6f6f68', wall: '#8f8c83', side: '#6d6c66', floor: '#e9e1cf', door: '#4f3a2b' },
   bakery: { frame: '#7a3a26', rising: 'rgba(184, 92, 64, 0.55)', far: '#c0583a', roof: '#d0654a', dark: '#ae4b33', wall: '#a84a30', side: '#7a3a26', floor: '#efe2c8', door: '#5c3b22' },
   barracks: { frame: '#5e1c22', rising: 'rgba(140, 45, 50, 0.55)', far: '#8e2a30', roof: '#96303a', dark: '#76222b', wall: '#7f3a35', side: '#5a2523', floor: '#e6d8c2', door: '#43201a' },
   mine: { frame: '#4a4238', rising: 'rgba(95, 86, 74, 0.55)', far: '#6d6355', roof: '#786c5c', dark: '#5f5548', wall: '#6b5f50', side: '#463e34', floor: '#b7a68c', door: '#2f261d' },
+  smithy: { frame: '#33393f', rising: 'rgba(80, 88, 98, 0.55)', far: '#4d5661', roof: '#566170', dark: '#434c58', wall: '#5c5a58', side: '#3c3a39', floor: '#cbbfae', door: '#2d2420' },
 };
 
 /** Cells across and down of a sawmill. */
@@ -1862,10 +1863,13 @@ export function drawGroundSigns(ctx: CanvasRenderingContext2D, signs: readonly G
   }
 }
 
+/** An anvil from the side, its horn to the left, from -1 to 1. */
+const ANVIL: readonly (readonly [number, number])[] = [[-1, -0.6], [-0.4, -0.7], [0.95, -0.7], [0.95, -0.2], [0.35, -0.05], [0.3, 0.35], [0.7, 0.7], [-0.6, 0.7], [-0.2, 0.35], [-0.25, -0.05], [-0.6, -0.2]];
+
 /**
  * A mill, a bakery or barracks of any size (1 × 1 to 3 × 3), the door on any
  * side: a plain house of its material over its cells, a bakery's with a loaf
- * hung over the door, a shield over that of barracks, a mine open in the
+ * hung over the door, a shield over that of barracks, an anvil over a smithy's, a mine open in the
  * middle where its shaft goes down. Nothing else stands in it or on it.
  */
 function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: number, scale: number, open: boolean): void {
@@ -1929,7 +1933,7 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   ctx.lineWidth = Math.max(1, 0.025 * u);
   ctx.strokeRect(dx, dy, ww, hh);
   if (m.kind === 'mill' || m.kind === 'mine') return;
-  // Over the door: a loaf hung at a bakery, a shield at barracks.
+  // Over the door: a loaf hung at a bakery, a shield at barracks, an anvil at a smithy.
   const [ax, ay] = [dx + ww / 2, dy + hh / 2];
   const lx = door === 1 ? x + w - 0.2 * u : door === 3 ? x + 0.2 * u : ax;
   const ly = door === 0 ? y + 0.2 * u : door === 2 ? y + d - 0.2 * u : ay;
@@ -1948,6 +1952,20 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
     ctx.lineWidth = Math.max(1, 0.035 * u);
     ctx.strokeStyle = '#3f1216';
     ctx.stroke();
+    return;
+  }
+  if (m.kind === 'smithy') {
+    const a = 0.2 * u;
+    ctx.beginPath();
+    for (const [n, [px, py]] of ANVIL.entries()) n ? ctx.lineTo(lx + px * a, ly + py * a) : ctx.moveTo(lx + px * a, ly + py * a);
+    ctx.closePath();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(1, 0.06 * u);
+    ctx.strokeStyle = '#f4efe6';
+    ctx.stroke();
+    ctx.fillStyle = '#252b32';
+    ctx.fill();
+    ctx.lineJoin = 'miter';
     return;
   }
   const crust = new Path2D();
@@ -2809,6 +2827,11 @@ const SANDSTONE_LOOK = { fill: '#d4b27c', edge: '#7c5d34', detail: '#ecd6a8' };
 /** Coal: nearly black, its broken faces shining; iron ore: rusty rock. */
 const COAL_LOOK = { fill: '#35353c', edge: '#131317', detail: '#73737f' };
 const IRON_ORE_LOOK = { fill: '#a4522f', edge: '#57260f', detail: '#e09a63' };
+/** A bar of iron, grey-blue, its upper face light; a sword: a bright blade, its hilt brown; a spear: a pale shaft with a head of stone; a bow: dark wood and its string. */
+const IRON_LOOK = { fill: '#7d8995', edge: '#38424c', detail: '#bcc7d1' };
+const SWORD_LOOK = { fill: '#d3dbe2', edge: '#4a5560', detail: '#8a4f24' };
+const SPEAR_LOOK = { fill: '#c08a4e', edge: '#6a4522', detail: '#a9adb0' };
+const BOW_LOOK = { fill: '#94552a', edge: '#4c2a12', detail: '#6f6250' };
 const FIR_LOOK = { fill: '#b8733c', edge: '#7a4420', detail: '#f6e3ae' };
 const PALM_LOOK = { fill: '#9d9479', edge: '#5f5847', detail: '#dccf9f' };
 /** Saplings: little trees with the crown of a grown one of their wood, lit as it is (the heart of a palm's in `detail`). */
@@ -2833,7 +2856,7 @@ const BAKED_MEAT_LOOK = { fill: '#9a5428', edge: '#4f260f', detail: '#eebb72' };
 /** A sack of grain: sacking the colour of ripe wheat, tied at the neck; a bundle of straw: a pale yellow block with two bands round it. */
 const GRAIN_LOOK = { fill: '#dba94f', edge: '#7f5a1f', detail: '#8f6a2c' };
 const STRAW_LOOK = { fill: '#f0dc8c', edge: '#a3853a', detail: '#c0793a' };
-const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK, BAKED_FISH_LOOK, POTATO_LOOK, BAKED_POTATO_LOOK, MEAT_LOOK, BAKED_MEAT_LOOK, GRAIN_LOOK, STRAW_LOOK, COAL_LOOK, IRON_ORE_LOOK];
+const LOOKS = [LOG_LOOK, SEED_LOOK, WHEAT_LOOK, STONE_LOOK, FIR_LOOK, PALM_LOOK, OAK_SAPLING_LOOK, FIR_SAPLING_LOOK, PALM_SAPLING_LOOK, FLOUR_LOOK, BREAD_LOOK, SANDSTONE_LOOK, FISH_LOOK, BAKED_FISH_LOOK, POTATO_LOOK, BAKED_POTATO_LOOK, MEAT_LOOK, BAKED_MEAT_LOOK, GRAIN_LOOK, STRAW_LOOK, COAL_LOOK, IRON_ORE_LOOK, IRON_LOOK, SWORD_LOOK, SPEAR_LOOK, BOW_LOOK];
 /** Which of LOOKS a kind of thing has. */
 const lookIndex = (kind: number) =>
   kind === SEED
@@ -2876,12 +2899,52 @@ const lookIndex = (kind: number) =>
                                         ? 19
                                         : kind === COAL
                                           ? 20
-                                          : kind === IRON_ORE
-                                            ? 21
+                                          : kind >= IRON_ORE && kind <= BOW
+                                            ? kind - IRON_ORE + 21
                                             : 0;
 /** Whether a thing is a block of something dug or broken off a rock. */
 const isBlock = (kind: number) => isStone(kind) || kind === COAL || kind === IRON_ORE;
 const lookOf = (kind: number) => LOOKS[lookIndex(kind)];
+
+/** The shape of `points` (cells along (ux, uy) and to the right of it) round (x, y), `sz` a cell. */
+function shape(path: Path2D, x: number, y: number, ux: number, uy: number, sz: number, points: readonly (readonly [along: number, across: number])[]): void {
+  points.forEach(([a, b], n) => {
+    const px = x + (ux * a - uy * b) * sz;
+    const py = y + (uy * a + ux * b) * sz;
+    if (n) path.lineTo(px, py);
+    else path.moveTo(px, py);
+  });
+  path.closePath();
+}
+
+/** A bar of iron lying along (ux, uy), its upper face to `top`. */
+function ingot(body: Path2D, top: Path2D, x: number, y: number, ux: number, uy: number, sz: number): void {
+  shape(body, x, y, ux, uy, sz, [[-0.115, -0.055], [0.115, -0.055], [0.13, 0.065], [-0.13, 0.065]]);
+  shape(top, x, y, ux, uy, sz, [[-0.09, -0.035], [0.09, -0.035], [0.098, 0.015], [-0.098, 0.015]]);
+}
+/** Weapons lying with their points along (ux, uy): a sword, a spear, and a bow (its back to the left, bent along that way). */
+function sword(blade: Path2D, hilt: Path2D, x: number, y: number, ux: number, uy: number, sz: number): void {
+  shape(blade, x, y, ux, uy, sz, [[-0.065, -0.027], [0.115, -0.025], [0.17, 0], [0.115, 0.025], [-0.065, 0.027]]);
+  shape(hilt, x, y, ux, uy, sz, [[-0.092, -0.066], [-0.06, -0.066], [-0.06, 0.066], [-0.092, 0.066], [-0.092, 0.017], [-0.15, 0.017], [-0.168, 0.026], [-0.168, -0.026], [-0.15, -0.017], [-0.092, -0.017]]);
+}
+function spear(shaft: Path2D, head: Path2D, x: number, y: number, ux: number, uy: number, sz: number): void {
+  shape(shaft, x, y, ux, uy, sz, [[-0.18, -0.016], [0.085, -0.016], [0.085, 0.016], [-0.18, 0.016]]);
+  shape(head, x, y, ux, uy, sz, [[0.06, 0], [0.09, -0.046], [0.185, 0], [0.09, 0.046]]);
+}
+function bow(limb: Path2D, string: Path2D, x: number, y: number, ux: number, uy: number, sz: number): void {
+  const out: [number, number][] = [];
+  const back: [number, number][] = [];
+  for (let n = 0; n <= 10; n++) {
+    const t = n / 5 - 1;
+    const bend = 0.06 - 0.11 * (1 - t * t);
+    const thick = 0.009 + 0.013 * (1 - t * t);
+    out.push([0.16 * t, bend - thick]);
+    back.unshift([0.16 * t, bend + thick]);
+  }
+  shape(limb, x, y, ux, uy, sz, [...out, ...back]);
+  shape(string, x, y, ux, uy, sz, [[-0.155, 0.056], [0.155, 0.056], [0.155, 0.066], [-0.155, 0.066]]);
+}
+const FORGED_SHAPES: Record<number, typeof ingot> = { [IRON]: ingot, [SWORD]: sword, [SPEAR]: spear, [BOW]: bow };
 
 /** A block of stone: `w` long and `h` wide with its corners knocked off, its middle at (x, y), turned by `angle`. */
 function block(path: Path2D, x: number, y: number, angle: number, w: number, h: number): void {
@@ -3288,6 +3351,7 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
     else if (it.kind === BAKED_MEAT) steak(bodies[17], details[17], it.x, it.y, ux, uy, sz, true);
     else if (it.kind === GRAIN) sack(bodies[18], details[18], it.x, it.y, it.angle, sz);
     else if (it.kind === STRAW) bundle(bodies[19], details[19], it.x, it.y, ux, uy, sz);
+    else if (FORGED_SHAPES[it.kind]) FORGED_SHAPES[it.kind](bodies[lookIndex(it.kind)], details[lookIndex(it.kind)], it.x, it.y, ux, uy, sz);
     else if (isBlock(it.kind)) {
       // A block of stone (or sandstone, coal, iron ore), its top lit whichever way it lies.
       const k = lookIndex(it.kind);
@@ -3309,8 +3373,9 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
       details[k].arc(ex, ey, wide * 0.36, 0, Math.PI * 2);
     }
   }
-  ctx.lineWidth = Math.max(1, 0.022 * u);
   LOOKS.forEach((look, k) => {
+    // (Weapons are thin: with the outline of the rest there would be little else to see.)
+    ctx.lineWidth = Math.max(k > 22 ? 0.5 : 1, (k > 22 ? 0.011 : 0.022) * u);
     ctx.strokeStyle = look.edge;
     ctx.fillStyle = look.fill;
     if (k === 2) fillSheaves(ctx, bodies[k]);
@@ -3327,7 +3392,7 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
     }
     ctx.fillStyle = look.detail;
     ctx.fill(details[k]);
-    if (k === 9 || k === 12 || k === 13 || k === 18) ctx.stroke(details[k]);
+    if (k === 9 || k === 12 || k === 13 || k === 18 || k === 23 || k === 24) ctx.stroke(details[k]);
   });
   for (const shapes of saplings.values()) fillSaplings(ctx, shapes);
 }
@@ -3341,7 +3406,7 @@ export function drawThings(ctx: CanvasRenderingContext2D, list: readonly ThingSp
 export function drawThingIcon(ctx: CanvasRenderingContext2D, kind: number, x: number, y: number, long: number): void {
   const { upright, length } = PILE_FITS[lookIndex(kind)];
   const stands = kind === FLOUR || kind === GRAIN || kind === SEED || isSapling(kind);
-  const level = kind === BREAD || kind === POTATO || kind === BAKED_POTATO || kind === MEAT || kind === BAKED_MEAT || isBlock(kind);
+  const level = kind === BREAD || kind === POTATO || kind === BAKED_POTATO || kind === MEAT || kind === BAKED_MEAT || kind === IRON || isBlock(kind);
   const aslant = kind === WHEAT ? (3 * Math.PI) / 4 : Math.sign(upright) * (Math.PI / 4);
   drawThings(ctx, [{ kind, x, y, angle: stands ? upright : level ? 0 : aslant }], long / length, false);
 }
@@ -3379,6 +3444,10 @@ const PILE_FITS: readonly { upright: number; across: number; length: number; siz
   { upright: Math.PI / 2, across: 0.14, length: 0.25 }, // straw
   { upright: Math.PI / 2, across: 0.15, length: 0.22 }, // coal
   { upright: Math.PI / 2, across: 0.15, length: 0.22 }, // iron ore
+  { upright: Math.PI / 2, across: 0.13, length: 0.26 }, // iron
+  { upright: -Math.PI / 2, across: 0.12, length: 0.33, size: 0.95 }, // sword
+  { upright: -Math.PI / 2, across: 0.1, length: 0.37, size: 0.88 }, // spear
+  { upright: -Math.PI / 2, across: 0.13, length: 0.33, size: 0.9 }, // bow
 ];
 
 /** What stands over a working building on screen (`x`, `y` the middle of its top edge). */
@@ -3982,6 +4051,7 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
   const bakedSteaks = new Path2D();
   const bakedFat = new Path2D();
   const bundles = [GRAIN_LOOK, STRAW_LOOK].map((look) => ({ look, body: new Path2D(), tie: new Path2D() }));
+  const forged = [IRON, SWORD, SPEAR, BOW].map((kind) => ({ kind, look: lookOf(kind), body: new Path2D(), detail: new Path2D() }));
   for (const p of people) {
     const s = r * p.size;
     const y = p.y - liftOf(p, s, time);
@@ -4012,7 +4082,12 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
     else if (p.load === BAKED_MEAT) steak(bakedSteaks, bakedFat, p.x + 0.4 * s, y - 1.0 * s, 1, -0.2, 11 * s, true);
     else if (p.load === GRAIN) sack(bundles[0].body, bundles[0].tie, p.x + 0.4 * s, y - 1.0 * s, -0.3, 11 * s);
     else if (p.load === STRAW) bundle(bundles[1].body, bundles[1].tie, p.x + 0.1 * s, y - 1.0 * s, 1, -0.1, 11 * s);
-    else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
+    else if (FORGED_SHAPES[p.load]) {
+      // Iron under the arm, a weapon with its point up.
+      const { body, detail } = forged.find((f) => f.kind === p.load)!;
+      if (p.load === IRON) ingot(body, detail, p.x + 0.3 * s, y - 0.95 * s, 1, 0, 8 * s);
+      else FORGED_SHAPES[p.load](body, detail, p.x + 0.85 * s, y - 0.9 * s, 0.25, -0.97, 10 * s);
+    } else if (p.load) crates.rect(p.x + 0.35 * s, y - 1.35 * s, 1.1 * s, 1.1 * s);
   }
   ctx.lineWidth = Math.max(1, r * 0.25);
   ctx.strokeStyle = '#7a5a2e';
@@ -4078,6 +4153,14 @@ export function drawLoads(ctx: CanvasRenderingContext2D, people: readonly Person
     [steaks, steakFat, MEAT_LOOK],
     [bakedSteaks, bakedFat, BAKED_MEAT_LOOK],
   ] as const) {
+    ctx.strokeStyle = look.edge;
+    ctx.fillStyle = look.fill;
+    ctx.fill(body);
+    ctx.stroke(body);
+    ctx.fillStyle = look.detail;
+    ctx.fill(detail);
+  }
+  for (const { look, body, detail } of forged) {
     ctx.strokeStyle = look.edge;
     ctx.fillStyle = look.fill;
     ctx.fill(body);

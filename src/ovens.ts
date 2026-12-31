@@ -22,6 +22,9 @@ import { isMaterial, MATERIAL_ITEMS } from './looks';
 // it has some, and one miller at a time works at each. They are of stone too,
 // and are kept as ovens are.
 //
+// A smithy likewise, with smelters: iron and swords take one, while spears and
+// bows are made without (see smithy.ts).
+//
 // So is a farm: with threshers, which stand and are
 // worked as ovens are and are kept as they are, and with a pasture's cells
 // inside its walls (see pasture.ts): 'd'-'f' a cell of pasture to be fenced
@@ -118,9 +121,9 @@ export function fitted(text: string | null | undefined, cells: number, k: number
   return encodeOvens(ovens, cells, floors);
 }
 
-/** What stands in a building in the way of an oven: an oven in a bakery, millstones in a mill, a thresher in a farm, bunks in barracks. */
-export type Fitting = 'oven' | 'millstones' | 'thresher' | 'bunk';
-const FITTING_OF: Record<string, Fitting | undefined> = { bakery: 'oven', mill: 'millstones', farm: 'thresher', barracks: 'bunk' };
+/** What stands in a building in the way of an oven: an oven in a bakery, millstones in a mill, a thresher in a farm, a smelter in a smithy, bunks in barracks. */
+export type Fitting = 'oven' | 'millstones' | 'thresher' | 'smelter' | 'bunk';
+const FITTING_OF: Record<string, Fitting | undefined> = { bakery: 'oven', mill: 'millstones', farm: 'thresher', smithy: 'smelter', barracks: 'bunk' };
 /** What a kind of building is fitted out with; undefined when nothing can be built in it. */
 export const fittingIn = (kind: string): Fitting | undefined => FITTING_OF[kind];
 /** Whether what a kind of building is fitted out with is built of logs (OVEN_STONES of them), not of stones. */

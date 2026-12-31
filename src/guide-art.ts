@@ -59,7 +59,7 @@ import { itemSpot } from './items';
 import type { TroubleSign } from './market';
 import { drawNight, nightColor } from './night';
 import type { Oven } from './ovens';
-import { drawOvenFire } from './oven-art';
+import { drawOvenFire, drawSmelting } from './oven-art';
 import { PALETTE } from './palette';
 import { PERSON_RADIUS } from './people';
 import { ROCK_CORNERS } from './rocks';
@@ -284,13 +284,14 @@ export class Pen {
     drawSawmills(this.ctx, [{ x: x * this.u, y: y * this.u, w, h, door: 2, progress: -1, material }], this.u, this.scale, false);
   }
 
-  /** A mill, a bakery, a pier, barracks or a mine; `ovens`: with its roof off, what is built in it. */
+  /** A mill, a bakery, a pier, barracks, a mine or a smithy; `ovens`: with its roof off, what is built in it. */
   workshop(kind: WorkshopSpot['kind'], x: number, y: number, w: number, h: number, more: Partial<Omit<WorkshopSpot, 'ovens'>> = {}, ovens?: readonly Oven[]): void {
     const at = { x: x * this.u, y: y * this.u };
     const bakery = { dc: 0, dr: 0, w, h, door: 2, kind };
-    const what = kind === 'mill' ? 'millstones' : kind === 'barracks' ? 'bunk' : 'oven';
+    const what = kind === 'mill' ? 'millstones' : kind === 'barracks' ? 'bunk' : kind === 'smithy' ? 'smelter' : 'oven';
     drawWorkshops(this.ctx, [{ ...at, kind, w, h, door: 2, progress: -1, open: !!ovens, ovens: ovens?.map((oven) => ({ ...at, bakery, oven, progress: 1, stones: [], what })), ...more }], this.u, this.scale, false);
     if (kind === 'bakery') for (const oven of ovens ?? []) drawOvenFire(this.ctx, { ...at, bakery }, oven, this.u, 0.9);
+    if (kind === 'smithy') for (const oven of ovens ?? []) drawSmelting(this.ctx, { ...at, bakery }, oven, this.u, 4);
   }
 
   /** Beds of a farm. */

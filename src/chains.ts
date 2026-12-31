@@ -1,5 +1,6 @@
-import { ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, FISH, FLOUR, FOODS, GRAIN, IRON_ORE, isStone, isWood, ITEM_ACC, ITEM_OF, MEAT, POTATO, STRAW, WHEAT, WOOD } from './items';
+import { ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, FISH, FLOUR, FOODS, GRAIN, BOW, IRON, IRON_ORE, SPEAR, SWORD, isStone, isWood, ITEM_ACC, ITEM_OF, MEAT, POTATO, STRAW, WHEAT, WOOD } from './items';
 import { type FoodLacks, type Market, type Shop } from './market';
+import { FORGED } from './smithy';
 import type { WorkKind } from './zones';
 
 // The country's chains of production as their window shows them: what is
@@ -34,6 +35,7 @@ const DISH_CHAINS: readonly (readonly number[])[] = [
 
 /** What makes a kind of thing, and what is said where there is none. */
 const makerOf = (kind: number): [WorkKind, string] =>
+  FORGED.includes(kind) ? ['smithy', 'Немає кузні'] :
   FOODS.includes(kind) ? ['bakery', 'Немає пекарні']
   : kind === FLOUR ? ['mill', 'Немає млина']
   : kind === FISH ? ['port', 'Немає рибацького пірса']
@@ -45,6 +47,7 @@ const makerOf = (kind: number): [WorkKind, string] =>
 const cannot = (kind: number): string =>
   kind === WHEAT || kind === POTATO ? 'Немає грядок'
   : kind === GRAIN || kind === STRAW ? 'Немає молотарки'
+  : kind === IRON || kind === SWORD ? 'Бракує плавильні'
   : kind === MEAT ? 'Немає тварин на пасовищі'
   : kind === WOOD ? 'Немає дерев у робочій зоні'
   : `Тут немає ${ITEM_OF[kind]}`;
@@ -102,7 +105,13 @@ export function chainsOf(market: Market, shops: readonly Shop[], hands: (anchor:
   for (const [raw, dish] of DISH_CHAINS) {
     if (makes(raw) || (good(raw)?.have ?? 0) > 0 || (good(dish)?.have ?? 0) > 0) out.push(chain([raw, dish], raw));
   }
-  for (const kind of [WOOD, COAL, ANY_STONE, IRON_ORE, STRAW]) if (known(kind)) out.push(chain([kind]));
+  // Where there is a smithy, ore leads on to iron and swords.
+  const forge = shops.some((s) => s.kind === 'smithy');
+  for (const kind of [WOOD, COAL, ANY_STONE, IRON_ORE, STRAW]) {
+    if (kind === IRON_ORE && forge) out.push(chain([IRON_ORE, IRON, SWORD]));
+    else if (known(kind)) out.push(chain([kind]));
+  }
+  for (const kind of forge ? [SPEAR, BOW] : [IRON, SWORD, SPEAR, BOW]) if (known(kind)) out.push(chain([kind]));
   return out;
 }
 

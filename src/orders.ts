@@ -2,7 +2,7 @@ import { FEEDER_HOLDS, headOf, meatADay, partOfPen, type PastureParts, type Pen,
 import { type Crops, PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { DAY, RISE_HOUR, workLeft } from './daytime';
 import { FULL } from './folk';
-import { FISH, FLOUR, FOODS, GRAIN, MEAT, POTATO, STRAW, WHEAT } from './items';
+import { FISH, FLOUR, FOODS, GRAIN, IRON, IRON_ORE, MEAT, POTATO, STRAW, SWORD, WHEAT } from './items';
 import { type FoodLacks, foodLacks, type Larder, type Task } from './market';
 import type { CityOrder } from './mayor';
 import { bakingOvens, type Floor, floorsIn, needsOven, type Oven, ovensIn, placeForOven } from './ovens';
@@ -21,7 +21,7 @@ import { type Building, FEEDER_PLAN, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_TO_S
 // to feed everyone. They only mark them, as the player would; builders and
 // farm workers do the rest, out of what the country has. The first oven and
 // the first millstones are ordered as soon as there is a demand for what they
-// make, more of them when what they work on piles up, more ovens and beds when food runs down and those there are too few
+// make (a smithy's smelter, once there is ore), more of them when what they work on piles up, more ovens and beds when food runs down and those there are too few
 // to keep everyone fed, the animals too. A pasture with nothing for its
 // animals to eat from gets a feeder. Only what somebody leads is touched, nothing its
 // player switched off, and nothing where the player took something off lately
@@ -161,8 +161,8 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
   const theirs = (b: Building, kinds: readonly number[]) => l.led(b.anchor) && !sparedOn(l.plan(b.anchor), l.day) && kinds.some((kind) => l.plan(b.anchor)?.max.get(kind) !== 0);
   const lacks = foodLacks(larderOf(e), AHEAD);
 
-  // Ovens and millstones.
-  const fitted = new Map(there.filter((b) => needsOven(b.kind)).map((b) => [b, ovensIn(b, e.ovens)]));
+  // Ovens, millstones and smelters.
+  const fitted = new Map(there.filter((b) => needsOven(b.kind) || b.kind === 'smithy').map((b) => [b, ovensIn(b, e.ovens)]));
   const has = (kind: string) => [...fitted].some(([b, ovens]) => b.kind === kind && standing(ovens).length > 0);
   const place = (b: Building): boolean => {
     const ovens = fitted.get(b)!;
@@ -184,6 +184,9 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
   // One just ordered is among those waiting.
   const ordered = out.filter((o) => o.kind === 'oven' && e.layout.buildings[e.layout.at[o.anchor]]?.kind === 'bakery').length;
   for (let n = Math.min(lacks.ovens - ordered, MOST_OVENS - waiting); n > 0 && more('bakery'); n--);
+
+  // A smithy's first smelter, once there is ore to melt or a mine to bring it: spears and bows it makes without.
+  if (!has('smithy') && ((e.have[IRON_ORE] ?? 0) + (e.have[IRON] ?? 0) > 0 || there.some((b) => b.kind === 'mine'))) more('smithy', (b) => theirs(b, [IRON, SWORD]));
 
   // Bunks, where the steward runs the city and there is a commander.
   if (l.planned) {

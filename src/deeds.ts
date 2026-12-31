@@ -86,7 +86,10 @@ export const SURVEY = 29;
 export const UNBOUND = 30;
 /** A boss the steward put in charge of a working building. */
 export const BOSS_NAMED = 32;
-const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL, mine: MINE, barracks: BARRACKS };
+/** A smithy, and a smelter in it. */
+export const SMITHY = 33;
+export const SMELTER = 34;
+const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL, mine: MINE, barracks: BARRACKS, smithy: SMITHY };
 
 /** Seconds between two entries on where people were sent. */
 export const PEOPLE_EVERY = 600;
@@ -202,9 +205,9 @@ function stateOf(what: number, i: number, s: Standing): { at: number } | 'waits'
   const b: Building | undefined = s.layout.buildings[s.layout.at[i]];
   const z = s.zones[i];
   const farm = () => s.layout.buildings[farmOf(s.layout, i, s.ties)]?.anchor ?? -1;
-  if (what <= SAWMILL || what === MINE || what === BARRACKS) return !b || WORKS[b.kind] !== what || b.anchor !== i ? 'gone' : b.planned ? 'waits' : { at: i };
+  if (what <= SAWMILL || what === MINE || what === BARRACKS || what === SMITHY) return !b || WORKS[b.kind] !== what || b.anchor !== i ? 'gone' : b.planned ? 'waits' : { at: i };
   if (what === HOME) return b?.kind === 'home' && !b.planned ? { at: -1 } : z === RESIDENTIAL || b?.kind === 'home' ? 'waits' : 'gone';
-  if (what > STOREY && what !== BUNKS) return b?.kind !== 'home' ? 'gone' : storeysOf(s.storeys, b.anchor).built >= what - STOREY ? { at: b.anchor } : storeysOf(s.storeys, b.anchor).wanted >= what - STOREY ? 'waits' : 'gone';
+  if (what > STOREY && what !== BUNKS && what !== SMELTER) return b?.kind !== 'home' ? 'gone' : storeysOf(s.storeys, b.anchor).built >= what - STOREY ? { at: b.anchor } : storeysOf(s.storeys, b.anchor).wanted >= what - STOREY ? 'waits' : 'gone';
   if (what === ROADS) return z === ROAD ? { at: -1 } : z === ROAD_PLAN ? 'waits' : 'gone';
   if (what === PASTURES) return z === PASTURE || z === FEEDER || z === FEEDER_PLAN ? { at: farm() } : z === PASTURE_PLAN ? 'waits' : 'gone';
   if (what === BEDS) return !isField(z) ? 'gone' : z === FIELD ? 'waits' : { at: farm() };
@@ -227,7 +230,7 @@ function ordered(o: Order, s: Standing): { waits: Pair[]; now: { what: number; a
   const none = { waits: [], now: null };
   if (o.kind === 'oven') {
     const b = s.layout.buildings.find((x) => x.anchor === o.anchor);
-    return b ? { waits: [[b.kind === 'mill' ? STONES : b.kind === 'barracks' ? BUNKS : OVEN, b.cells[o.k]]], now: null } : none;
+    return b ? { waits: [[b.kind === 'mill' ? STONES : b.kind === 'barracks' ? BUNKS : b.kind === 'smithy' ? SMELTER : OVEN, b.cells[o.k]]], now: null } : none;
   }
   if (o.kind === 'feeder') {
     const cell = o.k < 0 ? o.i : s.layout.buildings.find((x) => x.anchor === o.farm)?.cells[o.k];

@@ -2,8 +2,9 @@ import { GROW_SECONDS, PLANTS } from './crops';
 import { DAY } from './daytime';
 import { BAKE_BREAD, type JobCounts } from './work';
 import { COAL_BURNS, fuelOf, LOG_BURNS } from './fuel';
-import { amountOf, ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, DIGS, FISH, FLOUR, FOODS, GRAIN, IRON_ORE, isStone, isWood, ITEM_OF, LOG, MEAT, POTATO, STONES, STRAW, WHEAT, WOOD, WOODS } from './items';
+import { amountOf, ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, DIGS, FISH, FLOUR, FOODS, GRAIN, IRON, IRON_ORE, isStone, isWood, ITEM_OF, LOG, MEAT, BOW, POTATO, SPEAR, STONE, STONES, SWORD, STRAW, WHEAT, WOOD, WOODS } from './items';
 import { type First, worksFirst } from './priorities';
+import { needsFire, partOf, WEAPONS } from './smithy';
 import type { WorkKind } from './zones';
 
 // Demand and supply, and the bosses of working buildings.
@@ -98,6 +99,10 @@ export interface Shop {
   tends?: boolean;
   /** The beds of a farm. */
   beds?: number;
+  /** The most people of use at a smithy's smelters (0: none built, and nothing is made there that takes fire). */
+  fire?: number;
+  /** What lies ready in a smithy of a part (COAL, WOOD; see smithy.ts). */
+  parts?: (part: number) => number;
   /** The fuel in its ovens, in seconds of baking (left out: it burns none). */
   fuel?: number;
 }
@@ -121,6 +126,8 @@ export interface MarketInput {
   shops: readonly Shop[];
   /** Which stocks are full, kept from one time to the next (left out: every stock is filled up at once). */
   resting?: Resting;
+  /** Soldiers there are: as many of each weapon are kept, and some for more (left out: none). */
+  soldiers?: number;
   /** The part (0–1) of the people the steward has no need of (see Crew.spare): the more of them, the more is kept in store. */
   ample?: number;
 }
@@ -189,6 +196,9 @@ export const STONES_KEPT = 12;
 const builtWith = (least: number, people: number): number => Math.max(least, Math.ceil(people / 2));
 /** Coal and iron ore of each, where they are dug. */
 export const ORE_KEPT = 12;
+/** Weapons of each kind kept where there is a smithy, for as many soldiers if there are more, and iron for the next swords. */
+export const WEAPONS_KEPT = 6;
+export const IRON_KEPT = 4;
 /** The most of one thing asked for (as much as a plan can be). */
 const MOST = 9999;
 /** From how many things on there can be too many of a kind. */
@@ -196,10 +206,10 @@ const GLUT = 30;
 
 /** Seconds of one worker's work a thing takes, the walks for it included. */
 const secondsOf = (kind: number): number =>
-  kind === FLOUR ? 85 : FOODS.includes(kind) ? 120 : kind === FISH || isWood(kind) ? 215 : DIGS.includes(kind) ? 275 : kind === GRAIN ? 75 : kind === MEAT ? 30 : 45;
+  kind === FLOUR ? 85 : kind === IRON ? 190 : kind === SWORD ? 250 : kind === SPEAR || kind === BOW ? 170 : FOODS.includes(kind) ? 120 : kind === FISH || isWood(kind) ? 215 : DIGS.includes(kind) ? 275 : kind === GRAIN ? 75 : kind === MEAT ? 30 : 45;
 
 /** What a building makes a kind of; for grain a mill takes sheaves too. */
-const rawOf = (kind: number): readonly number[] => (kind === FLOUR ? [GRAIN, WHEAT] : kind === GRAIN ? [WHEAT] : DISHES.filter(([dish]) => dish === kind).map(([, raw]) => raw));
+const rawOf = (kind: number): readonly number[] => (kind === IRON ? [IRON_ORE] : kind === SWORD ? [IRON] : kind === SPEAR ? STONES : kind === BOW ? WOODS : kind === FLOUR ? [GRAIN, WHEAT] : kind === GRAIN ? [WHEAT] : DISHES.filter(([dish]) => dish === kind).map(([, raw]) => raw));
 
 /**
  * Shares `n` things out, one at a time, to whoever has fewest of those who
@@ -335,14 +345,33 @@ export function marketOf(m: MarketInput): Market {
   // What the ovens wait for is not built with, as long as more is felled.
   const fuelKept = WOODS.some((wood) => makers(wood).length) ? Math.max(0, Math.ceil((soon * BAKE_BREAD - ovens.reduce((n, s) => n + s.fuel!, 0) - Math.max(0, have(COAL) - trade(COAL)) * COAL_BURNS) / LOG_BURNS - 1e-9)) : 0;
 
+  // Weapons, where there is a smithy: some of each kept, one for every soldier at least; then the iron for the swords, and what goes with it all.
+  const forged = { [COAL]: 0, [WOOD]: 0, [ANY_STONE]: 0, [IRON_ORE]: 0 };
+  if (m.shops.some((s) => s.kind === 'smithy')) {
+    const armed = Math.max(Math.ceil(WEAPONS_KEPT * plenty), m.soldiers ?? 0);
+    for (const kind of [...WEAPONS, IRON]) {
+      if (!makers(kind).length && !have(kind) && !trade(kind)) continue;
+      const good = settle(kind, [...(kind === IRON ? askedBy(SWORD) : []), { who: 'trade', n: trade(kind) }, { who: 'store', n: !makers(kind).length ? 0 : kind === IRON ? IRON_KEPT : armed }]);
+      give(kind, good.left);
+      const making = askedBy(kind).reduce((n, a) => n + a.n, 0);
+      const part = partOf(kind);
+      if (part === COAL || part === WOOD) forged[part] += making;
+      if (kind === IRON) forged[IRON_ORE] += making;
+      else if (kind === SPEAR) forged[ANY_STONE] += making;
+      else if (kind === BOW) forged[WOOD] += making;
+    }
+  }
+  const smith = m.shops.find((s) => s.kind === 'smithy')?.anchor ?? 0;
+  const toForge = (kind: keyof typeof forged): Ask[] => (forged[kind] ? [{ who: smith, n: forged[kind] }] : []);
+
   // Logs: some of a wood of their own, the rest of any.
   const own = WOODS.map((wood) => m.sites.reduce((n, [k, c]) => n + (k === wood ? c : 0), 0) + trade(wood));
-  const any = m.sites.reduce((n, [k, c]) => n + (k === WOOD ? c : 0), 0) + logsBurnt;
+  const any = m.sites.reduce((n, [k, c]) => n + (k === WOOD ? c : 0), 0) + logsBurnt + forged[WOOD];
   const saws = makersOfWood(m.shops);
   const spare = WOODS.reduce((n, wood, k) => n + Math.max(0, have(wood) - own[k]), 0);
   const keep = saws ? Math.ceil(builtWith(LOGS_KEPT, m.people) * plenty) : 0;
   const built = m.sites.reduce((n, [k, c]) => n + (k === WOOD || isWood(k) ? c : 0), 0);
-  const logs = settle(WOOD, [{ who: 'build', n: built }, ...burnt[WOOD], { who: 'trade', n: WOODS.reduce((n, wood) => n + trade(wood), 0) }, { who: 'store', n: keep }], WOODS.reduce((n, wood) => n + have(wood), 0));
+  const logs = settle(WOOD, [{ who: 'build', n: built }, ...burnt[WOOD], ...toForge(WOOD), { who: 'trade', n: WOODS.reduce((n, wood) => n + trade(wood), 0) }, { who: 'store', n: keep }], WOODS.reduce((n, wood) => n + have(wood), 0));
   const rest = Math.max(0, any + (logs.left ? keep : 0) - spare);
   const split = shareOut(rest, WOODS.map((wood) => (makers(wood).length ? Infinity : 0)));
   logs.left = 0;
@@ -357,12 +386,12 @@ export function marketOf(m: MarketInput): Market {
   // Stones and ores, where there are mines: stones as logs, some of a rock of their own, the rest of any.
   if (m.shops.some((s) => s.kind === 'mine')) {
     const ownStone = STONES.map((rock) => m.sites.reduce((n, [k, c]) => n + (k === rock ? c : 0), 0) + trade(rock));
-    const anyStone = m.sites.reduce((n, [k, c]) => n + (k === ANY_STONE ? c : 0), 0);
+    const anyStone = m.sites.reduce((n, [k, c]) => n + (k === ANY_STONE ? c : 0), 0) + forged[ANY_STONE];
     const spareStone = STONES.reduce((n, rock, k) => n + Math.max(0, have(rock) - ownStone[k]), 0);
     const keepStone = Math.ceil(builtWith(STONES_KEPT, m.people) * plenty);
     const stones = settle(
       ANY_STONE,
-      [{ who: 'build', n: m.sites.reduce((n, [k, c]) => n + (k === ANY_STONE || isStone(k) ? c : 0), 0) }, { who: 'trade', n: STONES.reduce((n, rock) => n + trade(rock), 0) }, { who: 'store', n: keepStone }],
+      [{ who: 'build', n: m.sites.reduce((n, [k, c]) => n + (k === ANY_STONE || isStone(k) ? c : 0), 0) }, ...toForge(ANY_STONE), { who: 'trade', n: STONES.reduce((n, rock) => n + trade(rock), 0) }, { who: 'store', n: keepStone }],
       STONES.reduce((n, rock) => n + have(rock), 0),
     );
     const restStone = Math.max(0, anyStone + (stones.left ? keepStone : 0) - spareStone);
@@ -373,9 +402,11 @@ export function marketOf(m: MarketInput): Market {
       stones.left += left;
       give(rock, left);
     });
-    for (const ore of [COAL, IRON_ORE]) {
-      if (!makers(ore).length && !have(ore) && !trade(ore)) continue;
-      const good = settle(ore, [...(ore === COAL ? burnt[COAL] : []), { who: 'trade', n: trade(ore) }, { who: 'store', n: Math.ceil(ORE_KEPT * plenty) }]);
+  }
+  if (m.shops.some((s) => s.kind === 'mine' || s.kind === 'smithy')) {
+    for (const ore of [COAL, IRON_ORE] as const) {
+      if (!makers(ore).length && !have(ore) && !trade(ore) && !forged[ore]) continue;
+      const good = settle(ore, [...(ore === COAL ? burnt[COAL] : []), ...toForge(ore === COAL ? COAL : IRON_ORE), { who: 'trade', n: trade(ore) }, { who: 'store', n: Math.ceil(ORE_KEPT * plenty) }]);
       give(ore, good.left);
     }
   }
@@ -386,16 +417,23 @@ export function marketOf(m: MarketInput): Market {
     let could = 0;
     let lacks = 0;
     let most = 0;
+    // What there is of what goes with the things a smithy makes, shared by all of them.
+    const parts = { [COAL]: have(COAL), [WOOD]: WOODS.reduce((k, wood) => k + have(wood), 0) };
+    let fire = 0;
     for (const [kind, n] of task.left) {
       if (!n) continue;
       task.total += n;
       const from = rawOf(kind);
-      const can = from.length ? Math.min(n, from.reduce((all, k) => all + have(k), 0)) : s.ripe?.(kind) === false ? 0 : n;
-      work += can * secondsOf(kind);
+      const part = s.kind === 'smithy' ? partOf(kind) : 0;
+      const raw = from.length ? Math.min(n, from.reduce((all, k) => all + have(k), 0)) : s.ripe?.(kind) === false ? 0 : n;
+      const can = part === COAL || part === WOOD ? Math.min(raw, parts[part] + (s.parts?.(part) ?? 0)) : raw;
+      if (part === COAL || part === WOOD) parts[part] = Math.max(0, parts[part] - can);
+      if (needsFire(kind)) fire += can * secondsOf(kind);
+      else work += can * secondsOf(kind);
       could += can;
       if (!can && from.length && n > most) {
         most = n;
-        lacks = from[from.length - 1];
+        lacks = raw ? part : kind === SPEAR ? ANY_STONE : kind === BOW ? WOOD : from[from.length - 1];
       }
     }
     task.unbuilt = task.total > 0 && !s.slots;
@@ -409,9 +447,9 @@ export function marketOf(m: MarketInput): Market {
     const asked = [...task.left].filter(([, n]) => n > 0).map(([kind]) => ({ kind, good: goodOf({ goods }, kind)! }));
     // A farm grows for the animals only when nobody bakes what it grows.
     const burns = (kind: number) => kind === COAL || (isWood(kind) && logsBurnt > 0);
-    task.urgent = !asked.length ? 2 : s.kind === 'sawmill' || s.kind === 'mine' ? (asked.some(({ kind }) => burns(kind)) ? 1 : 2) : s.kind === 'farm' && !daily ? 1 : 0;
+    task.urgent = !asked.length ? 2 : s.kind === 'sawmill' || s.kind === 'mine' || s.kind === 'smithy' ? (s.kind !== 'smithy' && asked.some(({ kind }) => burns(kind)) ? 1 : 2) : s.kind === 'farm' && !daily ? 1 : 0;
     task.stocked = Math.min(1, ...asked.map(({ good }) => good.have / Math.max(1, good.need)));
-    task.hands = Math.min(s.slots, Math.max(Math.ceil(work / Math.max(1, m.work)), could || s.chores ? 1 : 0));
+    task.hands = Math.min(s.slots, Math.max(Math.ceil(work / Math.max(1, m.work)) + Math.min(s.fire ?? 0, Math.ceil(fire / Math.max(1, m.work))), could || s.chores ? 1 : 0));
     task.crew = Math.min(s.slots * SHIFTS, Math.max(FULL_CREW, Math.ceil((s.beds ?? 0) / BEDS_EACH)));
     // Led, they do what is asked for; left to themselves, whatever they can.
     const free = !s.led && s.slots > 0 && s.makes.some((kind) => s.allows(kind) > 0 && (rawOf(kind).length ? rawOf(kind).some((k) => have(k) > 0) : s.ripe?.(kind) !== false));
@@ -474,7 +512,7 @@ export function signOf(post: { kind: WorkKind; stalled: boolean; flooded?: boole
   if (t.why === 'hands') return sign(`Бракує людей: ${t.n}`, { people: true });
   // Too many logs of one wood is too many logs, and so with stones: they are counted together.
   const of = ITEM_OF[t.why === 'glut' && isWood(t.kind) ? WOOD : t.why === 'glut' && isStone(t.kind) ? ANY_STONE : t.kind];
-  return t.why === 'glut' ? sign(`Забагато ${of}`, { thing: t.kind, yellow: true }) : sign(`Бракує ${of}`, { thing: t.kind });
+  return t.why === 'glut' ? sign(`Забагато ${of}`, { thing: t.kind, yellow: true }) : sign(`Бракує ${of}`, { thing: t.kind === WOOD ? LOG : t.kind === ANY_STONE ? STONE : t.kind });
 }
 
 // ---- Whether there are beds and ovens enough to feed everyone ----
@@ -534,7 +572,7 @@ export function foodLacks(l: Larder, days = 1): FoodLacks {
 export const KEEP_HIRED = 600;
 
 /** Working buildings in the order people are taken on for them: what feeds the country first, from the oven back. */
-const RANK: Record<WorkKind, number> = { bakery: 0, mill: 1, farm: 2, port: 3, sawmill: 4, mine: 5 };
+const RANK: Record<WorkKind, number> = { bakery: 0, mill: 1, farm: 2, port: 3, sawmill: 4, mine: 5, smithy: 6 };
 export const byRank = (a: { kind: WorkKind; anchor: number }, b: { kind: WorkKind; anchor: number }) => RANK[a.kind] - RANK[b.kind] || a.anchor - b.anchor;
 
 /** So many work in a building when the steward has people to spare, and at most so many for each oven or pair of millstones there (they work in turns), or one for so many beds of a big farm; and how long (seconds) a crew stays after its building last had work. */
