@@ -8,7 +8,7 @@ import { type Estate, type Leaders, type Order, pilesUp } from '../src/orders';
 import { noCrops } from '../src/crops';
 import { Town, type TownData } from '../src/people';
 import { CITY_PLACE, dayAt, decodePlansOf, LIMITED, noTally, sparedFrom } from '../src/plans';
-import { BOSS_NAMED, DeedBook, deedsOf } from '../src/deeds';
+import { BOSS_NAMED, DeedBook, deedsOf, LOOSE } from '../src/deeds';
 import { FULL_CREW } from '../src/market';
 import { cellSpared, decodeSpared, encodeSpared, spareMore } from '../src/spare';
 import { cellIndex } from '../src/routes';
@@ -59,7 +59,7 @@ const estate = (more: Partial<Estate> = {}): Estate => {
 const leaders: Leaders = { led: () => true, plan: () => undefined, day: 0, tasks: new Map(), clear: (i) => (rocks[i] ? -1 : trees[i]), doors: new Set() };
 const city = (more: Partial<City> = {}): City => ({
   fed: 0, hungry: 0, people: 4, room: 0, storeys: null, sites: [], fuel: 0, door: DOOR, reach: () => true, water: (i) => !!water[i], trees: (g) => trees[g], rocks: (g) => rocks[g], wild: (g) => (wild[g] ? SEED : 0),
-  marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, held: () => 0, binds: null, owns: () => false, looks: null, can: { port: true, storeys: true, herds: true }, wilds: () => [], surveys: null, trade: null, under: () => 4, spared: () => false, jobless: 0, children: 0, ...more,
+  marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, held: () => 0, binds: null, inStore: () => 0, quotas: () => false, owns: () => false, looks: null, can: { port: true, storeys: true, herds: true }, wilds: () => [], surveys: null, trade: null, under: () => 4, spared: () => false, jobless: 0, children: 0, ...more,
 });
 const kinds = (orders: CityOrder[]) => orders.map((o) => o.what);
 
@@ -151,7 +151,7 @@ describe('the steward of a city', () => {
       zones[at(x, y)] = WAREHOUSE;
       stores[at(x, y)] = 1;
     }
-    const more = (stored: number) => cityOrders(estate({ zones, ovens: OVENS }), leaders, city({ fed: 1, room: 4, stores, stored })).find((o) => o.what === 'store');
+    const more = (stored: number) => cityOrders(estate({ zones, ovens: OVENS }), leaders, city({ fed: 1, room: 4, stores, stored, owns: (what) => what === LOOSE })).find((o) => o.what === 'store');
     expect(more(20)).toBeUndefined();
     expect(more(100)!.store).toBe(2);
     // One kept for trade is no room for the rest, however empty.
@@ -159,7 +159,7 @@ describe('the steward of a city', () => {
       zones[at(x, y)] = WAREHOUSE;
       stores[at(x, y)] = 2;
     }
-    const trading = (trade: City['trade']) => cityOrders(estate({ zones, ovens: OVENS }), leaders, city({ fed: 1, room: 4, stores, stored: 100, trade })).find((o) => o.what === 'store');
+    const trading = (trade: City['trade']) => cityOrders(estate({ zones, ovens: OVENS }), leaders, city({ fed: 1, room: 4, stores, stored: 100, trade, owns: (what) => what === LOOSE })).find((o) => o.what === 'store');
     expect(trading(null)).toBeUndefined();
     expect(trading(new Map([[2, []]]))!.store).toBe(3);
   });
@@ -185,20 +185,27 @@ const away = (sea: boolean, more: Partial<Away> = {}): Away => {
   feedFrom(folk, null, T0 + GRACE);
   return {
     zones: new Uint8Array(ZONE_CELLS), felled: null, items: noItems(), staff: null, jobs: { steward: 1 }, people: 4, seed: 1, flat: (i) => i < ZONE_CELLS && !l.water[i], door: DOOR, mixed: true, start: T0, folk, key: hall.key, ruins: true,
-    stores: { ids: new Uint8Array(ZONE_CELLS), quotas: new Map(), fields: new Map(), storeys: new Map(), ovens: new Map() }, plans: { col: hall.col, plans: [], made: noTally() }, grown: l.trees, rocks: l.rocks, mined: null, wild: l.wild, potato: new Uint8Array(REACH_CELLS),
+    stores: { ids: new Uint8Array(ZONE_CELLS), quotas: new Map(), fields: new Map(), storeys: new Map(), ovens: new Map() }, plans: { col: hall.col, plans: [], made: noTally(), deeds: [] }, grown: l.trees, rocks: l.rocks, mined: null, wild: l.wild, potato: new Uint8Array(REACH_CELLS),
     reach: Uint8Array.from({ length: REACH_CELLS }, (_, g) => (g < ZONE_CELLS && l.water[g] ? 0 : 1)), night: { col: hall.col, from: T0 + 7200 }, gather: null, looks: null, orders: true, city: { can: { port: true, storeys: true, herds: false }, water: l.water }, ...more,
   };
 };
 
 describe('a new country left to its steward', () => {
   it.each([['inland', false], ['by the sea', true]])('feeds and houses itself for two days, %s', (_, sea) => {
-    const { report, agents, zones, fell } = catchUp(away(sea), 48 * 3600);
+    const { report, agents, zones, fell, orders } = catchUp(away(sea), 48 * 3600);
     expect([fell ?? null, report.diedHunger]).toEqual([null, 0]);
     expect(agents.length).toBeGreaterThan(20);
     expect(report.homesBuilt).toBeGreaterThan(5);
     expect(report.ate).toBeGreaterThan(50);
     const there = new Set(layoutOf(zones).buildings.filter((b) => !b.planned).map((b) => b.kind));
     for (const kind of ['farm', 'mill', 'bakery', 'sawmill', 'home', ...(sea ? ['port'] : [])]) expect(there).toContain(kind);
+    // Chains: warehouses to put things in, for what the farm gives and for what is made of it, and mills and bakeries that fetch from there.
+    const last = (tie: 'bind' | 'input') => new Map((orders ?? []).flatMap((o) => (o.kind === 'city' && o[tie] ? [o[tie]] : [])));
+    const all = layoutOf(zones).buildings.filter((b) => !b.planned);
+    const tied = (tie: 'bind' | 'input', ...of: string[]) => all.filter((b) => of.includes(b.kind) && last(tie).get(b.anchor)?.length).length;
+    expect(tied('bind', 'farm', 'mill', 'bakery', 'sawmill')).toBeGreaterThan(all.filter((b) => ['farm', 'mill', 'bakery', 'sawmill'].includes(b.kind)).length / 2);
+    expect(tied('input', 'mill')).toBeGreaterThan(0);
+    expect(tied('input', 'bakery')).toBeGreaterThan(0);
   }, 60_000);
 
   it('has bosses put in charge, whom the log tells of', () => {

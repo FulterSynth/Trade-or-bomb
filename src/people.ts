@@ -4840,6 +4840,8 @@ export class Town {
       stored,
       held: (i) => s.count(i),
       binds: s.binds,
+      inStore: (id, kind) => s.inStore(id, kind),
+      quotas: (id) => !!s.quotas.get(id)?.size,
       owns: (what, i) => this.deeds?.owns(what, i) ?? false,
       looks: this.data.looks,
       can: { ...can, herds: can.herds && this.herdsOn },
