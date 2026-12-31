@@ -4502,15 +4502,17 @@ export class Town {
     for (const id of [...this.out.keys()]) if (!out?.has(id)) this.out.delete(id);
   }
 
-  /** The soldiers who can fight now, wherever they are about the country; the general among them. */
-  fighters(nowMs: number): Omit<Fighter, 'arm'>[] {
+  /** The soldiers who can fight now, wherever they are about the country, the commanders marked. The general stays in the town hall and gives the orders: only with nobody else (`last`) does he fight. */
+  fighters(nowMs: number, last = false): Omit<Fighter, 'arm'>[] {
     const now = nowMs / 1000;
-    return this.people.flatMap((p) => {
+    const all = this.people.flatMap((p) => {
       const hp = shownHealth(healthAt(p.fed, p.wound, now));
       if (p.job !== ARMY || this.out.has(p.id) || !this.grown(p) || hp < FIT || p.death < now + (2.5 * MARCH_MOST) / 1000) return [];
       const [x, y] = this.depth(p.x, p.y) > 0 ? this.ground.door.out : [p.x, p.y];
-      return [{ id: p.id, hp, x, y, general: this.isGeneral(p) }];
+      return [{ id: p.id, hp, x, y, leads: this.isCommander(p) }];
     });
+    const others = all.filter((f) => this.quarters.get(f.id) !== GENERAL_POST);
+    return others.length || !last ? others : all;
   }
 
   /** The grown-ups who could rise against those who hold their city, as they are now, with what their happiness depends on. */
@@ -4521,7 +4523,7 @@ export class Town {
       const hp = shownHealth(healthAt(p.fed, p.wound, now));
       if (this.out.has(p.id) || !this.grown(p) || hp < FIT || p.death < now + 1800) return [];
       const [x, y] = this.depth(p.x, p.y) > 0 ? this.ground.door.out : [p.x, p.y];
-      return [{ id: p.id, hp, x, y, general: false, soul: { home: housed.has(p.id), fed: p.fed, wound: p.wound } }];
+      return [{ id: p.id, hp, x, y, leads: false, soul: { home: housed.has(p.id), fed: p.fed, wound: p.wound } }];
     });
   }
 

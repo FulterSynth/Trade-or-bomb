@@ -350,6 +350,8 @@ export interface FighterDraw {
   load: number;
   work: boolean;
   walks: boolean;
+  /** Sets their steps apart from the others'. */
+  step?: number;
   alpha: number;
   health: number;
   dead: boolean;
@@ -3003,7 +3005,7 @@ export class MapRenderer {
         bodies.push([x, y]);
         continue;
       }
-      const bob = f.walks ? Math.abs(Math.sin((now / 1000) * 7 + f.x + f.y * 3)) : 0;
+      const bob = f.walks ? Math.abs(Math.sin((now / 1000) * Math.PI * 2.4 + (f.step ?? 0) * 2.3)) : 0;
       if (this.solid) this.solids.people.push({ x: f.x, y: f.y, job: f.job, load: f.load, work: f.work, alpha: f.alpha, bob, size: 1, pale: 0, hunger: 0, nation: f.color });
       else people.push({ x, y, job: f.job, load: f.load, work: f.work, alpha: f.alpha, bob, size: 1, pale: 0, ...(f.rebel ? {} : { flag: [f.color, f.inner] as [Rgb, Rgb] }), health: f.health });
     }

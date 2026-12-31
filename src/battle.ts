@@ -2,7 +2,7 @@ import { hashString } from './work';
 import { BOW, SPEAR, SWORD } from './items';
 import { isWeapon, WEAPON_HARM } from './smithy';
 import { HANDS } from './animals';
-import { layoutOf, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { isPasture, layoutOf, PASTURE_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
 // A battle for a town hall: the attackers come up from the side of their own
 // country and make for the hall, its defenders keep them from it. Everybody
@@ -56,7 +56,8 @@ export interface Fighter {
   /** Where they were as it began (cells). */
   x: number;
   y: number;
-  general: boolean;
+  /** A commander, who leads the army. */
+  leads: boolean;
 }
 
 /** How a battle ended for a fighter: hit points left (0: dead), when they last lost any (seconds from its start), when they were out of it, and where. */
@@ -113,9 +114,9 @@ export function handOut(n: number, stock: Arms): Arms {
   return out;
 }
 
-/** Each fighter with a weapon out of `arms`, the healthiest with a sword first and the weakest with a bow; the general has the best there is. */
-export function armed<T extends { hp: number; general: boolean }>(who: readonly T[], arms: Arms): (T & { arm: number })[] {
-  const order = who.map((f, k) => ({ f, k })).sort((a, b) => Number(b.f.general) - Number(a.f.general) || b.f.hp - a.f.hp || a.k - b.k);
+/** Each fighter with a weapon out of `arms`, the healthiest with a sword first and the weakest with a bow; the commander has the best there is. */
+export function armed<T extends { hp: number; leads: boolean }>(who: readonly T[], arms: Arms): (T & { arm: number })[] {
+  const order = who.map((f, k) => ({ f, k })).sort((a, b) => Number(b.f.leads) - Number(a.f.leads) || b.f.hp - a.f.hp || a.k - b.k);
   const hands = new Array<number>(who.length).fill(0);
   const swords = Math.min(order.length, arms[SWORD] ?? 0);
   const spears = Math.min(order.length - swords, arms[SPEAR] ?? 0);
@@ -137,9 +138,14 @@ export function armsOf(who: readonly { arm: number }[]): Arms {
 // The ground
 
 const SIXTY_FOUR = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-/** The cells of a hall's square nobody can cross, in the database's form: six a letter. */
-export function groundText(zones: ZoneGrid | null): string {
+/** The cells of a hall's square nobody can cross (what is built, fenced pastures, water and mountains: `code` as in march.ts), in the database's form: six a letter. */
+export function groundText(zones: ZoneGrid | null, code: (dc: number, dr: number) => number = () => 1): string {
   const solid = new Uint8Array(ZONE_CELLS);
+  const half = (ZONE_SIDE - 1) / 2;
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    const land = code((i % ZONE_SIDE) - half, Math.floor(i / ZONE_SIDE) - half);
+    if (land < 1 || land > 3 || (zones && isPasture(zones[i]) && zones[i] !== PASTURE_PLAN)) solid[i] = 1;
+  }
   if (zones) for (const b of layoutOf(zones).buildings) if (!b.planned) for (const i of b.cells) solid[i] = 1;
   let out = '';
   for (let i = 0; i < ZONE_CELLS; i += 6) {
@@ -177,14 +183,24 @@ function solidOf(text: string): Uint8Array {
 }
 
 const FAR = 1e6;
+/** What it costs to break through a cell nobody can cross: only where there is no other way at all. */
+const BREAK = 1000;
+
+/** The cells one gets into the hall from. */
+function doorsOf(solid: Uint8Array): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < CELLS; i++) if (isHall(i)) for (const [dc, dr, s] of AROUND) if (s === 1 && !isHall(i + dr * W + dc) && !solid[i + dr * W + dc]) out.push(i + dr * W + dc);
+  return out;
+}
 
 /** Free places close round a town hall, for those who stay there: all about it, whichever of them come first. */
 export function postsRound(ground: string): (readonly [number, number])[] {
   const solid = solidOf(ground);
+  const way = wayTo(doorsOf(solid), solid, new Float32Array(CELLS));
   const ring: number[] = [];
   for (let i = 0; i < CELLS; i++) {
     const far = Math.max(Math.abs((i % W) - R), Math.abs(Math.floor(i / W) - R));
-    if (!solid[i] && far >= HALL_HALF + 2 && far <= HALL_HALF + 4) ring.push(i);
+    if (!solid[i] && way[i] < 3 * (HALL_HALF + 4) && far >= HALL_HALF + 2 && far <= HALL_HALF + 4) ring.push(i);
   }
   const mix = (i: number) => (Math.imul(i, 0x9e3779b1) >>> 0) % 1009;
   return ring.sort((a, b) => mix(a) - mix(b) || a - b).map(middleOf);
@@ -262,9 +278,20 @@ export function fight(attackers: readonly Fighter[], defenders: readonly Fighter
     h = Math.imul(h, 0x27d4eb2d);
     return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
   };
-  const doors: number[] = [];
-  for (let i = 0; i < CELLS; i++) if (isHall(i)) for (const [dc, dr, s] of AROUND) if (s === 1 && !isHall(i + dr * W + dc) && !solid[i + dr * W + dc]) doors.push(i + dr * W + dc);
-  const toHall = wayTo(doors, solid, new Float32Array(CELLS), 40);
+  const toHall = wayTo(doorsOf(solid), solid, new Float32Array(CELLS), BREAK);
+  /** Where somebody begins: there, or on the nearest cell there is a way to the hall from. */
+  const start = (x: number, y: number): [number, number] => {
+    if (toHall[cellOf(x, y)] < BREAK) return [x, y];
+    let best = -1;
+    let least = FAR;
+    for (let i = 0; i < CELLS; i++) {
+      if (toHall[i] >= BREAK) continue;
+      const [mx, my] = middleOf(i);
+      const d = round(Math.hypot(mx - x, my - y));
+      if (d < least) [least, best] = [d, i];
+    }
+    return best < 0 ? [x, y] : middleOf(best);
+  };
   const [fx, fy] = [round(Math.cos(from)), round(Math.sin(from))];
   // The attackers come up in ranks: archers last.
   const lanes = Math.max(3, Math.ceil(Math.sqrt(attackers.length * 1.5)));
@@ -272,7 +299,7 @@ export function fight(attackers: readonly Fighter[], defenders: readonly Fighter
   const units: Unit[] = new Array<Unit>(attackers.length + defenders.length);
   const unit = (f: Fighter, side: 0 | 1, x: number, y: number, post: number): Unit => ({ ...f, side, x, y, ...strikeOf(f.arm), state: STANDING, next: 0, struck: -9, hurtAt: 0, outAt: 0, post });
   ranked.forEach(({ f, k }, at) => {
-    const [x, y] = rankAt(at, lanes, fx, fy);
+    const [x, y] = start(...rankAt(at, lanes, fx, fy));
     units[k] = unit(f, 0, x, y, -1);
   });
   // The defenders' posts: the free cells by the hall, close together on the attackers' side, archers nearest to it.
@@ -291,17 +318,17 @@ export function fight(attackers: readonly Fighter[], defenders: readonly Fighter
   const archers = posts.slice().sort((a, b) => toHall[a] - toHall[b] || ahead(b) - ahead(a) || a - b);
   defenders.forEach((f, k) => {
     const list = f.arm === BOW ? archers : posts;
-    units[attackers.length + k] = unit(f, 1, f.x, f.y, list.length ? list[k % list.length] : cellOf(0.5 + 3 * fx, 0.5 + 3 * fy));
+    units[attackers.length + k] = unit(f, 1, ...start(f.x, f.y), list.length ? list[k % list.length] : cellOf(0.5 + 3 * fx, 0.5 + 3 * fy));
   });
   // Wounded defenders run off to the far side of the hall.
   const back = cellOf(0.5 - 10 * fx, 0.5 - 10 * fy);
   let safe = back;
   for (let i = 0, best = FAR; i < CELLS; i++) {
     const d = Math.hypot((i % W) - (back % W), Math.floor(i / W) - Math.floor(back / W));
-    if (!solid[i] && toHall[i] < 40 && d < best) [best, safe] = [d, i];
+    if (!solid[i] && toHall[i] < BREAK && d < best) [best, safe] = [d, i];
   }
   const toSafe = wayTo([safe], solid, new Float32Array(CELLS));
-  const toField = wayTo([cellOf(0.5 + FIELD_FROM * fx, 0.5 + FIELD_FROM * fy)], solid, new Float32Array(CELLS), 40);
+  const toField = wayTo([cellOf(0.5 + FIELD_FROM * fx, 0.5 + FIELD_FROM * fy)], solid, new Float32Array(CELLS), BREAK);
   /** How far each cell is from the attackers standing, and from the defenders. */
   const near = [new Float32Array(CELLS).fill(FAR), new Float32Array(CELLS).fill(FAR)];
   const postWays = new Map<number, Float32Array>();
@@ -317,6 +344,17 @@ export function fight(attackers: readonly Fighter[], defenders: readonly Fighter
     frames.push(f);
   };
   const able = (side: number) => units.filter((u) => u.side === side && u.state === STANDING);
+  /** Whether nothing solid is on the straight line to a cell. */
+  const sees = (x: number, y: number, to: number): boolean => {
+    const [tx, ty] = middleOf(to);
+    const [dx, dy] = [tx - x, ty - y];
+    const n = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) * 3);
+    for (let k = 1; k <= n; k++) {
+      const [px, py] = [x + (dx * k) / n, y + (dy * k) / n];
+      if (solid[cellOf(px - 0.25, py - 0.25)] || solid[cellOf(px + 0.25, py - 0.25)] || solid[cellOf(px - 0.25, py + 0.25)] || solid[cellOf(px + 0.25, py + 0.25)]) return false;
+    }
+    return true;
+  };
   const go = (u: Unit, field: Float32Array, pace: number) => {
     const i = cellOf(u.x, u.y);
     const c = i % W;
@@ -330,7 +368,21 @@ export function fight(attackers: readonly Fighter[], defenders: readonly Fighter
       if (dc && dr && (solid[r * W + cc] || solid[rr * W + c]) && !solid[i]) continue;
       if (field[j] < field[best]) best = j;
     }
-    const [tx, ty] = middleOf(best);
+    let [tx, ty] = middleOf(best);
+    // Straight on as far as they see their way, instead of from cell to cell.
+    for (let n = 0, on = best; n < 4 && on !== i; n++) {
+      let next = on;
+      const oc = on % W;
+      const or = (on - oc) / W;
+      for (const [dc, dr] of AROUND) {
+        const [cc, rr] = [oc + dc, or + dr];
+        if (cc < 0 || rr < 0 || cc >= W || rr >= W || (dc && dr && (solid[or * W + cc] || solid[rr * W + oc]))) continue;
+        if (!solid[rr * W + cc] && field[rr * W + cc] < field[next]) next = rr * W + cc;
+      }
+      if (next === on || !sees(u.x, u.y, next)) break;
+      on = next;
+      [tx, ty] = middleOf(on);
+    }
     const [dx, dy] = [tx - u.x, ty - u.y];
     const d = Math.hypot(dx, dy);
     const k = d > 1e-6 ? Math.min(1, (pace * STEP) / d) : 0;

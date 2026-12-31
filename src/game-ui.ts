@@ -1221,6 +1221,7 @@ export class GameUi {
     this.war = new WarRoom({
       game,
       town: (key) => this.sim.peek(key),
+      code: (col, row) => land.byte(col, row) % CODES,
       adults: (hall) => this.peopleOf(hall).adults,
       jobs: (hall) => this.jobsOf(hall),
       posts: (hall) => this.garrisonsOf(hall),

@@ -8,7 +8,7 @@ import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { bedMade, noBeds, storeyAdded, storeyOff } from './beds';
 import { increment, limitToLast, orderByKey, query, type Unsubscribe, onValue, push, ref, remove, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import type { Course, Fighter } from './battle';
-import { ATTACK, type Battle, DEFEND, encodeFates, encodeFighters, encodeGuests, GENERAL_POST, type Guests, marchTime, MOVE, readBattle, RISING } from './war';
+import { ATTACK, type Battle, DEFEND, encodeFates, encodeFighters, encodeGuests, GENERAL_POST, type Guests, MOVE, readBattle, RISING } from './war';
 import { CHASED, DRIVEN, entryId, type Happening, LOG_KEPT, LOG_SHOWN_MS, type LogEntry, readEntry, STOLEN } from './events';
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
@@ -1054,12 +1054,12 @@ export class Game {
     return this.atWar(this.sideOf(a), this.sideOf(b), now);
   }
 
-  /** An army sets out from a hall this page runs against another, or (`move`) to stay in another city of the same side. `items`: what lies round the hall without the weapons they took, stored in the same write; null when they took none. */
-  async sendArmy(hall: Hall, target: Hall, army: readonly Fighter[], items: Items | null, move = false): Promise<void> {
+  /** An army sets out from a hall this page runs against another, or (`move`) to stay in another city of the same side. `items`: what lies round the hall without the weapons they took, stored in the same write; null when they took none. `way`: how long they are on their way (milliseconds). */
+  async sendArmy(hall: Hall, target: Hall, army: readonly Fighter[], items: Items | null, way: number, move = false): Promise<void> {
     if (!this.runs(hall) || !this.battlesReady) throw new Error('not running');
     const id = push(ref(db, 'battles')).key;
     const changes: Record<string, unknown> = {
-      [`battles/${id}`]: { u: this.sideOf(hall), f: hall.key, v: this.sideOf(target), h: target.key, s: serverTimestamp(), m: marchTime(hall, target), a: encodeFighters(army), ...(move ? { k: MOVE } : {}) },
+      [`battles/${id}`]: { u: this.sideOf(hall), f: hall.key, v: this.sideOf(target), h: target.key, s: serverTimestamp(), m: way, a: encodeFighters(army), ...(move ? { k: MOVE } : {}) },
       ...this.itemsWith(hall, items),
     };
     await update(ref(db), changes);
