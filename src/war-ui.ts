@@ -449,7 +449,7 @@ export class WarRoom {
     const html =
       `<div class="slots-boss"><strong>Генерал</strong><div class="slots"><button type="button" class="slot ${stance ? 'filled general' : 'empty'}" style="--job:#7b4fc9" data-general="${stance ? 0 : DEFEND}" aria-pressed="${!!stance}" aria-label="${stance ? 'Генерал є, натисніть, щоб зняти' : 'Генерала немає, натисніть, щоб найняти'}"${mine ? '' : ' disabled'}>${stance ? GENERAL_ICON : PLUS}</button></div></div>` +
       (stance ? `<div class="stances" role="group" aria-label="Що головне для генерала">${pick(DEFEND, SHIELD_ICON, 'Захист')}${pick(ATTACK, SWORDS_ICON, 'Агресія')}</div>` : '') +
-      (stance && mine ? `<small>${says}</small><small class="army-stock">Солдатів: ${n}. Зброя на складах:</small>${this.chipsOf(this.stock(hall))}` : '');
+      (stance && mine ? `<small>${says}</small><small class="army-stock">Солдатів у місті: ${n}. Зброя на складах:</small>${this.chipsOf(this.stock(hall))}` : '');
     this.fill(box, html);
   }
 
