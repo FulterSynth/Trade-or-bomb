@@ -268,8 +268,10 @@ check('Whose soldiers those are counts them', !(await sent(c, inBattle({ 'rg/m1'
 const free = { 'captures/27_11': { by: b.uid, k: 0, at: now, b: 'r1' }, 'battles/r1/z': now, [pairAB]: null };
 check('They are not free before the ten minutes are over', !(await sent(a, free)));
 check('B puts them down', !(await sent(c, inCity({ up: null }))) && (await sent(b, { 'captures/27_11/up': null, 'battles/r1/z': now })));
-check('Then they wait a day', !(await sent(a, rising('r2'))));
+check('Then they wait three days', !(await sent(a, rising('r2'))));
 await owner('captures/27_11/l', Date.now() - 2 * day);
+check('two are not enough', !(await sent(a, rising('r2'))));
+await owner('captures/27_11/l', Date.now() - 4 * day);
 await sent(a, rising('r2'));
 await owner('battles/r2/s', Date.now() - 12 * 60_000);
 check('Beaten off at the hall they are not free', (await sent(a, inBattle({ ...meeting, e: meeting.e.replace(',1;', ',0;') }, 'r2'))) && !(await sent(a, JSON.parse(JSON.stringify(free).replaceAll('r1', 'r2')))));

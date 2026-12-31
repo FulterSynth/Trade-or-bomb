@@ -815,7 +815,8 @@ export class WarRoom {
         if (b.kind === RISING && c?.rising === b.id) {
           const it = protestOf(b, now);
           if (!it) {
-            if (runsHall || game.holds(hall)) return this.write(b.id, game.crush(hall, b));
+            // (That they left may be heard before that the city is free.)
+            if ((runsHall || game.holds(hall)) && (b.left === null || this.lasts(`crush ${b.id}`, true))) return this.write(b.id, game.crush(hall, b));
             continue;
           }
           if (runsHall && now >= it.due && !contested(game.battles.values(), b, it.due, now)) return this.write(b.id, game.free(hall, b));
