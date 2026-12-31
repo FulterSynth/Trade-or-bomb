@@ -1,3 +1,4 @@
+import { ANNEXED_GRIEF } from './capture';
 import { COW, GOAT, HANDS, HORSE, MUSKOX, PER_CELL, SHEEP } from './animals';
 import { ARMY, BOSS, BUILDING, CATCH_FISH, CHOP_TREE, BUILD_ROAD, COMMANDER, DIG_MINE, GENERAL, MINE_STONE, STEWARD, TRANSPORT, UNEMPLOYED, WORKERS } from './work';
 import { TERRITORY_RADIUS } from './config';
@@ -226,6 +227,12 @@ const forging = scene(6, (p) => {
   p.workshop('smithy', 2, 0.8, 2, 2);
   p.things([[SWORD, 4.7, 1.2], [SPEAR, 5, 2], [BOW, 4.6, 2.7], [IRON, 1.3, 2.6]], 1.4);
   p.people([{ x: 3, y: 3.2, job: WORKERS, load: SWORD }]);
+});
+
+const rioting = scene(6, (p) => {
+  p.land();
+  p.hall(1.5, 0.5);
+  p.people([{ x: 0.9, y: 3.9, flag: [RED, PINK], load: SPEAR }, { x: 2.1, y: 4.2, flag: [RED, PINK] }, { x: 3.4, y: 4.2, flag: [RED, PINK] }, { x: 4.6, y: 3.9, flag: [RED, PINK] }, { x: 5.2, y: 2.4, job: ARMY }]);
 });
 
 const night = scene(6, (p) => {
@@ -1024,6 +1031,40 @@ export const TOPICS: readonly Topic[] = [
         }),
         text: 'Нападники перемагають, коли прорвуться в ратушу. Захисники тримають її до останнього. Чим скінчився бій, пише журнал.',
         press: [{ button: 'log-open' }],
+      },
+    ],
+  },
+  {
+    id: 'captures',
+    title: 'Захоплені міста',
+    cover: rioting,
+    steps: [
+      {
+        scene: assault,
+        text: 'Військо, що взяло ратушу, лишається в місті. Сателіт: власник грає далі, а загарбник теж керує всім і вирішує про війну.',
+        press: [say('Ратуша'), say('Анексувати')],
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          p.hall(1.5, 0.6);
+          p.people([{ x: 0.9, y: 4, flag: [RED, PINK] }, { x: 5, y: 3.8, flag: [RED, PINK] }]);
+        }),
+        text: `Анексоване місто повністю ваше, а його гравець засновує нову країну. Чужа влада забирає до ${ANNEXED_GRIEF} щастя, за три дні звикнуть.`,
+      },
+      {
+        scene: rioting,
+        text: 'За добу народ сателіта може повстати. Утримає ратушу 10 хвилин, і місто вільне. Програє, то чекатиме три дні.',
+        press: [say('Ратуша'), say('Повстання')],
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          p.hall(0.4, 0.5);
+          p.people([{ x: 4, y: 1.2, job: ARMY, load: SWORD }, { x: 4, y: 2.4, job: ARMY, load: SPEAR }, { x: 5, y: 1.8, job: ARMY, load: BOW }]);
+        }),
+        text: 'Між своїми містами військо можна переганяти. Воно стоїть біля ратуші, захищає місто й придушує повстання.',
+        press: [say('Ратуша'), say('Перекинути військо')],
       },
     ],
   },

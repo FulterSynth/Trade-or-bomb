@@ -478,7 +478,7 @@ async function main(): Promise<void> {
     painter.pickedAnimal = ui.animal?.key ?? null;
     painter.render(camera, hover, ui.placingOven ? null : selected, PALETTE, ui.scene(hover, selected));
     if (world?.render(camera, painter.solids, performance.now() / 1000)) painter.onRedraw();
-    if (painter.drewTop) overlay.draw(camera, markers);
+    if (painter.drewTop) overlay.draw(camera, markers, ui.riot());
     // Gone, led off or out of sight: nothing is picked any more.
     const { pickedAnimal } = painter;
     const picked = ui.animal && pickedAnimal ? painter.animalSpot(pickedAnimal) : null;

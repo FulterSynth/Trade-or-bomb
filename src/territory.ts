@@ -12,7 +12,12 @@ import {
 /** A town hall as stored in the database under halls/<key>. */
 export interface Hall {
   key: string;
+  /** The player whose country it is of now: another than who founded it once it was annexed (see capture.ts). */
   uid: string;
+  /** The player who founded it: all that is stored of it stays under their number, whoever holds it. */
+  home: string;
+  /** The player whose satellite its country is; left out for none. */
+  lord?: string;
   col: number;
   row: number;
   cx: number;

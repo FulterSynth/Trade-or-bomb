@@ -8,7 +8,7 @@ import { encodeStoreys, MAX_STOREYS, readStoreys, storeysOf } from './storeys';
 import { bedMade, noBeds, storeyAdded, storeyOff } from './beds';
 import { increment, limitToLast, orderByKey, query, type Unsubscribe, onValue, push, ref, remove, runTransaction, serverTimestamp, set, update } from 'firebase/database';
 import type { Course, Fighter } from './battle';
-import { ATTACK, type Battle, DEFEND, encodeFates, encodeFighters, GENERAL_POST, marchTime, readBattle } from './war';
+import { ATTACK, type Battle, DEFEND, encodeFates, encodeFighters, encodeGuests, GENERAL_POST, type Guests, marchTime, MOVE, readBattle, RISING } from './war';
 import { CHASED, DRIVEN, entryId, type Happening, LOG_KEPT, LOG_SHOWN_MS, type LogEntry, readEntry, STOLEN } from './events';
 import { ADMIN_NICK } from './config';
 import { type Crops, decodeCrops, encodeCrops } from './crops';
@@ -48,6 +48,7 @@ import {
   storeKey,
   storeIds as storeIdsOn,
 } from './stores';
+import { ANNEXED, type Capture, FREED, readCapture, SATELLITE } from './capture';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
 import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, looseTies, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -261,8 +262,11 @@ export class Game {
   readonly hosts = new Map<string, { uid: string; until: number }>();
   /** Which page this is, among all the pages open of its player (see SEATS). */
   private readonly seat = (1 + Math.floor(Math.random() * (SEATS - 1))) / SEATS;
-  /** The player is at this page now: it takes their country over from any other page of theirs. */
-  private claim = true;
+  /** Counts the times the player came to this page: it takes each city of theirs over once then, from any other page of theirs (or their conqueror's). */
+  private claim = 1;
+  private readonly claims = new Map<string, number>();
+  /** Satellites this page takes over from their own player's for a moment (see take). */
+  private readonly taking = new Set<string>();
   /** This page was left (closed, or put away on a phone): it runs no country. */
   private left = false;
   /** The last thing shown of each country as stored, once the database has answered (null: nothing). */
@@ -286,6 +290,12 @@ export class Game {
   readonly battles = new Map<string, Battle>();
   private battleTexts = new Map<string, string>();
   battlesReady = false;
+  /** Cities taken in war (see capture.ts), by hall; whether the server keeps them (armies that won go home until then), and the halls as stored, which these change. */
+  readonly captures = new Map<string, Capture>();
+  capturesReady = false;
+  private hallsStored: Record<string, Omit<Hall, 'key'>> = {};
+  /** The city the player runs now, when they picked one (its hall). */
+  private city = '';
   /** Whether the server keeps barracks and the country's log (the rules have features/barracks, take zones up to EXTRA_CHARS' last, and events): until then none can be planned. */
   barracksReady = false;
   /** Whether the server keeps mines and what they dig (the rules have features/mines, take zones up to EXTRA_CHARS' last, and coal and iron ore wherever things are kept): until then none can be planned. */
@@ -332,10 +342,52 @@ export class Game {
     return (this.user && this.countries.get(this.user.uid)) || null;
   }
 
-  /** The town hall of the signed-in player's country, while its people live. */
+  /** The town hall of the city the player runs now: the one they picked, or else their capital, or another city of theirs, while its people live. */
   get myHall(): Hall | null {
     const me = this.me;
-    return (me && this.halls.get(me.capital)) || null;
+    if (!me) return null;
+    const picked = this.city ? this.halls.get(this.city) : undefined;
+    if (picked && this.holds(picked)) return picked;
+    const capital = this.halls.get(me.capital);
+    if (capital?.uid === me.uid) return capital;
+    for (const hall of this.halls.values()) if (hall.uid === me.uid) return hall;
+    return null;
+  }
+
+  /** The player turns to another city of theirs. False when it is not one. */
+  choose(key: string): boolean {
+    const hall = this.halls.get(key);
+    if (!hall || !this.holds(hall)) return false;
+    if (this.myHall?.key !== key) {
+      this.city = key;
+      this.emit();
+    }
+    return true;
+  }
+
+  /** Whether the player runs a hall's city as they like: it is of their country, or a satellite of it. */
+  holds(hall: Hall): boolean {
+    const uid = this.user?.uid;
+    return !!uid && (hall.uid === uid || hall.lord === uid);
+  }
+
+  /** Whose word counts for a city in war and peace: the country it is of, or the one it is a satellite of. */
+  sideOf(hall: Hall): string {
+    return hall.lord ?? hall.uid;
+  }
+
+  /** Every city the player runs: the capital first, then the others of their country, then its satellites. */
+  get myCities(): Hall[] {
+    const me = this.me;
+    if (!me) return [];
+    const rank = (h: Hall) => (h.uid === me.uid ? (h.key === me.capital ? 0 : 1) : 2);
+    return [...this.halls.values()].filter((h) => this.holds(h)).sort((a, b) => rank(a) - rank(b) || (a.at ?? 0) - (b.at ?? 0));
+  }
+
+  /** A city taken in war, while the one there now is the one that was taken. */
+  captureOf(hall: Hall): Capture | null {
+    const c = this.captures.get(hall.key);
+    return c && c.at >= (hall.at ?? 0) ? c : null;
   }
 
   /** The ruins the signed-in player's country left when it died out, until they found a new one. */
@@ -359,7 +411,7 @@ export class Game {
    */
   markFallen(hall: Hall, at: number): void {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.ruinsReady || hall.fell !== undefined) return;
+    if (!user || !this.runs(hall) || !this.ruinsReady || hall.fell !== undefined) return;
     this.flushItems();
     // Never later than the server's clock (the rules check it).
     const fell = Math.floor(Math.min(at * 1000, this.now() - 2000));
@@ -380,11 +432,11 @@ export class Game {
     const now = this.now();
     for (const hall of this.halls.values()) {
       if (this.marked.has(hall.key) || typeof hall.at !== 'number') continue;
-      const country = this.countries.get(hall.uid);
+      const country = this.countries.get(hall.home);
       // A country of the player whose countries always die out at once: it fell when it was founded.
       const doomed = isDoomed(country) && country?.capital === hall.key;
-      if (hall.uid === user.uid && !doomed) continue;
-      const fell = doomed ? hall.at : abandonedFall(this.clocks.get(`${hall.uid}/${hall.key}`), hall.at);
+      if (this.holds(hall) && !doomed) continue;
+      const fell = doomed ? hall.at : abandonedFall(this.clocks.get(`${hall.home}/${hall.key}`), hall.at);
       // A little after, so the server's clock is surely past it too.
       if (fell > now - (doomed ? 3000 : 60_000)) continue;
       this.marked.add(hall.key);
@@ -405,13 +457,13 @@ export class Game {
 
   /** A hall's zones, if its owner has marked any. */
   zonesOf(hall: Hall): ZoneGrid | null {
-    return this.zones.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.zones.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /** What a hall's buildings and homes are (to be) built of: undefined where the server keeps none, null where nothing was picked. */
   looksOf(hall: Hall): Looks | null | undefined {
     if (!this.looksReady) return undefined;
-    return this.looks.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.looks.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /**
@@ -421,7 +473,7 @@ export class Game {
    */
   async saveLooks(hall: Hall, cells: number[], material: number): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid || !this.looksReady || !cells.length) return;
+    if (!user || !this.holds(hall) || !this.looksReady || !cells.length) return;
     const looks = (this.looksOf(hall) ?? new Uint8Array(ZONE_CELLS)).slice();
     let changed = false;
     for (const i of cells) {
@@ -430,35 +482,35 @@ export class Game {
       changed = true;
     }
     if (!changed) return;
-    const id = `${hall.uid}/${hall.key}`;
+    const id = `${hall.home}/${hall.key}`;
     const text = encodeLooks(looks);
     // Shown at once, before the server answers.
     this.looks.set(id, looks);
     if (text) this.looksTexts.set(id, text);
     this.emit();
-    await set(ref(db, `looks/${user.uid}/${hall.key}`), text);
+    await set(ref(db, `looks/${hall.home}/${hall.key}`), text);
   }
 
   /** How many trees were felled on each cell of a hall's square, if any were. */
   felledOf(hall: Hall): Uint8Array | null {
-    return this.forest.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.forest.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /** How many boulders were mined on each cell of a hall's reach, if any were. */
   minedOf(hall: Hall): Uint8Array | null {
-    return this.stone.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.stone.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /** What the foresters planted round a hall: undefined where the server keeps none (or has not answered yet), null for nothing. */
   groveOf(hall: Hall): Grove | null | undefined {
     if (!this.groveReady) return undefined;
-    return this.grove.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.grove.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /** Saplings dug on each cell of a hall's reach: undefined where the server keeps none (or has not answered yet), null for none. */
   dugOf(hall: Hall): Uint8Array | null | undefined {
     if (!this.groveReady) return undefined;
-    return this.dug.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.dug.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /**
@@ -471,10 +523,10 @@ export class Game {
    */
   folkOf(hall: Hall): Folk | null | undefined {
     if (!this.folkReady) return undefined;
-    const id = `${hall.uid}/${hall.key}`;
+    const id = `${hall.home}/${hall.key}`;
     const kept = this.folk.get(id);
     if (kept) return kept;
-    if (hall.uid === this.user?.uid) return null;
+    if (hall.home === this.user?.uid) return null;
     // When it was last worked on (or founded, if never since): nothing to go by until the clocks are heard.
     const clock = this.clockOf(hall);
     const since = typeof clock === 'number' ? clock : clock === null ? hall.at : undefined;
@@ -489,30 +541,30 @@ export class Game {
 
   /** The animals of a hall's country: undefined where the server keeps none (or has not answered yet). The same object while nothing about them changes. */
   herdsOf(hall: Hall): { plans: ReadonlyMap<number, PenPlan>; parts: PastureParts; state: Herds | null } | undefined {
-    return this.herdsReady ? (this.herds.get(`${hall.uid}/${hall.key}`) ?? NO_HERDS) : undefined;
+    return this.herdsReady ? (this.herds.get(`${hall.home}/${hall.key}`) ?? NO_HERDS) : undefined;
   }
 
   /** What the pens of a hall hold changed: stored with the things moved about. */
   saveHerds(hall: Hall, text: string): void {
     if (!this.user || !this.runs(hall) || !this.herdsReady) return;
     this.herdsOut.set(hall.key, text);
-    this.ownerOf.set(hall.key, hall.uid);
+    this.ownerOf.set(hall.key, hall.home);
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
   /** Picks which animals one of the player's pens keeps, and how many grown ones are left alive (see animals.ts). */
   async setPen(hall: Hall, key: number, plan: PenPlan): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     if (!this.herdsReady) throw new Error('Animals are not available yet');
-    await set(ref(db, `herds/${user.uid}/${hall.key}/s/a${key}`), encodePlan(plan));
+    await set(ref(db, `herds/${hall.home}/${hall.key}/s/a${key}`), encodePlan(plan));
   }
 
   /** Stores which of a farm's pastures cells marked now are of (see PastureEdit); the one kept under `fresh`, if any, is new: no kind is picked for it. */
   async saveParts(hall: Hall, parts: ReadonlyMap<number, number | null>, fresh: number | null): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    const base = `herds/${user.uid}/${hall.key}/s`;
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
+    const base = `herds/${hall.home}/${hall.key}/s`;
     const changes: Record<string, string | null> = {};
     for (const [cell, n] of parts) changes[`${base}/a${partSlot(cell)}`] = encodePart(n);
     if (fresh !== null && this.herdsOf(hall)?.plans.has(fresh)) changes[`${base}/a${fresh}`] = null;
@@ -521,14 +573,14 @@ export class Game {
 
   /** The production plans of a hall and what its working buildings made: undefined where the server keeps none (or has not answered yet). The same object while nothing about them changes. */
   plansOf(hall: Hall): { plans: ReadonlyMap<number, Plan>; first: First; spared?: SparedCells; deeds?: DeedTexts; made: Tally | null } | undefined {
-    return this.plansReady ? (this.plans.get(`${hall.uid}/${hall.key}`) ?? NO_PLANS) : undefined;
+    return this.plansReady ? (this.plans.get(`${hall.home}/${hall.key}`) ?? NO_PLANS) : undefined;
   }
 
   /** The working buildings of a hall made something: stored with the things moved about. */
   saveMade(hall: Hall, text: string): void {
     if (!this.user || !this.runs(hall) || !this.plansReady) return;
     this.madeOut.set(hall.key, text);
-    this.ownerOf.set(hall.key, hall.uid);
+    this.ownerOf.set(hall.key, hall.home);
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
@@ -536,55 +588,55 @@ export class Game {
   saveDeeds(hall: Hall, changes: ReadonlyMap<number, string | null>): void {
     if (!this.user || !this.runs(hall) || !this.plansReady) return;
     const out: Record<string, string | null> = {};
-    for (const [place, text] of changes) out[`plans/${hall.uid}/${hall.key}/s/a${place}`] = text;
+    for (const [place, text] of changes) out[`plans/${hall.home}/${hall.key}/s/a${place}`] = text;
     update(ref(db), out).catch((error) => console.error(error));
   }
 
   /** Sets how much one of the player's working buildings is to make at most (see plans.ts). */
   async setPlan(hall: Hall, anchor: number, plan: Plan): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     if (!this.plansReady) throw new Error('Plans are not available yet');
-    await set(ref(db, `plans/${user.uid}/${hall.key}/s/a${anchor}`), encodePlanOf(plan));
+    await set(ref(db, `plans/${hall.home}/${hall.key}/s/a${anchor}`), encodePlanOf(plan));
   }
 
   /** Sets what the people of each job do first (see priorities.ts). */
   async setFirst(hall: Hall, first: First): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     if (!this.plansReady) throw new Error('Plans are not available yet');
-    await set(ref(db, `plans/${user.uid}/${hall.key}/s/a${FIRST_PLACE}`), encodeFirst(first));
+    await set(ref(db, `plans/${hall.home}/${hall.key}/s/a${FIRST_PLACE}`), encodeFirst(first));
   }
 
   /** Until when the people of a hall's country are full: undefined where the server keeps no meals (or has not answered yet; nobody needs food then), null when none are kept. */
   mealsOf(hall: Hall): Meals | null | undefined {
     if (!this.mealsReady) return undefined;
-    return this.meals.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.meals.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /** People ate in one of the player's halls: until when everyone is full, stored at once. */
   saveMeals(hall: Hall, text: string): void {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.mealsReady) return;
-    set(ref(db, `meals/${hall.uid}/${hall.key}`), text).catch((error) => console.error(error));
+    set(ref(db, `meals/${hall.home}/${hall.key}`), text).catch((error) => console.error(error));
   }
 
   /** Children were born in one of the player's halls (or its founders came): stored at once. */
   saveFolk(hall: Hall, text: string): void {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.folkReady) return;
-    set(ref(db, `folk/${hall.uid}/${hall.key}`), text).catch((error) => console.error(error));
+    set(ref(db, `folk/${hall.home}/${hall.key}`), text).catch((error) => console.error(error));
   }
 
   /** Workers wanted at each working building of a hall, by anchor (empty when none were set). */
   staffOf(hall: Hall): Map<number, number> {
-    return this.staff.get(`${hall.uid}/${hall.key}`) ?? NO_STAFF;
+    return this.staff.get(`${hall.home}/${hall.key}`) ?? NO_STAFF;
   }
 
   /** What lies on each cell of a hall's square: undefined until the database has answered, null for nothing. */
   itemsOf(hall: Hall): Items | null | undefined {
     if (!this.heard.items) return undefined;
-    return this.items.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.items.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /**
@@ -592,7 +644,7 @@ export class Game {
    * player's own always; someone else's while this page runs it (see leads).
    */
   runs(hall: Hall): boolean {
-    return !!this.user && (hall.uid === this.user.uid || this.leads(hall));
+    return !!this.user && (this.holds(hall) || this.leads(hall));
   }
 
   /**
@@ -640,11 +692,13 @@ export class Game {
     // Held long enough yet.
     if (ours && held!.until - now > HOST_FOR - HOST_RENEW) return;
     // Another page runs it: only the player's own is taken over, where they are now. A page in the background leaves it be.
-    const back = hall.uid === user.uid && !document.hidden && (this.claim || held?.uid !== user.uid);
+    const own = hall.uid === user.uid;
+    const wanted = this.claim !== (this.claims.get(hall.key) ?? 0);
+    const back = this.taking.has(hall.key) || (own && !document.hidden && (wanted || (held?.uid !== user.uid && held?.uid !== hall.lord)));
     if (!ours && !back && held && held.until > now) return;
     if (page - (this.hostTried.get(hall.key) ?? 0) < 2000) return;
     this.hostTried.set(hall.key, page);
-    if (hall.uid === user.uid) this.claim = false;
+    if (own) this.claims.set(hall.key, this.claim);
     runTransaction(ref(db, `host/${hall.key}`), (value: unknown) => {
       const was = value as { uid?: unknown; until?: unknown } | null;
       const taken = was && typeof was.uid === 'string' && typeof was.until === 'number' && was.until > this.now() && !this.ours({ uid: was.uid, until: was.until });
@@ -661,8 +715,25 @@ export class Game {
     if (!hall) return;
     const held = this.hosts.get(hall.key);
     if (!away && (!held || this.ours(held))) return;
-    this.claim = true;
+    this.claim++;
     this.hostTried.delete(hall.key);
+  }
+
+  /** Has this page run a city the player holds, whoever runs it now: true once it does, false when it could not be had. */
+  async take(hall: Hall): Promise<boolean> {
+    if (!this.holds(hall)) return false;
+    this.taking.add(hall.key);
+    this.hostTried.delete(hall.key);
+    try {
+      for (let k = 0; k < 25; k++) {
+        if (this.leads(hall)) return true;
+        this.host(hall);
+        await new Promise((done) => setTimeout(done, 200));
+      }
+      return this.leads(hall);
+    } finally {
+      this.taking.delete(hall.key);
+    }
   }
 
   /** This page is closed or put away: the countries it runs are left to whoever looks at them. */
@@ -684,7 +755,7 @@ export class Game {
    * is asked for (the country is in view), and let go a while after.
    */
   liveOf(hall: Hall): LiveFrame[] | null {
-    const id = `${hall.uid}/${hall.key}`;
+    const id = `${hall.home}/${hall.key}`;
     const now = Date.now();
     let sub = this.liveSubs.get(id);
     if (!sub && this.user && this.liveReads) {
@@ -727,12 +798,12 @@ export class Game {
 
   /** Whether the database has answered what was shown last of a country asked for with liveOf (or never will). */
   liveHeard(hall: Hall): boolean {
-    return !this.liveReads || this.liveLast.has(`${hall.uid}/${hall.key}`);
+    return !this.liveReads || this.liveLast.has(`${hall.home}/${hall.key}`);
   }
 
   /** What was shown last of a country, by whichever browser ran it then: its people go on from there. */
   lastLive(hall: Hall): LiveFrame | null {
-    return decodeLive(this.liveLast.get(`${hall.uid}/${hall.key}`));
+    return decodeLive(this.liveLast.get(`${hall.home}/${hall.key}`));
   }
 
   /** The player's browser stores what it shows of their country (`text`, made only when it is due), about once a second, for everyone else to draw it from. */
@@ -743,7 +814,7 @@ export class Game {
     this.liveSaved.set(hall.key, now);
     const value = text();
     if (value.length > LIVE_CHARS) return;
-    set(ref(db, `live/${hall.uid}/${hall.key}`), value).catch((error) => {
+    set(ref(db, `live/${hall.home}/${hall.key}`), value).catch((error) => {
       console.warn('What the player sees is not stored:', error);
       this.liveWrites = false;
     });
@@ -752,44 +823,44 @@ export class Game {
   /** When the owner's browser last stored a hall's work (server milliseconds): undefined until the database has answered, null for never. */
   clockOf(hall: Hall): number | null | undefined {
     if (!this.heard.clock) return undefined;
-    return this.clocks.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.clocks.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /** What grows on a hall's fields: undefined until the database has answered, null for nothing. */
   cropsOf(hall: Hall): Crops | null | undefined {
     if (!this.heard.crops) return undefined;
-    return this.crops.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.crops.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /** A hall's warehouses as stored, if anything is (the same object until they change). */
   storesOf(hall: Hall): StoreData | null {
-    return this.stores.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.stores.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /** What a hall's player marked to gather, if anything (the same array until it changes). */
   gatherOf(hall: Hall): GatherGrid | null {
-    return this.gather.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.gather.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /** A hall's road past the border, chunk by chunk, if any (the same map until it changes). */
   waysOf(hall: Hall): WayChunks | null {
-    return this.ways.get(`${hall.uid}/${hall.key}`) ?? null;
+    return this.ways.get(`${hall.home}/${hall.key}`) ?? null;
   }
 
   /** Stores the chunks a drag changed of the road past the border of one of the player's halls. Rejects if the database says no. */
   async saveWays(hall: Hall, edit: WayEdit): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     const changes: Record<string, string | null> = {};
     for (const id of edit.changed) changes[chunkName(id)] = wayText(edit.chunks?.get(id));
-    if (Object.keys(changes).length) await update(ref(db, `ways/${user.uid}/${hall.key}`), changes);
+    if (Object.keys(changes).length) await update(ref(db, `ways/${hall.home}/${hall.key}`), changes);
   }
 
   /** The player's people changed a chunk of road past the border of one of their halls (a tree felled on it, a cell trodden): stored at once. */
   saveWayChunk(hall: Hall, chunk: number, text: string | null): void {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.waysReady) return;
-    set(ref(db, `ways/${hall.uid}/${hall.key}/${chunkName(chunk)}`), text).catch((error) => console.error(error));
+    set(ref(db, `ways/${hall.home}/${hall.key}/${chunkName(chunk)}`), text).catch((error) => console.error(error));
   }
 
   /** The player's people did cells marked to gather round one of their halls, so their marks went: stored at once (the next marking starts from it). */
@@ -802,7 +873,7 @@ export class Game {
   async saveGather(hall: Hall, grid: GatherGrid): Promise<void> {
     const user = this.user;
     if (!user || !this.runs(hall)) throw new Error('Not your town hall');
-    await set(ref(db, `gather/${hall.uid}/${hall.key}`), grid.some((v) => v !== 0) ? encodeGather(grid) : null);
+    await set(ref(db, `gather/${hall.home}/${hall.key}`), grid.some((v) => v !== 0) ? encodeGather(grid) : null);
   }
 
   /** Changes when the things stored for a hall were replaced by catching up on time away. */
@@ -824,7 +895,7 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.itemsReady) return;
     this.itemsOut.set(hall.key, items);
-    this.ownerOf.set(hall.key, hall.uid);
+    this.ownerOf.set(hall.key, hall.home);
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
@@ -847,24 +918,24 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.cropsReady) return;
     this.cropsOut.set(hall.key, text);
-    this.ownerOf.set(hall.key, hall.uid);
+    this.ownerOf.set(hall.key, hall.home);
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
   /** A hall's trade warehouses, by their number, with what each offers; undefined where the server keeps none. The same object while nothing about them changes. */
   tradeOf(hall: Hall): ReadonlyMap<number, readonly Offer[]> | undefined {
-    return this.tradeReady ? (this.trade.get(`${hall.uid}/${hall.key}`)?.offers ?? NO_TRADE) : undefined;
+    return this.tradeReady ? (this.trade.get(`${hall.home}/${hall.key}`)?.offers ?? NO_TRADE) : undefined;
   }
 
   /** Makes one of the player's warehouses a trade one with these offers, or (null) an ordinary one again. */
   async setTrade(hall: Hall, store: number, offers: readonly Offer[] | null): Promise<void> {
     if (!this.user || !this.runs(hall) || !this.tradeReady) throw new Error('Trade is not available');
-    await set(ref(db, `trade/${hall.uid}/${hall.key}/${storeKey(store)}`), offers ? encodeOffers(offers) : null);
+    await set(ref(db, `trade/${hall.home}/${hall.key}/${storeKey(store)}`), offers ? encodeOffers(offers) : null);
   }
 
   /** The deals a hall's country made as the buyer, whoever from. */
   *boughtBy(hall: Hall): Iterable<Deal> {
-    for (const list of this.deals.values()) for (const d of list.values()) if (d.hall === hall.key && d.uid === hall.uid) yield d;
+    for (const list of this.deals.values()) for (const d of list.values()) if (d.hall === hall.key && (d.uid === hall.uid || d.uid === hall.home || d.uid === hall.lord)) yield d;
   }
 
   /** The player takes up an offer of another country's trade warehouse, `n` times over: its side answers for how many of them there are goods. `crew` is who goes there. */
@@ -904,7 +975,7 @@ export class Game {
     const changes: Record<string, unknown> = {};
     if (items) {
       this.itemsOut.delete(hall.key);
-      changes[`items/${hall.uid}/${hall.key}`] = items.some((v) => v !== 0) ? encodeItems(items) : null;
+      changes[`items/${hall.home}/${hall.key}`] = items.some((v) => v !== 0) ? encodeItems(items) : null;
     }
     const path = `deals/${hall.key}/${d.id}`;
     if (step.end) changes[path] = null;
@@ -915,7 +986,7 @@ export class Game {
     const offers = this.tradeOf(hall)?.get(d.store);
     if (step.left && offers?.some((o) => o.id === d.offer)) {
       const next = offers.map((o) => (o.id === d.offer ? { ...o, left: Math.max(0, Math.min(DEALS_MOST, o.left + step.left)) } : o));
-      changes[`trade/${hall.uid}/${hall.key}/${storeKey(d.store)}`] = encodeOffers(next);
+      changes[`trade/${hall.home}/${hall.key}/${storeKey(d.store)}`] = encodeOffers(next);
     }
     await update(ref(db), changes);
   }
@@ -928,7 +999,20 @@ export class Game {
   }
 
   private relationOf(a: Country, b: Country): Relation | null {
-    return liveAs(this.relations.get(pairOf(a.uid, b.uid).join('/')), a.created, b.created);
+    return liveAs(this.relations.get(pairOf(a.uid, b.uid).join('/')), a.created, b.created, this.takenBy(a, b), this.takenBy(b, a));
+  }
+
+  /** When country `b` last took the capital of `a`, or lost it to an uprising: what the two were to one another before is over. */
+  private takenBy(a: Country, b: Country): number | undefined {
+    const c = this.captures.get(a.capital);
+    return c?.by === b.uid ? c.at : undefined;
+  }
+
+  /** The country another one is a satellite of, if any: that one decides on its wars and alliances. */
+  lordOf(uid: string): Country | null {
+    const country = this.countries.get(uid);
+    const hall = country && this.halls.get(country.capital);
+    return (hall?.uid === uid && hall.lord && this.countries.get(hall.lord)) || null;
   }
 
   /** The player's relations with every country that stands, by its player. */
@@ -950,7 +1034,7 @@ export class Game {
   /** The player declares war on another country, offers it something, or answers it. */
   async relate(uid: string, move: Move): Promise<void> {
     const me = this.user?.uid;
-    if (!me || !this.myHall || !this.relationsReady) throw new Error('Relations are not available');
+    if (!me || !this.myHall || !this.relationsReady || this.lordOf(me)) throw new Error('Relations are not available');
     const pair = pairOf(me, uid).join('/');
     const changes = changesOf(move, this.relationWith(uid), this.relations.get(pair), me, serverTimestamp());
     if (!changes) throw new Error(`Cannot ${move} now`);
@@ -965,12 +1049,17 @@ export class Game {
     return !!one && !!two && a !== b && fighting(this.relationOf(one, two), now);
   }
 
-  /** An army sets out from a hall this page runs against another. `items`: what lies round the hall without the weapons they took, stored in the same write; null when they took none. */
-  async sendArmy(hall: Hall, target: Hall, army: readonly Fighter[], items: Items | null): Promise<void> {
+  /** Whether the countries two cities answer to are at war by now. */
+  hostile(a: Hall, b: Hall, now = this.now()): boolean {
+    return this.atWar(this.sideOf(a), this.sideOf(b), now);
+  }
+
+  /** An army sets out from a hall this page runs against another, or (`move`) to stay in another city of the same side. `items`: what lies round the hall without the weapons they took, stored in the same write; null when they took none. */
+  async sendArmy(hall: Hall, target: Hall, army: readonly Fighter[], items: Items | null, move = false): Promise<void> {
     if (!this.runs(hall) || !this.battlesReady) throw new Error('not running');
     const id = push(ref(db, 'battles')).key;
     const changes: Record<string, unknown> = {
-      [`battles/${id}`]: { u: hall.uid, f: hall.key, v: target.uid, h: target.key, s: serverTimestamp(), m: marchTime(hall, target), a: encodeFighters(army) },
+      [`battles/${id}`]: { u: this.sideOf(hall), f: hall.key, v: this.sideOf(target), h: target.key, s: serverTimestamp(), m: marchTime(hall, target), a: encodeFighters(army), ...(move ? { k: MOVE } : {}) },
       ...this.itemsWith(hall, items),
     };
     await update(ref(db), changes);
@@ -980,7 +1069,7 @@ export class Game {
   private itemsWith(hall: Hall, items: Items | null): Record<string, unknown> {
     if (!items) return {};
     this.itemsOut.delete(hall.key);
-    return { [`items/${hall.uid}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null };
+    return { [`items/${hall.home}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null };
   }
 
   /** An army that is not there yet turns back. */
@@ -989,20 +1078,79 @@ export class Game {
   }
 
   /** An army came to the hall it was sent against: who defends it, and how the battle goes. Written once, by whichever page is first. */
-  async meetArmy(b: Battle, defenders: readonly Fighter[], sally: boolean, ground: string, course: Pick<Course, 'seconds' | 'taken' | 'fates'>): Promise<void> {
-    await update(ref(db, `battles/${b.id}`), { d: encodeFighters(defenders), p: sally ? ATTACK : DEFEND, g: ground, e: encodeFates(course) });
+  async meetArmy(b: Battle, defenders: readonly Fighter[], sally: boolean, ground: string, course: Pick<Course, 'seconds' | 'taken' | 'fates'>, guests: Guests = []): Promise<void> {
+    await update(ref(db, `battles/${b.id}`), { ...(guests.length ? { o: encodeGuests(guests) } : {}), d: encodeFighters(defenders), p: sally ? ATTACK : DEFEND, g: ground, e: encodeFates(course) });
   }
 
-  /** The dead and wounded of one side of a battle are in its country's record of meals (`meals`, null: nobody was hurt): both stored at once. */
-  async tellToll(b: Battle, hall: Hall, attackers: boolean, meals: string | null): Promise<void> {
+  /** The dead and wounded of one side of a battle (`of`: the army of that number, which stayed in the city attacked) are in its country's record of meals (`meals`, null: nobody was hurt): both stored at once. */
+  async tellToll(b: Battle, hall: Hall, of: 'ra' | 'rd' | `rg/${string}`, meals: string | null): Promise<void> {
     if (!this.runs(hall)) throw new Error('not running');
-    await update(ref(db), { [`battles/${b.id}/${attackers ? 'ra' : 'rd'}`]: true, ...(meals ? { [`meals/${hall.uid}/${hall.key}`]: meals } : {}) });
+    await update(ref(db), { [`battles/${b.id}/${of}`]: true, ...(meals ? { [`meals/${hall.home}/${hall.key}`]: meals } : {}) });
   }
 
   /** An army is home, its weapons in the warehouses again (`items`: with them; null: it brought none). */
   async armyHome(b: Battle, hall: Hall, items: Items | null): Promise<void> {
     if (!this.runs(hall)) throw new Error('not running');
     await update(ref(db), { [`battles/${b.id}/rb`]: true, ...this.itemsWith(hall, items) });
+  }
+
+  /** An army that stayed in another city leaves it for home. */
+  async leaveCity(b: Battle): Promise<void> {
+    await set(ref(db, `battles/${b.id}/z`), serverTimestamp());
+  }
+
+  // Cities taken in war (see capture.ts)
+
+  /** Whether a city can become a satellite of whoever takes it: its country has it for its capital, and nobody else's annexed it before. */
+  canBeSatellite(hall: Hall): boolean {
+    return hall.uid === hall.home && this.countries.get(hall.home)?.capital === hall.key;
+  }
+
+  /** An army broke into a town hall: the city is its country's, and the army stays there. */
+  async capture(b: Battle, hall: Hall): Promise<void> {
+    const satellite = this.canBeSatellite(hall);
+    await update(ref(db), {
+      [`captures/${hall.key}`]: { by: b.uid, w: b.uid, k: satellite ? SATELLITE : ANNEXED, at: serverTimestamp(), b: b.id, ...(satellite ? {} : { t: serverTimestamp(), ...this.jobsKept(hall) }) },
+      ...(satellite ? { [`relations/${pairOf(hall.home, b.uid).join('/')}`]: null } : {}),
+      [`battles/${b.id}/rc`]: true,
+    });
+  }
+
+  private jobsKept(hall: Hall): { j?: Jobs } {
+    const jobs = this.jobsOf(hall);
+    return jobs ? { j: { transport: jobs.transport, build: jobs.build, work: jobs.work, ...(jobs.steward ? { steward: 1 } : {}) } } : {};
+  }
+
+  /** The player makes a satellite of theirs a city of their own country. */
+  async annex(hall: Hall): Promise<void> {
+    const c = this.captureOf(hall);
+    if (!c || c.by !== this.user?.uid || c.hold !== SATELLITE || c.rising) throw new Error('Cannot be annexed now');
+    await update(ref(db, `captures/${hall.key}`), { k: ANNEXED, t: serverTimestamp(), ...this.jobsKept(hall) });
+  }
+
+  /** The player's people rise against the country that holds their city. `items`: what lies round the hall without the weapons they took (null: none). */
+  async rise(hall: Hall, army: readonly Fighter[], way: number, items: Items | null): Promise<void> {
+    const c = this.captureOf(hall);
+    if (!c || hall.home !== this.user?.uid || c.hold !== SATELLITE || c.rising || !this.runs(hall)) throw new Error('Cannot rise now');
+    const id = push(ref(db, 'battles')).key;
+    await update(ref(db), {
+      [`battles/${id}`]: { k: RISING, u: hall.home, f: hall.key, v: c.by, h: hall.key, s: serverTimestamp(), m: way, a: encodeFighters(army) },
+      [`captures/${hall.key}/up`]: id,
+      [`captures/${hall.key}/l`]: serverTimestamp(),
+      ...this.itemsWith(hall, items),
+    });
+  }
+
+  /** An uprising was put down. */
+  async crush(hall: Hall, b: Battle): Promise<void> {
+    await update(ref(db), { [`captures/${hall.key}/up`]: null, ...(b.left === null ? { [`battles/${b.id}/z`]: serverTimestamp() } : {}) });
+  }
+
+  /** Those risen held the town hall long enough: their city is free. */
+  async free(hall: Hall, b: Battle): Promise<void> {
+    const c = this.captureOf(hall);
+    if (!c) return;
+    await update(ref(db), { [`captures/${hall.key}`]: { by: c.by, k: FREED, at: serverTimestamp(), b: b.id }, [`battles/${b.id}/z`]: serverTimestamp(), [`relations/${pairOf(hall.home, c.by).join('/')}`]: null });
   }
 
   /** A battle long over, with all of it seen to, is forgotten. */
@@ -1041,7 +1189,7 @@ export class Game {
     this.itemsOut.delete(hall.key);
     const id = push(ref(db, `loot/${thief}`)).key;
     return update(ref(db), {
-      [`items/${hall.uid}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null,
+      [`items/${hall.home}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null,
       [`loot/${thief}/${id}`]: { k: kind, f: hall.key },
       [`raids/${hall.key}/${thief}/t`]: serverTimestamp(),
       ...this.logged(hall, hall.uid, thief, thief, STOLEN, kind),
@@ -1071,9 +1219,9 @@ export class Game {
   }
 
   /** A thief of a hall's country picked up a thing stolen for them: it goes from what waits. */
-  dropLoot(hall: Hall, id: string): Promise<void> {
+  dropLoot(hall: Hall, thief: string, id: string): Promise<void> {
     if (!this.runs(hall)) return Promise.reject(new Error('not running'));
-    return set(ref(db, `loot/${hall.uid}/${id}`), null);
+    return set(ref(db, `loot/${thief}/${id}`), null);
   }
 
   /** Stores the things (and what grows) waiting to be stored now. */
@@ -1108,7 +1256,7 @@ export class Game {
   saveClock(hall: Hall): void {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.clockReady) return;
-    set(ref(db, `clock/${hall.uid}/${hall.key}`), serverTimestamp()).catch((error) => console.error(error));
+    set(ref(db, `clock/${hall.home}/${hall.key}`), serverTimestamp()).catch((error) => console.error(error));
   }
 
   /**
@@ -1119,21 +1267,21 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall)) return;
     const changes: Record<string, unknown> = {};
-    if (after.changed.felled && this.forestReady) changes[`forest/${hall.uid}/${hall.key}`] = encodeFelled(after.felled);
-    if (after.changed.mined && this.stoneReady) changes[`stone/${hall.uid}/${hall.key}`] = encodeMined(after.mined);
+    if (after.changed.felled && this.forestReady) changes[`forest/${hall.home}/${hall.key}`] = encodeFelled(after.felled);
+    if (after.changed.mined && this.stoneReady) changes[`stone/${hall.home}/${hall.key}`] = encodeMined(after.mined);
     if (this.groveReady && after.changed.grove && after.grove) {
       this.groveOut.delete(hall.key);
-      changes[`grove/${hall.uid}/${hall.key}/t`] = planted(after.grove) ? encodeGrove(after.grove) : null;
+      changes[`grove/${hall.home}/${hall.key}/t`] = planted(after.grove) ? encodeGrove(after.grove) : null;
     }
-    if (this.groveReady && after.changed.dug && after.dug) changes[`grove/${hall.uid}/${hall.key}/s`] = encodeDug(after.dug);
+    if (this.groveReady && after.changed.dug && after.dug) changes[`grove/${hall.home}/${hall.key}/s`] = encodeDug(after.dug);
     if (this.herdsReady && after.changed.herds && after.herds) {
       this.herdsOut.delete(hall.key);
       const text = encodeHerds(after.herds, Date.now());
-      changes[`herds/${hall.uid}/${hall.key}/t`] = text.length > 1 ? text : null;
+      changes[`herds/${hall.home}/${hall.key}/t`] = text.length > 1 ? text : null;
     }
     if (this.plansReady && after.changed.made && after.made) {
       this.madeOut.delete(hall.key);
-      changes[`plans/${hall.uid}/${hall.key}/t`] = encodeTally(after.made);
+      changes[`plans/${hall.home}/${hall.key}/t`] = encodeTally(after.made);
     }
     for (const { id, p, t } of after.deals ?? []) {
       // What its carriers brought to other countries and took there, unless that deal was cut short meanwhile (the rest of the time away is not to be lost with it).
@@ -1143,11 +1291,11 @@ export class Game {
       if (t > d.t) changes[`deals/${d.seller}/${id}/t`] = t;
       changes[`deals/${d.seller}/${id}/l`] = serverTimestamp();
     }
-    if (this.folkReady && after.changed.folk && after.folk) changes[`folk/${hall.uid}/${hall.key}`] = encodeFolk(after.folk);
-    if (this.mealsReady && after.changed.meals && after.folk?.fed) changes[`meals/${hall.uid}/${hall.key}`] = encodeMeals(after.folk);
+    if (this.folkReady && after.changed.folk && after.folk) changes[`folk/${hall.home}/${hall.key}`] = encodeFolk(after.folk);
+    if (this.mealsReady && after.changed.meals && after.folk?.fed) changes[`meals/${hall.home}/${hall.key}`] = encodeMeals(after.folk);
     if (this.itemsReady) {
       this.itemsOut.delete(hall.key);
-      changes[`items/${hall.uid}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
+      changes[`items/${hall.home}/${hall.key}`] = after.items.some((v) => v !== 0) ? encodeItems(after.items) : null;
       // What was fetched from the player's ruins meanwhile.
       if (after.changed.loot && after.loot) {
         for (const { key, items } of after.loot.ruins) {
@@ -1160,30 +1308,30 @@ export class Game {
     if (this.cropsReady && after.changed.crops) {
       this.cropsOut.delete(hall.key);
       const text = encodeCrops(after.crops, after.zones);
-      changes[`crops/${hall.uid}/${hall.key}`] = GROWING.test(text) ? text : null;
+      changes[`crops/${hall.home}/${hall.key}`] = GROWING.test(text) ? text : null;
     }
     if (this.waysReady && after.changed.ways && after.wayChunks) {
-      for (const [id, text] of after.wayChunks) changes[`ways/${hall.uid}/${hall.key}/${chunkName(id)}`] = text;
+      for (const [id, text] of after.wayChunks) changes[`ways/${hall.home}/${hall.key}/${chunkName(id)}`] = text;
     }
     if (this.gatherReady && after.changed.gather) {
-      changes[`gather/${hall.uid}/${hall.key}`] = after.gather?.some((v) => v !== 0) ? encodeGather(after.gather) : null;
+      changes[`gather/${hall.home}/${hall.key}`] = after.gather?.some((v) => v !== 0) ? encodeGather(after.gather) : null;
     }
     // Storeys builders put on homes while nobody watched.
     if (this.storeysReady && after.storeys) {
       const before = this.storesOf(hall)?.storeys;
-      for (const [anchor, text] of after.storeys) if (before?.get(anchor) !== text) changes[`stores/${hall.uid}/${hall.key}/e/a${anchor}`] = text;
+      for (const [anchor, text] of after.storeys) if (before?.get(anchor) !== text) changes[`stores/${hall.home}/${hall.key}/e/a${anchor}`] = text;
       // Homes pulled down to one storey, or wholly.
-      for (const anchor of before?.keys() ?? []) if (!after.storeys.has(anchor)) changes[`stores/${hall.uid}/${hall.key}/e/a${anchor}`] = null;
+      for (const anchor of before?.keys() ?? []) if (!after.storeys.has(anchor)) changes[`stores/${hall.home}/${hall.key}/e/a${anchor}`] = null;
     }
     // The beds they made in homes.
-    if (this.ovensReady) for (const [anchor, text] of after.beds ?? []) changes[`stores/${hall.uid}/${hall.key}/v/a${anchor}`] = text;
+    if (this.ovensReady) for (const [anchor, text] of after.beds ?? []) changes[`stores/${hall.home}/${hall.key}/v/a${anchor}`] = text;
     const orders = after.orders ?? [];
     // Mines that were flooded or pumped dry, and the ground surveyed.
     if (this.minesReady) {
-      for (const [anchor, state] of after.mines ?? []) changes[`stores/${hall.uid}/${hall.key}/v/a${anchor}`] = state;
-      for (const cell of after.surveyed ?? []) changes[`stores/${hall.uid}/${hall.key}/x/a${cell}`] = SURVEY_DONE;
+      for (const [anchor, state] of after.mines ?? []) changes[`stores/${hall.home}/${hall.key}/v/a${anchor}`] = state;
+      for (const cell of after.surveyed ?? []) changes[`stores/${hall.home}/${hall.key}/x/a${cell}`] = SURVEY_DONE;
     }
-    if (this.clockReady) changes[`clock/${hall.uid}/${hall.key}`] = serverTimestamp();
+    if (this.clockReady) changes[`clock/${hall.home}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
     update(ref(db), changes).catch((error) => console.error(error));
     void (async () => {
@@ -1223,7 +1371,7 @@ export class Game {
   private async saveZoneEdits(hall: Hall, after: CaughtUp): Promise<void> {
     const edits = after.zoneEdits;
     if (!edits) {
-      await set(ref(db, `zones/${hall.uid}/${hall.key}`), encodeZones(after.zones));
+      await set(ref(db, `zones/${hall.home}/${hall.key}`), encodeZones(after.zones));
       return;
     }
     if (edits.length) await this.editZones(hall, edits);
@@ -1231,7 +1379,7 @@ export class Game {
 
   /** Changes cells of a hall's zones, each only where it still is what it was (`whole`: all of them, or none); whether any did. */
   private async editZones(hall: Hall, edits: readonly { index: number; from: number; to: number }[], whole = false): Promise<boolean> {
-    const done = await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
+    const done = await runTransaction(ref(db, `zones/${hall.home}/${hall.key}`), (text: unknown) => {
       const chars = (typeof text === 'string' && text.length === ZONE_CELLS ? text : encodeZones(new Uint8Array(ZONE_CELLS))).split('');
       let changed = false;
       if (whole && edits.some(({ index, from }) => chars[index] !== kindChar(from))) return undefined;
@@ -1256,8 +1404,8 @@ export class Game {
   /** Sets how many workers one of the player's working buildings wants. */
   async setStaff(hall: Hall, anchor: number, count: number): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    await set(ref(db, `staff/${user.uid}/${hall.key}/${staffKey(anchor)}`), Math.max(0, Math.min(this.mostStaff, Math.floor(count))));
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
+    await set(ref(db, `staff/${hall.home}/${hall.key}/${staffKey(anchor)}`), Math.max(0, Math.min(this.mostStaff, Math.floor(count))));
   }
 
   /**
@@ -1269,7 +1417,7 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.forestReady || index < 0 || index >= REACH_CELLS) return false;
     try {
-      const result = await runTransaction(ref(db, `forest/${hall.uid}/${hall.key}`), (text: unknown) => {
+      const result = await runTransaction(ref(db, `forest/${hall.home}/${hall.key}`), (text: unknown) => {
         const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
         // Past the border the string grows to take those cells too.
         if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
@@ -1293,7 +1441,7 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.stoneReady || index < 0 || index >= REACH_CELLS) return false;
     try {
-      const result = await runTransaction(ref(db, `stone/${hall.uid}/${hall.key}`), (text: unknown) => {
+      const result = await runTransaction(ref(db, `stone/${hall.home}/${hall.key}`), (text: unknown) => {
         const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
         // Past the border the string grows to take those cells too.
         if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
@@ -1314,7 +1462,7 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.groveReady) return;
     this.groveOut.set(hall.key, text);
-    this.ownerOf.set(hall.key, hall.uid);
+    this.ownerOf.set(hall.key, hall.home);
     if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 4000);
   }
 
@@ -1327,7 +1475,7 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.groveReady || index < 0 || index >= REACH_CELLS) return false;
     try {
-      const result = await runTransaction(ref(db, `grove/${hall.uid}/${hall.key}/s`), (text: unknown) => {
+      const result = await runTransaction(ref(db, `grove/${hall.home}/${hall.key}/s`), (text: unknown) => {
         const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
         // Past the border the string grows to take those cells too.
         if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
@@ -1350,7 +1498,7 @@ export class Game {
    * fields tied to a farm.
    */
   private leftovers(hall: Hall, grid: ZoneGrid, storeIds: Uint8Array): Record<string, unknown> {
-    const base = `stores/${hall.uid}/${hall.key}`;
+    const base = `stores/${hall.home}/${hall.key}`;
     const changes: Record<string, unknown> = {};
     // Working buildings tied to a warehouse or building no longer there are pruned cleanly (preserving multi-links).
     if (this.bindReady) {
@@ -1387,23 +1535,23 @@ export class Game {
     const { plans, parts } = this.herdsOf(hall) ?? NO_HERDS;
     if (plans.size) {
       const there = new Set(layoutOf(grid).buildings.filter((b) => b.kind === 'farm').map((b) => b.anchor));
-      for (const key of plans.keys()) if (!there.has(farmOfPen(key))) changes[`herds/${hall.uid}/${hall.key}/s/a${key}`] = null;
+      for (const key of plans.keys()) if (!there.has(farmOfPen(key))) changes[`herds/${hall.home}/${hall.key}/s/a${key}`] = null;
     }
     if (parts.size) {
       const layout = layoutOf(grid);
-      for (const cell of parts.keys()) if (!isPasture(grid[cell]) && layout.buildings[layout.at[cell]]?.kind !== 'farm') changes[`herds/${hall.uid}/${hall.key}/s/a${partSlot(cell)}`] = null;
+      for (const cell of parts.keys()) if (!isPasture(grid[cell]) && layout.buildings[layout.at[cell]]?.kind !== 'farm') changes[`herds/${hall.home}/${hall.key}/s/a${partSlot(cell)}`] = null;
     }
     // The production plan of a building no longer there, too.
     const quotas = this.plansOf(hall)?.plans;
     if (quotas?.size) {
       const there = new Set(layoutOf(grid).buildings.filter((b) => isWorkplace(b.kind)).map((b) => b.anchor));
-      for (const anchor of quotas.keys()) if (!there.has(anchor)) changes[`plans/${hall.uid}/${hall.key}/s/a${anchor}`] = null;
+      for (const anchor of quotas.keys()) if (!there.has(anchor)) changes[`plans/${hall.home}/${hall.key}/s/a${anchor}`] = null;
     }
     // What a trade warehouse no longer there offered.
     const trade = this.tradeOf(hall);
     if (trade?.size) {
       const there = new Set(storeIds);
-      for (const id of trade.keys()) if (!there.has(id)) changes[`trade/${hall.uid}/${hall.key}/${storeKey(id)}`] = null;
+      for (const id of trade.keys()) if (!there.has(id)) changes[`trade/${hall.home}/${hall.key}/${storeKey(id)}`] = null;
     }
     // Ties of cells to a building no longer there go too, and of cells no longer a field to a farm (or a field to anything else).
     const ties = this.storesOf(hall)?.fields;
@@ -1447,7 +1595,7 @@ export class Game {
     const changes = this.leftovers(hall, grid, storeIdsOn(grid, this.storesOf(hall)?.cells ?? null));
     if (this.staffReady) {
       const built = new Set(layoutOf(grid).buildings.map((b) => b.anchor));
-      for (const anchor of this.staffOf(hall).keys()) if (!built.has(anchor) && anchor !== GENERAL_POST) changes[`staff/${hall.uid}/${hall.key}/${staffKey(anchor)}`] = null;
+      for (const anchor of this.staffOf(hall).keys()) if (!built.has(anchor) && anchor !== GENERAL_POST) changes[`staff/${hall.home}/${hall.key}/${staffKey(anchor)}`] = null;
     }
     if (Object.keys(changes).length) await update(ref(db), changes);
   }
@@ -1460,15 +1608,15 @@ export class Game {
    */
   async saveZones(hall: Hall, grid: ZoneGrid, storeIds?: Uint8Array, gone: number[] = []): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     const zones = grid.some((v) => v !== 0) ? encodeZones(grid) : null;
     if (!storeIds || !this.storesReady) {
-      await set(ref(db, `zones/${user.uid}/${hall.key}`), zones);
+      await set(ref(db, `zones/${hall.home}/${hall.key}`), zones);
       return;
     }
-    const base = `stores/${user.uid}/${hall.key}`;
+    const base = `stores/${hall.home}/${hall.key}`;
     const changes: Record<string, unknown> = {
-      [`zones/${user.uid}/${hall.key}`]: zones,
+      [`zones/${hall.home}/${hall.key}`]: zones,
       [`${base}/cells`]: storeIds.some((v) => v !== 0) ? encodeStoreCells(storeIds) : null,
     };
     for (const id of gone) changes[`${base}/q/${storeKey(id)}`] = null;
@@ -1479,11 +1627,11 @@ export class Game {
   /** Has one more storey put on one of the player's homes, or (`more` false) no longer: its builders put it up (see storeys.ts). */
   async wantStorey(hall: Hall, anchor: number, more: boolean): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     if (!this.storeysReady) throw new Error('Storeys are not available yet');
     const { built, wanted } = storeysOf(this.storesOf(hall)?.storeys, anchor);
     const next = more ? Math.min(MAX_STOREYS, Math.max(wanted, built + 1)) : built;
-    await set(ref(db, `stores/${user.uid}/${hall.key}/e/a${anchor}`), encodeStoreys({ built, wanted: next }));
+    await set(ref(db, `stores/${hall.home}/${hall.key}/e/a${anchor}`), encodeStoreys({ built, wanted: next }));
   }
 
   /** Builders put one more storey on a home in one of the player's countries (`by` 1), or pulled its top one down (-1): stored at once, keeping how many more are wanted (none, of a home being pulled down). */
@@ -1498,7 +1646,7 @@ export class Game {
         const cells = home.w * home.h;
         await this.changeFitted(hall, anchor, (text) => (by > 0 ? storeyAdded(text, cells, built) : storeyOff(text, cells, built - 1)));
       }
-      await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/e/a${anchor}`), (text: unknown) => {
+      await runTransaction(ref(db, `stores/${hall.home}/${hall.key}/e/a${anchor}`), (text: unknown) => {
         const read = readStoreys(text);
         const { built, wanted } = storeysOf(read ? new Map([[anchor, read]]) : null, anchor);
         if (by < 0) return built > 1 ? encodeStoreys({ built: built - 1, wanted: built - 1 }) : undefined;
@@ -1575,33 +1723,33 @@ export class Game {
     }
     if (o.storey !== undefined && this.storeysReady) {
       const { built, wanted } = storeysOf(this.storesOf(hall)?.storeys, o.storey);
-      if (wanted === built) await set(ref(db, `stores/${hall.uid}/${hall.key}/e/a${o.storey}`), encodeStoreys({ built, wanted: built + 1 }));
+      if (wanted === built) await set(ref(db, `stores/${hall.home}/${hall.key}/e/a${o.storey}`), encodeStoreys({ built, wanted: built + 1 }));
     }
   }
 
   /** What goes with something the steward marked in the city, once its cells are: the cells tied to a building, the number of a warehouse, the animals of a pasture. */
   private async placeWith(hall: Hall, o: CityOrder): Promise<void> {
     const changes: Record<string, unknown> = {};
-    const base = `stores/${hall.uid}/${hall.key}`;
+    const base = `stores/${hall.home}/${hall.key}`;
     const grid = this.zonesOf(hall);
     for (const [cell, anchor] of o.ties ?? []) if (layoutOf(grid).buildings.some((b) => b.anchor === anchor)) changes[`${base}/f/a${cell}`] = anchor + 1;
     // The steward's pasture is its farm's first.
     const parts = this.herdsOf(hall)?.parts;
-    if (o.pen) for (const [cell] of o.ties ?? []) if (parts?.has(cell)) changes[`herds/${hall.uid}/${hall.key}/s/a${partSlot(cell)}`] = null;
+    if (o.pen) for (const [cell] of o.ties ?? []) if (parts?.has(cell)) changes[`herds/${hall.home}/${hall.key}/s/a${partSlot(cell)}`] = null;
     if (o.store) {
       const ids = storeIdsOn(grid, this.storesOf(hall)?.cells ?? null);
       for (const { index } of o.edits) if (grid?.[index] === WAREHOUSE) ids[index] = o.store;
       changes[`${base}/cells`] = encodeStoreCells(ids);
     }
-    if (o.pen && this.herdsReady) changes[`herds/${hall.uid}/${hall.key}/s/a${o.pen[0]}`] = encodePlan(o.pen[1]);
+    if (o.pen && this.herdsReady) changes[`herds/${hall.home}/${hall.key}/s/a${o.pen[0]}`] = encodePlan(o.pen[1]);
     // (What was surveyed meanwhile stays known.)
     if (o.survey !== undefined && this.minesReady && !this.storesOf(hall)?.surveys?.has(o.survey)) changes[`${base}/x/a${o.survey}`] = SURVEY_PLANNED;
     if (Object.keys(changes).length) await update(ref(db), changes);
     if (o.trade && this.tradeReady && [...storeIdsOn(grid, this.storesOf(hall)?.cells ?? null)].includes(o.trade[0])) await this.setTrade(hall, ...o.trade);
-    if (o.commander !== undefined && this.plansReady && hall.uid === this.user?.uid && !this.plansOf(hall)?.plans.has(o.commander) && layoutOf(grid).buildings.some((b) => b.anchor === o.commander && b.kind === 'barracks')) await this.setPlan(hall, o.commander, { week: false, max: new Map(), boss: LIMITED });
+    if (o.commander !== undefined && this.plansReady && this.holds(hall) && !this.plansOf(hall)?.plans.has(o.commander) && layoutOf(grid).buildings.some((b) => b.anchor === o.commander && b.kind === 'barracks')) await this.setPlan(hall, o.commander, { week: false, max: new Map(), boss: LIMITED });
     if (o.boss !== undefined && this.plansReady && layoutOf(grid).buildings.some((b) => b.anchor === o.boss && !b.planned && isWorkplace(b.kind))) {
       const plan = this.plansOf(hall)?.plans.get(o.boss);
-      if (!plan?.boss) await set(ref(db, `plans/${hall.uid}/${hall.key}/s/a${o.boss}`), encodePlanOf(withBoss(plan)));
+      if (!plan?.boss) await set(ref(db, `plans/${hall.home}/${hall.key}/s/a${o.boss}`), encodePlanOf(withBoss(plan)));
     }
     const tied = o.bind ?? o.input;
     if (tied && this.bindReady && layoutOf(grid).buildings.some((b) => b.anchor === tied[0])) {
@@ -1615,7 +1763,7 @@ export class Game {
     if (!this.looksReady || !o.look?.length) return;
     const looks = (this.looksOf(hall) ?? new Uint8Array(ZONE_CELLS)).slice();
     for (const [i, material] of o.look) looks[i] = material;
-    await set(ref(db, `looks/${hall.uid}/${hall.key}`), encodeLooks(looks));
+    await set(ref(db, `looks/${hall.home}/${hall.key}`), encodeLooks(looks));
   }
 
   /** Whether the server keeps all it takes for a steward to run the city itself. */
@@ -1627,9 +1775,9 @@ export class Game {
   async spareCity(hall: Hall, cells: readonly number[] | null): Promise<void> {
     const user = this.user;
     const old = this.plansOf(hall)?.spared;
-    if (!user || hall.uid !== user.uid || !this.plansReady || (cells ? !cells.length || !this.countryOf(hall)?.jobs?.steward : !old?.size)) return;
+    if (!user || !this.holds(hall) || !this.plansReady || (cells ? !cells.length || !this.jobsOf(hall)?.steward : !old?.size)) return;
     const texts = encodeSpared(cells ? spareMore(old, cells, dayAt(hall.col, this.now() / 1000)) : new Map());
-    await update(ref(db, `plans/${user.uid}/${hall.key}/s`), Object.fromEntries([[`a${CITY_PLACE}`, null], ...[...texts].map(([place, text]) => [`a${place}`, text])]));
+    await update(ref(db, `plans/${hall.home}/${hall.key}/s`), Object.fromEntries([[`a${CITY_PLACE}`, null], ...[...texts].map(([place, text]) => [`a${place}`, text])]));
   }
 
   /**
@@ -1644,7 +1792,7 @@ export class Game {
       const { hall, ties } = this.looseNow();
       if (!hall || !ties.size) return;
       const changes: Record<string, unknown> = {};
-      for (const [cell, farm] of ties) changes[`stores/${hall.uid}/${hall.key}/f/a${cell}`] = farm + 1;
+      for (const [cell, farm] of ties) changes[`stores/${hall.home}/${hall.key}/f/a${cell}`] = farm + 1;
       update(ref(db), changes).catch((error) => {
         console.warn('Fields were not tied:', error);
         this.looseFailed = true;
@@ -1663,7 +1811,7 @@ export class Game {
     if (!this.fieldsReady) return;
     const zones = this.zonesOf(hall);
     const ties: Record<string, number> = {};
-    for (const o of orders) if (o.kind === 'beds' && !o.sow) for (const i of o.cells) if (zones && isField(zones[i])) ties[`stores/${hall.uid}/${hall.key}/f/a${i}`] = o.farm + 1;
+    for (const o of orders) if (o.kind === 'beds' && !o.sow) for (const i of o.cells) if (zones && isField(zones[i])) ties[`stores/${hall.home}/${hall.key}/f/a${i}`] = o.farm + 1;
     if (Object.keys(ties).length) await update(ref(db), ties);
   }
 
@@ -1675,7 +1823,7 @@ export class Game {
   private async changeFitted(hall: Hall, anchor: number, make: (text: string | null) => string | null | undefined): Promise<void> {
     if (!this.user || !this.runs(hall)) throw new Error('Not your town hall');
     if (!this.ovensReady) throw new Error('Ovens are not available yet');
-    await runTransaction(ref(db, `stores/${hall.uid}/${hall.key}/v/a${anchor}`), (text: unknown) => make(readOvens(text)));
+    await runTransaction(ref(db, `stores/${hall.home}/${hall.key}/v/a${anchor}`), (text: unknown) => make(readOvens(text)));
   }
 
   /** Builders built what was marked on cell `k` of a bakery, a mill or a farm in one of the player's countries (`built`), or took it apart, or made a bed in a home, of `material`: stored at once. */
@@ -1697,22 +1845,22 @@ export class Game {
   /** A mine of one of the player's countries was flooded, or pumped dry (see underground.ts): stored at once. */
   async setMine(hall: Hall, anchor: number, state: string): Promise<void> {
     if (!this.runs(hall) || !this.minesReady) return;
-    await set(ref(db, `stores/${hall.uid}/${hall.key}/v/a${anchor}`), state);
+    await set(ref(db, `stores/${hall.home}/${hall.key}/v/a${anchor}`), state);
   }
 
   /** The ground round cell `cell` of one of the player's countries is to be surveyed (false), is known (true), or is not to be after all (null). */
   async setSurvey(hall: Hall, cell: number, done: boolean | null): Promise<void> {
     if (!this.runs(hall)) throw new Error('Not your town hall');
     if (!this.minesReady) throw new Error('Surveys are not available yet');
-    await set(ref(db, `stores/${hall.uid}/${hall.key}/x/a${cell}`), done === null ? null : done ? SURVEY_DONE : SURVEY_PLANNED);
+    await set(ref(db, `stores/${hall.home}/${hall.key}/x/a${cell}`), done === null ? null : done ? SURVEY_DONE : SURVEY_PLANNED);
   }
 
   /** Sets the windows in the walls of one of the player's buildings (see windows.ts); null: none, or a home's as its people choose. */
   async setWindows(hall: Hall, anchor: number, plan: string | null): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     if (!this.windowsReady) throw new Error('Windows are not available yet');
-    await set(ref(db, `stores/${user.uid}/${hall.key}/g/a${anchor}`), plan && /^[0-3]{4}$/.test(plan) ? plan : null);
+    await set(ref(db, `stores/${hall.home}/${hall.key}/g/a${anchor}`), plan && /^[0-3]{4}$/.test(plan) ? plan : null);
   }
 
   /**
@@ -1722,23 +1870,23 @@ export class Game {
    */
   async saveFields(hall: Hall, grid: ZoneGrid, ties: Map<number, number | null>): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     if (!this.fieldsReady || !ties.size) {
       await this.saveZones(hall, grid);
       return;
     }
-    const changes: Record<string, unknown> = { [`zones/${user.uid}/${hall.key}`]: grid.some((v) => v !== 0) ? encodeZones(grid) : null };
-    for (const [cell, farm] of ties) changes[`stores/${user.uid}/${hall.key}/f/a${cell}`] = farm === null ? null : farm + 1;
+    const changes: Record<string, unknown> = { [`zones/${hall.home}/${hall.key}`]: grid.some((v) => v !== 0) ? encodeZones(grid) : null };
+    for (const [cell, farm] of ties) changes[`stores/${hall.home}/${hall.key}/f/a${cell}`] = farm === null ? null : farm + 1;
     await update(ref(db), changes);
   }
 
   /** Stores changes to the work zone marked for one of the player's working buildings (see zoneTieChanges in zones.ts). */
   async saveWorkZone(hall: Hall, ties: ReadonlyMap<number, number | null>): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     if (!this.fieldsReady) throw new Error('Work zones are not available yet');
     const changes: Record<string, unknown> = {};
-    for (const [cell, anchor] of ties) changes[`stores/${user.uid}/${hall.key}/f/a${cell}`] = anchor === null ? null : anchor + 1;
+    for (const [cell, anchor] of ties) changes[`stores/${hall.home}/${hall.key}/f/a${cell}`] = anchor === null ? null : anchor + 1;
     if (ties.size) await update(ref(db), changes);
   }
 
@@ -1749,17 +1897,17 @@ export class Game {
    */
   async modernize(hall: Hall, b: Building): Promise<boolean> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     const zones = this.zonesOf(hall);
     const grid = zones && modernized(zones, b);
     if (!grid) return false;
-    const changes: Record<string, unknown> = { [`zones/${user.uid}/${hall.key}`]: encodeZones(grid) };
+    const changes: Record<string, unknown> = { [`zones/${hall.home}/${hall.key}`]: encodeZones(grid) };
     // A mill's or a bakery's ties to where it fetches from were kept on its own cells next to its anchor: one of any size keeps them all in the corner slots.
     const prev = this.storesOf(hall)?.binds;
     const next = b.kind === 'mill' || b.kind === 'bakery' ? movedInputBinds(prev, b.anchor) : null;
-    if (next) Object.assign(changes, diffBindChanges(`stores/${user.uid}/${hall.key}/b`, prev, next));
+    if (next) Object.assign(changes, diffBindChanges(`stores/${hall.home}/${hall.key}/b`, prev, next));
     // A farm given its worker the old way keeps wanting one.
-    if (b.worked && this.staffReady && this.staffOf(hall).get(b.anchor) === undefined) changes[`staff/${user.uid}/${hall.key}/${staffKey(b.anchor)}`] = 1;
+    if (b.worked && this.staffReady && this.staffOf(hall).get(b.anchor) === undefined) changes[`staff/${hall.home}/${hall.key}/${staffKey(b.anchor)}`] = 1;
     await update(ref(db), changes);
     return true;
   }
@@ -1772,10 +1920,10 @@ export class Game {
    */
   async setDoor(hall: Hall, anchor: number, grid: ZoneGrid | null, pos: number | undefined): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     const changes: Record<string, unknown> = {};
-    if (grid) changes[`zones/${user.uid}/${hall.key}`] = encodeZones(grid);
-    if (this.doorsReady) changes[`stores/${user.uid}/${hall.key}/d/a${anchor}`] = pos ?? null;
+    if (grid) changes[`zones/${hall.home}/${hall.key}`] = encodeZones(grid);
+    if (this.doorsReady) changes[`stores/${hall.home}/${hall.key}/d/a${anchor}`] = pos ?? null;
     if (Object.keys(changes).length) await update(ref(db), changes);
   }
 
@@ -1786,9 +1934,9 @@ export class Game {
    */
   async setQuota(hall: Hall, store: number, kind: number, places: number, ids?: Uint8Array): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     const n = Math.max(0, Math.min(ZONE_CELLS * STACK, Math.floor(places)));
-    const base = `stores/${user.uid}/${hall.key}`;
+    const base = `stores/${hall.home}/${hall.key}`;
     const changes: Record<string, unknown> = {
       [`${base}/q/${storeKey(store)}/${kindKey(kind)}`]: n > 0 ? n : null,
       // Room once kept in whole cells goes: it is in places now.
@@ -1811,8 +1959,8 @@ export class Game {
    */
   async setOutBinds(hall: Hall, anchor: number, stores: readonly number[], ids?: Uint8Array): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    const base = `stores/${user.uid}/${hall.key}`;
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
+    const base = `stores/${hall.home}/${hall.key}`;
     const prev = this.storesOf(hall)?.binds;
     const next = new Map(prev ?? []);
     if (!setOutBindsInMap(next, anchor, stores)) throw new Error('Too many logistics links');
@@ -1834,8 +1982,8 @@ export class Game {
    */
   async setInputBinds(hall: Hall, anchor: number, inputs: readonly InputBind[], ids?: Uint8Array): Promise<void> {
     const user = this.user;
-    if (!user || hall.uid !== user.uid) throw new Error('Not your town hall');
-    const base = `stores/${user.uid}/${hall.key}`;
+    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
+    const base = `stores/${hall.home}/${hall.key}`;
     const prev = this.storesOf(hall)?.binds;
     const next = new Map(prev ?? []);
     const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor);
@@ -1859,8 +2007,8 @@ export class Game {
       // A home goes up empty: its beds are made next (see beds.ts). Kept first, so that nobody moves in before.
       const [home] = changes;
       const cells = home && changes.every((c) => c.from === RESIDENTIAL && c.to) ? changes.length : 0;
-      if (cells && this.ovensReady) void set(ref(db, `stores/${hall.uid}/${hall.key}/v/a${home.index}`), noBeds(cells)).catch((error) => console.error(error));
-      const done = await runTransaction(ref(db, `zones/${hall.uid}/${hall.key}`), (text: unknown) => {
+      if (cells && this.ovensReady) void set(ref(db, `stores/${hall.home}/${hall.key}/v/a${home.index}`), noBeds(cells)).catch((error) => console.error(error));
+      const done = await runTransaction(ref(db, `zones/${hall.home}/${hall.key}`), (text: unknown) => {
         if (typeof text !== 'string') return undefined;
         const chars = text.split('');
         for (const { index, from, to } of changes) {
@@ -1875,18 +2023,23 @@ export class Game {
     }
   }
 
-  /** Stores how many of the player's people do each job. */
-  async saveJobs(jobs: Jobs): Promise<void> {
-    const user = this.user;
-    if (!user || !this.me) throw new Error('No country');
+  /** How many of a city's people its player wants at each job: its country keeps that, or its capture once it is another country's. */
+  jobsOf(hall: Hall): Jobs | null {
+    const c = this.captureOf(hall);
+    return ((c?.hold === ANNEXED ? c.jobs : this.countries.get(hall.home)?.jobs) as Jobs | undefined) ?? null;
+  }
+
+  /** Stores how many people of one of the player's cities do each job. */
+  async saveJobs(hall: Hall, jobs: Jobs): Promise<void> {
+    if (!this.user || !this.holds(hall)) throw new Error('No country');
     const payload: Jobs = { transport: jobs.transport, build: jobs.build, work: jobs.work };
     if (jobs.steward) payload.steward = 1;
-    await set(ref(db, `countries/${user.uid}/jobs`), payload);
+    await set(ref(db, this.captureOf(hall)?.hold === ANNEXED ? `captures/${hall.key}/j` : `countries/${hall.home}/jobs`), payload);
   }
 
   /** Names the city of one of the player's halls that has no name yet; it stays. */
   async nameCity(hall: Hall, city: string): Promise<void> {
-    if (!this.user || hall.uid !== this.user.uid || !this.citiesReady || hall.city) throw new Error('This city cannot be named');
+    if (!this.user || !this.holds(hall) || !this.citiesReady || hall.city) throw new Error('This city cannot be named');
     await set(ref(db, `halls/${hall.key}/city`), city);
   }
 
@@ -1923,6 +2076,8 @@ export class Game {
       this.herdsOut.delete(key);
       this.madeOut.delete(key);
     }
+    // Whoever took what stood here, that is over.
+    if (this.captures.has(key)) changes[`captures/${key}`] = null;
     await update(ref(db), {
       ...changes,
       [`halls/${key}`]: { uid: user.uid, col, row, cx, cy, at: serverTimestamp(), ...(this.citiesReady ? { city } : {}) },
@@ -1966,6 +2121,7 @@ export class Game {
     }
     if (this.relationsReady) all.relations = null;
     if (this.battlesReady) all.battles = null;
+    if (this.capturesReady) all.captures = null;
     if (this.barracksReady) all.events = null;
     this.itemsOut.clear();
     this.cropsOut.clear();
@@ -1977,6 +2133,24 @@ export class Game {
 
   private emit(): void {
     for (const fn of this.listeners) fn();
+  }
+
+  /** Takes up the halls as stored, each with whose it is by now (see capture.ts). */
+  private layHalls(): void {
+    this.halls.clear();
+    this.ruins.clear();
+    this.hallsVersion++;
+    // Those of countries that died out stand as ruins: no border, the land free.
+    // Oldest first: where territories meet, the older country keeps the land (see territory.ts landMask).
+    const entries = Object.entries(this.hallsStored).map(([key, hall]) => ({ ...hall, key, home: hall.uid }) as Hall);
+    entries.sort((a, b) => (older(a, b) ? -1 : older(b, a) ? 1 : 0));
+    for (const hall of entries) {
+      const c = typeof hall.fell === 'number' ? null : this.captureOf(hall);
+      if (c?.hold === ANNEXED) hall.uid = c.by;
+      else if (c?.hold === SATELLITE) hall.lord = c.by;
+      (typeof hall.fell === 'number' ? this.ruins : this.halls).set(hall.key, hall);
+    }
+    for (const hall of this.halls.values()) hall.land = landMask(hall, this.halls.values());
   }
 
   private setUser(user: User | null): void {
@@ -1991,6 +2165,9 @@ export class Game {
     this.battles.clear();
     this.battleTexts.clear();
     this.battlesReady = false;
+    this.captures.clear();
+    this.capturesReady = false;
+    this.city = '';
     this.barracksReady = false;
     this.minesReady = false;
     this.smithyReady = false;
@@ -2100,16 +2277,8 @@ export class Game {
       onValue(
         ref(db, 'halls'),
         (snapshot) => {
-          this.halls.clear();
-          this.ruins.clear();
-          this.hallsVersion++;
-          const value = (snapshot.val() ?? {}) as Record<string, Omit<Hall, 'key'>>;
-          // Those of countries that died out stand as ruins: no border, the land free.
-          // Oldest first: where territories meet, the older country keeps the land (see territory.ts landMask).
-          const entries = Object.entries(value).map(([key, hall]) => ({ ...hall, key }) as Hall);
-          entries.sort((a, b) => (older(a, b) ? -1 : older(b, a) ? 1 : 0));
-          for (const hall of entries) (typeof hall.fell === 'number' ? this.ruins : this.halls).set(hall.key, hall);
-          for (const hall of this.halls.values()) hall.land = landMask(hall, this.halls.values());
+          this.hallsStored = (snapshot.val() ?? {}) as Record<string, Omit<Hall, 'key'>>;
+          this.layHalls();
           loaded('halls');
         },
         failed,
@@ -2921,6 +3090,29 @@ export class Game {
         },
       ),
       onValue(
+        ref(db, 'captures'),
+        (snapshot) => {
+          this.captures.clear();
+          for (const [key, raw] of Object.entries((snapshot.val() ?? {}) as Record<string, unknown>)) {
+            const c = readCapture(key, raw);
+            if (c) this.captures.set(key, c);
+          }
+          this.capturesReady = true;
+          this.heard.captures = true;
+          this.layHalls();
+          this.emit();
+        },
+        (error) => {
+          // Rules without captures yet: an army that won goes home.
+          console.warn('Captures are not available:', error);
+          if (this.user === user) {
+            this.capturesReady = false;
+            this.heard.captures = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
         ref(db, 'loot'),
         (snapshot) => {
           this.loot.clear();
@@ -3208,6 +3400,7 @@ const NOT_HEARD = {
   ways: false,
   host: false,
   battles: false,
+  captures: false,
 };
 /** A crops string with anything growing on it (one with nothing is not stored). */
 const GROWING = /[^0]/;

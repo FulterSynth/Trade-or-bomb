@@ -1,3 +1,4 @@
+import { ANNEXED_GRIEF } from './capture';
 import { deathOf, killed, type Folk, HEALTH, healthAt, hungerAt, LIE, lifeOf, shownHealth, type Wound } from './folk';
 
 // Happiness (Щастя). Everyone has their own, from 0 to 100: what they have
@@ -20,13 +21,15 @@ export const FOOD_KINDS = 4;
 export const HUNGER_GRIEF = 40;
 /** Points it takes from everyone when someone in the country starved, for as long as the dead lie there (LIE). */
 export const STARVED_GRIEF = 15;
+/** The most points living under a country that took theirs in war takes (see captureGrief in capture.ts). */
+export const FOREIGN_GRIEF = ANNEXED_GRIEF;
 /** From how many points on someone is happy, and below how many unhappy. */
 export const HAPPY_FROM = 70;
 export const SAD_BELOW = 40;
 
 /** What makes people happy, in the order it is shown, then what makes them unhappy. */
 export const JOYS = ['home', 'full', 'health', 'food'] as const;
-export const GRIEFS = ['hunger', 'starved'] as const;
+export const GRIEFS = ['hunger', 'starved', 'foreign'] as const;
 export type Joy = (typeof JOYS)[number];
 export type Grief = (typeof GRIEFS)[number];
 /** Points by what they are for: 0 or more for a joy, 0 or less for a grief. */
@@ -44,6 +47,8 @@ export interface Soul {
 export interface Lot {
   kinds: number;
   starved: boolean;
+  /** Points being held by whoever took the city in war takes from each of them. */
+  foreign?: number;
 }
 
 /** A person's happiness at a moment: the points, whole numbers that add up to `total`. */
@@ -52,7 +57,7 @@ export interface Mood {
   points: Points;
 }
 
-const sum = (p: Points) => p.home + p.full + p.health + p.food + p.hunger + p.starved;
+const sum = (p: Points) => p.home + p.full + p.health + p.food + p.hunger + p.starved + p.foreign;
 
 /** How happy someone is at `t` (server seconds). Grief takes no more than there is: nobody goes below 0. */
 export function moodOf(soul: Soul, lot: Lot, t: number): Mood {
@@ -64,10 +69,12 @@ export function moodOf(soul: Soul, lot: Lot, t: number): Mood {
     food: FOOD_JOY * Math.min(FOOD_KINDS, lot.kinds),
     hunger: 0,
     starved: 0,
+    foreign: 0,
   };
   const take = (most: number) => -Math.min(most, sum(points)) || 0;
   points.hunger = take(Math.round(HUNGER_GRIEF * hunger));
   points.starved = take(lot.starved ? STARVED_GRIEF : 0);
+  points.foreign = take(lot.foreign ?? 0);
   return { total: sum(points), points };
 }
 
@@ -90,7 +97,7 @@ export interface CityMood {
 }
 
 export function cityMood(souls: readonly Soul[], lot: Lot, t: number): CityMood {
-  const points: Points = { home: 0, full: 0, health: 0, food: 0, hunger: 0, starved: 0 };
+  const points: Points = { home: 0, full: 0, health: 0, food: 0, hunger: 0, starved: 0, foreign: 0 };
   const out: CityMood = { people: souls.length, total: 0, points, housed: 0, full: 0, whole: 0, hungry: 0, happy: 0, soso: 0, sad: 0 };
   if (!souls.length) return out;
   const keys = [...JOYS, ...GRIEFS];

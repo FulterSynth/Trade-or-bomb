@@ -1,5 +1,6 @@
-import { type Arms, armsOf, type Course, DEAD, type Fate, fight, type Fighter, GROUND_CHARS, OUT, rankAt, seenAt, strikeOf } from './battle';
+import { type Arms, armsOf, type Course, DEAD, type Fate, fight, type Fighter, FLEE_AT, GROUND_CHARS, OUT, rankAt, seenAt, strikeOf } from './battle';
 import { BOW } from './items';
+import { PROTEST } from './capture';
 import { wrapDx } from './territory';
 import { ZONE_CELLS } from './zones';
 
@@ -23,6 +24,13 @@ import { ZONE_CELLS } from './zones';
 // whoever runs it, and marks that done; the weapons of those who come back
 // are laid in the warehouses again. So a battle takes place with nobody
 // there too: its two sides find out as they come back.
+//
+// An army that broke into a town hall stays there: the city is its country's
+// (see capture.ts). Soldiers are moved between the cities of a country the
+// same way (MOVE), and stay till they are called home. All of them remain
+// people of the city they came from, eat of its food, and defend the one they
+// are in as its guests. Those who rise against their conqueror (RISING) are
+// an army that sets out in the very city it storms.
 
 /** Where a general is kept among the workers and soldiers wanted: the middle cell of the hall's square, where nothing is ever built. */
 export const GENERAL_POST = (ZONE_CELLS - 1) / 2;
@@ -50,8 +58,17 @@ export const BATTLE_SHOWN = 3 * 24 * 3600_000;
 export const GENERAL_RESTS = 10 * 60_000;
 export const STRONGER = 1.2;
 
+/** What an army is out for: a battle (nothing stored), to stay in another city of its own side, or an uprising. */
+export const ASSAULT = 0;
+export const MOVE = 1;
+export const RISING = 2;
+
+/** Which armies staying in a city defended it along with its own people, and how many of each: they are listed after them, in this order. */
+export type Guests = readonly { id: string; n: number }[];
+
 export interface Battle {
   id: string;
+  kind: typeof ASSAULT | typeof MOVE | typeof RISING;
   /** The attacker and their hall; the defender and the hall attacked. */
   uid: string;
   from: string;
@@ -64,10 +81,15 @@ export interface Battle {
   /** When it was called back, before it came to the hall. */
   back: number | null;
   /** Once it was there: who defended the hall, whether they came out, what stood there; how long it took, whether it was won, and what became of everyone (the army first). */
-  met: { defenders: Fighter[]; sally: boolean; ground: string; seconds: number; taken: boolean; fates: Fate[] } | null;
-  /** The attacking country has its dead and wounded counted; the defending one; the weapons are back. */
+  met: { defenders: Fighter[]; guests: Guests; sally: boolean; ground: string; seconds: number; taken: boolean; fates: Fate[] } | null;
+  /** The city was taken, and the army stays there. */
+  holds: boolean;
+  /** When an army that stayed in a city left it. */
+  left: number | null;
+  /** The attacking country has its dead and wounded counted; the defending one; those the armies staying there are of, by these; the weapons are back. */
   told: boolean;
   foeTold: boolean;
+  guestsTold: ReadonlySet<string>;
   home: boolean;
 }
 
@@ -97,6 +119,15 @@ export function decodeFates(text: unknown): Pick<Course, 'seconds' | 'taken' | '
   return { seconds: head[0] / 10, taken: head[1] === 1, fates: rest.map(([hp, hurtAt, outAt, x, y]) => ({ hp, hurtAt: hurtAt / 10, outAt: outAt / 10, x: x / 10, y: y / 10 })) };
 }
 
+export const encodeGuests = (guests: Guests): string => guests.map((g) => `${g.id}:${g.n}`).join(';');
+function decodeGuests(text: unknown): Guests {
+  if (typeof text !== 'string') return [];
+  return text.split(';').flatMap((part) => {
+    const [id, n] = part.split(':');
+    return id && Number.isInteger(Number(n)) ? [{ id, n: Number(n) }] : [];
+  });
+}
+
 /** A battle from the database, or null when it makes no sense. */
 export function readBattle(id: string, raw: unknown): Battle | null {
   const v = raw as Record<string, unknown> | null;
@@ -106,45 +137,106 @@ export function readBattle(id: string, raw: unknown): Battle | null {
   const defenders = decodeFighters(v.d);
   const course = decodeFates(v.e);
   const met =
-    defenders && course && typeof v.g === 'string' && v.g.length === GROUND_CHARS && course.fates.length === army.length + defenders.length ? { defenders, sally: v.p === ATTACK, ground: v.g, ...course } : null;
-  return { id, uid: v.u, from: v.f, foe: v.v, hall: v.h, at: v.s, way: v.m, army, back: isNum(v.c) ? v.c : null, met, told: v.ra === true, foeTold: v.rd === true, home: v.rb === true };
+    defenders && course && typeof v.g === 'string' && v.g.length === GROUND_CHARS && course.fates.length === army.length + defenders.length ? { defenders, guests: decodeGuests(v.o), sally: v.p === ATTACK, ground: v.g, ...course } : null;
+  const kind = v.k === MOVE ? MOVE : v.k === RISING ? RISING : ASSAULT;
+  return { id, kind, uid: v.u, from: v.f, foe: v.v, hall: v.h, at: v.s, way: v.m, army, back: isNum(v.c) ? v.c : null, met, holds: v.rc === true, left: isNum(v.z) ? v.z : null, told: v.ra === true, foeTold: v.rd === true, guestsTold: new Set(Object.keys((v.rg ?? {}) as object)), home: v.rb === true };
 }
 
 // When
 
 /** When the army is at the hall (server milliseconds); Infinity when it was called back. */
 export const arrives = (b: Battle): number => (b.back !== null ? Infinity : b.at + b.way);
-/** When it is home again, all of it (Infinity: not known yet). */
+/** When its battle is over; as it comes to the hall when there was none (Infinity: not known yet, or called back). */
+export const doneAt = (b: Battle): number => (b.met ? arrives(b) + b.met.seconds * 1000 : b.kind === MOVE ? arrives(b) : Infinity);
+/** From when an army stays in the city it went to: having taken it, or sent there to stay; null when it does not. */
+export function staysFrom(b: Battle): number | null {
+  if (b.back !== null || (b.met && !b.met.taken) || (b.kind === ASSAULT && !b.holds)) return null;
+  const from = doneAt(b);
+  return from < Infinity ? from : null;
+}
+/** Whether it stays there at `now`. */
+export function stays(b: Battle, now: number): boolean {
+  const from = staysFrom(b);
+  return from !== null && now >= from && (b.left === null || now < b.left);
+}
+/** The way home: those risen are there. */
+export const wayBack = (b: Battle): number => (b.kind === RISING ? 0 : b.way);
+/** When it is home again, all of it (Infinity: not known yet, or it stays). */
 export function homeAt(b: Battle): number {
   if (b.back !== null) return b.back + Math.max(0, b.back - b.at);
-  return b.met ? b.at + b.way * 2 + b.met.seconds * 1000 : Infinity;
+  const from = staysFrom(b);
+  if (from !== null) return b.left === null ? Infinity : Math.max(from, b.left) + wayBack(b);
+  return b.met ? doneAt(b) + wayBack(b) : Infinity;
 }
 /** How things stand with an army at `now`. */
-export type Phase = 'out' | 'waits' | 'fight' | 'back' | 'over';
+export type Phase = 'out' | 'waits' | 'fight' | 'stays' | 'back' | 'over';
 export function phaseOf(b: Battle, now: number): Phase {
   if (now >= homeAt(b)) return 'over';
   if (b.back !== null) return 'back';
   if (now < arrives(b)) return 'out';
-  if (!b.met) return 'waits';
-  return now < arrives(b) + b.met.seconds * 1000 ? 'fight' : 'back';
+  if (stays(b, now)) return 'stays';
+  if (!b.met) return b.kind === MOVE ? 'back' : 'waits';
+  return now < doneAt(b) ? 'fight' : 'back';
 }
 
 const fateOf = (b: Battle, k: number): Fate | null => b.met?.fates[k] ?? null;
 
+/** How many of the defenders are people of the city itself: they are listed first. */
+export const ownDefenders = (b: Battle): number => (b.met ? b.met.defenders.length - b.met.guests.reduce((n, g) => n + g.n, 0) : 0);
+
+/** The defenders of a battle who were of an army staying there, with what became of them. */
+export function guestsIn(m: Battle, id: string): { f: Fighter; fate: Fate }[] {
+  if (!m.met) return [];
+  let at = ownDefenders(m);
+  for (const g of m.met.guests) {
+    if (g.id === id) return m.met.defenders.slice(at, at + g.n).map((f, k) => ({ f, fate: m.met!.fates[m.army.length + at + k] }));
+    at += g.n;
+  }
+  return [];
+}
+
+/** The battles an army fought in the city it stayed in. */
+const foughtAsGuest = (battles: Iterable<Battle>, b: Battle): Battle[] => [...battles].filter((m) => m.hall === b.hall && !!m.met?.guests.some((g) => g.id === b.id));
+
+const gaveUp = (fate: Fate, m: Battle): boolean => fate.outAt < m.met!.seconds || fate.hp <= FLEE_AT;
+
+/** Who of an army is with it no more, by number, and when they are home again (Infinity: killed). */
+function lostOf(battles: Iterable<Battle>, b: Battle): Map<number, number> {
+  const lost = new Map<number, number>();
+  b.met?.fates.slice(0, b.army.length).forEach((fate, k) => {
+    if (!fate.hp) lost.set(b.army[k].id, Infinity);
+    else if (gaveUp(fate, b)) lost.set(b.army[k].id, arrives(b) + fate.outAt * 1000 + wayBack(b));
+  });
+  for (const m of foughtAsGuest(battles, b))
+    for (const { f, fate } of guestsIn(m, b.id)) {
+      if (!fate.hp) lost.set(f.id, Infinity);
+      else if (gaveUp(fate, m)) lost.set(f.id, arrives(m) + fate.outAt * 1000 + wayBack(b));
+    }
+  return lost;
+}
+
+/** Those of an army who are still with it: neither killed nor run home (as told by battles met by now, even one still going on). */
+export function membersOf(battles: Iterable<Battle>, b: Battle): Fighter[] {
+  const lost = lostOf(battles, b);
+  return b.army.filter((f) => !lost.has(f.id));
+}
+
+/** The armies staying in a city at `now`. */
+export const guestsAt = (battles: Iterable<Battle>, hall: string, now: number): Battle[] => [...battles].filter((b) => b.hall === hall && stays(b, now)).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+
 /** Those of a hall's country who are not about it at `now`, since they are off with an army or fight for the hall; where whoever defended it was last seen, null for the others. */
 export function outOf(battles: Iterable<Battle>, hall: string, now: number): Map<number, { x: number; y: number } | null> {
+  const all = [...battles];
   const out = new Map<number, { x: number; y: number } | null>();
-  for (const b of battles) {
-    if (b.from === hall) {
+  for (const b of all) {
+    if (b.from === hall && now >= b.at) {
       const back = homeAt(b);
-      b.army.forEach((f, k) => {
-        const fate = fateOf(b, k);
-        // The wounded are home before the rest; the dead never.
-        if (now < b.at || (fate && !fate.hp) || now < (fate ? Math.min(back, arrives(b) + fate.outAt * 1000 + b.way) : back)) out.set(f.id, null);
-      });
+      const lost = lostOf(all, b);
+      // The wounded are home before the rest; the dead never.
+      for (const f of b.army) if (now < Math.min(back, lost.get(f.id) ?? Infinity) || lost.get(f.id) === Infinity) out.set(f.id, null);
     }
     if (b.hall === hall && b.met && now >= arrives(b)) {
-      b.met.defenders.forEach((f, k) => {
+      b.met.defenders.slice(0, ownDefenders(b)).forEach((f, k) => {
         const fate = fateOf(b, b.army.length + k)!;
         if (!fate.hp || now < arrives(b) + fate.outAt * 1000) out.set(f.id, { x: fate.x, y: fate.y });
       });
@@ -157,16 +249,30 @@ export function outOf(battles: Iterable<Battle>, hall: string, now: number): Map
 export function tollOf(b: Battle, attackers: boolean): { id: number; hp: number; t: number }[] {
   if (!b.met) return [];
   const { fates, defenders } = b.met;
-  const who = attackers ? b.army : defenders;
+  const who = attackers ? b.army : defenders.slice(0, ownDefenders(b));
   const from = attackers ? 0 : b.army.length;
-  return who.flatMap((f, k) => {
-    const fate = fates[from + k];
-    return fate.hp < f.hp ? [{ id: f.id, hp: fate.hp, t: arrives(b) / 1000 + fate.hurtAt }] : [];
-  });
+  return tally(b, who.map((f, k) => ({ f, fate: fates[from + k] })));
 }
+const tally = (b: Battle, who: { f: Fighter; fate: Fate }[]) => who.flatMap(({ f, fate }) => (fate.hp < f.hp ? [{ id: f.id, hp: fate.hp, t: arrives(b) / 1000 + fate.hurtAt }] : []));
+/** The same of an army that stayed in the city attacked. */
+export const guestToll = (b: Battle, id: string) => tally(b, guestsIn(b, id));
 
 /** The weapons that come home with an army: those of the dead stay where they fell. */
-export const armsHome = (b: Battle): Arms => armsOf(b.army.filter((_, k) => !b.met || b.met.fates[k].hp > 0));
+export function armsHome(b: Battle, battles: Iterable<Battle> = []): Arms {
+  const lost = lostOf(battles, b);
+  return armsOf(b.army.filter((f) => lost.get(f.id) !== Infinity));
+}
+
+/** The uprising that holds or fights for a city's town hall, and when its people are free, unless they are put down (null: they do not have the hall yet, or no more). */
+export function protestOf(b: Battle | null | undefined, now: number): { from: number; due: number } | null {
+  if (!b || b.kind !== RISING || !stays(b, now)) return null;
+  const from = staysFrom(b)!;
+  return { from, due: from + PROTEST };
+}
+
+/** Whether an army sent to a city its people hold is on its way there by `due` or fights them: whether they are free waits for how that ends. */
+export const contested = (battles: Iterable<Battle>, rising: Battle, due: number, now: number): boolean =>
+  [...battles].some((m) => m.kind === MOVE && m.hall === rising.hall && m.back === null && arrives(m) > doneAt(rising) && arrives(m) <= due && (!m.met || m.met.taken || now < doneAt(m)));
 
 /** How many of each side were killed, and how many ran home wounded. */
 export function losses(b: Battle): { dead: [number, number]; hurt: [number, number] } {
@@ -224,12 +330,15 @@ export function courseOf(b: Battle, angle: number): Course | null {
 const LIE_MS = 30 * 60_000;
 const ease = (v: number) => Math.min(1, Math.max(0, v));
 
-/** Everyone of a battle to draw at `now`; `gap` how far the attackers' hall is from the one attacked (cells east and south). */
-export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: number): Figure[] {
+/** Where those who storm a hall come from (radians, see fight): their own country, or the south when they are of the city itself. */
+export const comesFrom = (b: Pick<Battle, 'kind'>, gap: { dx: number; dy: number }): number => (b.kind === RISING ? Math.PI / 2 : Math.atan2(gap.dy, gap.dx));
+
+/** Everyone of a battle to draw at `now`; `stay`: free places round the hall for those who stay there, from which of them on, and who left them; `gap` how far the attackers' hall is from the one attacked (cells east and south). */
+export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: number, stay: { posts: readonly (readonly [number, number])[]; from: number; gone: ReadonlySet<number> } | null = null): Figure[] {
   const out: Figure[] = [];
+  const angle = comesFrom(b, gap);
   const far = Math.hypot(gap.dx, gap.dy) || 1;
-  const [fx, fy] = [gap.dx / far, gap.dy / far];
-  const angle = Math.atan2(gap.dy, gap.dx);
+  const [fx, fy] = [Math.cos(angle), Math.sin(angle)];
   const lanes = Math.max(3, Math.ceil(Math.sqrt(b.army.length * 1.5)));
   const order = b.army.map((f, k) => ({ f, k })).sort((a, c) => Number(a.f.arm === BOW) - Number(c.f.arm === BOW) || a.k - c.k);
   const place = new Map(order.map(({ k }, at) => [k, rankAt(at, lanes, fx, fy)] as const));
@@ -237,6 +346,8 @@ export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: numbe
   const between = (k: number, s: number, end: [number, number] = place.get(k)!): [number, number] => {
     const f = b.army[k];
     const [x, y] = place.get(k)!;
+    // Those who rise come together from wherever they were.
+    if (b.kind === RISING) return [f.x + (x - f.x) * s, f.y + (y - f.y) * s];
     // In ranks all the way: only at its two ends does each go to and from their own place.
     const home: [number, number] = [gap.dx + f.x, gap.dy + f.y];
     const start: [number, number] = [x + fx * Math.max(0, far - 24), y + fy * Math.max(0, far - 24)];
@@ -255,6 +366,29 @@ export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: numbe
     const turned = ease((b.back - b.at) / b.way);
     const s = turned * (1 - ease((now - b.back) / Math.max(1, b.back - b.at)));
     if (now < homeAt(b)) b.army.forEach((f, k) => add(true, f, between(k, s), f.hp));
+    return out;
+  }
+  const since = staysFrom(b);
+  if (since !== null && now >= since) {
+    // They stand round the town hall, till they go home.
+    const { posts, from, gone } = stay ?? { posts: [], from: 0, gone: new Set<number>() };
+    const back = b.left === null ? 0 : ease((now - b.left) / Math.max(1, wayBack(b)));
+    if (back >= 1) return out;
+    let at = from;
+    b.army.forEach((f, k) => {
+      if (gone.has(f.id) || (b.met && b.met.fates[k].hp <= 0)) return;
+      const post = posts.length ? posts[at++ % posts.length] : ([0.5 + 3 * Math.cos(k), 0.5 + 3 * Math.sin(k)] as const);
+      const came = ease((now - since) / 6000);
+      const [x0, y0] = b.met ? [b.met.fates[k].x, b.met.fates[k].y] : place.get(k)!;
+      const hp = b.met?.fates[k].hp ?? f.hp;
+      if (back > 0) add(true, f, between(k, 1 - back, [post[0], post[1]]), hp);
+      else {
+        // Rioters do not stand still.
+        const t = now / 1000;
+        const [rx, ry] = b.kind === RISING ? [0.3 * Math.sin(1.7 * t + k * 2.1), 0.3 * Math.sin(2.3 * t + k * 1.3)] : [0, 0];
+        add(true, f, [x0 + (post[0] - x0) * came + rx, y0 + (post[1] - y0) * came + ry], hp, { walks: came < 1 || b.kind === RISING });
+      }
+    });
     return out;
   }
   if (now < due || !b.met) {
@@ -281,6 +415,7 @@ export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: numbe
       return;
     }
     if (!attacker) return;
+    if (b.kind === RISING) return;
     const s = 1 - ease((now - due - fate.outAt * 1000) / b.way);
     if (s > 0) add(true, f, between(k, s, [fate.x, fate.y]), fate.hp);
   });
@@ -289,15 +424,41 @@ export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: numbe
 
 // What the log says
 
-/** Before and after the other player's name; `mine`: the player attacked. */
+/** Before and after the other player's name; `mine`: the player attacked. Of soldiers moved and of an uprising in a city of theirs, the city's name stands there instead (see namesCity). */
 export function battleText(b: Battle, mine: boolean, now: number, clock: (t: number) => string): [string, string] | null {
   const phase = phaseOf(b, now);
+  if (b.kind !== ASSAULT) return homeText(b, mine, now, clock);
   if (b.back !== null) return mine ? ['Ви відкликали військо, що йшло на місто гравця ', ''] : ['', ' відкликав військо, що йшло на ваше місто'];
   if (phase === 'out') return mine ? ['Ваше військо йде на місто гравця ', `. Буде там ${clock(arrives(b))}`] : ['Військо гравця ', ` йде на ваше місто: ${b.army.length}. Буде тут ${clock(arrives(b))}`];
   if (phase === 'waits' || phase === 'fight') return mine ? ['Йде бій за ратушу гравця ', ''] : ['Йде бій за вашу ратушу з військом гравця ', ''];
+  const sum = `. ${lossText(b, mine)}`;
+  if (mine) return b.holds ? ['Перемога! Ваше військо взяло місто гравця ', sum] : b.met!.taken ? ['Перемога! Ваше військо пробилося в ратушу гравця ', sum] : ['Ваше військо не змогло взяти ратушу гравця ', sum];
+  return b.holds ? ['Ваше місто захопив ', sum] : b.met!.taken ? ['Військо гравця ', ` пробилося у вашу ратушу${sum}`] : ['Ваше військо відстояло ратушу від гравця ', sum];
+}
+
+function lossText(b: Battle, mine: boolean): string {
   const { dead, hurt } = losses(b);
   const lost = (side: 0 | 1) => (dead[side] || hurt[side] ? `загинуло ${dead[side]}, поранено ${hurt[side]}` : 'без втрат');
-  const sum = `. У вас: ${lost(mine ? 0 : 1)}. У ворога: ${lost(mine ? 1 : 0)}`;
-  if (mine) return b.met!.taken ? ['Перемога! Ваше військо пробилося в ратушу гравця ', sum] : ['Ваше військо не змогло взяти ратушу гравця ', sum];
-  return b.met!.taken ? ['Військо гравця ', ` пробилося у вашу ратушу${sum}`] : ['Ваше військо відстояло ратушу від гравця ', sum];
+  return `У вас: ${lost(mine ? 0 : 1)}. У ворога: ${lost(mine ? 1 : 0)}`;
+}
+
+/** Whether what is told of a battle names the city it is for instead of the other player. */
+export const namesCity = (b: Battle, mine: boolean): boolean => b.kind === MOVE || (b.kind === RISING && !mine);
+
+/** The same of an army sent to another city of its own side, and of an uprising (`mine`: the player's people rose). */
+function homeText(b: Battle, mine: boolean, now: number, clock: (t: number) => string): [string, string] | null {
+  const phase = phaseOf(b, now);
+  if (b.kind === MOVE) {
+    if (b.back !== null) return ['Військо, що йшло в ', ', повертається'];
+    if (phase === 'out') return ['Ваше військо йде в ', `. Буде там ${clock(arrives(b))}`];
+    if (!b.met) return ['Ваше військо прийшло в ', ''];
+    if (phase === 'fight') return ['Ваше військо б\'ється з повстанцями: ', ''];
+    return b.met.taken ? ['Повстання придушено: ', `. ${lossText(b, true)}`] : ['Ваше військо не здолало повстанців: ', `. ${lossText(b, true)}`];
+  }
+  if (phase === 'out') return mine ? ['Ваш народ повстав проти гравця ', ` і збирається біля ратуші: ${b.army.length}`] : ['Повстання: ', `. Проти вас збираються ${b.army.length}`];
+  if (phase === 'waits' || phase === 'fight') return mine ? ['Повстанці б\'ються за ратушу з військом гравця ', ''] : ['Повстанці б\'ються за ратушу: ', ''];
+  const held = b.left === null ? Infinity : b.left - doneAt(b);
+  if (phase === 'stays') return mine ? ['Ратуша у ваших повстанців. Воля від гравця ', ` ${clock(doneAt(b) + PROTEST)}, якщо їх не придушать`] : ['Ратуша в руках повстанців: ', `. Місто буде вільне ${clock(doneAt(b) + PROTEST)}, якщо не послати військо`];
+  if (b.met!.taken && held >= PROTEST) return mine ? ['Воля! Ваше місто вільне від гравця ', `. ${lossText(b, true)}`] : ['Повстання перемогло, місто вільне: ', `. ${lossText(b, false)}`];
+  return mine ? ['Ваше повстання придушив ', `. ${lossText(b, true)}`] : ['Повстання придушено: ', `. ${lossText(b, false)}`];
 }

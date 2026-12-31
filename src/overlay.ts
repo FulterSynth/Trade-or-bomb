@@ -15,6 +15,16 @@ export interface Marker {
   mine: boolean;
 }
 
+/** Those who rose against whoever took their city (see capture.ts): each with their country's colours (cells), and the circle of protest over each town hall they hold, `share` of it full. */
+export interface Riot {
+  rebels: readonly { x: number; y: number; color: string; inner: string }[];
+  circles: readonly { col: number; row: number; share: number; color: string; time: string }[];
+}
+/** From this many CSS pixels a cell on, the flag and the fist over each of them show. */
+const FISTS_FROM = 8;
+/** A raised fist in a square of 24. */
+const FIST = 'M7 11V6.5a1.6 1.6 0 0 1 3.2 0V5.6a1.6 1.6 0 0 1 3.2 0v.9a1.6 1.6 0 0 1 3.2 0V12c0 2.4-1.2 3.6-2.2 4.4V21H8.6v-4.2C6.6 15.6 6 14 6 12.5c0-1 .5-1.5 1-1.5z';
+
 // Below this many CSS pixels of territory radius a country shows as a dot;
 // above it, as its name over the town hall.
 const DOT_UNTIL = 14;
@@ -35,8 +45,82 @@ export class Overlay {
     this.ctx = ctx;
   }
 
-  draw(camera: Camera, markers: Marker[]): void {
+  private drawRiot(camera: Camera, riot: Riot): void {
     const { ctx } = this;
+    const scale = this.canvas.width / camera.width;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    const { zoom } = camera;
+    const fist = new Path2D(FIST);
+    if (zoom >= FISTS_FROM) {
+      // Their own flag, and beside it the fist, raised over their head.
+      const size = Math.max(7, Math.min(20, 0.5 * zoom));
+      for (const p of riot.rebels) {
+        const at = camera.worldToScreen(p.x, p.y, 0.5);
+        if (at.x < -size || at.y < -size || at.x > camera.width + size || at.y > camera.height + 2 * size) continue;
+        const [x, y] = [at.x, at.y - 0.45 * zoom];
+        ctx.fillStyle = p.color;
+        ctx.fillRect(x - size * 0.95, y - size * 0.95, size * 0.9, size * 0.32);
+        ctx.fillStyle = p.inner;
+        ctx.fillRect(x - size * 0.95, y - size * 0.63, size * 0.9, size * 0.32);
+        ctx.fillStyle = '#5b4a3a';
+        ctx.fillRect(x - size * 0.1, y - size, Math.max(1, size * 0.1), size);
+        ctx.save();
+        ctx.translate(x, y - size * 1.15);
+        ctx.scale(size / 20, size / 20);
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#5b2a1c';
+        ctx.stroke(fist);
+        ctx.fillStyle = '#f0b48a';
+        ctx.fill(fist);
+        ctx.restore();
+      }
+    }
+    for (const c of riot.circles) {
+      const at = camera.worldToScreen(c.col + 0.5, c.row + 0.5, 1.2);
+      const r = Math.max(13, Math.min(46, 1.25 * zoom));
+      if (at.x < -r || at.y < -r || at.x > camera.width + r || at.y > camera.height + r) continue;
+      ctx.beginPath();
+      ctx.arc(at.x, at.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.fill();
+      const w = 0.24 * r;
+      ctx.lineWidth = w;
+      ctx.strokeStyle = 'rgba(24, 50, 74, 0.18)';
+      ctx.beginPath();
+      ctx.arc(at.x, at.y, r - w / 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#d62f32';
+      ctx.beginPath();
+      ctx.arc(at.x, at.y, r - w / 2, -Math.PI / 2, -Math.PI / 2 + c.share * Math.PI * 2);
+      ctx.stroke();
+      ctx.save();
+      const k = (1.15 * r) / 24;
+      ctx.translate(at.x - 12 * k, at.y - 12.7 * k);
+      ctx.scale(k, k);
+      ctx.fillStyle = '#d62f32';
+      ctx.fill(fist);
+      ctx.restore();
+      if (zoom < 5) continue;
+      ctx.font = '800 14px Nunito, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#ffffff';
+      ctx.strokeText(c.time, at.x, at.y + r + 4);
+      ctx.fillStyle = '#a3201f';
+      ctx.fillText(c.time, at.x, at.y + r + 4);
+    }
+  }
+
+  draw(camera: Camera, markers: Marker[], riot?: Riot): void {
+    const { ctx } = this;
+    if (riot) {
+      ctx.save();
+      this.drawRiot(camera, riot);
+      ctx.restore();
+    }
     if (!markers.length) return;
     // CSS pixels, whatever resolution the map is drawn at.
     const scale = this.canvas.width / camera.width;

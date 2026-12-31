@@ -177,6 +177,18 @@ function solidOf(text: string): Uint8Array {
 }
 
 const FAR = 1e6;
+
+/** Free places close round a town hall, for those who stay there: all about it, whichever of them come first. */
+export function postsRound(ground: string): (readonly [number, number])[] {
+  const solid = solidOf(ground);
+  const ring: number[] = [];
+  for (let i = 0; i < CELLS; i++) {
+    const far = Math.max(Math.abs((i % W) - R), Math.abs(Math.floor(i / W) - R));
+    if (!solid[i] && far >= HALL_HALF + 2 && far <= HALL_HALF + 4) ring.push(i);
+  }
+  const mix = (i: number) => (Math.imul(i, 0x9e3779b1) >>> 0) % 1009;
+  return ring.sort((a, b) => mix(a) - mix(b) || a - b).map(middleOf);
+}
 /** Steps to a neighbour: across, then aslant (only past two open cells). */
 const AROUND = [
   [1, 0, 1],
