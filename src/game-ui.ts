@@ -54,7 +54,7 @@ import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, G
 import { runOfflineAsync } from './offline-runner';
 import { paintAnimal } from './animal-art';
 import { animalNames, type AnimalOrder, animalsText, BUTCHER, CAMEL, carryOf, eats, farmOfPen, headOf, HORSE, HUNT, isAbout, isFed, isMeatAnimal, landOf, LLAMA, llamaLook, LURE, PAIR, partOfPen, PASTURES_MOST, penHealth, penKey, PER_CELL, type PenPlan, REINDEER, roomOn, SPECIES, storedSpot } from './animals';
-import { amountOf, amountOn, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
+import { amountOf, amountOn, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, isWood, MEAT, BREAD, POTATO, type Items, kindsOn, FISH, FIR_LOG, FIR_SAPLING, FLOUR, GRAIN, ITEM_ACC, ITEM_OF, ITEM_TITLES, itemsText, itemsTextAcc, KNOWN_ITEMS, LOG, OAK_SAPLING, PALM_LOG, PALM_SAPLING, ANY_STONE, SANDSTONE, SEED, STACK, STONE, STORE_STACK, STRAW, WHEAT, WOOD, WORKSHOP_OUTPUT, WORKSHOP_RECIPES, totalOf } from './items';
 import { type Gone, goneRound, ownCount, type Taker, takesNear, withGone } from './gone';
 import { GROW_TREE, logOf, treeOfWood } from './grove';
 import { GIFT_AGAIN, starving } from './stall';
@@ -2239,8 +2239,8 @@ export class GameUi {
       if (d.ordered) {
         if (works[what]) out.push(`Замовив ${works[what]}`);
         else if (what === SURVEY) out.push('Замовив геологічну розвідку');
-        else if (what === MARKET) out.push(`Виставив на торгівлю: ${itemsText(at, n)}`);
-        else if (what === GIVEN) out.push(`Подарував голодним: ${itemsText(at, n)}`);
+        else if (what === MARKET) out.push(`Виставив на торгівлю: ${itemsTextAcc(at, n)}`);
+        else if (what === GIVEN) out.push(`Подарував голодним: ${itemsTextAcc(at, n)}`);
         else if (what === COMMANDER_NAMED) out.push(inside('призначив командира'));
         else if (what === BOSS_NAMED) out.push(inside('призначив начальника'));
         else if (what === BUNKS) out.push(inside(`замовив ${count('койку', 'койки', 'койок')}`));
@@ -2426,9 +2426,9 @@ export class GameUi {
         const back = town.takeIn(d.store, d.gk, step.back);
         const paid = town.takeIn(d.store, d.wk, step.pay);
         if (step.take && hall.uid === me && buyer) {
-          this.toast(`«${game.countryOf(buyer)?.name ?? ''}» купує у вас: ${itemsText(d.gk, step.take)} за ${itemsText(d.wk, step.a * d.wn)}.`, false, 6000);
+          this.toast(`«${game.countryOf(buyer)?.name ?? ''}» купує у вас: ${itemsTextAcc(d.gk, step.take)} за ${itemsTextAcc(d.wk, step.a * d.wn)}.`, false, 6000);
         }
-        if (isGift(d) && d.a === null && step.a && hall.uid === me && buyer) this.toast(`«${game.countryOf(buyer)?.name ?? ''}» дарує вам: ${itemsText(d.wk, step.a)}.`, false, 6000);
+        if (isGift(d) && d.a === null && step.a && hall.uid === me && buyer) this.toast(`«${game.countryOf(buyer)?.name ?? ''}» дарує вам: ${itemsTextAcc(d.wk, step.a)}.`, false, 6000);
         this.dealBusy = true;
         game
           .settleDeal(hall, d, step, paid, step.take || back || paid ? town.itemsNow() : null)
@@ -2469,7 +2469,7 @@ export class GameUi {
       game.give(hall, store, gift.kind, gift.n).then(
         () => {
           town.gave(gift.kind, gift.n);
-          this.toast(`Керівник дарує «${game.countryOf(hall)?.name ?? ''}» ${itemsText(gift.kind, gift.n)}: там голодують.`, false, 6000);
+          this.toast(`Керівник дарує «${game.countryOf(hall)?.name ?? ''}» ${itemsTextAcc(gift.kind, gift.n)}: там голодують.`, false, 6000);
         },
         (error) => console.error(error),
       );
@@ -5898,7 +5898,7 @@ export class GameUi {
     return (
       `<div class="buy-form">${line('Скільки разів', 'n', n, most)}${line('Скільки людей', 'people', people, peopleMost)}` +
       `<div class="buy-beasts" role="radiogroup" aria-label="Тварина">${beasts.join('')}</div>` +
-      `<small class="trade-note${short ? ' short' : ''}">Віддасте ${itemsText(o.wk, n * o.wn)}, отримаєте ${itemsText(o.gk, n * o.gn)}. У вас ${spare}. Ходок на людину: ${Math.ceil(tripsFor(o, n, carryOf(beast)) / people)}.</small>` +
+      `<small class="trade-note${short ? ' short' : ''}">Віддасте ${itemsTextAcc(o.wk, n * o.wn)}, отримаєте ${itemsTextAcc(o.gk, n * o.gn)}. У вас ${spare}. Ходок на людину: ${Math.ceil(tripsFor(o, n, carryOf(beast)) / people)}.</small>` +
       `${this.sim.peek(me.key)?.carriers ? '' : '<div class="trade-empty">Купують транспортувальники, а їх у вас немає: дайте людям роботу «Транспортування» в ратуші.</div>'}` +
       `<div class="place-actions"><button type="button" class="button primary place-action" data-act="buy">Купити</button>${show}</div></div>`
     );
@@ -6145,7 +6145,7 @@ export class GameUi {
       const { kind } = gift;
       const n = Math.min(gift.n, this.sparing(me)(kind));
       gift.kind = 0;
-      if (n > 0) this.game.give(hall, this.giftStore(me, hall, gift.store), kind, n).then(() => this.toast(`Даруємо: ${itemsText(kind, n)}.\nТранспортувальники віднесуть.`, false, 5000), failed);
+      if (n > 0) this.game.give(hall, this.giftStore(me, hall, gift.store), kind, n).then(() => this.toast(`Даруємо: ${itemsTextAcc(kind, n)}.\nТранспортувальники віднесуть.`, false, 5000), failed);
     }
     this.showGift();
   }
