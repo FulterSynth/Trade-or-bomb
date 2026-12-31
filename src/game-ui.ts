@@ -22,7 +22,7 @@ import { type Loot, lootFor } from './salvage';
 import type { Battle } from './war';
 import { WarRoom } from './war-ui';
 import { type Alarm, bedsIn, bunked, commanded, drivesOff, type Force, garrisons, hiredBeside, mostSoldiers, soldiersText, withArmy } from './army';
-import { BAKERY as BUILT_BAKERY, BARRACKS as BUILT_BARRACKS, BEDS, BOSS_NAMED, BOUND, BUNKS, COMMANDER as COMMANDER_NAMED, GIVEN, MARKET, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, MINE as BUILT_MINE, MOVED, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, SMELTER as BUILT_SMELTER, SMITHY as BUILT_SMITHY, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, SURVEY, TO_BUILD, TO_CARRY, TO_GATHER, UNBOUND } from './deeds';
+import { BAKERY as BUILT_BAKERY, BARRACKS as BUILT_BARRACKS, BEDS, BOSS_NAMED, BOUND, BOUND_IN, BUNKS, COMMANDER as COMMANDER_NAMED, GIVEN, MARKET, CUT, type Deed, deedsOf, FARM as BUILT_FARM, FEEDERS, HOME as BUILT_HOME, MILL as BUILT_MILL, MINE as BUILT_MINE, MOVED, OVEN as BUILT_OVEN, PASTURES, PICK, PORT as BUILT_PORT, QUARRY, ROADS, SAW_ZONE, SAWMILL as BUILT_SAWMILL, SMELTER as BUILT_SMELTER, SMITHY as BUILT_SMITHY, STEWARD_DID, STONES, STORE as BUILT_STORE, STOREY, SURVEY, TO_BUILD, TO_CARRY, TO_GATHER, UNBOUND, UNBOUND_IN } from './deeds';
 import { giftText, type Lack, LACKS, lackText, type LackTimes, lackTimes, LOG_SHOWN_MS, readLackTimes, storiesOf, storyText } from './events';
 import { ARMY, BAKE_BREAD, type Job, UNBUILD_CELL, UNBUILD_ROAD, UNEMPLOYED } from './work';
 import {
@@ -2426,6 +2426,8 @@ export class GameUi {
         else if (what === BUNKS) out.push(inside(`замовив ${count('койку', 'койки', 'койок')}`));
         else if (what === BOUND) out.push(inside("прив'язав до складу"));
         else if (what === UNBOUND) out.push(inside("відв'язав від складу"));
+        else if (what === BOUND_IN) out.push(inside("прив'язав до складу, звідки брати сировину"));
+        else if (what === UNBOUND_IN) out.push(inside('дозволив брати сировину звідусіль'));
         else if (what > STOREY) out.push(`Замовив у домівці ${what - STOREY}-й поверх`);
         else if (what === BUILT_HOME) out.push(`Поставив житлову зону на ${count('домівку', 'домівки', 'домівок')}`);
         else if (what === MOVED) out.push(`Почав переносити на рівне місце: ${n} ${wordFor(n, 'будівлю', 'будівлі', 'будівель')}`);
@@ -4569,8 +4571,8 @@ export class GameUi {
   /** Tells the player what the bosses or the steward just had marked for the builders (see orders.ts). */
   private orderedNote(hall: Hall, all: readonly Order[]): void {
     if (!this.game.holds(hall)) return;
-    const city = cityDone(all.flatMap((o) => (o.kind === 'city' && o.what !== 'gather' ? [[o.what, o.what === 'home' || o.what === 'road' ? o.edits.length : 1] as [CityOrder['what'], number]] : [])));
-    // What is gathered shows on the map, and changes all the time.
+    const city = cityDone(all.flatMap((o) => (o.kind === 'city' && o.what !== 'gather' && o.what !== 'bind' ? [[o.what, o.what === 'home' || o.what === 'road' ? o.edits.length : 1] as [CityOrder['what'], number]] : [])));
+    // What is gathered shows on the map, and changes all the time, and so do ties: the log tells of those.
     if (city.length) this.toast(`Керівник міста: ${city.join(', ')}.`, false, 5000);
     const orders = all.filter((o) => o.kind !== 'city');
     const town = this.sim.peek(hall.key);

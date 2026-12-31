@@ -3,7 +3,7 @@ import type { CityOrder } from './mayor';
 import type { Order } from './orders';
 import { isStone, isWood, SEED } from './items';
 import { floorsIn, ovensIn } from './ovens';
-import { outBindsOf } from './stores';
+import { inputBindsOf, outBindsOf, ownsInputSlots } from './stores';
 import { storeysOf } from './storeys';
 import { BUILDING, TRANSPORT, WORKERS } from './work';
 import { type Building, type FieldTies, farmOf, FEEDER, FEEDER_PLAN, FIELD, isField, type Layout, PASTURE, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -89,6 +89,12 @@ export const BOSS_NAMED = 32;
 /** A smithy, and a smelter in it. */
 export const SMITHY = 33;
 export const SMELTER = 34;
+/** A mill or a bakery the steward tied to where it fetches from, and one untied again. */
+export const BOUND_IN = 35;
+export const UNBOUND_IN = 36;
+/** A working building the player untied after the steward had tied it (for what it makes, and for what it works on): it stays so while this steward leads. */
+export const LOOSE = 37;
+export const LOOSE_IN = 38;
 const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL, mine: MINE, barracks: BARRACKS, smithy: SMITHY };
 
 /** Seconds between two entries on where people were sent. */
@@ -311,7 +317,9 @@ export class DeedBook {
     if (changed) for (const { who, built } of deedsOf(this.texts)) if (who === STEWARD_DID && built && built.what <= SAWMILL && built.at >= 0) this.own.set(`${built.what}/${built.at}`, true);
     for (const [key, seen] of this.own) {
       const [what, i] = key.split('/').map(Number);
-      const there = what === STORE || what === MARKET ? s.zones[i] === WAREHOUSE : what === BOUND ? outBindsOf(i, s.binds).length > 0 : what === BOSS_NAMED ? s.layout.buildings[s.layout.at[i]]?.anchor === i : stateOf(what === COMMANDER ? BARRACKS : what, i, s) !== 'gone';
+      const b = s.layout.buildings[s.layout.at[i]];
+      const stands = b?.anchor === i;
+      const there = what === STORE || what === MARKET ? s.zones[i] === WAREHOUSE : what === BOUND ? outBindsOf(i, s.binds).length > 0 : what === BOUND_IN ? stands && inputBindsOf(i, s.binds, ownsInputSlots(b)).length > 0 : what === BOSS_NAMED || what === LOOSE || what === LOOSE_IN ? stands : stateOf(what === COMMANDER ? BARRACKS : what, i, s) !== 'gone';
       const lost = `own/${key}`;
       if (there) {
         if (!seen) this.own.set(key, true);
@@ -323,6 +331,8 @@ export class DeedBook {
       if (!seen && t - since < LOST_AFTER) continue;
       this.lost.delete(lost);
       this.own.delete(key);
+      // A tie that was there and that the steward did not take off.
+      if (seen && stands && (what === BOUND || what === BOUND_IN)) this.own.set(`${what === BOUND ? LOOSE : LOOSE_IN}/${i}`, true);
       changed = true;
     }
     if (changed) this.keepOwn();
@@ -422,12 +432,14 @@ export class DeedBook {
       this.own.set(`${BOSS_NAMED}/${o.boss}`, false);
       this.keepOwn();
     }
-    if (o.bind) this.add({ t, who: STEWARD_DID, ordered: { what: o.bind[1] ? BOUND : UNBOUND, n: 1, at: o.bind[0] } });
+    if (o.bind) this.add({ t, who: STEWARD_DID, ordered: { what: o.bind[1].length ? BOUND : UNBOUND, n: 1, at: o.bind[0] } });
+    if (o.input) this.add({ t, who: STEWARD_DID, ordered: { what: o.input[1].length ? BOUND_IN : UNBOUND_IN, n: 1, at: o.input[0] } });
     const home = o.what === 'home' || (o.what === 'move' && o.edits[0]?.to === RESIDENTIAL);
-    const what = home ? HOME : o.what === 'store' ? STORE : o.what === 'bind' ? BOUND : WORKS[o.what];
-    if (!what || (!o.bind && !o.edits.length)) return;
-    const key = `${what}/${o.bind ? o.bind[0] : o.edits[0].index}`;
-    if (o.bind && !o.bind[1]) this.own.delete(key);
+    const what = home ? HOME : o.what === 'store' ? STORE : o.input ? BOUND_IN : o.bind ? BOUND : WORKS[o.what];
+    const tie = o.bind ?? o.input;
+    if (!what || (!tie && !o.edits.length)) return;
+    const key = `${what}/${tie ? tie[0] : o.edits[0].index}`;
+    if (tie && !tie[1].length) this.own.delete(key);
     else this.own.set(key, false);
     this.keepOwn();
   }
@@ -464,6 +476,11 @@ export class DeedBook {
 
   /** Writes down who was sent where since the last time, once `every` seconds have gone by since; `now` null: nobody leads. */
   post(now: Posted | null, t: number, every = PEOPLE_EVERY): void {
+    // The next steward starts afresh.
+    if (!now?.steward && this.posted?.steward) {
+      for (const key of [...this.own.keys()]) if (key.startsWith(`${LOOSE}/`) || key.startsWith(`${LOOSE_IN}/`)) this.own.delete(key);
+      this.keepOwn();
+    }
     if (!now) {
       if (!this.posted) return;
       this.posted = null;

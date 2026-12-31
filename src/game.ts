@@ -1751,7 +1751,11 @@ export class Game {
       const plan = this.plansOf(hall)?.plans.get(o.boss);
       if (!plan?.boss) await set(ref(db, `plans/${hall.home}/${hall.key}/s/a${o.boss}`), encodePlanOf(withBoss(plan)));
     }
-    if (o.bind && this.bindReady && layoutOf(grid).buildings.some((b) => b.anchor === o.bind![0])) await this.setOutBinds(hall, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
+    const tied = o.bind ?? o.input;
+    if (tied && this.bindReady && layoutOf(grid).buildings.some((b) => b.anchor === tied[0])) {
+      if (o.bind) await this.setOutBinds(hall, ...o.bind);
+      if (o.input) await this.setInputBinds(hall, o.input[0], o.input[1].map((id) => ({ kind: 'store', id })));
+    }
   }
 
   /** The material of what the steward planned. */

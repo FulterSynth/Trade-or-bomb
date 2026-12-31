@@ -123,7 +123,7 @@ import { materialOfItem } from './looks';
 import { bigHomesFirst, isDoomed, keyOfSite, planSites, siteChanges, type SitePlan, woodOfLogs } from './sites';
 import { doorCells, Stock, SITE_GROUND, STORE_GROUND, type StoreNeed } from './stock';
 import { CLEARING, standing, wildLeft } from './trees';
-import { type Quotas, setOutBindsInMap } from './stores';
+import { type Quotas, ownsInputSlots, setInputBindsInMap, setOutBindsInMap } from './stores';
 import { crewOpen, goodsFor, type Offer, owed, owing, type TownDeal } from './trade';
 import { waitsForThings, type Chores, choresOf, crewOf, type Hired, type Idle, FAMINE, marketOf, type Resting, type Shop, type Task as ShopTask } from './market';
 import { digNext, DRAINED, FLOODED, kindsUnder, PUMP_SECONDS, SURVEY_SECONDS, type Surveys, wetShare } from './underground';
@@ -1877,6 +1877,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     stored: stores.reduce((n, s) => n + stock.count(s), 0),
     held: (i) => stock.count(i),
     binds,
+    inStore: (id, kind) => stock.inStore(id, kind),
+    quotas: (id) => !!stock.quotas.get(id)?.size,
     owns: (what, i) => deeds?.owns(what, i) ?? false,
     looks,
     can: away.city!.can,
@@ -1914,7 +1916,11 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
     if (o.store) for (const { index } of o.edits) storeIds[index] = o.store;
     if (o.what === 'move') for (const { index, to } of o.edits) if (!to) storeIds[index] = 0;
-    if (o.bind) setOutBindsInMap(binds, o.bind[0], o.bind[1] ? [o.bind[1]] : []);
+    if (o.bind) setOutBindsInMap(binds, ...o.bind);
+    if (o.input) {
+      const [anchor, from] = o.input;
+      setInputBindsInMap(binds, anchor, from.map((id) => ({ kind: 'store', id })), ownsInputSlots(buildingsByAnchor.get(anchor)!));
+    }
     if (o.trade) {
       offers.set(...o.trade);
       stock.trade = new Map(stock.trade).set(o.trade[0], goodsFor(o.trade[1]));
