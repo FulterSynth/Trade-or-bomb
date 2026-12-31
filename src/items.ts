@@ -204,6 +204,27 @@ export function totalOf(items: Items, kind = 0): number {
   return n;
 }
 
+/** The things without so many of some kinds (by kind); null when there are not as many. */
+export function without(items: Items, wanted: { [kind: number]: number }): Items | null {
+  const out = items.slice();
+  for (const [key, n] of Object.entries(wanted)) {
+    const kind = Number(key);
+    let left = n;
+    for (let i = 0; i < ZONE_CELLS && left > 0; i++) {
+      const cell = i * STACK;
+      const kept: number[] = [];
+      for (let k = 0; k < STACK; k++) {
+        const v = out[cell + k];
+        if (v === kind && left > 0) left--;
+        else if (v) kept.push(v);
+      }
+      for (let k = 0; k < STACK; k++) out[cell + k] = kept[k] ?? 0;
+    }
+    if (left > 0) return null;
+  }
+  return out;
+}
+
 /** Names for the place windows. */
 export const ITEM_NAMES: Record<number, { one: string; few: string; many: string }> = {
   [LOG]: { one: 'дубова колода', few: 'дубові колоди', many: 'дубових колод' },

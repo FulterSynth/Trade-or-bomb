@@ -4582,6 +4582,18 @@ export class Town {
     }
   }
 
+  /** Weapons of those killed fall by the town hall (never into a warehouse): people carry them away. */
+  dropArms(arms: Arms): void {
+    const [x, y] = this.ground.door.out;
+    for (const [kind, n] of Object.entries(arms)) {
+      for (let k = 0; k < n; k++) {
+        const to = this.stock.dropNear(x, y, Number(kind), this.blockFn, (i) => this.stock.ground[i] !== STORE_GROUND);
+        if (to < 0 || !this.stock.put(to, Number(kind))) break;
+        this.moved(to);
+      }
+    }
+  }
+
   /** How many soldiers all the commanders took on. */
   get recruited(): number {
     return [...this.recruits.values()].reduce((n, k) => n + k, 0);

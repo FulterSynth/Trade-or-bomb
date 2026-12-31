@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { type Fighter, fight, groundText } from '../src/battle';
 import { copyFolk, decodeMeals, encodeMeals, type Folk, healthAt, hurt, killed } from '../src/folk';
-import { BOW, SPEAR, SWORD } from '../src/items';
-import { armsHome, arrives, ATTACK, battleText, decodeFates, decodeFighters, DEFEND, encodeFates, encodeFighters, figuresOf, GENERAL_POST, homeAt, losses, MARCH_LEAST, MARCH_MOST, marchTime, mightOf, outOf, phaseOf, readBattle, stanceOf, tollOf } from '../src/war';
+import { BOW, noItems, setThings, SPEAR, SWORD, totalOf, without } from '../src/items';
+import { AID, allyText, armsHome, arrives, ATTACK, battleText, decodeFates, decodeFighters, DEFEND, encodeFates, encodeFighters, figuresOf, GENERAL_POST, guestsAt, homeAt, lootOf, losses, MARCH_LEAST, MARCH_MOST, marchTime, mightOf, outOf, phaseOf, readBattle, stanceOf, tollOf } from '../src/war';
 
 const T0 = 1_800_000_000_000;
 const men = (n: number, arm: number, first = 0): Fighter[] => Array.from({ length: n }, (_, k) => ({ id: first + k, hp: 100, arm, x: 0.5 + k, y: 3.5, leads: k === 0 }));
@@ -104,5 +104,40 @@ describe('the toll of a battle', () => {
       if (!hp) expect(killed(fed, wound)).toBe(true);
       else expect(Math.abs(healthAt(fed, wound, at) - hp)).toBeLessThan(2);
     }
+  });
+});
+
+describe('soldiers sent to an ally', () => {
+  const aid = readBattle('g', { ...sent, u: 'c', f: 'C', k: AID, a: encodeFighters(men(3, SWORD, 40)) })!;
+  it('stay there till they are called home', () => {
+    expect(phaseOf(aid, T0 + 30_000)).toBe('out');
+    expect(phaseOf(aid, T0 + 3600_000)).toBe('stays');
+    expect(homeAt(aid)).toBe(Infinity);
+    expect(guestsAt([aid], 'B', T0 + 61_000)).toEqual([aid]);
+    expect(phaseOf({ ...aid, left: T0 + 100_000 }, T0 + 161_000)).toBe('over');
+  });
+
+  it('fall for the ally, and what the dead held is left by the hall', () => {
+    const guests = aid.army;
+    const all = [...foes, ...guests];
+    const c = fight(army, all, open, 0, false, 'b');
+    const b = readBattle('x', { ...met, d: encodeFighters(all), e: encodeFates(c), o: 'g:3' })!;
+    const dead = c.fates.map((f) => f.hp <= 0);
+    const count = (arms: { [k: number]: number }) => Object.values(arms).reduce((n, v) => n + v, 0);
+    expect(count(lootOf(b))).toBe(dead.slice(0, army.length).filter(Boolean).length + dead.slice(army.length + foes.length).filter(Boolean).length);
+    expect(count(armsHome(aid, [aid, b]))).toBe(3 - dead.slice(army.length + foes.length).filter(Boolean).length);
+    expect(tollOf(b, false).every(({ id }) => id < 40)).toBe(true);
+    expect(allyText(b, 'Х', T0 + 1, () => 'о 12:00')!.join('Y')).toContain('йде військо гравця Х: 8');
+  });
+});
+
+describe('weapons in the warehouses', () => {
+  it('are taken out, all of them or none', () => {
+    const items = noItems();
+    setThings(items, 5, SWORD, 3);
+    setThings(items, 9, SWORD, 2);
+    expect(totalOf(without(items, { [SWORD]: 4 })!, SWORD)).toBe(1);
+    expect(without(items, { [SWORD]: 6 })).toBeNull();
+    expect(totalOf(items, SWORD)).toBe(5);
   });
 });

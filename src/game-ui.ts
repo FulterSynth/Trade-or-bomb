@@ -1238,7 +1238,12 @@ export class GameUi {
     paintThingIcons();
     this.war = new WarRoom({
       game,
-      town: (key) => this.sim.peek(key),
+      // One of another country out of view stands still: the database knows better.
+      town: (key) => {
+        const town = this.sim.peek(key);
+        const hall = town && game.halls.get(key);
+        return hall && (game.holds(hall) || town.steppedAt > game.now() - 10_000) ? town : null;
+      },
       code: (col, row) => land.byte(col, row) % CODES,
       adults: (hall) => this.peopleOf(hall).adults,
       jobs: (hall) => this.jobsOf(hall),
@@ -2307,15 +2312,16 @@ export class GameUi {
       hall: this.game.halls.has(it.battle.hall) ? it.battle.hall : '',
       time: new Date(it.t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
       ...(it.back ? { recall: it.battle } : {}),
+      ...(it.help ? { help: it.help } : {}),
       on: it.now,
     }));
-    const lines: { day: string; bad: boolean; icon: { icon: string; color: string }; text: [string, string]; name: string; hall: string; time: string; acts?: { move: Move; uid: string }[]; recall?: Battle }[] = [
+    const lines: { day: string; bad: boolean; icon: { icon: string; color: string }; text: [string, string]; name: string; hall: string; time: string; acts?: { move: Move; uid: string }[]; recall?: Battle; help?: Hall }[] = [
       ...fought.filter((it) => it.on),
       ...offered,
       ...lacking,
       ...[...happened, ...given, ...dealt, ...fought.filter((it) => !it.on)].sort((a, b) => b.t - a.t),
     ];
-    const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.name, l.hall, l.time, l.acts, !!l.recall]));
+    const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.name, l.hall, l.time, l.acts, !!l.recall, !!l.help]));
     if (this.logList.dataset.key === key) return;
     this.logList.dataset.key = key;
     const note = (className: string, text: string): HTMLElement => {
@@ -2329,7 +2335,7 @@ export class GameUi {
       return;
     }
     this.logList.replaceChildren(
-      ...lines.flatMap(({ day, bad, icon, text, name, hall, time, acts, recall }, k) => {
+      ...lines.flatMap(({ day, bad, icon, text, name, hall, time, acts, recall, help }, k) => {
         const line = document.createElement('li');
         line.className = `log-line${bad ? ' bad' : ''}`;
         line.style.setProperty('--job', icon.color);
@@ -2367,6 +2373,20 @@ export class GameUi {
           button.className = 'button secondary place-action';
           button.textContent = 'Відкликати';
           button.addEventListener('click', () => this.war.recall(recall));
+          row.append(button);
+          line.append(row);
+        }
+        if (help) {
+          const row = document.createElement('span');
+          row.className = 'log-acts';
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'button primary place-action';
+          button.textContent = 'Послати на захист';
+          button.addEventListener('click', () => {
+            this.closeModal(this.logModal);
+            this.war.openAid(help);
+          });
           row.append(button);
           line.append(row);
         }
@@ -9000,6 +9020,10 @@ export class GameUi {
       rows.push(`<div class="place-row"><div class="place-text"><strong>Зроблено й добуто</strong><div class="away-grid">${prod.join('')}</div></div></div>`);
     }
 
+    const [me, from] = [this.game.user?.uid, this.game.now() - report.seconds * 1000];
+    if ([...this.game.countries.keys()].some((uid) => fighting(this.game.relationWith(uid), this.game.now())) || [...this.game.battles.values()].some((b) => b.foe === me && b.at > from)) {
+      rows.push('<div class="place-row"><div class="place-text"><strong>Війна</strong><span>Чи були напади, видно в журналі.</span></div></div>');
+    }
     if (!rows.length) {
       rows.push('<div class="place-row"><div class="place-text"><strong>Усе спокійно</strong><span>У місті не було незавершених завдань, тож люди просто жили своїм життям.</span></div></div>');
     }
