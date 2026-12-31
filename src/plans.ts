@@ -111,6 +111,14 @@ export function madeByAll(t: Tally, day: number, kind: number, week: boolean): n
   return n;
 }
 
+/** Everything the working buildings of a city made on day `day`: how many things of each kind. */
+export function madeOn(t: Tally, day: number): Map<number, number> {
+  const out = new Map<number, number>();
+  if (day !== t.day) return out;
+  for (const kinds of t.made.values()) for (const [kind, [n]] of kinds) if (n) out.set(kind, (out.get(kind) ?? 0) + n);
+  return out;
+}
+
 /**
  * What a thing is made from, step by step back to what grows or is caught:
  * bread of flour, that of grain (`threshed`: only where sheaves are threshed),

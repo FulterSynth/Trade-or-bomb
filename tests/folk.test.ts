@@ -9,6 +9,7 @@ import {
   founders,
   foundersSince,
   GROW_UP,
+  growthOver,
   LIE,
   LIFE,
   lifeOf,
@@ -536,5 +537,28 @@ describe('while nobody watches', () => {
     );
     expect(after.folk).toBeNull();
     expect(after.changed.folk).toBe(false);
+  });
+});
+
+describe('growth of a city (growthOver)', () => {
+  const day = 4 * 3600;
+  const people = (n: number, age: number): Folk => ({ first: 0, born: Array.from({ length: n }, () => NOW - age) });
+
+  it('counts the children to be born while there are homes and room, and leaves the record alone', () => {
+    const f = people(4, GROW_UP + 3600);
+    // Two couples: a child an hour, the first one due at once.
+    const g = growthOver(f, hall.key, NOW, NOW + day, 4, 50, 0);
+    expect(g.born).toBeGreaterThanOrEqual(4);
+    expect(g).toMatchObject({ aged: 0, starved: 0 });
+    expect(f.born.length).toBe(4);
+    expect(growthOver(f, hall.key, NOW, NOW + day, 4, 4, 0).born).toBe(0);
+  });
+
+  it('tells those who die of old age from those who starve', () => {
+    const old: Folk = { first: 0, born: [NOW - lifeOf(hall.key, 0) + 3600, NOW - GROW_UP] };
+    expect(growthOver(old, hall.key, NOW, NOW + day, 0, 0, 0)).toEqual({ born: 0, aged: 1, starved: 0 });
+    const hungry = (): Folk => ({ first: 0, born: [NOW - GROW_UP, NOW - GROW_UP], fed: [NOW - 3600, NOW - 3600] });
+    expect(growthOver(hungry(), hall.key, NOW, NOW + day, 0, 0, 0)).toEqual({ born: 0, aged: 0, starved: 2 });
+    expect(growthOver(hungry(), hall.key, NOW, NOW + day, 0, 0, 9)).toEqual({ born: 0, aged: 0, starved: 0 });
   });
 });

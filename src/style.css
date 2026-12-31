@@ -1946,11 +1946,27 @@ body.has-banner .hint {
 }
 
 /* A narrow phone: smaller counters, to stay in one row. */
+@media (max-width: 430px) {
+  .counters {
+    column-gap: 2px;
+  }
+
+  .pop {
+    gap: 4px;
+    padding: 5px 4px;
+    font-size: 14px;
+  }
+
+  .pop .grows {
+    font-size: 11.5px;
+  }
+}
+
 @media (max-width: 375px) {
   .pop {
     gap: 3px;
-    padding: 5px 3px;
-    font-size: 13px;
+    padding: 5px 2px;
+    font-size: 12.5px;
   }
 
   .pop svg {
@@ -2802,9 +2818,16 @@ button.place-row.fold-row:focus-visible {
   justify-content: center;
 }
 
-/* The town hall's people, and to the right who runs it. */
-.hall-people {
-  grid-template-columns: auto 1fr auto;
+/* Who runs the city and its army. */
+.hall-people .slots-boss {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  grid-column: 1 / -1;
+}
+
+.hall-general > .slots-boss {
+  width: 100%;
 }
 
 .hall-people .slots-boss strong {
@@ -3959,16 +3982,7 @@ button.plan-period:focus-visible {
   font-weight: 800;
 }
 
-/* The town hall: a few numbers of its people, and how they live, for those who ask. */
-.hall-facts {
-  grid-column: 1 / -1;
-  margin-top: 6px;
-}
-
-.hall-facts:empty {
-  display: none;
-}
-
+/* The town hall: how its people live, for those who ask. */
 .hall-fact {
   padding: 5px 12px;
 }
@@ -4593,30 +4607,142 @@ button.plan-period:focus-visible {
   color: inherit;
 }
 
-/* The player's cities, under the counters: which one is run now. */
-.cities {
+/* How the people of the country, or of a city, change in a day of the game. */
+.grows {
+  color: #2e8a3a;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.grows.fewer {
+  color: var(--ui-error);
+}
+
+/* The player's cities to pick from: a name over its main figures. */
+.post.town-row {
+  width: 100%;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.town-name {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-width: min(420px, 100%);
-  pointer-events: auto;
-}
-
-.cities[hidden] {
-  display: none;
-}
-
-.cities .city-chip {
-  display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-height: 34px;
-  background: var(--ui-bg);
-  box-shadow: var(--ui-shadow, 0 2px 8px rgb(24 50 74 / 18%));
+  gap: 8px;
+  font-weight: 800;
+  font-size: 16px;
 }
 
-.cities .city-chip[aria-pressed='true'] {
-  background: #2f6fd0;
+.town-name small {
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.town-row .store-goods {
+  gap: 6px;
+}
+
+.town-figure {
+  padding-right: 10px;
+}
+
+:is(.town-figure, .figure) .job-icon {
+  width: 24px;
+  height: 24px;
+  box-shadow: none;
+}
+
+:is(.town-figure, .figure) .job-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* The figures of a city in its town hall's window: a tile each, a tap opens what makes it up. */
+.figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.figure {
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--ui-chip);
+  color: var(--ui-text);
+  font: 700 13px/1.2 'Nunito', system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.figure:hover {
+  filter: brightness(0.97);
+}
+
+.figure:focus-visible {
+  outline: 3px solid var(--map-sea);
+  outline-offset: 2px;
+}
+
+.figure[aria-expanded='true'] {
+  box-shadow: inset 0 0 0 2.5px var(--job);
+}
+
+.figure-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--ui-muted);
+  font-weight: 800;
+}
+
+.figure strong {
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.figure > small {
+  color: var(--ui-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.figure > small.good {
+  color: #2e8a3a;
+}
+
+.figure > small.bad {
+  color: var(--ui-error);
+}
+
+.figure-more:not([hidden]) {
+  display: grid;
+  gap: 8px;
+}
+
+.figure-more :is(h4, p) {
+  margin: 4px 0 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.figure-more h4 {
+  font-weight: 800;
+}
+
+.figure-more .mood-causes {
+  margin: 0;
 }
 
 .city-dot {
@@ -4705,6 +4831,7 @@ button.plan-period:focus-visible {
 
 /* The general, in the town hall window. */
 .hall-general {
+  grid-column: 1 / -1;
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
@@ -4996,5 +5123,40 @@ button.plan-period:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .guide-topic {
     transition: none;
+  }
+}
+
+/* On a phone the tiles and the cities' figures are tighter, each in one row. */
+@media (max-width: 480px) {
+  .figure {
+    padding: 8px;
+  }
+
+  .figure-name {
+    gap: 4px;
+  }
+
+  :is(.town-figure, .figure) .job-icon {
+    width: 20px;
+    height: 20px;
+  }
+
+  .town-row .store-goods {
+    gap: 4px;
+  }
+
+  .town-figure {
+    gap: 4px;
+    padding-right: 7px;
+  }
+
+  .town-figure b {
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 350px) {
+  .figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
