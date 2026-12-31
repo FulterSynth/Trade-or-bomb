@@ -7,7 +7,7 @@ import { armsHome, arrives, battleText, contested, DEFEND, doneAt, encodeFates, 
 
 const T0 = 1_800_000_000_000;
 const HOUR = 3600_000;
-const men = (n: number, arm: number, first = 0): Fighter[] => Array.from({ length: n }, (_, k) => ({ id: first + k, hp: 100, arm, x: 0.5 + k, y: 3.5, general: false }));
+const men = (n: number, arm: number, first = 0): Fighter[] => Array.from({ length: n }, (_, k) => ({ id: first + k, hp: 100, arm, x: 0.5 + k, y: 3.5, leads: false }));
 const open = groundText(null);
 const army = men(8, SWORD);
 const taken = (over = {}) => ({ by: 'a', w: 'a', k: SATELLITE, at: T0, b: 'x', ...over });

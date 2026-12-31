@@ -5,7 +5,7 @@ import { BOW, SPEAR, SWORD } from '../src/items';
 import { armsHome, arrives, ATTACK, battleText, decodeFates, decodeFighters, DEFEND, encodeFates, encodeFighters, figuresOf, GENERAL_POST, homeAt, losses, MARCH_LEAST, MARCH_MOST, marchTime, mightOf, outOf, phaseOf, readBattle, stanceOf, tollOf } from '../src/war';
 
 const T0 = 1_800_000_000_000;
-const men = (n: number, arm: number, first = 0): Fighter[] => Array.from({ length: n }, (_, k) => ({ id: first + k, hp: 100, arm, x: 0.5 + k, y: 3.5, general: k === 0 }));
+const men = (n: number, arm: number, first = 0): Fighter[] => Array.from({ length: n }, (_, k) => ({ id: first + k, hp: 100, arm, x: 0.5 + k, y: 3.5, leads: k === 0 }));
 const open = groundText(null);
 const army = [...men(6, SWORD), ...men(2, BOW, 10)];
 const foes = men(4, SPEAR, 20);

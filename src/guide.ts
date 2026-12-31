@@ -295,7 +295,7 @@ const assault = scene(8, (p) => {
   p.land();
   p.hall(4.8, 1, false, RED, PINK);
   p.people([
-    { x: 1.6, y: 1.8, job: GENERAL, load: SWORD },
+    { x: 1.6, y: 1.8, job: COMMANDER, load: SWORD },
     { x: 2.6, y: 1.4, job: ARMY, load: SWORD },
     { x: 2.6, y: 2.5, job: ARMY, load: SPEAR },
     { x: 1.2, y: 2.9, job: ARMY, load: BOW },
@@ -1007,7 +1007,7 @@ export const TOPICS: readonly Topic[] = [
           p.hall(0.4, 0.4);
           p.people([{ x: 4, y: 1.4, job: GENERAL }, { x: 4.9, y: 1, job: ARMY, load: SWORD }, { x: 4.9, y: 1.8, job: ARMY, load: BOW }]);
         }),
-        text: 'Найміть у ратуші генерала. «Захист» тримає військо біля ратуші, «Агресія» під час війни сама веде його на слабших.',
+        text: 'Найміть у ратуші генерала. «Захист» тримає військо вдома, «Агресія» сама посилає його на слабших. Веде військо командир.',
         press: [say('Ратуша'), say('Генерал')],
       },
       {

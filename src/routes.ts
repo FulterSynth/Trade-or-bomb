@@ -94,7 +94,7 @@ export const COST_LAND = 6;
 /** Among trees: a little harder going than open land, so people keep to the open when it is no longer. */
 export const COST_WOOD = 7;
 /** Fields: people go round them rather than over the crops, when it is not far. */
-const COST_FIELD = 8;
+export const COST_FIELD = 8;
 export const COST_SLOPE = 9;
 export const COST_FENCED = 30;
 /** Past the border, off the road: a little harder going than at home, so people keep to their own country when it is no longer. */

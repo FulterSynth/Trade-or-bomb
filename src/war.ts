@@ -1,5 +1,9 @@
-import { type Arms, armsOf, type Course, DEAD, type Fate, fight, type Fighter, FLEE_AT, GROUND_CHARS, OUT, rankAt, seenAt, strikeOf } from './battle';
+import { type Arms, armsOf, type Course, DEAD, type Fate, FIELD_FROM, fight, type Fighter, FLEE_AT, GROUND_CHARS, OUT, rankAt, seenAt, strikeOf } from './battle';
+import type { Point } from './buildings';
 import { BOW } from './items';
+import { Column, type Land, wayBetween } from './march';
+import { along, curve, lengthOf } from './routes';
+import { hash } from './trees';
 import { PROTEST } from './capture';
 import { wrapDx } from './territory';
 import { ZONE_CELLS } from './zones';
@@ -8,10 +12,12 @@ import { ZONE_CELLS } from './zones';
 // relations.ts), and the general.
 //
 // The general (генерал) lives by the town hall: a soldier posted there, kept
-// in staff/ by the hall's middle cell with what they are to do first: DEFEND
-// or ATTACK. Defending, the army keeps by its town hall and strikes whoever
-// comes for it. Attacking, it goes out to meet them, and the general leads it
-// against a city of the enemy by themselves whenever it is the stronger one.
+// in staff/ by the hall's middle cell with what the army is to do first:
+// DEFEND or ATTACK. Defending, it keeps by its town hall and strikes whoever
+// comes for it. Attacking, it goes out to meet them, and the general sends it
+// against a city of the enemy whenever it is the stronger one. The general
+// gives the orders and the weapons and stays at home: the commanders of the
+// barracks lead the army (see army.ts).
 // The player sends the army too, with a general or without. Whom to be at war
 // with only the player says.
 //
@@ -42,12 +48,22 @@ export const stanceOf = (staff: ReadonlyMap<number, number> | null | undefined):
   return v === DEFEND || v === ATTACK ? v : null;
 };
 
-/** How fast an army goes (cells a second), and the shortest and the longest it is on its way, wherever to (milliseconds). */
+/** How fast an army goes, somewhat brisker than people about their work (cells a second), and the shortest and the longest it is on its way, wherever to (milliseconds). */
 const MARCH = 1.5;
-export const MARCH_LEAST = 60_000;
+/** What it takes them to come together before they set out (cells of the way). */
+const SET_OUT = 10;
+export const MARCH_LEAST = 20_000;
 export const MARCH_MOST = 10 * 60_000;
-export const marchTime = (from: { col: number; row: number }, to: { col: number; row: number }): number =>
-  Math.round(Math.max(MARCH_LEAST, Math.min(MARCH_MOST, (Math.hypot(wrapDx(to.col - from.col), to.row - from.row) / MARCH) * 1000)));
+/** `long`: how long the way is with everything it goes round (see roadOf); left out, about as long as it is straight. */
+export const marchTime = (from: { col: number; row: number }, to: { col: number; row: number }, long = Math.hypot(wrapDx(to.col - from.col), to.row - from.row) - FIELD_FROM): number =>
+  Math.round(Math.max(MARCH_LEAST, Math.min(MARCH_MOST, ((long + SET_OUT) / MARCH) * 1000)));
+/** The road of an army of `lanes` abreast to the field before a hall from its own, `gap` as for figuresOf. */
+export function roadOf(land: Land | null, gap: { dx: number; dy: number }, lanes = 1): Column {
+  const angle = Math.atan2(gap.dy, gap.dx);
+  const [fx, fy] = [Math.cos(angle), Math.sin(angle)];
+  const spot = (x: number, y: number): Point => land?.free(x, y) ?? [x, y];
+  return new Column(land, spot(gap.dx + 0.5 - 3.5 * fx, gap.dy + 0.5 - 3.5 * fy), spot(0.5 + FIELD_FROM * fx, 0.5 + FIELD_FROM * fy), ((lanes - 1) / 2) * 0.75);
+}
 /** Whoever has fewer hit points is not sent anywhere, nor waits for the enemy. */
 export const FIT = 40;
 /** The most fighters of either side. */
@@ -96,7 +112,7 @@ export interface Battle {
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** Fighters in the database's form: number, hit points, weapon, x and y (tenths of a cell) and 1 for the general. */
-export const encodeFighters = (who: readonly Fighter[]): string => who.map((f) => [f.id, Math.round(f.hp), f.arm, Math.round(f.x * 10), Math.round(f.y * 10), f.general ? 1 : 0].join(',')).join(';');
+export const encodeFighters = (who: readonly Fighter[]): string => who.map((f) => [f.id, Math.round(f.hp), f.arm, Math.round(f.x * 10), Math.round(f.y * 10), f.leads ? 1 : 0].join(',')).join(';');
 export function decodeFighters(text: unknown): Fighter[] | null {
   if (typeof text !== 'string') return null;
   const out: Fighter[] = [];
@@ -104,7 +120,7 @@ export function decodeFighters(text: unknown): Fighter[] | null {
     if (!part) continue;
     const v = part.split(',').map(Number);
     if (v.length !== 6 || !v.every(Number.isInteger)) return null;
-    out.push({ id: v[0], hp: v[1], arm: v[2], x: v[3] / 10, y: v[4] / 10, general: v[5] === 1 });
+    out.push({ id: v[0], hp: v[1], arm: v[2], x: v[3] / 10, y: v[4] / 10, leads: v[5] === 1 });
   }
   return out;
 }
@@ -333,34 +349,92 @@ const ease = (v: number) => Math.min(1, Math.max(0, v));
 /** Where those who storm a hall come from (radians, see fight): their own country, or the south when they are of the city itself. */
 export const comesFrom = (b: Pick<Battle, 'kind'>, gap: { dx: number; dy: number }): number => (b.kind === RISING ? Math.PI / 2 : Math.atan2(gap.dy, gap.dx));
 
-/** Everyone of a battle to draw at `now`; `stay`: free places round the hall for those who stay there, from which of them on, and who left them; `gap` how far the attackers' hall is from the one attacked (cells east and south). */
-export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: number, stay: { posts: readonly (readonly [number, number])[]; from: number; gone: ReadonlySet<number> } | null = null): Figure[] {
+/** The ways of an army over the land as it was when they were found: its road, and each one's own to it, from it, and about the hall. */
+interface Ways {
+  land: Land | null;
+  column: Column | null;
+  /** Where each stands as the battle begins. */
+  place: Map<number, Point>;
+  legs: Map<string, { line: Point[]; long: number }>;
+}
+const ways = new Map<string, Ways>();
+/** How fast those by the hall go to their posts (cells a second). */
+const POST_PACE = 1.5;
+/** How long those who stay in a city are about one place there before they stroll on to another (milliseconds), and how fast (cells a second). */
+const STROLL_EVERY = 28_000;
+const STROLL_PACE = 0.9;
+/** How many places further in the list each next one is: no two go to the same. */
+const STROLL_ON = 5;
+/** Where somebody is, and whether they are walking. */
+type Spot = readonly [x: number, y: number, walks: boolean];
+
+/** Everyone of a battle to draw at `now`; `land`: what stands about, which they go round; `stay`: free places round the hall for those who stay there, from which of them on, and who left them; `gap` how far the attackers' hall is from the one attacked (cells east and south). */
+export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: number, stay: { posts: readonly (readonly [number, number])[]; from: number; gone: ReadonlySet<number> } | null = null, land: Land | null = null): Figure[] {
   const out: Figure[] = [];
   const angle = comesFrom(b, gap);
-  const far = Math.hypot(gap.dx, gap.dy) || 1;
   const [fx, fy] = [Math.cos(angle), Math.sin(angle)];
   const lanes = Math.max(3, Math.ceil(Math.sqrt(b.army.length * 1.5)));
-  const order = b.army.map((f, k) => ({ f, k })).sort((a, c) => Number(a.f.arm === BOW) - Number(c.f.arm === BOW) || a.k - c.k);
-  const place = new Map(order.map(({ k }, at) => [k, rankAt(at, lanes, fx, fy)] as const));
-  /** Between home (0) and the field by the hall (1). */
-  const between = (k: number, s: number, end: [number, number] = place.get(k)!): [number, number] => {
-    const f = b.army[k];
-    const [x, y] = place.get(k)!;
-    // Those who rise come together from wherever they were.
-    if (b.kind === RISING) return [f.x + (x - f.x) * s, f.y + (y - f.y) * s];
-    // In ranks all the way: only at its two ends does each go to and from their own place.
-    const home: [number, number] = [gap.dx + f.x, gap.dy + f.y];
-    const start: [number, number] = [x + fx * Math.max(0, far - 24), y + fy * Math.max(0, far - 24)];
-    const near = Math.min(0.5, 8 / Math.max(8, far));
-    if (s < near) {
-      const u = s / near;
-      return [home[0] + (start[0] + (x - start[0]) * near - home[0]) * u, home[1] + (start[1] + (y - start[1]) * near - home[1]) * u];
+  const order = b.army.map((f, k) => ({ f, k })).sort((a, c) => Number(c.f.leads) - Number(a.f.leads) || Number(a.f.arm === BOW) - Number(c.f.arm === BOW) || a.k - c.k);
+  const slot = new Map(order.map(({ k }, at) => [k, at] as const));
+  let way = ways.get(b.id);
+  if (!way || way.land !== land) {
+    if (ways.size > 40) ways.clear();
+    const place = new Map(order.map(({ k }, at): [number, Point] => {
+      const [x, y] = rankAt(at, lanes, fx, fy);
+      return [k, land?.free(x, y) ?? [x, y]];
+    }));
+    ways.set(b.id, (way = { land, column: null, place, legs: new Map() }));
+  }
+  const { legs, place } = way;
+  const leg = (name: string, from: Point, to: Point) => {
+    const id = [...from, ...to].map((v) => Math.round(v * 20)).join() + name;
+    let it = legs.get(id);
+    if (!it) {
+      if (legs.size > 3000) legs.clear();
+      const line = curve(wayBetween(land, from, to), 0.6);
+      legs.set(id, (it = { line, long: lengthOf(line) }));
     }
-    const [mx, my] = [start[0] + (x - start[0]) * s, start[1] + (y - start[1]) * s];
-    const u = ease((s - (1 - near)) / near);
-    return [mx + (end[0] - x) * u, my + (end[1] - y) * u];
+    return it;
   };
-  const add = (attacker: boolean, fighter: Fighter, [x, y]: readonly [number, number], hp: number, more: Partial<Figure> = {}) => out.push({ attacker, fighter, x, y, hp, dead: false, alpha: 1, walks: true, strikes: false, ...more });
+  /** Where somebody is on the way from one place to another, `s` of it (0 to 1) behind them. */
+  const going = (name: string, from: Point, to: Point, s: number): Point => {
+    const { line, long } = leg(name, from, to);
+    const p = along(line, long * s);
+    return [p.x, p.y];
+  };
+  /** Between home (0) and the field by the hall (1), and whether they are walking then. */
+  const between = (k: number, s: number, end: Point = place.get(k)!): Spot => {
+    const f = b.army[k];
+    // Those who rise come together from wherever they were.
+    if (b.kind === RISING) {
+      const { long } = leg('rise', [f.x, f.y], place.get(k)!);
+      const gone = ease((s * b.way * MARCH) / 1000 / Math.max(0.1, long));
+      return [...going('rise', [f.x, f.y], place.get(k)!, gone), gone < 1];
+    }
+    // Everyone goes on their own, each at a place of theirs in the crowd that shifts a little as they go, the commanders ahead.
+    const column = (way.column ??= roadOf(land, gap, lanes));
+    const at = slot.get(k)!;
+    const own = (n: number) => hash(f.id, n, 0x3a7c) / 2 ** 32;
+    const { long } = column;
+    const deep = (Math.floor(at / lanes) + (at % lanes) / lanes + 0.7 * own(1)) * 0.85;
+    const aside = ((lanes - 1) / 2 - (at % lanes)) * 0.8 + 0.6 * (own(2) - 0.5);
+    const on = (u: number): Point => column.at(u - deep + 0.7 * Math.sin(u * 0.13 + 7 * own(3)), aside + 0.45 * Math.sin(u * (0.19 + 0.1 * own(4)) + 7 * own(5)));
+    const joined = Math.min(8 + b.army.length / 4, long * 0.4);
+    const parted = long - Math.min(6, long * 0.2);
+    // First from where they were to the others: whoever is near sets out later.
+    const u = s * (long + SET_OUT) - SET_OUT;
+    const done = (far: number, room: number, gone: number) => (far >= room ? gone / room : gone / Math.max(0.1, far));
+    if (u < joined) {
+      const [from, to]: [Point, Point] = [[gap.dx + f.x, gap.dy + f.y], on(joined)];
+      const far = leg('home', from, to).long;
+      const left = done(far, joined + SET_OUT, joined - u);
+      return [...going('home', from, to, 1 - ease(left)), left < 1];
+    }
+    if (u <= parted) return [...on(u), true];
+    const gone = done(leg('field', on(parted), end).long, long - parted, u - parted);
+    return [...going('field', on(parted), end, ease(gone)), gone < 1];
+  };
+  const add = (attacker: boolean, fighter: Fighter, [x, y, walks = true]: readonly [number, number, boolean?], hp: number, more: Partial<Figure> = {}) => out.push({ attacker, fighter, x, y, hp, dead: false, alpha: 1, walks, strikes: false, ...more });
   const due = arrives(b);
   if (b.back !== null) {
     const turned = ease((b.back - b.at) / b.way);
@@ -377,16 +451,30 @@ export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: numbe
     let at = from;
     b.army.forEach((f, k) => {
       if (gone.has(f.id) || (b.met && b.met.fates[k].hp <= 0)) return;
-      const post = posts.length ? posts[at++ % posts.length] : ([0.5 + 3 * Math.cos(k), 0.5 + 3 * Math.sin(k)] as const);
-      const came = ease((now - since) / 6000);
-      const [x0, y0] = b.met ? [b.met.fates[k].x, b.met.fates[k].y] : place.get(k)!;
+      const base = at++;
+      const post = (n: number): Point => (posts.length ? [...posts[(base + n * STROLL_ON) % posts.length]] : [0.5 + 3 * Math.cos(k), 0.5 + 3 * Math.sin(k)]);
+      const from: Point = b.met ? [b.met.fates[k].x, b.met.fates[k].y] : place.get(k)!;
       const hp = b.met?.fates[k].hp ?? f.hp;
-      if (back > 0) add(true, f, between(k, 1 - back, [post[0], post[1]]), hp);
-      else {
+      const paced = (name: string, a: Point, to: Point, ms: number, pace: number): Spot => {
+        const gone = ease(((ms / 1000) * pace) / Math.max(0.1, leg(name, a, to).long));
+        return [...going(name, a, to, gone), gone < 1];
+      };
+      /** To a place by the hall, and now and then on to another. */
+      const about = (t: number): Spot => {
+        const n = b.kind === RISING || !posts.length ? 0 : Math.floor((t - since) / STROLL_EVERY - 1 - hash(f.id, 6, 0x3a7c) / 2 ** 32);
+        if (n < 1) return paced('post', from, post(0), t - since, POST_PACE);
+        const began = since + (n + 1 + hash(f.id, 6, 0x3a7c) / 2 ** 32) * STROLL_EVERY;
+        return paced('stroll', post(n - 1), post(n), t - began, STROLL_PACE);
+      };
+      if (back > 0) {
+        const [x, y] = about(b.left!);
+        add(true, f, between(k, 1 - back, [x, y]), hp);
+      } else {
+        const [x, y, walks] = about(now);
         // Rioters do not stand still.
         const t = now / 1000;
         const [rx, ry] = b.kind === RISING ? [0.3 * Math.sin(1.7 * t + k * 2.1), 0.3 * Math.sin(2.3 * t + k * 1.3)] : [0, 0];
-        add(true, f, [x0 + (post[0] - x0) * came + rx, y0 + (post[1] - y0) * came + ry], hp, { walks: came < 1 || b.kind === RISING });
+        add(true, f, [x + rx, y + ry, walks || b.kind === RISING], hp);
       }
     });
     return out;
@@ -394,7 +482,7 @@ export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: numbe
   if (now < due || !b.met) {
     const s = ease((now - b.at) / b.way);
     // An army nobody has met yet waits where it is.
-    if (now >= b.at) b.army.forEach((f, k) => add(true, f, between(k, s), f.hp, { walks: s < 1 }));
+    if (now >= b.at) b.army.forEach((f, k) => add(true, f, between(k, s), f.hp));
     return out;
   }
   const t = (now - due) / 1000;

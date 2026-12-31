@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { armed, armsOf, DEAD, type Fighter, fight, FLEE_AT, FLEEING, groundText, handOut, seenAt, STANDING } from '../src/battle';
 import { BOW, SPEAR, SWORD } from '../src/items';
 
-const men = (n: number, arm = 0, at?: [number, number]): Fighter[] => Array.from({ length: n }, (_, id) => ({ id, hp: 100, arm, x: at?.[0] ?? 0.5 + (id % 5), y: at?.[1] ?? 4.5 + Math.floor(id / 5), general: false }));
+const men = (n: number, arm = 0, at?: [number, number]): Fighter[] => Array.from({ length: n }, (_, id) => ({ id, hp: 100, arm, x: at?.[0] ?? 0.5 + (id % 5), y: at?.[1] ?? 4.5 + Math.floor(id / 5), leads: false }));
 const open = groundText(null);
 
 describe('a battle for the town hall', () => {
@@ -85,7 +85,7 @@ describe('weapons handed out', () => {
     expect(handOut(3, {})).toEqual({ [SWORD]: 0, [SPEAR]: 0, [BOW]: 0 });
   });
   it('gives each at most one, the general the best', () => {
-    const who = armed([{ hp: 50, general: true }, { hp: 100, general: false }, { hp: 80, general: false }], { [SWORD]: 1, [BOW]: 1 });
+    const who = armed([{ hp: 50, leads: true }, { hp: 100, leads: false }, { hp: 80, leads: false }], { [SWORD]: 1, [BOW]: 1 });
     expect(who.map((f) => f.arm)).toEqual([SWORD, 0, BOW]);
     expect(armsOf(who)).toEqual({ [SWORD]: 1, [BOW]: 1 });
   });
