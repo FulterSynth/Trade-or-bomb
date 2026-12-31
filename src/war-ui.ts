@@ -31,6 +31,7 @@ import {
   guestsAt,
   guestToll,
   homeAt,
+  lostOf,
   marchTime,
   membersOf,
   mightOf,
@@ -476,12 +477,20 @@ export class WarRoom {
     const arms = this.armsFor(plan.n, stock, general);
     const held = WEAPONS.reduce((n, kind) => n + arms[kind], 0);
     const rows: string[] = [];
-    const going = [...game.battles.values()].find((b) => b.from === mine.key && b.hall === hall.key && now < homeAt(b) && !stays(b, now));
+    let going = [...game.battles.values()].find((b) => b.from === mine.key && b.hall === hall.key && now < homeAt(b) && !stays(b, now));
     const cities = this.circle(mine);
+    const roads = this.onTheWay(now);
+    const coming = (it: Hall) => {
+      const n = roads.reduce((sum, w) => sum + (w.to === it.key ? w.n : 0), 0);
+      return n ? ` <small>+${n} у дорозі</small>` : '';
+    };
     const choice = (title: string, end: 'from' | 'key', picked: string) =>
-      `<div class="city-pick"><span>${title}</span><div class="city-chips">${cities.map((it) => `<button type="button" class="city-chip" data-act="${end}" data-id="${it.key}" aria-pressed="${it.key === picked}">${escapeHtml(this.host.cityName(it))} <b>${this.soldiers(it, now).length}</b></button>`).join('')}</div></div>`;
+      `<div class="city-pick"><span>${title}</span><div class="city-chips">${cities.map((it) => `<button type="button" class="city-chip" data-act="${end}" data-id="${it.key}" aria-pressed="${it.key === picked}">${escapeHtml(this.host.cityName(it))} <b>${this.soldiers(it, now).length + this.guestsIn(it, now)}</b>${coming(it)}</button>`).join('')}</div></div>`;
     if (cities.length > 1) rows.push(choice('Звідки', 'from', mine.key));
     if (move) rows.push(choice('Куди', 'key', hall.key));
+    if (move) for (const w of roads) if (w.to === mine.key || w.to === hall.key || w.b.from === mine.key) rows.push(this.wayHtml(w, now));
+    // More may follow those on their way to a city of one's own.
+    if (move) going = undefined;
     if (going) {
       const phase = phaseOf(going, now);
       const says = phase === 'out' ? `Ваше військо в дорозі: ${going.army.length}. Буде там ${this.host.when(arrives(going))}.` : phase === 'back' ? 'Ваше військо повертається додому.' : 'Йде бій за ратушу.';
@@ -506,6 +515,8 @@ export class WarRoom {
               }).join('')}</div>`) +
           '</div>',
       );
+      const guests = move ? this.guestsIn(mine, now) : 0;
+      if (guests) rows.push(`<p class="army-note">У місті ще ${guests} з інших ваших міст. Їх відправляє додому кнопка «Додому» в ратуші.</p>`);
       const begun = move || game.hostile(mine, hall, now);
       const takes = `Дорога триває ${minutes(marchTime(mine, hall))}.`;
       const note = !begun
@@ -522,6 +533,54 @@ export class WarRoom {
       if (!game.battlesReady || (move && !game.capturesReady)) rows.push('<p class="army-note">Поки не можна: сервер гри ще не оновлено.</p>');
     }
     this.fill(this.body, rows.join(''));
+  }
+
+  /** How many soldiers of other cities stay in one of the player's. */
+  private guestsIn(hall: Hall, now: number): number {
+    const { game } = this.host;
+    return guestsAt(game.battles.values(), hall.key, now).reduce((n, g) => n + (g.kind === RISING || g.uid !== game.sideOf(hall) ? 0 : this.membersNow(g, now).length), 0);
+  }
+
+  /** The player's soldiers walking now, to which of their cities: moved there, or on their way home. */
+  private onTheWay(now: number): { b: Battle; to: string; n: number; at: number }[] {
+    const { game } = this.host;
+    const me = game.user?.uid;
+    return [...game.battles.values()].flatMap((b) => {
+      if (b.uid !== me || b.kind === RISING || now < b.at) return [];
+      const phase = phaseOf(b, now);
+      if (phase === 'out' && b.kind === MOVE) return [{ b, to: b.hall, n: b.army.length, at: arrives(b) }];
+      // Of those going home only the ones not yet there, and alive.
+      if (phase !== 'back') return [];
+      const out = outOf([b], b.from, now);
+      const lost = lostOf(game.battles.values(), b);
+      const n = b.army.filter((f) => out.has(f.id) && lost.get(f.id) !== Infinity).length;
+      return n ? [{ b, to: b.from, n, at: homeAt(b) }] : [];
+    });
+  }
+
+  /** How many living soldiers of a city are with armies outside it. */
+  private awayFrom(hall: Hall, now: number): number {
+    const { battles } = this.host.game;
+    let n = 0;
+    for (const b of battles.values()) {
+      if (b.from !== hall.key || b.kind === RISING || now < b.at || now >= homeAt(b)) continue;
+      const lost = lostOf(battles.values(), b);
+      n += b.army.filter((f) => now < (lost.get(f.id) ?? Infinity) && lost.get(f.id) !== Infinity).length;
+    }
+    return n;
+  }
+
+  private wayHtml(w: { b: Battle; to: string; n: number; at: number }, now: number): string {
+    const { game } = this.host;
+    const name = (key: string) => {
+      const it = game.halls.get(key);
+      return it ? escapeHtml(this.host.cityName(it)) : 'місто';
+    };
+    const out = phaseOf(w.b, now) === 'out';
+    return (
+      `<div class="army-guest"><span>${out ? `У дорозі: ${name(w.b.from)} → ${name(w.b.hall)}` : `Повертаються: ${name(w.b.from)}`}, <b>${w.n}</b>. Прийдуть ${this.host.when(w.at)}</span>` +
+      `${out ? `<button type="button" class="button secondary relation-button" data-act="recall" data-id="${w.b.id}"><span>Відкликати</span></button>` : ''}</div>`
+    );
   }
 
   /** The city is theirs: a satellite, or of their own country. */
@@ -758,11 +817,12 @@ export class WarRoom {
     if (box.hidden) return;
     const pick = (to: Stance, icon: string, name: string) => `<button type="button" class="stance" data-general="${to}" aria-pressed="${stance === to}"${mine ? '' : ' disabled'}>${icon}<span>${name}</span></button>`;
     const n = this.soldiers(hall, game.now()).length;
+    const away = this.awayFrom(hall, game.now());
     const says = stance === ATTACK ? 'Виходить назустріч ворогу. Під час війни сам веде військо на міста, де воно сильніше.' : 'Тримає військо біля ратуші й б\'є тих, хто прийшов.';
     const html =
       `<div class="slots-boss"><strong>Генерал</strong><div class="slots"><button type="button" class="slot ${stance ? 'filled general' : 'empty'}" style="--job:#7b4fc9" data-general="${stance ? 0 : DEFEND}" aria-pressed="${!!stance}" aria-label="${stance ? 'Генерал є, натисніть, щоб зняти' : 'Генерала немає, натисніть, щоб найняти'}"${mine ? '' : ' disabled'}>${stance ? GENERAL_ICON : PLUS}</button></div></div>` +
       (stance ? `<div class="stances" role="group" aria-label="Що головне для генерала">${pick(DEFEND, SHIELD_ICON, 'Захист')}${pick(ATTACK, SWORDS_ICON, 'Агресія')}</div>` : '') +
-      (stance && mine ? `<small>${says}</small><small class="army-stock">Солдатів у місті: ${n}. Зброя на складах:</small>${this.chipsOf(this.stock(hall))}` : '');
+      (stance && mine ? `<small>${says}</small><small class="army-stock">Солдатів у місті: ${n}${away ? `, поза містом: ${away}` : ''}. Зброя на складах:</small>${this.chipsOf(this.stock(hall))}` : '');
     this.fill(box, html);
   }
 

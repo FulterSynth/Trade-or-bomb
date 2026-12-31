@@ -4579,6 +4579,11 @@ button.plan-period:focus-visible {
   color: var(--ui-muted);
 }
 
+.city-chip small {
+  font: 700 13px/1 'Nunito', system-ui, sans-serif;
+  opacity: 0.8;
+}
+
 .city-chip[aria-pressed='true'] {
   background: #2f6fd0;
   color: #fff;
@@ -4637,6 +4642,11 @@ button.plan-period:focus-visible {
   gap: 10px;
   color: var(--ui-text);
   font-weight: 700;
+}
+
+.army-guest .relation-button {
+  flex: none;
+  width: auto;
 }
 
 .hall-capture .button.secondary,

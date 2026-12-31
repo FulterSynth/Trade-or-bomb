@@ -201,7 +201,7 @@ const foughtAsGuest = (battles: Iterable<Battle>, b: Battle): Battle[] => [...ba
 const gaveUp = (fate: Fate, m: Battle): boolean => fate.outAt < m.met!.seconds || fate.hp <= FLEE_AT;
 
 /** Who of an army is with it no more, by number, and when they are home again (Infinity: killed). */
-function lostOf(battles: Iterable<Battle>, b: Battle): Map<number, number> {
+export function lostOf(battles: Iterable<Battle>, b: Battle): Map<number, number> {
   const lost = new Map<number, number>();
   b.met?.fates.slice(0, b.army.length).forEach((fate, k) => {
     if (!fate.hp) lost.set(b.army[k].id, Infinity);
