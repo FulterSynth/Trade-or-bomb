@@ -22,8 +22,10 @@ import {
   battleText,
   comesFrom,
   contested,
+  decodeFighters,
   DEFEND,
   doneAt,
+  encodeFighters,
   figuresOf,
   FIT,
   GENERAL_POST,
@@ -866,7 +868,9 @@ export class WarRoom {
         if (!runsHall && held && held.until > now && now - arrives(b) < 20_000) continue;
         const town = hall && this.host.town(hall.key);
         // Its people just being brought up to now: as stored.
-        const { all: defenders, guests } = !hall ? { all: [], guests: [] } : runsHall && town?.caughtUp && now - arrives(b) < 60_000 ? this.defence(hall, now, false, b) : this.defence(hall, arrives(b), true, b);
+        const { all, guests } = !hall ? { all: [], guests: [] } : runsHall && town?.caughtUp && now - arrives(b) < 60_000 ? this.defence(hall, now, false, b) : this.defence(hall, arrives(b), true, b);
+        // Exactly as they will be read back: everybody works out the same battle from what is stored.
+        const defenders = decodeFighters(encodeFighters(all)) ?? [];
         const sally = !!hall && stanceOf(game.staffOf(hall)) === ATTACK;
         const ground = hall ? groundText(game.zonesOf(hall), this.codeRound(hall)) : groundText(null);
         const angle = hall && from ? comesFrom(b, { dx: wrapDx(from.col - hall.col), dy: from.row - hall.row }) : 0;
@@ -890,7 +894,7 @@ export class WarRoom {
         }
       }
       // Nothing keeps them there any more: none are left, or the city is not theirs.
-      if (phase === 'stays' && b.left === null && this.lasts(b.id, !hall || (b.kind === RISING ? c?.rising !== b.id : side !== b.uid || (!!rebels && !b.met?.guests.some((g) => g.id === rebels.id) && !!protestOf(rebels, now)) || !membersOf(game.battles.values(), b).length))) return this.write(b.id, game.leaveCity(b));
+      if (phase === 'stays' && b.left === null && this.lasts(b.id, !hall || (b.kind === RISING ? c?.rising !== b.id : side !== b.uid || (!!rebels && !b.met?.guests.some((g) => g.id === rebels.id) && !!protestOf(rebels, now)) || (!membersOf(game.battles.values(), b).length && ![...game.battles.values()].some((m) => m.hall === b.hall && m.met && now < doneAt(m)))))) return this.write(b.id, game.leaveCity(b));
       if (b.met && runsFrom && !b.told && this.tell(b, from!, 'ra')) return;
       if (b.met && runsHall && !b.foeTold && this.tell(b, hall!, 'rd')) return;
       for (const g of b.met?.guests ?? []) {
