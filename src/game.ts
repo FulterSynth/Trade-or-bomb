@@ -25,6 +25,7 @@ import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
 import { decodeLooks, encodeLooks, type Looks } from './looks';
 import { emailToNick } from './nick';
+import { ALLIED, changesOf, liveAs, type Move, pairOf, readRelation, type Relation } from './relations';
 import { abandonedFall, isDoomed } from './ruins';
 import { refoundItems } from './salvage';
 import type { CaughtUp } from './offline';
@@ -276,6 +277,9 @@ export class Game {
   tradeReady = false;
   /** False until the server keeps raids (rules without them yet). */
   raidsReady = false;
+  /** What each two players are to one another as stored (see relations.ts), by `<uid>/<uid>`, the smaller first; and whether the server keeps it (rules without relations yet). */
+  private readonly relations = new Map<string, Relation>();
+  relationsReady = false;
   /** Whether the server keeps barracks and the country's log (the rules have features/barracks, take zones up to EXTRA_CHARS' last, and events): until then none can be planned. */
   barracksReady = false;
   /** Whether the server keeps mines and what they dig (the rules have features/mines, take zones up to EXTRA_CHARS' last, and coal and iron ore wherever things are kept): until then none can be planned. */
@@ -906,6 +910,43 @@ export class Game {
       changes[`trade/${hall.uid}/${hall.key}/${storeKey(d.store)}`] = encodeOffers(next);
     }
     await update(ref(db), changes);
+  }
+
+  /** What the player's country and another's are to one another, or null: peace, and nothing offered. */
+  relationWith(uid: string): Relation | null {
+    const me = this.me;
+    const other = this.countries.get(uid);
+    return me && other && uid !== me.uid ? this.relationOf(me, other) : null;
+  }
+
+  private relationOf(a: Country, b: Country): Relation | null {
+    return liveAs(this.relations.get(pairOf(a.uid, b.uid).join('/')), a.created, b.created);
+  }
+
+  /** The player's relations with every country that stands, by its player. */
+  *myRelations(): Iterable<[Country, Relation]> {
+    const me = this.me;
+    if (!me) return;
+    for (const country of this.countries.values()) {
+      const r = country.uid !== me.uid && this.halls.has(country.capital) && this.relationOf(me, country);
+      if (r) yield [country, r];
+    }
+  }
+
+  /** Whether two players are allies. */
+  allied(a: string, b: string): boolean {
+    const [one, two] = [this.countries.get(a), this.countries.get(b)];
+    return !!one && !!two && this.relationOf(one, two)?.state === ALLIED;
+  }
+
+  /** The player declares war on another country, offers it something, or answers it. */
+  async relate(uid: string, move: Move): Promise<void> {
+    const me = this.user?.uid;
+    if (!me || !this.myHall || !this.relationsReady) throw new Error('Relations are not available');
+    const pair = pairOf(me, uid).join('/');
+    const changes = changesOf(move, this.relationWith(uid), this.relations.get(pair), me, serverTimestamp());
+    if (!changes) throw new Error(`Cannot ${move} now`);
+    await update(ref(db, `relations/${pair}`), changes);
   }
 
   /** The player's raid on a hall's country, if any. */
@@ -1858,6 +1899,7 @@ export class Game {
       all.raids = null;
       all.loot = null;
     }
+    if (this.relationsReady) all.relations = null;
     if (this.barracksReady) all.events = null;
     this.itemsOut.clear();
     this.cropsOut.clear();
@@ -1878,6 +1920,8 @@ export class Game {
     this.raids.clear();
     this.loot.clear();
     this.raidsReady = false;
+    this.relations.clear();
+    this.relationsReady = false;
     this.barracksReady = false;
     this.minesReady = false;
     this.log = [];
@@ -2736,6 +2780,28 @@ export class Game {
           console.warn('Raids are not available:', error);
           if (this.user === user) {
             this.raidsReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'relations'),
+        (snapshot) => {
+          this.relations.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, unknown>>;
+          for (const [a, others] of Object.entries(value)) {
+            for (const [b, raw] of Object.entries(others ?? {})) {
+              const r = readRelation(raw);
+              if (r) this.relations.set(`${a}/${b}`, r);
+            }
+          }
+          this.relationsReady = true;
+          this.emit();
+        },
+        (error) => {
+          console.warn('Relations are not available:', error);
+          if (this.user === user) {
+            this.relationsReady = false;
             this.emit();
           }
         },

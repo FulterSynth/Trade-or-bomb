@@ -58,6 +58,9 @@ import { amountOf, amountOn, WOODS, COAL, IRON_ORE, isStone, BAKED_FISH, BAKED_M
 import { type Gone, goneRound, ownCount, type Taker, takesNear, withGone } from './gone';
 import { GROW_TREE, logOf, treeOfWood } from './grove';
 import { GIFT_AGAIN, starving } from './stall';
+import {
+  ALLIED, DECLARED, END_WAR, fighting, LEFT_ALLIANCE, MADE_ALLIANCE, MADE_PEACE, type Move, movesOf, newsOf, newsText, offerText, PEACE, REFUSED_ALLIANCE, type Relation, WAR as AT_WAR, WAR_BEGAN, WAR_DELAY, warFrom,
+} from './relations';
 import { DRAINED, FLOODED, kindsUnder, SURVEY_RADIUS, SURVEY_SECONDS, surveyed, underAt, WATER } from './underground';
 import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
 import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
@@ -746,6 +749,11 @@ function priceHtml(cost: [number, number][], each = false): string {
 const TRADE_COLOR = '#c4732a';
 const TRADE_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5h15M15 4.5l4 4-4 4M20 15.5H5M9 11.5l-4 4 4 4"/></svg>';
 const ARROW_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13.5 6.5L19 12l-5.5 5.5"/></svg>';
+/** War: crossed swords; peace: a flag; an alliance: two squares linked. */
+const lineIcon = (d: string) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+const WAR_LOOK = { icon: lineIcon('M4 4l12 12M20 4L8 16M13.5 18.5l5-5M16 16l4 4M10.5 18.5l-5-5M8 16l-4 4'), color: '#c8412c' };
+const PEACE_LOOK = { icon: lineIcon('M6 21V4M6 4.5h12l-3 4 3 4H6'), color: '#3f8f4f' };
+const ALLY_LOOK = { icon: lineIcon('M3.5 3.5h11v11h-11zM9.5 9.5h11v11h-11z'), color: '#2f6fd0' };
 const TRUCK_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
   '<path d="M4 8h10v8H4z"/><path d="M14 11h3.5l2.5 2.8V16h-6"/><circle cx="7.5" cy="17.5" r="1.6" fill="currentColor"/><circle cx="16.5" cy="17.5" r="1.6" fill="currentColor"/></svg>';
@@ -899,6 +907,25 @@ function dayName(t: number, now: number): string {
   if (day === today.toDateString()) return 'Вчора';
   return new Date(t).toLocaleDateString('uk', { day: 'numeric', month: 'long' });
 }
+
+/** "о 18:40", with the day when it is another one than today. */
+function whenText(t: number, now: number): string {
+  const date = new Date(t);
+  const clock = `${date.getHours() === 11 ? 'об' : 'о'}\u00a0${date.toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' })}`;
+  return date.toDateString() === new Date(now).toDateString() ? clock : `${date.toLocaleDateString('uk', { day: 'numeric', month: 'long' })} ${clock}`;
+}
+
+/** The answers to an offer, and what the moves of relations.ts are called on their buttons. */
+const ANSWERS: readonly Move[] = ['accept', 'refuse', 'withdraw'];
+const MOVE_NAMES: Record<Move, string> = {
+  war: 'Оголосити війну',
+  'offer-peace': 'Запропонувати мир',
+  'offer-ally': 'Запропонувати союз',
+  accept: 'Погодитись',
+  refuse: 'Відмовити',
+  withdraw: 'Скасувати',
+  leave: 'Розірвати союз',
+};
 
 /** What is being pulled down, as the question before it names it. */
 const RAZE_WHAT: Record<string, string> = { home: 'будинок', farm: 'ферму', sawmill: 'лісопилку', mill: 'млин', bakery: 'пекарню', port: 'рибацький пірс', barracks: 'казарму', mine: 'шахту' };
@@ -1474,6 +1501,7 @@ export class GameUi {
         this.showPopulation();
         this.showChains();
         this.showGift();
+        this.showRelation();
         this.showMarketplace();
         if (!this.moodModal.hidden) this.showMood();
       }
@@ -1534,6 +1562,11 @@ export class GameUi {
       this.slideUntil = 0;
       this.showGift();
     });
+    byId('relation-close').addEventListener('click', () => this.closeModal(this.relationModal));
+    byId('relation-body').addEventListener('click', (event) => {
+      const act = (event.target as Element).closest<HTMLElement>('[data-act]')?.dataset.act;
+      if (act) this.relationAction(act);
+    });
     byId('chains-close').addEventListener('click', () => this.closeModal(this.chainsModal));
     byId('chains-body').addEventListener('click', (event) => {
       const kind = Number((event.target as Element).closest<HTMLElement>('[data-chain]')?.dataset.chain ?? 0);
@@ -1551,7 +1584,7 @@ export class GameUi {
     byId('away-report-close').addEventListener('click', () => this.closeModal(this.awayModal));
     byId('away-report-ok').addEventListener('click', () => this.closeModal(this.awayModal));
     this.hallStewardToggle.addEventListener('click', () => this.toggleSteward());
-    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.chainsModal, this.giftModal, this.buyModal, this.guideModal]) {
+    for (const modal of [this.buildModal, this.wipeModal, this.hallModal, this.moodModal, this.placeModal, this.awayModal, this.logModal, this.chainsModal, this.giftModal, this.relationModal, this.buyModal, this.guideModal]) {
       modal.addEventListener('click', (e) => {
         if (e.target !== modal) return;
         if (modal === this.hallModal) this.closeHall();
@@ -1570,6 +1603,7 @@ export class GameUi {
       this.runRaids();
       this.runDeals();
       this.runGifts();
+      this.tellRelations();
       this.showLog();
     }, 3000);
   }
@@ -1586,7 +1620,7 @@ export class GameUi {
 
   /** A dialog that takes the keyboard is open. */
   get modalOpen(): boolean {
-    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.chainsModal.hidden || !this.giftModal.hidden || !this.buyModal.hidden || !this.guideModal.hidden;
+    return !this.buildModal.hidden || !this.wipeModal.hidden || !this.hallModal.hidden || !this.moodModal.hidden || !this.placeModal.hidden || !this.awayModal.hidden || !this.logModal.hidden || !this.chainsModal.hidden || !this.giftModal.hidden || !this.relationModal.hidden || !this.buyModal.hidden || !this.guideModal.hidden;
   }
 
   /** Handles a tap on the map; true if the game used it. */
@@ -1670,7 +1704,7 @@ export class GameUi {
   cellActions(cell: Cell): CellAction[] {
     if (this.choosing || this.cutscene || this.game.status !== 'ready' || this.zoneMode) return [];
     const hall = hallAt(this.game.halls.values(), cell.col, cell.row);
-    if (hall && this.game.countryOf(hall)) return [{ label: 'Ратуша', primary: true, run: () => this.openHall(hall) }, ...(this.canGive(hall) ? [{ label: 'Подарувати', run: () => this.openGift(hall) }] : [])];
+    if (hall && this.game.countryOf(hall)) return [{ label: 'Ратуша', primary: true, run: () => this.openHall(hall) }, ...(this.canGive(hall) ? [{ label: 'Подарувати', run: () => this.openGift(hall) }] : []), ...this.relationActions(hall)];
     const actions: CellAction[] = [];
     const place = this.placeAt(cell);
     if (place) {
@@ -1710,6 +1744,8 @@ export class GameUi {
       actions.push({ label: 'Докладно', run: () => this.openPlace(res.hall, res.index, true) });
     }
     actions.push(...this.raidActions(cell));
+    const theirs = ownerOf(this.game.halls.values(), cell.col, cell.row);
+    if (theirs) actions.push(...this.relationActions(theirs));
     return actions;
   }
 
@@ -1949,6 +1985,15 @@ export class GameUi {
       const town = this.sim.peek(key);
       if (!town?.caughtUp) continue;
       for (const [thief, raid] of thieves) {
+        // Allies do not steal from one another: a raid begun before the alliance is over.
+        if (game.allied(hall.uid, thief)) {
+          this.raidBusy = true;
+          game
+            .endRaid(hall, thief)
+            .catch((error) => console.error(error))
+            .finally(() => (this.raidBusy = false));
+          return;
+        }
         // While a soldier runs there or stands by, nothing is given away; once the thieves come they are driven off.
         const watch = town.watchOf(thief);
         if (watch !== 'none') {
@@ -2080,12 +2125,13 @@ export class GameUi {
     const open = !this.logModal.hidden;
     const lacks = this.lacksNow(now);
     const gifts = this.giftsNow(now);
-    const newest = Math.max(0, ...list.map((e) => e.t), ...gifts.map(({ d }) => d.at), ...lacks.map((l) => l.since));
+    const { news, offers } = this.relationsNow(now);
+    const newest = Math.max(0, ...list.map((e) => e.t), ...gifts.map(({ d }) => d.at), ...news.map((it) => it.t), ...offers.map((it) => it.t), ...lacks.map((l) => l.since));
     if (open && newest > this.logSeen) {
       this.logSeen = newest;
       keep('log-seen', String(this.logSeen));
     }
-    const fresh = list.filter((e) => e.t > this.logSeen).length + gifts.filter(({ d, mine }) => !mine && d.at > this.logSeen).length + lacks.filter((l) => l.since > this.logSeen).length;
+    const fresh = list.filter((e) => e.t > this.logSeen).length + gifts.filter(({ d, mine }) => !mine && d.at > this.logSeen).length + [...news, ...offers].filter((it) => !it.mine && it.t > this.logSeen).length + lacks.filter((l) => l.since > this.logSeen).length;
     const badge = this.logOpen.querySelector<HTMLElement>('b')!;
     badge.hidden = !fresh;
     badge.textContent = String(fresh);
@@ -2098,11 +2144,31 @@ export class GameUi {
       this.showLeaders(now);
       return;
     }
+    const nameOf = (country: Country) => ({ name: country.nick, hall: country.capital });
+    // What waits for an answer comes first, with the buttons to give it.
+    const offered = offers.map(({ country, relation, what, mine }) => ({
+      day: 'Зараз',
+      bad: false,
+      icon: what === END_WAR ? PEACE_LOOK : ALLY_LOOK,
+      text: offerText(what, mine),
+      ...nameOf(country),
+      time: '',
+      acts: movesOf(relation, this.game.user?.uid ?? '').filter((move) => ANSWERS.includes(move)).map((move) => ({ move, uid: country.uid })),
+    }));
+    const dealt = news.map(({ country, what, mine, t, from }) => ({
+      t,
+      day: dayName(t, now),
+      bad: what === WAR_BEGAN || (!mine && (what === DECLARED || what === LEFT_ALLIANCE)),
+      icon: what === WAR_BEGAN || what === DECLARED ? WAR_LOOK : what === MADE_ALLIANCE || what === LEFT_ALLIANCE || what === REFUSED_ALLIANCE ? ALLY_LOOK : PEACE_LOOK,
+      text: newsText(what, mine, from),
+      ...nameOf(country),
+      time: new Date(t).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
+    }));
     const lacking = lacks.map(({ what, n }) => ({
       day: 'Зараз',
       bad: true,
       icon: what === 'beds' ? ITEM_LOOKS[WHEAT] : what === 'fuel' ? ITEM_LOOKS[LOG] : { icon: OVEN_ICON, color: AREA_COLORS.bakery! },
-      text: [lackText(what, n), ''],
+      text: [lackText(what, n), ''] as [string, string],
       name: '',
       hall: '',
       time: '',
@@ -2135,8 +2201,12 @@ export class GameUi {
         time: new Date(d.at).toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' }),
       };
     });
-    const lines = [...lacking, ...[...happened, ...given].sort((a, b) => b.t - a.t)];
-    const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.name, l.hall, l.time]));
+    const lines: { day: string; bad: boolean; icon: { icon: string; color: string }; text: [string, string]; name: string; hall: string; time: string; acts?: { move: Move; uid: string }[] }[] = [
+      ...offered,
+      ...lacking,
+      ...[...happened, ...given, ...dealt].sort((a, b) => b.t - a.t),
+    ];
+    const key = JSON.stringify(lines.map((l) => [l.day, l.text, l.name, l.hall, l.time, l.acts]));
     if (this.logList.dataset.key === key) return;
     this.logList.dataset.key = key;
     const note = (className: string, text: string): HTMLElement => {
@@ -2150,7 +2220,7 @@ export class GameUi {
       return;
     }
     this.logList.replaceChildren(
-      ...lines.flatMap(({ day, bad, icon, text, name, hall, time }, k) => {
+      ...lines.flatMap(({ day, bad, icon, text, name, hall, time, acts }, k) => {
         const line = document.createElement('li');
         line.className = `log-line${bad ? ' bad' : ''}`;
         line.style.setProperty('--job', icon.color);
@@ -2165,6 +2235,21 @@ export class GameUi {
         }
         line.querySelector('.log-text')!.append(text[0], who, text[1]);
         line.querySelector('time')!.textContent = time;
+        if (acts?.length) {
+          const row = document.createElement('span');
+          row.className = 'log-acts';
+          row.append(
+            ...acts.map(({ move, uid }) => {
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.className = `button ${move === 'accept' ? 'primary' : 'secondary'} place-action`;
+              button.textContent = MOVE_NAMES[move];
+              button.addEventListener('click', () => this.relate(uid, move));
+              return button;
+            }),
+          );
+          line.append(row);
+        }
         return day === lines[k - 1]?.day ? [line] : [note('log-day', day), line];
       }),
     );
@@ -2346,6 +2431,7 @@ export class GameUi {
     if (i < 0) return [];
     const raid = this.game.raidOn(hall);
     if (raid && raid.cell === i) return [{ label: 'Не красти', run: () => this.raid(hall, -1) }];
+    if (this.game.allied(mine.uid, hall.uid)) return [{ label: 'Вкрасти', run: () => this.toast('Союзники не крадуть одне в одного.', true) }];
     const town = this.sim.peek(hall.key);
     const things = town ? town.thingsAt(i).reduce((n, t) => n + t.n, 0) : 0;
     if (things <= 0) return [];
@@ -2445,7 +2531,7 @@ export class GameUi {
     }
   }
 
-  /** Now and then the steward of the player's city gives what food it has to spare to the nearest country where people starve, once a day to each (see stall.ts). */
+  /** Now and then the steward of the player's city gives what food it has to spare to the nearest country where people starve (not one it is at war with), once a day to each (see stall.ts). */
   private runGifts(): void {
     const { game } = this;
     const me = game.myHall;
@@ -2458,7 +2544,7 @@ export class GameUi {
     const away = (hall: Hall) => Math.hypot(wrapDx(hall.col - me.col), hall.row - me.row);
     // (What is known of a country is from when it was last lived in: people there eat till then, and are not hungry for nobody having looked since.)
     const poor = [...game.halls.values()]
-      .filter((hall) => this.canGive(hall) && away(hall) <= TRADE_WAY && !given.some((d) => d.seller === hall.key && (now - d.at < GIFT_AGAIN || !settled(d))))
+      .filter((hall) => this.canGive(hall) && game.relationWith(hall.uid)?.state !== AT_WAR && away(hall) <= TRADE_WAY && !given.some((d) => d.seller === hall.key && (now - d.at < GIFT_AGAIN || !settled(d))))
       .map((hall) => ({ hall, hungry: starving(game.mealsOf(hall)?.fed ?? [], Math.min(now, game.clockOf(hall) ?? 0) / 1000) }))
       .filter(({ hungry }) => hungry > 0)
       .sort((a, b) => away(a.hall) - away(b.hall));
@@ -2566,6 +2652,7 @@ export class GameUi {
     else if (!this.logModal.hidden) this.closeModal(this.logModal);
     else if (!this.chainsModal.hidden) this.closeModal(this.chainsModal);
     else if (!this.giftModal.hidden) this.closeModal(this.giftModal);
+    else if (!this.relationModal.hidden) this.closeModal(this.relationModal);
     else if (!this.buyModal.hidden) this.closeModal(this.buyModal);
     else if (!this.guideModal.hidden) this.closeGuide();
     else if (!this.buildModal.hidden) this.closeModal(this.buildModal);
@@ -6021,6 +6108,169 @@ export class GameUi {
     this.gift = { key: hall.key, store, kind: 0, n: 1 };
     this.openModal(this.giftModal);
     this.showGift();
+  }
+
+  /** The window of relations with another country (see relations.ts): whose, and the move that waits to be confirmed. */
+  private readonly relationModal = byId('relation-window');
+  private relation: { uid: string; sure: 'war' | 'leave' | null } | null = null;
+  private relationBusy = false;
+  /** News and offers the player was told of as they came. */
+  private readonly relationsTold = new Set<string>();
+
+  /** «Відносини» with the country a hall is of, unless it is the player's own (or they have none). */
+  private relationActions(hall: Hall): CellAction[] {
+    const country = this.game.countryOf(hall);
+    if (!this.game.myHall || !country || hall.uid === this.game.user?.uid || hall.fell !== undefined) return [];
+    return [{ label: 'Відносини', run: () => this.openRelation(hall.uid) }];
+  }
+
+  private openRelation(uid: string): void {
+    this.relation = { uid, sure: null };
+    this.openModal(this.relationModal);
+    this.showRelation();
+  }
+
+  /** What the two countries are to one another, and the buttons to change it. */
+  private showRelation(): void {
+    if (this.relationModal.hidden) return;
+    const { relation: shown, game } = this;
+    const country = shown && game.countries.get(shown.uid);
+    const hall = country && game.halls.get(country.capital);
+    if (!shown || !country || !hall || !game.myHall) {
+      this.closeModal(this.relationModal);
+      return;
+    }
+    byId('relation-to').textContent = `${country.name} (${country.nick})`;
+    const now = game.now();
+    const r = game.relationWith(country.uid);
+    const moves = movesOf(r, game.user?.uid ?? '');
+    const from = warFrom(r);
+    // The question was about how things stood before.
+    if (shown.sure && !moves.includes(shown.sure)) shown.sure = null;
+    const state = r?.state ?? PEACE;
+    const look = state === AT_WAR ? WAR_LOOK : state === ALLIED ? ALLY_LOOK : PEACE_LOOK;
+    const [name, note] =
+      state === ALLIED
+        ? ['Союз', 'Ви не крадете одне в одного й не воюєте.']
+        : from === null
+          ? ['Мир', '']
+          : fighting(r, now)
+            ? ['Війна', `Триває. Початок: ${whenText(from, now)}`]
+            : ['Війна оголошена', `Почнеться ${whenText(from, now)}`];
+    const rows = [
+      `<div class="relation-state" style="--job:${look.color}"><span class="job-icon" aria-hidden="true">${look.icon}</span><span><strong>${name}</strong>${note ? `<small>${note}</small>` : ''}</span></div>`,
+    ];
+    const buttons = (html: string[]) => rows.push(`<div class="relation-buttons">${html.join('')}</div>`);
+    const button = (move: Move | 'gift' | 'no', label: string, style = 'secondary', icon = '') =>
+      `<button type="button" class="button ${style} relation-button" data-act="${move}"${this.relationBusy ? ' disabled' : ''}>${icon}<span>${label}</span></button>`;
+    if (shown.sure) {
+      rows.push(
+        `<p class="relation-ask">${
+          shown.sure === 'war'
+            ? `Точно оголосити війну? Вона почнеться через ${WAR_DELAY / 3600_000}\u00a0годину. Закінчити її можна миром, на який згодні обидва.`
+            : 'Точно розірвати союз?'
+        }</p>`,
+      );
+      buttons([button(shown.sure, MOVE_NAMES[shown.sure], 'danger'), button('no', 'Ні')]);
+    } else {
+      if (r?.offer) {
+        const mine = r.offer.by === game.user?.uid;
+        const thing = r.offer.what === END_WAR ? 'мир' : 'союз';
+        rows.push(`<p class="relation-ask">${mine ? `Ви запропонували ${thing}. Чекаємо відповіді.` : `Вам пропонують ${thing}.`}</p>`);
+        buttons(moves.filter((move) => ANSWERS.includes(move)).map((move) => button(move, MOVE_NAMES[move], move === 'accept' ? 'primary' : 'secondary')));
+      }
+      const icons: Partial<Record<Move, { icon: string }>> = { war: WAR_LOOK, 'offer-peace': PEACE_LOOK, 'offer-ally': ALLY_LOOK, leave: ALLY_LOOK };
+      buttons([
+        ...moves.filter((move) => !ANSWERS.includes(move)).map((move) => button(move, MOVE_NAMES[move], move === 'war' || move === 'leave' ? 'secondary raze' : 'secondary', icons[move]?.icon)),
+        ...(this.canGive(hall) ? [button('gift', 'Подарувати ресурси', 'secondary', TRADE_ICON)] : []),
+      ]);
+    }
+    fillHtml(byId('relation-body'), rows.join(''));
+  }
+
+  private relationAction(act: string): void {
+    const { relation: shown } = this;
+    if (!shown) return;
+    const capital = this.game.countries.get(shown.uid)?.capital;
+    const hall = capital !== undefined && this.game.halls.get(capital);
+    if (act === 'gift') {
+      this.closeModal(this.relationModal);
+      if (hall) this.openGift(hall);
+      return;
+    }
+    if (act === 'no') shown.sure = null;
+    else if ((act === 'war' || act === 'leave') && shown.sure !== act) shown.sure = act;
+    else {
+      shown.sure = null;
+      this.relate(shown.uid, act as Move);
+    }
+    this.showRelation();
+  }
+
+  /** The player's move towards another country, from its window or the log. */
+  private relate(uid: string, move: Move): void {
+    const { game } = this;
+    if (this.relationBusy) return;
+    if (!game.relationsReady) {
+      this.toast('Поки не можна: сервер гри ще не оновлено.', true);
+      return;
+    }
+    this.relationBusy = true;
+    const said: Partial<Record<Move, string>> = {
+      war: 'Війну оголошено.',
+      'offer-peace': 'Мир запропоновано.\nВідповідь буде в журналі.',
+      'offer-ally': 'Союз запропоновано.\nВідповідь буде в журналі.',
+    };
+    game
+      .relate(uid, move)
+      .then(
+        () => {
+          if (said[move]) this.toast(said[move], false, 4000);
+        },
+        (error) => {
+          console.error(error);
+          // The other side may have done something at the same moment.
+          this.toast('Сервер цього не зберіг. Подивіться, що змінилося, і спробуйте ще раз.', true);
+        },
+      )
+      .finally(() => {
+        this.relationBusy = false;
+        this.showRelation();
+        this.showLog();
+      });
+  }
+
+  /** What the log tells of the player's relations: the news of the last days, and the offers that wait for an answer. */
+  private relationsNow(now: number): {
+    news: { country: Country; what: ReturnType<typeof newsOf>[number]['what']; mine: boolean; t: number; from: string }[];
+    offers: { country: Country; relation: Relation; what: NonNullable<Relation['offer']>['what']; mine: boolean; t: number }[];
+  } {
+    const me = this.game.user?.uid;
+    const news = [];
+    const offers = [];
+    if (me && this.game.myHall) {
+      for (const [country, r] of this.game.myRelations()) {
+        // (Nothing of the countries either had before.)
+        const since = Math.max(now - LOG_SHOWN_MS, country.created ?? 0, this.game.me?.created ?? 0);
+        for (const { what, by, t } of newsOf(r, since, now)) news.push({ country, what, mine: by === me, t, from: whenText(t + WAR_DELAY, now) });
+        if (r.offer) offers.push({ country, relation: r, what: r.offer.what, mine: r.offer.by === me, t: r.offer.t });
+      }
+    }
+    return { news, offers };
+  }
+
+  /** Tells the player of what another country just did, once. */
+  private tellRelations(): void {
+    const now = this.game.now();
+    const { news, offers } = this.relationsNow(now);
+    const tell = (id: string, t: number, [before, after]: [string, string], name: string, bad: boolean) => {
+      if (now - t > 60_000 || this.relationsTold.has(id)) return;
+      this.relationsTold.add(id);
+      this.toast(`${before}${name}${after}.`, bad, 7000);
+    };
+    for (const { country, what, mine, t, from } of news)
+      if (what === WAR_BEGAN || !mine) tell(`${country.uid}/${what}/${t}`, t, newsText(what, mine, from), country.nick, what !== MADE_PEACE && what !== MADE_ALLIANCE);
+    for (const { country, what, mine, t } of offers) if (!mine) tell(`${country.uid}/o${what}/${t}`, t, offerText(what, mine), country.nick, false);
   }
 
   /** The gifts the log tells of: to the player's country, and from it (`mine`). */
