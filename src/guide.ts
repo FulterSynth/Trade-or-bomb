@@ -39,6 +39,7 @@ import {
 } from './items';
 import { WEAPON_HARM } from './smithy';
 import { FOOD_JOY, FOOD_KINDS, FULL_JOY, HEALTH_JOY, HOME_JOY } from './mood';
+import { WAR_DELAY } from './relations';
 import { COAL_BURNS, LOG_BURNS } from './fuel';
 import { OVEN_STONES } from './ovens';
 import { MAX_STOREYS } from './storeys';
@@ -263,6 +264,13 @@ const trading = scene(6, (p) => {
   p.store(box(2, 2, 3, 1), [[[WHEAT, 18]], [[WHEAT, 9]]]);
   p.board(3.5, 2, [{ gk: WHEAT, gn: 3, wk: STONE, wn: 2, deals: 9 }]);
   p.people([{ x: 1.4, y: 3.5, job: TRANSPORT, load: STONE, flag: [RED, PINK] }]);
+});
+
+const neighbours = scene(8, (p) => {
+  p.land();
+  p.hall(0.2, 1);
+  p.hall(4.8, 1, false, RED, PINK);
+  p.people([{ x: 3.6, y: 2.4 }, { x: 4.4, y: 2.4, flag: [RED, PINK] }]);
 });
 
 const guarding = scene(6, (p) => {
@@ -887,6 +895,36 @@ export const TOPICS: readonly Topic[] = [
         }),
         text: 'Ресурси можна просто подарувати: натисніть на чужу ратушу чи склад. Віднесуть ваші транспортувальники.',
         press: [say('Чужа ратуша'), say('Подарувати')],
+      },
+    ],
+  },
+  {
+    id: 'relations',
+    title: 'Війна й союзи',
+    cover: neighbours,
+    steps: [
+      { scene: neighbours, text: 'Натисніть на чужу країну, щоб оголосити війну, подарувати ресурси чи запропонувати союз.', press: [say('Чужа країна'), say('Відносини')] },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          p.hall(0.3, 0.2);
+          p.people([
+            { x: 3.7, y: 1.4, job: ARMY },
+            { x: 3.7, y: 2.2, job: ARMY },
+            { x: 5.2, y: 1.4, job: ARMY, flag: [RED, PINK] },
+            { x: 5.2, y: 2.2, job: ARMY, flag: [RED, PINK] },
+          ]);
+        }),
+        text: `Війна починається через ${WAR_DELAY / 3600_000} годину після оголошення. Закінчити її можна миром, на який згодні обидва.`,
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          p.store(box(1, 1, 2, 1), [[[BREAD, 9]], [[WHEAT, 12]]]);
+          p.people([{ x: 3.6, y: 1.8 }, { x: 4.4, y: 1.8, flag: [RED, PINK] }]);
+        }),
+        text: 'Союз діє, коли погодились обидва. Союзники не крадуть одне в одного. Пропозиції чекають у журналі.',
+        press: [{ button: 'log-open' }],
       },
     ],
   },

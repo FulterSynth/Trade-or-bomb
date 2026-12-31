@@ -338,6 +338,54 @@
         }
       }
     },
+    "relations": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$a": {
+        "$b": {
+          ".write": "auth != null && (auth.uid === $a || auth.uid === $b) && $a < $b && newData.exists() && !(!root.child('countries/' + $a).exists() || root.child('halls/' + root.child('countries/' + $a + '/capital').val() + '/fell').exists() || root.child('halls/' + root.child('countries/' + $a + '/capital').val() + '/uid').val() !== $a) && !(!root.child('countries/' + $b).exists() || root.child('halls/' + root.child('countries/' + $b + '/capital').val() + '/fell').exists() || root.child('halls/' + root.child('countries/' + $b + '/capital').val() + '/uid').val() !== $b) && (((!(data.exists() && data.child('at').val() >= root.child('countries/' + $a + '/created').val() && data.child('at').val() >= root.child('countries/' + $b + '/created').val()) || data.child('s').val() === 0) && newData.child('s').val() === 1 && newData.child('by').val() === auth.uid && newData.child('at').val() === now && !newData.child('o').exists()) || (((data.exists() && data.child('at').val() >= root.child('countries/' + $a + '/created').val() && data.child('at').val() >= root.child('countries/' + $b + '/created').val()) && data.child('s').val() === 1) && !data.child('o').exists() && newData.child('s').val() === data.child('s').val() && newData.child('by').val() === data.child('by').val() && newData.child('at').val() === data.child('at').val() && newData.child('o').val() === 1 && newData.child('u').val() === auth.uid && newData.child('t').val() === now) || ((data.exists() && data.child('at').val() >= root.child('countries/' + $a + '/created').val() && data.child('at').val() >= root.child('countries/' + $b + '/created').val()) && (!(data.exists() && data.child('at').val() >= root.child('countries/' + $a + '/created').val() && data.child('at').val() >= root.child('countries/' + $b + '/created').val()) || data.child('s').val() === 0) && !data.child('o').exists() && newData.child('s').val() === data.child('s').val() && newData.child('by').val() === data.child('by').val() && newData.child('at').val() === data.child('at').val() && newData.child('o').val() === 2 && newData.child('u').val() === auth.uid && newData.child('t').val() === now) || (!(data.exists() && data.child('at').val() >= root.child('countries/' + $a + '/created').val() && data.child('at').val() >= root.child('countries/' + $b + '/created').val()) && newData.child('s').val() === 0 && newData.child('by').val() === auth.uid && newData.child('at').val() === now && newData.child('o').val() === 2 && newData.child('u').val() === auth.uid && newData.child('t').val() === now) || (((data.exists() && data.child('at').val() >= root.child('countries/' + $a + '/created').val() && data.child('at').val() >= root.child('countries/' + $b + '/created').val()) && data.child('s').val() === 1) && data.child('o').val() === 1 && data.child('u').val() !== auth.uid && newData.child('s').val() === 0 && newData.child('by').val() === auth.uid && newData.child('at').val() === now && !newData.child('o').exists()) || ((data.exists() && data.child('at').val() >= root.child('countries/' + $a + '/created').val() && data.child('at').val() >= root.child('countries/' + $b + '/created').val()) && (!(data.exists() && data.child('at').val() >= root.child('countries/' + $a + '/created').val() && data.child('at').val() >= root.child('countries/' + $b + '/created').val()) || data.child('s').val() === 0) && data.child('o').val() === 2 && data.child('u').val() !== auth.uid && newData.child('s').val() === 2 && newData.child('by').val() === auth.uid && newData.child('at').val() === now && !newData.child('o').exists()) || ((data.exists() && data.child('at').val() >= root.child('countries/' + $a + '/created').val() && data.child('at').val() >= root.child('countries/' + $b + '/created').val()) && data.child('o').exists() && !newData.child('o').exists() && newData.child('s').val() === data.child('s').val() && newData.child('by').val() === data.child('by').val() && newData.child('at').val() === data.child('at').val()) || (((data.exists() && data.child('at').val() >= root.child('countries/' + $a + '/created').val() && data.child('at').val() >= root.child('countries/' + $b + '/created').val()) && data.child('s').val() === 2) && newData.child('s').val() === 0 && newData.child('by').val() === auth.uid && newData.child('at').val() === now && !newData.child('o').exists()))",
+          ".validate": "newData.hasChildren(['s', 'by', 'at'])",
+          "s": {
+            ".validate": "newData.isNumber()"
+          },
+          "by": {
+            ".validate": "newData.isString()"
+          },
+          "at": {
+            ".validate": "newData.isNumber()"
+          },
+          "o": {
+            ".validate": "newData.isNumber() && newData.parent().hasChildren(['u', 't'])"
+          },
+          "u": {
+            ".validate": "newData.isString()"
+          },
+          "t": {
+            ".validate": "newData.isNumber()"
+          },
+          "n": {
+            "$slot": {
+              ".validate": "$slot.matches(/^[0-9a-f]$/) && newData.hasChildren(['d', 'u', 't']) && newData.child('u').val() === auth.uid && newData.child('t').val() === now && ((newData.child('d').val() === 1 && newData.parent().parent().child('s').val() === 1 && newData.parent().parent().child('at').val() === now) || (newData.child('d').val() === 2 && newData.parent().parent().child('s').val() === 0 && newData.parent().parent().child('at').val() === now) || (newData.child('d').val() === 3 && newData.parent().parent().child('s').val() === 2 && newData.parent().parent().child('at').val() === now) || (newData.child('d').val() === 4 && newData.parent().parent().child('s').val() === 0 && newData.parent().parent().child('at').val() === now) || (newData.child('d').val() === 5 && newData.parent().parent().child('s').val() === 1) || (newData.child('d').val() === 6 && newData.parent().parent().child('s').val() === 0))",
+              "d": {
+                ".validate": true
+              },
+              "u": {
+                ".validate": true
+              },
+              "t": {
+                ".validate": true
+              },
+              "$other": {
+                ".validate": false
+              }
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
     "loot": {
       ".read": "auth != null",
       ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
