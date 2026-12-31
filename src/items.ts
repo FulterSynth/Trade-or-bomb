@@ -51,8 +51,13 @@ export const STRAW = 23;
 /** What mines dig up where there are seams of it under them (see underground.ts), besides stone: coal and iron ore. */
 export const COAL = 24;
 export const IRON_ORE = 25;
+/** What a smithy makes (see smithy.ts): iron, smelted of ore with coal, and the weapons: swords of iron, spears and bows without any. */
+export const IRON = 26;
+export const SWORD = 27;
+export const SPEAR = 28;
+export const BOW = 29;
 /** The kinds this version knows, in the order the windows list them. */
-export const KNOWN_ITEMS = [LOG, FIR_LOG, PALM_LOG, STONE, SANDSTONE, COAL, IRON_ORE, SEED, WHEAT, GRAIN, STRAW, FLOUR, BREAD, FISH, BAKED_FISH, POTATO, BAKED_POTATO, MEAT, BAKED_MEAT, OAK_SAPLING, FIR_SAPLING, PALM_SAPLING];
+export const KNOWN_ITEMS = [LOG, FIR_LOG, PALM_LOG, STONE, SANDSTONE, COAL, IRON_ORE, IRON, SWORD, SPEAR, BOW, SEED, WHEAT, GRAIN, STRAW, FLOUR, BREAD, FISH, BAKED_FISH, POTATO, BAKED_POTATO, MEAT, BAKED_MEAT, OAK_SAPLING, FIR_SAPLING, PALM_SAPLING];
 /** What people eat: a loaf of bread, a baked fish, a baked potato or a piece of baked meat, one a meal. Raw fish, potatoes and meat are not eaten. */
 export const FOODS = [BREAD, BAKED_FISH, BAKED_POTATO, BAKED_MEAT];
 /** Logs, by wood: oak (from broadleaf trees), fir and palm. */
@@ -85,8 +90,8 @@ export const amountOf = (counts: readonly (number | undefined)[], want: number) 
     ? (want === WOOD ? WOODS : want === SAPLING ? SAPLINGS : STONES).reduce((n, kind) => n + (counts[kind] ?? 0), 0)
     : (counts[want] ?? 0);
 /** What a mill and a bakery take in first (a sheaf of wheat, a sack of flour) and what they make of it (a sack of flour, a loaf of bread), one for one; a port and a mine take nothing in: fishers bring out fish, miners what lies under their mine (stone nearly everywhere, see underground.ts). */
-export const WORKSHOP_INPUT = { mill: WHEAT, bakery: FLOUR, port: 0, mine: 0 } as const;
-export const WORKSHOP_OUTPUT = { mill: FLOUR, bakery: BREAD, port: FISH, mine: STONE } as const;
+export const WORKSHOP_INPUT = { mill: WHEAT, bakery: FLOUR, port: 0, mine: 0, smithy: IRON_ORE } as const;
+export const WORKSHOP_OUTPUT = { mill: FLOUR, bakery: BREAD, port: FISH, mine: STONE, smithy: IRON } as const;
 /** Everything a workshop takes in, each with what it makes of it: a bakery's oven bakes flour into bread, fish, potatoes and meat as they are. */
 export const WORKSHOP_RECIPES: Record<keyof typeof WORKSHOP_INPUT, readonly (readonly [number, number])[]> = {
   mill: [
@@ -101,6 +106,16 @@ export const WORKSHOP_RECIPES: Record<keyof typeof WORKSHOP_INPUT, readonly (rea
   ],
   port: [],
   mine: [],
+  // (With a lump of coal or a log besides for most of it, see partOf in smithy.ts.)
+  smithy: [
+    [IRON_ORE, IRON],
+    [IRON, SWORD],
+    [STONE, SPEAR],
+    [SANDSTONE, SPEAR],
+    [LOG, BOW],
+    [FIR_LOG, BOW],
+    [PALM_LOG, BOW],
+  ],
 };
 /** Everything there is to dig up under the ground. */
 export const DIGS = [STONE, SANDSTONE, COAL, IRON_ORE];
@@ -110,8 +125,8 @@ export const madeOf = (shop: keyof typeof WORKSHOP_INPUT, input: number) => WORK
 export const outputsOf = (shop: keyof typeof WORKSHOP_INPUT): number[] => (shop === 'port' ? [FISH] : shop === 'mine' ? DIGS : [...new Set(WORKSHOP_RECIPES[shop].map(([, o]) => o))]);
 /** Kinds with stored letters of their own: 'a'-'x' and 'A'-'L'. */
 export const OLD_KINDS = 4;
-/** Kinds there can be (up to IRON_ORE); those after OLD_KINDS are stored as a count and a letter. */
-export const ITEM_KINDS = 25;
+/** Kinds there can be (up to BOW); those after OLD_KINDS are stored as a count and a letter. */
+export const ITEM_KINDS = 29;
 /** Things in one pile: two side by side below, one on top. */
 export const PILE = 3;
 /** Piles one warehouse cell holds: a 3×3 grid of them. */
@@ -128,7 +143,7 @@ export const RUN = 9;
 export const LOW = 6;
 
 /** Kinds a cell's counts per kind run to (kinds of things are below it): for arrays by cell * KINDS + kind. */
-export const KINDS = 26;
+export const KINDS = 30;
 
 /**
  * The things on each cell of a hall's square, a place each: by cell * STACK
@@ -214,6 +229,10 @@ export const ITEM_NAMES: Record<number, { one: string; few: string; many: string
   [STRAW]: { one: 'в\'язка соломи', few: 'в\'язки соломи', many: 'в\'язок соломи' },
   [COAL]: { one: 'брила вугілля', few: 'брили вугілля', many: 'брил вугілля' },
   [IRON_ORE]: { one: 'брила залізної руди', few: 'брили залізної руди', many: 'брил залізної руди' },
+  [IRON]: { one: 'злиток заліза', few: 'злитки заліза', many: 'злитків заліза' },
+  [SWORD]: { one: 'меч', few: 'мечі', many: 'мечів' },
+  [SPEAR]: { one: 'спис', few: 'списи', many: 'списів' },
+  [BOW]: { one: 'лук', few: 'луки', many: 'луків' },
   [WOOD]: { one: 'колода', few: 'колоди', many: 'колод' },
 };
 
@@ -242,6 +261,10 @@ export const ITEM_TITLES: Record<number, string> = {
   [STRAW]: 'Солома',
   [COAL]: 'Вугілля',
   [IRON_ORE]: 'Залізна руда',
+  [IRON]: 'Залізо',
+  [SWORD]: 'Мечі',
+  [SPEAR]: 'Списи',
+  [BOW]: 'Луки',
   [WOOD]: 'Колоди',
 };
 
@@ -270,6 +293,10 @@ export const ITEM_OF: Record<number, string> = {
   [STRAW]: 'соломи',
   [COAL]: 'вугілля',
   [IRON_ORE]: 'залізної руди',
+  [IRON]: 'заліза',
+  [SWORD]: 'мечів',
+  [SPEAR]: 'списів',
+  [BOW]: 'луків',
   [WOOD]: 'колод',
 };
 
@@ -298,6 +325,10 @@ export const ITEM_ACC: Record<number, string> = {
   [STRAW]: 'солому',
   [COAL]: 'вугілля',
   [IRON_ORE]: 'залізну руду',
+  [IRON]: 'залізо',
+  [SWORD]: 'мечі',
+  [SPEAR]: 'списи',
+  [BOW]: 'луки',
   [WOOD]: 'колоди',
 };
 

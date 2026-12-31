@@ -29,6 +29,8 @@ export interface Stores {
   people: number;
   /** Days there is ready food for. */
   fed: number;
+  /** Whether a smithy stands there, which melts ore. */
+  forges?: boolean;
 }
 
 type Group = { kinds: readonly number[]; keep: (s: Stores) => number };
@@ -38,8 +40,8 @@ const GROUPS: readonly Group[] = [
   { kinds: WOODS, keep: (s) => 24 + Math.ceil(s.people / 8) },
   { kinds: STONES, keep: (s) => 24 + Math.ceil(s.people / 8) },
   { kinds: [COAL], keep: (s) => 24 + Math.ceil(s.people / 4) },
-  // (Nothing is made of it yet.)
-  { kinds: [IRON_ORE], keep: () => 0 },
+  // (Without a smithy nothing is made of it.)
+  { kinds: [IRON_ORE], keep: (s) => (s.forges ? 24 : 0) },
   food,
 ];
 

@@ -18,6 +18,8 @@ import {
   FISH,
   FLOUR,
   GRAIN,
+  BOW,
+  IRON,
   IRON_ORE,
   ITEM_TITLES,
   LOG,
@@ -30,9 +32,12 @@ import {
   SEED,
   STONE,
   STORE_STACK,
+  SPEAR,
   STRAW,
+  SWORD,
   WHEAT,
 } from './items';
+import { WEAPON_HARM } from './smithy';
 import { FOOD_JOY, FOOD_KINDS, FULL_JOY, HEALTH_JOY, HOME_JOY } from './mood';
 import { COAL_BURNS, LOG_BURNS } from './fuel';
 import { OVEN_STONES } from './ovens';
@@ -214,6 +219,14 @@ const mining = scene(6, (p) => {
   p.people([{ x: 3, y: 3.2, job: WORKERS, load: COAL }]);
 });
 
+const forging = scene(6, (p) => {
+  p.land();
+  p.trees(BROADLEAF, [[0.4, 0.4], [5.6, 3.5]]);
+  p.workshop('smithy', 2, 0.8, 2, 2);
+  p.things([[SWORD, 4.7, 1.2], [SPEAR, 5, 2], [BOW, 4.6, 2.7], [IRON, 1.3, 2.6]], 1.4);
+  p.people([{ x: 3, y: 3.2, job: WORKERS, load: SWORD }]);
+});
+
 const night = scene(6, (p) => {
   p.land();
   p.trees(BROADLEAF, [[0.4, 0.5], [5.5, 3.4], [0.6, 3.3]]);
@@ -269,7 +282,7 @@ const everything = scene(6, (p) => {
     [[LOG, 27]], [[STONE, 27]], [[WHEAT, 27]], [[FLOUR, 27]], [[BREAD, 27]], [[FISH, 27]],
     [[FIR_LOG, 27]], [[SANDSTONE, 27]], [[STRAW, 27]], [[GRAIN, 27]], [[BAKED_FISH, 27]], [[POTATO, 27]],
     [[PALM_LOG, 27]], [[COAL, 27]], [[SEED, 27]], [[MEAT, 27]], [[BAKED_MEAT, 27]], [[BAKED_POTATO, 27]],
-    [[OAK_SAPLING, 27]], [[IRON_ORE, 27]], [[FIR_SAPLING, 27]], [[PALM_SAPLING, 27]], [[LOG, 27]], [[STONE, 27]],
+    [[OAK_SAPLING, 27]], [[IRON_ORE, 27]], [[IRON, 27]], [[SWORD, 27]], [[SPEAR, 27]], [[BOW, 27]],
   ]);
 });
 
@@ -745,6 +758,39 @@ export const TOPICS: readonly Topic[] = [
     ],
   },
   {
+    id: 'smithy',
+    title: 'Кузня і зброя',
+    cover: forging,
+    steps: [
+      { scene: forging, text: 'Без плавильні ковалі роблять списи з колоди й каменю та луки з колоди.', press: [PLUS, INDUSTRY, say('Кузня')] },
+      {
+        scene: scene(4.5, (p) => {
+          p.land();
+          p.workshop('smithy', 1.2, 0.4, 2, 2, {}, [{ k: 0, side: 2, state: 'built' }]);
+          p.people([{ x: 1.7, y: 1.8, job: WORKERS }], false);
+        }),
+        text: `Поставте в кузні плавильню: клітинка й ${OVEN_STONES} камені. Міхи роздувають у ній вогонь.`,
+        press: [say('Кузня'), say('Будувати'), say('Плавильня')],
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          p.chain(1, 1.2, [[IRON_ORE, IRON, SWORD]]);
+          p.plate(1, 2.8, COAL);
+          p.plate(3, 2.8, LOG);
+        }),
+        text: 'Руда й вугілля дають залізо, а залізо й колода меч. Ковалі самі все приносять.',
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          [SWORD, SPEAR, BOW].forEach((kind, k) => p.plate(1 + 2 * k, 1.9, kind, 1.2));
+        }),
+        text: `Меч забирає ${WEAPON_HARM[SWORD].harm} здоров'я, спис ${WEAPON_HARM[SPEAR].harm}, лук ${WEAPON_HARM[BOW].harm} здалеку. Поки зброю лише запасають, військо отримає її згодом.`,
+      },
+    ],
+  },
+  {
     id: 'day',
     title: 'Сон, щастя, здоров\'я',
     cover: night,
@@ -902,8 +948,12 @@ export const TOPICS: readonly Topic[] = [
       thing(PALM_LOG, 'З пальм. Для будівництва й печей.'),
       thing(STONE, 'З валунів і шахти. Для будівництва, печей і жорен.'),
       thing(SANDSTONE, 'З валунів і шахт у пустелі. Годиться замість каменю.'),
-      thing(COAL, 'З шахти. Паливо для печей.'),
-      thing(IRON_ORE, 'З шахти. Поки для запасу й торгівлі.'),
+      thing(COAL, 'З шахти. Паливо для печей і для плавильні.'),
+      thing(IRON_ORE, 'З шахти. З неї в кузні плавлять залізо.'),
+      thing(IRON, 'З кузні. З нього кують мечі.'),
+      thing(SWORD, 'З кузні, із заліза й колоди.'),
+      thing(SPEAR, 'З кузні, з колоди й каменю.'),
+      thing(BOW, 'З кузні, з колоди. Б\'є здалеку.'),
       thing(SEED, 'З дикої пшениці та з урожаю. Його сіють.'),
       thing(WHEAT, 'З грядок. Для млина, молотарки й годівниці.'),
       thing(GRAIN, 'З молотарки. Мелеться вдвічі швидше за сніп.'),

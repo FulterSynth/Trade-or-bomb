@@ -10,7 +10,8 @@ import { type Bakery, bedBox, type Fitting, frontCell, type Oven, ovenBox } from
 // at, and the green arrow out of the working side. A farm's threshers stand
 // the same way: boxes of boards with a drum turning in them, fed and emptied
 // on their working side. So do a mill's millstones: a runner stone turning on
-// a wider bedstone, the flour coming down a spout on the working side. Bunks in
+// a wider bedstone, the flour coming down a spout on the working side. A smithy's
+// smelters are furnaces of brick with a glowing top, their bellows behind them. Bunks in
 // barracks are beds, their pillows at the back (see bed-art.ts).
 
 /** An oven to draw: its bakery's north-west corner in device pixels, and how far builders are with it (0–1) and the stones they brought (their kinds), when it is to be built or taken apart. */
@@ -94,6 +95,7 @@ export function drawOvens(ctx: CanvasRenderingContext2D, spots: readonly OvenSpo
       drawBed(ctx, s.x + cx * u, s.y + cy * u, cw * u, ch * u, oven.side, oven.material ?? 0, u);
     }
     else if (s.what === 'millstones') drawMillstones(ctx, s, oven, u);
+    else if (s.what === 'smelter') drawSmelter(ctx, s, oven, u);
     else {
       // Its south edge in shadow, the block, and the vault over it.
       const shade = new Path2D();
@@ -308,6 +310,136 @@ export function drawThreshing(ctx: CanvasRenderingContext2D, s: Pick<OvenSpot, '
     ctx.arc(px, py, 0.022 * u, 0, Math.PI * 2);
   }
   ctx.fill();
+}
+
+/** Where a smelter's furnace stands and its bellows lie: `at` gives a place so far out towards the working side (-1 the back of its ground, 1 the front) and so far to the right of it (-1 to 1). */
+function smelterOf(s: Pick<OvenSpot, 'x' | 'y' | 'bakery'>, oven: Pick<Oven, 'k' | 'side'>, u: number) {
+  const [bx, by, bw, bh] = ovenBox(s.bakery, oven.k, oven.side);
+  const [cx, cy] = [s.x + (bx + bw / 2) * u, s.y + (by + bh / 2) * u];
+  const [dx, dy] = DIR[oven.side];
+  const deep = ((dx ? bw : bh) / 2) * u;
+  const wide = ((dx ? bh : bw) / 2) * u;
+  const at = (out: number, aside: number): [number, number] => [cx + dx * out * deep - dy * aside * wide, cy + dy * out * deep + dx * aside * wide];
+  return { at, top: { x: at(FURNACE, 0)[0], y: at(FURNACE, 0)[1], r: Math.min(wide, deep) * 0.36 } };
+}
+/** How far to the front the middle of the furnace is; from FURNACE_BACK to the front it is all furnace, and behind that the bellows. */
+const FURNACE = 0.36;
+const FURNACE_BACK = -0.22;
+
+function path(points: readonly (readonly [number, number])[]): Path2D {
+  const out = new Path2D();
+  points.forEach(([x, y], n) => (n ? out.lineTo(x, y) : out.moveTo(x, y)));
+  out.closePath();
+  return out;
+}
+
+/** The bellows behind a furnace, pressed together by `press` (0 full of air, 1 empty): two boards and the leather between them, its folds, the nozzle and the handle. */
+function drawBellows(ctx: CanvasRenderingContext2D, at: (out: number, aside: number) => [number, number], u: number, press: number): void {
+  const w = 0.78 - 0.36 * press;
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(1, 0.026 * u);
+  ctx.strokeStyle = '#4a2412';
+  ctx.fillStyle = '#5b5f66';
+  const nozzle = path([at(FURNACE_BACK + 0.05, -0.07), at(FURNACE_BACK + 0.05, 0.07), at(-0.42, 0.12), at(-0.42, -0.12)]);
+  ctx.fill(nozzle);
+  ctx.stroke(nozzle);
+  const leather = path([at(-0.36, -0.14), at(-0.36, 0.14), at(-0.62, w * 0.86), at(-0.86, w), at(-0.98, w * 0.8), at(-0.98, -w * 0.8), at(-0.86, -w), at(-0.62, -w * 0.86)]);
+  ctx.fillStyle = '#a4552b';
+  ctx.fill(leather);
+  ctx.stroke(leather);
+  const folds = new Path2D();
+  for (const side of [-0.62, -0.28, 0.28, 0.62]) {
+    folds.moveTo(...at(-0.44, side * 0.2));
+    folds.lineTo(...at(-0.94, side * w));
+  }
+  ctx.strokeStyle = '#6d3318';
+  ctx.stroke(folds);
+  // The board on top, with its handle.
+  const board = path([at(-0.46, -0.07), at(-0.46, 0.07), at(-0.96, 0.17), at(-0.96, -0.17)]);
+  ctx.fillStyle = '#d0a062';
+  ctx.fill(board);
+  ctx.strokeStyle = '#6a4526';
+  ctx.stroke(board);
+  ctx.lineJoin = 'miter';
+}
+
+/** The glow in the top of a furnace, `beat` (0–1) strong: cold it is dark. */
+function drawGlow(ctx: CanvasRenderingContext2D, top: { x: number; y: number; r: number }, u: number, beat: number): void {
+  const disc = (r: number, fill: string) => {
+    ctx.beginPath();
+    ctx.arc(top.x, top.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+  };
+  disc(top.r, '#2a1c17');
+  if (beat > 0) {
+    disc(top.r * 0.86, '#d9481c');
+    disc(top.r * (0.4 + 0.28 * beat), '#ff9a2e');
+    disc(top.r * (0.12 + 0.28 * beat), '#ffe07a');
+  }
+  ctx.beginPath();
+  ctx.arc(top.x, top.y, top.r, 0, Math.PI * 2);
+  ctx.lineWidth = Math.max(1, 0.04 * u);
+  ctx.strokeStyle = '#6d5a50';
+  ctx.stroke();
+}
+
+/** A smelter, cold: a furnace of brick open at the top, its mouth on the working side, and the bellows that blow into it from behind. */
+function drawSmelter(ctx: CanvasRenderingContext2D, s: OvenSpot, oven: Oven, u: number): void {
+  const { at, top } = smelterOf(s, oven, u);
+  // Pressed flat at rest, so that they cover that when they fill.
+  drawBellows(ctx, at, u, 1);
+  const corners = [at(FURNACE_BACK, -0.92), at(FURNACE_BACK, 0.92), at(1, 0.92), at(1, -0.92)];
+  const [x0, y0] = [Math.min(...corners.map((c) => c[0])), Math.min(...corners.map((c) => c[1]))];
+  const [w, h] = [Math.max(...corners.map((c) => c[0])) - x0, Math.max(...corners.map((c) => c[1])) - y0];
+  const block = new Path2D();
+  block.roundRect(x0, y0, w, h, 0.06 * u);
+  const shade = new Path2D();
+  shade.roundRect(x0, y0 + 0.05 * u, w, h, 0.06 * u);
+  ctx.fillStyle = '#4b332a';
+  ctx.fill(shade);
+  ctx.fillStyle = '#9c5b43';
+  ctx.fill(block);
+  // Its bricks, course by course.
+  const bricks = new Path2D();
+  const course = 0.085 * u;
+  for (let y = y0 + course, n = 0; y < y0 + h - 1; y += course, n++) {
+    bricks.moveTo(x0, y);
+    bricks.lineTo(x0 + w, y);
+    for (let x = x0 + (n % 2 ? 0.08 : 0.16) * u; x < x0 + w - 1; x += 0.16 * u) {
+      bricks.moveTo(x, y - course);
+      bricks.lineTo(x, y);
+    }
+  }
+  ctx.lineWidth = Math.max(1, 0.014 * u);
+  ctx.strokeStyle = 'rgba(72, 38, 26, 0.5)';
+  ctx.stroke(bricks);
+  ctx.lineWidth = Math.max(1, 0.03 * u);
+  ctx.strokeStyle = '#5a3527';
+  ctx.stroke(block);
+  drawGlow(ctx, top, u, 0);
+  const m = mouthOf(s, oven.k, oven.side, u);
+  const mouth = mouthPath(m, oven.side, m.half * 0.62);
+  ctx.fillStyle = '#2a1c17';
+  ctx.fill(mouth);
+  ctx.stroke(mouth);
+}
+
+/** How many steps a smelter's bellows blow in, and which one it is at after `t` seconds: a breath in two seconds. */
+const BLOW_STEPS = 20;
+export const blowStep = (k: number, t: number) => Math.floor((t * 10 + k * 7) % BLOW_STEPS);
+
+/** A smelter at work: its bellows going, the fire in it flaring up as they blow. */
+export function drawSmelting(ctx: CanvasRenderingContext2D, s: Pick<OvenSpot, 'x' | 'y' | 'bakery'>, oven: Pick<Oven, 'k' | 'side'>, u: number, step: number): void {
+  const { at, top } = smelterOf(s, oven, u);
+  const press = 0.5 - 0.5 * Math.cos((step / BLOW_STEPS) * 2 * Math.PI);
+  drawBellows(ctx, at, u, press);
+  drawGlow(ctx, top, u, 0.35 + 0.65 * press);
+  const m = mouthOf(s, oven.k, oven.side, u);
+  ctx.fillStyle = '#e8562c';
+  ctx.fill(mouthPath(m, oven.side, m.half * 0.55));
+  ctx.fillStyle = '#ffc24a';
+  ctx.fill(mouthPath(m, oven.side, m.half * (0.22 + 0.2 * press)));
 }
 
 /** How high the fire of the oven on cell `k` burns at `t` (seconds), flickering: 0.7 to 1. */

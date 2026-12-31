@@ -71,7 +71,7 @@ import {
 } from './art';
 import { ANIMAL_REACH, animalSize, BAR_OVER, animalTrunk, drawAnimalMark, drawPastures, feederInside, feederShift, type FloorSpot, paintAnimal, paintPack, PACK_SHOWN, type PastureCorner, type PastureSide, type PastureSpot } from './animal-art';
 import { type AnimalOrder, BUTCHER, type Caught, drivenOff, HANDS, HERD_REACH, herdRange, herdsIn, landOf, leftOf, isAbout, isPenned, isSame, llamaLook, LURE, penHealth, type PastureParts, penKey, restAt, shownFeed, type Wound, woundNow } from './animals';
-import { drawMilling, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
+import { blowStep, drawMilling, drawSmelting, drawOvenArrow, drawOvenFire, drawOvens, drawThreshing, drumStep, fireBeat, stoneStep } from './oven-art';
 import { fittingIn, floorsIn, ovensIn } from './ovens';
 import type { Block } from './herd-bounds';
 import { type Body, HerdRoom, type Trunk } from './herd-room';
@@ -2659,12 +2659,11 @@ export class MapRenderer {
         for (const oven of ovensIn(b, hall.ovens)) {
           if (!post.baking.includes(oven.k)) continue;
           if (b.kind !== 'bakery') {
-            const mill = b.kind === 'mill';
-            const step = (mill ? stoneStep : drumStep)(oven.k, now / 1000);
-            const draw = mill ? drawMilling : drawThreshing;
+            const [name, stepOf, draw] = b.kind === 'mill' ? (['grind', stoneStep, drawMilling] as const) : b.kind === 'smithy' ? (['smelt', blowStep, drawSmelting] as const) : (['thresh', drumStep, drawThreshing] as const);
+            const step = stepOf(oven.k, now / 1000);
             const [mx, my] = [((oven.k % b.w) + 0.5) * zoom, (Math.floor(oven.k / b.w) + 0.5) * zoom];
             if (!this.chip) draw(this.ctx, at, oven, zoom, step);
-            else this.chip.sprites.draw(`${mill ? 'grind' : 'thresh'}/${b.w}x${b.h}/${b.door}/${b.doorPos}/${oven.k}/${oven.side}/${step}`, at.x + mx, at.y + my, zoom, () => around(0.75 * zoom), (ctx) => draw(ctx, { x: -mx, y: -my, bakery: b }, oven, zoom, step));
+            else this.chip.sprites.draw(`${name}/${b.w}x${b.h}/${b.door}/${b.doorPos}/${oven.k}/${oven.side}/${step}`, at.x + mx, at.y + my, zoom, () => around(0.75 * zoom), (ctx) => draw(ctx, { x: -mx, y: -my, bakery: b }, oven, zoom, step));
             continue;
           }
           const beat = fireBeat(oven.k, now / 1000);

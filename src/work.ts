@@ -1,7 +1,7 @@
 // What people's work takes, shared by the people walking about (people.ts)
 // and the reckoning of what they did while nobody was watching (offline.ts).
 
-import { GRAIN } from './items';
+import { GRAIN, IRON, IRON_ORE, isStone } from './items';
 
 /** Jobs, in the order of the town hall window: 0 unemployed, 1 transport, 2 building, 3 workers, 4 steward, 5 army. */
 export type Job = 0 | 1 | 2 | 3 | 4 | 5;
@@ -55,8 +55,13 @@ export const CATCH_FISH = 180;
 export const DIG_MINE = 240;
 /** Seconds the same sack takes of grain already threshed. */
 export const GRIND_GRAIN = 30;
+/** Seconds of one smith's work to smelt a lump of ore into iron, to forge a sword of it, and to make a spear or a bow. */
+export const SMELT_IRON = 120;
+export const FORGE_SWORD = 180;
+export const MAKE_SPEAR = 90;
+export const MAKE_BOW = 120;
 /** Seconds of the work of a miller on a sheaf or a sack of grain (`load`) at the millstones, or of a baker at the oven. */
-export const craftSeconds = (kind: 'mill' | 'bakery', load: number): number => (kind === 'bakery' ? BAKE_BREAD : load === GRAIN ? GRIND_GRAIN : GRIND_WHEAT);
+export const craftSeconds = (kind: 'mill' | 'bakery' | 'smithy', load: number): number => (kind === 'smithy' ? (load === IRON_ORE ? SMELT_IRON : load === IRON ? FORGE_SWORD : isStone(load) ? MAKE_SPEAR : MAKE_BOW) : kind === 'bakery' ? BAKE_BREAD : load === GRAIN ? GRIND_GRAIN : GRIND_WHEAT);
 /** Seconds of one worker's work at a farm's thresher to make a sheaf into a sack of grain and a bundle of straw. */
 export const THRESH = 45;
 /** Seconds of one herder's work to take hold of a wild animal once it is run down, and to cut up one slaughtered in a pasture (killing it takes as many blows as it needs, see HANDS in animals.ts). */

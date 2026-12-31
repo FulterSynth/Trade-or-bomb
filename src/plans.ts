@@ -1,5 +1,6 @@
 import { GRID_COLS } from './config';
 import { DAY } from './daytime';
+import { FORGED } from './smithy';
 import { DIGS, FISH, FLOUR, GRAIN, MEAT, WHEAT, WOODS, WORKSHOP_RECIPES } from './items';
 import { isDeedPlace } from './deeds';
 import { isSparedPlace } from './spare';
@@ -53,6 +54,8 @@ const DAYS_KEPT = 10000;
 export const CITY_PLACE = 9998;
 /** In what was made, the number that stands for the fuel in an oven, under the oven's cell. */
 const FUEL_MARK = 97;
+/** Likewise for the coal and the logs lying ready in a smithy, under its north-west cell. */
+const PARTS_MARK = 96;
 
 /** What each working building (by its north-west cell) made of each kind of thing: on day `day`, and in the week of that day so far. */
 export interface Tally {
@@ -60,10 +63,12 @@ export interface Tally {
   made: Map<number, Map<number, [day: number, week: number]>>;
   /** The fuel in each bakery's oven, by its cell: seconds of baking (see fuel.ts); left out for none anywhere. */
   fuel?: Map<number, number>;
+  /** What lies ready in each smithy (by its north-west cell): lumps of coal and logs (see smithy.ts); left out for none anywhere. */
+  parts?: Map<number, [coal: number, logs: number]>;
 }
 
 export const noTally = (): Tally => ({ day: 0, made: new Map() });
-export const copyTally = (t: Tally): Tally => ({ day: t.day, made: new Map([...t.made].map(([anchor, kinds]) => [anchor, new Map([...kinds].map(([kind, n]) => [kind, [...n]]))])), ...(t.fuel ? { fuel: new Map(t.fuel) } : {}) });
+export const copyTally = (t: Tally): Tally => ({ day: t.day, made: new Map([...t.made].map(([anchor, kinds]) => [anchor, new Map([...kinds].map(([kind, n]) => [kind, [...n]]))])), ...(t.fuel ? { fuel: new Map(t.fuel) } : {}), ...(t.parts ? { parts: new Map([...t.parts].map(([anchor, n]) => [anchor, [...n]])) } : {}) });
 
 const daysAt = (col: number, t: number) => t / DAY + col / GRID_COLS;
 /** Which day it is at a column of the map at `t` (server seconds), counted from long ago. */
@@ -147,6 +152,7 @@ export function productsOf(kind: Building['kind']): readonly number[] {
   if (kind === 'bakery') return [...new Set(WORKSHOP_RECIPES.bakery.map(([, made]) => made))];
   if (kind === 'port') return [FISH];
   if (kind === 'mine') return DIGS;
+  if (kind === 'smithy') return FORGED;
   if (kind === 'sawmill') return WOODS;
   return kind === 'farm' ? [GRAIN, MEAT] : [];
 }
@@ -187,6 +193,7 @@ export function decodePlansOf(value: unknown): Map<number, Plan> {
 /** What was made, in the database's form (plans/<uid>/<hall key>/t): '<day>|<cell>:<kind>-<that day>-<that week>,...;<cell>:...'; the fuel in ovens goes first, as '<cell>:97-<seconds>-0'. */
 export function encodeTally(t: Tally): string {
   const parts: string[] = [...(t.fuel ?? [])].map(([cell, n]) => `${cell}:${FUEL_MARK}-${n}-0`);
+  for (const [anchor, [coal, logs]] of t.parts ?? []) parts.push(`${anchor}:${PARTS_MARK}-${coal}-${logs}`);
   for (const [anchor, kinds] of t.made) if (kinds.size) parts.push(`${anchor}:${[...kinds].map(([kind, [day, week]]) => `${kind}-${day}-${week}`).join(',')}`);
   return `${t.day}|${parts.join(';')}`;
 }
@@ -203,6 +210,7 @@ export function decodeTally(text: unknown): Tally | null {
     for (const it of m[2].split(',')) {
       const n = /^(\d{1,2})-(\d{1,9})-(\d{1,9})$/.exec(it);
       if (n && Number(n[1]) === FUEL_MARK) (out.fuel ??= new Map()).set(Number(m[1]), Number(n[2]));
+      else if (n && Number(n[1]) === PARTS_MARK) (out.parts ??= new Map()).set(Number(m[1]), [Number(n[2]), Number(n[3])]);
       else if (n) kinds.set(Number(n[1]), [Number(n[2]), Number(n[3])]);
     }
     if (kinds.size) out.made.set(Number(m[1]), kinds);
