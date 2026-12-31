@@ -386,6 +386,62 @@
         }
       }
     },
+    "battles": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",
+      "$id": {
+        ".write": "auth != null && ((!data.exists() && (root.child('halls/' + newData.child('f').val() + '/uid').val() === auth.uid || (root.child('host/' + newData.child('f').val() + '/uid').val() === auth.uid && root.child('host/' + newData.child('f').val() + '/until').val() > now)) && root.child('halls/' + newData.child('f').val() + '/uid').val() === newData.child('u').val() && root.child('halls/' + newData.child('h').val() + '/uid').val() === newData.child('v').val() && !root.child('halls/' + newData.child('h').val() + '/fell').exists() && newData.child('u').val() !== newData.child('v').val() && newData.child('s').val() === now && (newData.child('u').val() < newData.child('v').val() ? root.child('relations/' + newData.child('u').val() + '/' + newData.child('v').val() + '/s') : root.child('relations/' + newData.child('v').val() + '/' + newData.child('u').val() + '/s')).val() === 1 && (newData.child('u').val() < newData.child('v').val() ? root.child('relations/' + newData.child('u').val() + '/' + newData.child('v').val() + '/at') : root.child('relations/' + newData.child('v').val() + '/' + newData.child('u').val() + '/at')).val() + 3600000 <= now && (newData.child('u').val() < newData.child('v').val() ? root.child('relations/' + newData.child('u').val() + '/' + newData.child('v').val() + '/at') : root.child('relations/' + newData.child('v').val() + '/' + newData.child('u').val() + '/at')).val() >= root.child('countries/' + newData.child('u').val() + '/created').val() && (newData.child('u').val() < newData.child('v').val() ? root.child('relations/' + newData.child('u').val() + '/' + newData.child('v').val() + '/at') : root.child('relations/' + newData.child('v').val() + '/' + newData.child('u').val() + '/at')).val() >= root.child('countries/' + newData.child('v').val() + '/created').val() && !newData.child('c').exists() && !newData.child('d').exists() && !newData.child('p').exists() && !newData.child('g').exists() && !newData.child('e').exists() && !newData.child('ra').exists() && !newData.child('rd').exists() && !newData.child('rb').exists()) || (data.exists() && newData.exists() && ((root.child('halls/' + data.child('f').val() + '/uid').val() === auth.uid || (root.child('host/' + data.child('f').val() + '/uid').val() === auth.uid && root.child('host/' + data.child('f').val() + '/until').val() > now)) || (root.child('halls/' + data.child('h').val() + '/uid').val() === auth.uid || (root.child('host/' + data.child('h').val() + '/uid').val() === auth.uid && root.child('host/' + data.child('h').val() + '/until').val() > now)))) || (data.exists() && !newData.exists() && data.child('s').val() + 259200000 < now && (data.child('u').val() === auth.uid || data.child('v').val() === auth.uid || (root.child('halls/' + data.child('f').val() + '/uid').val() === auth.uid || (root.child('host/' + data.child('f').val() + '/uid').val() === auth.uid && root.child('host/' + data.child('f').val() + '/until').val() > now)) || (root.child('halls/' + data.child('h').val() + '/uid').val() === auth.uid || (root.child('host/' + data.child('h').val() + '/uid').val() === auth.uid && root.child('host/' + data.child('h').val() + '/until').val() > now)))))",
+        ".validate": "newData.hasChildren(['u', 'f', 'v', 'h', 's', 'm', 'a'])",
+        "u": {
+          ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())"
+        },
+        "f": {
+          ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())"
+        },
+        "v": {
+          ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())"
+        },
+        "h": {
+          ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())"
+        },
+        "s": {
+          ".validate": "newData.isNumber() && (!data.exists() || newData.val() === data.val())"
+        },
+        "m": {
+          ".validate": "newData.isNumber() && newData.val() >= 60000 && newData.val() <= 600000 && (!data.exists() || newData.val() === data.val())"
+        },
+        "a": {
+          ".validate": "newData.isString() && newData.val().length >= 11 && newData.val().length <= 8000 && newData.val().matches(/^([0-9]{1,7},[0-9]{1,3},[0-9]{1,2},-?[0-9]{1,5},-?[0-9]{1,5},[01](;[0-9]{1,7},[0-9]{1,3},[0-9]{1,2},-?[0-9]{1,5},-?[0-9]{1,5},[01])*)?$/) && (!data.exists() || newData.val() === data.val())"
+        },
+        "c": {
+          ".validate": "newData.isNumber() && (newData.val() === data.val() || (!data.exists() && newData.val() === now && !newData.parent().child('d').exists() && (root.child('halls/' + newData.parent().child('f').val() + '/uid').val() === auth.uid || (root.child('host/' + newData.parent().child('f').val() + '/uid').val() === auth.uid && root.child('host/' + newData.parent().child('f').val() + '/until').val() > now))))"
+        },
+        "d": {
+          ".validate": "newData.isString() && newData.val().length <= 8000 && newData.val().matches(/^([0-9]{1,7},[0-9]{1,3},[0-9]{1,2},-?[0-9]{1,5},-?[0-9]{1,5},[01](;[0-9]{1,7},[0-9]{1,3},[0-9]{1,2},-?[0-9]{1,5},-?[0-9]{1,5},[01])*)?$/) && (!data.exists() || newData.val() === data.val()) && (data.exists() || (now >= newData.parent().child('s').val() + newData.parent().child('m').val() - 15000 && !newData.parent().child('c').exists() && newData.parent().hasChildren(['d', 'p', 'g', 'e'])))"
+        },
+        "p": {
+          ".validate": "(newData.val() === 1 || newData.val() === 2) && (!data.exists() || newData.val() === data.val()) && (data.exists() || (now >= newData.parent().child('s').val() + newData.parent().child('m').val() - 15000 && !newData.parent().child('c').exists() && newData.parent().hasChildren(['d', 'p', 'g', 'e'])))"
+        },
+        "g": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{182}$/) && (!data.exists() || newData.val() === data.val()) && (data.exists() || (now >= newData.parent().child('s').val() + newData.parent().child('m').val() - 15000 && !newData.parent().child('c').exists() && newData.parent().hasChildren(['d', 'p', 'g', 'e'])))"
+        },
+        "e": {
+          ".validate": "newData.isString() && newData.val().length <= 16000 && newData.val().matches(/^[0-9]{1,6},[01](;[0-9]{1,3},[0-9]{1,6},[0-9]{1,6},-?[0-9]{1,5},-?[0-9]{1,5})*$/) && (!data.exists() || newData.val() === data.val()) && (data.exists() || (now >= newData.parent().child('s').val() + newData.parent().child('m').val() - 15000 && !newData.parent().child('c').exists() && newData.parent().hasChildren(['d', 'p', 'g', 'e'])))"
+        },
+        "ra": {
+          ".validate": "newData.val() === true && (data.exists() || (root.child('halls/' + newData.parent().child('f').val() + '/uid').val() === auth.uid || (root.child('host/' + newData.parent().child('f').val() + '/uid').val() === auth.uid && root.child('host/' + newData.parent().child('f').val() + '/until').val() > now)))"
+        },
+        "rd": {
+          ".validate": "newData.val() === true && (data.exists() || (root.child('halls/' + newData.parent().child('h').val() + '/uid').val() === auth.uid || (root.child('host/' + newData.parent().child('h').val() + '/uid').val() === auth.uid && root.child('host/' + newData.parent().child('h').val() + '/until').val() > now)))"
+        },
+        "rb": {
+          ".validate": "newData.val() === true && (data.exists() || (root.child('halls/' + newData.parent().child('f').val() + '/uid').val() === auth.uid || (root.child('host/' + newData.parent().child('f').val() + '/uid').val() === auth.uid && root.child('host/' + newData.parent().child('f').val() + '/until').val() > now)))"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
     "loot": {
       ".read": "auth != null",
       ".write": "auth != null && auth.token.email === 'p66756c746572@players.kovel-game.firebaseapp.com' && !newData.exists()",

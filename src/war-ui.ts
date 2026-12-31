@@ -1,4 +1,5 @@
 import { type Arms, armed, armsOf, fight, type Fighter, groundText, handOut } from './battle';
+import { hexToRgb } from './colors';
 import { mustered, musterOf, withArmy } from './army';
 import type { Country, Game } from './game';
 import { copyFolk, encodeMeals, fedFloorOf, feedFrom, GROW_UP, HEALTH, healthAt, hurt, killed, lifeOf, shownHealth } from './folk';
@@ -41,7 +42,7 @@ import { allJobCounts, ARMY, GENERAL, type Jobs } from './work';
 /** What this needs of the rest of the interface. */
 export interface WarHost {
   game: Game;
-  town(key: string): Town | undefined;
+  town(key: string): Town | null;
   adults(hall: Hall): number;
   jobs(hall: Hall): Partial<Jobs> | null;
   posts(hall: Hall): Map<number, number>;
@@ -83,6 +84,8 @@ const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getEl
 const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))}\u00a0хв`;
 /** Tries given to a write that must come through before a country is lived on. */
 const TRIES = 3;
+/** How long before an army is there it is settled whom it meets (milliseconds). */
+const MEET_BEFORE = 4000;
 
 export class WarRoom {
   private readonly modal = byId('attack-window');
@@ -203,7 +206,7 @@ export class WarRoom {
       if (!own || !foe) continue;
       for (const f of figuresOf(b, { dx: wrapDx(from.col - hall.col), dy: from.row - hall.row }, now)) {
         const c = f.attacker ? own : foe;
-        out.push({ x: hall.col + f.x, y: hall.row + f.y, job: f.fighter.general ? GENERAL : ARMY, load: f.fighter.arm, work: f.strikes, walks: f.walks, alpha: f.alpha, health: f.hp, dead: f.dead, color: c.outer, inner: c.inner });
+        out.push({ x: hall.col + f.x, y: hall.row + f.y, job: f.fighter.general ? GENERAL : ARMY, load: f.fighter.arm, work: f.strikes, walks: f.walks, alpha: f.alpha, health: f.hp, dead: f.dead, color: hexToRgb(c.color), inner: hexToRgb(c.inner ?? c.color) });
       }
     }
     return out;
@@ -229,13 +232,13 @@ export class WarRoom {
       const text = battleText(b, mine, now, this.host.when);
       if (!text || now - t > BATTLE_SHOWN) continue;
       const on = phase === 'out' || phase === 'waits' || phase === 'fight';
-      out.push({ battle: b, country: game.countries.get(mine ? b.foe : b.uid), mine, t, text, bad: on ? !mine : !!b.met && b.met.taken !== mine, now: on, back: mine && phase === 'out' });
+      out.push({ battle: b, country: game.countries.get(mine ? b.foe : b.uid), mine, t, text, bad: on ? !mine : !!b.met && b.met.taken !== mine, now: on, back: mine && phase === 'out' && !b.met });
     }
     return out;
   }
 
   recall(b: Battle): void {
-    if (phaseOf(b, this.host.game.now()) !== 'out') return;
+    if (b.met || phaseOf(b, this.host.game.now()) !== 'out') return;
     this.write(b.id, this.host.game.callBack(b), () => this.host.toast('Військо повертається додому.'));
   }
 
@@ -467,11 +470,9 @@ export class WarRoom {
       if (!runsFrom && !runsHall) continue;
       const phase = phaseOf(b, now);
       // Peace was made, or the other country is no more: they turn back.
-      if (phase === 'out') {
-        if (runsFrom && (!hall || !game.atWar(b.uid, b.foe, now))) return this.write(b.id, game.callBack(b));
-        continue;
-      }
-      if (phase === 'waits') {
+      if (phase === 'out' && !b.met && runsFrom && (!hall || !game.atWar(b.uid, b.foe, now))) return this.write(b.id, game.callBack(b));
+      // A moment before they are there, so that the battle begins as they come.
+      if (!b.met && b.back === null && now > arrives(b) - MEET_BEFORE) {
         // Those who run the country attacked know best who is there: they go first.
         const held = game.hosts.get(b.hall);
         if (!runsHall && held && held.until > now && now - arrives(b) < 20_000) continue;

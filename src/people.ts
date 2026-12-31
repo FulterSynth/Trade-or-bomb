@@ -4725,7 +4725,8 @@ export class Town {
       sow: this.potatoesKept(),
       shops,
       resting: this.resting,
-      soldiers: this.people.filter((p) => p.job === ARMY).length,
+      // Those off with an army have theirs with them.
+      soldiers: this.people.filter((p) => p.job === ARMY && !this.out.has(p.id)).length,
       ample: steward && this.crew ? this.crew.spare / Math.max(1, this.census().adults) : 0,
     });
     this.goals.clear();

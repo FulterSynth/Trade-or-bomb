@@ -1,5 +1,5 @@
 import { COW, GOAT, HANDS, HORSE, MUSKOX, PER_CELL, SHEEP } from './animals';
-import { ARMY, BOSS, BUILDING, CATCH_FISH, CHOP_TREE, BUILD_ROAD, COMMANDER, DIG_MINE, MINE_STONE, STEWARD, TRANSPORT, UNEMPLOYED, WORKERS } from './work';
+import { ARMY, BOSS, BUILDING, CATCH_FISH, CHOP_TREE, BUILD_ROAD, COMMANDER, DIG_MINE, GENERAL, MINE_STONE, STEWARD, TRANSPORT, UNEMPLOYED, WORKERS } from './work';
 import { TERRITORY_RADIUS } from './config';
 import { growText } from './crops';
 import { BED_HOUR, DAY, RISE_HOUR } from './daytime';
@@ -284,6 +284,19 @@ const guarding = scene(6, (p) => {
   ]);
 });
 
+const assault = scene(8, (p) => {
+  p.land();
+  p.hall(4.8, 1, false, RED, PINK);
+  p.people([
+    { x: 1.6, y: 1.8, job: GENERAL, load: SWORD },
+    { x: 2.6, y: 1.4, job: ARMY, load: SWORD },
+    { x: 2.6, y: 2.5, job: ARMY, load: SPEAR },
+    { x: 1.2, y: 2.9, job: ARMY, load: BOW },
+    { x: 4.1, y: 1.6, job: ARMY, load: SPEAR, flag: [RED, PINK] },
+    { x: 4.1, y: 2.6, job: ARMY, flag: [RED, PINK] },
+  ]);
+});
+
 const everything = scene(6, (p) => {
   p.land();
   p.store(box(0, 0, 6, 4), [
@@ -349,6 +362,7 @@ export const TOPICS: readonly Topic[] = [
       { scene: person(STEWARD), name: 'Керівник', text: 'Сидить у ратуші й сам керує всім містом.' },
       { scene: person(ARMY), name: 'Солдат', text: 'Відганяє злодіїв.' },
       { scene: person(COMMANDER), name: 'Командир', text: 'Солдат, який сам набирає інших.' },
+      { scene: person(GENERAL), name: 'Генерал', text: 'Керує військом і роздає зброю. Наймають його в ратуші.' },
     ],
   },
   {
@@ -794,7 +808,7 @@ export const TOPICS: readonly Topic[] = [
           p.land();
           [SWORD, SPEAR, BOW].forEach((kind, k) => p.plate(1 + 2 * k, 1.9, kind, 1.2));
         }),
-        text: `Меч забирає ${WEAPON_HARM[SWORD].harm} здоров'я, спис ${WEAPON_HARM[SPEAR].harm}, лук ${WEAPON_HARM[BOW].harm} здалеку. Поки зброю лише запасають, військо отримає її згодом.`,
+        text: `Меч забирає ${WEAPON_HARM[SWORD].harm} здоров'я, спис ${WEAPON_HARM[SPEAR].harm}, лук ${WEAPON_HARM[BOW].harm} здалеку. Солдати беруть її зі складів, коли йдуть у бій.`,
       },
     ],
   },
@@ -971,6 +985,44 @@ export const TOPICS: readonly Topic[] = [
           p.people([{ x: 3.4, y: 1.8, job: COMMANDER }, { x: 4.3, y: 1.5, job: ARMY }, { x: 4.3, y: 2.3, job: ARMY }]);
         }),
         text: 'Командир сам набирає двох солдатів, а коли є злодії, то більше. Усі крадіжки записано в журналі.',
+        press: [{ button: 'log-open' }],
+      },
+    ],
+  },
+  {
+    id: 'battles',
+    title: 'Генерал і бої',
+    cover: assault,
+    steps: [
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          p.hall(0.4, 0.4);
+          p.people([{ x: 4, y: 1.4, job: GENERAL }, { x: 4.9, y: 1, job: ARMY, load: SWORD }, { x: 4.9, y: 1.8, job: ARMY, load: BOW }]);
+        }),
+        text: 'Найміть у ратуші генерала. «Захист» тримає військо біля ратуші, «Агресія» під час війни сама веде його на слабших.',
+        press: [say('Ратуша'), say('Генерал')],
+      },
+      {
+        scene: assault,
+        text: 'Під час війни натисніть місто ворога й схрещені мечі. Видно, скільки там захисників і яка в них зброя. Можна й без генерала.',
+        press: [say('Місто ворога'), say('Напасти')],
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          [SWORD, SPEAR, BOW].forEach((kind, k) => p.people([{ x: 3.4 - 1.1 * k, y: 1.2, job: ARMY, load: kind }, { x: 3.4 - 1.1 * k, y: 2.4, job: ARMY, load: kind }]));
+          p.people([{ x: 5, y: 1.8, job: ARMY, flag: [RED, PINK] }]);
+        }),
+        text: 'Лучники стоять за спинами мечників і списників. Кого поранили до 20 здоров\'я, тікає додому. Вбиті гинуть назавжди.',
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          p.hall(1.5, 0.5);
+          p.people([{ x: 2.2, y: 3.5, job: ARMY }, { x: 3.1, y: 3.6, job: ARMY }, { x: 4, y: 3.5, job: ARMY, load: SPEAR }]);
+        }),
+        text: 'Нападники перемагають, коли прорвуться в ратушу. Захисники тримають її до останнього. Чим скінчився бій, пише журнал.',
         press: [{ button: 'log-open' }],
       },
     ],
