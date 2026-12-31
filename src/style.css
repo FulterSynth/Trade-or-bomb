@@ -4467,6 +4467,71 @@ button.plan-period:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* Relations with another country: how things stand, and what to do about it. */
+.relation-body {
+  display: grid;
+  gap: 12px;
+}
+
+.relation-state {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--ui-chip);
+}
+
+.relation-state strong,
+.relation-state small {
+  display: block;
+}
+
+.relation-state strong {
+  color: var(--job);
+  font-size: 18px;
+}
+
+.relation-state small {
+  color: var(--ui-muted);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.relation-ask {
+  margin: 0;
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.relation-buttons {
+  display: grid;
+  gap: 8px;
+}
+
+.relation-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+}
+
+.relation-button.raze {
+  color: var(--ui-error);
+}
+
+.log-acts {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 8px;
+}
+
+.log-acts .button {
+  flex: 1;
+  min-height: 40px;
+}
+
 /* The guide: pictures of the map with a line under each. */
 .guide-card {
   width: min(960px, 100%);
