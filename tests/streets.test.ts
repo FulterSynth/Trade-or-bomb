@@ -3,6 +3,8 @@ import { noCrops } from '../src/crops';
 import { reachAt, REACH_CELLS } from '../src/gather';
 import { type City, type CityOrder, cityOrders } from '../src/mayor';
 import { bedsFor, type Estate, type Leaders } from '../src/orders';
+import { BOUND, STORE } from '../src/deeds';
+import { setOutBindsInMap } from '../src/stores';
 import { cellAt, cellIndex } from '../src/routes';
 import { blockOf, isLot, isStreet, lotOf, LOTS, lotsIn } from '../src/streets';
 import { layoutOf, RESIDENTIAL, ROAD, WAREHOUSE, workAnchor, WORK_PART_N, WORK_PART_W, ZONE_CELLS, type FreeWork, type ZoneGrid } from '../src/zones';
@@ -17,7 +19,7 @@ const leaders = (rocks: ReadonlySet<number> = new Set()): Leaders => ({ led: () 
 const estate = (zones: ZoneGrid): Estate => ({ zones, layout: layoutOf(zones), ties: null, ovens: null, doomed: null, crops: noCrops(), people: 4, nights: true, have: [], sow: 0, fishers: () => 0, pens: () => [] });
 const city = (more: Partial<City> = {}): City => ({
   fed: 2, hungry: 0, people: 4, room: 0, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => open[g] === 1, water: () => false, trees: () => 0, rocks: () => 0, wild: () => 0,
-  marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, held: () => 0, binds: null, owns: () => false, looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], surveys: null, trade: null, under: () => 4, spared: () => false, jobless: 0, children: 0, ...more,
+  marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, held: () => 0, binds: null, inStore: () => 0, quotas: () => false, owns: () => false, looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], surveys: null, trade: null, under: () => 4, spared: () => false, jobless: 0, children: 0, ...more,
 });
 const put = (zones: ZoneGrid, kind: FreeWork, dc: number, dr: number, door = 2) => {
   for (const [k, i] of [at(dc, dr), at(dc + 1, dr), at(dc, dr + 1), at(dc + 1, dr + 1)].entries()) zones[i] = !k ? workAnchor(kind, true, door) : k < 2 ? WORK_PART_W : WORK_PART_N;
@@ -28,10 +30,17 @@ const cellsOf = (orders: CityOrder[], what: string) => orders.filter((o) => o.wh
 function grown(steps: number, start: ZoneGrid = new Uint8Array(ZONE_CELLS), rocks: ReadonlySet<number> = new Set()): ZoneGrid {
   const zones = start.slice();
   const stores = new Uint8Array(ZONE_CELLS);
+  const binds = new Map<number, number>();
+  const own = new Set<string>();
   for (let k = 0; k < steps; k++) {
     const room = layoutOf(zones).buildings.filter((b) => b.kind === 'home').length * 4 + zones.filter((z) => z === RESIDENTIAL).length;
-    const orders = cityOrders(estate(zones), leaders(rocks), city({ people: room + 8, fed: 2, room: 0, stores, stored: k % 3 ? 0 : 1e6, rocks: (g) => (rocks.has(g) ? 1 : 0) }));
+    const orders = cityOrders(estate(zones), leaders(rocks), city({ people: room + 8, fed: 2, room: 0, stores, stored: k % 3 ? 0 : 1e6, rocks: (g) => (rocks.has(g) ? 1 : 0), binds, owns: (what, i) => own.has(`${what}/${i}`) }));
     for (const o of orders) {
+      if (o.bind) {
+        setOutBindsInMap(binds, ...o.bind);
+        own.add(`${BOUND}/${o.bind[0]}`);
+      }
+      if (o.store) own.add(`${STORE}/${o.edits[0].index}`);
       for (const { index, to } of o.edits) {
         expect(zones[index]).toBe(0);
         zones[index] = to;
@@ -60,7 +69,7 @@ describe('the plan of a city', () => {
 });
 
 describe('a city its steward builds', () => {
-  const zones = grown(40);
+  const zones = grown(36);
   const { buildings } = layoutOf(zones);
   const block = (i: number) => blockOf(i);
 

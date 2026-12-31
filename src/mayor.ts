@@ -1,9 +1,9 @@
-import { BAKERY, BARRACKS, BOSS_NAMED, BOUND, COMMANDER, HOME, MARKET, MILL, STORE } from './deeds';
+import { BAKERY, BARRACKS, BOSS_NAMED, BOUND, BOUND_IN, COMMANDER, HOME, LOOSE, LOOSE_IN, MARKET, MILL, STORE } from './deeds';
 import { isMeatAnimal, PAIR, type PenPlan } from './animals';
 import { HALL_SIZE, TERRITORY_R2 } from './config';
 import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { type GatherGrid, reachAt, REACH_CELLS, UNBUILD } from './gather';
-import { amountOf, ANY_STONE, COAL, IRON_ORE, isStone, isWood, LOG, POTATO, SEED, SAPLING, STONE, STORE_STACK, WOOD, WOODS } from './items';
+import { amountOf, ANY_STONE, COAL, FISH, FLOUR, GRAIN, IRON_ORE, isStone, isWood, LOG, MEAT, POTATO, SEED, SAPLING, STONE, STORE_STACK, WHEAT, WOOD, WOODS } from './items';
 import { type Looks, materialOfItem } from './looks';
 import { BOSS_FROM, foodLacks, FULL_CREW } from './market';
 import { bedsFor, type Estate, larderOf, type Leaders, pilesUp } from './orders';
@@ -12,7 +12,7 @@ import { markedPasture } from './pasture';
 import { cellAt, cellIndex } from './routes';
 import { type CellChange, costOf, isDoomed } from './sites';
 import { doorCells } from './stock';
-import { MAX_STORES, outBindsOf } from './stores';
+import { inputBindsOf, MAX_STORES, outBindsOf, ownsInputSlots, setInputBindsInMap, setOutBindsInMap } from './stores';
 import { MAX_STOREYS, storeysOf } from './storeys';
 import { blockOf, isLot, isStreet, LOT, lotOf, LOTS, lotsIn } from './streets';
 import { offersOf, restall } from './stall';
@@ -67,9 +67,11 @@ export interface CityOrder {
   marks?: [cell: number, kind: number][];
   /** The material what is planned here is to be built of. */
   look?: [cell: number, material: number][];
-  /** A working building to be tied to a warehouse (by its number; 0: to none again). */
-  bind?: [anchor: number, store: number];
-  /** The number of the warehouse the cells go to. */
+  /** A working building to be tied to warehouses for what it makes (by their numbers; none: untied again). */
+  bind?: [anchor: number, stores: number[]];
+  /** A mill or a bakery to be tied to the warehouses it fetches from, likewise. */
+  input?: [anchor: number, stores: number[]];
+  /** The number of the warehouse the cells go to: a new one, or one made bigger. */
   store?: number;
   /** The cell in the middle of the ground to be surveyed (see underground.ts). */
   survey?: number;
@@ -114,6 +116,9 @@ export interface City {
   /** How many things lie on a cell. */
   held: (i: number) => number;
   binds: ReadonlyMap<number, number> | null | undefined;
+  /** How many things of a kind a warehouse holds, and whether its player keeps room in it for some kinds. */
+  inStore: (id: number, kind: number) => number;
+  quotas: (id: number) => boolean;
   /** Whether something is the steward's own work (see DeedBook.owns). */
   owns: (what: number, i: number) => boolean;
   looks: Looks | null | undefined;
@@ -137,8 +142,15 @@ export interface City {
 /** How full a warehouse a workplace is tied to may be, and how full it is when the steward unties it. */
 const TIE_BELOW = 0.5;
 const UNTIE_FROM = 0.85;
-/** The fewest warehouses tied to nothing that are left for everything else. */
-const FREE_STORES = 2;
+/** The working buildings that are tied to warehouses, in the order they get them: what feeds the city first. */
+const CHAIN = ['farm', 'mill', 'bakery', 'port', 'sawmill', 'mine', 'smithy'] as const;
+/** How far (cells) from a workplace a warehouse of its chain may be: its workers carry there all they make. */
+const CHAIN_REACH = 5;
+/** The most warehouses a mill or a bakery is tied to for what it works on, and how much of that lies there when it is. */
+const MOST_INPUTS = 2;
+/** The most it is tied to for what it makes: past that a new one takes the place of the fullest, which is left to everybody. */
+const MOST_OUTPUTS = 2;
+const INPUT_FROM = 20;
 /** Working buildings being put up at a time. */
 const MOST_WORKS = 2;
 /** Homes (of four) marked at a time. */
@@ -159,6 +171,10 @@ const ON_FARMLAND = 10;
 /** How much each cell to the nearest farm or pier counts: workplaces go up on that side of town, homes on the other. */
 const TO_WORK = 0.35;
 const FAR_SIDE = 16;
+/** How much each cell between a workplace and a new warehouse for it counts. */
+const TO_CHAIN = 2;
+/** What a warehouse may be where there is no room for a whole one: cells across and down. */
+const PATCHES = [[SIZE, SIZE], [SIZE, 1], [1, SIZE], [1, 1]] as const;
 /** What a cell of road costs off the streets of the plan, to one on them. */
 const OFF_STREET = 5;
 /** How full warehouses are when they get more ground. */
@@ -319,18 +335,38 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
 
   // Somewhere to keep things.
   // (What is kept for trade takes only what is on offer: no room there for anything else.)
+  // (Nor in one tied to a working building: that takes only what is made there.)
   let shelves = 0;
   let kept = c.stored;
+  const shelf = new Map<number, { held: number; cells: number[] }>();
   c.stores.forEach((id, i) => {
-    if (id && c.trade?.has(id)) kept -= c.held(i);
+    if (!id || c.trade?.has(id)) return;
+    const it = shelf.get(id) ?? { held: 0, cells: [] };
+    it.held += c.held(i);
+    it.cells.push(i);
+    shelf.set(id, it);
+  });
+  const tied = new Set(standing.filter((b) => !b.planned).flatMap((b) => outs(b)));
+  c.stores.forEach((id, i) => {
+    if (id && (c.trade?.has(id) || tied.has(id))) kept -= c.held(i);
     else if (id) shelves++;
   });
+  /** Marks cells as a warehouse: a new one, or more of `id`. */
+  const shelve = (cells: readonly number[], id: number, offers?: Offer[]): boolean => {
+    const used = new Set(c.stores);
+    let next = id || 1;
+    while (!id && used.has(next)) next++;
+    if (next > MAX_STORES) return false;
+    place({ kind: 'city', what: offers ? 'market' : 'store', store: next, ...(offers ? { trade: [next, offers] } : {}), edits: cells.map((index) => ({ index, from: 0, to: WAREHOUSE })) });
+    return true;
+  };
   const store = (onLot = false, offers?: Offer[]): void => {
     const at = onLot ? ground.lot('store') : ground.spot('store');
-    const used = new Set(c.stores);
-    let id = 1;
-    while (used.has(id)) id++;
-    if (at && id <= MAX_STORES) place({ kind: 'city', what: offers ? 'market' : 'store', store: id, ...(offers ? { trade: [id, offers] } : {}), edits: footprint(at.anchor, SIZE, SIZE)!.map((index) => ({ index, from: 0, to: WAREHOUSE })) });
+    if (at && shelve(footprint(at.anchor, SIZE, SIZE)!, 0, offers)) return;
+    if (onLot || offers) return;
+    // No land for a whole one: whatever cells there are, beside one there is if they can be.
+    const patch = ground.patch(new Map([...shelf].filter(([id, { cells }]) => !tied.has(id) && c.owns(STORE, cells[0])).flatMap(([id, { cells }]) => cells.map((i) => [i, id] as const))));
+    if (patch) shelve(patch.cells, patch.id);
   };
   if (!shelves || kept > shelves * STORE_STACK * FULL_STORE) store();
 
@@ -395,14 +431,15 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     }
   }
 
+  let moved = false;
   // What the steward put up askew goes, one thing at a time, while everybody is fed and nothing else is under way.
-  if (kitchen && !works && out.every((o) => o.what === 'road' || o.what === 'boss') && !c.hungry && c.fed >= 1 && !grid.includes(RESIDENTIAL) && standing.length === e.layout.buildings.length) tidy();
-  tie();
+  if (kitchen && !works && out.every((o) => o.what === 'road' || o.what === 'boss') && !c.hungry && c.fed >= 1 && !grid.includes(RESIDENTIAL) && standing.length === e.layout.buildings.length) moved = tidy();
+  if (!moved) chain();
 
   /** Whether the player set something for a building themselves. */
   function touched(b: Building): boolean {
     const plan = l.plan(b.anchor);
-    return !!plan && (plan.max.size > 0 || (!!plan.boss && !c.owns(BOSS_NAMED, b.anchor)) || !!plan.aside) || (outBindsOf(b.anchor, c.binds).length > 0 && !c.owns(BOUND, b.anchor));
+    return !!plan && (plan.max.size > 0 || (!!plan.boss && !c.owns(BOSS_NAMED, b.anchor)) || !!plan.aside) || (outBindsOf(b.anchor, c.binds).length > 0 && !c.owns(BOUND, b.anchor)) || (inputBindsOf(b.anchor, c.binds, ownsInputSlots(b)).length > 0 && !c.owns(BOUND_IN, b.anchor));
   }
 
   function tidy(): boolean {
@@ -425,7 +462,9 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
       const cells = footprint(i, SIZE, SIZE);
       const id = c.stores[i];
       if (!cells || !id || c.trade?.has(id) || isLot(cells) || cells.some((k) => c.stores[k] !== id) || c.stores.filter((s) => s === id).length !== cells.length) continue;
-      if (all('mill').concat(all('bakery'), all('farm'), all('sawmill'), piers).some((b) => outBindsOf(b.anchor, c.binds).includes(id)) || !fits('store', cells)) continue;
+      // (Nor one a chain uses, or is about to.)
+      const chained = (b: Building) => outBindsOf(b.anchor, c.binds).includes(id) || inputBindsOf(b.anchor, c.binds, ownsInputSlots(b)).some((x) => x.kind === 'store' && x.id === id) || (!outs(b).length && !c.owns(LOOSE, b.anchor) && cells.some((k) => gapTo(b, k) <= CHAIN_REACH));
+      if (CHAIN.some((kind) => all(kind).some(chained)) || !fits('store', cells)) continue;
       if (kept > (shelves - cells.length) * STORE_STACK * FULL_STORE) {
         store(true);
         return true;
@@ -475,35 +514,113 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     return true;
   }
 
-  /** Ties mills and bakeries to the warehouse in their block, so that what they make goes straight there; and unties them before it is full. */
-  function tie(): void {
-    const use = new Map<number, { held: number; cells: number[] }>();
-    c.stores.forEach((id, i) => {
-      if (!id) return;
-      const u = use.get(id) ?? { held: 0, cells: [] };
-      u.held += c.held(i);
-      u.cells.push(i);
-      use.set(id, u);
-    });
-    const full = (id: number) => use.get(id)!.held / (use.get(id)!.cells.length * STORE_STACK);
-    const tied = new Set(standing.flatMap((b) => outBindsOf(b.anchor, c.binds)));
+  /** What the working buildings are tied to now, of the warehouses that stand. */
+  function outs(b: Building): number[] {
+    return outBindsOf(b.anchor, c.binds).filter((id) => shelf.has(id));
+  }
+
+  /** Whether the ties of a building are the steward's to change: they set them, or nobody has any. Those the player took off stay off. */
+  function ours(b: Building, what: number, off: number, has: boolean): boolean {
+    return l.led(b.anchor) && (has ? c.owns(what, b.anchor) : !c.owns(off, b.anchor));
+  }
+
+  /**
+   * Sets up the chains things are made in, one step at a time: each working
+   * building is tied to a warehouse near it (several may share one), where
+   * what it makes goes straight; where there is none a new one goes up beside
+   * it, and one more once that fills up. Mills and bakeries are then tied to
+   * the warehouses of those who make what they work on. Without any land for
+   * a warehouse one they put up earlier is made bigger, and only where that
+   * cannot be either is a building untied, so that work goes on.
+   */
+  function chain(): void {
+    const makers = CHAIN.flatMap((kind) => built(kind)).filter((b) => ours(b, BOUND, LOOSE, outBindsOf(b.anchor, c.binds).length > 0));
+    const gap = (b: Building, id: number) => Math.min(...shelf.get(id)!.cells.map((i) => gapTo(b, i)));
+    const full = (ids: readonly number[]) => ids.reduce((n, id) => n + shelf.get(id)!.held, 0) / Math.max(1, ids.reduce((n, id) => n + shelf.get(id)!.cells.length * STORE_STACK, 0));
+    const stewards = (id: number) => c.owns(STORE, shelf.get(id)!.cells[0]);
+    /** Whether a warehouse may be given to a chain: it has room, and what belongs to none has some elsewhere. */
+    const fits = (id: number) => {
+      if (full([id]) >= TIE_BELOW || c.quotas(id)) return false;
+      if (tied.has(id)) return stewards(id);
+      const rest = [...shelf.keys()].filter((s) => s !== id && !tied.has(s));
+      return rest.length > 0 && full(rest) < FULL_STORE;
+    };
+    const bind = (b: Building, ids: number[]): boolean => {
+      if (!setOutBindsInMap(new Map(c.binds), b.anchor, ids)) return false;
+      out.push({ kind: 'city', what: 'bind', edits: [], bind: [b.anchor, ids] });
+      return true;
+    };
+    /** The warehouse nearest to any of some buildings that it may be tied to. */
+    const nearest = (them: readonly Building[], ok: (id: number) => boolean) =>
+      them
+        .flatMap((b) => [...shelf.keys()].filter((id) => ok(id) && !outs(b).includes(id) && gap(b, id) <= CHAIN_REACH && fits(id)).map((id) => ({ b, id, gap: gap(b, id) })))
+        .sort((x, y) => x.gap - y.gap || x.b.anchor - y.b.anchor || x.id - y.id)[0];
+    const tieTo = (it: { b: Building; id: number } | undefined) => {
+      if (!it) return false;
+      const old = outs(it.b).sort((x, y) => full([x]) - full([y]) || x - y);
+      return bind(it.b, [...old.slice(0, MOST_OUTPUTS - 1), it.id]);
+    };
+    /** Whether there is room to keep one more tie: a warehouse that could not be tied would be of no use. */
+    const ties = (b: Building) => setOutBindsInMap(new Map(c.binds), b.anchor, [MAX_STORES - 1, MAX_STORES]);
+
+    // (With one warehouse a tick, each gets a number of its own.)
+    const marked = out.some((o) => o.store);
+    // Those whose warehouses fill up come first: work stops there soon.
+    const tight = makers.filter((b) => outs(b).length > 0 && outs(b).every((id) => full([id]) >= FULL_STORE));
+    if (tieTo(nearest(tight, stewards))) return;
+    for (const b of tight) {
+      if (!marked && ties(b) && more(b, outs(b))) return;
+      if (tieTo(nearest([b], () => true))) return;
+      if (outs(b).every((id) => full([id]) >= UNTIE_FROM) && !marked) {
+        bind(b, []);
+        return;
+      }
+    }
+    const loose = makers.filter((b) => !outs(b).length);
+    if (tieTo(nearest(loose, stewards))) return;
+    if (kitchen && !c.hungry && c.fed >= FED && !marked) {
+      for (const b of loose) {
+        // One that stands near already and may not be tied yet will do in time (nor more than one besides the player's).
+        const free = [...shelf.keys()].filter((id) => !tied.has(id) && !c.quotas(id) && full([id]) < TIE_BELOW && gap(b, id) <= CHAIN_REACH);
+        if (free.length > 1 || free.some(stewards) || !ties(b)) continue;
+        if (more(b, [])) break;
+        // No land for one: one of the player's, as long as they left it to anyone.
+        if (tieTo(nearest([b], (id) => !tied.has(id)))) return;
+      }
+    }
+
+    // Where mills and bakeries fetch what they work on.
     for (const b of [...built('mill'), ...built('bakery')]) {
-      const [id] = outBindsOf(b.anchor, c.binds);
-      if (id) {
-        // (Another warehouse than the one beside it is the player's pick.)
-        if (use.get(id)?.cells.some((i) => blockOf(i) !== blockOf(b.anchor))) continue;
-        if (c.owns(BOUND, b.anchor) && (!use.has(id) || full(id) >= UNTIE_FROM)) {
-          out.push({ kind: 'city', what: 'bind', edits: [], bind: [b.anchor, 0] });
-          return;
-        }
+      const now = inputBindsOf(b.anchor, c.binds, ownsInputSlots(b));
+      if (!ours(b, BOUND_IN, LOOSE_IN, now.length > 0)) continue;
+      const raw = b.kind === 'mill' ? [WHEAT, GRAIN] : [FLOUR, FISH, POTATO, MEAT];
+      const holds = (ids: readonly number[]) => ids.reduce((n, id) => n + raw.reduce((k, kind) => k + c.inStore(id, kind), 0), 0);
+      const feed = (ids: number[]): boolean => {
+        const next = ids.map((id) => ({ kind: 'store', id }) as const);
+        if (!setInputBindsInMap(new Map(c.binds), b.anchor, next, ownsInputSlots(b))) return false;
+        out.push({ kind: 'city', what: 'bind', edits: [], input: [b.anchor, ids] });
+        return true;
+      };
+      if (now.length) {
+        // Nothing left there while there is some elsewhere: they may fetch it from anywhere again.
+        const from = now.flatMap((x) => (x.kind === 'store' && shelf.has(x.id) ? [x.id] : []));
+        if (!holds(from) && raw.some((kind) => have(kind) > 0) && feed([])) return;
         continue;
       }
-      if (!l.led(b.anchor) || touched(b) || !isLot(b.cells)) continue;
-      const near = [...use.keys()].find((s) => !c.trade?.has(s) && use.get(s)!.cells.every((i) => blockOf(i) === blockOf(b.anchor)) && c.owns(STORE, use.get(s)!.cells[0]) && full(s) < TIE_BELOW);
-      if (near === undefined || (!tied.has(near) && use.size - tied.size <= FREE_STORES)) continue;
-      out.push({ kind: 'city', what: 'bind', edits: [], bind: [b.anchor, near] });
-      return;
+      const makes = b.kind === 'mill' ? built('farm') : [...built('mill'), ...piers, ...built('farm')];
+      const from = [...new Set(makes.flatMap(outs))].filter((id) => holds([id]) > 0).sort((x, y) => gap(b, x) - gap(b, y) || x - y).slice(0, MOST_INPUTS);
+      if (holds(from) >= INPUT_FROM && feed(from)) return;
     }
+  }
+
+  /** One more warehouse for the chain of a building, close to it; not among homes while the city has other land. Where there is no land for a whole one, whatever cells there are, those of its warehouses made bigger first. */
+  function more(b: Building, ids: readonly number[]): boolean {
+    const at = ground.beyond(b);
+    if (!at) return false;
+    if (at !== 'none') return shelve(footprint(at.anchor, SIZE, SIZE)!, 0);
+    const grow = new Map(ids.filter((id) => c.owns(STORE, shelf.get(id)!.cells[0])).flatMap((id) => shelf.get(id)!.cells.map((i) => [i, id] as const)));
+    const patch = ground.patch(grow, b);
+    return !!patch && shelve(patch.cells, patch.id);
   }
 
   /** Has the ground surveyed until coal is found, and then a mine dug: never where there is water under it, or where nobody knows. */
@@ -718,6 +835,58 @@ class Ground {
     return this.lot(kind) ?? this.lot(kind, true) ?? this.loose(kind);
   }
 
+  /** The best lot for one more warehouse close to a building: 'none' where there is none left, null while those left there are among homes or beds and the city has others. */
+  beyond(b: Building): { anchor: number; door: number } | 'none' | null {
+    this.by = b;
+    const at = this.lot('store');
+    const shared = at ?? this.lot('store', true);
+    this.by = null;
+    if (at) return at;
+    if (this.lot('store')) return null;
+    return shared ?? 'none';
+  }
+
+  /** The building something is to go up close to, if any. */
+  private by: Building | null = null;
+
+  /** How far cells are from that building, for a score; null where that is too far. */
+  private off(cells: readonly number[]): number | null {
+    if (!this.by) return 0;
+    const gap = cells.reduce((n, i) => Math.min(n, gapTo(this.by!, i)), Infinity);
+    return gap > CHAIN_REACH ? null : TO_CHAIN * gap;
+  }
+
+  /**
+   * Cells for a warehouse where there is no room for a whole one: the most
+   * that are open side by side, wall to wall with buildings if need be, off
+   * the streets of the plan if they can be; beside one of the warehouses
+   * `grow` (cell → number) rather than by themselves. `id` 0: a new one.
+   */
+  patch(grow: ReadonlyMap<number, number>, by: Building | null = null): { cells: number[]; id: number } | null {
+    this.by = by;
+    let best: { cells: number[]; id: number } | null = null;
+    for (const streets of [false, true]) {
+      for (const [w, h] of PATCHES) {
+        let least = Infinity;
+        for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
+          const cells = this.open[anchor] ? footprint(anchor, w, h) : null;
+          if (!cells || cells.some((i) => !this.open[i] || (!streets && isStreet(i)))) continue;
+          const off = this.off(cells);
+          if (off === null) continue;
+          const beside = cells.flatMap((i) => STEPS.map(([x, y]) => grow.get(cellIndex(cellAt(i)[0] + x, cellAt(i)[1] + y)) ?? 0)).find((id) => id > 0) ?? 0;
+          const score = off + this.far(anchor) + cells.reduce((n, i) => n + 1.5 * this.clear[i], 0) - (beside ? FAR_SIDE : 0);
+          if (score >= least) continue;
+          least = score;
+          best = { cells, id: beside };
+        }
+        if (best) break;
+      }
+      if (best) break;
+    }
+    this.by = null;
+    return best;
+  }
+
   /** Whether a sawmill is to stand where trees can be planted, for want of a wood. */
   private planted = false;
 
@@ -749,8 +918,10 @@ class Ground {
       // A block is for one thing only.
       if (!shared && (b.farms || b.beds)) continue;
       const alone = !b.homes && !b.works && !b.stores;
+      const off = this.off(cells);
+      if (off === null) continue;
       const far = this.far(anchor);
-      let score = far + 1.5 * cells.reduce((n, i) => n + this.clear[i], 0);
+      let score = off + far + 1.5 * cells.reduce((n, i) => n + this.clear[i], 0);
       if (kind === 'farm') {
         if (!alone && !shared) continue;
         const land = this.round(cells, FARMLAND).filter((i) => this.open[i] && !this.near[i] && !isStreet(i) && blockOf(i) !== block);
