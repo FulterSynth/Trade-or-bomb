@@ -293,7 +293,7 @@ export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: numbe
 export function battleText(b: Battle, mine: boolean, now: number, clock: (t: number) => string): [string, string] | null {
   const phase = phaseOf(b, now);
   if (b.back !== null) return mine ? ['Ви відкликали військо, що йшло на місто гравця ', ''] : ['', ' відкликав військо, що йшло на ваше місто'];
-  if (phase === 'out') return mine ? ['Ваше військо йде на місто гравця ', `. Буде там о ${clock(arrives(b))}`] : ['Військо гравця ', ` йде на ваше місто: ${b.army.length}. Буде тут о ${clock(arrives(b))}`];
+  if (phase === 'out') return mine ? ['Ваше військо йде на місто гравця ', `. Буде там ${clock(arrives(b))}`] : ['Військо гравця ', ` йде на ваше місто: ${b.army.length}. Буде тут ${clock(arrives(b))}`];
   if (phase === 'waits' || phase === 'fight') return mine ? ['Йде бій за ратушу гравця ', ''] : ['Йде бій за вашу ратушу з військом гравця ', ''];
   const { dead, hurt } = losses(b);
   const lost = (side: 0 | 1) => (dead[side] || hurt[side] ? `загинуло ${dead[side]}, поранено ${hurt[side]}` : 'без втрат');

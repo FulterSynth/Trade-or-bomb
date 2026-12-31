@@ -84,6 +84,7 @@ const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getEl
 const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))}\u00a0хв`;
 /** Tries given to a write that must come through before a country is lived on. */
 const TRIES = 3;
+const RETRY_AFTER = 3000;
 /** How long before an army is there it is settled whom it meets (milliseconds). */
 const MEET_BEFORE = 4000;
 
@@ -92,6 +93,8 @@ export class WarRoom {
   private readonly body = byId('attack-body');
   private busy = false;
   private readonly failed = new Map<string, number>();
+  /** After a write that failed, the next one waits until then (page milliseconds): a country only just taken on may not be this page's yet for the server. */
+  private rests = 0;
   private readonly said = new Set<string>();
   /** The attack being made ready: against which hall, how many go, and the weapons picked for them. */
   private plan: { key: string; n: number; arms: Arms } | null = null;
@@ -446,7 +449,7 @@ export class WarRoom {
     const html =
       `<div class="slots-boss"><strong>Генерал</strong><div class="slots"><button type="button" class="slot ${stance ? 'filled general' : 'empty'}" style="--job:#7b4fc9" data-general="${stance ? 0 : DEFEND}" aria-pressed="${!!stance}" aria-label="${stance ? 'Генерал є, натисніть, щоб зняти' : 'Генерала немає, натисніть, щоб найняти'}"${mine ? '' : ' disabled'}>${stance ? GENERAL_ICON : PLUS}</button></div></div>` +
       (stance ? `<div class="stances" role="group" aria-label="Що головне для генерала">${pick(DEFEND, SHIELD_ICON, 'Захист')}${pick(ATTACK, SWORDS_ICON, 'Агресія')}</div>` : '') +
-      (stance && mine ? `<small>${says}</small><small class="army-stock">Зброя на складах, солдатів: ${n}</small>${this.chipsOf(this.stock(hall))}` : '');
+      (stance && mine ? `<small>${says}</small><small class="army-stock">Солдатів: ${n}. Зброя на складах:</small>${this.chipsOf(this.stock(hall))}` : '');
     this.fill(box, html);
   }
 
@@ -459,7 +462,7 @@ export class WarRoom {
   /** One thing at a time, of the countries this page runs. Called often. */
   run(): void {
     const { game } = this.host;
-    if (this.busy || !game.battlesReady || !game.settled || game.status !== 'ready') return;
+    if (this.busy || Date.now() < this.rests || !game.battlesReady || !game.settled || game.status !== 'ready') return;
     const now = game.now();
     this.warn(now);
     for (const b of game.battles.values()) {
@@ -571,6 +574,7 @@ export class WarRoom {
         (error) => {
           console.error(error);
           this.failed.set(id, (this.failed.get(id) ?? 0) + 1);
+          this.rests = Date.now() + RETRY_AFTER;
           undo?.();
         },
       )
