@@ -1,4 +1,4 @@
-import { BOSS, COMMANDER, STEWARD } from './work';
+import { ARMY, GENERAL, isLeader, STEWARD } from './work';
 import { drawFloors, EARTH, type FloorSpot } from './animal-art';
 import { drawBed } from './bed-art';
 import { drawOvens, type OvenSpot } from './oven-art';
@@ -3857,8 +3857,8 @@ function drawLinks(ctx: CanvasRenderingContext2D, cells: { x: number; y: number;
   }
 }
 
-/** Colours of people by job (unemployed, transport, building, workers, steward, army, the boss of a working building and the commander of a barracks: a worker and a soldier, half of them in BOSS_COLOR); the town hall window uses the same. */
-export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9', '#b02a30', '#8a5a3c', '#b02a30'] as const;
+/** Colours of people by job (unemployed, transport, building, workers, steward, army, the boss of a working building and the commander of a barracks: a worker and a soldier, half of them in BOSS_COLOR; the general, with a dot of the army's red); the town hall window uses the same. */
+export const JOB_COLORS = ['#3a4652', '#2f7bd6', '#ef8a1f', '#8a5a3c', '#7b4fc9', '#b02a30', '#8a5a3c', '#b02a30', '#7b4fc9'] as const;
 /** The upper left half of a building's boss, over the brown of a worker, and of a commander, over a soldier's red. */
 const BOSS_COLOR = JOB_COLORS[STEWARD];
 
@@ -3982,11 +3982,23 @@ function drawFigures(ctx: CanvasRenderingContext2D, people: PersonSpot[], r: num
     ctx.fill(dots);
   }
   for (const p of people) {
-    if (p.job !== BOSS && p.job !== COMMANDER) continue;
+    if (!isLeader(p.job)) continue;
     const s = r * p.size;
-    drawBossHalf(ctx, p.x, p.y - liftOf(p, s, time), s, p.pale);
+    drawRank(ctx, p.job, p.x, p.y - liftOf(p, s, time), s, p.pale);
   }
   drawLoads(ctx, people, r, time);
+}
+
+/** The mark of a leader's rank over a body of radius `s` at (x, y): the general's red dot, or the half of a boss or a commander. */
+export function drawRank(ctx: CanvasRenderingContext2D, job: number, x: number, y: number, s: number, pale: number): void {
+  if (job !== GENERAL) {
+    drawBossHalf(ctx, x, y, s, pale);
+    return;
+  }
+  ctx.fillStyle = PALE_BODIES[ARMY][shadeOf(pale)];
+  ctx.beginPath();
+  ctx.arc(x, y, 0.45 * s, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 /** The half of a building's boss above the diagonal, over a body of radius `s` at (x, y). */

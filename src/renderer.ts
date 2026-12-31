@@ -319,6 +319,10 @@ export interface Scene {
   orders?(hall: HallDraw): readonly AnimalOrder[] | null;
   /** Full-detail land tiles to load even out of view (under the player's own country, whose people work on). */
   keep: number[];
+  /** Those of a country who are off with an army or fight for its hall (see war.ts), by number: drawn with the battle, not in its town; null for nobody. */
+  absent?(hall: HallDraw): ReadonlyMap<number, unknown> | null;
+  /** The armies on their way and at battle now. */
+  fighters?(): FighterDraw[];
   /** The people, building sites and founding jeep of a country at `now` (milliseconds), stepped forward to then. */
   town(hall: HallDraw, now: number): TownView | null;
 }
@@ -334,6 +338,21 @@ export interface Palette {
 
 /** Below this zoom (CSS pixels per cell) town halls are too small to draw; the overlay marks countries instead. */
 export const HALLS_MIN_ZOOM = 1.5;
+/** One of an army or of those who fight it: where on the map (cells), as people are drawn otherwise. */
+export interface FighterDraw {
+  x: number;
+  y: number;
+  job: number;
+  load: number;
+  work: boolean;
+  walks: boolean;
+  alpha: number;
+  health: number;
+  dead: boolean;
+  color: Rgb;
+  inner: Rgb;
+}
+
 /** From this zoom (CSS pixels per cell) on, people walk the streets. */
 export const PEOPLE_MIN_ZOOM = 2.5;
 /** From this zoom (CSS pixels per cell) on, animals show, wild ones and those of the pens. */
@@ -1021,7 +1040,9 @@ export class MapRenderer {
       if (this.solid) this.solids.beasts = [];
     }
     const marked = this.beastSpots.filter((b) => b.mark || b.key === this.pickedAnimal);
-    if (views.size || bodies.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies);
+    const fighters = camera.zoom >= PEOPLE_MIN_ZOOM ? (scene.fighters?.() ?? []) : [];
+    if (fighters.some((f) => !f.dead)) this.animating = true;
+    if (views.size || bodies.length || fighters.length) this.drawPeople(halls, views, zoom, scale, near, Y, now, scene.roofs, bodies, fighters, (hall) => scene.absent?.(hall) ?? null);
     if (hurt.length) this.drawHurt(hurt, zoom, scale, near, Y);
     this.drawNight(camera, scene.now / 1000, halls, views, zoom, scale, near, Y);
     const badges = views.size && camera.zoom >= BADGES_MIN_ZOOM ? this.badgeSpots(halls, views, [hover, selected], zoom, scale, near, Y) : [];
@@ -2930,6 +2951,8 @@ export class MapRenderer {
     now: number,
     roofs: boolean,
     fallen: Point[] = [],
+    fighters: readonly FighterDraw[] = [],
+    absent: (hall: HallDraw) => ReadonlyMap<number, unknown> | null = () => null,
   ): void {
     const people: PersonSpot[] = [];
     const bodies: Point[] = fallen.slice();
@@ -2948,7 +2971,9 @@ export class MapRenderer {
       // Down in a mine nobody is seen, its roof on or off.
       const mines = layoutOf(hall.zones).buildings.filter((b) => b.kind === 'mine' && !b.planned);
       for (const [x, y] of view.dead) bodies.push([x0 + x * zoom, y0 + y * zoom]);
+      const off = absent(hall);
       for (const w of view.walkers) {
+        if (off?.has(w.id)) continue;
         const mine = w.inside > 0 ? mines.find((b) => w.x >= b.dc && w.y >= b.dr && w.x <= b.dc + b.w && w.y <= b.dr + b.h) : undefined;
         const alpha = mine ? w.alpha * Math.min(aboveShaft(mine, w.x, w.y), roofs ? 1 - w.inside : 1) : roofs && w.inside > 0 && !bare.some((b) => w.x >= b.dc && w.y >= b.dr && w.x <= b.dc + b.w && w.y <= b.dr + b.h) ? w.alpha * (1 - w.inside) : w.alpha;
         if (alpha <= 0.02) continue;
@@ -2963,6 +2988,18 @@ export class MapRenderer {
         this.tappable.push({ hall: hall.key, id: w.id, x: spot.x / scale, y: spot.y / scale, r: (r * w.size) / scale });
         if (this.tapped?.id === w.id && this.tapped.hall === hall.key) this.tag = { spot, r };
       }
+    }
+    for (const f of fighters) {
+      const x = near(f.x);
+      const y = Y(f.y);
+      if (x < -zoom || y < -zoom || x > this.vw + zoom || y > this.vh + zoom) continue;
+      if (f.dead) {
+        bodies.push([x, y]);
+        continue;
+      }
+      const bob = f.walks ? Math.abs(Math.sin((now / 1000) * 7 + f.x + f.y * 3)) : 0;
+      if (this.solid) this.solids.people.push({ x: f.x, y: f.y, job: f.job, load: f.load, work: f.work, alpha: f.alpha, bob, size: 1, pale: 0, hunger: 0, nation: f.color });
+      else people.push({ x, y, job: f.job, load: f.load, work: f.work, alpha: f.alpha, bob, size: 1, pale: 0, flag: [f.color, f.inner], health: f.health });
     }
     // The dead lie under the feet of the living.
     const { chip } = this;
