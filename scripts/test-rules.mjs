@@ -240,6 +240,26 @@ check('It is too late to call the army back', !(await sent(b, inBattle({ c: now 
 check('Each side counts its own dead', !(await sent(a, inBattle({ ra: true }, 'w2'))) && !(await sent(b, inBattle({ rd: true }, 'w2'))) && (await sent(b, inBattle({ ra: true, rb: true }, 'w2'))) && (await sent(a, inBattle({ rd: true }, 'w2'))));
 check('An old battle is forgotten, by its own sides only', (await owner('battles/w2/s', Date.now() - 4 * 24 * 3600_000)).status === 200 && !(await sent(c, { 'battles/w2': null })) && (await sent(a, { 'battles/w2': null })));
 const relationBefore = (await read(a, pairAB)).body;
+// B's general attacks in the time nobody had the game open.
+const clocks = await Promise.all([`clock/${a.uid}/27_11`, `clock/${b.uid}/28_11`].map(async (path) => [path, (await read(a, path)).body]));
+for (const [path] of clocks) await owner(path, Date.now() - 1800_000);
+const anHourAgo = Date.now() - 1000_000;
+check('Nobody without a general told to attack goes in the past', !(await sent(b, campaign({ s: anHourAgo }, 'p1'))));
+await sent(b, { [`staff/${b.uid}/28_11/a544`]: 2 });
+check('Nor before either country was last lived in, nor in the time to come', !(await sent(b, campaign({ s: Date.now() - 1900_000 }, 'p1'))) && !(await sent(b, campaign({ s: Date.now() + 60_000 }, 'p1'))));
+check('Nor by another player', !(await sent(c, campaign({ s: anHourAgo }, 'p1'))));
+check('A general does', await sent(b, campaign({ s: anHourAgo }, 'p1')));
+check('That battle is settled, and only A lays down the weapons of the dead', (await sent(b, inBattle(meeting, 'p1'))) && !(await sent(b, inBattle({ rl: true }, 'p1'))) && (await sent(a, inBattle({ rl: true }, 'p1'))));
+await sent(b, { [`staff/${b.uid}/28_11/a544`]: null });
+await owner('battles/p1', null);
+for (const [path, t] of clocks) await owner(path, t);
+// Soldiers for an ally.
+check('No soldiers are sent to defend an enemy', !(await sent(b, campaign({ k: 3 }, 'h1'))));
+await owner(`${pairAB}/s`, 2);
+check('An ally sends them, but does not attack', (await sent(b, campaign({ k: 3 }, 'h1'))) && !(await sent(b, campaign({}, 'h2'))));
+check('And calls them home', await sent(b, inBattle({ z: now }, 'h1')));
+await owner('battles/h1', null);
+await owner(`${pairAB}/s`, 1);
 check('A hall defended by nobody can be broken into', (await sent(b, campaign({}, 'w3'))) && (await owner('battles/w3/s', Date.now() - 60_000)).status === 200 && (await sent(b, inBattle({ ...meeting, d: '', e: '40,1;100,0,40,0,0;90,0,40,0,0' }, 'w3'))));
 // Cities taken in war (captures/<hall>, see src/capture.ts): B's army won the battle w3 for A's city.
 const capture = (over = {}) => ({ 'captures/27_11': { by: b.uid, w: b.uid, k: 1, at: now, b: 'w3', ...over }, 'battles/w3/rc': true, [pairAB]: null });
