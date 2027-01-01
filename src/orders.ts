@@ -2,7 +2,7 @@ import { FEEDER_HOLDS, headOf, meatADay, partOfPen, type PastureParts, type Pen,
 import { type Crops, PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { DAY, RISE_HOUR, workLeft } from './daytime';
 import { FULL } from './folk';
-import { FISH, FLOUR, FOODS, GRAIN, IRON, IRON_ORE, MEAT, POTATO, STRAW, SWORD, WHEAT } from './items';
+import { FISH, FLOUR, FOODS, GRAIN, IRON, IRON_ORE, MEAT, POTATO, SEED, STRAW, SWORD, WHEAT } from './items';
 import { type FoodLacks, foodLacks, type Larder, type Task } from './market';
 import type { CityOrder } from './mayor';
 import { bakingOvens, type Floor, floorsIn, needsOven, type Oven, ovensIn, placeForOven } from './ovens';
@@ -138,6 +138,19 @@ export function pilesUp(e: Estate, kind: 'mill' | 'bakery'): boolean {
   return Math.max(0, count([FLOUR, FISH, POTATO, MEAT]) - e.sow) >= Math.max(daily * PILE, 1) && fuelOf(e.have) > 0;
 }
 
+/** Whether mills with all the stones they have room for grind too little of what the beds grow for so many people. */
+export function millsShort(e: Estate, mills: readonly Building[], people: number): boolean {
+  const l = larderOf(e);
+  const grown = Math.min(l.beds.reduce((n, k) => n + k, 0), Math.max(l.people, people) * l.meals);
+  let stones = 0;
+  for (const b of mills) {
+    const ovens = [...standing(ovensIn(b, e.ovens))];
+    for (let at = placeForOven(b, ovens); at; at = placeForOven(b, ovens)) ovens.push({ ...at, state: 'plan' });
+    stones += ovens.length;
+  }
+  return stones * l.work < grown * GRIND_WHEAT;
+}
+
 /** The ovens built and to be built, but for those to be taken apart. */
 const standing = (ovens: readonly Oven[]) => ovens.filter((o) => o.state !== 'down');
 
@@ -153,6 +166,19 @@ export interface Leaders {
   doors: ReadonlySet<number>;
   /** Whether beds are laid to the plan of a city its steward builds (see streets.ts). */
   planned?: boolean;
+}
+
+/** The part of the meat a herd gives now that new homes, and the beds for them, count on: once bread runs short more of it is killed than is born. */
+export const MEAT_LASTS = 1 / 3;
+/** How many people a city has before its steward orders a thresher: a few founders have their hands full with the harvest itself. */
+const THRESH_FROM = 60;
+/** How many seeds of wheat the beds are short of, besides those (and the grain) that lie in store. */
+function seedShort(e: Estate): number {
+  let short = -(e.have[SEED] ?? 0) - (e.have[GRAIN] ?? 0);
+  for (let i = 0; i < ZONE_CELLS; i++) {
+    if (e.zones[i] === FIELD_TO_SOW ? !e.crops.next[i] : e.zones[i] === FIELD_SOWN && !e.crops.potato[i]) short += PLANTS - (e.zones[i] === FIELD_SOWN ? e.crops.plants[i] : 0);
+  }
+  return short;
 }
 
 /** What the leaders of a country order now. */
@@ -189,6 +215,19 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
 
   // A smithy's first smelter, once there is ore to melt or a mine to bring it: spears and bows it makes without.
   if (!has('smithy') && ((e.have[IRON_ORE] ?? 0) + (e.have[IRON] ?? 0) > 0 || there.some((b) => b.kind === 'mine'))) more('smithy', (b) => theirs(b, [IRON, SWORD]));
+
+  // A thresher, where beds stand half sown for want of seed: a plant gives but one back, and threshed grain is sown as well.
+  if (l.planned && e.people >= THRESH_FROM && seedShort(e) > PLANTS) {
+    const farms = there.filter((b) => b.kind === 'farm' && theirs(b, [WHEAT, GRAIN])).map((b) => ({ b, ovens: ovensIn(b, e.ovens) }));
+    if (!farms.some(({ ovens }) => ovens.length)) {
+      for (const { b, ovens } of farms) {
+        const at = placeForOven(b, ovens, floorsIn(b, e.ovens));
+        if (!at) continue;
+        out.push({ kind: 'oven', anchor: b.anchor, ...at });
+        break;
+      }
+    }
+  }
 
   // Bunks, where the steward runs the city and there is a commander.
   if (l.planned) {
@@ -232,7 +271,8 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
     sow -= cells.length;
   }
   // (In a city its steward builds there are to be beds for all its homes will hold, whatever lies in store now: no more homes go up before, see mayor.ts.)
-  const ahead = l.planned && eaters ? foodLacks({ ...larderOf(e), people: eaters, ready: 0, raw: 0 }, AHEAD).beds : 0;
+  const larder = larderOf(e);
+  const ahead = l.planned && eaters ? foodLacks({ ...larder, meat: larder.meat * MEAT_LASTS, people: eaters, ready: 0, raw: 0 }, AHEAD).beds : 0;
   let left = Math.min(Math.max(ahead, bedsShort(false)), MOST_BEDS - untilled);
   // To farms that keep no animals first, then to those with fewest beds.
   for (const b of [...farms].sort((x, y) => Number(e.pens(x).length > 0) - Number(e.pens(y).length > 0) || fields.get(x.anchor)!.length - fields.get(y.anchor)!.length || x.anchor - y.anchor)) {

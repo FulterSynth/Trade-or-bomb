@@ -5613,7 +5613,7 @@ export class Town {
 
   /** Someone felled the tree they were at: counted (by the owner's browser), and they pick up its log to put it down. */
   private fell(p: Person, cell: number): void {
-    // A grown tree the foresters planted (no wild one left there) gives its sapling back: one of its wood is planted where it stood, unless road or a home goes there.
+    // A grown tree the foresters planted (no wild one left there) gives two saplings: one is planted where it stood, unless road or a home goes there, and one is for more wood.
     const planted = this.treesAt(cell) <= 0 && this.ripeTree(cell);
     const wood = this.logAt(cell);
     if (this.postOf(p)?.kind === 'sawmill') this.countMade(p.farm, wood);
@@ -5623,6 +5623,7 @@ export class Town {
     else if (planted) {
       this.grove.growth[cell] = 0;
       this.groveChanged();
+      this.spareSapling(cell);
     } else {
       this.take(cell);
       if (this.owner) this.woods.felled(cell, this.grownAt[cell]);
@@ -5631,6 +5632,18 @@ export class Town {
     this.groundStale = true;
     if (this.marks?.[cell] === LOG && this.treesAt(cell) <= 0) this.markDone(cell);
     this.think(p);
+  }
+
+  /** The second sapling of a planted tree just felled lies down by it, while the sawmills have open ground for more than lie ready: nobody needs them in heaps. */
+  private spareSapling(cell: number): void {
+    const open = new Set<number>();
+    for (const b of this.layout.buildings) {
+      if (b.kind === 'sawmill' && !b.planned) for (const i of sawReach(this.data.zones, b, this.data.stores?.fields)) if (!this.plants.has(i) && this.plantSpot(b, i)) open.add(i);
+    }
+    if (open.size <= this.stock.freeCount(SAPLING)) return;
+    const kind = saplingOf(this.grove.wood[cell]);
+    const to = this.stock.dropNear(...middle(cell), kind, this.blockFn);
+    if (to >= 0 && this.stock.put(to, kind)) this.moved(to);
   }
 
   /** Someone mined the boulder they were at: counted (by the owner's browser), and they carry the stone off to put it down. */

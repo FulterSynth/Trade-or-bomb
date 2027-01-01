@@ -5,8 +5,9 @@ import { ZONE_CELLS } from './zones';
 
 // Trees planted by the foresters of a sawmill (see Town.sawWork): a sapling of
 // oak, fir or palm is planted on open ground in the sawmill's reach, grows
-// for GROW_TREE and is then felled for a log of its wood, and gives its
-// sapling back: one of the same wood is planted in its place. Saplings are
+// for GROW_TREE and is then felled for a log of its wood, and gives two
+// saplings: one of the same wood is planted in its place, the other lies by
+// it for the foresters, while there is open ground for it. Saplings are
 // taken from the wild trees round the town: a tree gives three, of its own
 // kind, and each takes a third of its crown with it (a random third, drawn
 // so); with its crown gone the bare trunk stands on, to be felled for its log
