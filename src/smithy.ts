@@ -24,8 +24,10 @@ export const isWeapon = (kind: number): boolean => WEAPONS.includes(kind);
 export const WEAPON_HARM: Readonly<Record<number, { harm: number; reach: number }>> = {
   [SWORD]: { harm: 25, reach: 1 },
   [SPEAR]: { harm: 15, reach: 2 },
-  [BOW]: { harm: 15, reach: 5 },
+  [BOW]: { harm: 30, reach: 5 },
 };
+/** An archer with an enemy nearer than this (cells) cannot draw the bow, and strikes as with bare hands: archers need somebody to stand in front of them. */
+export const BOW_NEAR = 2.5;
 
 /** What it takes to make a thing besides what it is made of: COAL, WOOD (a log of any wood), or 0. */
 export const partOf = (made: number): number => (made === IRON ? COAL : made === SWORD || made === SPEAR ? WOOD : 0);

@@ -41,6 +41,14 @@ describe('a battle for the town hall', () => {
   it('archers alone do not take a city from twice as many swordsmen', () => {
     for (const seed of ['h', 'i', 'j']) expect(fight(men(10, BOW), men(20, SWORD), open, 0, false, seed).taken).toBe(false);
   });
+  it('archers behind swords are of use, alone they are not', () => {
+    const wins = (a: Fighter[], b: Fighter[]) => Array.from({ length: 6 }, (_, k) => [fight(a, b, open, k, false, `m${k}`).taken, !fight(b, a, open, k, false, `n${k}`).taken]).flat().filter(Boolean).length;
+    const mixed = [...men(14, SWORD), ...men(20, BOW).slice(14)];
+    const swords = men(20, SWORD);
+    // Of 12 battles.
+    expect(wins(mixed, swords)).toBeGreaterThan(2);
+    expect(wins(men(20, BOW), swords)).toBeLessThan(3);
+  });
   it('keeps archers behind those who fight hand to hand', () => {
     const who = [...men(6, SWORD), ...men(3, BOW).map((f) => ({ ...f, id: f.id + 6 }))];
     const c = fight(who, men(6), open, 0, false, 'f');
@@ -110,7 +118,7 @@ describe('weapons handed out', () => {
     expect(handOut(9, { [SWORD]: 4, [SPEAR]: 9, [BOW]: 9 })).toEqual({ [SWORD]: 4, [SPEAR]: 2, [BOW]: 3 });
     // A big army has a second rank with spears, however many swords there are.
     expect(handOut(24, { [SWORD]: 99, [SPEAR]: 99, [BOW]: 99 })).toEqual({ [SWORD]: 8, [SPEAR]: 8, [BOW]: 8 });
-    expect(handOut(12, { [SWORD]: 99, [SPEAR]: 99, [BOW]: 99 })).toEqual({ [SWORD]: 8, [SPEAR]: 0, [BOW]: 4 });
+    expect(handOut(12, { [SWORD]: 99, [SPEAR]: 99, [BOW]: 99 })).toEqual({ [SWORD]: 12, [SPEAR]: 0, [BOW]: 0 });
     expect(handOut(24, { [SWORD]: 99 })).toEqual({ [SWORD]: 24, [SPEAR]: 0, [BOW]: 0 });
     expect(handOut(3, { [BOW]: 5 })).toEqual({ [SWORD]: 0, [SPEAR]: 0, [BOW]: 3 });
     expect(handOut(3, {})).toEqual({ [SWORD]: 0, [SPEAR]: 0, [BOW]: 0 });
