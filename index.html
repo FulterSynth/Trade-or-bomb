@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
     <title>Trade or Bomb</title>
-    <meta name="game-version" content="2fc176d93f4c" />
+    <meta name="game-version" content="7081d234e238" />
     <meta name="description" content="Онлайн-стратегія на одній великій мапі Землі." />
     <meta name="theme-color" content="#74c3d5" />
     <link
@@ -14,8 +14,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" />
-    <script type="module" crossorigin src="./assets/index-CiUxdVZ2.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-COEAW7xK.css">
+    <script type="module" crossorigin src="./assets/index-C9736AHq.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-MONSe8LN.css">
   </head>
   <body>
     <canvas id="map" aria-label="Мапа світу"></canvas>
@@ -32,7 +32,7 @@
             <circle cx="12" cy="9" r="3.3" fill="#ffffff" />
             <path d="M5.8 18.6c0.6-3.4 3.1-5.5 6.2-5.5s5.6 2.1 6.2 5.5z" fill="#ffffff" />
           </svg>
-          <span id="pop-count">0</span>
+          <span id="pop-count">0</span><small class="grows" id="pop-grows" hidden></small>
         </button>
         <button type="button" class="pop" id="housed" title="Живуть у домівках" aria-label="Живуть у домівках" hidden>
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
@@ -68,7 +68,6 @@
           <span id="clock-time">00:00</span>
         </button>
       </div>
-      <div class="cities" id="cities" role="group" aria-label="Ваші міста" hidden></div>
     </div>
 
     <div class="notes">
@@ -354,6 +353,23 @@
       </section>
     </div>
 
+    <div class="modal" id="towns" hidden>
+      <section class="hall-card" role="dialog" aria-modal="true" aria-labelledby="towns-title">
+        <header class="build-head">
+          <div>
+            <h2 class="sheet-title" id="towns-title">Міста</h2>
+            <p class="hall-country" id="towns-country"></p>
+          </div>
+          <button type="button" class="icon-button" id="towns-close" aria-label="Закрити">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <div class="posts-list" id="towns-list"></div>
+      </section>
+    </div>
+
     <div class="modal" id="hall" hidden>
       <section class="hall-card" role="dialog" aria-modal="true" aria-labelledby="hall-title">
         <header class="build-head">
@@ -375,15 +391,10 @@
           <button type="submit" class="button primary" id="hall-city-save">Назвати</button>
           <p class="auth-error" id="hall-city-error" role="alert" hidden></p>
         </form>
+        <div class="figures" id="hall-figures" role="group" aria-label="Показники міста"></div>
+        <div class="figure-more" id="hall-figure" hidden></div>
         <div class="hall-capture" id="hall-capture" hidden></div>
         <div class="hall-pop hall-people">
-          <span class="hall-pop-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><circle cx="12" cy="7.5" r="3.6" /><path d="M5 20.5c0-4.2 3.1-7.2 7-7.2s7 3 7 7.2z" /></svg>
-          </span>
-          <div class="hall-pop-text">
-            <strong id="hall-pop">0</strong>
-            <span id="hall-pop-word">людей</span>
-          </div>
           <div class="slots-boss" id="hall-steward">
             <strong>Керівник</strong>
             <div class="slots"><button type="button" class="slot empty" style="--job: #7b4fc9" id="hall-steward-toggle" aria-pressed="false"></button></div>
@@ -391,8 +402,6 @@
           <div class="hall-general" id="hall-general" hidden></div>
           <p class="hall-wounded" id="hall-steward-leads" hidden>Людей розставляє керівник. Куди саме, видно в журналі.</p>
           <p class="hall-wounded" id="hall-steward-note" hidden>Там, де ви щось прибрали з карти, керівник нічого не ставить до кінця наступної доби гри. В інших місцях працює далі.</p>
-          <p class="hall-wounded" id="hall-wounded" hidden></p>
-          <div class="store-goods hall-facts" id="hall-facts"></div>
         </div>
         <div class="jobs" id="hall-jobs"></div>
         <div class="jobs" id="hall-stores" hidden>
@@ -463,7 +472,10 @@
     <div class="modal" id="chains-window" hidden>
       <section class="hall-card" role="dialog" aria-modal="true" aria-labelledby="chains-title">
         <header class="build-head">
-          <h2 class="sheet-title" id="chains-title">Виробництво</h2>
+          <div>
+            <h2 class="sheet-title" id="chains-title">Виробництво</h2>
+            <p class="hall-country" id="chains-city"></p>
+          </div>
           <button type="button" class="icon-button" id="chains-close" aria-label="Закрити">
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
               <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
@@ -477,7 +489,10 @@
     <div class="modal drawer" id="buy-window" hidden>
       <section class="hall-card" role="dialog" aria-modal="true" aria-labelledby="buy-title">
         <header class="build-head">
-          <h2 class="sheet-title" id="buy-title">Купити</h2>
+          <div>
+            <h2 class="sheet-title" id="buy-title">Купити</h2>
+            <p class="hall-country" id="buy-city"></p>
+          </div>
           <button type="button" class="icon-button" id="buy-close" aria-label="Закрити">
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
               <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
