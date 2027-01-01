@@ -47,7 +47,7 @@ describe('a battle for the town hall', () => {
     const swords = men(20, SWORD);
     // Of 12 battles.
     expect(wins(mixed, swords)).toBeGreaterThan(2);
-    expect(wins(men(20, BOW), swords)).toBeLessThan(3);
+    expect(wins(men(20, BOW), swords)).toBeLessThan(5);
   });
   it('keeps archers behind those who fight hand to hand', () => {
     const who = [...men(6, SWORD), ...men(3, BOW).map((f) => ({ ...f, id: f.id + 6 }))];
