@@ -15,6 +15,7 @@ import { Overlay } from './overlay';
 import { Pace } from './pace';
 import { PALETTE } from './palette';
 import { FINGER_NEAR, MapRenderer, TAP_NEAR } from './renderer';
+import { Sharpness } from './sharpness';
 import type { World3D } from './world3d';
 import { wrapDx } from './territory';
 import { watchUpdates } from './update';
@@ -231,26 +232,18 @@ async function main(): Promise<void> {
   let peopleOnly = false;
   const pace = new Pace();
 
-  // Render scale. When frames come slowly while the map moves, the map is
-  // drawn with fewer pixels (weak phones keep up instead of stuttering);
-  // after a long smooth stretch it goes back up a step.
-  const QUALITY = [1, 0.8, 0.65, 0.5];
-  let quality = 0;
-  let slowFrames = 0;
-  let smoothFrames = 0;
-  /** Smooth frames it takes to go up a step: more each time that turned out too much, so that it does not go up and down all the time (all is painted anew each time). */
-  let smoothNeeded = 300;
-  let raised = false;
+  /** How many of the screen's pixels are drawn: fewer where frames come slowly. */
+  const sharpness = new Sharpness();
   let prevFrameAt = 0;
   /** The camera moved since the last frame: only frames of a movement tell how fast drawing is. */
   let moving = false;
   let cssSize = { width: 1, height: 1, dpr: 1 };
-  /** Device pixels of the map per CSS pixel at a step of QUALITY: never blurrier than one, so that on an ordinary screen all steps are the same. */
-  const ratioAt = (step: number) => Math.max(Math.min(cssSize.dpr, 1), cssSize.dpr * QUALITY[step]);
+  /** Device pixels of the map per CSS pixel at a share of the screen's: never blurrier than one, so that on an ordinary screen all steps are the same. */
+  const ratioAt = (share: number) => Math.max(Math.min(cssSize.dpr, 1), cssSize.dpr * share);
   const applyPixelRatio = () => {
     const { width, height } = cssSize;
-    painter.resize(width, height, ratioAt(quality));
-    world?.resize(width, height, ratioAt(quality));
+    painter.resize(width, height, ratioAt(sharpness.share));
+    world?.resize(width, height, ratioAt(sharpness.share));
   };
   const measureFrame = (now: number) => {
     const ms = now - prevFrameAt;
@@ -258,20 +251,7 @@ async function main(): Promise<void> {
     const counts = moving && prevFrameAt > 0 && ms <= 150;
     prevFrameAt = moving ? now : 0;
     moving = false;
-    if (!counts) return;
-    slowFrames = ms > 26 ? slowFrames + 1 : Math.max(0, slowFrames - 2);
-    smoothFrames = ms < 19 ? smoothFrames + 1 : 0;
-    if (slowFrames >= 24 && quality < QUALITY.length - 1 && ratioAt(quality + 1) < ratioAt(quality)) {
-      quality++;
-      if (raised) smoothNeeded = Math.min(30_000, smoothNeeded * 4);
-      raised = false;
-    } else if (smoothFrames >= smoothNeeded && quality > 0) {
-      quality--;
-      raised = true;
-    } else return;
-    slowFrames = 0;
-    smoothFrames = 0;
-    applyPixelRatio();
+    if (counts && sharpness.frame(ms, (share) => ratioAt(share) < ratioAt(sharpness.share))) applyPixelRatio();
   };
 
   const cellUnder = (x: number, y: number) => {

@@ -37,6 +37,7 @@ const RING = 2;
 const CORNER = 3;
 const PICTURE = 4;
 const OVAL = 5;
+const TILE = 6;
 
 /** Numbers per shape: middle and half size, four of its own, colour, turn and kind. */
 const FLOATS = 11;
@@ -62,7 +63,7 @@ void main() {
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
   v_kind = int(a_turnKind.y + 0.5);
   // Shapes get a pixel more round them for their soft edges; pictures are just as big as they are.
-  float more = v_kind == ${PICTURE} ? 0.0 : 1.0;
+  float more = v_kind == ${PICTURE} || v_kind == ${TILE} ? 0.0 : 1.0;
   vec2 at = (corner * 2.0 - 1.0) * (a_box.zw + more);
   float c = cos(a_turnKind.x);
   float s = sin(a_turnKind.x);
@@ -93,6 +94,12 @@ float box(vec2 lo, vec2 hi) {
 void main() {
   if (v_kind == ${PICTURE}) {
     color = texture(u_picture, v_uv) * v_color.a;
+    return;
+  }
+  if (v_kind == ${TILE}) {
+    // Never mixed with what lies beside it on its page.
+    vec2 half_ = 0.5 / vec2(textureSize(u_picture, 0));
+    color = texture(u_picture, clamp(v_uv, v_own.xy + half_, v_own.zw - half_)) * v_color.a;
     return;
   }
   float cover = 0.0;
@@ -486,13 +493,18 @@ export class Gpu {
   }
 
   /** Part of a picture (sx, sy, sw, sh in its pixels) on the rectangle with its middle at (x, y), turned round it. */
-  image(picture: Tex, sx: number, sy: number, sw: number, sh: number, x: number, y: number, w: number, h: number, alpha = 1, turn = 0): void {
+  image(picture: Tex, sx: number, sy: number, sw: number, sh: number, x: number, y: number, w: number, h: number, alpha = 1, turn = 0, kind = PICTURE): void {
     if (this.picture !== picture) {
       this.flush();
       this.picture = picture;
     }
     const color = alpha >= 1 ? WHITE : ((Math.round(Math.max(0, alpha) * 255) << 24) | 0xffffff) >>> 0;
-    this.push(x, y, w / 2, h / 2, sx / picture.width, sy / picture.height, (sx + sw) / picture.width, (sy + sh) / picture.height, color, turn, PICTURE);
+    this.push(x, y, w / 2, h / 2, sx / picture.width, sy / picture.height, (sx + sw) / picture.width, (sy + sh) / picture.height, color, turn, kind);
+  }
+
+  /** The same for one of many pictures side by side on a page: none of those beside it shows at its edges. */
+  tile(page: Tex, sx: number, sy: number, sw: number, sh: number, x: number, y: number, w: number, h: number, alpha = 1): void {
+    this.image(page, sx, sy, sw, sh, x, y, w, h, alpha, 0, TILE);
   }
 
   /** Draws what was collected so far. */

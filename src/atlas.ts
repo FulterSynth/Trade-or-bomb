@@ -87,15 +87,17 @@ export class GpuAtlas extends Slots<Tex> {
     private readonly gpu: Gpu,
     slot: number,
     across: number,
+    /** Whether its pictures are drawn at any size (with Gpu.tile, which keeps them apart), not sample by sample. */
+    private readonly smooth = false,
   ) {
     super(slot, across);
   }
 
-  put(id: number, image: ImageData): void {
+  put(id: number, image: TexImageSource): void {
     this.gpu.put(this.page(id), image, this.x(id), this.y(id), this.slot, this.slot);
   }
 
   protected newPage(side: number): Tex {
-    return this.gpu.texture(side, side, false);
+    return this.gpu.texture(side, side, this.smooth);
   }
 }

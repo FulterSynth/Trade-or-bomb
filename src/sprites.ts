@@ -1,3 +1,4 @@
+import { EASEL } from './easel';
 import { type Gpu, type Tex, wipe } from './gpu';
 
 // Small things the map is full of (what people carry, things lying about,
@@ -102,7 +103,7 @@ export class Sprites {
     const y = this.y;
     this.x += w;
     this.row = Math.max(this.row, h);
-    this.easel ??= document.createElement('canvas').getContext('2d')!;
+    this.easel ??= document.createElement('canvas').getContext('2d', EASEL)!;
     const ctx = this.easel;
     const { canvas } = ctx;
     if (canvas.width < w || canvas.height < h) {

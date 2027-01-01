@@ -7,16 +7,22 @@ export interface PictureAsked {
   side: number;
   list: Float32Array<ArrayBuffer>;
 }
+/** The picture painted: a bitmap, or its plain pixels (see forest.worker.ts). */
+export type PaintedPicture = ImageBitmap | ImageData;
+/** Lets go of a picture's memory. */
+export const closePicture = (picture: PaintedPicture): void => {
+  if ('close' in picture) picture.close();
+};
 export interface PicturePainted {
   id: number;
-  bitmap: ImageBitmap;
+  bitmap: PaintedPicture;
 }
 
 let worker: Worker | null = null;
 /** Not to be had in this browser, or it broke: the page paints by itself. */
 let failed = false;
 let count = 0;
-const asked = new Map<number, (bitmap: ImageBitmap | null) => void>();
+const asked = new Map<number, (bitmap: PaintedPicture | null) => void>();
 
 function artist(): Worker | null {
   if (failed || worker) return worker;
@@ -30,7 +36,7 @@ function artist(): Worker | null {
       const done = asked.get(data.id);
       asked.delete(data.id);
       if (done) done(data.bitmap);
-      else data.bitmap.close();
+      else closePicture(data.bitmap);
     };
     worker.onerror = (event) => {
       console.warn('The woods are painted by the page itself:', event.message);
@@ -51,7 +57,7 @@ function artist(): Worker | null {
  * Has the worker paint a picture; `done` gets it, or null if the worker broke
  * meanwhile. False when there is no worker: the page has to paint it itself.
  */
-export function askPicture(list: readonly number[], side: number, done: (bitmap: ImageBitmap | null) => void): boolean {
+export function askPicture(list: readonly number[], side: number, done: (bitmap: PaintedPicture | null) => void): boolean {
   const to = artist();
   if (!to) return false;
   const id = ++count;

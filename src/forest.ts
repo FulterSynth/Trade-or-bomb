@@ -1,11 +1,13 @@
+import { GpuAtlas } from './atlas';
 import type { Camera } from './camera';
 import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './config';
-import type { Gpu, Tex } from './gpu';
+import { EASEL } from './easel';
+import type { Gpu } from './gpu';
 import type { LandMask } from './land';
 import { wrapDx } from './territory';
 import { BROADLEAF, hash, SIZES, type Tree, standing, treeCount, treesOn, unit, wheatTufts, wildLeft, wildPotato, wildSeeds, wildWheat } from './trees';
 import { cutMask, type Grove, sizeOf, thirdsCut, treeOfWood } from './grove';
-import { askPicture } from './forest-artist';
+import { askPicture, closePicture, type PaintedPicture } from './forest-artist';
 import { reachIndex } from './gather';
 import { type Rock, rockCount, rocksLeft, rocksOn } from './rocks';
 import { type ForestSink, paintList, TreeList, TreePainter } from './tree-painter';
@@ -51,8 +53,10 @@ export interface ForestHall {
   cut?: Uint8Array | null;
 }
 
-/** A picture of trees: a canvas, or one on the graphics chip (see gpu.ts). */
-type Picture = HTMLCanvasElement | Tex;
+/** A picture of trees: a canvas, or a slot of the pages kept on the graphics chip (see atlas.ts). */
+type Picture = HTMLCanvasElement | { at: number };
+/** Pictures along each side of such a page. All of one page are drawn with one command; a command each was dear in Safari on iPhone, where each goes to another process. */
+const ACROSS = 8;
 
 interface TreeTile {
   /** Null when no tree stands in it. */
@@ -75,12 +79,14 @@ export function drawTrees(ctx: CanvasRenderingContext2D, trees: Tree[], cuts?: n
 
 export class TreeLayer {
   private readonly tiles = new Map<string, TreeTile>();
-  private readonly spare: Picture[] = [];
+  private readonly spare: HTMLCanvasElement[] = [];
+  /** The pages on the graphics chip. */
+  private readonly pages: GpuAtlas | null;
   /** Where pictures for the graphics chip are painted, one after another. */
   private easel: HTMLCanvasElement | null = null;
   /** Pictures the worker is painting (see forest-artist.ts), and those it has painted since the last frame. */
   private readonly asked = new Set<string>();
-  private painted: { key: string; tile: TreeTile; bitmap: ImageBitmap }[] = [];
+  private painted: { key: string; tile: TreeTile; bitmap: PaintedPicture }[] = [];
   /** Counts the times all pictures were forgotten: those asked for before are not to come back. */
   private age = 0;
   private readonly trees: Tree[] = [];
@@ -103,12 +109,16 @@ export class TreeLayer {
   constructor(
     private readonly land: LandMask,
     private readonly gpu: Gpu | null = null,
-  ) {}
+  ) {
+    this.pages = gpu && new GpuAtlas(gpu, TILE, ACROSS, true);
+  }
 
   /** Draws part of a picture (from (sx, sy), `side` pixels square) on a square of the map. */
   private show(ctx: CanvasRenderingContext2D, picture: Picture, sx: number, sy: number, side: number, x: number, y: number, size: number, alpha: number): void {
-    if ('tex' in picture) this.gpu!.image(picture, sx, sy, side, side, x + size / 2, y + size / 2, size, size, alpha);
-    else ctx.drawImage(picture, sx, sy, side, side, x, y, size, size);
+    if ('at' in picture) {
+      const pages = this.pages!;
+      this.gpu!.tile(pages.page(picture.at), pages.x(picture.at) + sx, pages.y(picture.at) + sy, side, side, x + size / 2, y + size / 2, size, size, alpha);
+    } else ctx.drawImage(picture, sx, sy, side, side, x, y, size, size);
   }
 
   /**
@@ -132,7 +142,7 @@ export class TreeLayer {
     frame: number,
     until: number,
   ): boolean {
-    this.takePainted(frame);
+    this.takePainted(frame, until);
     let scale = MIN_SCALE;
     while (scale < MAX_SCALE && scale * STRETCH < zoom) scale *= 2;
     const n = TILE / scale; // cells along each side of a picture
@@ -209,7 +219,7 @@ export class TreeLayer {
     for (const tile of this.tiles.values()) if (tile.canvas) this.drop(tile.canvas);
     this.tiles.clear();
     this.asked.clear();
-    for (const { bitmap } of this.painted) bitmap.close();
+    for (const { bitmap } of this.painted) closePicture(bitmap);
     this.painted = [];
     this.age++;
   }
@@ -339,11 +349,10 @@ export class TreeLayer {
     if (this.gpu) {
       const { age } = this;
       const asked = askPicture(list.list, TILE, (bitmap) => {
-        if (age !== this.age) bitmap?.close();
-        else {
-          this.asked.delete(key);
-          if (bitmap) this.painted.push({ key, tile, bitmap });
-        }
+        if (age !== this.age) {
+          if (bitmap) closePicture(bitmap);
+        } else if (bitmap) this.painted.push({ key, tile, bitmap });
+        else this.asked.delete(key);
       });
       if (asked) {
         this.asked.add(key);
@@ -351,34 +360,38 @@ export class TreeLayer {
       }
     }
     tile.canvas ??= this.blank();
-    const on = 'tex' in tile.canvas ? (this.easel ??= document.createElement('canvas')) : tile.canvas;
+    const on = 'at' in tile.canvas ? (this.easel ??= document.createElement('canvas')) : tile.canvas;
     if (on.width !== TILE || on.height !== TILE) {
       on.width = TILE;
       on.height = TILE;
     }
-    const ctx = on.getContext('2d')!;
+    const ctx = on.getContext('2d', 'at' in tile.canvas ? EASEL : {})!;
     ctx.clearRect(0, 0, TILE, TILE);
     const painter = new TreePainter();
     paintList(list.list, painter);
     painter.fill(ctx);
-    if ('tex' in tile.canvas) this.gpu!.put(tile.canvas, on, 0, 0, TILE, TILE);
+    if ('at' in tile.canvas) this.pages!.put(tile.canvas.at, on);
     return tile;
   }
 
   /** A picture to paint on: one no longer needed, or a new one. */
   private blank(): Picture {
-    return this.spare.pop() ?? (this.gpu ? this.gpu.texture(TILE, TILE) : document.createElement('canvas'));
+    return this.pages ? { at: this.pages.take() } : (this.spare.pop() ?? document.createElement('canvas'));
   }
 
-  /** Puts the pictures the worker has painted on the graphics chip. */
-  private takePainted(frame: number): void {
+  /** Puts the pictures the worker has painted on the graphics chip, at least one, until `until`: the rest wait for the next frame. */
+  private takePainted(frame: number, until: number): void {
+    let done = 0;
     for (const { key, tile, bitmap } of this.painted) {
+      if (done && performance.now() > until) break;
+      done++;
+      this.asked.delete(key);
       const picture = this.tiles.get(key)?.canvas ?? this.blank();
-      if ('tex' in picture) this.gpu!.put(picture, bitmap, 0, 0, TILE, TILE);
-      bitmap.close();
+      if ('at' in picture) this.pages!.put(picture.at, bitmap);
+      closePicture(bitmap);
       this.tiles.set(key, { ...tile, canvas: picture, used: frame });
     }
-    this.painted = [];
+    this.painted.splice(0, done);
   }
 
   /**
@@ -546,12 +559,12 @@ export class TreeLayer {
    * much later and, past its limit, freezes or stops drawing.
    */
   private drop(canvas: Picture): void {
-    if (this.spare.length < 16) {
-      this.spare.push(canvas);
+    if ('at' in canvas) {
+      this.pages!.give(canvas.at);
       return;
     }
-    if ('tex' in canvas) {
-      this.gpu!.free(canvas);
+    if (this.spare.length < 16) {
+      this.spare.push(canvas);
       return;
     }
     canvas.width = 0;

@@ -1,5 +1,6 @@
 import type { Camera } from './camera';
 import { GRID_COLS } from './config';
+import { EASEL } from './easel';
 import { type Gpu, type Tex, wipe } from './gpu';
 
 // The towns as the graphics chip draws them. What stands still in them
@@ -255,7 +256,7 @@ export function squareOf(now: readonly number[], before: readonly number[]): { x
 function easel(side: number): CanvasRenderingContext2D {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = side;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', EASEL);
   if (!ctx) throw new Error('Canvas 2D is not available');
   return ctx;
 }
