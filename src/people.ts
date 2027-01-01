@@ -1706,7 +1706,7 @@ export class Town {
       this.deals = now;
     }
     // Ways nobody needs any more go once everyone is back.
-    if (this.dealWays.size > this.deals.size && !this.people.some((p) => p.x * p.x + p.y * p.y > TERRITORY_R2)) {
+    if (this.dealWays.size > this.deals.size && !this.people.some((p) => this.abroad(p))) {
       for (const id of [...this.dealWays.keys()]) if (!this.deals.has(id)) this.dealWays.delete(id);
       moved = true;
     }
@@ -5795,6 +5795,8 @@ export class Town {
   /** Sets a carrier walking to the warehouse a deal was made at; false (and it is left alone for a while) when there is no way. */
   private goTrade(p: Person, d: TownDeal): boolean {
     const { stands } = d.way;
+    // The way was closed meanwhile (something was built on it).
+    if (!stands.length) return false;
     const [col, row] = stands[p.id % stands.length];
     const w = this.wayNode(wrapDx(col - this.hall.col), row - this.hall.row);
     p.deal = d.id;
@@ -6914,6 +6916,18 @@ export class Town {
     return false;
   }
 
+  /** Whether a person is off the country's own land: past its border, or on a neighbour's land that reaches within it. */
+  private abroad(p: Person): boolean {
+    return p.x * p.x + p.y * p.y > TERRITORY_R2 || !this.mine(cellOfPoint(p.x, p.y));
+  }
+
+  /** Whether a person can walk from where they are to the town hall's door. */
+  private wayHome(p: Person): boolean {
+    const from = this.startCell(p);
+    const door = wayOf(this.ground.door.cell);
+    return from >= 0 && (from === door || !!route(this.walkCost, from, door, this.space));
+  }
+
   /** Decides what a person does next. */
   private think(p: Person): void {
     p.place = NOWHERE;
@@ -6924,8 +6938,8 @@ export class Town {
       this.idle(p, 0.1 + this.rand() * 0.2);
       return;
     }
-    // Out past the border with no road left under them (it was taken away): they come home, to the town hall.
-    if (p.x * p.x + p.y * p.y > TERRITORY_R2 && this.startCell(p) < 0) {
+    // Out past the border with no way home left (the road was taken away, or the way to trade closed): they come home, to the town hall.
+    if (this.abroad(p) && !this.wayHome(p)) {
       [p.x, p.y] = this.takeSpot(p, HALL);
       p.speed = 0;
       p.doing = { kind: 'inside', building: HALL, until: this.clock + 1 + this.rand() * 2 };
