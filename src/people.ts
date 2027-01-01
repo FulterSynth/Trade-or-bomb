@@ -4900,6 +4900,8 @@ export class Town {
       water: (i) => this.waterAt(i),
       trees: (g) => this.treesAt(g),
       rocks: (g) => (this.canMine ? this.rocksAt(g) : 0),
+      saplings: (g) => (this.groveOn ? this.saplingsAt(g) : 0),
+      planted: this.groveOn ? this.grove.wood.reduce((n, wood) => n + (wood ? 1 : 0), 0) : 0,
       wild: (g) => (this.wild[g] && this.wildAt(g) ? seedOf(this.potato[g]) : 0),
       marks: this.marks,
       stores: s.storeId,

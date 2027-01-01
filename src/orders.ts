@@ -120,6 +120,8 @@ export const lacksOf = (e: Estate): FoodLacks => foodLacks(larderOf(e));
 /** Days' worth of something to grind or bake that lies waiting before more is built to do it with, and of what comes of it that is too little. */
 const PILE = 0.3;
 const THIN = 0.2;
+/** Days of food ready for those who live there now from which on there are ovens and millstones enough, whoever is still to come: each more takes land from homes. */
+const SHORT = 0.8;
 /** The most millstones and ovens there are to be for that: so many times those that would do if nobody had to walk. */
 const WALKS = 4;
 
@@ -127,7 +129,7 @@ const WALKS = 4;
 export function pilesUp(e: Estate, kind: 'mill' | 'bakery'): boolean {
   const l = larderOf(e);
   const daily = l.people * l.meals;
-  if (!daily || l.ready >= daily) return false;
+  if (!daily || l.ready >= e.people * l.meals * SHORT) return false;
   const count = (kinds: readonly number[]) => kinds.reduce((n, k) => n + (e.have[k] ?? 0), 0);
   const there = e.layout.buildings.filter((b) => b.kind === kind && !isDoomed(b, e.doomed)).flatMap((b) => standing(ovensIn(b, e.ovens)));
   if (there.some((o) => o.state === 'plan') || there.length >= Math.ceil((WALKS * daily * (kind === 'mill' ? GRIND_WHEAT : BAKE_BREAD)) / l.work)) return false;
@@ -229,7 +231,9 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
     out.push({ kind: 'beds', farm: b.anchor, cells, sow: true });
     sow -= cells.length;
   }
-  let left = Math.min(bedsShort(false), MOST_BEDS - untilled);
+  // (In a city its steward builds there are to be beds for all its homes will hold, whatever lies in store now: no more homes go up before, see mayor.ts.)
+  const ahead = l.planned && eaters ? foodLacks({ ...larderOf(e), people: eaters, ready: 0, raw: 0 }, AHEAD).beds : 0;
+  let left = Math.min(Math.max(ahead, bedsShort(false)), MOST_BEDS - untilled);
   // To farms that keep no animals first, then to those with fewest beds.
   for (const b of [...farms].sort((x, y) => Number(e.pens(x).length > 0) - Number(e.pens(y).length > 0) || fields.get(x.anchor)!.length - fields.get(y.anchor)!.length || x.anchor - y.anchor)) {
     if (left <= 0) break;

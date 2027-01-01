@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { type Crops, decodeCrops, noCrops } from '../src/crops';
 import { DAY } from '../src/daytime';
 import { feedFrom, founders } from '../src/folk';
-import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, ITEM_OF, type Items, KNOWN_ITEMS, LOG, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
+import { BAKED_FISH, BREAD, FISH, FLOUR, FOODS, GRAIN, ITEM_OF, type Items, KNOWN_ITEMS, LOG, MEAT, noItems, PALM_LOG, setThings, STRAW, totalOf, WHEAT, WOOD } from '../src/items';
 import { BUILD, CARRY, choresOf, type Crew, crewOf, foodLacks, type Hired, type Idle, KEEP_HIRED, LEND_AFTER, type MarketInput, marketOf, type Shop, shareOut, signOf, SPARE, type Task, troubleOf } from '../src/market';
 import { LACK_AGAIN_MS, lackText, lackTimes, readLackTimes } from '../src/events';
 import { type Away, catchUp } from '../src/offline';
@@ -53,6 +53,15 @@ describe('demand', () => {
     const m = marketOf(input({ people: 10, rest: 0, have: things([FLOUR, 20], [FISH, 3]), shops: [shop(3, 'bakery', [...BAKES])] }));
     expect(m.tasks.get(3)!.left.get(BAKED_FISH)).toBe(3);
     expect(m.tasks.get(3)!.left.get(BREAD)).toBe(7);
+  });
+
+  it('keeps some of every dish that can be made, though none of it is there, but has no animal killed for that alone', () => {
+    const shops = [shop(1, 'farm', [WHEAT, MEAT]), shop(2, 'port', [FISH]), shop(3, 'bakery', [...BAKES])];
+    const m = marketOf(input({ people: 20, have: things([BREAD, 200]), shops }));
+    expect(m.tasks.get(3)!.left.get(BAKED_FISH)).toBe(2);
+    expect(m.tasks.get(2)!.left.get(FISH)).toBeGreaterThan(0);
+    expect(m.tasks.get(1)!.left.get(MEAT) ?? 0).toBe(0);
+    expect(marketOf(input({ people: 20, have: things([BREAD, 200]), shops: [shops[2]] })).tasks.get(3)!.left.get(BAKED_FISH) ?? 0).toBe(0);
   });
 
   it('leaves out what is switched off, and asks no more of a building than its player lets it', () => {

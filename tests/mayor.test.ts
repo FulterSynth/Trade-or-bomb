@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { feedFrom, founders, GRACE } from '../src/folk';
-import { reachAt, REACH_CELLS } from '../src/gather';
+import { reachAt, REACH_CELLS, SAPLINGS_MARK } from '../src/gather';
+import { noGrove } from '../src/grove';
 import { FLOUR, LOG, noItems, OAK_SAPLING, SEED, STONE, WHEAT } from '../src/items';
 import { type City, type CityOrder, cityOrders } from '../src/mayor';
 import { type Away, catchUp, type CaughtUp } from '../src/offline';
@@ -58,7 +59,7 @@ const estate = (more: Partial<Estate> = {}): Estate => {
 };
 const leaders: Leaders = { led: () => true, plan: () => undefined, day: 0, tasks: new Map(), clear: (i) => (rocks[i] ? -1 : trees[i]), doors: new Set() };
 const city = (more: Partial<City> = {}): City => ({
-  fed: 0, hungry: 0, people: 4, room: 0, storeys: null, sites: [], fuel: 0, door: DOOR, reach: () => true, water: (i) => !!water[i], trees: (g) => trees[g], rocks: (g) => rocks[g], wild: (g) => (wild[g] ? SEED : 0),
+  fed: 0, hungry: 0, people: 4, room: 0, storeys: null, sites: [], fuel: 0, door: DOOR, reach: () => true, water: (i) => !!water[i], trees: (g) => trees[g], rocks: (g) => rocks[g], saplings: () => 0, planted: 0, wild: (g) => (wild[g] ? SEED : 0),
   marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, held: () => 0, binds: null, inStore: () => 0, quotas: () => false, owns: () => false, looks: null, can: { port: true, storeys: true, herds: true }, wilds: () => [], surveys: null, trade: null, under: () => 4, spared: () => false, jobless: 0, children: 0, ...more,
 });
 const kinds = (orders: CityOrder[]) => orders.map((o) => o.what);
@@ -107,6 +108,25 @@ describe('the steward of a city', () => {
     expect(saw([], () => 0)).toBeUndefined();
     // By a wood where there is one.
     expect(saw([], (g) => trees[g])!.ties!.reduce((n, [g]) => n + trees[g], 0)).toBeGreaterThanOrEqual(12);
+  });
+
+  it('takes saplings before it fells, where trees are few, and plants in step with the people', () => {
+    const few = (g: number) => (trees[g] && reachAt(g)[1] === 9 ? 1 : 0);
+    const cut = { ...leaders, clear: (i: number) => (rocks[i] ? -1 : few(i)) };
+    const marks = (saplings: City['saplings']) => new Map(cityOrders(estate(), cut, city({ trees: few, saplings })).flatMap((o) => o.marks ?? []));
+    const first = [...marks((g) => 3 * few(g))].filter(([g]) => few(g));
+    expect(first.length).toBeGreaterThan(0);
+    expect(first.every(([, kind]) => kind === SAPLINGS_MARK)).toBe(true);
+    // Those bare already are felled.
+    expect([...marks(() => 0)].filter(([g]) => few(g)).every(([, kind]) => kind === LOG)).toBe(true);
+    // One sawmill with a small wood will not do for a hundred people.
+    const zones = town(...KITCHEN, ['sawmill', -6, -4]);
+    const ties = new Map(Array.from({ length: 30 }, (_, k) => [at(-10 + (k % 6), -12 + Math.floor(k / 6)), at(-6, -4)]));
+    const have: number[] = [];
+    have[OAK_SAPLING] = 20;
+    const more = (people: number) => kinds(cityOrders(estate({ zones, ties, ovens: OVENS, people, have }), cut, city({ fed: 1, people, room: people, trees: () => 0, planted: 30 })));
+    expect(more(100)).toContain('sawmill');
+    expect(kinds(cityOrders(estate({ zones, ties, ovens: OVENS, people: 20, have }), leaders, city({ fed: 1, people: 20, room: 20, trees: (g) => trees[g] })))).not.toContain('sawmill');
   });
 
   it('puts a boss in charge where many work, but not again where the player sent one away', () => {
@@ -207,6 +227,16 @@ describe('a new country left to its steward', () => {
     // (Tied anew as more warehouses and mills go up, they may be between two ties at any one moment.)
     const fetched = new Set((orders ?? []).flatMap((o) => (o.kind === 'city' && o.input?.[1].length ? [o.input[0]] : [])));
     for (const kind of ['mill', 'bakery']) expect(all.filter((b) => b.kind === kind && fetched.has(b.anchor)).length).toBeGreaterThan(0);
+  }, 60_000);
+
+  it('lives on where hardly a tree grows', () => {
+    const start = away(false);
+    let left = 24;
+    const grown = start.grown.map((n) => (n && left > 0 ? (left--, 1) : 0));
+    const { report, fell, agents } = catchUp({ ...start, grown, grove: noGrove(), dug: new Uint8Array(REACH_CELLS), saplings: true }, 48 * 3600);
+    expect([fell ?? null, report.diedHunger]).toEqual([null, 0]);
+    expect(agents.length).toBeGreaterThan(20);
+    expect(report.saplingsPlanted).toBeGreaterThan(24);
   }, 60_000);
 
   it('has bosses put in charge, whom the log tells of', () => {

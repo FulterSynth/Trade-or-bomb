@@ -7,7 +7,7 @@ import { BOUND, STORE } from '../src/deeds';
 import { setOutBindsInMap } from '../src/stores';
 import { cellAt, cellIndex } from '../src/routes';
 import { blockOf, isLot, isStreet, lotOf, LOTS, lotsIn } from '../src/streets';
-import { layoutOf, RESIDENTIAL, ROAD, WAREHOUSE, workAnchor, WORK_PART_N, WORK_PART_W, ZONE_CELLS, type FreeWork, type ZoneGrid } from '../src/zones';
+import { gapTo, layoutOf, RESIDENTIAL, ROAD, WAREHOUSE, workAnchor, WORK_PART_N, WORK_PART_W, ZONE_CELLS, type FreeWork, type ZoneGrid } from '../src/zones';
 
 // The plan the steward builds a city to: streets, blocks and lots, and what goes where.
 
@@ -18,7 +18,7 @@ for (let g = 0; g < REACH_CELLS; g++) open[g] = Math.max(...reachAt(g).map(Math.
 const leaders = (rocks: ReadonlySet<number> = new Set()): Leaders => ({ led: () => true, plan: () => undefined, day: 0, tasks: new Map(), clear: (i) => (rocks.has(i) ? -1 : 0), doors: new Set(), planned: true });
 const estate = (zones: ZoneGrid): Estate => ({ zones, layout: layoutOf(zones), ties: null, ovens: null, doomed: null, crops: noCrops(), people: 4, nights: true, have: [], sow: 0, fishers: () => 0, pens: () => [] });
 const city = (more: Partial<City> = {}): City => ({
-  fed: 2, hungry: 0, people: 4, room: 0, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => open[g] === 1, water: () => false, trees: () => 0, rocks: () => 0, wild: () => 0,
+  fed: 2, hungry: 0, people: 4, room: 0, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => open[g] === 1, water: () => false, trees: () => 0, rocks: () => 0, saplings: () => 0, planted: 0, wild: () => 0,
   marks: null, stores: new Uint8Array(ZONE_CELLS), stored: 0, held: () => 0, binds: null, inStore: () => 0, quotas: () => false, owns: () => false, looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], surveys: null, trade: null, under: () => 4, spared: () => false, jobless: 0, children: 0, ...more,
 });
 const put = (zones: ZoneGrid, kind: FreeWork, dc: number, dr: number, door = 2) => {
@@ -93,12 +93,22 @@ describe('a city its steward builds', () => {
     expect(part.length).toBeLessThanOrEqual(2);
   });
 
-  it('puts a warehouse by the bakery', () => {
+  it('puts a warehouse by the workplaces', () => {
     const start: ZoneGrid = new Uint8Array(ZONE_CELLS);
     put(start, 'farm', 9, -5);
     put(start, 'bakery', -5, 4);
-    const [store] = cellsOf(cityOrders(estate(start), leaders(), city({ people: 0 })), 'store');
-    expect(block(store[0])).toBe(block(at(-5, 4)));
+    const orders = cityOrders(estate(start), leaders(), city({ people: 0 }));
+    // In the block of the bakery and the mill, or right across the street.
+    const [bakery] = estate(start).layout.buildings.filter((b) => b.kind === 'bakery');
+    expect(block(cellsOf(orders, 'mill')[0][0])).toBe(block(bakery.anchor));
+    expect(Math.min(...cellsOf(orders, 'store')[0].map((i) => gapTo(bakery, i)))).toBeLessThanOrEqual(2);
+  });
+
+  it('puts homes by homes', () => {
+    // (Every block of homes touches another, a street between them.)
+    const quarters = [...new Set([...zones.keys()].filter((i) => zones[i] === RESIDENTIAL).map(block))];
+    const middle = (id: number) => cellAt(LOTS.find((l) => l.block === id)!.anchor);
+    for (const id of quarters) expect(quarters.some((other) => other !== id && Math.hypot(middle(other)[0] - middle(id)[0], middle(other)[1] - middle(id)[1]) < 8)).toBe(true);
   });
 
   it('goes on beside what the player built off the plan, a way left round it', () => {
