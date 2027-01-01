@@ -131,6 +131,8 @@ import {
   encodeMeals,
   extinctAt,
   fedFloorOf,
+  type Growth,
+  growthOver,
   feedFrom,
   type Folk,
   founders,
@@ -3980,6 +3982,13 @@ export class Town {
     if (!moved) return;
     this.hooks.onMeals?.(encodeMeals(f));
     this.folkDue = -Infinity;
+  }
+
+  /** How the people here change in the `seconds` after `now` (server seconds) as things stand (see growthOver); null where nobody is born or dies. */
+  growth(now: number, seconds: number): Growth | null {
+    if (!this.folkOn || !this.folk) return null;
+    const { homes, room } = this.housing();
+    return growthOver(this.folk, this.hall.key, now, now + seconds, homes, room, this.bread);
   }
 
   /** Room for people in the country as it is now (see housingOf): the soldiers living in barracks leave theirs in the homes to others. */

@@ -614,6 +614,33 @@ export function reckonBirths(f: Folk, key: string, from: number, to: number, hom
   return n;
 }
 
+/** How a city's people change over a while: how many are born, die of old age and starve. */
+export interface Growth {
+  born: number;
+  aged: number;
+  starved: number;
+}
+
+/**
+ * What becomes of a city's people from `from` to `to` (server seconds) as
+ * things stand: born, growing up, growing old and dying as they do, with its
+ * `homes` beds, `room`, and the `food` it has and no more. The record is left
+ * as it is.
+ */
+export function growthOver(f: Folk, key: string, from: number, to: number, homes: number, room: number, food: number): Growth {
+  const later = copyFolk(f);
+  const before = censusOf(f, key, from).living;
+  const born = reckonBirths(later, key, from, to, homes, room, { bread: food, ate: 0 });
+  const died = Math.max(0, before + born - censusOf(later, key, to).living);
+  let old = 0;
+  f.born.forEach((b, k) => {
+    const end = b + lifeOf(key, f.first + k);
+    if (b <= from && end <= to && deathOf(b, end - b, f.fed?.[k], f.wounds?.get(f.first + k)) > from) old++;
+  });
+  const aged = Math.min(old, died);
+  return { born, aged, starved: died - aged };
+}
+
 /** Room for people in a country: the beds in its homes (see beds.ts), and the cells of its finished homes on each of their storeys with the open residential plots (where homes go up as people need them). */
 export function housingOf(zones: ZoneGrid | null, layout: Layout, plot: (i: number) => boolean, storeys: ReadonlyMap<number, string> | null = null, kept: ReadonlyMap<number, string> | null = null): { homes: number; room: number } {
   let homes = 0;

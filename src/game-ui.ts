@@ -51,7 +51,7 @@ import { type Ask, type Asker, type Good, isGlut, signOf, SPARE, type Trouble } 
 import type { CityOrder } from './mayor';
 import type { Order } from './orders';
 import { BUILD_HOMES, BUILD_RAZE, BUILD_ROADS, BUILD_WORKS, CARRY_FOOD, CARRY_GOODS, CARRY_TRADE, type FirstJob, WORK_FOOD, WORK_STONE, WORK_WOOD } from './priorities';
-import { ALONE, chainOf, leaderSets, LIMITED, madeByAll, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf, sparedFrom, withBoss } from './plans';
+import { ALONE, chainOf, leaderSets, LIMITED, madeByAll, madeOn, dayAt, leftOfPeriod, madeBy, type Plan, PLAN_MOST, productsOf, sparedFrom, withBoss } from './plans';
 import { cellSpared, changedCells } from './spare';
 import { type Deal, DEALS_MOST, dealsLeft, MAX_OFFERS, type Offer, OFFER_MOST, GIFT_SHOWN, CREW_MOST, isGift, owing, sellerStep, settled, type TownDeal, TRADE_WAY, tradeWay, tripsFor } from './trade';
 import { runOfflineAsync } from './offline-runner';
@@ -67,7 +67,7 @@ import {
 } from './relations';
 import { DRAINED, FLOODED, kindsUnder, SURVEY_RADIUS, SURVEY_SECONDS, surveyed, underAt, WATER } from './underground';
 import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FOREIGN_GRIEF, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
-import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
+import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, type Growth, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf, givesBack, isDoomed } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
@@ -860,6 +860,18 @@ const MOOD_ICONS = {
   foreign: moodIcon('<path d="M7 21V4M7 5h11l-3 3.5 3 3.5H7"/>'),
 };
 
+/** The figures of a city in its town hall's window. */
+type Figure = 'people' | 'homes' | 'joy' | 'food' | 'made' | 'goods';
+const GEAR_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.500 9.500L5 18a1.800 1.800 0 0 0 2.600 2.600l8.400-8.600"/><path d="M11 6.500l3-3 6.500 6.500-3 3z"/></svg>';
+const JOY_ICON = moodIcon('<path d="M8.500 9v.01M15.500 9v.01M7 13.600c1.100 2.500 2.900 3.700 5 3.700s3.900-1.200 5-3.700"/>');
+/** The change of a number of people, with its sign. */
+const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0');
+/** All the food ready to eat, of every kind. */
+const totalFood = (f: Foods) => f.bread + f.fish + f.potatoes + f.meat;
+const netOf = (g: Growth) => g.born - g.aged - g.starved;
+/** How long the food ready to eat lasts (real hours), when each eats one every FULL. */
+const foodLasts = (food: number, people: number) => (people ? (food * FULL) / 3600 / people : 0);
+
 /** Food ready to eat, by kind. */
 type Foods = { bread: number; fish: number; potatoes: number; meat: number };
 
@@ -1068,6 +1080,12 @@ export class GameUi {
   private readonly zoneButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-zone]')];
   private readonly hallModal = byId('hall');
   private readonly moodModal = byId('mood');
+  private readonly townsModal = byId('towns');
+  private readonly popGrows = byId('pop-grows');
+  /** The figure of the town hall window that is opened to show what makes it up. */
+  private figureOpen: Figure | null = null;
+  /** How each city's people are to change in a day of the game, and when that was reckoned. */
+  private readonly growths = new Map<string, { at: number; growth: Growth | null }>();
   private readonly hallJobs: { job: Job; row: HTMLElement; input: HTMLInputElement | null; meter: HTMLElement | null; value: HTMLElement }[] = [];
   private readonly doneButton = byId<HTMLButtonElement>('mode-done');
   private readonly cutBox = byId('cut');
@@ -1541,12 +1559,17 @@ export class GameUi {
       document.body.style.setProperty('--notes', `${notes.offsetHeight}px`);
       document.body.classList.toggle('has-notes', notes.offsetHeight > 0);
     }).observe(notes);
-    for (const button of [this.popButton, this.clockButton, this.housedButton, this.foodButton]) {
-      button.addEventListener('click', () => {
-        const hall = this.game.myHall;
-        if (hall) this.openHall(hall);
-      });
-    }
+    for (const button of [this.popButton, this.clockButton, this.housedButton, this.foodButton]) button.addEventListener('click', () => this.openTowns());
+    byId('towns-close').addEventListener('click', () => this.closeModal(this.townsModal));
+    byId('towns-list').addEventListener('click', (e) => {
+      const hall = this.game.halls.get((e.target as HTMLElement).closest<HTMLElement>('[data-city]')?.dataset.city ?? '');
+      if (!hall) return;
+      this.closeModal(this.townsModal);
+      this.view.flyTo(hall.col, hall.row, HALL_VIEW_ZOOM, 900);
+      this.openHall(hall);
+    });
+    // What is built, looked at or bought is the business of the city in view: these buttons turn to it first.
+    for (const button of [this.dock, this.chainsOpen, this.buyOpen]) button.addEventListener('click', () => this.turnToSeen(), { capture: true });
     this.happyButton.addEventListener('click', () => {
       this.setZoneMode(0);
       this.showMood();
@@ -1569,6 +1592,7 @@ export class GameUi {
         this.showRelation();
         this.showMarketplace();
         if (!this.moodModal.hidden) this.showMood();
+        this.showTowns();
       }
       // Towns in ruins fall apart further as time goes by (and their last people's bodies go): drawn again then.
       if (count && this.game.ruins.size) {
@@ -1587,7 +1611,7 @@ export class GameUi {
         if (count) this.showHall(this.hallShown);
         else {
           this.showPosts(this.hallShown);
-          this.showWounded(this.hallShown);
+          this.showFigures(this.hallShown);
         }
       }
     }, 250);
@@ -2173,6 +2197,7 @@ export class GameUi {
     const hall = this.game.myHall;
     this.chainsOpen.hidden = !hall;
     if (this.chainsModal.hidden) return;
+    byId('chains-city').textContent = this.whichCity(hall);
     const box = byId('chains-body');
     const chains = (hall && this.sim.peek(hall.key)?.chains) ?? [];
     const icon = (kind: number) => ITEM_LOOKS[kind === WOOD ? LOG : kind === ANY_STONE ? STONE : kind];
@@ -6086,6 +6111,7 @@ export class GameUi {
       this.closeModal(this.buyModal);
       return;
     }
+    byId('buy-city').textContent = this.whichCity(me);
     const body = byId('buy-body');
     // Left alone while a number is typed.
     if (document.activeElement instanceof HTMLInputElement && body.contains(document.activeElement)) return;
@@ -7726,6 +7752,7 @@ export class GameUi {
       this.closeModal(this.buildModal);
       this.closeModal(this.wipeModal);
       this.closeModal(this.moodModal);
+      this.closeModal(this.townsModal);
       this.closeModal(this.logModal);
       this.closeModal(this.chainsModal);
       this.closeModal(this.giftModal);
@@ -7790,13 +7817,14 @@ export class GameUi {
     this.clockButton.hidden = mine === null;
     this.foodButton.hidden = mine === null || !this.hungerOn(mine);
     this.showPopulation();
-    this.showCities();
+    this.showTowns();
     this.dock.hidden = mine === null;
     this.showChains();
     this.showMarketplace();
     if (mine === null) {
       this.closeModal(this.buildModal);
       this.closeModal(this.moodModal);
+      this.closeModal(this.townsModal);
       this.closeModal(this.logModal);
       this.closeModal(this.chainsModal);
       this.closeModal(this.giftModal);
@@ -8118,13 +8146,13 @@ export class GameUi {
       const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-war]');
       if (button && !button.disabled && this.hallShown) this.war.cityAct(this.hallShown, button.dataset.war!, button.dataset.id ?? '');
     });
-    byId('cities').addEventListener('click', (e) => {
-      const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-city]');
-      const hall = button && this.game.halls.get(button.dataset.city!);
-      if (!hall) return;
-      this.setZoneMode(0);
-      this.turnTo(hall);
-      this.view.flyTo(hall.col, hall.row, HALL_VIEW_ZOOM, 900);
+    byId('hall-figures').addEventListener('click', (e) => {
+      const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-figure]');
+      if (!button || !this.hallShown) return;
+      const which = button.dataset.figure as Figure;
+      this.figureOpen = this.figureOpen === which ? null : which;
+      this.showFigures(this.hallShown);
+      byId('hall-figures').querySelector<HTMLElement>(`[data-figure="${which}"]`)?.focus({ preventScroll: true });
     });
     byId('hall-stores-fold').addEventListener('click', () => this.toggleFold('stores'));
   }
@@ -8180,27 +8208,15 @@ export class GameUi {
     const country = this.game.countryOf(hall);
     const mine = this.game.holds(hall);
     const people = this.peopleOf(hall);
-    const total = people.living;
     // Jobs go to the grown-ups only.
     const adults = people.adults;
-    const housed = this.housedIn(hall, total);
     const born = this.folkOn(hall);
-    byId('hall-country').textContent = [hall.city ? `Місто ${hall.city}` : '', country ? `${country.name}${mine ? '' : ` (${country.nick})`}` : ''].filter(Boolean).join(' · ');
+    // (Cities far apart have their own time of day.)
+    const clock = mine && this.game.myCities.length > 1 ? clockText(hourAt(hall.col, this.game.now() / 1000)) : '';
+    byId('hall-country').textContent = [hall.city ? `Місто ${hall.city}` : '', country ? `${country.name}${mine ? '' : ` (${country.nick})`}` : '', clock].filter(Boolean).join(' · ');
     byId('hall-city-form').hidden = !mine || !this.game.citiesReady || !!hall.city;
-    byId('hall-pop').textContent = String(total);
-    byId('hall-pop-word').textContent = peopleWord(total);
-    this.showWounded(hall);
+    this.showFigures(hall);
     const hungers = this.hungerOn(hall);
-    // Whom the steward took from other work, as there is hardly anything to eat.
-    const moved = this.sim.peek(hall.key)?.hunger.moved ?? 0;
-    const facts: [string, string | number, boolean?][] = [
-      ['З домівкою', `${housed} з ${total}`, housed < total],
-      ...(people.children ? [['Дітей', people.children] as [string, number]] : []),
-      ...(people.old ? [['Старих', people.old] as [string, number]] : []),
-      ...(mine && moved ? [['Переведено на їжу', moved] as [string, number]] : []),
-      ...(hungers && people.hungry ? [['Голодують', people.hungry, true] as [string, number, boolean]] : []),
-    ];
-    fillHtml(byId('hall-facts'), facts.map(([name, n, bad]) => `<span class="store-good hall-fact${bad ? ' alert' : ''}"><span class="store-good-name">${name}</span><b>${n}</b></span>`).join(''));
     const rules: [string, string][] = [
       ['Робота', mine ? 'Нову роботу люди беруть у ратуші: прийдуть і вийдуть уже з нею.' : 'Розподіляти людей може лише господар.'],
       ['Домівки', 'На людину потрібна одна клітинка, а солдатам вистачить койок у казармі. Спершу люди зводять великі домівки 2×2, а менші там, де велика не стає. Хто не має домівки, живе в ратуші.'],
@@ -8383,52 +8399,82 @@ export class GameUi {
     return now >= upUntil(typeof created === 'number' ? created : null) && (hour >= BED_HOUR || hour < RISE_HOUR);
   }
 
-  /** The counters at the top: how many people the player's country has, how many of them live in homes, and how happy they are. */
+  /** The counters at the top: the people of all the player's cities together, how many live in homes, what there is to eat and how happy they are. */
   private showPopulation(): void {
-    const hall = this.game.myHall;
-    const people = this.game.me && hall ? this.peopleOf(hall) : { living: 0, adults: 0, children: 0, old: 0, hungry: 0, hungryYoung: 0 };
-    if (hall) this.showClock(hall);
-    const n = people.living;
+    const cities = this.game.me ? this.myCities() : [];
+    if (cities.length) this.showClock(cities[0]);
+    let n = 0;
+    let children = 0;
+    let hungry = 0;
+    let housed = 0;
+    let grows: number | null = null;
+    let eating = false;
+    const foods: Foods = { bread: 0, fish: 0, potatoes: 0, meat: 0 };
+    let raw = 0;
+    for (const hall of cities) {
+      const people = this.peopleOf(hall);
+      n += people.living;
+      children += people.children;
+      housed += this.housedIn(hall, people.living);
+      const growth = this.growthOf(hall);
+      if (growth) grows = (grows ?? 0) + netOf(growth);
+      const town = this.sim.peek(hall.key);
+      if (!town || !this.hungerOn(hall)) continue;
+      eating = true;
+      hungry += people.hungry;
+      raw += town.raw;
+      for (const kind of Object.keys(foods) as (keyof Foods)[]) foods[kind] += town.foods[kind];
+    }
     const text = String(n);
     if (this.popCount.textContent !== text) this.popCount.textContent = text;
-    const label = `Населення: ${n} ${peopleWord(n)}${people.children ? `, з них дітей: ${people.children}` : ''}`;
+    const more = grows ? signed(grows) : '';
+    if (this.popGrows.textContent !== more) this.popGrows.textContent = more;
+    this.popGrows.hidden = !more;
+    this.popGrows.classList.toggle('fewer', (grows ?? 0) < 0);
+    const opens = cities.length > 1 ? 'Показати міста' : 'Відкрити ратушу';
+    const label = `Населення${cities.length > 1 ? ' усієї країни' : ''}: ${n} ${peopleWord(n)}${children ? `, з них дітей: ${children}` : ''}${more ? `. За добу гри: ${more}` : ''}`;
     if (this.popButton.title !== label) {
-      this.popButton.setAttribute('aria-label', `${label}. Відкрити ратушу`);
+      this.popButton.setAttribute('aria-label', `${label}. ${opens}`);
       this.popButton.title = label;
     }
-    const housed = hall ? this.housedIn(hall, n) : 0;
     const shown = `${housed}/${n}`;
     if (this.housedCount.textContent !== shown) {
       this.housedCount.textContent = shown;
-      this.housedButton.setAttribute('aria-label', `Живуть у домівках: ${housed} з ${n}. Відкрити ратушу`);
+      this.housedButton.setAttribute('aria-label', `Живуть у домівках: ${housed} з ${n}. ${opens}`);
       this.housedButton.title = `Живуть у домівках: ${housed} з ${n}`;
     }
-    const happyText = `${countryMood(this.myCities().map((city) => this.moodIn(city))).total}%`;
+    const happyText = `${countryMood(cities.map((city) => this.moodIn(city))).total}%`;
     if (this.happyCount.textContent !== happyText) {
       this.happyCount.textContent = happyText;
       const why = `Щастя: ${happyText}, у середньому на людину`;
       this.happyButton.setAttribute('aria-label', `${why}. Показати, що приносить радість`);
       this.happyButton.title = why;
     }
-    // The bread there is to eat, and how many go hungry (red, with their number, while any do).
-    const town = hall && this.hungerOn(hall) ? this.sim.peek(hall.key) : undefined;
-    if (this.foodButton.hidden !== !town) this.foodButton.hidden = !town;
-    if (!town) return;
-    // All the food (bread and fish), and the fish among it.
-    const bread = town.bread;
-    const foods = town.foods;
-    const raw = town.raw;
-    const hungry = people.hungry;
-    const foodText = hungry ? `${bread} · ${hungry} ${hungryWord(hungry)}` : String(bread);
+    // The food there is to eat, and how many go hungry (red, with their number, while any do).
+    if (this.foodButton.hidden !== !eating) this.foodButton.hidden = !eating;
+    if (!eating) return;
+    const food = totalFood(foods);
+    const foodText = hungry ? `${food} · ${hungry} ${hungryWord(hungry)}` : String(food);
     if (this.foodCount.textContent !== foodText) {
       this.foodCount.textContent = foodText;
       this.foodButton.classList.toggle('hungry', hungry > 0);
       const why =
         `Їжа: ${foods.bread} ${breadWord(foods.bread)}${foods.fish ? `, ${itemsText(BAKED_FISH, foods.fish)}` : ''}${foods.potatoes ? `, ${itemsText(BAKED_POTATO, foods.potatoes)}` : ''}${foods.meat ? `, ${itemsText(BAKED_MEAT, foods.meat)}` : ''}${raw ? ` (ще ${raw} сирого чекає печі)` : ''}. Хлібина, печена рибина, картоплина чи шматок м'яса ситить людину ${FULL / 3600} год, а без їжі після ${STARVE / 3600} год голоду людина помирає` +
         (hungry ? `. Голодують: ${hungry}` : '');
-      this.foodButton.setAttribute('aria-label', `${why}. Відкрити ратушу`);
+      this.foodButton.setAttribute('aria-label', `${why}. ${opens}`);
       this.foodButton.title = why;
     }
+  }
+
+  /** How the people of a city are to change in a day of the game, as things stand now; reckoned anew every few seconds. */
+  private growthOf(hall: Hall): Growth | null {
+    const now = this.game.now() / 1000;
+    const known = this.growths.get(hall.key);
+    if (known && Math.abs(now - known.at) < 5) return known.growth;
+    const town = this.sim.peek(hall.key);
+    const growth = town?.growth(now, DAY) ?? null;
+    if (town) this.growths.set(hall.key, { at: now, growth });
+    return growth;
   }
 
   /** The food ready to eat in a city, by kind: as its town has it here, or as it was stored last. */
@@ -8503,18 +8549,59 @@ export class GameUi {
     this.game.choose(hall.key);
   }
 
-  /** The player's cities to pick from, once there is more than one: the one picked is flown to. */
-  private showCities(): void {
-    const box = byId('cities');
+  /** The name of the city a window is about, where the player has several. */
+  private whichCity(hall: Hall | null): string {
+    return hall && this.game.myCities.length > 1 ? `Місто ${cityName(hall)}` : '';
+  }
+
+  /** Turns to the player's city in the middle of the screen, if one is there and nothing is being marked. */
+  private turnToSeen(): void {
+    if (this.zoneMode || this.game.myCities.length < 2) return;
+    const { x, y } = this.view.worldAt(innerWidth / 2, innerHeight / 2);
+    const hall = ownerOf(this.game.halls.values(), ((Math.floor(x) % GRID_COLS) + GRID_COLS) % GRID_COLS, Math.floor(y));
+    if (hall && this.game.holds(hall)) this.turnTo(hall);
+  }
+
+  /** From a counter at the top: the town hall of the player's only city, or their cities to pick from. */
+  private openTowns(): void {
     const cities = this.myCities();
-    const current = this.game.myHall?.key;
-    box.hidden = cities.length < 2;
+    if (cities.length < 2) {
+      if (cities.length) this.openHall(cities[0]);
+      return;
+    }
+    this.setZoneMode(0);
+    this.openModal(this.townsModal);
+    this.showTowns();
+  }
+
+  /** The player's cities with their main figures: a tap flies to one and opens its town hall. */
+  private showTowns(): void {
+    if (this.townsModal.hidden) return;
+    const cities = this.myCities();
+    byId('towns-country').textContent = this.game.me?.name ?? '';
+    const chip = (icon: string, color: string, name: string, value: string, bad = false, after = '') =>
+      `<span class="store-good town-figure${bad ? ' alert' : ''}" style="--job:${color}" title="${name}"><span class="job-icon" aria-hidden="true">${icon}</span><b aria-label="${name}: ${value}">${value}</b>${after}</span>`;
     fillHtml(
-      box,
+      byId('towns-list'),
       cities
         .map((hall) => {
           const country = this.game.countryOf(hall);
-          return `<button type="button" class="city-chip" data-city="${hall.key}" aria-pressed="${hall.key === current}" title="${hall.lord && hall.lord === this.game.user?.uid ? 'Сателіт' : 'Ваше місто'}" style="--outer:${country?.color ?? '#888'};--inner:${country?.inner ?? country?.color ?? '#888'}"><span class="city-dot" aria-hidden="true"></span>${escapeHtml(cityName(hall))}</button>`;
+          const people = this.peopleOf(hall);
+          const housed = this.housedIn(hall, people.living);
+          const growth = this.growthOf(hall);
+          const net = growth ? netOf(growth) : 0;
+          const mood = this.moodIn(hall).total;
+          const what = hall.lord && hall.lord === this.game.user?.uid ? 'сателіт' : hall.key === this.game.me?.capital ? 'столиця' : '';
+          return (
+            `<button type="button" class="post town-row" data-city="${hall.key}">` +
+            `<span class="town-name"><span class="city-dot" style="--outer:${country?.color ?? '#888'};--inner:${country?.inner ?? country?.color ?? '#888'}" aria-hidden="true"></span>${escapeHtml(cityName(hall))}${what ? `<small>${what}</small>` : ''}</span>` +
+            `<span class="store-goods">` +
+            chip(SLOT_PERSON, '#3a4652', 'Люди', String(people.living), false, net ? `<small class="grows${net < 0 ? ' fewer' : ''}">${signed(net)}</small>` : '') +
+            chip(MOOD_ICONS.home, '#3f9e48', 'Живуть у домівках', `${housed}/${people.living}`) +
+            (this.hungerOn(hall) ? chip(thingIcon(BREAD), '#c98a3a', people.hungry ? `Голодують ${people.hungry}, їжі` : 'Їжа', String(totalFood(this.foodsIn(hall))), people.hungry > 0) : '') +
+            chip(JOY_ICON, '#e8a33a', 'Щастя', `${mood}%`) +
+            `</span></button>`
+          );
         })
         .join(''),
     );
@@ -8614,12 +8701,107 @@ export class GameUi {
     return { living: n, adults: n, children: 0, old: 0, hungry: 0, hungryYoung: 0 };
   }
 
-  /** The line of the hall's window with how many are wounded (none while everyone is whole). */
-  private showWounded(hall: Hall): void {
+  /** The figures of a city at the top of its town hall's window, and what makes up the one that is open. Of another player's city only its people and homes. */
+  private showFigures(hall: Hall): void {
+    const mine = this.game.holds(hall);
+    const people = this.peopleOf(hall);
+    const total = people.living;
+    const housed = this.housedIn(hall, total);
     const wounded = this.woundedIn(hall);
-    const hurt = byId('hall-wounded');
-    hurt.hidden = !wounded;
-    hurt.textContent = `Поранені: ${wounded}`;
+    const growth = mine ? this.growthOf(hall) : null;
+    const net = growth ? netOf(growth) : 0;
+    const tiles: string[] = [];
+    const tile = (figure: Figure, icon: string, color: string, name: string, value: string | number, note: string, look: '' | 'good' | 'bad' = '') => {
+      const open = this.figureOpen === figure;
+      tiles.push(
+        `<button type="button" class="figure" data-figure="${figure}" aria-expanded="${open}" aria-controls="hall-figure" style="--job:${color}">` +
+          `<span class="figure-name"><span class="job-icon" aria-hidden="true">${icon}</span>${name}</span><strong>${value}</strong><small class="${look}">${note}</small></button>`,
+      );
+    };
+    const chip = (name: string, n: string | number, bad = false) => `<span class="store-good hall-fact${bad ? ' alert' : ''}"><span class="store-good-name">${name}</span><b>${n}</b></span>`;
+    const thing = (kind: number, n: number) => `<span class="store-good" style="--job:${ITEM_LOOKS[kind].color}"><span class="job-icon" aria-hidden="true">${ITEM_LOOKS[kind].icon}</span><span class="store-good-name">${ITEM_TITLES[kind]}</span><b>${n}</b></span>`;
+    const chips = (all: string[]) => (all.length ? `<div class="store-goods">${all.join('')}</div>` : '');
+    const more: Partial<Record<Figure, () => string>> = {};
+
+    if (growth) tile('people', SLOT_PERSON, '#3a4652', 'Люди', total, net ? `${signed(net)} за добу` : 'не змінюється', net > 0 ? 'good' : net < 0 ? 'bad' : '');
+    else tile('people', SLOT_PERSON, '#3a4652', 'Люди', total, people.hungry ? `голодують ${people.hungry}` : `дорослих ${people.adults}`, people.hungry ? 'bad' : '');
+    more.people = () => {
+      // Whom the steward took from other work, as there is hardly anything to eat.
+      const moved = mine ? (this.sim.peek(hall.key)?.hunger.moved ?? 0) : 0;
+      return (
+        chips([
+          chip('Дорослих', people.adults),
+          ...(people.children ? [chip('Дітей', people.children)] : []),
+          ...(people.old ? [chip('Старих', people.old)] : []),
+          ...(wounded ? [chip('Поранених', wounded, true)] : []),
+          ...(people.hungry ? [chip('Голодують', people.hungry, true)] : []),
+          ...(moved ? [chip('Переведено на їжу', moved)] : []),
+        ]) +
+        (growth
+          ? `<h4>За добу гри, це ${DAY / 3600} год</h4>` +
+            chips([chip('Народиться', signed(growth.born)), chip('Помре від старості', signed(-growth.aged)), ...(growth.starved ? [chip('Помре, якщо не додати їжі', signed(-growth.starved), true)] : [])]) +
+            (growth.born ? '' : '<p>Для дітей треба двоє ситих дорослих у домівках і вільне місце в житловій зоні.</p>')
+          : '')
+      );
+    };
+
+    tile('homes', MOOD_ICONS.home, '#3f9e48', 'Домівки', `${housed}/${total}`, housed < total ? `без дому ${total - housed}` : 'усі мають дім', housed < total ? 'bad' : 'good');
+    more.homes = () => {
+      const bunked = this.bunkedIn(hall);
+      return (
+        chips([chip('Живуть у домівках', Math.max(0, housed - bunked)), ...(bunked ? [chip('Живуть у казармах', bunked)] : []), ...(housed < total ? [chip('Живуть у ратуші', total - housed, true)] : [])]) +
+        (housed < total ? '<p>Позначте більше житлової зони: домівки й ліжка люди зроблять самі.</p>' : '')
+      );
+    };
+
+    if (mine) {
+      const mood = this.moodIn(hall);
+      tile('joy', JOY_ICON, '#e8a33a', 'Щастя', `${mood.total}%`, mood.sad ? `нещасних ${mood.sad}` : `щасливих ${mood.happy}`, mood.sad ? 'bad' : mood.happy ? 'good' : '');
+      more.joy = () => `<div class="mood-causes">${this.causesHtml(hall, mood)}</div>`;
+
+      if (this.hungerOn(hall)) {
+        const foods = this.foodsIn(hall);
+        const food = totalFood(foods);
+        const lasts = foodLasts(food, total);
+        const raw = this.sim.peek(hall.key)?.raw ?? 0;
+        tile('food', thingIcon(BREAD), '#c98a3a', 'Їжа', food, people.hungry ? `голодують ${people.hungry}` : `на ${lasts < 1 ? '&lt;1' : Math.floor(lasts)} год`, people.hungry || lasts < 1 ? 'bad' : '');
+        more.food = () =>
+          chips([
+            thing(BREAD, foods.bread),
+            ...(foods.fish ? [thing(BAKED_FISH, foods.fish)] : []),
+            ...(foods.potatoes ? [thing(BAKED_POTATO, foods.potatoes)] : []),
+            ...(foods.meat ? [thing(BAKED_MEAT, foods.meat)] : []),
+            ...(raw ? [chip('Сирого чекає печі', raw)] : []),
+          ]) + `<p>Кожен їсть раз на ${FULL / 3600} год: місту треба ${Math.ceil((total * DAY) / FULL)} за добу гри.</p>`;
+      }
+
+      const town = this.sim.peek(hall.key);
+      const tally = town?.tally ?? this.game.plansOf(hall)?.made;
+      if (tally && this.game.plansReady) {
+        const made = madeOn(tally, dayAt(hall.col, this.game.now() / 1000));
+        const kinds = KNOWN_ITEMS.filter((kind) => made.get(kind));
+        tile('made', GEAR_ICON, JOB_COLORS[WORKERS], 'Зроблено', kinds.reduce((n, kind) => n + made.get(kind)!, 0), 'за сьогодні');
+        more.made = () => (kinds.length ? chips(kinds.map((kind) => thing(kind, made.get(kind)!))) : '<p>Сьогодні ще нічого не зробили. Новий день починається опівночі за часом міста.</p>');
+      }
+
+      if (town) {
+        const { kept, loose } = town.stores();
+        const all = (kind: number) => (kept[kind] ?? 0) + (loose[kind] ?? 0);
+        const kinds = KNOWN_ITEMS.filter((kind) => all(kind) > 0);
+        const lying = KNOWN_ITEMS.reduce((n, kind) => n + (loose[kind] ?? 0), 0);
+        tile('goods', STORE_ICON, STORE_COLOR, 'Запаси', kinds.reduce((n, kind) => n + all(kind), 0), lying ? `надворі ${lying}` : 'на складах');
+        more.goods = () => (kinds.length ? chips(kinds.map((kind) => thing(kind, all(kind)))) : '<p>У місті поки немає ресурсів.</p>');
+      }
+    }
+    // (The buttons are left alone while nothing changes, and the keyboard keeps its place when it does.)
+    const box = byId('hall-figures');
+    const at = box.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.figure : undefined;
+    fillHtml(box, tiles.join(''));
+    if (at && !box.contains(document.activeElement)) box.querySelector<HTMLElement>(`[data-figure="${at}"]`)?.focus({ preventScroll: true });
+    const parts = this.figureOpen ? more[this.figureOpen]?.() : undefined;
+    const shown = byId('hall-figure');
+    shown.hidden = !parts;
+    fillHtml(shown, parts ?? '');
   }
 
   /** How many people of a country are not whole now (see folk.ts). */

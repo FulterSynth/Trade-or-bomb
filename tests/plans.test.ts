@@ -7,7 +7,7 @@ import { BAKED_FISH, BREAD, FISH, FLOUR, GRAIN, type Items, LOG, MEAT, noItems, 
 import { type Away, catchUp } from '../src/offline';
 import { hydrateAway } from '../src/offline.worker';
 import { Town, type TownData } from '../src/people';
-import { chainOf, madeByAll, countMade, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, leftOfPeriod, LIMITED, madeBy, noTally, type Plan, planLeft } from '../src/plans';
+import { chainOf, madeByAll, countMade, dayAt, decodePlanOf, decodePlansOf, decodeTally, encodePlanOf, encodeTally, leftOfPeriod, LIMITED, madeBy, madeOn, noTally, type Plan, planLeft } from '../src/plans';
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
 import { applyWork, FEEDER, FIELD_SOWN, type FreeWork, PASTURE, workAnchor, ZONE_CELLS, type ZoneGrid, zoneIndex } from '../src/zones';
@@ -323,5 +323,16 @@ describe('a planned building while nobody watches', () => {
     expect(day(plan(false, [BREAD, 90]))).toBeLessThan(20);
     // Nobody eats: nothing to bake.
     expect(away(place('bakery'), plan(false, [BREAD, 4]), DAY, steward).report.bread).toBe(0);
+  });
+});
+
+describe('madeOn', () => {
+  it('sums what every building made that day, and nothing of another day', () => {
+    const t = noTally();
+    countMade(t, 5, 10, 3, 2);
+    countMade(t, 5, 20, 3);
+    countMade(t, 5, 20, 7, 4);
+    expect([...madeOn(t, 5)]).toEqual([[3, 3], [7, 4]]);
+    expect(madeOn(t, 6).size).toBe(0);
   });
 });
