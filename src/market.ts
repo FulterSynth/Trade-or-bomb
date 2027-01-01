@@ -184,6 +184,8 @@ export const FAMINE_OVER = 1;
 /** Days of food kept ready to eat, and days' worth kept of what it is made of. */
 const FOOD_KEPT = 1;
 const RAW_KEPT = 0.5;
+/** The part of a day's meals there is to be of each kind of food there is something to make of, even while there is enough of the rest. */
+const VARIETY = 0.1;
 /** The same of what grows on beds: as long as it takes to ripen. */
 const GROWN_KEPT = GROW_SECONDS / DAY;
 /** How many times more logs, stones and coal are kept where nobody has any other work. (Not food: with more of that in store a city outgrows its beds and ovens before anybody notices.) */
@@ -285,10 +287,12 @@ export function marketOf(m: MarketInput): Market {
   if (nowhere > 0) bake.set(BREAD, (bake.get(BREAD) ?? 0) + nowhere);
   for (const [dish, from] of DISHES) {
     const making = bake.get(dish) ?? 0;
-    const all = short > 0 ? making + have(dish) : ready ? (have(dish) * wanted) / ready : 0;
+    // Some of every kind it can be made of, however much there is of others: people are happier for each (see mood.ts).
+    const some = makers(dish).length ? Math.min(Math.ceil(daily * VARIETY), have(dish) + raw(from)) : 0;
+    const all = Math.max(some, short > 0 ? making + have(dish) : ready ? (have(dish) * wanted) / ready : 0);
     const eat = wanted ? Math.round((all * eaten) / wanted) : 0;
     // With enough of all food nothing is asked of any one dish but for trade.
-    const toMake = Math.ceil((short > 0 ? all : Math.min(all, have(dish))) - 1e-9) + trade(dish) - have(dish);
+    const toMake = Math.ceil((short > 0 ? all : Math.max(some, Math.min(all, have(dish)))) - 1e-9) + trade(dish) - have(dish);
     const good = settle(dish, [{ who: 'people', n: eat }, { who: 'store', n: Math.ceil(all) - eat }, { who: 'trade', n: trade(dish) }], have(dish), Math.max(0, toMake));
     give(dish, good.left);
     // What it is baked of: as much, and some to go on with the next day.

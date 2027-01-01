@@ -1918,6 +1918,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     water: (i) => !!away.city!.water[i],
     trees,
     rocks: (g) => (away.rocks ? rocks(g) : 0),
+    saplings: saplingsHere,
+    planted: groveCells.size,
     wild: (g) => (wildReady(g) ? seedOf(away.potato?.[g] ?? 0) : 0),
     marks: gather,
     stores: storeIds,
