@@ -20,10 +20,10 @@ export const FORGED: readonly number[] = [IRON, SWORD, SPEAR, BOW];
 export const WEAPONS: readonly number[] = [SWORD, SPEAR, BOW];
 export const isWeapon = (kind: number): boolean => WEAPONS.includes(kind);
 
-/** What a blow with a weapon takes of somebody's 100 health, and from how many cells away it lands (1: hand to hand). Bare hands take 5 (see HANDS in animals.ts). */
+/** What a blow with a weapon takes of somebody's 100 health, and from how many cells away it lands (1: hand to hand, 2: over the shoulder of the one in front). Bare hands take 5 (see HANDS in animals.ts). */
 export const WEAPON_HARM: Readonly<Record<number, { harm: number; reach: number }>> = {
   [SWORD]: { harm: 25, reach: 1 },
-  [SPEAR]: { harm: 15, reach: 1 },
+  [SPEAR]: { harm: 15, reach: 2 },
   [BOW]: { harm: 15, reach: 5 },
 };
 

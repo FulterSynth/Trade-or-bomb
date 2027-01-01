@@ -52,6 +52,30 @@ describe('a battle for the town hall', () => {
     }
     expect(sum / n).toBeGreaterThan(0.5);
   });
+  it('has spears strike from the second rank, over the swords', () => {
+    const who = [...men(8, SPEAR), ...men(8, SWORD).map((f) => ({ ...f, id: f.id + 8 }))];
+    const foes = men(12, SWORD);
+    let over = 0;
+    let gap = 0;
+    let n = 0;
+    for (const seed of ['i', 'j', 'k', 'l']) {
+      const c = fight(who, foes, open, 0, false, seed);
+      for (let t = 0; t < c.seconds; t += 0.5) {
+        const all = [...who, ...foes].map((_, k) => seenAt(c, k, t));
+        const left = all.slice(16).filter((f) => f.state === STANDING);
+        if (!left.length) break;
+        const far = (k: number) => Math.min(...left.map((f) => Math.hypot(f.x - all[k].x, f.y - all[k].y)));
+        const up = (from: number) => [0, 1, 2, 3, 4, 5, 6, 7].map((k) => k + from).filter((k) => all[k].state === STANDING);
+        const [spears, swords] = [up(0), up(8)];
+        over += spears.filter((k) => all[k].struck <= 0.5 && far(k) > 1.3).length;
+        if (!spears.length || !swords.length || Math.min(...swords.map(far)) > 3) continue;
+        gap += Math.min(...spears.map(far)) - Math.min(...swords.map(far));
+        n++;
+      }
+    }
+    expect(over).toBeGreaterThan(20);
+    expect(gap / n).toBeGreaterThan(0.2);
+  });
   it('goes round what is built, not through it', () => {
     const solid = 'A'.repeat(182).split('');
     // Built on all along a row south of the hall, but for its ends.
@@ -81,6 +105,10 @@ describe('a battle for the town hall', () => {
 describe('weapons handed out', () => {
   it('gives bows to a third and the rest to those in front', () => {
     expect(handOut(9, { [SWORD]: 4, [SPEAR]: 9, [BOW]: 9 })).toEqual({ [SWORD]: 4, [SPEAR]: 2, [BOW]: 3 });
+    // A big army has a second rank with spears, however many swords there are.
+    expect(handOut(24, { [SWORD]: 99, [SPEAR]: 99, [BOW]: 99 })).toEqual({ [SWORD]: 8, [SPEAR]: 8, [BOW]: 8 });
+    expect(handOut(12, { [SWORD]: 99, [SPEAR]: 99, [BOW]: 99 })).toEqual({ [SWORD]: 8, [SPEAR]: 0, [BOW]: 4 });
+    expect(handOut(24, { [SWORD]: 99 })).toEqual({ [SWORD]: 24, [SPEAR]: 0, [BOW]: 0 });
     expect(handOut(3, { [BOW]: 5 })).toEqual({ [SWORD]: 0, [SPEAR]: 0, [BOW]: 3 });
     expect(handOut(3, {})).toEqual({ [SWORD]: 0, [SPEAR]: 0, [BOW]: 0 });
   });

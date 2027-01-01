@@ -816,7 +816,7 @@ export const TOPICS: readonly Topic[] = [
           p.land();
           [SWORD, SPEAR, BOW].forEach((kind, k) => p.plate(1 + 2 * k, 1.9, kind, 1.2));
         }),
-        text: `Меч забирає ${WEAPON_HARM[SWORD].harm} здоров'я, спис ${WEAPON_HARM[SPEAR].harm}, лук ${WEAPON_HARM[BOW].harm} здалеку. Солдати беруть її зі складів, коли йдуть у бій.`,
+        text: `Меч забирає ${WEAPON_HARM[SWORD].harm} здоров'я, спис ${WEAPON_HARM[SPEAR].harm} через клітинку, лук ${WEAPON_HARM[BOW].harm} здалеку. Солдати беруть її зі складів, коли йдуть у бій.`,
       },
     ],
   },
@@ -1022,7 +1022,7 @@ export const TOPICS: readonly Topic[] = [
           [SWORD, SPEAR, BOW].forEach((kind, k) => p.people([{ x: 3.4 - 1.1 * k, y: 1.2, job: ARMY, load: kind }, { x: 3.4 - 1.1 * k, y: 2.4, job: ARMY, load: kind }]));
           p.people([{ x: 5, y: 1.8, job: ARMY, flag: [RED, PINK] }]);
         }),
-        text: 'Лучники стоять за спинами мечників і списників. Кого поранили до 20 здоров\'я, тікає додому. Вбиті гинуть назавжди.',
+        text: 'Мечники б\'ються попереду, списники з-за їхніх спин, лучники позаду. Поранені до 20 здоров\'я тікають додому, вбиті гинуть.',
       },
       {
         scene: scene(6, (p) => {
