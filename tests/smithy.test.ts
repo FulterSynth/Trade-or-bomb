@@ -93,7 +93,7 @@ describe('a smithy', () => {
   });
 
   it('gives weapons that do harm as was agreed', () => {
-    expect([WEAPON_HARM[SPEAR].harm, WEAPON_HARM[BOW].harm, WEAPON_HARM[SWORD].harm]).toEqual([15, 15, 25]);
+    expect([WEAPON_HARM[SPEAR].harm, WEAPON_HARM[BOW].harm, WEAPON_HARM[SWORD].harm]).toEqual([15, 30, 25]);
     expect(WEAPON_HARM[BOW].reach).toBeGreaterThan(1);
   });
 });

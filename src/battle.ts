@@ -1,6 +1,6 @@
 import { hashString } from './work';
 import { BOW, SPEAR, SWORD } from './items';
-import { isWeapon, WEAPON_HARM } from './smithy';
+import { BOW_NEAR, isWeapon, WEAPON_HARM } from './smithy';
 import { HANDS } from './animals';
 import { isPasture, layoutOf, PASTURE_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 
@@ -109,10 +109,10 @@ export const rankOf = (arm: number): 0 | 1 | 2 => (arm === BOW ? 2 : arm === SPE
 export const inRanks = <T extends { arm: number; leads: boolean }>(army: readonly T[]): { f: T; k: number }[] =>
   army.map((f, k) => ({ f, k })).sort((a, b) => Number(b.f.leads) - Number(a.f.leads) || rankOf(a.f.arm) - rankOf(b.f.arm) || a.k - b.k);
 
-/** From how many soldiers on a second rank with spears is worth more than as many more swords: in fewer, all of them get at the enemy anyway (tried out in hundreds of battles). */
+/** From how many soldiers on a second rank with spears, and archers behind it, are worth it: in fewer, all of them get at the enemy anyway, and swords do best (tried out in hundreds of battles). */
 export const SECOND_FROM = 20;
 
-/** What `n` soldiers take of the weapons there are: bows for a third of them, who stand last, spears for a third of a big army, who stand behind the swords of the rest, and whatever is left for those still with none. */
+/** What `n` soldiers take of the weapons there are: in a big army bows for a third of them, who stand last, and spears for a third, who stand behind the swords of the rest; in a small one swords first. Whatever is left goes to those still with none. */
 export function handOut(n: number, stock: Arms): Arms {
   const out: Arms = { [SWORD]: 0, [SPEAR]: 0, [BOW]: 0 };
   let left = n;
@@ -121,6 +121,7 @@ export function handOut(n: number, stock: Arms): Arms {
     out[kind] += k;
     left -= k;
   };
+  if (n < SECOND_FROM) take(SWORD, n);
   take(BOW, Math.floor(n / 3));
   if (n >= SECOND_FROM) take(SPEAR, Math.floor(n / 3));
   take(SWORD, n);
@@ -462,7 +463,7 @@ export function fight(attackers: readonly Fighter[], defenders: readonly Fighter
       if (foe && t >= u.next) {
         u.next = t + u.every;
         u.struck = t;
-        blows.push([foe, Math.round(u.harm * (0.8 + 0.4 * rand(u.id * 2 + u.side, tick)))]);
+        blows.push([foe, Math.round((u.arm === BOW && best < BOW_NEAR ? HANDS.harm : u.harm) * (0.8 + 0.4 * rand(u.id * 2 + u.side, tick)))]);
       }
       const i = cellOf(u.x, u.y);
       const enemy = near[1 - u.side][i];
