@@ -5,6 +5,8 @@ import {
   type AnimalOrder,
   beastSpeed,
   BUTCHER,
+  BUTT,
+  CAREFUL,
   carryOf,
   type Caught,
   chaseTime,
@@ -28,6 +30,7 @@ import {
   leftOf,
   LURE,
   mendWounds,
+  MUSKOX,
   newPen,
   nextInPen,
   type PastureParts,
@@ -42,6 +45,7 @@ import {
   strikeTime,
   takeWild,
   toCatch,
+  TURNS_ON,
   toKill,
   wantsFeed,
   worstOf,
@@ -103,7 +107,10 @@ import {
   GROW_UP,
   housingOf,
   haveMeal,
+  healthAt,
   housedAt,
+  moveWounded,
+  strike,
   hungryAt,
   lifeOf,
   newSettlers,
@@ -203,16 +210,20 @@ import {
 export const MAX_AWAY = 7 * 24 * 3600;
 /** Seconds to pick something up, and to put it down. */
 const HANDLE = 1;
-/** How often the bosses of working buildings look at demand and supply again (seconds; see market.ts). */
-const BOSS_EVERY = 5 * 60;
-/** How often the steward looks at what the city itself needs (seconds; see mayor.ts). */
-const CITY_EVERY = 10 * 60;
-/** Chunk of building work per agent step so multiple builders share a site smoothly (seconds). */
+/**
+ * How often the bosses of working buildings look at demand and supply again (seconds; see market.ts).
+ * While the country is watched they do every few seconds: as often as this the city comes out the same,
+ * any less often and it grows more slowly than it would have with the page open.
+ */
+const BOSS_EVERY = 60;
+/** How often the steward looks at what the city itself needs (seconds; see mayor.ts): as with the bosses, no less often than it takes for the city to come out as if watched. */
+const CITY_EVERY = 2 * 60;
+/** Chunk of building (or pumping) work per agent step so several people share it smoothly (seconds). */
 const BUILD_CHUNK = 20;
 /** How far (cells) a carrier with an animal goes round for more of what they carry. */
 const MORE_WITHIN = 7;
 /** Maximum cached Dijkstra distance fields from hubs (door, warehouses, workplaces). */
-const MAX_HUBS = 40;
+const MAX_HUBS = 200;
 /** Safety cap on total processed discrete events (enough for hundreds of people over a full week). */
 const MAX_EVENTS = 2_500_000;
 
@@ -451,16 +462,19 @@ class WalkNet {
   private readonly fields = new Map<number, Float32Array>();
 
   rebuild(zones: ZoneGrid, flat: (i: number) => boolean, trees: (i: number) => number, door: number): void {
-    this.fields.clear();
+    let same = true;
     // A built port's pier is walked as a road, all its cells.
     const layout = layoutOf(zones);
     const pier = (i: number) => layout.at[i] >= 0 && layout.buildings[layout.at[i]].kind === 'port' && !layout.buildings[layout.at[i]].planned;
     for (let i = 0; i < ZONE_CELLS; i++) {
       const z = zones[i];
-      if (z === ROAD || pier(i)) this.step[i] = 1 / 1.12;
-      else if (flat(i) || i === door || z > 0) this.step[i] = trees(i) > 0 ? 1 / 0.9 : 1;
-      else this.step[i] = 0;
+      const step = Math.fround(z === ROAD || pier(i) ? 1 / 1.12 : flat(i) || i === door || z > 0 ? (trees(i) > 0 ? 1 / 0.9 : 1) : 0);
+      if (this.step[i] === step) continue;
+      this.step[i] = step;
+      same = false;
     }
+    // With nothing changed for those on foot, the ways worked out already hold.
+    if (!same) this.fields.clear();
   }
 
   /** Computes (and caches) travel cost in cell-equivalents from `origin` to every cell of the territory. */
@@ -820,6 +834,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const wetOf = (b: Building): number => wetShare(away.underAt?.(b, false) ?? []);
   /** Mines flooded or pumped dry meanwhile, and the ground still to survey and surveyed. */
   const mineStates = new Map<number, string>();
+  /** Seconds of pumping done in each flooded mine. */
+  const pumped = new Map<number, number>();
   const surveyLeft = new Set([...(away.stores?.surveys ?? [])].filter(([, done]) => !done).map(([cell]) => cell));
   const surveyed: number[] = [];
   const offers = new Map<number, readonly Offer[]>(away.offers ?? []);
@@ -1352,6 +1368,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         to = wildAnimals.findIndex(({ herd }) => herd.sx === order.sx && herd.sy === order.sy);
         if (to < 0) continue;
         const { herd, g } = wildAnimals[to];
+        if (order.kind === HUNT && herd.species === MUSKOX && careful(a, now)) continue;
         if (order.kind === HUNT) seconds = walk(a.cell, g) + chaseTime(herd.species) + strikeTime(healthOf(struck, { sx: order.sx, sy: order.sy, k: order.k }, (start + now) * 1000)) + HANDLE;
         else {
           const it = penAt(order.pen);
@@ -1406,6 +1423,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
     a.cell = g;
     if (!there) return;
+    butted(a, herd.species, now);
     const [x, y] = reachMiddle(g);
     for (let n = SPECIES[herd.species].kill; n > 0; n--) {
       const spot = dropSpot(x, y, MEAT);
@@ -1414,6 +1432,19 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       wakeForItem(now, spot, MEAT);
       a.cell = spot;
     }
+  };
+  /** Whether somebody is too hurt to go for a muskox. */
+  const careful = (a: Agent, now: number): boolean => {
+    const fed = folk?.fed?.[a.id - folk.first];
+    return fed !== undefined && healthAt(fed, folk!.wounds?.get(a.id), start + now) < CAREFUL;
+  };
+  /** A muskox somebody went for (but did not lure) may have turned on them: a blow they heal of, as Town.hurt. */
+  const butted = (a: Agent, species: number, now: number): void => {
+    if (species !== MUSKOX || !folk || scatter(a.id, Math.floor(start + now), 23) >= TURNS_ON) return;
+    if (!strike(folk, a.id, start + now, BUTT, housedAt(folk, key, start + now, housing.homes + inBunks)(a.id - folk.first))) return;
+    changed.meals = true;
+    // Hurt, they starve sooner.
+    lifeAt = Math.min(lifeAt, start + now);
   };
   /** What herders have to do at a pen now, the most pressing first: carry meat out, bring straw or a sheaf, slaughter one, catch one; with `low`, only to feed animals that have next to nothing left. */
   const herdWork = (key: number, now: number, low = false): { act: 'feed' | 'kill' | 'meat' | 'catch'; to: number } | null => {
@@ -1639,6 +1670,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const bedSeed = (i: number) => seedOf(zones[i] === FIELD_TO_SOW ? crops.next[i] : crops.potato[i]);
   /** Whether there are potatoes for a bakery's oven, more than farms with workers have yet to plant. */
   const potatoesSpare = (): boolean => {
+    if (!counts[POTATO]) return false;
     let kept = 0;
     for (const [farm, fields] of farmFields) {
       if (!agents.some((q) => q.post === farm && q.job === WORKERS)) continue;
@@ -2464,9 +2496,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (ordered(a, b, now, walk)) return true;
       if (b?.kind === 'mine' && ovens.get(b.anchor) === FLOODED) {
         // Under water: pumped dry before anything more is dug.
-        if (agents.some((q) => q.task?.kind === 'pump' && q.task.shop === b.anchor)) return false;
+        // Everyone at it adds their share, as Town does.
         a.task = { kind: 'pump', shop: b.anchor };
-        a.nextAt = now + walk(a.cell, b.anchor) + PUMP_SECONDS;
+        a.nextAt = now + walk(a.cell, b.anchor) + BUILD_CHUNK;
         heap.update(a);
         return true;
       }
@@ -2537,6 +2569,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         const it = pens.get(key);
         if (!work || !it) return false;
         const { act, to } = work;
+        // Nobody hurt goes for a muskox.
+        if (act === 'catch' && it.pen.species === MUSKOX && careful(a, now)) return false;
         let seconds: number;
         if (act === 'meat') {
           it.pen.meat--;
@@ -2896,6 +2930,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           wake(now, WORKERS, farmOfPen(task.pen));
         } else {
           const { herd } = wildAnimals[task.to];
+          butted(a, herd.species, now);
           // The last of them: its wounds go with it.
           const last = leftOf(herd, caught, (start + now) * 1000) - 1;
           struck.wounds = struck.wounds.filter((w) => !isSame(w, { sx: herd.sx, sy: herd.sy, k: last }));
@@ -3171,12 +3206,19 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         wake(now, WORKERS, task.shop, BAKERS_AN_OVEN);
         break;
       }
-      case 'pump':
+      case 'pump': {
+        a.cell = task.shop;
+        // Pumped dry by the others meanwhile.
+        if (ovens.get(task.shop) !== FLOODED) break;
+        const done = (pumped.get(task.shop) ?? 0) + BUILD_CHUNK;
+        pumped.set(task.shop, done);
+        if (done < PUMP_SECONDS) break;
+        pumped.delete(task.shop);
         ovens.set(task.shop, DRAINED);
         mineStates.set(task.shop, DRAINED);
-        a.cell = task.shop;
         wake(now, WORKERS, task.shop);
         break;
+      }
       case 'drill':
         surveyed.push(task.cell);
         surveys.set(task.cell, true);
@@ -3309,6 +3351,17 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         changed.meals = true;
         count();
         wake(now - start, WORKERS, undefined, 2);
+      }
+    }
+
+    // The wounded who moved into a home, or out of one, heal at the other pace (as Town.nurse).
+    if (folk.wounds?.size) {
+      const housed = housedAt(folk, key, now, housing.homes + inBunks);
+      let moved = false;
+      for (const id of [...folk.wounds.keys()]) if (moveWounded(folk, id, now, housed(id - folk.first))) moved = true;
+      if (moved) {
+        changed.meals = true;
+        count();
       }
     }
 

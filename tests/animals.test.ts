@@ -57,10 +57,10 @@ import {
   YAK_LOOK,
 } from '../src/animals';
 import { CELL_DEG } from '../src/config';
-import { HEALTH } from '../src/folk';
+import { type Folk, HEALTH } from '../src/folk';
 import { BAKED_MEAT, BREAD, FLOUR, type Items, LOG, MEAT, noItems, setThings, totalOf, WHEAT, WORKSHOP_RECIPES } from '../src/items';
 import { decodeLive, encodeLive } from '../src/live';
-import { catchUp } from '../src/offline';
+import { type Away, catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
@@ -528,7 +528,7 @@ describe('what others see', () => {
 });
 
 describe('while nobody watches', () => {
-  const away = (hall: typeof COWS, plan: PenPlan, pen: Pen | null, items: Items, hours: number, jobs: TownData['jobs'], staff = 1, edit?: (z: ZoneGrid) => void, orders: AnimalOrder[] = []) => {
+  const away = (hall: typeof COWS, plan: PenPlan, pen: Pen | null, items: Items, hours: number, jobs: TownData['jobs'], staff = 1, edit?: (z: ZoneGrid) => void, orders: AnimalOrder[] = [], more: { wild?: NonNullable<Away['herds']>['wild']; folk?: Folk } = {}) => {
     const { zones, anchor } = penAt(hall);
     edit?.(zones);
     const wild = herdsIn(hall.col - 14, hall.row - 14, hall.col + 14, hall.row + 14, FLAT)
@@ -550,7 +550,8 @@ describe('while nobody watches', () => {
           door: cellIndex(0, 2),
           mixed: true,
           start: T0 / 1000,
-          herds: { pens: [[anchor, plan, pen ?? newPen(plan.species), false]], caught: [], orders, wild, land: GRASSLAND },
+          herds: { pens: [[anchor, plan, pen ?? newPen(plan.species), false]], caught: [], orders, wild: more.wild ?? wild, land: GRASSLAND },
+          folk: more.folk,
         },
         hours * 3600,
       ),
@@ -579,6 +580,26 @@ describe('while nobody watches', () => {
     expect(after.herds!.orders).toEqual([]);
     expect(after.herds!.caught.length).toBeGreaterThanOrEqual(2);
     expect(totalOf(after.items, MEAT) + after.herds!.pens.get(anchor)!.meat).toBe(2 * SPECIES[COW].kill);
+  });
+
+  it('muskoxen turn on those who hunt them, and nobody hurt goes for one', () => {
+    const [cows] = herdsIn(COWS.col + 9, COWS.row, COWS.col + 9, COWS.row, FLAT);
+    const herd = { ...cows, species: MUSKOX, size: 12 };
+    const hunt = (whole: number) => {
+      const t = T0 / 1000;
+      const folk: Folk = { first: 0, born: [0, 1, 2, 3].map((k) => t - 30 * 3600 + k), fed: [0, 1, 2, 3].map(() => t + 9 * 3600), wounds: new Map(whole ? [0, 1, 2, 3].map((id) => [id, { whole: t + whole, home: false }]) : []) };
+      const { after } = away(COWS, { species: COW, keep: 2 }, null, noItems(), 1, { work: 4 }, 0, undefined, [0, 1, 2, 3, 4, 5].map((k) => ({ kind: HUNT, sx: herd.sx, sy: herd.sy, k, at: T0 })), { wild: [{ herd, g: cellIndex(9, 0) }], folk });
+      return after;
+    };
+    const well = hunt(0);
+    expect(totalOf(well.items, MEAT)).toBeGreaterThan(0);
+    expect(well.folk!.wounds!.size).toBeGreaterThan(0);
+    expect(well.changed.meals).toBe(true);
+    expect(well.report.diedHunger).toBe(0);
+    // All of them hurt badly, for days to come: the herd is left alone.
+    const hurt = hunt(900_000);
+    expect(totalOf(hurt.items, MEAT)).toBe(0);
+    expect(hurt.herds!.orders).toHaveLength(6);
   });
 
   it('carriers bring more home with animals', () => {
