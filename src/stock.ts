@@ -50,6 +50,8 @@ export interface StoreUse {
   places: number[];
 }
 
+/** Every cell, in order. */
+const ALL_CELLS: readonly number[] = Array.from({ length: ZONE_CELLS }, (_, i) => i);
 /** A cell takes a thing of a kind other than those lying there only this many cells nearer than one it would not share. */
 export const SHARE_COST = 4;
 
@@ -168,6 +170,7 @@ export class Stock {
     this.bare.set(this.ground);
     this.want.fill(0);
     this.use = null;
+    this.keeps = null;
   }
 
   /**
@@ -196,6 +199,7 @@ export class Stock {
       });
     }
     this.use = null;
+    this.keeps = null;
   }
 
   /** Whether a building site's cell has the thing its builders bring there (true for any other cell). */
@@ -1146,10 +1150,10 @@ export class Stock {
    * nearer (so stacks fill up rather than spread), among the cells `accept`
    * lets through; -1 when there is none.
    */
-  nearest(x: number, y: number, kind: number, trees: (i: number) => number, accept: (i: number) => boolean, stacking = 0.8): number {
+  nearest(x: number, y: number, kind: number, trees: (i: number) => number, accept: (i: number) => boolean, stacking = 0.8, cells: Iterable<number> = ALL_CELLS): number {
     let best = -1;
     let bestScore = Infinity;
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (const i of cells) {
       if (!this.ground[i] || this.ground[i] === SITE_GROUND || !accept(i)) continue;
       if (this.room(i, kind, trees(i)) <= 0) continue;
       const [mx, my] = middle(i);
@@ -1179,9 +1183,19 @@ export class Stock {
     return best;
   }
 
+  /** The cells of warehouse ground, in order: looked over again only once the ground was laid anew. */
+  private storeCells(): readonly number[] {
+    if (!this.keeps) {
+      this.keeps = [];
+      for (let i = 0; i < ZONE_CELLS; i++) if (this.ground[i] === STORE_GROUND) this.keeps.push(i);
+    }
+    return this.keeps;
+  }
+  private keeps: number[] | null = null;
+
   /** A warehouse's cell that takes one more thing of `kind`, nearest (x, y); -1 when every warehouse is full (or there is none). */
   storeNear(x: number, y: number, kind: number, trees: (i: number) => number, need: StoreNeed = null): number {
-    return this.nearest(x, y, kind, trees, (i) => this.ground[i] === STORE_GROUND && this.admits(i, need), 1.2);
+    return this.nearest(x, y, kind, trees, (i) => this.admits(i, need), 1.2, this.storeCells());
   }
 
   /**
@@ -1205,7 +1219,7 @@ export class Stock {
   yardOf(b: Building, kind: number, trees: (i: number) => number, accept: (i: number) => boolean = () => true): number {
     const [fx, fy] = frontOf(b);
     const need = this.needFrom(b);
-    if (this.carries(b, kind)) return this.nearest(fx, fy, kind, trees, (i) => this.ground[i] === STORE_GROUND && this.admits(i, need) && accept(i), 1.2);
+    if (this.carries(b, kind)) return this.nearest(fx, fy, kind, trees, (i) => this.admits(i, need) && accept(i), 1.2, this.storeCells());
     let best = -1;
     let bestScore = Infinity;
     const marked = this.yards.has(b.anchor);
@@ -1219,7 +1233,7 @@ export class Stock {
       }
     }
     // A mine may stand among trees or rocks that leave its yard no room: what it digs is taken to the nearest warehouse then.
-    if (best < 0 && b.kind === 'mine' && !need) return this.nearest(fx, fy, kind, trees, (i) => this.ground[i] === STORE_GROUND && this.admits(i, need) && accept(i), 1.2);
+    if (best < 0 && b.kind === 'mine' && !need) return this.nearest(fx, fy, kind, trees, (i) => this.admits(i, need) && accept(i), 1.2, this.storeCells());
     return best;
   }
 
