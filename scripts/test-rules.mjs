@@ -146,6 +146,15 @@ check('B takes on A’s country while A is away', (await write(b, hostOf(b))).st
 check('C cannot take it from B meanwhile', (await write(c, hostOf(c))).status !== 200);
 check('B stores A’s zones while running it', (await write(b, { [`zones/${a.uid}/27_11`]: zones() })).status === 200);
 check('B cannot store them as their own', (await write(b, { [`zones/${b.uid}/27_11`]: zones() })).status !== 200);
+// B may run A's country, but not wipe it (see guard-rules.ts).
+const land = (n) => '3'.repeat(n) + '0'.repeat(ZONE_CELLS - n);
+check('A tells how much stands there', (await write(a, { [`zones/${a.uid}/27_11`]: land(100), [`kept/${a.uid}/27_11`]: 100 })).status === 200);
+check('B cannot tell that for A', (await write(b, { [`kept/${a.uid}/27_11`]: 0 })).status !== 200 && (await write(b, { [`kept/${a.uid}/27_11`]: null })).status !== 200);
+for (const node of ['zones', 'folk', 'meals', 'forest', 'stone', 'clock']) check(`B cannot wipe A’s ${node}`, (await write(b, { [`${node}/${a.uid}/27_11`]: null })).status !== 200);
+check('B may change half of what stands there, and no more, however often', (await write(b, { [`zones/${a.uid}/27_11`]: land(50) })).status === 200 && (await write(b, { [`zones/${a.uid}/27_11`]: land(49) })).status !== 200);
+check('B can build there', (await write(b, { [`zones/${a.uid}/27_11`]: land(120) })).status === 200);
+check('A may wipe what is theirs', (await write(a, { [`zones/${a.uid}/27_11`]: null, [`kept/${a.uid}/27_11`]: null })).status === 200);
+check('A cannot tell more cells than there are', (await write(a, { [`kept/${a.uid}/27_11`]: ZONE_CELLS + 1 })).status !== 200);
 check('A comes back and takes it on again', (await write(a, hostOf(a))).status === 200);
 check('B can no longer store A’s zones', (await write(b, { [`zones/${a.uid}/27_11`]: zones() })).status !== 200);
 check('Nobody runs a hall that is not there', (await write(b, { 'host/99_99': { uid: b.uid, until: Date.now() + 20_000 } })).status !== 200);

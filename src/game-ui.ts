@@ -7934,7 +7934,10 @@ export class GameUi {
     this.updateSurveyHint();
     let text = '';
     let warning = false;
-    if (this.game.status === 'offline') {
+    if (this.game.lost && this.game.user) {
+      text = 'Немає зв\'язку. Не закривайте сторінку.\nЗміни збережуться, щойно зв\'язок повернеться.';
+      warning = true;
+    } else if (this.game.status === 'offline') {
       text = 'Сервер гри не дає доступу до країн. Якщо ви адмін, опублікуйте правила бази даних.';
       warning = true;
     } else if (this.zoneMode === ROAD) {
