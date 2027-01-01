@@ -597,7 +597,7 @@ export class Game {
   /** Sets how much one of the player's working buildings is to make at most (see plans.ts). */
   async setPlan(hall: Hall, anchor: number, plan: Plan): Promise<void> {
     const user = this.user;
-    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
+    if (!user || !this.runs(hall)) throw new Error('Not your town hall');
     if (!this.plansReady) throw new Error('Plans are not available yet');
     await set(ref(db, `plans/${hall.home}/${hall.key}/s/a${anchor}`), encodePlanOf(plan));
   }
@@ -1390,11 +1390,33 @@ export class Game {
 
   /** What goes with all the steward had marked in the city while nobody watched. */
   private async placeAfter(hall: Hall, orders: readonly Order[]): Promise<void> {
-    for (const o of orders) {
-      if (o.kind !== 'city') continue;
-      await this.placeLooks(hall, o);
-      await this.placeWith(hall, o);
+    const city = orders.filter((o) => o.kind === 'city');
+    // (Not one by one, each waiting for the server; and one that cannot be stored is no reason to lose the rest.)
+    await Promise.all(
+      city.map((o) =>
+        this.placeLooks(hall, o)
+          .then(() => this.placeWith(hall, o, false))
+          .catch((error) => console.error(error)),
+      ),
+    );
+    await this.tieAfter(hall, city);
+  }
+
+  /** The ties to warehouses among these, one after another but in one write: there are hundreds after a day, and the page may soon be closed. */
+  private async tieAfter(hall: Hall, orders: readonly CityOrder[]): Promise<void> {
+    if (!this.bindReady) return;
+    const buildings = new Map(layoutOf(this.zonesOf(hall)).buildings.map((b) => [b.anchor, b]));
+    const prev = this.storesOf(hall)?.binds;
+    let binds = new Map(prev ?? []);
+    for (const { bind, input } of orders) {
+      const next = new Map(binds);
+      const b = buildings.get((bind ?? input)?.[0] ?? -1);
+      if (!b || (bind && !setOutBindsInMap(next, ...bind))) continue;
+      if (input && !setInputBindsInMap(next, input[0], input[1].map((id) => ({ kind: 'store', id })), ownsInputSlots(b))) continue;
+      binds = next;
     }
+    const changes = diffBindChanges(`stores/${hall.home}/${hall.key}/b`, prev, binds);
+    if (Object.keys(changes).length) await update(ref(db), changes);
   }
 
   /**
@@ -1732,7 +1754,7 @@ export class Game {
       const b = o.kind === 'feeder' && o.k >= 0 ? buildings.find((x) => x.anchor === o.farm) : undefined;
       if (o.kind === 'feeder' && b) await this.changeOvens(hall, b, (_, floors) => ({ floors: feederMarked(floors, o.k) }));
     }
-    for (const o of orders) if (o.kind === 'city') await this.placeInCity(hall, o);
+    for (const o of orders) if (o.kind === 'city') await this.placeInCity(hall, o).catch((error) => console.error(error));
     const edits = orders.flatMap((o) =>
       o.kind === 'beds' ? o.cells.map((index) => ({ index, ...bedChange(o.sow) })) : o.kind === 'feeder' && o.k < 0 ? [{ index: o.i, from: PASTURE, to: FEEDER_PLAN }] : [],
     );
@@ -1762,8 +1784,8 @@ export class Game {
     }
   }
 
-  /** What goes with something the steward marked in the city, once its cells are: the cells tied to a building, the number of a warehouse, the animals of a pasture. */
-  private async placeWith(hall: Hall, o: CityOrder): Promise<void> {
+  /** What goes with something the steward marked in the city, once its cells are: the cells tied to a building, the number of a warehouse, the animals of a pasture; and (`ties`) what is tied to warehouses. */
+  private async placeWith(hall: Hall, o: CityOrder, ties = true): Promise<void> {
     const changes: Record<string, unknown> = {};
     const base = `stores/${hall.home}/${hall.key}`;
     const grid = this.zonesOf(hall);
@@ -1781,12 +1803,12 @@ export class Game {
     if (o.survey !== undefined && this.minesReady && !this.storesOf(hall)?.surveys?.has(o.survey)) changes[`${base}/x/a${o.survey}`] = SURVEY_PLANNED;
     if (Object.keys(changes).length) await update(ref(db), changes);
     if (o.trade && this.tradeReady && [...storeIdsOn(grid, this.storesOf(hall)?.cells ?? null)].includes(o.trade[0])) await this.setTrade(hall, ...o.trade);
-    if (o.commander !== undefined && this.plansReady && this.holds(hall) && !this.plansOf(hall)?.plans.has(o.commander) && layoutOf(grid).buildings.some((b) => b.anchor === o.commander && b.kind === 'barracks')) await this.setPlan(hall, o.commander, { week: false, max: new Map(), boss: LIMITED });
+    if (o.commander !== undefined && this.plansReady && !this.plansOf(hall)?.plans.has(o.commander) && layoutOf(grid).buildings.some((b) => b.anchor === o.commander && b.kind === 'barracks')) await this.setPlan(hall, o.commander, { week: false, max: new Map(), boss: LIMITED });
     if (o.boss !== undefined && this.plansReady && layoutOf(grid).buildings.some((b) => b.anchor === o.boss && !b.planned && isWorkplace(b.kind))) {
       const plan = this.plansOf(hall)?.plans.get(o.boss);
       if (!plan?.boss) await set(ref(db, `plans/${hall.home}/${hall.key}/s/a${o.boss}`), encodePlanOf(withBoss(plan)));
     }
-    const tied = o.bind ?? o.input;
+    const tied = ties ? (o.bind ?? o.input) : undefined;
     if (tied && this.bindReady && layoutOf(grid).buildings.some((b) => b.anchor === tied[0])) {
       if (o.bind) await this.setOutBinds(hall, ...o.bind);
       if (o.input) await this.setInputBinds(hall, o.input[0], o.input[1].map((id) => ({ kind: 'store', id })));
@@ -1994,7 +2016,7 @@ export class Game {
    */
   async setOutBinds(hall: Hall, anchor: number, stores: readonly number[], ids?: Uint8Array): Promise<void> {
     const user = this.user;
-    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
+    if (!user || !this.runs(hall)) throw new Error('Not your town hall');
     const base = `stores/${hall.home}/${hall.key}`;
     const prev = this.storesOf(hall)?.binds;
     const next = new Map(prev ?? []);
@@ -2017,7 +2039,7 @@ export class Game {
    */
   async setInputBinds(hall: Hall, anchor: number, inputs: readonly InputBind[], ids?: Uint8Array): Promise<void> {
     const user = this.user;
-    if (!user || !this.holds(hall)) throw new Error('Not your town hall');
+    if (!user || !this.runs(hall)) throw new Error('Not your town hall');
     const base = `stores/${hall.home}/${hall.key}`;
     const prev = this.storesOf(hall)?.binds;
     const next = new Map(prev ?? []);
