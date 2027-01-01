@@ -6,10 +6,11 @@ import { isPasture, layoutOf, PASTURE_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid
 
 // A battle for a town hall: the attackers come up from the side of their own
 // country and make for the hall, its defenders keep them from it. Everybody
-// strikes whoever is in reach, archers from behind those who fight hand to
-// hand. Whoever is down to FLEE_AT hit points runs home, and whoever has none
-// left is dead for good. The attackers win once no defender is left standing
-// and one of theirs is in the hall.
+// strikes whoever is in reach: swordsmen in front, spearmen over their
+// shoulders from the second rank, archers from behind them all. Whoever is
+// down to FLEE_AT hit points runs home, and whoever has none left is dead
+// for good. The attackers win once no defender is left standing and one of
+// theirs is in the hall.
 //
 // The whole battle follows from who fights, what stands in the way and its
 // number: every browser works out the same one from what is stored (see
@@ -32,8 +33,12 @@ const PACE = 1.5;
 const LIMP = 1.15;
 /** How near fighters without a bow get to strike, at the least. */
 const CLOSE = 1;
-/** Archers keep at least this much farther from the enemy than the nearest of their own who fights hand to hand. */
+/** Archers keep at least this much farther from the enemy than the nearest of their own who fights hand to hand, and spearmen, until the swordsmen are at it, than the nearest of those. */
 const BEHIND = 1.2;
+const SECOND = 0.8;
+/** How near (cells of the way) the enemy is to those of the first rank once they fight, and to a spearman who has to step back behind them. */
+const AT_IT = 2;
+const TOO_NEAR = 1.3;
 /** From how far (cells of the way) attackers go for a defender rather than for the hall; from how far defenders told to defend come at them, and how far from the hall they go for it. */
 const GO_FOR = 7;
 const COME_OUT = 7;
@@ -98,7 +103,16 @@ export function strikeOf(arm: number): { harm: number; reach: number; every: num
 /** Weapons by kind. */
 export type Arms = { [kind: number]: number };
 
-/** What `n` soldiers take of the weapons there are: bows for a third of them, who stand behind, swords and then spears for the rest, and whatever is left for those still with none. */
+/** The rank somebody fights in: 0 with a sword or bare hands, 1 with a spear behind those, 2 with a bow. */
+export const rankOf = (arm: number): 0 | 1 | 2 => (arm === BOW ? 2 : arm === SPEAR ? 1 : 0);
+/** An army as it comes up, the commanders ahead and then rank after rank, with the place of each in it. */
+export const inRanks = <T extends { arm: number; leads: boolean }>(army: readonly T[]): { f: T; k: number }[] =>
+  army.map((f, k) => ({ f, k })).sort((a, b) => Number(b.f.leads) - Number(a.f.leads) || rankOf(a.f.arm) - rankOf(b.f.arm) || a.k - b.k);
+
+/** From how many soldiers on a second rank with spears is worth more than as many more swords: in fewer, all of them get at the enemy anyway (tried out in hundreds of battles). */
+export const SECOND_FROM = 20;
+
+/** What `n` soldiers take of the weapons there are: bows for a third of them, who stand last, spears for a third of a big army, who stand behind the swords of the rest, and whatever is left for those still with none. */
 export function handOut(n: number, stock: Arms): Arms {
   const out: Arms = { [SWORD]: 0, [SPEAR]: 0, [BOW]: 0 };
   let left = n;
@@ -108,6 +122,7 @@ export function handOut(n: number, stock: Arms): Arms {
     left -= k;
   };
   take(BOW, Math.floor(n / 3));
+  if (n >= SECOND_FROM) take(SPEAR, Math.floor(n / 3));
   take(SWORD, n);
   take(SPEAR, n);
   take(BOW, n);
@@ -293,16 +308,15 @@ export function fight(attackers: readonly Fighter[], defenders: readonly Fighter
     return best < 0 ? [x, y] : middleOf(best);
   };
   const [fx, fy] = [round(Math.cos(from)), round(Math.sin(from))];
-  // The attackers come up in ranks: archers last.
+  // The attackers come up in ranks: swords, spears, bows.
   const lanes = Math.max(3, Math.ceil(Math.sqrt(attackers.length * 1.5)));
-  const ranked = attackers.map((f, k) => ({ f, k })).sort((a, b) => Number(a.f.arm === BOW) - Number(b.f.arm === BOW) || a.k - b.k);
   const units: Unit[] = new Array<Unit>(attackers.length + defenders.length);
   const unit = (f: Fighter, side: 0 | 1, x: number, y: number, post: number): Unit => ({ ...f, side, x, y, ...strikeOf(f.arm), state: STANDING, next: 0, struck: -9, hurtAt: 0, outAt: 0, post });
-  ranked.forEach(({ f, k }, at) => {
+  inRanks(attackers).forEach(({ f, k }, at) => {
     const [x, y] = start(...rankAt(at, lanes, fx, fy));
     units[k] = unit(f, 0, x, y, -1);
   });
-  // The defenders' posts: the free cells by the hall, close together on the attackers' side, archers nearest to it.
+  // The defenders' posts: the free cells by the hall, close together on the attackers' side, swords foremost, archers nearest to it.
   const posts: number[] = [];
   for (let i = 0; i < CELLS; i++) if (!solid[i] && toHall[i] <= 3) posts.push(i);
   const ahead = (i: number) => {
@@ -316,9 +330,9 @@ export function fight(attackers: readonly Fighter[], defenders: readonly Fighter
   };
   posts.sort((a, b) => toGate(a) - toGate(b) || a - b);
   const archers = posts.slice().sort((a, b) => toHall[a] - toHall[b] || ahead(b) - ahead(a) || a - b);
-  defenders.forEach((f, k) => {
+  inRanks(defenders).forEach(({ f, k }, at) => {
     const list = f.arm === BOW ? archers : posts;
-    units[attackers.length + k] = unit(f, 1, ...start(f.x, f.y), list.length ? list[k % list.length] : cellOf(0.5 + 3 * fx, 0.5 + 3 * fy));
+    units[attackers.length + k] = unit(f, 1, ...start(f.x, f.y), list.length ? list[at % list.length] : cellOf(0.5 + 3 * fx, 0.5 + 3 * fy));
   });
   // Wounded defenders run off to the far side of the hall.
   const back = cellOf(0.5 - 10 * fx, 0.5 - 10 * fy);
@@ -411,7 +425,15 @@ export function fight(attackers: readonly Fighter[], defenders: readonly Fighter
     }
     if (tick % 2 === 0) for (const s of [0, 1]) wayTo(sides[s].map((u) => cellOf(u.x, u.y)), solid, near[s]);
     // How near those of each side who fight hand to hand are to the enemy: the archers stay behind them.
-    const front = [0, 1].map((s) => Math.min(FAR, ...sides[s].filter((u) => u.arm !== BOW).map((u) => near[1 - s][cellOf(u.x, u.y)])));
+    const nearest = (s: number, ranks: number) => Math.min(FAR, ...sides[s].filter((u) => rankOf(u.arm) < ranks).map((u) => near[1 - s][cellOf(u.x, u.y)]));
+    const front = [nearest(0, 2), nearest(1, 2)];
+    // And the spearmen behind the first rank: till it is at the enemy they let it go ahead.
+    const first = [nearest(0, 1), nearest(1, 1)];
+    const waits = (u: Unit, enemy: number) => {
+      const s = u.side;
+      if (u.arm === BOW) return front[s] < FAR && enemy <= front[s] + BEHIND;
+      return u.arm === SPEAR && first[s] < FAR && first[s] > AT_IT && enemy < first[s] + SECOND;
+    };
     // Once the enemy is near any of them, all the defenders come at them together.
     const met = sally || sides[1].some((u) => near[0][cellOf(u.x, u.y)] < COME_OUT);
     const blows: [Unit, number][] = [];
@@ -445,18 +467,19 @@ export function fight(attackers: readonly Fighter[], defenders: readonly Fighter
       const i = cellOf(u.x, u.y);
       const enemy = near[1 - u.side][i];
       if (foe && up) {
-        // An archer with somebody at their throat steps back, if there is anybody to step back behind.
-        if (u.arm === BOW && best < 2 && front[u.side] < FAR && enemy < front[u.side]) go(u, u.side ? toSafe : toField, PACE * 0.7);
+        // An archer or a spearman with somebody at their throat steps back, if there is anybody to step back behind.
+        const ahead = u.arm === BOW ? best < 2 && enemy < front[u.side] && front[u.side] < FAR : u.arm === SPEAR && best < TOO_NEAR && first[u.side] < FAR;
+        if (ahead) go(u, u.side ? toSafe : toField, PACE * 0.7);
         continue;
       }
       if (u.side === 0) {
         if (enemy < GO_FOR || (sally && enemy < 2 * GO_FOR)) {
-          if (u.arm !== BOW || front[0] >= FAR || enemy > front[0] + BEHIND) go(u, near[1], PACE);
+          if (!waits(u, enemy)) go(u, near[1], PACE);
         } else if (toHall[i] > 0.01) go(u, toHall, PACE);
       } else {
         const comes = sally ? enemy < FAR : met && toHall[i] < LEAVE_HALL;
         if (comes) {
-          if (u.arm !== BOW || front[1] >= FAR || enemy > front[1] + BEHIND) go(u, near[0], PACE);
+          if (!waits(u, enemy)) go(u, near[0], PACE);
         } else if (i !== u.post) {
           const [px, py] = middleOf(u.post);
           if (Math.hypot(px - u.x, py - u.y) > 1.6) go(u, toHall[i] > 3 ? toHall : toPost(u.post), PACE);

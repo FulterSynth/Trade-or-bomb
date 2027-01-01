@@ -1,6 +1,6 @@
-import { type Arms, armsOf, type Course, DEAD, type Fate, FIELD_FROM, fight, type Fighter, FLEE_AT, GROUND_CHARS, OUT, rankAt, seenAt, strikeOf } from './battle';
+import { type Arms, armsOf, type Course, DEAD, type Fate, FIELD_FROM, fight, type Fighter, FLEE_AT, GROUND_CHARS, inRanks, OUT, rankAt, SECOND_FROM, seenAt, strikeOf } from './battle';
 import type { Point } from './buildings';
-import { BOW } from './items';
+import { SPEAR, SWORD } from './items';
 import { Column, type Land, wayBetween } from './march';
 import { along, curve, lengthOf } from './routes';
 import { hash } from './trees';
@@ -315,12 +315,12 @@ export function losses(b: Battle): { dead: [number, number]; hurt: [number, numb
   return out;
 }
 
-/** How strong fighters are together: what they strike, times what they stand. */
+/** How strong fighters are together: what they strike, times what they stand. In a big army the spears of the second rank do as much as swords there would. */
 export function mightOf(who: readonly { hp: number; arm: number }[]): number {
   let blows = 0;
   let stands = 0;
   for (const f of who) {
-    const s = strikeOf(f.arm);
+    const s = strikeOf(f.arm === SPEAR && who.length >= SECOND_FROM ? SWORD : f.arm);
     blows += s.harm / s.every;
     stands += Math.max(0, f.hp);
   }
@@ -388,7 +388,7 @@ export function figuresOf(b: Battle, gap: { dx: number; dy: number }, now: numbe
   const angle = comesFrom(b, gap);
   const [fx, fy] = [Math.cos(angle), Math.sin(angle)];
   const lanes = Math.max(3, Math.ceil(Math.sqrt(b.army.length * 1.5)));
-  const order = b.army.map((f, k) => ({ f, k })).sort((a, c) => Number(c.f.leads) - Number(a.f.leads) || Number(a.f.arm === BOW) - Number(c.f.arm === BOW) || a.k - c.k);
+  const order = inRanks(b.army);
   const slot = new Map(order.map(({ k }, at) => [k, at] as const));
   let way = ways.get(b.id);
   if (!way || way.land !== land) {
