@@ -106,6 +106,7 @@ import {
 } from './config';
 import { Atlas, GpuAtlas } from './atlas';
 import { darkness, DROWSY, hourAt } from './daytime';
+import { EASEL } from './easel';
 import { type Gpu, packed, type Surface, type Tex, wipe } from './gpu';
 import { gpuBodies, gpuPeople, gpuPlants, gpuThings, marksBy } from './gpu-art';
 import { drawNight, gpuNight, type Lamp, nightColor } from './night';
@@ -847,7 +848,7 @@ export class MapRenderer {
     this.pieces.clear();
     this.atlas = gpu ? new GpuAtlas(gpu, PIECE, ATLAS_ACROSS) : new Atlas(PIECE, ATLAS_ACROSS);
     this.trees = new TreeLayer(this.land, gpu);
-    const easel = gpu && document.createElement('canvas').getContext('2d');
+    const easel = gpu && document.createElement('canvas').getContext('2d', EASEL);
     this.chip = gpu && easel ? { gpu, sprites: new Sprites(gpu), towns: new TownTiles(gpu, this.townPainter), kept: null, fresh: false, night: null, patches: new Map(), easel } : null;
     // The canvas not in use holds no memory.
     this.canvas.width = this.canvas.height = 1;
