@@ -1,3 +1,5 @@
+import { type Capture, captureGrief } from './capture';
+import { joyAt } from './mood';
 import { bedsIn, bunked, commanded, garrisons, type Muster, mustered, musterOf, withArmy } from './army';
 import {
   type AnimalOrder,
@@ -94,6 +96,7 @@ import {
   birthDue,
   censusUntil,
   copyFolk,
+  birthPace,
   couplesOf,
   deathOf,
   kill,
@@ -332,6 +335,8 @@ export interface Away {
   key?: string;
   start?: number;
   ruins?: boolean;
+  /** How the city was taken in war (see captureGrief in capture.ts); null or left out: it is under its own. */
+  capture?: Capture | null;
   /** When people sleep (see daytime.ts): by the time of day at column `col` of the map, from `from` (server seconds) on; null or left out for never. */
   night?: { col: number; from: number } | null;
   /** The country's animals (see animals.ts): its pens with the kind picked for each (its key, see penKey; the plan, what it holds, whether they are out of their own land there), the wild ones caught lately, the wild herds within reach by cell of it, and the land the country lies on. */
@@ -787,6 +792,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     lifeAt = c.until;
   }
   let bornAt = start;
+  /** How happy the people are (see joyAt in mood.ts) since they last changed; null: to be worked out when it matters. */
+  let joy: number | null = null;
+  /** When that was (server seconds): no child comes sooner for it than that. */
+  let joyFrom = -Infinity;
   let fell: number | null = null;
   let housing = { homes: 0, room: 0 };
   /** How many soldiers live in barracks, and need no home (see army.ts). */
@@ -1007,6 +1016,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       else return;
     }
     stock.put(dest, kind);
+    // The first of a kind of food makes everyone happier.
+    if (!counts[kind] && FOODS.includes(kind)) joy = null;
     counts[kind]++;
     syncLoose(dest);
     changed.items = true;
@@ -1015,6 +1026,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const kind = stock.take(i, want);
     if (kind > 0) {
       if (counts[kind] > 0) counts[kind]--;
+      if (!counts[kind] && FOODS.includes(kind)) joy = null;
       syncLoose(i);
       changed.items = true;
     }
@@ -1195,6 +1207,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
     if (folk) housing = housingOf(zones, layout, away.flat, storeys, ovens);
     countBunks();
+    joy = null;
     buildingsByAnchor = new Map();
     sawReaches = new Map();
     farmFields = new Map();
@@ -3270,6 +3283,20 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
   };
 
+  /** The couples who can have children at `now` (server seconds), each counted for as much as how happy everyone is makes it (see birthPace). */
+  const bearing = (now: number): number => {
+    const couples = couplesOf(parents, housing.homes);
+    if (!folk || !couples || !roomForChild(living, old, housing.room + inBunks)) return 0;
+    if (joy === null) {
+      joy = joyAt(folk, key, now, housedAt(folk, key, now, housing.homes + inBunks), {
+        kinds: FOODS.filter((kind) => counts[kind] > 0).length,
+        foreign: captureGrief(away.capture, now * 1000),
+      });
+      joyFrom = now;
+    }
+    return couples * birthPace(joy);
+  };
+
   /**
    * Processes births, ageing, eating and deaths up to `now` (server seconds),
    * updating demographics, chronicle counts, and agent roster.
@@ -3285,6 +3312,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       old = c.old;
       hungry = c.hungry;
       lifeAt = c.until;
+      joy = null;
     };
 
     const could = roomForChild(living, old, housing.room + inBunks) && couplesOf(parents, housing.homes) > 0;
@@ -3338,8 +3366,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
 
     const from = could ? bornAt : Math.max(bornAt, Math.min(change, now));
+    const couples = bearing(now);
     let born = 0;
-    if (living) born = bear(folk, from, now, couplesOf(parents, housing.homes), housing.room + inBunks, living, old);
+    if (living) born = bear(folk, Math.max(from, joyFrom), now, couples, housing.room + inBunks, living, old);
     else if (away.ruins) {
       fell = extinctAt(folk, key, now) ?? now;
       report.fell = true;
@@ -3369,12 +3398,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
   };
 
-  /** Exact next demographic timestamp (server seconds). */
-  const lifeNext = (): number => {
+  /** Exact next demographic timestamp (server seconds), as things stand at `now`. */
+  const lifeNext = (now: number): number => {
     if (!folk) return Infinity;
     if (!living) return bornAt;
-    const due = roomForChild(living, old, housing.room + inBunks) ? birthDue(folk, couplesOf(parents, housing.homes)) : Infinity;
-    return Math.min(lifeAt, Math.max(due, bornAt));
+    const due = birthDue(folk, bearing(now));
+    return Math.min(lifeAt, Math.max(due, bornAt, joyFrom));
   };
 
   /** Earliest relative time `t` when any growing crop ripens. */
@@ -3545,7 +3574,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (events >= MAX_EVENTS) break;
 
     const nextAgent = heap.peek()?.nextAt ?? Infinity;
-    const nextLife = lifeNext() - start;
+    const nextLife = lifeNext(start + t) - start;
     const nextCrop = nextCropAt(t);
     const nextGrove = nextGroveAt(t);
     const nextPen = nextPenAt(t);

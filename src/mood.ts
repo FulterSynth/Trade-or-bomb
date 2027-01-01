@@ -1,12 +1,13 @@
 import { ANNEXED_GRIEF } from './capture';
-import { deathOf, killed, type Folk, HEALTH, healthAt, hungerAt, LIE, lifeOf, shownHealth, type Wound } from './folk';
+import { deathOf, killed, type Folk, HEALTH, healthAt, hungerAt, LIE, lifeOf, livesOf, shownHealth, type Wound } from './folk';
 
 // Happiness (Щастя). Everyone has their own, from 0 to 100: what they have
 // going for them adds to it, and trouble takes away. It is worked out from
 // what is known of a person and their country anyway (their home, meals and
 // health, the food there is, who starved lately), so nothing of it is stored
 // and it is the same in every browser. A city is as happy as its people are on
-// average, and a country as all the people of its cities.
+// average, and a country as all the people of its cities. The happier a city,
+// the more children are born there (see birthPace in folk.ts).
 
 /** Points for living in a home; those in the town hall get none. */
 export const HOME_JOY = 30;
@@ -153,4 +154,37 @@ export function starvedLately(f: Folk, key: string, t: number): boolean {
     const death = deathOf(born, old - born, f.fed?.[k], f.wounds?.get(id));
     return !killed(f.fed?.[k], f.wounds?.get(id)) && death < old && death <= t && t < death + LIE;
   });
+}
+
+/**
+ * How happy a city is at `t` (server seconds), from 0 to 100, straight from
+ * who is listed: as cityMood has it, in one look over the record (a big town
+ * is asked at every change while nobody watches, see offline.ts). `housed`
+ * tells who lives in a home, by their place in the record.
+ */
+export function joyAt(f: Folk, key: string, t: number, housed: (k: number) => boolean, lot: Omit<Lot, 'starved'>): number {
+  const { lives } = livesOf(f, key);
+  // The full and whole are all as happy as one another, with a home and without.
+  let homely = 0;
+  let homeless = 0;
+  const others: Soul[] = [];
+  let starved = false;
+  for (let k = 0; k < f.born.length; k++) {
+    const born = f.born[k];
+    if (born > t) continue;
+    const fed = f.fed?.[k];
+    const wound = f.wounds?.get(f.first + k);
+    const death = deathOf(born, lives[k], fed, wound);
+    if (t >= death) {
+      if (!starved && death < born + lives[k] && t < death + LIE && !killed(fed, wound)) starved = true;
+    } else if (wound || (fed !== undefined && fed < t)) others.push({ home: housed(k), fed, wound });
+    else if (housed(k)) homely++;
+    else homeless++;
+  }
+  const people = homely + homeless + others.length;
+  if (!people) return 0;
+  const all: Lot = { ...lot, starved };
+  let points = homely * moodOf({ home: true }, all, t).total + homeless * moodOf({ home: false }, all, t).total;
+  for (const soul of others) points += moodOf(soul, all, t).total;
+  return Math.round(points / people);
 }

@@ -52,6 +52,7 @@ export interface WorkerAway {
   key?: string;
   start?: number;
   ruins?: boolean;
+  capture?: Away['capture'];
   night?: Away['night'];
   herds?: Away['herds'];
   plans?: Away['plans'];
@@ -143,6 +144,7 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
     key: w.key,
     start: w.start,
     ruins: w.ruins,
+    capture: w.capture,
     night: w.night,
     herds: w.herds,
     plans: w.plans,

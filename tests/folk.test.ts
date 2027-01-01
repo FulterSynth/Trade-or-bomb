@@ -1,6 +1,12 @@
+import type { Capture } from '../src/capture';
+import { joyAt } from '../src/mood';
 import { describe, expect, it } from 'vitest';
 import {
   BIRTH_EVERY,
+  birthPace,
+  EVEN_JOY,
+  housedAt,
+  type JoyOf,
   bear,
   censusOf,
   decodeFolk,
@@ -243,6 +249,22 @@ describe('births', () => {
     expect(other.town.count).toBe(5);
   });
 
+  it('the next child comes sooner to happy people than to those just taken over', () => {
+    // Two couples had their last child 50 minutes ago: at 50% the next one is due in ten more.
+    const f = founders(NOW);
+    f.born.push(NOW - 3000);
+    const zones = homesAnd(FOUR_HOMES, TWO_PLOTS);
+    const births = (capture: Capture | null) => {
+      let n = 0;
+      const town = new Town(hall, true, code, () => {}, undefined, { onFolk: () => void n++ });
+      town.sync({ zones, jobs: null, founded: OLD, items: null, folk: f, capture }, 0);
+      run(town, T0, 5);
+      return n;
+    };
+    expect(births(null)).toBe(1);
+    expect(births({ hall: hall.key, by: 'x', hold: 2, at: T0, battle: '', annexed: T0, rising: null, rose: null, jobs: null })).toBe(0);
+  });
+
   it('the founders of a country nobody kept births for are listed as they arrive', () => {
     const { town, state } = folkTown(null, null, null);
     run(town, T0, 2);
@@ -330,7 +352,7 @@ describe('death', () => {
 });
 
 describe('while nobody watches', () => {
-  function away(zones: ZoneGrid, folk: Folk, seconds: number) {
+  function away(zones: ZoneGrid, folk: Folk, seconds: number, capture: Capture | null = null) {
     return catchUp(
       {
         zones,
@@ -346,6 +368,7 @@ describe('while nobody watches', () => {
         folk,
         key: hall.key,
         start: NOW,
+        capture,
       },
       seconds,
     );
@@ -358,8 +381,11 @@ describe('while nobody watches', () => {
     expect(after.changed.folk).toBe(true);
     const f = after.folk!;
     expect(f.first).toBe(0);
-    // Two couples: one child an hour, until the ten have room.
-    expect(f.born.slice(4, 10)).toEqual([0, 1, 2, 3, 4, 5].map((h) => NOW + h * HOUR));
+    // Two couples at 80%: 1.6 children an hour, until the ten have room (the last a little later: those without a home bring happiness down).
+    const every = HOUR / birthPace(80);
+    expect(f.born.slice(4, 9)).toEqual([0, 1, 2, 3, 4].map((k) => NOW + k * every));
+    expect(f.born[9]).toBeGreaterThan(NOW + 5 * every);
+    expect(f.born[9]).toBeLessThan(NOW + 5 * HOUR);
     // Then one as each of the two eldest grows old (the old take up no room for the young), not before.
     expect(f.born.slice(10)).toEqual([0, 1].map((k) => Math.floor(f.born[k] + oldAge(lifeOf(hall.key, k)))));
     expect(censusOf(f, hall.key, NOW + 24 * HOUR)).toEqual({ living: 12, adults: 11, children: 1, old: 2, hungry: 0, hungryYoung: 0 });
@@ -411,6 +437,17 @@ describe('while nobody watches', () => {
     expect(encodeFolk(after.folk!).length).toBeLessThan(2000);
   });
 
+  it('fewer are born away from their player in a city just taken by someone else', () => {
+    const taken: Capture = { hall: hall.key, by: 'x', hold: 2, at: T0, battle: '', annexed: T0, rising: null, rose: null, jobs: null };
+    // The founders with homes, full and whole are at 80%, and 40 points less just annexed.
+    const second = (capture: Capture | null) => away(town(), founders(NOW), 12 * HOUR, capture).folk!.born[5] - NOW;
+    expect(second(null)).toBe(Math.floor(HOUR / birthPace(80)));
+    expect(second(taken)).toBe(Math.floor(HOUR / birthPace(40)));
+  });
+
+  /** How happy a country is with so many homes and nothing baked. */
+  const content = (homes: number): JoyOf => (f, t) => joyAt(f, hall.key, t, housedAt(f, hall.key, t, homes), { kinds: 0 });
+
   /** Who of a record is alive at `t` (server seconds), by number, with when they were born. */
   const alive = (f: Folk, t: number) => f.born.map((born, k) => [f.first + k, born]).filter(([id, born]) => born <= t && t < born + lifeOf(hall.key, id));
 
@@ -420,12 +457,12 @@ describe('while nobody watches', () => {
     const days = 3 * 24 * HOUR;
     const theirs = away(zones, founders(NOW), days).folk!;
     const reckoned = founders(NOW);
-    expect(reckonBirths(reckoned, hall.key, NOW, NOW + days, 4, 4)).toBeGreaterThan(0);
+    expect(reckonBirths(reckoned, hall.key, NOW, NOW + days, 4, 4, content(4))).toBeGreaterThan(0);
     expect(alive(reckoned, NOW + days)).toEqual(alive(theirs, NOW + days));
     // With plots to build on (and no logs to build with), likewise.
     const withPlots = away(town(), founders(NOW), days).folk!;
     const plotted = founders(NOW);
-    reckonBirths(plotted, hall.key, NOW, NOW + days, 4, 10);
+    reckonBirths(plotted, hall.key, NOW, NOW + days, 4, 10, content(4));
     expect(alive(plotted, NOW + days)).toEqual(alive(withPlots, NOW + days));
 
     // Another player's browser, three days after the country was last worked on: the same people.
@@ -541,24 +578,37 @@ describe('while nobody watches', () => {
 });
 
 describe('growth of a city (growthOver)', () => {
+  const even = () => EVEN_JOY;
+  const food = (bread: number) => ({ bread, ate: 0 });
   const day = 4 * 3600;
   const people = (n: number, age: number): Folk => ({ first: 0, born: Array.from({ length: n }, () => NOW - age) });
 
   it('counts the children to be born while there are homes and room, and leaves the record alone', () => {
     const f = people(4, GROW_UP + 3600);
     // Two couples: a child an hour, the first one due at once.
-    const g = growthOver(f, hall.key, NOW, NOW + day, 4, 50, 0);
+    const g = growthOver(f, hall.key, NOW, NOW + day, 4, 50, even, food(0));
     expect(g.born).toBeGreaterThanOrEqual(4);
     expect(g).toMatchObject({ aged: 0, starved: 0 });
     expect(f.born.length).toBe(4);
-    expect(growthOver(f, hall.key, NOW, NOW + day, 4, 4, 0).born).toBe(0);
+    expect(growthOver(f, hall.key, NOW, NOW + day, 4, 4, even, food(0)).born).toBe(0);
   });
 
   it('tells those who die of old age from those who starve', () => {
     const old: Folk = { first: 0, born: [NOW - lifeOf(hall.key, 0) + 3600, NOW - GROW_UP] };
-    expect(growthOver(old, hall.key, NOW, NOW + day, 0, 0, 0)).toEqual({ born: 0, aged: 1, starved: 0 });
+    expect(growthOver(old, hall.key, NOW, NOW + day, 0, 0, even, food(0))).toEqual({ born: 0, aged: 1, starved: 0 });
     const hungry = (): Folk => ({ first: 0, born: [NOW - GROW_UP, NOW - GROW_UP], fed: [NOW - 3600, NOW - 3600] });
-    expect(growthOver(hungry(), hall.key, NOW, NOW + day, 0, 0, 0)).toEqual({ born: 0, aged: 0, starved: 2 });
-    expect(growthOver(hungry(), hall.key, NOW, NOW + day, 0, 0, 9)).toEqual({ born: 0, aged: 0, starved: 0 });
+    expect(growthOver(hungry(), hall.key, NOW, NOW + day, 0, 0, even, food(0))).toEqual({ born: 0, aged: 0, starved: 2 });
+    expect(growthOver(hungry(), hall.key, NOW, NOW + day, 0, 0, even, food(9))).toEqual({ born: 0, aged: 0, starved: 0 });
+  });
+});
+
+describe('happiness and births', () => {
+  const grown = (n: number): Folk => ({ first: 0, born: Array.from({ length: n }, () => NOW - GROW_UP - 3600) });
+  const born = (joy: number) => growthOver(grown(8), hall.key, NOW, NOW + 10 * HOUR, 8, 500, () => joy, { bread: 0, ate: 0 }).born;
+
+  it('leaves a couple a child every BIRTH_EVERY at 50%, more above it and fewer below, none at 0', () => {
+    expect([0, 25, 50, 75, 100].map(birthPace)).toEqual([0, 0.5, 1, 1.5, 2]);
+    expect(born(0)).toBe(0);
+    for (const joy of [20, 50, 60, 80]) expect(born(joy + 20)).toBeGreaterThan(born(joy));
   });
 });

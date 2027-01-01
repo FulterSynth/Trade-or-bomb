@@ -1,3 +1,4 @@
+import { joyAt } from '../src/mood';
 import { describe, expect, it } from 'vitest';
 import {
   censusOf,
@@ -16,6 +17,7 @@ import {
   lifeOf,
   type Meals,
   nextChange,
+  housedAt,
   reckonBirths,
   STARVE,
 } from '../src/folk';
@@ -233,7 +235,7 @@ describe('hunger while nobody watches', () => {
         const after = away(FOUR_HOMES, fedFounders(NOW + HOUR), breadItems(bread), away_);
         const reckoned = fedFounders(NOW + HOUR);
         const food = { bread, ate: 0 };
-        reckonBirths(reckoned, hall.key, NOW, NOW + away_, 4, 4, food);
+        reckonBirths(reckoned, hall.key, NOW, NOW + away_, 4, 4, (f, t) => joyAt(f, hall.key, t, housedAt(f, hall.key, t, 4), { kinds: Math.min(1, food.bread) }), food);
         expect(censusOf(reckoned, hall.key, NOW + away_)).toEqual(censusOf(after.folk!, hall.key, NOW + away_));
         // The same loaves eaten.
         expect(food.bread).toBe(totalOf(after.items, BREAD));

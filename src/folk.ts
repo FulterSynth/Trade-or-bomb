@@ -6,7 +6,8 @@ import { homeRoom, type Layout, RESIDENTIAL, ZONE_CELLS, type ZoneGrid } from '.
 // People are born, grow up, grow old and die. A child is born in a home: two
 // grown-ups living in homes make a couple, and a couple has a child every
 // BIRTH_EVERY while the residential zone has room for one more (a cell of
-// home a person, built or still to be built). A child grows for GROW_UP
+// home a person, built or still to be built). The happier the city, the
+// sooner the next child comes (see birthPace). A child grows for GROW_UP
 // before they can be given a job, and is drawn smaller meanwhile. Everyone
 // lives about LIFE, whitening as they grow old, and the dead lie where they
 // fell, white, for LIE. A country left with nobody at all has died out: its
@@ -43,7 +44,7 @@ export const GROW_UP = 3 * 3600;
 /** Seconds a person lives, give or take LIFE_SPREAD of it (see lifeOf): three real days. */
 export const LIFE = 72 * 3600;
 export const LIFE_SPREAD = 0.1;
-/** Seconds between two children of a couple. */
+/** Seconds between two children of a couple in a city neither happy nor unhappy (see birthPace). */
 export const BIRTH_EVERY = 2 * 3600;
 /** How far through grown-up life (0–1) a person is old: from then they are greying (see palenessAt) and have no more children. */
 export const OLD_AT = 0.5;
@@ -375,7 +376,7 @@ interface Lives {
 
 const lifeCache = new WeakMap<Folk, Lives>();
 
-function livesOf(f: Folk, key: string): Lives {
+export function livesOf(f: Folk, key: string): Lives {
   let c = lifeCache.get(f);
   if (!c || c.key !== key || f.first < c.first || f.first - c.first > c.lives.length) {
     c = { key, first: f.first, lives: [], olds: [] };
@@ -547,7 +548,14 @@ export const couplesOf = (adults: number, homeCells: number) => Math.floor(Math.
 /** The grown-ups of a census who can have children: those not yet old, and not hungry. */
 export const parentsOf = (c: Census) => c.adults - c.old - c.hungryYoung;
 
-/** When the next child is due: BIRTH_EVERY after the last one, shared between the couples (Infinity with none). */
+/** The happiness of a city (0 to 100, see mood.ts) at which a couple has a child every BIRTH_EVERY. */
+export const EVEN_JOY = 50;
+/** How many times as often as every BIRTH_EVERY a couple has a child in a city of happiness `joy`: once at EVEN_JOY, twice at 100, and less often below it, down to never at 0. */
+export const birthPace = (joy: number) => Math.max(0, joy) / EVEN_JOY;
+/** How happy a country is (0 to 100) at a moment (server seconds), with its people as listed (see joyAt in mood.ts). */
+export type JoyOf = (f: Folk, t: number) => number;
+
+/** When the next child is due: BIRTH_EVERY after the last one, shared between the couples (each counted for as much as the birthPace; Infinity with none). */
 export function birthDue(f: Folk, couples: number): number {
   if (couples <= 0) return Infinity;
   const last = f.born.length ? f.born[f.born.length - 1] : -Infinity;
@@ -565,7 +573,8 @@ export const roomForChild = (living: number, old: number, room: number) => livin
 
 /**
  * Children born between `from` and `to` (server seconds), added to the
- * record: one whenever one is due, while `couples` couples live in homes and
+ * record: one whenever one is due, while `couples` couples (times the
+ * birthPace, see birthDue) live in homes and
  * there is room for one more (see roomForChild). How many were.
  */
 export function bear(f: Folk, from: number, to: number, couples: number, room: number, living: number, old = 0): number {
@@ -590,11 +599,12 @@ export function bear(f: Folk, from: number, to: number, couples: number, room: n
  * people as they are at each moment (growing up, growing old and dying as
  * they do meanwhile). Where people need food, those who get hungry eat the
  * `food.bread` loaves the country has, as long as they last (counted down;
- * how many were eaten added to `food.ate`). Added to the record, the dead
+ * how many were eaten added to `food.ate`). `joy` tells how happy they are,
+ * which sets how often children come. Added to the record, the dead
  * and gone dropped from it; how many were born. Nobody is born once nobody
  * is left.
  */
-export function reckonBirths(f: Folk, key: string, from: number, to: number, homes: number, room: number, food?: { bread: number; ate: number }): number {
+export function reckonBirths(f: Folk, key: string, from: number, to: number, homes: number, room: number, joy: JoyOf, food?: { bread: number; ate: number }): number {
   let n = 0;
   let t = from;
   while (t < to) {
@@ -606,8 +616,14 @@ export function reckonBirths(f: Folk, key: string, from: number, to: number, hom
     // The people stay as they are till the next change: children are born meanwhile as they are due.
     const c = censusUntil(f, key, t);
     if (!c.living) break;
-    const until = Math.min(c.until, to);
-    n += bear(f, t, until, couplesOf(parentsOf(c), homes), room, c.living, c.old);
+    let until = Math.min(c.until, to);
+    const couples = couplesOf(parentsOf(c), homes);
+    if (couples && roomForChild(c.living, c.old, room)) {
+      const paced = couples * birthPace(joy(f, t));
+      // (The first of those to be born grows up, too.)
+      until = Math.min(until, Math.floor(Math.max(birthDue(f, paced), t)) + GROW_UP);
+      n += bear(f, t, until, paced, room, c.living, c.old);
+    }
     t = until;
   }
   if (n || food?.ate) prune(f, key, to);
@@ -624,13 +640,13 @@ export interface Growth {
 /**
  * What becomes of a city's people from `from` to `to` (server seconds) as
  * things stand: born, growing up, growing old and dying as they do, with its
- * `homes` beds, `room`, and the `food` it has and no more. The record is left
- * as it is.
+ * `homes` beds, `room`, and the `food` it has and no more (counted down in
+ * `food.bread`), as happy as `joy` tells. The record is left as it is.
  */
-export function growthOver(f: Folk, key: string, from: number, to: number, homes: number, room: number, food: number): Growth {
+export function growthOver(f: Folk, key: string, from: number, to: number, homes: number, room: number, joy: JoyOf, food: { bread: number; ate: number }): Growth {
   const later = copyFolk(f);
   const before = censusOf(f, key, from).living;
-  const born = reckonBirths(later, key, from, to, homes, room, { bread: food, ate: 0 });
+  const born = reckonBirths(later, key, from, to, homes, room, joy, food);
   const died = Math.max(0, before + born - censusOf(later, key, to).living);
   let old = 0;
   f.born.forEach((b, k) => {

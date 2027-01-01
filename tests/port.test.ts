@@ -1,5 +1,6 @@
+import { joyAt } from '../src/mood';
 import { describe, expect, it } from 'vitest';
-import { censusOf, feedFrom, type Folk, founders, reckonBirths } from '../src/folk';
+import { censusOf, feedFrom, type Folk, founders, housedAt, reckonBirths } from '../src/folk';
 import { REACH_CELLS } from '../src/gather';
 import { ANY_STONE, BAKED_FISH, BREAD, FISH, type Items, POTATO, LOG as WOOD_LOG, noItems, setThings, STONE, totalOf, WOOD } from '../src/items';
 import { catchUp } from '../src/offline';
@@ -261,7 +262,7 @@ describe('baked fish as food', () => {
     expect(totalOf(after.items, BAKED_FISH) + totalOf(after.items, BREAD)).toBeLessThan(8);
     const reckoned = fed(NOW + HOUR);
     const food = { bread: 8, ate: 0 };
-    reckonBirths(reckoned, hall.key, NOW, NOW + 30 * HOUR, 4, 4, food);
+    reckonBirths(reckoned, hall.key, NOW, NOW + 30 * HOUR, 4, 4, (f, t) => joyAt(f, hall.key, t, housedAt(f, hall.key, t, 4), { kinds: Math.min(1, food.bread) }), food);
     expect(censusOf(reckoned, hall.key, NOW + 30 * HOUR)).toEqual(censusOf(after.folk!, hall.key, NOW + 30 * HOUR));
     expect(food.bread).toBe(totalOf(after.items, BAKED_FISH) + totalOf(after.items, BREAD));
   });
