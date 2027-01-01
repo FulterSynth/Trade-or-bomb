@@ -750,7 +750,8 @@ export class Game {
       const taken = was && typeof was.uid === 'string' && typeof was.until === 'number' && was.until > this.now() && !this.ours({ uid: was.uid, until: was.until });
       if (taken && !back) return undefined;
       return { uid: user.uid, until: Math.floor(this.now()) + HOST_FOR + this.seat };
-    }).catch((error) => console.warn('Could not take on a country:', error));
+      // Not before the server says so: by then the last of what the page before did has got here.
+    }, { applyLocally: false }).catch((error) => console.warn('Could not take on a country:', error));
   }
 
   /** The player is at this page (it came into view, or they touched it): it runs their country from now on, wherever else it is open. */
@@ -1031,10 +1032,25 @@ export class Game {
     await (d.a === 0 || !this.halls.has(d.seller) ? remove(ref(db, path)) : set(ref(db, `${path}/n`), Math.min(d.n, Math.ceil(d.p / d.wn))));
   }
 
-  /** A country's carriers paid for a deal or took goods of it: how much of either by now. The things of the country are stored first, without what was paid. */
-  async saveDeal(d: Deal, p: number, t: number): Promise<void> {
+  /** A country's carriers paid for a deal or took goods of it: how much of either by now. The things of the country are stored first, without what was paid. `shown`: see withShown. */
+  async saveDeal(hall: Hall, d: Deal, p: number, t: number, shown: string | null): Promise<void> {
     this.flushItems();
-    await update(ref(db, `deals/${d.seller}/${d.id}`), { ...(p > d.p ? { p } : {}), ...(t > d.t ? { t } : {}), l: serverTimestamp() });
+    const path = `deals/${d.seller}/${d.id}`;
+    const changes: Record<string, unknown> = { ...(p > d.p ? { [`${path}/p`]: p } : {}), ...(t > d.t ? { [`${path}/t`]: t } : {}), [`${path}/l`]: serverTimestamp() };
+    this.withShown(changes, hall, shown);
+    await update(ref(db), changes);
+  }
+
+  /**
+   * Puts what is shown of a country now (see live.ts) into a write that
+   * settles something of a deal. Whoever runs the country next goes on from
+   * what was shown last: a frame from just before would undo it, and the
+   * thing would be lost, or handed over twice.
+   */
+  private withShown(changes: Record<string, unknown>, hall: Hall, shown: string | null): void {
+    if (!shown || shown.length > LIVE_CHARS || !this.liveWrites || !this.leads(hall)) return;
+    changes[`live/${hall.home}/${hall.key}`] = shown;
+    this.liveSaved.set(hall.key, Date.now());
   }
 
   /**
@@ -1043,7 +1059,7 @@ export class Game {
    * nothing is both in the warehouse and in the deal, or in neither. `paid` is
    * how much of the payment found a place.
    */
-  async settleDeal(hall: Hall, d: Deal, step: SellerStep, paid: number, items: Items | null): Promise<void> {
+  async settleDeal(hall: Hall, d: Deal, step: SellerStep, paid: number, items: Items | null, shown: string | null): Promise<void> {
     if (!this.runs(hall)) throw new Error('not running');
     const changes: Record<string, unknown> = {};
     if (items) {
@@ -1061,6 +1077,7 @@ export class Game {
       const next = offers.map((o) => (o.id === d.offer ? { ...o, left: Math.max(0, Math.min(DEALS_MOST, o.left + step.left)) } : o));
       changes[`trade/${hall.home}/${hall.key}/${storeKey(d.store)}`] = encodeOffers(next);
     }
+    if (items) this.withShown(changes, hall, shown);
     this.pay(changes);
     await update(ref(db), changes);
   }
@@ -1371,6 +1388,13 @@ export class Game {
     if (this.lost) {
       this.itemsTimer = window.setTimeout(() => this.flushItems(), 3000);
       return;
+    }
+    // A country another page runs by now is no longer this one's to store: refused, it would take the rest of the write with it.
+    for (const out of [this.itemsOut, this.cropsOut, this.groveOut, this.herdsOut, this.madeOut]) {
+      for (const key of out.keys()) {
+        const hall = this.halls.get(key);
+        if (hall && !this.runs(hall)) out.delete(key);
+      }
     }
     const changes: Record<string, unknown> = {};
     const uidOf = (key: string) => this.ownerOf.get(key) ?? user.uid;
