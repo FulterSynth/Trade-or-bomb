@@ -3026,6 +3026,7 @@ export class GameUi {
       loot: this.lootOf(hall),
       raid: this.raidOf(hall),
       alarms: this.alarmsOf(hall),
+      war: this.game.warSince(hall),
       out: this.war.out(hall),
       trade: this.game.tradeOf(hall) ?? null,
       deals: this.dealsFor(hall),
@@ -6882,7 +6883,7 @@ export class GameUi {
       const says = !put ? 'Командира немає, натисніть, щоб поставити найстаршого солдата' : `${seated ? 'Командир: найстарший солдат' : 'Чекає на командира'}, натисніть, щоб зняти`;
       corner = `<div class="slots-boss"><strong>Командир</strong><div class="slots">${cell(!put ? 'empty' : seated ? 'filled' : 'waiting', ' boss army', put ? 'boss-off' : 'boss-put', says, put ? BOSS_ICON : SLOT_PLUS)}</div></div>`;
     }
-    const more = force.most <= want ? (this.stewardOn(hall) ? 'Більше дорослих немає.' : 'Зменшіть комусь роботу в ратуші, щоб набрати більше.') : commander ? 'Командир сам набирає їх: двох, щоб мінялися на варті, і по солдату на кожного злодія.' : 'Один солдат відганяє одного злодія.';
+    const more = force.most <= want ? (this.stewardOn(hall) ? 'Більше дорослих немає.' : 'Зменшіть комусь роботу в ратуші, щоб набрати більше.') : commander ? 'Командир сам набирає їх: двох, щоб мінялися на варті, по солдату на кожного злодія, а під час війни кожного десятого дорослого.' : 'Один солдат відганяє одного злодія.';
     const note = mine ? `${this.stewardOn(hall) ? 'Керівник відпустить' : 'Безробітних'}: <span data-army="idle">${idle}</span>. ${more}` : '';
     const turns = mine ? this.watchNote(hall) : '';
     const rows = [
@@ -7167,7 +7168,7 @@ export class GameUi {
   /** A button in the farm or sawmill window. */
   private placeAction(hall: Hall, b: Building, act: string): void {
     if (act === 'boss-put' || act === 'boss-off') {
-      if (act === 'boss-put' && b.kind === 'barracks') this.toast('Командиром стає найстарший солдат.\nВін сам набирає безробітних: двох, щоб мінялися на варті, і по солдату на кожного злодія.', false, 6000);
+      if (act === 'boss-put' && b.kind === 'barracks') this.toast('Командиром стає найстарший солдат.\nВін сам набирає безробітних: двох, щоб мінялися на варті, по солдату на кожного злодія, а під час війни кожного десятого дорослого.', false, 6000);
       else if (act === 'boss-put') this.toast(BOSS_PUT, false, 6000);
       this.bossAction(hall, b, act);
       return;

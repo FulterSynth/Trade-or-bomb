@@ -38,6 +38,9 @@ describe('a battle for the town hall', () => {
   it('swords beat bare hands', () => {
     expect(fight(men(5, SWORD), men(8), open, 0, false, 'e').taken).toBe(true);
   });
+  it('archers alone do not take a city from twice as many swordsmen', () => {
+    for (const seed of ['h', 'i', 'j']) expect(fight(men(10, BOW), men(20, SWORD), open, 0, false, seed).taken).toBe(false);
+  });
   it('keeps archers behind those who fight hand to hand', () => {
     const who = [...men(6, SWORD), ...men(3, BOW).map((f) => ({ ...f, id: f.id + 6 }))];
     const c = fight(who, men(6), open, 0, false, 'f');

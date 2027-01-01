@@ -27,7 +27,7 @@ import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
 import { decodeLooks, encodeLooks, type Looks } from './looks';
 import { emailToNick } from './nick';
-import { ALLIED, changesOf, fighting, liveAs, type Move, pairOf, readRelation, type Relation } from './relations';
+import { ALLIED, changesOf, fighting, liveAs, type Move, pairOf, readRelation, type Relation, WAR } from './relations';
 import { abandonedFall, isDoomed } from './ruins';
 import { refoundItems } from './salvage';
 import type { CaughtUp } from './offline';
@@ -1071,6 +1071,26 @@ export class Game {
   }
 
   // Armies (see war.ts)
+
+  /** When the earliest of the wars the country a city answers to is in was declared (server milliseconds), those yet to take effect too; null in peace. */
+  warSince(hall: Hall): number | null {
+    const side = this.sideOf(hall);
+    let since: number | null = null;
+    for (const [pair, { state }] of this.relations) {
+      if (state !== WAR) continue;
+      const [a, b] = pair.split('/');
+      if (a !== side && b !== side) continue;
+      const [one, two] = [this.countries.get(a), this.countries.get(b)];
+      // A country taken over or died out fights nobody any more.
+      const stands = (c: Country | undefined): c is Country => {
+        const capital = c && this.halls.get(c.capital);
+        return !!capital && this.sideOf(capital) === c.uid;
+      };
+      const r = stands(one) && stands(two) ? this.relationOf(one, two) : null;
+      if (r && (since === null || r.at < since)) since = r.at;
+    }
+    return since;
+  }
 
   /** Whether two players are at war by now. */
   atWar(a: string, b: string, now = this.now()): boolean {

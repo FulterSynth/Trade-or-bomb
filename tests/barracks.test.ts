@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { drivesOff, type Guard, mostSoldiers, musterOf, restNow, soldiersText } from '../src/army';
+import { drivesOff, type Guard, levy, mostSoldiers, musterOf, restNow, soldiersText } from '../src/army';
 import { KEEP_HIRED } from '../src/market';
-import { LIMITED } from '../src/plans';
+import { LIMITED, noTally, type Plan } from '../src/plans';
 import { CHASED, DRIVEN, entryId, type Happening, readEntry, STOLEN, storiesOf, storyText } from '../src/events';
 import { LOG, noItems, STONE } from '../src/items';
 import { catchUp } from '../src/offline';
@@ -10,7 +10,7 @@ import { REACH_CELLS } from '../src/gather';
 import { cellIndex } from '../src/routes';
 import { storeIds } from '../src/stores';
 import { planSites, siteChanges } from '../src/sites';
-import { ARMY, COMMANDER, type JobCounts, UNEMPLOYED } from '../src/work';
+import { ARMY, COMMANDER, type JobCounts, setCrowd, UNEMPLOYED } from '../src/work';
 import { applyWork, decodeZones, encodeZones, layoutOf, ZONE_KINDS, ZONE_SIDE, isPasture, FEEDER, PASTURE_PLAN } from '../src/zones';
 
 // Barracks, their soldiers, and what they do about thieves.
@@ -79,8 +79,49 @@ describe('barracks', () => {
 describe('a commander', () => {
   const jobsOf = (free: number, army: number): JobCounts => [free, 0, 0, 0, 0, army];
 
+  it('keeps a tenth of the grown-ups under arms in a war, the player\'s own among them', () => {
+    expect(levy(50, null, 9)).toBe(0);
+    expect(levy(50, 10, 9)).toBe(0);
+    expect(levy(50, 10, 10)).toBe(5);
+    expect(levy(41, 10, 10)).toBe(5);
+    const kept = { needed: 0, since: null };
+    expect([...musterOf(jobsOf(40, 2), new Map([[7, 2]]), [7], levy(50, 1, 2), kept, 0)]).toEqual([[7, 3]]);
+    // Peace: they stay a little while, then go back to work.
+    expect([...musterOf(jobsOf(40, 2), new Map([[7, 2]]), [7], 0, kept, 10)]).toEqual([[7, 3]]);
+    expect([...musterOf(jobsOf(40, 2), new Map([[7, 2]]), [7], 0, kept, 10 + KEEP_HIRED)]).toEqual([]);
+  });
+
+  it('calls them up once a war is declared, watched or not', () => {
+    const { grid, anchor } = built();
+    const plans = new Map<number, Plan>([[anchor, { week: false, max: new Map(), boss: LIMITED }]]);
+    setCrowd(45);
+    try {
+      const soldiers = (war: number | null) => {
+        const town = new Town(hall, true, code);
+        town.sync(data({ zones: grid, plans: { plans, made: null } as unknown as TownData['plans'], war }), 0);
+        return town.view(run(town, T0, 5)).walkers.filter((w) => w.job === ARMY || w.job === COMMANDER).length;
+      };
+      expect(soldiers(null)).toBe(2);
+      expect(soldiers(T0 - 1000)).toBe(5);
+    } finally {
+      setCrowd(null);
+    }
+    // The same while nobody watches, from the moment it was declared.
+    const t = T0 / 1000;
+    const born = Array.from({ length: 45 }, (_, k) => t - 30 * 3600 + k);
+    const soldiersAway = (war: number | null) =>
+      catchUp(
+        {
+          zones: grid, felled: null, items: noItems(), staff: null, jobs: { steward: 1 }, people: 45, seed: 1, flat: () => true, door: cellIndex(0, 2), mixed: true, start: t,
+          folk: { first: 0, born, fed: born.map(() => t + 90_000) }, key: hall.key, ruins: true, plans: { col: hall.col, plans: [...plans], made: noTally() }, grown: new Uint8Array(REACH_CELLS * 5), war,
+        },
+        1800,
+      ).agents.filter((a) => a.job === ARMY).length;
+    expect([soldiersAway(null), soldiersAway(T0), soldiersAway(T0 + 900_000), soldiersAway(T0 + 7_200_000)]).toEqual([2, 5, 5, 2]);
+  });
+
   it('takes on two to take turns, a soldier for each thief, and lets them go later', () => {
-    const kept = { thieves: 0, since: null };
+    const kept = { needed: 0, since: null };
     expect([...musterOf(jobsOf(5, 0), new Map(), [7], 0, kept, 0)]).toEqual([[7, 2]]);
     expect([...musterOf(jobsOf(5, 2), new Map([[7, 2]]), [7], 0, kept, 0)]).toEqual([]);
     expect([...musterOf(jobsOf(5, 2), new Map([[7, 2]]), [7], 4, kept, 1)]).toEqual([[7, 2]]);

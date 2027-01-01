@@ -14,7 +14,9 @@
 // a boss is of a working building's workers (see market.ts), and is kept the
 // same way, in the building's plan. They take on people with no job by
 // themselves: enough for a soldier to each thief, whom they let go again some
-// time after the last thief is gone, and always for two to take turns. Where the player wants no soldiers at
+// time after the last thief is gone, and always for two to take turns. From
+// the day a war is declared until it is over they keep a tenth of the
+// grown-ups under arms (see levy). Where the player wants no soldiers at
 // all, somebody they took on is the commander.
 //
 // Bunks built in barracks (see ovens.ts) are the soldiers' home: whoever has
@@ -39,6 +41,10 @@ export const UNSEEN = 20;
 
 /** Soldiers a commander has at least: one on watch and one to relieve them. */
 export const TURNS = 2;
+/** In a war commanders keep one grown-up in this many a soldier, the player's own soldiers among them. */
+export const LEVY_ONE_IN = 10;
+/** How many soldiers commanders keep for a war among `adults` grown-ups at `now`; none in peace. `war`: when it was declared (both server milliseconds), null for never. */
+export const levy = (adults: number, war: number | null | undefined, now: number): number => (typeof war === 'number' && now >= war ? Math.ceil(adults / LEVY_ONE_IN) : 0);
 /** From this sleepiness on (see daytime.ts) a soldier goes to bed while others are on watch. */
 export const OFF_WATCH = 0.5;
 
@@ -94,26 +100,28 @@ export function commanded(layout: Layout, plans: ReadonlyMap<number, Plan> | nul
   return layout.buildings.filter((b) => b.kind === 'barracks' && !b.planned && plans.get(b.anchor)?.boss && !isDoomed(b, doomed)).map((b) => b.anchor);
 }
 
-/** How many thieves the commanders keep soldiers for, and since when (seconds) there have been fewer. */
+/** How many soldiers the commanders keep for thieves or a war, and since when (seconds) fewer have been needed. */
 export interface Muster {
-  thieves: number;
+  needed: number;
   since: number | null;
 }
 
 /**
  * How many people with no job the commanders take on, by barracks. `jobs` as
  * the player shared them out, `posts` the soldiers the player wants in each
- * barracks, in the order they are filled; `kept` goes from one time to the next.
+ * barracks, in the order they are filled; `needed` how many soldiers there are
+ * to be in all: one to each thief, or as many as a war takes (see levy), if
+ * that is more; `kept` goes from one time to the next.
  * A steward, who has everybody else to give out, leaves them a third of these.
  */
-export function musterOf(jobs: Readonly<JobCounts>, posts: ReadonlyMap<number, number>, commanders: readonly number[], thieves: number, kept: Muster, t: number): Map<number, number> {
+export function musterOf(jobs: Readonly<JobCounts>, posts: ReadonlyMap<number, number>, commanders: readonly number[], needed: number, kept: Muster, t: number): Map<number, number> {
   const out = new Map<number, number>();
-  if (!commanders.length || thieves >= kept.thieves) {
-    kept.thieves = commanders.length ? thieves : 0;
+  if (!commanders.length || needed >= kept.needed) {
+    kept.needed = commanders.length ? needed : 0;
     kept.since = null;
   } else if (kept.since === null) kept.since = t;
   else if (t - kept.since >= KEEP_HIRED) {
-    kept.thieves = thieves;
+    kept.needed = needed;
     kept.since = null;
   }
   let free = jobs[STEWARD] ? Math.ceil(jobs[UNEMPLOYED] / 3) : jobs[UNEMPLOYED];
@@ -134,7 +142,7 @@ export function musterOf(jobs: Readonly<JobCounts>, posts: ReadonlyMap<number, n
     take(anchor);
     soldiers++;
   }
-  for (let k = 0; commanders.length && free > 0 && soldiers < Math.max(TURNS, kept.thieves); k++, soldiers++) take(commanders[k % commanders.length]);
+  for (let k = 0; commanders.length && free > 0 && soldiers < Math.max(TURNS, kept.needed); k++, soldiers++) take(commanders[k % commanders.length]);
   return out;
 }
 
@@ -184,13 +192,13 @@ export function bedsIn(layout: Layout, kept: ReadonlyMap<number, string> | null 
 /**
  * How many people live in barracks, and need no home: a soldier a bed. `jobs`
  * as the player shared them out, `posts` and `commanders` as for musterOf.
- * Those taken on for thieves are left out: they come and go, and homes are not
+ * Those taken on for thieves or a war are left out: they come and go, and homes are not
  * planned by them.
  */
 export function bunked(beds: ReadonlyMap<number, number>, jobs: Readonly<JobCounts>, posts: ReadonlyMap<number, number>, commanders: readonly number[]): number {
   let room = 0;
   for (const n of beds.values()) room += n;
-  return room && Math.min(room, mustered(jobs, musterOf(jobs, posts, commanders, 0, { thieves: 0, since: null }, 0))[ARMY]);
+  return room && Math.min(room, mustered(jobs, musterOf(jobs, posts, commanders, 0, { needed: 0, since: null }, 0))[ARMY]);
 }
 
 /** What a guard makes of a raid: nobody is there to stop it, someone runs there, or they stand by the cell. */

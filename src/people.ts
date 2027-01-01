@@ -19,7 +19,7 @@ import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
 import type { Arms, Fighter } from './battle';
 import { FIT, GENERAL_POST, MARCH_MOST } from './war';
-import { type Alarm, bedsIn, bunked, commanded, garrisons, GUARD_NEAR, type Muster, mustered, musterOf, restNow, RUN, type Watch, withArmy } from './army';
+import { type Alarm, bedsIn, bunked, commanded, garrisons, GUARD_NEAR, levy, type Muster, mustered, musterOf, restNow, RUN, type Watch, withArmy } from './army';
 import { encodeLive, framesAt, type LiveFrame, type LivePerson, LIVE_HOLD, LIVE_STALE, playAt } from './live';
 import {
   clearBed,
@@ -854,6 +854,8 @@ export interface TownData {
   raid?: { cell: number; waiting: number } | null;
   /** Who robs this country now, the longest at it first (see army.ts). Kept the same array while nothing about it changes. */
   alarms?: readonly Alarm[] | null;
+  /** When the earliest of the wars the country is in was declared (server milliseconds); null or left out: it is in none. */
+  war?: number | null;
   /** Who of the country is off with an army or fights for the hall now (see outOf in war.ts), and where these were seen last; null or left out for nobody. */
   out?: ReadonlyMap<number, { x: number; y: number } | null> | null;
   /** The warehouses kept for trade and what each offers (see trade.ts), by their number. Kept the same object while nothing about them changes. */
@@ -1120,7 +1122,7 @@ export class Town {
   /** The barracks with a commander, how many each took on, for how many thieves, and who the commanders are. */
   private commanders: readonly number[] = [];
   private recruits: ReadonlyMap<number, number> = new Map();
-  private readonly muster: Muster = { thieves: 0, since: null };
+  private readonly muster: Muster = { needed: 0, since: null };
   private readonly leaders = new Map<number, number>();
   private jobs: TownData['jobs'] = null;
   /** How many soldiers live in barracks, of those there always are (see bunked in army.ts): no homes are planned for them. */
@@ -1433,7 +1435,7 @@ export class Town {
   sync(data: TownData, landVersion: number): void {
     const before = this.data;
     this.data = data;
-    if (data.jobs !== before.jobs || data.alarms !== before.alarms || data.staff !== before.staff || data.plans?.plans !== before.plans?.plans) this.unsettled = true;
+    if (data.jobs !== before.jobs || data.alarms !== before.alarms || data.war !== before.war || data.staff !== before.staff || data.plans?.plans !== before.plans?.plans) this.unsettled = true;
     this.stock.mixing = data.mixed === true;
     this.takeItems();
     this.takeCrops();
@@ -3428,6 +3430,7 @@ export class Town {
       start: from,
       ruins: this.data.ruins === true,
       capture: this.data.capture ?? null,
+      war: this.data.war ?? null,
       night: this.awayNight(),
       herds: this.awayHerds(),
       plans: this.awayPlans(),
@@ -3561,6 +3564,7 @@ export class Town {
         start: from,
         ruins: this.data.ruins === true,
         capture: this.data.capture ?? null,
+        war: this.data.war ?? null,
         night: this.awayNight(),
         herds: this.awayHerds(),
         plans: this.awayPlans(),
@@ -3828,7 +3832,7 @@ export class Town {
     // Only the grown-ups take jobs.
     const own = allJobCounts(this.census().adults, this.jobs);
     this.commanders = commanded(this.layout, this.data.plans?.plans, this.doomedFn);
-    this.recruits = musterOf(own, this.garrison, this.commanders, this.data.alarms?.length ?? 0, this.muster, this.clock);
+    this.recruits = musterOf(own, this.garrison, this.commanders, Math.max(this.data.alarms?.length ?? 0, levy(this.census().adults, this.data.war, nowMs)), this.muster, this.clock);
     const jobs = mustered(own, this.recruits);
     const beds = bedsIn(this.layout, this.data.stores?.ovens, this.doomedFn);
     const abed = bunked(beds, own, this.garrison, this.commanders);
