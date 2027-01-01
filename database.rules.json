@@ -159,7 +159,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && ((auth.uid === $uid && root.child('captures/' + $hall + '/k').val() !== 2) || root.child('captures/' + $hall + '/w').val() === auth.uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now)) && root.child('halls/' + $hall + '/uid').val() === $uid && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists()) && (((auth.uid === $uid && root.child('captures/' + $hall + '/k').val() !== 2) || root.child('captures/' + $hall + '/w').val() === auth.uid) || root.child('halls/' + $hall + '/fell').exists() || (newData.exists()))",
-          ".validate": "newData.isString() && newData.val().length <= 17991 && newData.val().matches(/^[0-9a-z]{1,8}([.][0-9a-z]{1,8})*$/) && (now < 1798761600000 || newData.parent().parent().parent().child('most/' + $uid + '/' + $hall + '/f/t').val() === now)"
+          ".validate": "newData.isString() && newData.val().length <= 17991 && newData.val().matches(/^[0-9a-z]{1,8}([.][0-9a-z]{1,8})*$/) && (now < 1798805400000 || newData.parent().parent().parent().child('most/' + $uid + '/' + $hall + '/f/t').val() === now)"
         }
       }
     },
@@ -292,7 +292,7 @@
       "$uid": {
         "$hall": {
           ".write": "auth != null && root.child('halls/' + $hall + '/uid').val() === $uid && ((auth.uid === $uid && root.child('captures/' + $hall + '/k').val() !== 2) || root.child('captures/' + $hall + '/w').val() === auth.uid || (root.child('host/' + $hall + '/uid').val() === auth.uid && root.child('host/' + $hall + '/until').val() > now && (!newData.exists() || !root.child('halls/' + $hall + '/fell').exists())))",
-          ".validate": "newData.isString() && newData.val().length >= 1089 && newData.val().length <= 87120 && newData.val().matches(/^(0|([a-xA-L]|[1-9][a-y])(-([a-xA-L]|[1-9][a-y]))*)+$/) && (now < 1798761600000 || newData.parent().parent().parent().child('most/' + $uid + '/' + $hall + '/i/t').val() === now)"
+          ".validate": "newData.isString() && newData.val().length >= 1089 && newData.val().length <= 87120 && newData.val().matches(/^(0|([a-xA-L]|[1-9][a-y])(-([a-xA-L]|[1-9][a-y]))*)+$/) && (now < 1798805400000 || newData.parent().parent().parent().child('most/' + $uid + '/' + $hall + '/i/t').val() === now)"
         }
       }
     },
