@@ -294,7 +294,7 @@ async function main(): Promise<void> {
         ...actions.map((action) => {
           const button = document.createElement('button');
           button.type = 'button';
-          button.className = `cell-action${action.primary ? ' primary' : ''}`;
+          button.className = `cell-action${action.danger ? ' danger' : action.primary ? ' primary' : ''}`;
           if (action.icon) {
             button.innerHTML = action.icon;
             button.append(' ');
@@ -534,20 +534,22 @@ async function main(): Promise<void> {
     flyTo(col, row, zoom, duration) {
       flyTo(col + 0.5, row + 0.5, zoom, duration);
     },
-    reveal(col, row, cover) {
-      // The part of the screen the panel leaves free: left of a side panel, or above a bottom sheet.
+    reveal(col, row, cover, room = TERRITORY_RADIUS * camera.zoom + 16) {
+      // The part of the screen the panel leaves free: beside a side panel, or above a bottom sheet.
+      let left = 0;
       let right = camera.width;
       let bottom = camera.height;
       if (cover.width > 0 && cover.height > 0) {
         if (cover.left > camera.width * 0.35) right = cover.left;
         else if (cover.top > camera.height * 0.25) bottom = cover.top;
+        else if (cover.right < camera.width * 0.65) left = cover.right;
       }
       const p = camera.worldToScreen(col + 0.5, row + 0.5);
-      const margin = Math.min(TERRITORY_RADIUS * camera.zoom + 16, right / 3, bottom / 3);
-      if (p.x >= margin && p.x <= right - margin && p.y >= margin && p.y <= bottom - margin) return;
+      const margin = Math.min(room, (right - left) / 3, bottom / 3);
+      if (p.x >= left + margin && p.x <= right - margin && p.y >= margin && p.y <= bottom - margin) return;
       // Move the map as little as it takes: the place goes to the nearest spot
       // inside the free part, so it does not jump across the screen.
-      const sx = Math.min(right - margin, Math.max(margin, p.x));
+      const sx = Math.min(right - margin, Math.max(left + margin, p.x));
       const sy = Math.min(bottom - margin, Math.max(margin, p.y));
       const target = camera.screenToWorld(sx, sy);
       flyTo(camera.x + wrapDx(col + 0.5 - target.x), camera.y + (row + 0.5 - target.y), camera.zoom);
