@@ -41,13 +41,27 @@ function city(more: (z: ZoneGrid, stores: Uint8Array) => void, own: readonly str
   const e: Estate = { zones, layout: layoutOf(zones), ties: null, ovens: new Map([[at(4, 4), 'p7000'], [at(9, 4), 'p7000']]), doomed: null, crops: noCrops(), people: 4, nights: true, have, sow: 0, fishers: () => 9, pens: () => [] };
   const l: Leaders = { led: () => true, plan: (a) => plans.get(a), day: 0, tasks: new Map(), clear: () => 0, doors: new Set(), planned: true };
   return cityOrders(e, l, {
-    fed: 5, hungry: 0, people: 4, room: 4, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => Math.max(...reachAt(g).map(Math.abs)) > 1 && g < REACH_CELLS, water: () => false, trees: () => 0, rocks: () => 0, wild: () => 0,
+    fed: 5, hungry: 0, people: 4, room: 4, storeys: null, sites: [], fuel: 0, door: at(0, 2), reach: (g) => Math.max(...reachAt(g).map(Math.abs)) > 1 && g < REACH_CELLS, water: () => false, trees: () => 0, rocks: () => 0, saplings: () => 0, planted: 0, wild: () => 0,
     marks: null, stores, stored: 0, held: () => 0, binds: null, inStore: () => 0, quotas: () => false, owns: (what, i) => own.includes(`${what}/${i}`), looks: null, can: { port: false, storeys: true, herds: false }, wilds: () => [], surveys: null, trade: null, under: () => 4, spared: () => false, jobless: 0, children: 0, ...over,
   });
 }
 /** A city with nothing else to do at the moment has this many homes too many. */
 const moves = (orders: CityOrder[]) => orders.filter((o) => o.what === 'move');
 const busy = { people: 0, room: 100 };
+
+describe('homes for more people', () => {
+  const homes = (room: number, storeys: City['storeys'] = null) => city((z) => (home(z, -5, 4), home(z, -5, 6)), [], { people: room + 4, room, storeys, planted: 200 }).filter((o) => o.what === 'home' || o.what === 'storey');
+  it('go up before more land is taken, once there are a few', () => {
+    expect(homes(8).map((o) => o.what)).toEqual(['home']);
+    expect(homes(24).map((o) => o.storey)).toEqual([at(-5, 4)]);
+    // Of three storeys all: another lot.
+    expect(homes(24, new Map([[at(-5, 4), '33'], [at(-5, 6), '33']])).map((o) => o.what)).toEqual(['home']);
+  });
+  it('wait until there is enough to burn in the ovens', () => {
+    const more = (planted: number) => city(() => {}, [], { people: 28, room: 24, planted }).filter((o) => o.what === 'home').length;
+    expect([more(0), more(200)]).toEqual([0, 1]);
+  });
+});
 
 describe('a building askew', () => {
   const askew = (z: ZoneGrid) => home(z, -5, -6);

@@ -3,7 +3,7 @@ import { noCrops } from '../src/crops';
 import { COW, eats, newPen, type Pen } from '../src/animals';
 import { decodeFloors } from '../src/ovens';
 import { feedFrom, founders } from '../src/folk';
-import { BREAD, FLOUR, type Items, LOG, noItems, setThings, STONE, totalOf, WHEAT } from '../src/items';
+import { BREAD, FLOUR, type Items, LOG, noItems, setThings, STONE, STRAW, totalOf, WHEAT } from '../src/items';
 import { type Crew, crewOf, FAMINE, FAMINE_OVER, type Hired, type Idle, SPARE, type Task } from '../src/market';
 import { type Away, catchUp } from '../src/offline';
 import { type Estate, type Leaders, feederMarked, type Order, ordersOf } from '../src/orders';
@@ -103,6 +103,20 @@ describe('orders', () => {
     }
     // Side by side.
     for (const i of cells) expect(cells.some((j) => j !== i && [1, 33].includes(Math.abs(i - j)))).toBe(true);
+  });
+
+  it('are ahead for the animals too where a steward builds the city', () => {
+    // Fodder for a day and a half does not do for the two days beds are laid out ahead for.
+    const ordered = (straw: number) => {
+      const have: number[] = [];
+      have[STRAW] = straw;
+      have[BREAD] = 500;
+      const pens = (b: { anchor: number }) => (b.anchor === FARM ? [{ key: FARM, pen: { ...newPen(COW), adults: 4 }, eats: 40 }] : []);
+      const out = ordersOf(estate({ have, pens: pens as Estate['pens'] }), { ...leaders(), planned: true });
+      return out.filter((o) => o.kind === 'beds').reduce((n, o) => n + (o as { cells: number[] }).cells.length, 0);
+    };
+    expect(ordered(60)).toBe(ordered(0));
+    expect(ordered(60)).toBeGreaterThan(ordered(80));
   });
 
   it('come once: what is marked already counts', () => {

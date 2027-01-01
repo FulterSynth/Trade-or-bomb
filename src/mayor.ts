@@ -2,9 +2,10 @@ import { BAKERY, BARRACKS, BOSS_NAMED, BOUND, BOUND_IN, COMMANDER, HOME, LOOSE, 
 import { isMeatAnimal, PAIR, type PenPlan } from './animals';
 import { HALL_SIZE, TERRITORY_R2 } from './config';
 import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
-import { type GatherGrid, reachAt, REACH_CELLS, UNBUILD } from './gather';
+import { THIRDS } from './grove';
+import { type GatherGrid, reachAt, REACH_CELLS, SAPLINGS_MARK, UNBUILD } from './gather';
 import { amountOf, ANY_STONE, COAL, FISH, FLOUR, GRAIN, IRON_ORE, isStone, isWood, LOG, MEAT, POTATO, SEED, SAPLING, STONE, STORE_STACK, WHEAT, WOOD, WOODS } from './items';
-import { type Looks, materialOfItem } from './looks';
+import { type Looks, MATERIAL_ITEMS, materialOfItem } from './looks';
 import { BOSS_FROM, foodLacks, FULL_CREW } from './market';
 import { bedsFor, type Estate, larderOf, type Leaders, pilesUp } from './orders';
 import { needsOven, ovensIn, placeForOven } from './ovens';
@@ -14,7 +15,7 @@ import { type CellChange, costOf, isDoomed } from './sites';
 import { doorCells } from './stock';
 import { inputBindsOf, MAX_STORES, outBindsOf, ownsInputSlots, setInputBindsInMap, setOutBindsInMap } from './stores';
 import { MAX_STOREYS, storeysOf } from './storeys';
-import { blockOf, isLot, isStreet, LOT, lotOf, LOTS, lotsIn } from './streets';
+import { BLOCK_CELLS, blockOf, isLot, isStreet, LOT, lotOf, LOTS, lotsIn } from './streets';
 import { offersOf, restall } from './stall';
 import type { Offer } from './trade';
 import { type Surveys, surveyed, WATER } from './underground';
@@ -27,12 +28,20 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 //
 //   1. food: something to bake (a pier where there is water, or else a farm
 //      and a mill) and a bakery, more of them when those there are too few;
-//   2. a roof for everyone who has none (plots, or one more storey where
-//      there is no land), and a warehouse with room in it;
-//   3. what all that is built of: trees and boulders marked to gather, a
+//   2. something for the ovens to burn: woods planted in step with the
+//      people, before the wild trees and their saplings run out;
+//   3. a roof for everyone who has none (a few plots, then up to three
+//      storeys on each before more land is taken), and a warehouse with room
+//      in it;
+//   4. what all that is built of: trees and boulders marked to gather, a
 //      sawmill with its work zone;
-//   4. once everyone is fed and housed, other kinds of food, room for more
-//      children, more workplaces for those without work, and roads.
+//   5. other kinds of food (animals early on: every kind makes everyone
+//      happier), and once everyone is fed and housed room for more children,
+//      more workplaces for those without work, and roads.
+//
+// Land is what a grown city runs out of, so none of it is spent twice: no
+// more warehouses go up while half the room in them is empty, and no more
+// ovens or millstones while food for the day is there.
 //
 // Only a little is under way at a time, so that what comes first is not kept
 // waiting for logs and hands by the rest. They only mark things, as the
@@ -46,7 +55,8 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 // They build to a plan (see streets.ts): straight streets round the town hall
 // and blocks of four lots between them. A block is for one thing: homes, or
 // working buildings with a warehouse and a yard to put things down in, or a
-// farm, or its beds. So people live side by side near the town hall, what one
+// farm, or its beds. Blocks of homes go up by one another and so do those of
+// work, and woods are planted on the edge of town. So people live side by side near the town hall, what one
 // makes lies next to whoever needs it, and all the streets stay open. Only
 // where no lot is left does something go up off the plan.
 //
@@ -107,6 +117,9 @@ export interface City {
   water: (i: number) => boolean;
   trees: (g: number) => number;
   rocks: (g: number) => number;
+  /** Saplings still to take from the wild trees on a cell, and how many trees its foresters planted stand or grow. */
+  saplings: (g: number) => number;
+  planted: number;
   /** The wild plants to gather on a cell now: SEED or POTATO, or 0. */
   wild: (g: number) => number;
   marks: GatherGrid | null;
@@ -140,7 +153,7 @@ export interface City {
 }
 
 /** How full a warehouse a workplace is tied to may be, and how full it is when the steward unties it. */
-const TIE_BELOW = 0.5;
+const TIE_BELOW = 0.65;
 const UNTIE_FROM = 0.85;
 /** The working buildings that are tied to warehouses, in the order they get them: what feeds the city first. */
 const CHAIN = ['farm', 'mill', 'bakery', 'port', 'sawmill', 'mine', 'smithy'] as const;
@@ -165,6 +178,8 @@ const BLOCK_STORES = 2;
 /** How many cells nearer a place counts for each thing in favour of it: a block already begun, a warehouse in it. */
 const BEGUN = 4;
 const BY_STORE = 3;
+/** How much each cell to the nearest block of its own sort counts for a new one: a city has one quarter of homes and one of workplaces. */
+const TO_KIN = 0.8;
 /** How far round a farm the ground is kept for its beds while there is other land, and how many cells farther off that ground counts. */
 const FARMLAND = 6;
 const ON_FARMLAND = 10;
@@ -179,10 +194,28 @@ const PATCHES = [[SIZE, SIZE], [SIZE, 1], [1, SIZE], [1, 1]] as const;
 const OFF_STREET = 5;
 /** How full warehouses are when they get more ground. */
 const FULL_STORE = 0.75;
+/** How full all warehouses together are to be for one more to go up for a chain, once there are so many cells of them. */
+const HALF_EMPTY = 0.5;
+const SHELVES_LEAST = 24;
 /** How far round a sawmill its zone goes, and the fewest trees it is built for; and where there are nowhere so many, the fewest cells to plant trees on. */
 const SAW_REACH = 4;
 const SAW_TREES = 12;
 const SAW_ROOM = 24;
+/** So many trees are enough for the zone of one. */
+const SAW_PLENTY = 60;
+/** How far from the town hall woods are planted (cells). */
+const EDGE = 10;
+/** With fewer stones than this about, houses are built of logs alone and the stones kept for ovens and millstones. */
+const FEW_STONES = 12;
+/** How many trees are to be planted for each person (an oven burns a log for every seven meals, homes take one a person, and a tree takes three hours to grow), where no coal is dug; and the fewest, for a city just founded. */
+const WOOD_EACH = 0.25;
+const WOOD_LEAST = 24;
+/** So many more, for those to come: a city grows faster than trees. Every twenty wild trees still standing make up for one. */
+const WOOD_AHEAD = 40;
+/** How many trees a grown city needs: until there are saplings for so many, planted or kept, no wild tree is felled that still has any (with none left nothing can ever be planted). */
+const WOOD_GROWN = 150;
+/** Trees standing for each person, planted ones or (a fifth as good, since they are felled once) wild, from which on the ovens will burn for more people too. */
+const BURNS_FOR = 0.2;
 /** Logs and stones the steward has gathered besides what is waited for, while nobody else brings any. */
 const SPARE_LOGS = 6;
 const SPARE_STONES = 4;
@@ -193,6 +226,8 @@ const ROAD_MOST = 18;
 /** Days of food from which on everyone counts as fed, and from which on there is plenty. */
 const FED = 0.8;
 const PLENTY = 1.5;
+/** From how many people homes have room for on they go up before more land is taken. */
+const LOW_TOWN = 24;
 /** Homes with room for so few are put up as soon as there is plenty to eat. */
 const FIRST_HOMES = 12;
 /**
@@ -203,15 +238,17 @@ const FIRST_HOMES = 12;
  */
 const TO_FEED = 2.2;
 /** The same, from which on there may be more homes: not every bed is sown full at any time. */
-const SOWN_FOR = 1.85;
+const SOWN_FOR = 2;
+/** The part of the meat a herd gives now that new homes count on: once bread runs short more of it is killed than is born. */
+const MEAT_LASTS = 1 / 3;
 /** How many more than live in a city now its beds and ovens are to feed. */
 export const comingTo = (people: number, room: number): number => Math.max(0, Math.ceil(room * TO_FEED) - people);
 /** How many people a city has before it digs a mine, and the most surveys the steward has done to find coal. */
 const MINE_FROM = 40;
-/** From how many people on more workplaces go up for those without work, how many of all of them (as a share) that takes, from how many on (with those still to grow up) no more homes go up, and the most buildings of a kind there are to be for that. */
+/** From how many people on more workplaces go up for those without work, how many of all of them (as a share) that takes, from how many on (with those still to grow up) no more homes go up (one without a home is less happy, one without work is not), and the most buildings of a kind there are to be for that. */
 const JOBS_FROM = 24;
 const JOBLESS = 0.15;
-const JOBLESS_MOST = 0.25;
+const JOBLESS_MOST = 0.5;
 const MOST_ALIKE = 4;
 const MOST_SURVEYS = 4;
 /** How many people a city has before it trades with others. */
@@ -226,6 +263,8 @@ const BY_IRON = 2;
 /** Cells of a pasture across and down, and the animals kept on it. */
 const PEN = [3, 2] as const;
 const HERD_KEPT = 4;
+/** From how many people on animals are kept. */
+const HERD_FROM = 8;
 /** Wild potatoes marked while there is less than a day's food. */
 const WILD_MARKS = 8;
 
@@ -256,8 +295,9 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     else if (kind === ANY_STONE || isStone(kind)) stones += n;
   }
 
-  const noStones = !have(ANY_STONE) && !found(c, (g) => c.rocks(g) > 0);
-  const noTrees = !have(WOOD) && !found(c, (g) => c.trees(g) > 0);
+  const wild = wildOf(c);
+  const noStones = have(ANY_STONE) + wild.rocks < FEW_STONES;
+  const noTrees = !have(WOOD) && !c.planted && !wild.trees;
   /** What a building is to be of where the land has no stones, or no trees: all of the other. */
   const material = (): number => (noStones && !noTrees ? materialOfItem(plenty(WOODS, e.have, LOG)) : noTrees && !noStones ? materialOfItem(plenty([4, 12], e.have, STONE)) : 0);
 
@@ -297,6 +337,15 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   if (source && !bakeries.length) build('bakery');
   if (farms.length && !all('mill').length) build('mill');
   const kitchen = built('bakery').length > 0 && (built('port').length > 0 || (built('farm').length > 0 && built('mill').length > 0));
+  // Something for the ovens to burn: one more wood planted in time, where those there will not keep them going.
+  const saws = all('sawmill');
+  const coal = have(COAL) >= e.people / 4;
+  /** Trees the city is to have planted, and whether wild ones are so few that their saplings are taken before they are felled. */
+  const forest = Math.max(WOOD_LEAST, Math.ceil(WOOD_AHEAD + (coal ? 0 : Math.max(e.people, c.room * SOWN_FOR) * WOOD_EACH) - wild.trees / 20));
+  const toPlant = Math.max(0, forest - c.planted - have(SAPLING));
+  const scarce = c.planted + have(SAPLING) + wild.saplings < WOOD_GROWN;
+  const burns = coal || c.planted + wild.trees / 5 >= BURNS_FOR * Math.max(e.people, c.room * SOWN_FOR);
+  if (kitchen && saws.length && saws.every((b) => !b.planned && markedZone(b, e.ties).length > 0) && (have(SAPLING) || !noTrees) && saws.reduce((n, b) => n + markedZone(b, e.ties).length, 0) < forest) build('sawmill', true);
   // More of it, where those there have no room for more ovens or beds.
   const lacks = foodLacks(larderOf(e));
   if (kitchen && !works) {
@@ -308,29 +357,45 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
 
   // A roof for everyone.
   const homeless = c.people - c.room;
-  const homes = (n: number, loose = !c.can.storeys): boolean => {
+  const homes = (n: number): boolean => {
+    /** One more storey on homes, where there is none being put up yet: how many, with those going up already. */
+    const higher = (any = false): number => {
+      if (!c.can.storeys) return 0;
+      // (Those the steward is to move are left low, as long as there is land to move them to.)
+      // (Nor those of a material there is none of: a storey takes the same.)
+      const lacked = (b: Building) => {
+        const item = MATERIAL_ITEMS[c.looks?.[b.anchor] ?? 0];
+        return !!item && !have(item);
+      };
+      const up = all('home').map((b) => ({ b, s: storeysOf(c.storeys, b.anchor) })).filter(({ b }) => (any || isLot(b.cells) || !c.owns(HOME, b.anchor)) && !lacked(b));
+      const going = up.filter(({ s }) => s.wanted > s.built).length;
+      const low = up.filter(({ b, s }) => !b.planned && s.wanted === s.built && s.wanted < MAX_STOREYS).sort((x, y) => x.s.wanted - y.s.wanted || homeRoom(y.b) - homeRoom(x.b) || x.b.anchor - y.b.anchor).slice(0, Math.max(0, n - going));
+      for (const { b } of low) out.push({ kind: 'city', what: 'storey', edits: [], storey: b.anchor });
+      return going + low.length;
+    };
+    // Once there are a few homes, up before out: a lot with three storeys leaves land for two more, for beds and woods, and nobody has far to go.
+    if (c.room >= LOW_TOWN && higher()) return true;
     let some = false;
-    for (let k = 0; k < n; k++) {
-      const at = ground.lot('home') ?? (loose ? ground.lot('home', true) ?? ground.loose('home') : null);
-      if (!at) break;
-      const cells = footprint(at.anchor, SIZE, SIZE)!;
-      const look = material();
-      const looks = cells.filter((i) => look !== (c.looks?.[i] ?? 0));
-      place({ kind: 'city', what: 'home', edits: cells.map((index) => ({ index, from: 0, to: RESIDENTIAL })), ...(looks.length ? { look: looks.map((i) => [i, look]) } : {}) });
-      some = true;
+    for (const loose of [false, true]) {
+      for (let k = 0; k < n; k++) {
+        const at = ground.lot('home', loose) ?? (loose ? ground.loose('home') : null);
+        if (!at) break;
+        const cells = footprint(at.anchor, SIZE, SIZE)!;
+        const look = material();
+        const looks = cells.filter((i) => look !== (c.looks?.[i] ?? 0));
+        place({ kind: 'city', what: 'home', edits: cells.map((index) => ({ index, from: 0, to: RESIDENTIAL })), ...(looks.length ? { look: looks.map((i) => [i, look]) } : {}) });
+        some = true;
+      }
+      // No lots left: up, and only then on what land there is.
+      if (some || higher(true)) return true;
     }
-    if (some || !c.can.storeys) return some;
-    // No lots left: up, and only then on what land there is.
-    const up = all('home').map((b) => ({ b, s: storeysOf(c.storeys, b.anchor) }));
-    if (up.some(({ s }) => s.wanted > s.built)) return true;
-    const [low] = up.filter(({ s }) => s.wanted < MAX_STOREYS).sort((x, y) => x.s.wanted - y.s.wanted || homeRoom(y.b) - homeRoom(x.b) || x.b.anchor - y.b.anchor);
-    if (low) out.push({ kind: 'city', what: 'storey', edits: [], storey: low.b.anchor });
-    return !!low || (!loose && homes(n, true));
+    return false;
   };
   // Children come with homes, so no more of those than the beds and ovens there are will feed.
-  const later = foodLacks({ ...larderOf(e), people: Math.max(e.people, c.room * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
+  const larder = larderOf(e);
+  const later = foodLacks({ ...larder, meat: larder.meat * MEAT_LASTS, people: Math.max(e.people, c.room * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
   // Nor more than find work.
-  const feeds = c.fed >= FED && c.jobless + c.children <= Math.max(FULL_CREW, c.people * JOBLESS_MOST) && ((!later.beds && !later.ovens) || (c.fed >= PLENTY && c.room < FIRST_HOMES));
+  const feeds = c.fed >= FED && burns && c.jobless + c.children <= Math.max(FULL_CREW, c.people * JOBLESS_MOST) && ((!later.beds && !later.ovens) || (c.fed >= PLENTY && c.room < FIRST_HOMES));
   if (homeless > 0 && (feeds || (!c.room && c.fed >= FED))) homes(Math.min(MOST_HOMES, Math.ceil(homeless / (SIZE * SIZE))));
 
   // Somewhere to keep things.
@@ -371,7 +436,6 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   if (!shelves || kept > shelves * STORE_STACK * FULL_STORE) store();
 
   // Logs: a sawmill, once there is something to eat; and one with no work zone gets it.
-  const saws = all('sawmill');
   // (Where no wood is near, its foresters plant one, or the ovens go cold and everyone starves once the last tree is felled.)
   if (kitchen && !saws.length && !build('sawmill') && (have(SAPLING) || !noTrees)) build('sawmill', true);
   for (const b of saws) {
@@ -380,9 +444,11 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     if (cells.length) out.push({ kind: 'city', what: 'zone', edits: [], ties: cells.map((i) => [i, b.anchor]) });
   }
 
+  // Animals for meat early on: everyone is happier for each kind of food there is, and a herd takes its time to grow.
+  const herded = kitchen && c.fed >= FED && !c.hungry && c.people >= HERD_FROM && pasture();
   // Everyone fed and housed: more kinds of food, more people, roads. One thing at a time.
   if (kitchen && !works && homeless <= 0 && c.fed >= FED) {
-    const other = (!piers.length && c.can.port && build('port')) || (!farms.length && build('farm')) || pasture();
+    const other = (!piers.length && c.can.port && build('port')) || (!farms.length && build('farm')) || herded;
     if (!other && (c.people < c.room || !feeds || !homes(1))) road();
   }
 
@@ -487,7 +553,7 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
       }
     }
     // Homes: the plot for the new one is marked at once. Where that is to be on the old one's own ground, only as long as food lets it go up again.
-    const less = foodLacks({ ...larderOf(e), people: Math.max(e.people, (c.room - SIZE * SIZE) * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
+    const less = foodLacks({ ...larder, meat: larder.meat * MEAT_LASTS, people: Math.max(e.people, (c.room - SIZE * SIZE) * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
     for (const b of built('home')) {
       if (!askew(b, HOME) || storeysOf(c.storeys, b.anchor).wanted !== 1) continue;
       const cells = fits('home', b.cells);
@@ -615,6 +681,9 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
 
   /** One more warehouse for the chain of a building, close to it; not among homes while the city has other land. Where there is no land for a whole one, whatever cells there are, those of its warehouses made bigger first. */
   function more(b: Building, ids: readonly number[]): boolean {
+    // With half of all the room there is empty no more land goes to warehouses: what is made there may lie in any other meanwhile.
+    const cells = [...shelf.values()].reduce((n, it) => n + it.cells.length, 0);
+    if (cells >= SHELVES_LEAST && c.stored < cells * STORE_STACK * HALF_EMPTY) return false;
     const at = ground.beyond(b);
     if (!at) return false;
     if (at !== 'none') return shelve(footprint(at.anchor, SIZE, SIZE)!, 0);
@@ -685,8 +754,17 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   const saw = built('sawmill').some((b) => markedZone(b, e.ties).some((i) => c.trees(i) > 0));
   // The first oven, the first millstones and the first smelter take stones too.
   const hearths = ['bakery', 'mill', ...(built('smithy').length ? ['smithy'] : [])].filter((kind) => !all(kind).some((b) => ovensIn(b, e.ovens).length)).length;
-  mark(logs + c.fuel + (saw ? 0 : SPARE_LOGS) - have(WOOD), LOG, (g) => c.trees(g));
-  mark(stones + SPARE_STONES + 2 * hearths - have(ANY_STONE), STONE, (g) => (c.trees(g) > 0 ? 0 : c.rocks(g)));
+  // (Few trees about: each gives its saplings first, and is felled bare; one that still has some goes only when there is no other.)
+  const logsShort = logs + c.fuel + (saw ? 0 : SPARE_LOGS) - have(WOOD);
+  if (scarce) {
+    const bare = (g: number) => (c.saplings(g) > 0 ? 0 : c.trees(g));
+    mark(Math.max(toPlant, THIRDS * (logsShort - wild.bare)), SAPLINGS_MARK, c.saplings);
+    mark(logsShort, LOG, bare);
+  } else mark(logsShort, LOG, c.trees);
+  const stonesShort = stones + SPARE_STONES + 2 * hearths - have(ANY_STONE);
+  mark(stonesShort, STONE, (g) => (c.trees(g) > 0 ? 0 : c.rocks(g)));
+  // Boulders in a wood lie under trees: those are felled first.
+  if (stonesShort > wild.open) mark(stonesShort, LOG, (g) => (c.trees(g) > 0 ? c.rocks(g) : 0));
   // Potatoes growing wild (marked as all that grows wild is, see gather.ts) are baked as they are; seed is fetched from afar where beds wait for it.
   if (c.fed < 1 && bakeries.length) mark(Math.ceil(e.people * larderOf(e).meals) - have(POTATO), SEED, (g) => (c.wild(g) === POTATO ? 1 : 0), WILD_MARKS);
   // Every plant gives one seed back, so beds sown with few stay so until somebody brings more.
@@ -707,14 +785,33 @@ function sown(e: Estate): number[] {
   return out;
 }
 
-/** Whether any cell of the hall's reach people get to is one `ok` takes. */
-function found(c: City, ok: (g: number) => boolean): boolean {
-  for (let g = 0; g < REACH_CELLS; g++) if (c.reach(g) && ok(g)) return true;
-  return false;
+/** What the hall's reach has of its own where people get to: trees (those with no saplings left apart), saplings and boulders (those not under trees apart). */
+function wildOf(c: City): { trees: number; bare: number; saplings: number; rocks: number; open: number } {
+  const out = { trees: 0, bare: 0, saplings: 0, rocks: 0, open: 0 };
+  for (let g = 0; g < REACH_CELLS; g++) {
+    if (!c.reach(g)) continue;
+    const trees = Math.max(0, c.trees(g));
+    const rocks = Math.max(0, c.rocks(g));
+    const saplings = trees ? c.saplings(g) : 0;
+    out.trees += trees;
+    out.saplings += saplings;
+    out.rocks += rocks;
+    if (!saplings) out.bare += trees;
+    if (!trees) out.open += rocks;
+  }
+  return out;
 }
 
 /** Of `kinds` the one there is most of (`other`: none of any). */
 const plenty = (kinds: readonly number[], have: readonly number[], other: number): number => kinds.reduce((best, kind) => ((have[kind] ?? 0) > (have[best] ?? 0) ? kind : best), other);
+
+/** The middle of a block, in cells from the town hall. */
+function middleOf(block: number): readonly [number, number] {
+  const cells = BLOCK_CELLS.get(block)!;
+  const [ax, ay] = cellAt(cells[0]);
+  const [bx, by] = cellAt(cells[cells.length - 1]);
+  return [(ax + bx) / 2, (ay + by) / 2];
+}
 
 /** What a block of the plan is used for so far. */
 interface Block {
@@ -817,6 +914,18 @@ class Ground {
       const off = grid[i] !== 0 || !inside(i) || Math.max(Math.abs(dc), Math.abs(dr)) <= HALF + SQUARE || e.ties?.has(i) || this.doors.has(i);
       this.open[i] = !off && this.clear[i] >= 0 ? 1 : 0;
     }
+  }
+
+  /** How far (cells) a block is from the nearest one used for the same (homes, or work and warehouses); 0 while there is none. */
+  private apart(block: number, homes: boolean): number {
+    let least = Infinity;
+    const [x, y] = middleOf(block);
+    for (const [other, b] of this.blocks) {
+      if (homes ? !b.homes : !b.works && !b.stores) continue;
+      const [ox, oy] = middleOf(other);
+      least = Math.min(least, Math.hypot(x - ox, y - oy));
+    }
+    return least === Infinity ? 0 : least;
   }
 
   private far(anchor: number): number {
@@ -933,6 +1042,8 @@ class Ground {
         if ((kind !== 'home' || b.works || b.farms) && taken >= lotsIn(block).length - 1) continue;
         if (!shared && kind !== 'home' && (b.works + b.stores >= lotsIn(block).length - 1 || (kind === 'store' ? b.stores >= BLOCK_STORES : b.works >= BLOCK_WORKS))) continue;
         if (!alone) score -= BEGUN;
+        // Quarters: homes by homes, workplaces by workplaces.
+        else score += TO_KIN * this.apart(block, kind === 'home');
         if (kind === 'store') score += b.stores ? BY_STORE : b.works ? -BY_STORE : 0;
         else if (kind !== 'home' && b.stores) score -= BY_STORE;
         const farm = this.toFarm(anchor);
@@ -943,6 +1054,8 @@ class Ground {
           const wood = this.wood(anchor, cells);
           if (wood === null) continue;
           score -= wood;
+          // A wood still to be planted goes on the edge of town: it takes a lot of land, and trees do not mind being far off.
+          if (this.planted) score += Math.abs(far - EDGE) - far;
         }
         if (kind === 'mine') {
           const ore = this.ore(cells);
@@ -1077,7 +1190,16 @@ class Ground {
 
   /** The work zone of a sawmill on `cells`: the open land round it with trees on it, or room to plant some. */
   sawZone(anchor: number, cells: readonly number[]): number[] {
-    return this.round(cells, SAW_REACH).filter((i) => i !== anchor && this.open[i] && !isStreet(i) && (this.c.trees(i) > 0 || !this.near[i]));
+    const near = this.round(cells, SAW_REACH).filter((i) => i !== anchor && this.open[i] && !isStreet(i) && (this.c.trees(i) > 0 || !this.near[i]));
+    const middle = cellAt(anchor);
+    const off = (i: number) => Math.max(Math.abs(cellAt(i)[0] - middle[0] - 0.5), Math.abs(cellAt(i)[1] - middle[1] - 0.5));
+    // In a thick wood a part of that will do, the nearest: the rest of the land is left for homes and beds.
+    let trees = 0;
+    return near.sort((a, b) => off(a) - off(b) || a - b).filter((i, k) => {
+      const more = k < SAW_ROOM || trees < SAW_PLENTY;
+      if (more) trees += this.c.trees(i);
+      return more;
+    });
   }
 
   /** Cells for a pasture of a size right beside a farm; null where there is no room. */
