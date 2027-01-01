@@ -1389,11 +1389,13 @@ export class Game {
       this.itemsTimer = window.setTimeout(() => this.flushItems(), 3000);
       return;
     }
-    // A country another page runs by now is no longer this one's to store: refused, it would take the rest of the write with it.
+    // A country this page runs no more is not its to store: the rules would refuse it, and the rest of the write with it. Whoever runs it next goes on from what was shown last.
     for (const out of [this.itemsOut, this.cropsOut, this.groveOut, this.herdsOut, this.madeOut]) {
       for (const key of out.keys()) {
         const hall = this.halls.get(key);
-        if (hall && !this.runs(hall)) out.delete(key);
+        const held = this.hosts.get(key);
+        // To the very end of its turn it may (leads stops a little before).
+        if (hall && !this.runs(hall) && !(this.ours(held) && held!.until > this.now())) out.delete(key);
       }
     }
     const changes: Record<string, unknown> = {};
