@@ -232,7 +232,7 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
     sow -= cells.length;
   }
   // (In a city its steward builds there are to be beds for all its homes will hold, whatever lies in store now: no more homes go up before, see mayor.ts.)
-  const ahead = l.planned && eaters ? foodLacks({ ...larderOf(e), people: eaters, ready: 0, raw: 0 }).beds : 0;
+  const ahead = l.planned && eaters ? foodLacks({ ...larderOf(e), people: eaters, ready: 0, raw: 0 }, AHEAD).beds : 0;
   let left = Math.min(Math.max(ahead, bedsShort(false)), MOST_BEDS - untilled);
   // To farms that keep no animals first, then to those with fewest beds.
   for (const b of [...farms].sort((x, y) => Number(e.pens(x).length > 0) - Number(e.pens(y).length > 0) || fields.get(x.anchor)!.length - fields.get(y.anchor)!.length || x.anchor - y.anchor)) {

@@ -288,7 +288,8 @@ export function marketOf(m: MarketInput): Market {
   for (const [dish, from] of DISHES) {
     const making = bake.get(dish) ?? 0;
     // Some of every kind it can be made of, however much there is of others: people are happier for each (see mood.ts).
-    const some = makers(dish).length ? Math.min(Math.ceil(daily * VARIETY), have(dish) + raw(from)) : 0;
+    // (No animals are killed for that alone: the herd is to grow first.)
+    const some = makers(dish).length ? Math.min(Math.ceil(daily * VARIETY), from !== MEAT && grows(from) ? Infinity : have(dish) + raw(from)) : 0;
     const all = Math.max(some, short > 0 ? making + have(dish) : ready ? (have(dish) * wanted) / ready : 0);
     const eat = wanted ? Math.round((all * eaten) / wanted) : 0;
     // With enough of all food nothing is asked of any one dish but for trade.

@@ -215,7 +215,7 @@ const WOOD_AHEAD = 40;
 /** How many trees a grown city needs: until there are saplings for so many, planted or kept, no wild tree is felled that still has any (with none left nothing can ever be planted). */
 const WOOD_GROWN = 150;
 /** Trees standing for each person, planted ones or (a fifth as good, since they are felled once) wild, from which on the ovens will burn for more people too. */
-const BURNS_FOR = 0.15;
+const BURNS_FOR = 0.2;
 /** Logs and stones the steward has gathered besides what is waited for, while nobody else brings any. */
 const SPARE_LOGS = 6;
 const SPARE_STONES = 4;
@@ -238,7 +238,9 @@ const FIRST_HOMES = 12;
  */
 const TO_FEED = 2.2;
 /** The same, from which on there may be more homes: not every bed is sown full at any time. */
-const SOWN_FOR = 1.85;
+const SOWN_FOR = 2;
+/** The part of the meat a herd gives now that new homes count on: once bread runs short more of it is killed than is born. */
+const MEAT_LASTS = 1 / 3;
 /** How many more than live in a city now its beds and ovens are to feed. */
 export const comingTo = (people: number, room: number): number => Math.max(0, Math.ceil(room * TO_FEED) - people);
 /** How many people a city has before it digs a mine, and the most surveys the steward has done to find coal. */
@@ -339,10 +341,10 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   const saws = all('sawmill');
   const coal = have(COAL) >= e.people / 4;
   /** Trees the city is to have planted, and whether wild ones are so few that their saplings are taken before they are felled. */
-  const forest = Math.max(WOOD_LEAST, Math.ceil(WOOD_AHEAD + (coal ? 0 : Math.max(e.people, c.room) * WOOD_EACH) - wild.trees / 20));
+  const forest = Math.max(WOOD_LEAST, Math.ceil(WOOD_AHEAD + (coal ? 0 : Math.max(e.people, c.room * SOWN_FOR) * WOOD_EACH) - wild.trees / 20));
   const toPlant = Math.max(0, forest - c.planted - have(SAPLING));
   const scarce = c.planted + have(SAPLING) + wild.saplings < WOOD_GROWN;
-  const burns = coal || c.planted + wild.trees / 5 >= BURNS_FOR * Math.max(e.people, c.room);
+  const burns = coal || c.planted + wild.trees / 5 >= BURNS_FOR * Math.max(e.people, c.room * SOWN_FOR);
   if (kitchen && saws.length && saws.every((b) => !b.planned && markedZone(b, e.ties).length > 0) && (have(SAPLING) || !noTrees) && saws.reduce((n, b) => n + markedZone(b, e.ties).length, 0) < forest) build('sawmill', true);
   // More of it, where those there have no room for more ovens or beds.
   const lacks = foodLacks(larderOf(e));
@@ -390,7 +392,8 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     return false;
   };
   // Children come with homes, so no more of those than the beds and ovens there are will feed.
-  const later = foodLacks({ ...larderOf(e), people: Math.max(e.people, c.room * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
+  const larder = larderOf(e);
+  const later = foodLacks({ ...larder, meat: larder.meat * MEAT_LASTS, people: Math.max(e.people, c.room * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
   // Nor more than find work.
   const feeds = c.fed >= FED && burns && c.jobless + c.children <= Math.max(FULL_CREW, c.people * JOBLESS_MOST) && ((!later.beds && !later.ovens) || (c.fed >= PLENTY && c.room < FIRST_HOMES));
   if (homeless > 0 && (feeds || (!c.room && c.fed >= FED))) homes(Math.min(MOST_HOMES, Math.ceil(homeless / (SIZE * SIZE))));
@@ -550,7 +553,7 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
       }
     }
     // Homes: the plot for the new one is marked at once. Where that is to be on the old one's own ground, only as long as food lets it go up again.
-    const less = foodLacks({ ...larderOf(e), people: Math.max(e.people, (c.room - SIZE * SIZE) * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
+    const less = foodLacks({ ...larder, meat: larder.meat * MEAT_LASTS, people: Math.max(e.people, (c.room - SIZE * SIZE) * SOWN_FOR), beds: sown(e), ready: 0, raw: 0 });
     for (const b of built('home')) {
       if (!askew(b, HOME) || storeysOf(c.storeys, b.anchor).wanted !== 1) continue;
       const cells = fits('home', b.cells);
