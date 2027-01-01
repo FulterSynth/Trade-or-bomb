@@ -65,7 +65,9 @@ function founding(user, col, row, over = {}) {
 
 // Load the rules and start from an empty database.
 const rules = readFileSync(new URL('../database.rules.json', import.meta.url), 'utf8');
-await fetch(`${DB}/.settings/rules.json?${NS}`, { method: 'PUT', headers: { Authorization: 'Bearer owner' }, body: rules });
+const publish = (text) => fetch(`${DB}/.settings/rules.json?${NS}`, { method: 'PUT', headers: { Authorization: 'Bearer owner' }, body: text });
+// Nothing has to be paid for yet (see purse-rules.ts): the purses are checked at the end, by the rules as they are.
+await publish(rules.replace(/now < \d{13}/g, 'now < 9999999999999'));
 await fetch(`${DB}/.json?${NS}`, { method: 'DELETE', headers: { Authorization: 'Bearer owner' } });
 
 const stamp = Date.now();
@@ -720,6 +722,29 @@ const atE = (await read(e, 'halls/250_25/at')).body;
 check('C cannot mark E’s country fallen at another moment', (await write(c, fellOf('250_25', atE + 1))).status !== 200);
 check('C marks E’s country fallen at once, at its founding', (await write(c, fellOf('250_25', atE, 'Країна'))).status === 200);
 check('Nobody marks another player’s country fallen at its founding', (await write(c, fellOf('55_25', atNew))).status !== 200);
+
+// Purses: a city gets no richer and bigger at once than it can (src/purse.ts).
+await publish(rules.replace(/now < \d{13}/g, 'now < 1'));
+const g = await signUp(`g${stamp}@test.dev`);
+check('G founds a country', (await write(g, founding(g, 12000, 900))).status === 200);
+const ofG = `${g.uid}/${Math.floor(12000 / CHUNK)}_${Math.floor(900 / CHUNK)}`;
+const lying = (...cells) => cells.join('') + '0'.repeat(ZONE_CELLS - cells.length);
+const pays = (kind, w, node, text, t = { '.sv': 'timestamp' }) => write(g, { ...(node ? { [`${node}/${ofG}`]: text } : {}), [`most/${ofG}/${kind}`]: { w, t } });
+check('Things are not stored unpaid', (await write(g, { [`items/${ofG}`]: lying('a') })).status !== 200);
+check('A warehouse is not filled at once', (await pays('i', 0, 'items', lying(...Array(67).fill('9e')))).status !== 200);
+check('Nor by paying at another time', (await pays('i', 0, 'items', lying('a'), Date.now() - 1000)).status !== 200);
+// 3 for the small pile, 9 for the big one, 2 and 9 and 7 for the later kinds.
+check('What is left in the purse is no more than there was less what was stored', (await pays('i', 371, 'items', lying('a-L', '2a', '9e-7b'))).status !== 200 && (await pays('i', 370, 'items', lying('a-L', '2a', '9e-7b'))).status === 200);
+check('One pile instead of another costs nothing', (await pays('i', 370, 'items', lying('b-L', '2e', '9a-7b'))).status === 200);
+check('The purse is not filled by itself, nor taken away', (await pays('i', 400)).status !== 200 && (await write(g, { [`most/${ofG}`]: null })).status !== 200);
+check('The rest of the purse can be spent', (await pays('i', 0, 'items', lying('b-L', '2e', '9a-7b', ...Array(41).fill('9e')))).status === 200);
+check('An empty one buys nothing, however often', (await pays('i', 0, 'items', lying(...Array(48).fill('9e')))).status !== 200 && (await pays('i', 0, 'items', lying(...Array(46).fill('9e')))).status !== 200);
+check('What is used up comes back to the purse', (await pays('i', 350, 'items', lying('9e'))).status === 200);
+const folkText = (n) => '0' + '.1'.repeat(n);
+check('Founders come', (await pays('f', 16, 'folk', folkText(4))).status === 200);
+check('A hundred people do not', (await pays('f', 0, 'folk', folkText(104))).status !== 200 && (await write(g, { [`folk/${ofG}`]: folkText(5) })).status !== 200);
+check('A child is born', (await pays('f', 15, 'folk', folkText(5))).status === 200);
+check('B cannot pay for G', (await write(b, { [`most/${ofG}/i`]: { w: 0, t: { '.sv': 'timestamp' } } })).status !== 200);
 
 console.log(failures ? `\n${failures} rule checks failed` : '\nAll rule checks passed');
 process.exit(failures ? 1 : 0);

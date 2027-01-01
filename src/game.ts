@@ -49,6 +49,7 @@ import {
   storeIds as storeIdsOn,
 } from './stores';
 import { ANNEXED, type Capture, FREED, readCapture, SATELLITE } from './capture';
+import { FOLK_BRIM, FOLK_HOUR, headsIn, paid, type Purse, THINGS_BRIM, THINGS_HOUR, weightOf } from './purse';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
 import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, looseTies, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
@@ -206,6 +207,11 @@ export class Game {
   /** Things lying on the ground of each hall's square, by `<owner uid>/<hall key>`, and when its owner's browser last stored its work. */
   readonly items = new Map<string, Items>();
   private itemTexts = new Map<string, string>();
+  /** What each city's purses hold (see purse.ts), by player and hall key, and whether the server keeps them. */
+  private readonly purses = new Map<string, { i?: Purse; f?: Purse }>();
+  private pursesReady = false;
+  /** How many times in a row the things could not be stored. */
+  private refused = 0;
   readonly clocks = new Map<string, number>();
   /** The rules let players keep things and the time worked up to (false until published). */
   itemsReady = false;
@@ -663,7 +669,9 @@ export class Game {
   saveFolk(hall: Hall, text: string): void {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.folkReady) return;
-    set(ref(db, `folk/${hall.home}/${hall.key}`), text).catch((error) => console.error(error));
+    const changes: Record<string, unknown> = { [`folk/${hall.home}/${hall.key}`]: text };
+    this.pay(changes);
+    update(ref(db), changes).catch((error) => console.error(error));
   }
 
   /** Workers wanted at each working building of a hall, by anchor (empty when none were set). */
@@ -1053,6 +1061,7 @@ export class Game {
       const next = offers.map((o) => (o.id === d.offer ? { ...o, left: Math.max(0, Math.min(DEALS_MOST, o.left + step.left)) } : o));
       changes[`trade/${hall.home}/${hall.key}/${storeKey(d.store)}`] = encodeOffers(next);
     }
+    this.pay(changes);
     await update(ref(db), changes);
   }
 
@@ -1154,7 +1163,9 @@ export class Game {
   private itemsWith(hall: Hall, items: Items | null): Record<string, unknown> {
     if (!items) return {};
     this.itemsOut.delete(hall.key);
-    return { [`items/${hall.home}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null };
+    const changes: Record<string, unknown> = { [`items/${hall.home}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null };
+    this.pay(changes);
+    return changes;
   }
 
   /** An army that is not there yet turns back. */
@@ -1280,7 +1291,7 @@ export class Game {
     this.itemsOut.delete(hall.key);
     const id = push(ref(db, `loot/${thief}`)).key;
     return update(ref(db), {
-      [`items/${hall.home}/${hall.key}`]: items.some((v) => v !== 0) ? encodeItems(items) : null,
+      ...this.itemsWith(hall, items),
       [`loot/${thief}/${id}`]: { k: kind, f: hall.key },
       [`raids/${hall.key}/${thief}/t`]: serverTimestamp(),
       ...this.logged(hall, hall.uid, thief, thief, STOLEN, kind),
@@ -1315,12 +1326,52 @@ export class Game {
     return set(ref(db, `loot/${thief}/${id}`), null);
   }
 
+  /**
+   * Pays for the things and people these changes store, from the purse of
+   * each city they are of (see purse.ts), in the same write. Gives the paths
+   * there is not enough for yet: no honest city gets there, but if one does,
+   * they wait.
+   */
+  private pay(changes: Record<string, unknown>): string[] {
+    const short: string[] = [];
+    if (!this.pursesReady) return short;
+    const now = this.now();
+    for (const [path, text] of Object.entries(changes)) {
+      const [node, uid, key, more] = path.split('/');
+      const things = node === 'items';
+      if ((!things && node !== 'folk') || more !== undefined || typeof text !== 'string') continue;
+      const id = `${uid}/${key}`;
+      const people = headsIn(this.folkTexts.get(id));
+      const grown = things ? weightOf(text) - weightOf(this.itemTexts.get(id)) : headsIn(text) - people;
+      const since = this.clocks.get(id) ?? this.halls.get(key)?.at ?? this.ruins.get(key)?.at ?? now;
+      const w = paid(this.purses.get(id)?.[things ? 'i' : 'f'], since, now, people, grown, things ? THINGS_BRIM : FOLK_BRIM, things ? THINGS_HOUR : FOLK_HOUR);
+      if (w < 0) short.push(path);
+      changes[`most/${id}/${things ? 'i' : 'f'}`] = { w: Math.max(0, w), t: serverTimestamp() };
+    }
+    return short;
+  }
+
+  /** Leaves the things of a city out of a write, to be stored once its purse is fuller. */
+  private later(changes: Record<string, unknown>, path: string, items: Items): void {
+    const [, uid, key] = path.split('/');
+    delete changes[path];
+    delete changes[`most/${uid}/${key}/i`];
+    this.itemsOut.set(key, items);
+    this.ownerOf.set(key, uid);
+    if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 30_000);
+  }
+
   /** Stores the things (and what grows) waiting to be stored now. */
   flushItems(): void {
     clearTimeout(this.itemsTimer);
     this.itemsTimer = 0;
     const user = this.user;
     if (!user || (!this.itemsOut.size && !this.cropsOut.size && !this.groveOut.size && !this.herdsOut.size && !this.madeOut.size)) return;
+    // Without a connection they wait: what is paid for is reckoned by the time it gets there.
+    if (this.lost) {
+      this.itemsTimer = window.setTimeout(() => this.flushItems(), 3000);
+      return;
+    }
     const changes: Record<string, unknown> = {};
     const uidOf = (key: string) => this.ownerOf.get(key) ?? user.uid;
     for (const [key, items] of this.itemsOut) {
@@ -1335,12 +1386,22 @@ export class Game {
     for (const [key, text] of this.groveOut) changes[`grove/${uidOf(key)}/${key}/t`] = /[^0]/.test(text) ? text : null;
     for (const [key, text] of this.madeOut) changes[`plans/${uidOf(key)}/${key}/t`] = text;
     for (const [key, text] of this.herdsOut) changes[`herds/${uidOf(key)}/${key}/t`] = text.length > 1 ? text : null;
+    const sent = new Map(this.itemsOut);
+    const short = this.pay(changes);
     this.itemsOut.clear();
+    for (const path of short) this.later(changes, path, sent.get(path.split('/')[2])!);
     this.cropsOut.clear();
     this.groveOut.clear();
     this.herdsOut.clear();
     this.madeOut.clear();
-    update(ref(db), changes).catch((error) => console.error(error));
+    if (!Object.keys(changes).length) return;
+    update(ref(db), changes).then(() => (this.refused = 0), (error) => {
+      console.error(error);
+      // Stored again a little later, unless something newer waits already: the purse may have been another page's meanwhile, or the connection away.
+      if (this.user !== user || !this.pursesReady || ++this.refused > 5) return;
+      for (const [key, items] of sent) if (!this.itemsOut.has(key)) this.itemsOut.set(key, items);
+      if (!this.itemsTimer) this.itemsTimer = window.setTimeout(() => this.flushItems(), 10_000);
+    });
   }
 
   /** The player's people worked on one of their halls up to now. */
@@ -1442,6 +1503,7 @@ export class Game {
     }
     if (this.clockReady) changes[`clock/${hall.home}/${hall.key}`] = serverTimestamp();
     this.epochs.set(hall.key, this.itemsEpochOf(hall) + 1);
+    for (const path of this.pay(changes)) if (path === `items/${hall.home}/${hall.key}`) this.later(changes, path, after.items);
     update(ref(db), changes).catch((error) => console.error(error));
     void (async () => {
       const zoned = after.changed.zones && this.zonesReady;
@@ -2221,7 +2283,11 @@ export class Game {
         created: serverTimestamp(),
       },
     });
-    if (left !== undefined && this.itemsReady) await set(ref(db, `items/${user.uid}/${key}`), left).catch((error) => console.error(error));
+    if (left !== undefined && this.itemsReady) {
+      const lying: Record<string, unknown> = { [`items/${user.uid}/${key}`]: left };
+      this.pay(lying);
+      await update(ref(db), lying).catch((error) => console.error(error));
+    }
   }
 
   /** Removes every country and town hall, and their zones, felled trees, mined stone, slots, things and times. Only the admin is allowed to by the database rules. */
@@ -2367,6 +2433,8 @@ export class Game {
     this.staffReady = false;
     this.items.clear();
     this.itemTexts.clear();
+    this.purses.clear();
+    this.pursesReady = false;
     this.clocks.clear();
     this.itemsReady = false;
     this.clockReady = false;
@@ -3282,6 +3350,17 @@ export class Game {
             this.emit();
           }
         },
+      ),
+      onValue(
+        ref(db, 'most'),
+        (snapshot) => {
+          this.purses.clear();
+          const value = (snapshot.val() ?? {}) as Record<string, Record<string, { i?: Purse; f?: Purse }>>;
+          for (const [uid, halls] of Object.entries(value)) for (const [key, kept] of Object.entries(halls ?? {})) this.purses.set(`${uid}/${key}`, kept ?? {});
+          this.pursesReady = true;
+        },
+        // Rules without purses yet: nothing has to be paid for.
+        () => (this.pursesReady = false),
       ),
       onValue(
         ref(db, 'items'),
