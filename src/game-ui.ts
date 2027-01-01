@@ -15,7 +15,7 @@ import type { Country, Game, Raid } from './game';
 import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker, Riot } from './overlay';
-import { captureGrief } from './capture';
+import { type Capture, captureGrief } from './capture';
 import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene, TradeSign } from './renderer';
 import { agoText, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
@@ -67,7 +67,7 @@ import {
 } from './relations';
 import { DRAINED, FLOODED, kindsUnder, SURVEY_RADIUS, SURVEY_SECONDS, surveyed, underAt, WATER } from './underground';
 import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FOREIGN_GRIEF, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
-import { BIRTH_EVERY, type Census, censusOf, FULL, GROW_UP, type Growth, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
+import { BIRTH_EVERY, birthPace, EVEN_JOY, type Census, censusOf, FULL, GROW_UP, type Growth, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf, givesBack, isDoomed } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
@@ -868,6 +868,8 @@ const JOY_ICON = moodIcon('<path d="M8.500 9v.01M15.500 9v.01M7 13.600c1.100 2.5
 const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0');
 /** All the food ready to eat, of every kind. */
 const totalFood = (f: Foods) => f.bread + f.fish + f.potatoes + f.meat;
+/** How happiness of `joy` percent tells on how often children are born (see birthPace). */
+const birthsText = (joy: number) => `Народжуваність <b>×${String(Math.round(birthPace(joy) * 10) / 10).replace('.', ',')}</b>. На ${EVEN_JOY}% щастя вона ×1, вище росте, нижче падає.`;
 const netOf = (g: Growth) => g.born - g.aged - g.starved;
 /** How long the food ready to eat lasts (real hours), when each eats one every FULL. */
 const foodLasts = (food: number, people: number) => (people ? (food * FULL) / 3600 / people : 0);
@@ -3029,6 +3031,7 @@ export class GameUi {
       deals: this.dealsFor(hall),
       ways: this.game.waysOf(hall),
       ruins: this.game.ruinsReady,
+      capture: this.grievedOf(hall),
       nights: true,
       others: this.othersOf(hall),
       land: hall.land ?? null,
@@ -8241,7 +8244,7 @@ export class GameUi {
         ? [
             [
               'Діти й старість',
-              `Двоє дорослих у домівках мають дитину раз на ${BIRTH_EVERY / 3600} год, якщо в житловій зоні є місце. Дитина росте ${GROW_UP / 3600} год і лише тоді бере роботу. Живуть люди близько ${LIFE / 86400} діб і з віком біліють.`,
+              `Двоє дорослих у домівках мають дитину раз на ${BIRTH_EVERY / 3600} год, коли щастя ${EVEN_JOY}%, а в житловій зоні є місце. Що щасливіше місто, то частіше, на 100% удвічі. Дитина росте ${GROW_UP / 3600} год і лише тоді бере роботу. Живуть люди близько ${LIFE / 86400} діб і з віком біліють.`,
             ] as [string, string],
           ]
         : []),
@@ -8497,6 +8500,11 @@ export class GameUi {
     return { bread: count(BREAD), fish: count(BAKED_FISH), potatoes: count(BAKED_POTATO), meat: count(BAKED_MEAT) };
   }
 
+  /** How a city was taken in war, if its people are under someone not their own (see captureGrief). */
+  private grievedOf(hall: Hall): Capture | null {
+    return hall.uid === hall.home && !hall.lord ? null : this.game.captureOf(hall);
+  }
+
   /** What everyone in a city shares that makes them more or less happy (see mood.ts). */
   private lotOf(hall: Hall): Lot {
     const town = this.sim.peek(hall.key);
@@ -8504,7 +8512,7 @@ export class GameUi {
     return {
       kinds: Object.values(this.foodsIn(hall)).filter((n) => n > 0).length,
       starved: !!folk && starvedLately(folk, hall.key, this.game.now() / 1000),
-      foreign: captureGrief(this.game.captureOf(hall), this.game.now(), hall.uid === hall.home && !hall.lord),
+      foreign: captureGrief(this.grievedOf(hall), this.game.now()),
     };
   }
 
@@ -8682,6 +8690,7 @@ export class GameUi {
       `<span class="post-name">${name}<small>${note}</small><span class="mood-bar"></span></span>` +
       `<span class="post-count">${pointsText(n)} <small>з ${most}</small></span></div>`;
     return (
+      (this.folkOn(hall) ? `<p class="mood-hint">${birthsText(mood.total)}</p>` : '') +
       '<h4>Приносить радість</h4>' +
       row(MOOD_ICONS.home, '#3f9e48', 'Домівка', `мають ${mood.housed} з ${people}`, points.home, HOME_JOY) +
       row(MOOD_ICONS.full, '#c98a3a', 'Ситість', `ситі ${mood.full} з ${people}`, points.full, FULL_JOY) +

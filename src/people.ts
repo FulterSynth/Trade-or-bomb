@@ -13,7 +13,8 @@ import {
   spotIn,
   workSpot,
 } from './buildings';
-import type { Soul } from './mood';
+import { joyAt, type Soul } from './mood';
+import { type Capture, captureGrief } from './capture';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
 import type { Arms, Fighter } from './battle';
@@ -125,6 +126,7 @@ import {
   bear,
   censusOf,
   copyFolk,
+  birthPace,
   couplesOf,
   deathOf,
   encodeFolk,
@@ -158,7 +160,10 @@ import {
   palenessAt,
   parentsOf,
   prune,
+  housedAt,
+  type JoyOf,
   reckonBirths,
+  roomForChild,
   sizeAt,
   FULL,
 } from './folk';
@@ -450,6 +455,8 @@ const AWAY_AFTER = 5 * 60;
 const FEED_AGAIN = 5;
 /** Seconds between two looks at which of the wounded live in homes. */
 const NURSE_EVERY = 60;
+/** How many kinds of food there are to eat among a country's things. */
+const kindsIn = (items: Items | null | undefined) => (items ? FOODS.filter((kind) => totalOf(items, kind) > 0).length : 0);
 /** Food (loaves of bread and fish) among the things stored. */
 const breadIn = (items: Items | null | undefined) => (items ? FOODS.reduce((n, kind) => n + totalOf(items, kind), 0) : 0);
 /** Seconds between reports of how the wheat grows (only when something changed). */
@@ -855,6 +862,8 @@ export interface TownData {
   deals?: readonly TownDeal[] | null;
   /** Whether the server keeps ruins (see ruins.ts): a country left with nobody falls then, instead of getting four settlers. */
   ruins?: boolean;
+  /** How the city was taken in war, while its people are unhappy about it (see captureGrief in capture.ts); null or left out: it is under its own. */
+  capture?: Capture | null;
   /** Whether people sleep at night (see daytime.ts). */
   nights?: boolean;
   /** What the owner's browser showed lately (see live.ts), oldest first: someone else's country is drawn from it while it keeps coming. */
@@ -3418,6 +3427,7 @@ export class Town {
       key: this.hall.key,
       start: from,
       ruins: this.data.ruins === true,
+      capture: this.data.capture ?? null,
       night: this.awayNight(),
       herds: this.awayHerds(),
       plans: this.awayPlans(),
@@ -3550,6 +3560,7 @@ export class Town {
         key: this.hall.key,
         start: from,
         ruins: this.data.ruins === true,
+        capture: this.data.capture ?? null,
         night: this.awayNight(),
         herds: this.awayHerds(),
         plans: this.awayPlans(),
@@ -3913,7 +3924,8 @@ export class Town {
     if (to - this.bornAt < 1) return;
     const { homes, room } = this.housing();
     const ate = this.food.ate;
-    if (reckonBirths(this.folk, this.hall.key, this.bornAt, to, homes, room, this.folk.fed ? this.food : undefined) || this.food.ate !== ate) this.folkDue = -Infinity;
+    const joy = this.joyLater(this.data.items, this.food);
+    if (reckonBirths(this.folk, this.hall.key, this.bornAt, to, homes, room, joy, this.folk.fed ? this.food : undefined) || this.food.ate !== ate) this.folkDue = -Infinity;
     this.bornAt = to;
   }
 
@@ -3930,7 +3942,12 @@ export class Town {
     const c = censusOf(f, this.hall.key, now);
     if (c.living) {
       const { homes, room } = this.housing();
-      if (!bear(f, from, now, couplesOf(parentsOf(c), homes), room, c.living, c.old)) return;
+      const couples = couplesOf(parentsOf(c), homes);
+      if (!couples || !roomForChild(c.living, c.old, room)) return;
+      // The happier they are, the sooner the next one comes.
+      const housed = this.housedIds;
+      const joy = joyAt(f, this.hall.key, now, (k) => housed.has(f.first + k), { kinds: kindsIn(this.stock.items), foreign: captureGrief(this.data.capture, now * 1000) });
+      if (!bear(f, from, now, couples * birthPace(joy), room, c.living, c.old)) return;
     } else if (this.data.ruins) {
       if (this.fellAt === null) {
         this.fellAt = extinctAt(f, this.hall.key, now) ?? now;
@@ -3988,7 +4005,16 @@ export class Town {
   growth(now: number, seconds: number): Growth | null {
     if (!this.folkOn || !this.folk) return null;
     const { homes, room } = this.housing();
-    return growthOver(this.folk, this.hall.key, now, now + seconds, homes, room, this.bread);
+    const food = { bread: this.bread, ate: 0 };
+    return growthOver(this.folk, this.hall.key, now, now + seconds, homes, room, this.joyLater(this.stock.items, food), food);
+  }
+
+  /** How happy the people here are (see joyAt) as time goes by with nothing more baked: what there is to eat among `items` comes to fewer kinds as `food.bread` is eaten up. Nobody knows who lives where by then: the first of them have the homes. */
+  private joyLater(items: Items | null | undefined, food: { bread: number }): JoyOf {
+    const { homes } = this.housing();
+    const key = this.hall.key;
+    const kinds = kindsIn(items);
+    return (f, t) => joyAt(f, key, t, housedAt(f, key, t, homes + this.bunkedNow), { kinds: Math.min(kinds, food.bread), foreign: captureGrief(this.data.capture, t * 1000) });
   }
 
   /** Room for people in the country as it is now (see housingOf): the soldiers living in barracks leave theirs in the homes to others. */

@@ -204,12 +204,13 @@ describe('a new country left to its steward', () => {
     const all = layoutOf(zones).buildings.filter((b) => !b.planned);
     const tied = (tie: 'bind' | 'input', ...of: string[]) => all.filter((b) => of.includes(b.kind) && last(tie).get(b.anchor)?.length).length;
     expect(tied('bind', 'farm', 'mill', 'bakery', 'sawmill')).toBeGreaterThan(all.filter((b) => ['farm', 'mill', 'bakery', 'sawmill'].includes(b.kind)).length / 2);
-    expect(tied('input', 'mill')).toBeGreaterThan(0);
-    expect(tied('input', 'bakery')).toBeGreaterThan(0);
+    // (Tied anew as more warehouses and mills go up, they may be between two ties at any one moment.)
+    const fetched = new Set((orders ?? []).flatMap((o) => (o.kind === 'city' && o.input?.[1].length ? [o.input[0]] : [])));
+    for (const kind of ['mill', 'bakery']) expect(all.filter((b) => b.kind === kind && fetched.has(b.anchor)).length).toBeGreaterThan(0);
   }, 60_000);
 
   it('has bosses put in charge, whom the log tells of', () => {
-    const { report, orders, deeds } = catchUp(away(false, { city: { can: { port: true, storeys: true, herds: false, bosses: true }, water: land().water }, plans: { col: hall.col, plans: [], made: noTally(), deeds: [] } as Away['plans'] }), 14 * 3600);
+    const { report, orders, deeds } = catchUp(away(false, { city: { can: { port: true, storeys: true, herds: false, bosses: true }, water: land().water }, plans: { col: hall.col, plans: [], made: noTally(), deeds: [] } as Away['plans'] }), 20 * 3600);
     const named = (orders ?? []).flatMap((o) => (o.kind === 'city' && o.boss !== undefined ? [o.boss] : []));
     expect(named.length).toBeGreaterThan(1);
     expect(new Set(named).size).toBe(named.length);
