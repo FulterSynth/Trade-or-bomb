@@ -1,13 +1,13 @@
-import { BAKERY, BARRACKS, BOSS_NAMED, BOUND, BOUND_IN, COMMANDER, HOME, LOOSE, LOOSE_IN, MARKET, MILL, STORE } from './deeds';
+import { BAKERY, BARRACKS, BOSS_NAMED, BOUND, BOUND_IN, COMMANDER, HOME, LOOSE, LOOSE_IN, MARKET, MILL, SAWMILL, SAW_ZONE, STORE } from './deeds';
 import { isMeatAnimal, PAIR, type PenPlan } from './animals';
 import { HALL_SIZE, TERRITORY_R2 } from './config';
 import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { THIRDS } from './grove';
 import { type GatherGrid, reachAt, REACH_CELLS, SAPLINGS_MARK, UNBUILD } from './gather';
-import { amountOf, ANY_STONE, COAL, FISH, FLOUR, GRAIN, IRON_ORE, isStone, isWood, LOG, MEAT, POTATO, SEED, SAPLING, STONE, STORE_STACK, WHEAT, WOOD, WOODS } from './items';
+import { accepts, amountOf, ANY_STONE, COAL, FISH, FLOUR, GRAIN, IRON_ORE, isStone, isWood, LOG, MEAT, POTATO, SEED, SAPLING, STONE, STORE_STACK, WHEAT, WOOD, WOODS } from './items';
 import { type Looks, MATERIAL_ITEMS, materialOfItem } from './looks';
 import { BOSS_FROM, foodLacks, FULL_CREW } from './market';
-import { bedsFor, type Estate, larderOf, type Leaders, pilesUp } from './orders';
+import { bedsFor, type Estate, larderOf, millsShort, MEAT_LASTS, type Leaders, pilesUp } from './orders';
 import { needsOven, ovensIn, placeForOven } from './ovens';
 import { markedPasture } from './pasture';
 import { cellAt, cellIndex } from './routes';
@@ -19,7 +19,7 @@ import { BLOCK_CELLS, blockOf, isLot, isStreet, LOT, lotOf, LOTS, lotsIn } from 
 import { offersOf, restall } from './stall';
 import type { Offer } from './trade';
 import { type Surveys, surveyed, WATER } from './underground';
-import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, workAnchor, ZONE_CELLS, type ZoneGrid, isWorkplace } from './zones';
+import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, ZONE_SIDE, workAnchor, ZONE_CELLS, type ZoneGrid, isWorkplace } from './zones';
 
 // The town hall's steward runs the whole city as its player would: besides
 // giving out the work (market.ts) and ordering what goes into buildings
@@ -239,11 +239,9 @@ const FIRST_HOMES = 12;
 const TO_FEED = 2.2;
 /** The same, from which on there may be more homes: not every bed is sown full at any time. */
 const SOWN_FOR = 2;
-/** The part of the meat a herd gives now that new homes count on: once bread runs short more of it is killed than is born. */
-const MEAT_LASTS = 1 / 3;
 /** How many more than live in a city now its beds and ovens are to feed. */
 export const comingTo = (people: number, room: number): number => Math.max(0, Math.ceil(room * TO_FEED) - people);
-/** How many people a city has before it digs a mine, and the most surveys the steward has done to find coal. */
+/** How many people a city has before it digs a mine, and the most surveys the steward has done to find coal and iron ore. */
 const MINE_FROM = 40;
 /** From how many people on more workplaces go up for those without work, how many of all of them (as a share) that takes, from how many on (with those still to grow up) no more homes go up (one without a home is less happy, one without work is not), and the most buildings of a kind there are to be for that. */
 const JOBS_FROM = 24;
@@ -307,9 +305,9 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     out.push(order);
   };
   /** Plans a working building where it fits best: whether there was a place. */
-  const build = (kind: FreeWork & CityWork, planted = false): boolean => {
+  const build = (kind: FreeWork & CityWork, planted = false, seam = 0): boolean => {
     if (works >= MOST_WORKS) return false;
-    const at = kind === 'port' ? ground.pier() : ground.spot(kind, planted);
+    const at = kind === 'port' ? ground.pier() : ground.spot(kind, planted, seam);
     if (!at) return false;
     const cells = footprint(at.anchor, SIZE, SIZE)!;
     const look = material();
@@ -345,13 +343,21 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   const toPlant = Math.max(0, forest - c.planted - have(SAPLING));
   const scarce = c.planted + have(SAPLING) + wild.saplings < WOOD_GROWN;
   const burns = coal || c.planted + wild.trees / 5 >= BURNS_FOR * Math.max(e.people, c.room * SOWN_FOR);
-  if (kitchen && saws.length && saws.every((b) => !b.planned && markedZone(b, e.ties).length > 0) && (have(SAPLING) || !noTrees) && saws.reduce((n, b) => n + markedZone(b, e.ties).length, 0) < forest) build('sawmill', true);
+  const woods = saws.reduce((n, b) => n + markedZone(b, e.ties).length, 0);
+  if (kitchen && saws.length && saws.every((b) => !b.planned && markedZone(b, e.ties).length > 0) && (have(SAPLING) || !noTrees) && woods < forest && !build('sawmill', true) && works < MOST_WORKS) {
+    // No room for one in a city built up: those there plant on what land is still open.
+    // (One the player put there is given more only where the ovens go cold.)
+    const mill = saws.find((b) => l.led(b.anchor) && (!burns || c.owns(SAWMILL, b.anchor) || c.owns(SAW_ZONE, b.anchor)));
+    const cells = mill ? ground.woodland(mill, forest - woods) : [];
+    if (mill && cells.length) out.push({ kind: 'city', what: 'zone', edits: [], ties: cells.map((i) => [i, mill.anchor]) });
+  }
   // More of it, where those there have no room for more ovens or beds.
   const lacks = foodLacks(larderOf(e));
   if (kitchen && !works) {
     const full = (b: Building) => needsOven(b.kind) && !placeForOven(b, ovensIn(b, e.ovens));
     if ((lacks.ovens > 0 || pilesUp(e, 'bakery')) && bakeries.every(full)) build('bakery');
-    if (pilesUp(e, 'mill') && all('mill').every(full)) build('mill');
+    // (Mills for all the beds will give before homes and woods take the land, whatever is ground now.)
+    if (all('mill').length && (pilesUp(e, 'mill') ? all('mill').every(full) : millsShort(e, all('mill'), c.room * SOWN_FOR))) build('mill');
     if (lacks.beds > 0 && farms.length && farms.every((b) => !bedsFor(e, l, b, [], 1).length)) build('farm');
   }
 
@@ -465,6 +471,14 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
 
   // Stone and coal from under the ground, once there is plenty to eat and people to spare.
   if (c.can.mines && kitchen && !works && homeless <= 0 && !c.hungry && c.fed >= FED && c.people >= MINE_FROM && !all('mine').length) mine();
+  // Stone alone, where something waits for it and there is none left above the ground: ovens and millstones are made of it, so that does not wait for a roof for everyone.
+  if (c.can.mines && kitchen && !works && stones > 0 && !have(ANY_STONE) && !wild.rocks && c.people >= MINE_FROM && !all('mine').some((b) => b.cells.some((i) => isStone(c.under(i))))) mine(ANY_STONE);
+  // A smithy melts ore with coal: a mine for each of them, where those there are dig only one or neither.
+  else if (c.can.mines && kitchen && !works && homeless <= 0 && !c.hungry && c.fed >= FED && c.people >= MINE_FROM && built('smithy').length && all('mine').length) {
+    const digs = (kind: number) => all('mine').some((b) => b.cells.some((i) => c.under(i) === kind));
+    const lacks = [COAL, IRON_ORE].find((kind) => !digs(kind));
+    if (lacks) mine(lacks);
+  }
 
   // Weapons, once a mine or barracks stand.
   if (c.can.smithy && kitchen && !works && homeless <= 0 && !c.hungry && c.fed >= FED && c.people >= MINE_FROM && !all('smithy').length && (built('mine').length || built('barracks').length)) build('smithy');
@@ -694,20 +708,20 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     return !!patch && shelve(patch.cells, patch.id);
   }
 
-  /** Has the ground surveyed until coal is found, and then a mine dug: never where there is water under it, or where nobody knows. */
-  function mine(): void {
+  /** Has the ground surveyed until coal is found, and then a mine dug: never where there is water under it, or where nobody knows. `only`: until this is found, and no mine without it. */
+  function mine(only = 0): void {
     const surveys = [...(c.surveys ?? [])];
     if (surveys.some(([, done]) => !done)) return;
-    const at = ground.spot('mine');
-    const coal = at && footprint(at.anchor, SIZE, SIZE)!.some((i) => c.under(i) === COAL);
-    if (!coal && surveys.length < MOST_SURVEYS) {
+    const at = ground.spot('mine', false, only);
+    const found = at && footprint(at.anchor, SIZE, SIZE)!.some((i) => accepts(only || COAL, c.under(i)));
+    if (!found && surveys.length < MOST_SURVEYS) {
       const next = ground.toSurvey(surveys.map(([i]) => i));
       if (next >= 0) {
         out.push({ kind: 'city', what: 'survey', edits: [], survey: next });
         return;
       }
     }
-    if (at) build('mine');
+    if (at) build('mine', false, only);
   }
 
   /** Fences ground by a farm for the wild animals there are most of, once there is plenty to eat. */
@@ -941,8 +955,9 @@ class Ground {
   }
 
   /** The best place for a square of SIZE cells, with the side its door is on: a lot of the plan, or else wherever there is room. */
-  spot(kind: FreeWork | 'store', planted = false): { anchor: number; door: number } | null {
+  spot(kind: FreeWork | 'store', planted = false, seam = 0): { anchor: number; door: number } | null {
     this.planted = planted;
+    this.seam = seam;
     return this.lot(kind) ?? this.lot(kind, true) ?? this.loose(kind);
   }
 
@@ -1000,6 +1015,8 @@ class Ground {
 
   /** Whether a sawmill is to stand where trees can be planted, for want of a wood. */
   private planted = false;
+  /** What a mine has to have under it (0: anything). */
+  private seam = 0;
 
   /** What the zone of a sawmill on `cells` is worth, in cells it counts nearer; null where it is of no use. */
   private wood(anchor: number, cells: readonly number[]): number | null {
@@ -1074,7 +1091,7 @@ class Ground {
     return best;
   }
 
-  /** How much a place is worth to a mine, in cells it counts nearer; null where there is water under it, or nobody knows what. */
+  /** How much a place is worth to a mine, in cells it counts nearer; null where there is water under it, nobody knows what, or not what is looked for. */
   private ore(cells: readonly number[]): number | null {
     let worth = 0;
     for (const i of cells) {
@@ -1083,6 +1100,7 @@ class Ground {
       if (kind === WATER) return null;
       worth += kind === COAL ? BY_COAL : kind === IRON_ORE ? BY_IRON : 0;
     }
+    if (this.seam && !cells.some((i) => accepts(this.seam, this.c.under(i)))) return null;
     return worth;
   }
 
@@ -1202,6 +1220,12 @@ class Ground {
       if (more) trees += this.c.trees(i);
       return more;
     });
+  }
+
+  /** Open land anywhere in the city to plant trees on, off the streets: up to `n` cells, the nearest to a sawmill first, those round buildings last. */
+  woodland(b: Building, n: number): number[] {
+    const cost = (i: number) => gapTo(b, i) + (this.near[i] ? ZONE_SIDE : 0);
+    return [...this.open.keys()].filter((i) => this.open[i] && !isStreet(i) && !this.clear[i]).sort((x, y) => cost(x) - cost(y) || x - y).slice(0, n);
   }
 
   /** Cells for a pasture of a size right beside a farm; null where there is no room. */

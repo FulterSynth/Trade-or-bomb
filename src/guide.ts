@@ -816,7 +816,7 @@ export const TOPICS: readonly Topic[] = [
           p.land();
           [SWORD, SPEAR, BOW].forEach((kind, k) => p.plate(1 + 2 * k, 1.9, kind, 1.2));
         }),
-        text: `Меч забирає ${WEAPON_HARM[SWORD].harm} здоров'я, спис ${WEAPON_HARM[SPEAR].harm} через клітинку, лук ${WEAPON_HARM[BOW].harm} здалеку. Солдати беруть її зі складів, коли йдуть у бій.`,
+        text: `Меч забирає ${WEAPON_HARM[SWORD].harm} здоров'я, спис ${WEAPON_HARM[SPEAR].harm} через клітинку, лук ${WEAPON_HARM[BOW].harm} здалеку, а зблизька лише ${HANDS.harm}. Солдати беруть зброю зі складів.`,
       },
     ],
   },

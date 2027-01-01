@@ -3,7 +3,7 @@ import { noCrops } from '../src/crops';
 import { COW, eats, newPen, type Pen } from '../src/animals';
 import { decodeFloors } from '../src/ovens';
 import { feedFrom, founders } from '../src/folk';
-import { BREAD, FLOUR, type Items, LOG, noItems, setThings, STONE, STRAW, totalOf, WHEAT } from '../src/items';
+import { BREAD, FLOUR, type Items, LOG, noItems, SEED, setThings, STONE, STRAW, totalOf, WHEAT } from '../src/items';
 import { type Crew, crewOf, FAMINE, FAMINE_OVER, type Hired, type Idle, SPARE, type Task } from '../src/market';
 import { type Away, catchUp } from '../src/offline';
 import { type Estate, type Leaders, feederMarked, type Order, ordersOf } from '../src/orders';
@@ -103,6 +103,23 @@ describe('orders', () => {
     }
     // Side by side.
     for (const i of cells) expect(cells.some((j) => j !== i && [1, 33].includes(Math.abs(i - j)))).toBe(true);
+  });
+
+  it('are a thresher where the steward runs a town whose beds want for seed', () => {
+    const zones = town();
+    for (const dc of [2, 3, 8, 9]) zones[at(dc, -4)] = FIELD_TO_SOW;
+    const stones = new Map([[MILL, 'p7000'], [BAKERY, 'p7000']]);
+    const thresher = (have: [number, number][], more: Partial<Estate> = {}, planned = true) => {
+      const store: number[] = [];
+      for (const [kind, n] of have) store[kind] = n;
+      return ovens(ordersOf(estate({ zones, ovens: stones, people: 60, have: store, ...more }), leaders({ planned }))).includes(FARM);
+    };
+    expect(thresher([])).toBe(true);
+    // Not with seed in store, nor for a few founders, nor a second one, nor where there is no steward.
+    expect(thresher([[SEED, 36]])).toBe(false);
+    expect(thresher([], { people: 20 })).toBe(false);
+    expect(thresher([], { ovens: new Map([...stones, [FARM, 'p7000']]) })).toBe(false);
+    expect(thresher([], {}, false)).toBe(false);
   });
 
   it('are ahead for the animals too where a steward builds the city', () => {

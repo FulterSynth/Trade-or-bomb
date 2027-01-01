@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { noCrops } from '../src/crops';
 import { BAKERY, BARRACKS, BOUND, BOUND_IN, COMMANDER, DeedBook, deedsOf, HOME, isDeedPlace, LOOSE, MARKET, MILL, MOVED, type Standing, STEWARD_DID, STORE, UNBOUND } from '../src/deeds';
 import { reachAt, REACH_CELLS, UNBUILD } from '../src/gather';
-import { BREAD, COAL, STONE, WHEAT } from '../src/items';
+import { BREAD, COAL, IRON_ORE, STONE, WHEAT } from '../src/items';
 import { type City, type CityOrder, cityOrders } from '../src/mayor';
 import type { Estate, Leaders } from '../src/orders';
 import { decodePlansOf, type Plan } from '../src/plans';
@@ -211,6 +211,18 @@ describe('a mine', () => {
     expect(dug.what).toBe('mine');
     expect(dug.edits.some(({ index }) => index === coal[3])).toBe(false);
     expect(wants({ surveys: four4, under: () => WATER })).toEqual([]);
+  });
+  it('is dug for the iron a smithy lacks too, once, and never where there is none', () => {
+    const [coal, iron] = [four(-5, 4), four(-5, -5)];
+    const under = (i: number) => (coal.includes(i) ? COAL : iron.includes(i) ? IRON_ORE : STONE);
+    const all = new Map([[side, true], [cellIndex(7, 7), true], [cellIndex(-7, -7), true], [cellIndex(7, -7), true]]);
+    const dug = (works: [FreeWork, number, number][], how = under) =>
+      city((zones) => works.forEach(([kind, dc, dr]) => work(zones, kind, dc, dr)), [], { ...big, surveys: all, under: how }).filter((o) => o.what === 'mine' || o.what === 'survey');
+    const [mine] = dug([['mine', -5, 4], ['smithy', -10, 4]]);
+    expect(mine.edits.map(({ index }) => index)).toEqual(iron);
+    expect(dug([['mine', -5, 4]])).toEqual([]);
+    expect(dug([['mine', -5, 4], ['mine', -5, -5], ['smithy', -10, 4]])).toEqual([]);
+    expect(dug([['mine', -5, 4], ['smithy', -10, 4]], (i) => (coal.includes(i) ? COAL : STONE))).toEqual([]);
   });
 });
 

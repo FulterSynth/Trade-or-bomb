@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { feedFrom, founders, GRACE } from '../src/folk';
 import { reachAt, REACH_CELLS, SAPLINGS_MARK } from '../src/gather';
 import { noGrove } from '../src/grove';
-import { FLOUR, LOG, noItems, OAK_SAPLING, SEED, STONE, WHEAT } from '../src/items';
+import { COAL, FLOUR, IRON_ORE, LOG, noItems, OAK_SAPLING, SEED, STONE, WHEAT } from '../src/items';
 import { type City, type CityOrder, cityOrders } from '../src/mayor';
 import { type Away, catchUp, type CaughtUp } from '../src/offline';
 import { type Estate, type Leaders, type Order, pilesUp } from '../src/orders';
@@ -13,8 +13,9 @@ import { BOSS_NAMED, DeedBook, deedsOf, LOOSE } from '../src/deeds';
 import { FULL_CREW } from '../src/market';
 import { cellSpared, decodeSpared, encodeSpared, spareMore } from '../src/spare';
 import { cellIndex } from '../src/routes';
+import { isStreet } from '../src/streets';
 import { NO_STORES, type StoreData } from '../src/stores';
-import { applyWork, type FreeWork, layoutOf, RESIDENTIAL, WAREHOUSE, workAnchor, ZONE_CELLS, type ZoneGrid } from '../src/zones';
+import { applyWork, FIELD_TILLED, type FreeWork, layoutOf, RESIDENTIAL, WAREHOUSE, workAnchor, ZONE_CELLS, type ZoneGrid } from '../src/zones';
 
 // The town hall's steward running the city itself: what they have built, in what order, and that people live by it.
 
@@ -50,6 +51,8 @@ const town = (...works: [FreeWork, number, number][]): ZoneGrid => {
   return zones;
 };
 const KITCHEN: [FreeWork, number, number][] = [['farm', 5, -9], ['mill', 5, 4], ['bakery', -4, 4]];
+/** A sawmill, as its first is ordered before anything else that can wait. */
+const SAW: [FreeWork, number, number] = ['sawmill', -9, -9];
 const OVENS = new Map([[at(5, 4), 'p7000'], [at(-4, 4), 'p7000']]);
 
 const { trees, rocks, wild, water } = land();
@@ -119,6 +122,59 @@ describe('the steward of a city', () => {
     expect(saw([], () => 0)).toBeUndefined();
     // By a wood where there is one.
     expect(saw([], (g) => trees[g])!.ties!.reduce((n, [g]) => n + trees[g], 0)).toBeGreaterThanOrEqual(12);
+  });
+
+  it('plants on what land is left round a city built up, but not where the player erased or on streets', () => {
+    const zones = town(...KITCHEN, ['sawmill', -9, -9]);
+    const mill = at(-9, -9);
+    // Warehouses all over, but for a strip too narrow for another sawmill.
+    const strip = Array.from({ length: 20 }, (_, k) => at(k - 10, 11));
+    for (let i = 0; i < ZONE_CELLS; i++) if (!zones[i] && !strip.includes(i)) zones[i] = WAREHOUSE;
+    const have: number[] = [];
+    have[OAK_SAPLING] = 3;
+    const e = estate({ zones, ovens: OVENS, have, people: 60, ties: new Map([[at(-9, -11), mill]]) });
+    const gone = strip.find((i) => !isStreet(i))!;
+    const wider = (more: Partial<City> = {}) => cityOrders(e, { ...leaders, clear: () => 0 }, city({ people: 60, trees: () => 0, stores: new Uint8Array(ZONE_CELLS), spared: (i) => i === gone, ...more })).filter((o) => o.what === 'zone').flatMap((o) => o.ties ?? []);
+    const cells = wider();
+    expect(cells.length).toBeGreaterThan(0);
+    for (const [i, anchor] of cells) {
+      expect(anchor).toBe(mill);
+      expect(strip).toContain(i);
+      expect(isStreet(i)).toBe(false);
+      expect(i).not.toBe(gone);
+    }
+    // The player's own is left as it is while the ovens have enough to burn.
+    have[COAL] = 60;
+    expect(wider()).toEqual([]);
+  });
+
+  it('has mills enough for what the beds grow before homes take the land', () => {
+    const beds = (n: number) => {
+      const zones = town(...KITCHEN, SAW);
+      const ties = new Map<number, number>();
+      for (let i = 0; ties.size < n; i++) if (!zones[i] && reachAt(i)[0] > 3) ties.set(i, at(5, -9)) && (zones[i] = FIELD_TILLED);
+      return estate({ zones, ovens: OVENS, people: 100, ties });
+    };
+    const mills = (n: number) => kinds(cityOrders(beds(n), leaders, city({ people: 100, room: 300, fed: 2 }))).filter((k) => k === 'mill').length;
+    expect(mills(5)).toBe(0);
+    expect(mills(60)).toBe(1);
+  });
+
+  it('digs for stone where none is left above the ground and its mine gives none, homeless people or not', () => {
+    const iron = at(9, 4);
+    const ore = (i: number) => (layoutOf(town(['mine', 9, 4])).at[i] >= 0 ? IRON_ORE : STONE);
+    const e = (have: number[] = []) => estate({ zones: town(...KITCHEN, ['mine', 9, 4], SAW), ovens: OVENS, people: 60, have });
+    const surveys = new Map([[at(8, 8), true], [at(-8, 8), true]]);
+    const mines = (more: Partial<City> = {}, have: number[] = []) => cityOrders(e(have), leaders, city({ people: 60, room: 40, rocks: () => 0, under: ore, surveys, sites: [[STONE, 2]], can: { port: true, storeys: true, herds: true, mines: true }, ...more })).filter((o) => o.what === 'mine');
+    const [one] = mines();
+    expect(one.edits.every(({ index }) => index !== iron && ore(index) === STONE)).toBe(true);
+    // Not with stone in store, or lying about, or a mine that gives it.
+    const have: number[] = [];
+    have[STONE] = 1;
+    expect(mines({}, have)).toEqual([]);
+    expect(mines({ rocks: (g) => rocks[g] })).toEqual([]);
+    expect(mines({ under: () => STONE })).toEqual([]);
+    expect(mines({ sites: [] })).toEqual([]);
   });
 
   it('takes saplings before it fells, where trees are few, and plants in step with the people', () => {
