@@ -111,6 +111,9 @@ export function setupAuthUi(): void {
     more.setAttribute('aria-expanded', String(open));
   };
   more.addEventListener('click', () => openPlayer(!player.classList.contains('open')));
+  document.addEventListener('pointerdown', (e) => {
+    if (!player.contains(e.target as Node)) openPlayer(false);
+  });
 
   function showPlayer(user: User | null, nick = user?.displayName ?? ''): void {
     overlay.hidden = user !== null;

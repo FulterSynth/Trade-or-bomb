@@ -11,13 +11,20 @@
   --ui-muted: #4f6a80;
   --ui-border: rgba(24, 50, 74, 0.1);
   --ui-shadow: 0 6px 20px rgba(10, 60, 90, 0.22);
-  --ui-accent: #f2606b;
+  /* The one main thing to do is green everywhere; red is only for what kills or destroys, and for what went wrong. */
+  --ui-brand: #f2606b;
+  --ui-accent: #2c7f43;
   --ui-accent-text: #ffffff;
+  --ui-good: #1f6b33;
+  --ui-focus: #1b6f88;
   --ui-solid: #ffffff;
   --ui-chip: #e9f1f4;
   --ui-scrim: rgba(40, 90, 110, 0.35);
   --ui-error: #b3261e;
   --ui-error-bg: #fde8e7;
+
+  /* Room for the names under the buttons of the dock. */
+  --captions: 16px;
 
   color-scheme: light;
 }
@@ -109,7 +116,7 @@ body {
   padding: 8px 16px 8px 10px;
   border-radius: 999px;
   font-weight: 800;
-  font-size: 16px;
+  font-size: 15px;
   letter-spacing: 0.01em;
   pointer-events: none;
   user-select: none;
@@ -118,8 +125,8 @@ body {
 .brand-mark {
   width: 22px;
   height: 22px;
-  border-radius: 7px;
-  background: var(--ui-accent);
+  border-radius: 8px;
+  background: var(--ui-brand);
   box-shadow: inset 0 0 0 5px var(--map-grass);
 }
 
@@ -131,9 +138,9 @@ body {
   max-width: min(560px, calc(100% - 32px));
   margin: 0;
   padding: 10px 16px;
-  border-radius: 16px;
+  border-radius: 14px;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.4;
   text-align: center;
   color: var(--ui-muted);
@@ -152,9 +159,9 @@ body {
   max-width: min(560px, calc(100% - 32px));
   margin: 0;
   padding: 10px 16px;
-  border-radius: 16px;
+  border-radius: 14px;
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.4;
   text-align: center;
   pointer-events: none;
@@ -206,7 +213,7 @@ body {
 }
 
 .note-more:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -239,7 +246,7 @@ body {
   flex-wrap: wrap;
   gap: 2px 4px;
   padding: 4px 6px;
-  border-radius: 20px;
+  border-radius: 24px;
   pointer-events: auto;
 }
 
@@ -269,7 +276,7 @@ body.has-country .brand {
 }
 
 .pop:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -313,7 +320,7 @@ body.has-country .brand {
   bottom: max(16px, env(safe-area-inset-bottom));
   max-width: min(420px, calc(100% - 32px - 56px));
   padding: 9px 14px;
-  border-radius: 16px;
+  border-radius: 14px;
   pointer-events: none;
 }
 
@@ -351,7 +358,7 @@ body.zoning .info {
   align-items: center;
   gap: 8px;
   font-weight: 800;
-  font-size: 17px;
+  font-size: 18px;
 }
 
 .swatch {
@@ -377,7 +384,7 @@ body.zoning .info {
 .info-detail {
   margin-top: 2px;
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .info-detail[hidden] {
@@ -387,7 +394,7 @@ body.zoning .info {
 .info-coords {
   margin-top: 4px;
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -399,7 +406,7 @@ body.zoning .info {
   align-items: center;
   gap: 8px;
   font-weight: 800;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .owner-dot {
@@ -474,14 +481,14 @@ body.zoning .info {
 }
 
 .zoom button:focus-visible {
-  outline: 3px solid var(--ui-accent);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
 /* Logistics layer toggle above roofs button. */
 .logistics-button[aria-pressed='true'] {
-  background: #d98a14;
-  border-color: #d98a14;
+  background: #a8650a;
+  border-color: #a8650a;
   color: #ffffff;
 }
 
@@ -511,13 +518,13 @@ body.zoning .info {
   transform: translate(-50%, -50%);
   max-width: calc(100% - 32px);
   padding: 14px 20px;
-  border-radius: 16px;
+  border-radius: 14px;
   font-weight: 700;
   text-align: center;
 }
 
 .status.error {
-  color: var(--ui-accent);
+  color: var(--ui-error);
 }
 
 /* Build dock */
@@ -573,7 +580,7 @@ body.zoning .info {
 .survey-hint {
   position: fixed;
   left: 50%;
-  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 74px);
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 74px + var(--captions));
   transform: translateX(-50%);
   z-index: 3;
   margin: 0;
@@ -609,7 +616,7 @@ body.zoning .info {
 }
 
 .zone-button:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -631,7 +638,7 @@ body.zoning #map {
   padding: 0 18px 0 14px;
   border: 0;
   border-radius: 999px;
-  background: #3fae5a;
+  background: var(--ui-accent);
   color: #ffffff;
   font: 800 15px/1 'Nunito', system-ui, sans-serif;
   box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.16);
@@ -654,7 +661,7 @@ body.zoning #map {
 }
 
 .place-button {
-  background: #45a85a;
+  background: var(--ui-accent);
 }
 
 .place-button:disabled {
@@ -702,7 +709,7 @@ body.zoning #map {
 }
 
 .tool-button:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -715,7 +722,7 @@ body.zoning #map {
 }
 
 .done-button:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -727,7 +734,7 @@ body.zoning #map {
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: #3fae5a;
+  background: var(--ui-accent);
   color: #ffffff;
   box-shadow: inset 0 -4px 0 rgba(0, 0, 0, 0.16);
   cursor: pointer;
@@ -748,7 +755,7 @@ body.zoning #map {
 .build-tabs button:focus-visible,
 .color-targets button:focus-visible,
 .color-wheel:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -781,7 +788,7 @@ body.zoning #map {
   margin: -4px 0 0;
   color: var(--ui-muted);
   font-weight: 600;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.4;
 }
 
@@ -855,7 +862,7 @@ body.zoning #map {
   gap: 8px;
   padding: 7px 10px 7px 7px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--ui-chip);
   color: var(--ui-muted);
   font: 800 13px/1.15 'Nunito', system-ui, sans-serif;
@@ -883,7 +890,7 @@ body.zoning #map {
   position: relative;
   height: 64px;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: 14px;
   background: linear-gradient(160deg, var(--map-grass) 0 62%, var(--map-sea) 62%);
   box-shadow: inset 0 0 0 1px rgba(24, 50, 74, 0.12);
 }
@@ -917,14 +924,14 @@ body.zoning #map {
 
 .light-slider::-webkit-slider-runnable-track {
   height: 14px;
-  border-radius: 7px;
+  border-radius: 8px;
   background: linear-gradient(to right, var(--low, #262626), var(--full, #ff0000));
   box-shadow: inset 0 0 0 1px rgba(24, 50, 74, 0.16);
 }
 
 .light-slider::-moz-range-track {
   height: 14px;
-  border-radius: 7px;
+  border-radius: 8px;
   background: linear-gradient(to right, var(--low, #262626), var(--full, #ff0000));
   box-shadow: inset 0 0 0 1px rgba(24, 50, 74, 0.16);
 }
@@ -954,7 +961,7 @@ body.zoning #map {
 }
 
 .light-slider:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
   border-radius: 8px;
 }
@@ -987,7 +994,7 @@ body.zoning #map {
 
 .build-card {
   width: min(880px, 100%);
-  margin-bottom: 72px;
+  margin-bottom: calc(72px + var(--captions));
 }
 
 .confirm-card {
@@ -1001,8 +1008,8 @@ body.zoning #map {
 }
 
 .icon-button {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   display: grid;
   place-items: center;
   padding: 0;
@@ -1075,7 +1082,7 @@ body.zoning #map {
   margin: 0;
   padding: 24px;
   border: 2px dashed color-mix(in srgb, var(--cat-ring, #18324a) 45%, transparent);
-  border-radius: 16px;
+  border-radius: 14px;
   color: var(--ui-muted);
   font-weight: 700;
   text-align: center;
@@ -1096,7 +1103,7 @@ body.zoning #map {
   gap: 4px;
   padding: 10px 10px 12px;
   border: 0;
-  border-radius: 18px;
+  border-radius: 14px;
   background: var(--ui-chip);
   color: var(--ui-text);
   font: inherit;
@@ -1118,7 +1125,7 @@ body.zoning #map {
 }
 
 .build-item:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -1136,7 +1143,7 @@ body.zoning #map {
 
 .build-name {
   font-weight: 800;
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .build-price {
@@ -1145,11 +1152,11 @@ body.zoning #map {
   gap: 5px;
   font-weight: 800;
   font-size: 13px;
-  color: #a06f08;
+  color: #7a5600;
 }
 
 .build-price.free {
-  color: #2f8a45;
+  color: var(--ui-good);
 }
 
 .price-item {
@@ -1175,7 +1182,7 @@ body.zoning #map {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 88px);
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 88px + var(--captions));
   transform: translateX(-50%);
   z-index: 11;
   width: max-content;
@@ -1186,7 +1193,7 @@ body.zoning #map {
   color: #ffffff;
   box-shadow: var(--ui-shadow);
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.35;
   text-align: center;
   pointer-events: none;
@@ -1194,7 +1201,12 @@ body.zoning #map {
 
 /* Over the few words above the dock while a place for a survey is picked. */
 body:has(.survey-hint:not([hidden])) .toast {
-  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 108px);
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 108px + var(--captions));
+}
+
+/* And over the row of materials. */
+body.picking-material .toast {
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 138px + var(--captions));
 }
 
 .toast.error {
@@ -1248,7 +1260,7 @@ body:has(.survey-hint:not([hidden])) .toast {
 .log-none {
   color: var(--ui-muted);
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .log-day:not(:first-child) {
@@ -1295,7 +1307,7 @@ body:has(.survey-hint:not([hidden])) .toast {
   min-height: 40px;
   padding: 0 10px;
   border: 0;
-  border-radius: 11px;
+  border-radius: 14px;
   background: none;
   color: var(--ui-muted);
   font: 800 15px/1 'Nunito', system-ui, sans-serif;
@@ -1303,7 +1315,7 @@ body:has(.survey-hint:not([hidden])) .toast {
 }
 
 .log-tab[aria-selected='true'] {
-  background: #4f9e40;
+  background: var(--ui-accent);
   color: #ffffff;
 }
 
@@ -1315,7 +1327,7 @@ body:has(.survey-hint:not([hidden])) .toast {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 17px;
+  font-size: 18px;
   overflow-wrap: anywhere;
 }
 
@@ -1365,7 +1377,7 @@ body:has(.survey-hint:not([hidden])) .toast {
 .log-tab:focus-visible,
 .log-back:focus-visible,
 .log-town:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -1470,7 +1482,7 @@ body:has(.survey-hint:not([hidden])) .toast {
     background: none;
   }
 
-  .player:not(.open) > :not(.player-more) {
+  .player:not(.open) .player-menu {
     display: none;
   }
 }
@@ -1506,23 +1518,22 @@ body:has(.survey-hint:not([hidden])) .toast {
 .loading-mark {
   width: 56px;
   height: 56px;
-  border-radius: 18px;
+  border-radius: 14px;
   box-shadow: inset 0 0 0 13px var(--map-grass);
 }
 
 .loading-title {
   margin: 0;
-  color: #ffffff;
+  color: var(--ui-text);
   font-size: 28px;
   font-weight: 800;
-  text-shadow: 0 2px 0 rgba(10, 60, 90, 0.18);
 }
 
 .loading-track {
   width: 100%;
   height: 12px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.4);
+  background: rgba(255, 255, 255, 0.6);
   overflow: hidden;
 }
 
@@ -1530,14 +1541,14 @@ body:has(.survey-hint:not([hidden])) .toast {
   width: 8%;
   height: 100%;
   border-radius: inherit;
-  background: #ffffff;
+  background: var(--ui-accent);
   transition: width 0.4s ease;
 }
 
 .loading-text {
   margin: 0;
   min-height: 1.4em;
-  color: #ffffff;
+  color: var(--ui-text);
   font-size: 15px;
   font-weight: 700;
   text-align: center;
@@ -1557,7 +1568,7 @@ body:has(.survey-hint:not([hidden])) .toast {
   align-items: center;
   gap: 12px 14px;
   padding: 16px;
-  border-radius: 20px;
+  border-radius: 24px;
   background: var(--ui-solid);
   box-shadow: var(--ui-shadow);
 }
@@ -1571,13 +1582,13 @@ body:has(.survey-hint:not([hidden])) .toast {
 .update-mark {
   width: 40px;
   height: 40px;
-  border-radius: 13px;
+  border-radius: 14px;
   box-shadow: inset 0 0 0 9px var(--map-grass);
 }
 
 .update-title {
   margin: 0;
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 800;
   line-height: 1.2;
 }
@@ -1585,7 +1596,7 @@ body:has(.survey-hint:not([hidden])) .toast {
 .update-text {
   margin: 2px 0 0;
   color: var(--ui-muted);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 700;
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
@@ -1597,12 +1608,12 @@ body:has(.survey-hint:not([hidden])) .toast {
   border-radius: 14px;
   background: var(--ui-accent);
   color: var(--ui-accent-text);
-  font: 800 14px/1 'Nunito', system-ui, sans-serif;
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
   cursor: pointer;
 }
 
 .update-now:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -1658,7 +1669,7 @@ body:has(.survey-hint:not([hidden])) .toast {
 
 .auth-title {
   margin: 0;
-  font-size: 26px;
+  font-size: 28px;
   font-weight: 800;
   text-align: center;
 }
@@ -1667,7 +1678,7 @@ body:has(.survey-hint:not([hidden])) .toast {
   margin: -6px 0 0;
   color: var(--ui-muted);
   font-weight: 600;
-  font-size: 14px;
+  font-size: 15px;
   text-align: center;
 }
 
@@ -1683,10 +1694,10 @@ body:has(.survey-hint:not([hidden])) .toast {
 .auth-tabs button {
   padding: 9px 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: 14px;
   background: transparent;
   color: var(--ui-muted);
-  font: 800 14px/1 'Nunito', system-ui, sans-serif;
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
   cursor: pointer;
 }
 
@@ -1713,7 +1724,7 @@ body:has(.survey-hint:not([hidden])) .toast {
   width: 100%;
   padding: 12px 14px;
   border: 2px solid var(--ui-chip);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--ui-solid);
   color: var(--ui-text);
   font: 700 16px/1.2 'Nunito', system-ui, sans-serif;
@@ -1727,11 +1738,11 @@ body:has(.survey-hint:not([hidden])) .toast {
 .auth-error {
   margin: 0;
   padding: 10px 12px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--ui-error-bg);
   color: var(--ui-error);
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .auth-submit {
@@ -1740,7 +1751,7 @@ body:has(.survey-hint:not([hidden])) .toast {
   border-radius: 14px;
   background: var(--ui-accent);
   color: var(--ui-accent-text);
-  font: 800 16px/1 'Nunito', system-ui, sans-serif;
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
   cursor: pointer;
 }
 
@@ -1752,7 +1763,7 @@ body:has(.survey-hint:not([hidden])) .toast {
 .auth-tabs button:focus-visible,
 .auth-submit:focus-visible,
 .player button:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -1789,12 +1800,12 @@ body.has-banner .hint {
   }
 
   body.has-country .info {
-    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px);
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px + var(--captions));
   }
 
 
   .build-card {
-    margin-bottom: 76px;
+    margin-bottom: calc(76px + var(--captions));
   }
 }
 
@@ -1819,7 +1830,7 @@ body.has-banner .hint {
   .pop {
     gap: 4px;
     padding: 5px 4px;
-    font-size: 14px;
+    font-size: 15px;
   }
 
   .pop svg {
@@ -1838,11 +1849,6 @@ body.has-banner .hint {
     align-items: flex-end;
     gap: 8px;
     pointer-events: none;
-  }
-
-  /* The log's and the guide's buttons go under whatever hint or message there is, so that they can always be pressed. */
-  body.has-notes .side {
-    top: calc(max(16px, env(safe-area-inset-top)) + var(--counters, 40px) + var(--notes, 52px) + 18px);
   }
 
   /* Over a window a message goes to the bottom, off its title and its ✕. */
@@ -1866,7 +1872,7 @@ body.has-banner .hint {
     max-width: 420px;
     padding: 8px 12px;
     border: 1px solid var(--ui-border);
-    border-radius: 16px;
+    border-radius: 14px;
     background: var(--ui-bg);
     color: var(--ui-text);
     font-size: 13px;
@@ -1893,12 +1899,12 @@ body.has-banner .hint {
 
   /* A tool widens the dock: the zoom buttons step up out of its way. */
   body.zoning .zoom {
-    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px);
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px + var(--captions));
   }
 
   /* The row of materials stands over the dock: above that too. */
   body.picking-material .zoom {
-    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 134px);
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 134px + var(--captions));
   }
 
   /* Room for «Готово» beside the other tools. */
@@ -1941,7 +1947,7 @@ body.has-banner .hint {
 /* A phone: the dock reaches nearly across, so the zoom buttons stand above it. */
 @media (max-width: 440px) {
   body.has-country:not(.zoning) .zoom {
-    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px);
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px + var(--captions));
   }
 }
 
@@ -1954,7 +1960,7 @@ body.has-banner .hint {
   }
 
   .pop .grows {
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .pop.food .thing {
@@ -1996,11 +2002,11 @@ body.has-banner .hint {
 
   .done-button {
     padding: 0 10px 0 8px;
-    font-size: 14px;
+    font-size: 15px;
   }
 
   body.has-country:not(.zoning) .zoom {
-    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px);
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 80px + var(--captions));
   }
 }
 
@@ -2056,7 +2062,7 @@ body.has-banner .hint {
 }
 
 .job-fold:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
   border-radius: 8px;
 }
@@ -2131,7 +2137,7 @@ body.has-banner .hint {
 
 .mood-row.none .post-count {
   background: var(--ui-border);
-  color: var(--ui-muted);
+  color: var(--ui-text);
 }
 
 /* A city in it: its name and happiness, a tap opens what makes it so. */
@@ -2205,7 +2211,7 @@ div.post.post-note:hover {
   gap: 10px;
   padding: 8px 12px 8px 8px;
   border: 0;
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--ui-chip);
   color: var(--ui-text);
   font: 700 15px/1.2 'Nunito', system-ui, sans-serif;
@@ -2218,7 +2224,7 @@ div.post.post-note:hover {
 }
 
 .post:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -2263,8 +2269,8 @@ div.post.post-note:hover {
   min-width: 2.6em;
   padding: 3px 9px;
   border-radius: 999px;
-  background: var(--job);
-  color: #ffffff;
+  background: color-mix(in srgb, var(--job) 30%, #ffffff);
+  color: var(--ui-text);
   font-weight: 800;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -2278,7 +2284,7 @@ div.post.post-note:hover {
   margin: 2px 0 0;
   color: var(--ui-muted);
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .city-form {
@@ -2302,7 +2308,7 @@ div.post.post-note:hover {
   align-items: center;
   gap: 4px 12px;
   padding: 12px 14px;
-  border-radius: 18px;
+  border-radius: 14px;
   background: var(--ui-chip);
 }
 
@@ -2318,7 +2324,7 @@ div.post.post-note:hover {
 }
 
 .hall-pop-text strong {
-  font-size: 30px;
+  font-size: 28px;
   font-weight: 800;
   margin-right: 6px;
 }
@@ -2343,7 +2349,7 @@ div.post.post-note:hover {
   gap: 4px 8px;
   margin-top: 10px;
   padding: 10px 14px;
-  border-radius: 18px;
+  border-radius: 14px;
   background: var(--ui-chip);
 }
 
@@ -2389,7 +2395,7 @@ div.post.post-note:hover {
 #hall-steward-leads,
 #hall-steward-note {
   color: inherit;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   opacity: 0.75;
 }
@@ -2449,7 +2455,7 @@ div.post.post-note:hover {
   align-items: center;
   gap: 10px;
   padding: 12px 14px;
-  border-radius: 18px;
+  border-radius: 14px;
   background: var(--ui-chip);
 }
 
@@ -2475,7 +2481,7 @@ div.post.post-note:hover {
 
 .place-action {
   padding: 9px 14px;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 /* On a row's grey, a button stands out in white. */
@@ -2502,7 +2508,7 @@ div.post.post-note:hover {
   justify-content: center;
   gap: 8px;
   width: 100%;
-  font-size: 17px;
+  font-size: 18px;
 }
 
 .build-button span {
@@ -2652,7 +2658,7 @@ div.post.post-note:hover {
   box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08), 0 0 0 1px var(--ui-border);
   color: var(--ui-text);
   font: inherit;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 800;
   line-height: 1;
   cursor: pointer;
@@ -2668,7 +2674,7 @@ div.post.post-note:hover {
 }
 
 .quota-button:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -2694,7 +2700,7 @@ button.place-row.fold-row:hover {
 }
 
 button.place-row.fold-row:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -2855,7 +2861,7 @@ button.place-row.fold-row:focus-visible {
 }
 
 .slot:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -2932,8 +2938,8 @@ button.place-row.fold-row:focus-visible {
   min-width: 2.4em;
   padding: 3px 9px;
   border-radius: 999px;
-  background: var(--job);
-  color: #ffffff;
+  background: color-mix(in srgb, var(--job) 30%, #ffffff);
+  color: var(--ui-text);
   font-weight: 800;
   text-align: center;
 }
@@ -2942,6 +2948,7 @@ button.place-row.fold-row:focus-visible {
 /* All of a job's people are the steward's. */
 .job.led .job-value {
   background: #7b4fc9;
+  color: #ffffff;
 }
 
 .job-led {
@@ -2950,6 +2957,7 @@ button.place-row.fold-row:focus-visible {
   padding: 3px 9px 3px 7px;
   border-radius: 0 999px 999px 0;
   background: #7b4fc9;
+  color: #ffffff;
 }
 
 /* What the people of the job do first: one of their tasks, in the job's colour. */
@@ -2985,7 +2993,7 @@ button.place-row.fold-row:focus-visible {
 }
 
 .job-first button:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -3069,7 +3077,7 @@ button.place-row.fold-row:focus-visible {
 }
 
 .job-track input[type='range']:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
   border-radius: 999px;
 }
@@ -3188,7 +3196,7 @@ body.cutscene .toast {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
-  font: 800 14px/1 'Nunito', system-ui, sans-serif;
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
   pointer-events: auto;
   cursor: pointer;
 }
@@ -3254,11 +3262,11 @@ body.cutscene .toast {
 .cell-action {
   padding: 9px 14px;
   border: 1px solid var(--ui-border);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--ui-bg);
   box-shadow: var(--ui-shadow);
   color: var(--ui-text);
-  font: 800 14px/1 'Nunito', system-ui, sans-serif;
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
   white-space: nowrap;
   cursor: pointer;
   pointer-events: auto;
@@ -3270,8 +3278,15 @@ body.cutscene .toast {
   color: var(--ui-accent-text);
 }
 
+/* It hurts or robs somebody. */
+.cell-action.danger {
+  background: var(--ui-error);
+  border-color: transparent;
+  color: #ffffff;
+}
+
 .cell-action:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -3279,7 +3294,7 @@ body.cutscene .toast {
 .material-bar {
   position: fixed;
   left: 50%;
-  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 78px);
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 78px + var(--captions));
   transform: translateX(-50%);
   z-index: 3;
   display: flex;
@@ -3333,7 +3348,7 @@ body.cutscene .toast {
   padding: 2px 5px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--ui-text) 8%, transparent);
-  font-size: 11px;
+  font-size: 12px;
   text-align: center;
 }
 
@@ -3344,7 +3359,7 @@ body.cutscene .toast {
 }
 
 .material-chip:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -3362,7 +3377,7 @@ body.cutscene .toast {
 
 .material-title {
   margin: 0;
-  font: 800 16px/1.3 'Nunito', system-ui, sans-serif;
+  font: 800 15px/1.3 'Nunito', system-ui, sans-serif;
   color: var(--ui-text);
 }
 
@@ -3380,7 +3395,7 @@ body.cutscene .toast {
   gap: 10px;
   padding: 10px 12px 10px 10px;
   border: 0;
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--ui-chip);
   color: var(--ui-text);
   font: 700 13px/1.25 'Nunito', system-ui, sans-serif;
@@ -3395,7 +3410,7 @@ body.cutscene .toast {
 }
 
 .material-option:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -3477,7 +3492,7 @@ body.cutscene .toast {
   display: grid;
   gap: 12px;
   padding: 14px;
-  border-radius: 18px;
+  border-radius: 14px;
   background: var(--ui-chip);
 }
 
@@ -3504,7 +3519,7 @@ body.cutscene .toast {
 
 .store-good b {
   font-weight: 800;
-  font-size: 16px;
+  font-size: 15px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3608,7 +3623,7 @@ body.cutscene .toast {
 }
 
 .head-fold:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
   border-radius: 8px;
 }
@@ -3641,7 +3656,7 @@ button.plan-period {
 }
 
 button.plan-period:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
   border-radius: 8px;
 }
@@ -3671,7 +3686,7 @@ button.plan-period:focus-visible {
   padding: 3px;
   border: 0;
   border-radius: 999px;
-  background: #4f9e40;
+  background: var(--ui-accent);
   cursor: pointer;
 }
 
@@ -3692,7 +3707,7 @@ button.plan-period:focus-visible {
 }
 
 .plan-switch:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -3725,7 +3740,7 @@ button.plan-period:focus-visible {
 }
 
 .plan-name {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 800;
   line-height: 1.15;
 }
@@ -3753,18 +3768,18 @@ button.plan-period:focus-visible {
   height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--ui-solid);
   box-shadow: inset 0 0 0 1px var(--ui-border);
   color: var(--ui-text);
   /* 16px or more, or an iPhone zooms the page in on it. */
-  font: 800 16px/36px 'Nunito', system-ui, sans-serif;
+  font: 800 15px/36px 'Nunito', system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
 
 .plan-max:focus {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 0;
 }
 
@@ -3774,14 +3789,14 @@ button.plan-period:focus-visible {
 }
 
 .plan-count b {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
 
 .plan-count small {
   color: var(--ui-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -3802,12 +3817,12 @@ button.plan-period:focus-visible {
 .plan-chain small {
   justify-self: start;
   color: var(--ui-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
 .plan-chain b {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
@@ -3866,7 +3881,7 @@ button.plan-period:focus-visible {
   min-width: 44px;
   padding: 4px;
   border: 2px solid transparent;
-  border-radius: 10px;
+  border-radius: 14px;
   background: none;
   color: var(--ui-text);
   font: 800 13px/1 'Nunito', system-ui, sans-serif;
@@ -3888,7 +3903,7 @@ button.plan-period:focus-visible {
 }
 
 .chain-thing:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 1px;
 }
 
@@ -3900,7 +3915,7 @@ button.plan-period:focus-visible {
 
 .chain-why {
   margin: 0;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 700;
 }
 
@@ -3914,7 +3929,7 @@ button.plan-period:focus-visible {
 
 .chain-name {
   color: var(--ui-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   line-height: 1.15;
   text-align: center;
@@ -3979,7 +3994,7 @@ button.plan-period:focus-visible {
 
 .part-title {
   margin: 4px 0 -4px;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 800;
 }
 
@@ -4004,7 +4019,7 @@ button.plan-period:focus-visible {
 }
 
 .hall-rules summary:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
   border-radius: 8px;
 }
@@ -4016,7 +4031,7 @@ button.plan-period:focus-visible {
 .hall-rules p {
   margin: 8px 0 0;
   color: var(--ui-muted);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.4;
 }
@@ -4086,10 +4101,10 @@ button.plan-period:focus-visible {
   min-height: 34px;
   padding: 0 11px 0 8px;
   border: 0;
-  border-radius: 11px;
+  border-radius: 14px;
   background: none;
   color: var(--ui-muted);
-  font: 800 14px/1 'Nunito', system-ui, sans-serif;
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
   cursor: pointer;
 }
 
@@ -4099,7 +4114,7 @@ button.plan-period:focus-visible {
 }
 
 .limits-who[aria-pressed='true'] {
-  background: #4f9e40;
+  background: var(--ui-accent);
   color: #ffffff;
 }
 
@@ -4115,7 +4130,7 @@ button.plan-period:focus-visible {
 }
 
 .limits-who:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -4152,7 +4167,7 @@ button.plan-period:focus-visible {
   min-width: 40px;
   height: 40px;
   padding: 0;
-  font-size: 20px;
+  font-size: 18px;
 }
 
 .window-count {
@@ -4177,7 +4192,7 @@ button.plan-period:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--ui-chip);
 }
 
@@ -4204,7 +4219,7 @@ button.plan-period:focus-visible {
   border-radius: 999px;
   background: #3f8f4f;
   color: #ffffff;
-  font-size: 14px;
+  font-size: 15px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -4226,7 +4241,7 @@ button.plan-period:focus-visible {
 .trade-buttons > .button {
   min-height: 36px;
   padding: 0 14px;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .trade-step .plan-max {
@@ -4246,7 +4261,7 @@ button.plan-period:focus-visible {
 
 .trade-empty {
   color: var(--ui-muted);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 700;
 }
 
@@ -4254,7 +4269,7 @@ button.plan-period:focus-visible {
   display: grid;
   gap: 14px;
   padding: 14px;
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--ui-chip);
 }
 
@@ -4311,14 +4326,14 @@ button.plan-period:focus-visible {
   min-height: 44px;
   padding: 0;
   border: 0;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--ui-solid);
   cursor: pointer;
 }
 
 .trade-kind:focus-visible,
 .trade-pick:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -4375,7 +4390,7 @@ button.plan-period:focus-visible {
 }
 
 .buy-offer {
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--ui-chip);
 }
 
@@ -4416,7 +4431,7 @@ button.plan-period:focus-visible {
   gap: 2px;
   padding: 8px 4px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--ui-solid);
   color: var(--ui-text);
   font: 800 13px/1.15 'Nunito', system-ui, sans-serif;
@@ -4440,7 +4455,7 @@ button.plan-period:focus-visible {
 
 .buy-offer > .trade-row:focus-visible,
 .buy-beast:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -4493,7 +4508,7 @@ button.plan-period:focus-visible {
   align-items: center;
   gap: 12px;
   padding: 12px;
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--ui-chip);
 }
 
@@ -4510,7 +4525,7 @@ button.plan-period:focus-visible {
 .relation-state small {
   color: var(--ui-muted);
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .relation-ask {
@@ -4541,7 +4556,7 @@ button.plan-period:focus-visible {
   display: grid;
   gap: 10px;
   padding: 12px;
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--ui-chip);
 }
 
@@ -4555,7 +4570,7 @@ button.plan-period:focus-visible {
   margin: 0;
   color: var(--ui-muted);
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .army-side input[type='range'] {
@@ -4570,7 +4585,7 @@ button.plan-period:focus-visible {
   gap: 6px;
   color: var(--ui-muted);
   font-weight: 800;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .city-chips {
@@ -4583,7 +4598,7 @@ button.plan-period:focus-visible {
   min-height: 40px;
   padding: 0 14px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--ui-chip);
   color: var(--ui-text);
   font: 800 15px/1 'Nunito', system-ui, sans-serif;
@@ -4610,7 +4625,7 @@ button.plan-period:focus-visible {
 
 /* How the people of the country, or of a city, change in a day of the game. */
 .grows {
-  color: #2e8a3a;
+  color: var(--ui-good);
   font-size: 13px;
   font-weight: 800;
 }
@@ -4632,7 +4647,7 @@ button.plan-period:focus-visible {
   align-items: center;
   gap: 8px;
   font-weight: 800;
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .town-name small {
@@ -4675,7 +4690,7 @@ button.plan-period:focus-visible {
   min-width: 0;
   padding: 8px 10px;
   border: 0;
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--ui-chip);
   color: var(--ui-text);
   font: 700 13px/1.2 'Nunito', system-ui, sans-serif;
@@ -4688,7 +4703,7 @@ button.plan-period:focus-visible {
 }
 
 .figure:focus-visible {
-  outline: 3px solid var(--map-sea);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -4706,7 +4721,7 @@ button.plan-period:focus-visible {
 }
 
 .figure strong {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 800;
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
@@ -4714,12 +4729,12 @@ button.plan-period:focus-visible {
 
 .figure > small {
   color: var(--ui-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
 }
 
 .figure > small.good {
-  color: #2e8a3a;
+  color: var(--ui-good);
 }
 
 .figure > small.bad {
@@ -4758,7 +4773,7 @@ button.plan-period:focus-visible {
   display: grid;
   gap: 10px;
   padding: 12px;
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--ui-chip);
 }
 
@@ -4792,7 +4807,7 @@ button.plan-period:focus-visible {
   align-items: center;
   gap: 6px;
   color: var(--ui-text);
-  font: 800 16px/1 'Nunito', system-ui, sans-serif;
+  font: 800 15px/1 'Nunito', system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
 }
 
@@ -4818,10 +4833,10 @@ button.plan-period:focus-visible {
 .round-step {
   height: 40px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--ui-bg);
   color: var(--ui-text);
-  font: 800 20px/1 'Nunito', system-ui, sans-serif;
+  font: 800 18px/1 'Nunito', system-ui, sans-serif;
   cursor: pointer;
 }
 
@@ -4848,7 +4863,7 @@ button.plan-period:focus-visible {
   flex-basis: 100%;
   color: var(--ui-muted);
   font-weight: 700;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .slot.general.filled {
@@ -4878,7 +4893,7 @@ button.plan-period:focus-visible {
   gap: 6px;
   min-height: 42px;
   border: 0;
-  border-radius: 11px;
+  border-radius: 14px;
   background: none;
   color: var(--ui-muted);
   font: 800 15px/1 'Nunito', system-ui, sans-serif;
@@ -4971,7 +4986,7 @@ button.plan-period:focus-visible {
   min-width: 0;
   padding: 0;
   border: 1px solid var(--ui-border);
-  border-radius: 18px;
+  border-radius: 14px;
   overflow: hidden;
   background: var(--ui-solid);
   color: var(--ui-text);
@@ -4994,7 +5009,7 @@ button.plan-period:focus-visible {
 }
 
 .guide-topic:focus-visible {
-  outline: 3px solid var(--ui-accent);
+  outline: 3px solid var(--ui-focus);
   outline-offset: 2px;
 }
 
@@ -5076,7 +5091,7 @@ button.plan-period:focus-visible {
 .guide-entry .guide-picture {
   flex: none;
   width: 84px;
-  border-radius: 12px;
+  border-radius: 14px;
 }
 
 .guide-entry strong {
@@ -5085,7 +5100,7 @@ button.plan-period:focus-visible {
 }
 
 .guide-entry .guide-text {
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .guide-next {
@@ -5117,7 +5132,7 @@ button.plan-period:focus-visible {
   }
 
   .guide-name {
-    font-size: 14px;
+    font-size: 15px;
   }
 }
 
@@ -5152,12 +5167,274 @@ button.plan-period:focus-visible {
   }
 
   .town-figure b {
-    font-size: 14px;
+    font-size: 15px;
   }
 }
 
 @media (max-width: 350px) {
   .figures {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* The heading of a window, with its ✕, stays at the top while the rest scrolls. */
+.hall-card:not(.guide-card) > .build-head {
+  --pad: 20px;
+  position: sticky;
+  top: calc(-1 * var(--pad));
+  z-index: 4;
+  margin: calc(-1 * var(--pad)) calc(-1 * var(--pad)) 0;
+  padding: 16px var(--pad) 10px;
+  background: var(--ui-solid);
+}
+
+.drawer .hall-card {
+  padding-top: 0;
+}
+
+.drawer .hall-card > .build-head {
+  --pad: 16px;
+  top: 0;
+  margin-top: 0;
+  padding-top: max(16px, env(safe-area-inset-top));
+}
+
+/* Lower on the screen, under the offer on the map, it has no notch to clear. */
+@media (max-width: 640px) {
+  .drawer:has(.buy-offer.open) .hall-card {
+    padding-top: 0;
+  }
+
+  .drawer:has(.buy-offer.open) .hall-card > .build-head {
+    padding-top: 16px;
+  }
+}
+
+/* On a computer the window of the town hall or of a building stands at the left side, and the map stays in sight. */
+@media (min-width: 900px) and (min-height: 501px) {
+  #hall,
+  #place {
+    place-items: start;
+    padding: calc(var(--counters, 40px) + 28px) 16px 16px;
+    background: none;
+  }
+
+  :is(#hall, #place) .hall-card {
+    max-height: calc(100vh - var(--counters, 40px) - 44px);
+    max-height: calc(100dvh - var(--counters, 40px) - 44px);
+  }
+}
+
+/* The building categories in even columns. */
+.build-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.build-tabs button {
+  justify-content: flex-start;
+  min-height: 44px;
+}
+
+/* What each button of the dock is, in a word under it. */
+.dock {
+  align-items: flex-end;
+  gap: 14px;
+  padding: 8px 18px calc(8px + var(--captions));
+  border-radius: 24px;
+}
+
+.dock > :is(.zone-button, .build-open) {
+  position: relative;
+}
+
+.dock > [data-name]::after {
+  content: attr(data-name);
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--ui-text);
+  font: 800 12px/1.2 'Nunito', system-ui, sans-serif;
+  white-space: nowrap;
+}
+
+/* Nothing of the map can be used yet. */
+body:has(#auth:not([hidden])) :is(.hint, .zoom) {
+  display: none;
+}
+
+.player-menu {
+  display: contents;
+}
+
+/* A phone: everything a finger presses is 44 px high, and the map has more room. */
+@media (max-width: 640px), (max-height: 500px), (pointer: coarse) {
+  .button,
+  .cell-action,
+  .head-fold,
+  .job-fold,
+  .limits-who,
+  .job-first button,
+  .auth-tabs button,
+  .material-chip,
+  .log-tab {
+    min-height: 44px;
+  }
+
+  .cell-actions {
+    gap: 8px;
+  }
+
+  .quota-button {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (max-width: 640px), (max-height: 500px) {
+  .counters {
+    padding: 0 4px;
+  }
+
+  .pop {
+    min-height: 40px;
+  }
+
+  /* The journal and the rest: a picture over its name. */
+  .side {
+    gap: 6px;
+  }
+
+  .log-open {
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    width: 88px;
+    height: 50px;
+    padding: 0;
+    border-radius: 14px;
+    font-size: 12px;
+  }
+
+  .log-open svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* Hints and messages come beside those, and never move them. */
+  body:not(:has(.modal:not([hidden]))) .notes {
+    right: calc(max(16px, env(safe-area-inset-right)) + 96px);
+  }
+
+  /* Its name and «Вийти» open under the round button, off the counters. */
+  .player.open {
+    padding-right: 0;
+  }
+
+  .player-menu {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 8px 8px 14px;
+    border: 1px solid var(--ui-border);
+    border-radius: 14px;
+    background: var(--ui-solid);
+    box-shadow: var(--ui-shadow);
+    white-space: nowrap;
+  }
+
+  .player-menu button {
+    min-height: 44px;
+    padding: 0 16px;
+    font-size: 15px;
+  }
+
+  .player.open {
+    z-index: 12;
+  }
+}
+
+@media (max-width: 640px) {
+  .build-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .dock {
+    gap: 12px;
+    padding-inline: 16px;
+  }
+
+  /* With a tool in hand «Готово» needs the room, and the hint says what the tool is. */
+  body.zoning {
+    --captions: 0px;
+  }
+
+  body.zoning .dock {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  body.zoning .dock > [data-name]::after {
+    content: none;
+  }
+}
+
+@media (max-width: 350px) {
+  .dock {
+    gap: 8px;
+    padding-inline: 12px;
+  }
+
+  .dock > [data-name]::after {
+    font-size: 11px;
+  }
+
+  .build-tabs button {
+    gap: 4px;
+    padding: 4px;
+    font-size: 11px;
+  }
+
+  .build-tabs .cat-icon {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+/* A phone on its side: in the row of the counters while there is room. */
+@media (max-height: 500px) and (min-width: 720px) {
+  .side {
+    top: max(12px, env(safe-area-inset-top));
+    right: calc(max(16px, env(safe-area-inset-right)) + 48px);
+  }
+
+  body.has-country .notes {
+    right: calc(max(16px, env(safe-area-inset-right)) + 56px);
+  }
+}
+
+/* A very narrow phone with the row of materials: the round buttons lie side by side over it, clear of the journal's column. */
+@media (max-width: 350px) {
+  body.picking-material .zoom {
+    flex-direction: row;
+  }
+
+  body.picking-material .roofs-button {
+    margin-bottom: 0;
+  }
+}
+
+/* A phone on its side: the build window scrolls instead of leaving the screen. */
+@media (max-height: 500px) {
+  .build-card {
+    max-height: calc(100dvh - 32px);
+    margin-bottom: 0;
+    overflow-y: auto;
   }
 }

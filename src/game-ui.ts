@@ -898,7 +898,7 @@ export interface MapView {
   /** Flies to a cell's centre at `zoom`. */
   flyTo(col: number, row: number, zoom: number, duration?: number): void;
   /** Pans so a cell shows clear of a panel that covers part of the screen. */
-  reveal(col: number, row: number, cover: DOMRect): void;
+  reveal(col: number, row: number, cover: DOMRect, room?: number): void;
 }
 
 /** Who holds a cell. */
@@ -924,6 +924,8 @@ export interface CellInfo {
 export interface CellAction {
   label: string;
   primary?: boolean;
+  /** It kills or robs: red. */
+  danger?: boolean;
   /** A picture before the words. */
   icon?: string;
   run: () => void;
@@ -1553,12 +1555,6 @@ export class GameUi {
     // Hints go under the counters, in as many rows as those take.
     const counters = this.popButton.parentElement!;
     new ResizeObserver(() => document.body.style.setProperty('--counters', `${counters.offsetHeight || 40}px`)).observe(counters);
-    const notes = document.querySelector<HTMLElement>('.notes')!;
-    // And the buttons on the right go under the hint and the message, where a phone shows those as rows of their own.
-    new ResizeObserver(() => {
-      document.body.style.setProperty('--notes', `${notes.offsetHeight}px`);
-      document.body.classList.toggle('has-notes', notes.offsetHeight > 0);
-    }).observe(notes);
     for (const button of [this.popButton, this.clockButton, this.housedButton, this.foodButton]) button.addEventListener('click', () => this.openTowns());
     byId('towns-close').addEventListener('click', () => this.closeModal(this.townsModal));
     byId('towns-list').addEventListener('click', (e) => {
@@ -1856,7 +1852,7 @@ export class GameUi {
       if (animal.hall !== hall.key) return [];
       const order = this.butcherOrder(hall, animal);
       return [
-        order ? { label: 'Не забивати', run: () => this.callOffAnimal(hall, order) } : { label: 'Забити', primary: true, run: () => this.butcher(hall, animal) },
+        order ? { label: 'Не забивати', run: () => this.callOffAnimal(hall, order) } : { label: 'Забити', danger: true, run: () => this.butcher(hall, animal) },
         { label: 'Ферма', run: () => this.openPlace(hall, farmOfPen(animal.anchor), false, partOfPen(animal.anchor)) },
       ];
     }
@@ -1865,7 +1861,7 @@ export class GameUi {
     return [
       order?.kind === HUNT
         ? { label: 'Не забивати', run: () => this.callOffAnimal(hall, order) }
-        : { label: 'Забити', primary: true, run: () => this.orderAnimal(hall, animal, { kind: HUNT, ...wild, at: this.game.now() }) },
+        : { label: 'Забити', danger: true, run: () => this.orderAnimal(hall, animal, { kind: HUNT, ...wild, at: this.game.now() }) },
       order?.kind === LURE ? { label: 'Не заманювати', run: () => this.callOffAnimal(hall, order) } : { label: 'Заманити', run: () => this.startLure(hall, animal) },
     ];
   }
@@ -2580,7 +2576,7 @@ export class GameUi {
     if (things <= 0) return [];
     // Thieves walk there from home: only as far as the player's people go past their border.
     const near = reachOf(mine, cell.col, cell.row) >= 0;
-    return [{ label: 'Вкрасти', primary: true, run: () => (near ? this.raid(hall, i) : this.toast(`Задалеко для ваших людей.\nВони ходять лише до ${WALK_BEYOND} клітинок за кордон.`, true)) }];
+    return [{ label: 'Вкрасти', danger: true, run: () => (near ? this.raid(hall, i) : this.toast(`Задалеко для ваших людей.\nВони ходять лише до ${WALK_BEYOND} клітинок за кордон.`, true)) }];
   }
 
   /** What the trade warehouse a cell belongs to offers; undefined for an ordinary one. */
@@ -5646,6 +5642,8 @@ export class GameUi {
     this.placeShown = { key: hall.key, anchor, res, ...(pen === undefined ? {} : { pen }) };
     this.showPlace();
     this.openModal(this.placeModal);
+    const { col, row } = zoneCell(hall, anchor);
+    this.keepInView(this.placeModal, col, row);
   }
 
   private closePlace(): void {
@@ -7011,7 +7009,7 @@ export class GameUi {
     } else if (storeys.built < MAX_STOREYS) {
       const cost = costOf('storey', b.w, b.h, materialAt(this.game.looksOf(hall), b.anchor));
       rows.push(
-        `<div class="place-actions store-actions"><button type="button" class="button place-action" data-act="storey-add">Добудувати поверх</button></div>` +
+        `<div class="place-actions store-actions"><button type="button" class="button primary place-action" data-act="storey-add">Добудувати поверх</button></div>` +
           `<p class="hall-pop-note">Треба: ${costText(cost)}. Ще ${homeRoom(b)} ${homeRoom(b) === 1 ? 'місце' : 'місця'} для людей.</p>`,
       );
     }
@@ -8184,6 +8182,19 @@ export class GameUi {
     this.setZoneMode(0);
     this.showHall(hall);
     this.openModal(this.hallModal);
+    this.keepInView(this.hallModal, hall.col, hall.row);
+  }
+
+  /** On a computer a building's window stands at the left side: the map moves over when the building is under it. */
+  private keepInView(modal: HTMLElement, col: number, row: number): void {
+    const cover = modal.firstElementChild!.getBoundingClientRect();
+    if (cover.left > 40 || cover.right > innerWidth * 0.65) return;
+    const edge = this.view.worldAt(0, 0);
+    const end = this.view.worldAt(innerWidth, innerHeight);
+    // A place the map is only flying to comes to the middle by itself.
+    const from = wrapDx(col + 0.5 - edge.x);
+    if (from < 0 || from > end.x - edge.x || row < edge.y || row > end.y) return;
+    this.view.reveal(col, row, cover, 3 * this.view.zoom() + 16);
   }
 
   private closeHall(): void {

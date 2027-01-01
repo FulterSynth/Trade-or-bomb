@@ -127,7 +127,7 @@
     <p class="survey-hint" id="survey-hint" role="status" hidden></p>
 
     <div class="dock" id="dock" hidden>
-      <button type="button" class="zone-button survey-button" id="zone-survey" data-zone="24" aria-pressed="false" title="Геологічна розвідка: що під землею" aria-label="Геологічна розвідка">
+      <button type="button" class="zone-button survey-button" id="zone-survey" data-name="Розвідка" data-zone="24" aria-pressed="false" title="Геологічна розвідка: що під землею" aria-label="Геологічна розвідка">
         <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 10.5h5.5M15.5 10.5H21" stroke-width="2.2" />
           <path d="M8.5 3.2h7M12 3.2v4" stroke-width="2.2" />
@@ -135,25 +135,25 @@
           <path d="M4 15.2h1.6M18.4 15.2H20M6 19.6h1.6M16.4 19.6H18" stroke-width="2" />
         </svg>
       </button>
-      <button type="button" class="zone-button gather-button" id="zone-gather" data-zone="10" aria-pressed="false" title="Видобуток: виділіть клітинки, з яких добувати" aria-label="Видобуток ресурсів">
+      <button type="button" class="zone-button gather-button" id="zone-gather" data-name="Добути" data-zone="10" aria-pressed="false" title="Видобуток: виділіть клітинки, з яких добувати" aria-label="Видобуток ресурсів">
         <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="3" width="18" height="18" rx="3.5" stroke-width="2.2" stroke-dasharray="3.6 3.2" />
           <path d="M8.6 16.2l5.6-6.4" stroke-width="2.2" />
           <path d="M12.4 8.6l2.6-1.9c1.5 0.4 2.6 1.5 2.9 3l-2.3 1.9z" fill="currentColor" stroke-width="1.2" />
         </svg>
       </button>
-      <button type="button" class="build-open" id="build-open" title="Будівництво" aria-label="Будівництво">
+      <button type="button" class="build-open" id="build-open" data-name="Будувати" title="Будівництво" aria-label="Будівництво">
         <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true">
           <path d="M12 4.5v15M4.5 12h15" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" />
         </svg>
       </button>
-      <button type="button" class="zone-button" id="zone-home" data-zone="1" aria-pressed="false" title="Житлова територія" aria-label="Житлова територія">
+      <button type="button" class="zone-button" id="zone-home" data-name="Житло" data-zone="1" aria-pressed="false" title="Житлова територія" aria-label="Житлова територія">
         <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="3" width="18" height="18" rx="3.5" stroke-width="2.2" stroke-dasharray="3.6 3.2" />
           <path d="M8 12.2l4-3.4 4 3.4M9.3 11.2v4.6h5.4v-4.6" stroke-width="2" />
         </svg>
       </button>
-      <button type="button" class="zone-button" id="zone-shop" data-zone="2" aria-pressed="false" title="Комерційна територія" aria-label="Комерційна територія">
+      <button type="button" class="zone-button" id="zone-shop" data-name="Крамниці" data-zone="2" aria-pressed="false" title="Комерційна територія" aria-label="Комерційна територія">
         <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="3" width="18" height="18" rx="3.5" stroke-width="2.2" stroke-dasharray="3.6 3.2" />
           <path d="M8 10.2h8l-.8-2.4H8.8zM9 10.2v5.6h6v-5.6M11 15.8v-2.6h2v2.6" stroke-width="1.8" />
@@ -231,10 +231,12 @@
       <button type="button" class="player-more" id="player-more" aria-expanded="false" title="Гравець" aria-label="Гравець">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="12" cy="8" r="3.8" /><path d="M4.6 20.5c0-4.4 3.3-7.4 7.4-7.4s7.4 3 7.4 7.4z" /></svg>
       </button>
+      <div class="player-menu">
       <span class="player-dot" aria-hidden="true"></span>
       <span id="player-nick"></span>
       <button type="button" class="danger" id="player-wipe" hidden>Вайп</button>
       <button type="button" id="player-logout">Вийти</button>
+      </div>
     </div>
 
     <div class="auth" id="auth" hidden>
