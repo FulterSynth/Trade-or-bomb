@@ -208,6 +208,9 @@ describe('foresters', () => {
     expect(town.groveState.wood[cell]).toBe(2);
     expect(town.groveState.growth[cell]).toBeLessThan(0.2);
     expect(town.plantedAt(cell)).toMatchObject({ wood: 2 });
+    // Its second sapling goes into the ground beside it.
+    run(town, T0 + 300, 600);
+    expect(planted(town.groveState, millReach(state.zones)).length).toBe(2);
   });
 
   it('plant nothing while the server keeps no grove', () => {
@@ -356,12 +359,26 @@ describe('foresters while nobody watches', () => {
     expect(after.dug![at(1010, 505)]).toBe(6);
     expect(after.felled[at(1010, 505)]).toBe(0);
     const trees = planted(after.grove!, millReach(after.zones));
-    expect(trees.length).toBe(6);
+    expect(trees.length + total(after.items, FIR_SAPLING)).toBe(12);
+    expect(trees.length).toBeGreaterThan(6);
     expect(trees.every((i) => after.grove!.wood[i] === 2)).toBe(true);
-    // Grown in time, felled, and planted again: growing anew.
+    // Grown in time, felled, and planted again: growing anew, with the second sapling of each planted besides.
     expect(total(after.items, FIR_LOG)).toBe(6);
     expect(trees.every((i) => after.grove!.growth[i] < 1)).toBe(true);
     expect(after.changed.grove && after.changed.dug).toBe(true);
+  });
+
+  it('get no second sapling of a felled tree where there is no ground for it', () => {
+    const grove = noGrove();
+    for (const i of millReach(millZones())) {
+      grove.wood[i] = 2;
+      grove.growth[i] = 1;
+    }
+    const before = planted(grove, millReach(millZones())).length;
+    const after = away(new Uint8Array(REACH_CELLS), grove, new Uint8Array(REACH_CELLS), 3600);
+    expect(total(after.items, FIR_LOG)).toBeGreaterThan(0);
+    expect(total(after.items, FIR_SAPLING)).toBe(0);
+    expect(planted(after.grove!, millReach(after.zones)).length).toBe(before);
   });
 
   it('plant nothing where the server keeps no grove', () => {

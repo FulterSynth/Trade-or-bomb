@@ -1284,8 +1284,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const saplingsHere = (i: number) => (grove ? saplingsLeft(trees(i), dug[i], cutCap) : 0);
   /** The log of the tree felled next on a cell, besides those someone is at: a wild one while any stands there, otherwise the one planted there. */
   const logOn = (i: number) => (trees(i) > (busyTrees.get(i) ?? 0) ? woodAt(i, busyTrees.get(i) ?? 0) : logOf(grove!.wood[i]));
-  /** A grown planted tree was felled: one of its wood is planted in its place, unless road or a home goes there. */
-  const fellPlanted = (i: number) => {
+  /** A grown planted tree was felled: one of its wood is planted in its place, unless road or a home goes there; its second sapling lies down by it, while the sawmills have open ground for more than lie ready. */
+  const fellPlanted = (i: number, now: number) => {
     if (!grove) return;
     if (toClear(zones[i])) {
       grove.wood[i] = 0;
@@ -1293,6 +1293,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
     grove.growth[i] = 0;
     changed.grove = true;
+    if (!grove.wood[i]) return;
+    const ground = new Set<number>();
+    for (const b of layout.buildings) if (b.kind === 'sawmill' && !b.planned) for (const k of sawReaches.get(b.anchor) ?? []) if (plantSpot(b, k)) ground.add(k);
+    if (ground.size <= stock.freeCount(SAPLING)) return;
+    const kind = saplingOf(grove.wood[i]);
+    const to = dropSpot(middle(i)[0], middle(i)[1], kind);
+    if (to < 0) return;
+    putItem(to, kind);
+    wakeForItem(now, to, kind);
   };
   let wildSaplings: number[] | null = null;
   const saplingNear = (to: number): number => {
@@ -3159,7 +3168,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         if (task.wild) {
           felled[task.tree]++;
           changed.felled = true;
-        } else fellPlanted(task.tree);
+        } else fellPlanted(task.tree, now);
         if (gather?.[task.tree] === LOG && trees(task.tree) <= 0) markDone(task.tree);
         putItem(task.to, task.wood);
         count(task.mill, task.wood, now);
@@ -3270,7 +3279,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
           if (trees(task.cell) > 0) {
             felled[task.cell]++;
             changed.felled = true;
-          } else fellPlanted(task.cell);
+          } else fellPlanted(task.cell, now);
           // The tree planted is felled once: the one growing in its place is not marked.
           if (trees(task.cell) <= 0) markDone(task.cell);
           report.logs++;
