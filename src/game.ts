@@ -53,6 +53,8 @@ import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
 import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, looseTies, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
+/** The player is told the connection is gone after this long without one (milliseconds). */
+const LOST_AFTER = 4000;
 /** How long a browser runs a hall's country after it last said it would (milliseconds), how often it says so again, and how long before the end it stops. */
 const HOST_FOR = 15_000;
 const HOST_RENEW = 5_000;
@@ -310,6 +312,16 @@ export class Game {
   private hostTried = new Map<string, number>();
   private loaded = { halls: false, countries: false };
 
+  /** The connection to the game's server was there and is gone. */
+  lost = false;
+  /** The connection, as the database and the browser tell it, and whether there has been one. */
+  private connected = false;
+  private met = false;
+  private lostTimer = 0;
+  /** How many cells of each of the player's cities this page last told the server are marked or built on (see keepCount); `keepOk` is false where the rules keep none. */
+  private keptCounts = new Map<string, number>();
+  private keepOk = true;
+
   /** Whether the browser has said yet who is signed in (it takes a moment after the page opens). */
   authKnown = false;
 
@@ -323,6 +335,30 @@ export class Game {
       // Told anew each time the connection comes back, a little different: people would leap by that much.
       if (Math.abs(this.serverOffset - this.offset) > 3000) this.offset = this.serverOffset;
     });
+    onValue(ref(db, '.info/connected'), (snapshot) => {
+      this.connected = snapshot.val() === true;
+      if (this.connected) this.met = true;
+      this.checkLine();
+    });
+    for (const type of ['online', 'offline']) window.addEventListener(type, () => this.checkLine());
+  }
+
+  /** Tells the player once the connection has been gone for a while (a phone drops it for a moment as the page comes back), and at once when it is back. */
+  private checkLine(): void {
+    const gone = this.met && (!this.connected || navigator.onLine === false);
+    if (!gone) {
+      clearTimeout(this.lostTimer);
+      this.lostTimer = 0;
+      if (!this.lost) return;
+      this.lost = false;
+      this.emit();
+    } else if (!this.lost && !this.lostTimer) {
+      this.lostTimer = window.setTimeout(() => {
+        this.lostTimer = 0;
+        this.lost = true;
+        this.emit();
+      }, LOST_AFTER);
+    }
   }
 
   /** The server's time now, in milliseconds: what founding times and the like are measured in. */
@@ -1312,6 +1348,24 @@ export class Game {
     const user = this.user;
     if (!user || !this.runs(hall) || !this.clockReady) return;
     set(ref(db, `clock/${hall.home}/${hall.key}`), serverTimestamp()).catch((error) => console.error(error));
+    this.keepCount(hall);
+  }
+
+  /**
+   * How many cells of one of the player's cities are marked or built on:
+   * whoever runs it while they are away leaves at least half of them (the
+   * rules see to that, see scripts/guard-rules.ts).
+   */
+  private keepCount(hall: Hall): void {
+    if (!this.keepOk || !this.zonesReady || !this.holds(hall)) return;
+    const count = this.zonesOf(hall)?.reduce((n, v) => n + (v ? 1 : 0), 0) ?? 0;
+    const id = `${hall.home}/${hall.key}`;
+    if (this.keptCounts.get(id) === count) return;
+    this.keptCounts.set(id, count);
+    set(ref(db, `kept/${id}`), count).catch((error) => {
+      console.warn('The size of the city is not kept:', error);
+      this.keepOk = false;
+    });
   }
 
   /**
@@ -2329,6 +2383,8 @@ export class Game {
     this.wayTexts.clear();
     this.waysReady = false;
     this.heard = { ...NOT_HEARD };
+    this.keptCounts.clear();
+    this.keepOk = true;
     this.itemsOut.clear();
     this.cropsOut.clear();
     this.loaded = { halls: false, countries: false };
