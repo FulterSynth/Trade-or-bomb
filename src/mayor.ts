@@ -397,6 +397,8 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   // Nor more than find work.
   const feeds = c.fed >= FED && burns && c.jobless + c.children <= Math.max(FULL_CREW, c.people * JOBLESS_MOST) && ((!later.beds && !later.ovens) || (c.fed >= PLENTY && c.room < FIRST_HOMES));
   if (homeless > 0 && (feeds || (!c.room && c.fed >= FED))) homes(Math.min(MOST_HOMES, Math.ceil(homeless / (SIZE * SIZE))));
+  // The founders get one as soon as there is somewhere to bake, before the first bread, and logs to spare: it has room for them alone, so nobody more is to be fed.
+  else if (!c.room && kitchen && !all('home').length && have(WOOD) >= logs + SPARE_LOGS) homes(1);
 
   // Somewhere to keep things.
   // (What is kept for trade takes only what is on offer: no room there for anything else.)

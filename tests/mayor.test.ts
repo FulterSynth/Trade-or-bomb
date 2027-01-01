@@ -94,6 +94,17 @@ describe('the steward of a city', () => {
     expect(kinds(cityOrders(e, leaders, city({ fed: 1, people: 20, room: 16 })))).not.toContain('home');
   });
 
+  it('gives the founders one home before the first bread, with logs to spare', () => {
+    const have: number[] = [];
+    have[LOG] = 12;
+    const homes = (more: Partial<Estate>, now: Partial<City> = {}) => cityOrders(estate({ zones: town(...KITCHEN), ovens: OVENS, have, ...more }), leaders, city({ fed: 0, people: 5, ...now })).filter((o) => o.what === 'home').length;
+    expect(homes({})).toBe(1);
+    // Not before the bakery, nor of logs that building sites wait for, nor a second one.
+    expect(homes({ zones: town() })).toBe(0);
+    expect(homes({}, { sites: [[LOG, 10]] })).toBe(0);
+    expect(homes({}, { room: 4 })).toBe(0);
+  });
+
   it('has a wood planted where there is none near, or the ovens would go cold', () => {
     const e = (have: number[] = []) => estate({ zones: town(...KITCHEN), ovens: OVENS, have });
     const saw = (have: number[], tree: (g: number) => number) => cityOrders(e(have), { ...leaders, clear: (i) => (rocks[i] ? -1 : tree(i)) }, city({ fed: 1, trees: tree })).find((o) => o.what === 'sawmill');
