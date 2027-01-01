@@ -1404,7 +1404,12 @@ export class GameUi {
       deal: (key, id, paid, taken) => {
         const hall = hallOf(key);
         const deal = hall && [...this.game.boughtBy(hall)].find((d) => d.id === id);
-        if (deal) this.game.saveDeal(deal, paid, taken).catch((error) => console.error(error));
+        if (!deal) return;
+        // As soon as everyone has made their step: what is shown goes with it.
+        queueMicrotask(() => {
+          const town = this.sim.peek(key);
+          this.game.saveDeal(hall, deal, paid, taken, town?.caughtUp ? town.liveText(this.game.now()) : null).catch((error) => console.error(error));
+        });
       },
       // While time away is lived through, the town takes up what its people just stored, as it would between frames.
       data: (key) => {
@@ -1693,11 +1698,12 @@ export class GameUi {
       this.runRaids();
       this.war.run();
       this.war.show();
-      this.runDeals();
       this.runGifts();
       this.tellRelations();
       this.showLog();
     }, 3000);
+    // Oftener: what a carrier hands over is to lie in the warehouse at once.
+    window.setInterval(() => this.runDeals(), 1000);
   }
 
   /** Signed in, connected, and without a country yet (or theirs died out): the next tap picks a place. */
@@ -2619,10 +2625,11 @@ export class GameUi {
    */
   private runDeals(): void {
     const { game } = this;
-    if (!game.tradeReady || game.status !== 'ready' || document.hidden) return;
+    if (!game.tradeReady || game.status !== 'ready') return;
     const me = game.user?.uid;
     const now = game.now();
-    for (const list of game.deals.values()) {
+    // The player hears of theirs once they look. A page in the background still runs its city, so it takes what is brought there all the same.
+    if (!document.hidden) for (const list of game.deals.values()) {
       for (const d of list.values()) {
         if (d.uid !== me) continue;
         const seller = game.halls.get(d.seller);
@@ -2644,7 +2651,8 @@ export class GameUi {
     for (const [key, list] of game.deals) {
       const hall = game.halls.get(key);
       const town = this.sim.peek(key);
-      if (!hall || !town?.caughtUp || !game.runs(hall)) continue;
+      // Only the page that runs the country now: what another one has of its things may be old.
+      if (!hall || !town?.caughtUp || !game.leads(hall)) continue;
       for (const d of list.values()) {
         const buyer = game.halls.get(d.hall);
         const offer = game.tradeOf(hall)?.get(d.store)?.find((o) => o.id === d.offer);
@@ -2652,13 +2660,18 @@ export class GameUi {
         if (!step || (step.take && !town.giveOut(d.store, d.gk, step.take))) continue;
         const back = town.takeIn(d.store, d.gk, step.back);
         const paid = town.takeIn(d.store, d.wk, step.pay);
+        // No room anywhere for some of it: the deal keeps it till there is.
+        if (paid < step.pay) {
+          step.end = false;
+          if (!paid && !step.take && !back && !step.left && step.a === d.a) continue;
+        }
         if (step.take && game.holds(hall) && buyer) {
           this.toast(`«${game.countryOf(buyer)?.name ?? ''}» купує у вас: ${itemsTextAcc(d.gk, step.take)} за ${itemsTextAcc(d.wk, step.a * d.wn)}.`, false, 6000);
         }
         if (isGift(d) && d.a === null && step.a && game.holds(hall) && buyer) this.toast(`«${game.countryOf(buyer)?.name ?? ''}» дарує вам: ${itemsTextAcc(d.wk, step.a)}.`, false, 6000);
         this.dealBusy = true;
         game
-          .settleDeal(hall, d, step, paid, step.take || back || paid ? town.itemsNow() : null)
+          .settleDeal(hall, d, step, paid, step.take || back || paid ? town.itemsNow() : null, town.liveText(now))
           .catch((error) => {
             console.error(error);
             // Not stored: everything is as it was.
