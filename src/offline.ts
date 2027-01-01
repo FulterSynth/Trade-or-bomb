@@ -1,6 +1,6 @@
 import { type Capture, captureGrief } from './capture';
 import { joyAt } from './mood';
-import { bedsIn, bunked, commanded, garrisons, type Muster, mustered, musterOf, withArmy } from './army';
+import { bedsIn, bunked, commanded, garrisons, levy, type Muster, mustered, musterOf, withArmy } from './army';
 import {
   type AnimalOrder,
   beastSpeed,
@@ -337,6 +337,8 @@ export interface Away {
   ruins?: boolean;
   /** How the city was taken in war (see captureGrief in capture.ts); null or left out: it is under its own. */
   capture?: Capture | null;
+  /** When the earliest of the wars the country is in was declared (server milliseconds); null or left out: it is in none. */
+  war?: number | null;
   /** When people sleep (see daytime.ts): by the time of day at column `col` of the map, from `from` (server seconds) on; null or left out for never. */
   night?: { col: number; from: number } | null;
   /** The country's animals (see animals.ts): its pens with the kind picked for each (its key, see penKey; the plan, what it holds, whether they are out of their own land there), the wild ones caught lately, the wild herds within reach by cell of it, and the land the country lies on. */
@@ -888,7 +890,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let bossy = made ? [...quotas].filter(([, plan]) => plan.boss).map(([anchor]) => anchor) : [];
   const goals = new Map<number, Map<number, number>>();
   const hired: Hired = new Map();
-  const muster: Muster = { thieves: 0, since: null };
+  const muster: Muster = { needed: 0, since: null };
   const idling: Idle = new Map();
   const resting: Resting = new Set();
   let shopTasks: ReadonlyMap<number, ShopTask> | null = null;
@@ -2081,8 +2083,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     jobsDirty = false;
     const posts = garrisons(layout, away.staff, doomed);
     wantJobs = allJobCounts(adults, withArmy(away.jobs, posts));
-    // Nobody steals while the country is not run: its commanders are all their barracks take on.
-    wantJobs = mustered(wantJobs, musterOf(wantJobs, posts, commanded(layout, quotas, doomed), 0, muster, now));
+    // Nobody steals while the country is not run: its commanders take on only themselves, and soldiers for a war.
+    wantJobs = mustered(wantJobs, musterOf(wantJobs, posts, commanded(layout, quotas, doomed), levy(adults, away.war, (start + now) * 1000), muster, now));
     // More or fewer live in barracks: homes are planned again.
     if (countBunks()) dirty = true;
     buildStaffFromPlayer();

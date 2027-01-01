@@ -1,7 +1,7 @@
 import { type Arms, armed, armsOf, fight, type Fighter, groundText, handOut, postsRound } from './battle';
 import { ANNEXED, captureGrief, FREED, GATHER, riseFrom, risers, SATELLITE } from './capture';
 import { hexToRgb } from './colors';
-import { mustered, musterOf, withArmy } from './army';
+import { levy, mustered, musterOf, withArmy } from './army';
 import type { Country, Game } from './game';
 import { copyFolk, encodeMeals, fedFloorOf, feedFrom, GROW_UP, HEALTH, healthAt, hurt, killed, lifeOf, shownHealth } from './folk';
 import { BOW, SPEAR, SWORD, totalOf, without } from './items';
@@ -215,7 +215,7 @@ export class WarRoom {
     const out = outOf(game.battles.values(), hall.key, now);
     const posts = this.host.posts(hall);
     const own = allJobCounts(this.host.adults(hall), withArmy(this.host.jobs(hall), posts));
-    let n = mustered(own, musterOf(own, posts, this.host.commanders(hall), game.raids.get(hall.key)?.size ?? 0, { thieves: 0, since: null }, 0))[ARMY];
+    let n = mustered(own, musterOf(own, posts, this.host.commanders(hall), Math.max(game.raids.get(hall.key)?.size ?? 0, levy(this.host.adults(hall), game.warSince(hall), now)), { needed: 0, since: null }, 0))[ARMY];
     const list: Omit<Fighter, 'arm'>[] = [];
     // Which of the grown-ups they are is not stored: the young ones. Those off with an army are soldiers too.
     n -= [...out.keys()].filter((id) => this.alive(hall, folk, meals, id, t)).length;

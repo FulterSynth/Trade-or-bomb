@@ -39,10 +39,10 @@ const SECOND = 0.8;
 /** How near (cells of the way) the enemy is to those of the first rank once they fight, and to a spearman who has to step back behind them. */
 const AT_IT = 2;
 const TOO_NEAR = 1.3;
-/** From how far (cells of the way) attackers go for a defender rather than for the hall; from how far defenders told to defend come at them, and how far from the hall they go for it. */
+/** From how far (cells of the way) attackers go for a defender rather than for the hall; from how far defenders told to defend come at them, and how far from the hall they go for it: farther than bows reach over those who come at them, or archers alone shoot them all down as they turn back. */
 const GO_FOR = 7;
 const COME_OUT = 7;
-const LEAVE_HALL = 7;
+const LEAVE_HALL = 11;
 /** Wounded running past are struck, but nobody runs after them farther than this. */
 const APART = 0.55;
 /** How far from the hall attackers appear, and the half width of the ground fought over. */

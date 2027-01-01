@@ -53,6 +53,7 @@ export interface WorkerAway {
   start?: number;
   ruins?: boolean;
   capture?: Away['capture'];
+  war?: Away['war'];
   night?: Away['night'];
   herds?: Away['herds'];
   plans?: Away['plans'];
@@ -145,6 +146,7 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
     start: w.start,
     ruins: w.ruins,
     capture: w.capture,
+    war: w.war,
     night: w.night,
     herds: w.herds,
     plans: w.plans,
