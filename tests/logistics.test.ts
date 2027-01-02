@@ -1,10 +1,11 @@
+import { pastBorder } from '../src/cells';
 import { afterEach, describe, expect, it } from 'vitest';
 import { frontOf } from '../src/buildings';
 import { GRID_COLS, TERRITORY_R2 } from '../src/config';
 import { GROUND_STACK, type Items, kindOn, LOG, noItems, SEED, setThings, STACK, STONE, thingsOn, totalOf, WHEAT } from '../src/items';
 import { type Crops, decodeCrops, GROW_SECONDS, noCrops } from '../src/crops';
-import { type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
-import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_DOOMED, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayLeft } from '../src/ways';
+import { type GatherGrid, REACH_CELLS, reachAt, reachOf } from '../src/gather';
+import { CHUNK_CELLS, chunkId, decodeChunk, inChunk, WAY_CELLS, WAY_DOOMED, WAY_PLAN, WAY_ROAD, wayAtCell, type WayChunks, wayPlanned, wayLeft, wayOf, zoneOf } from '../src/ways';
 import type { Point } from '../src/buildings';
 import { type CaughtUp, catchUp } from '../src/offline';
 import { runOfflineAsync } from '../src/offline-runner';
@@ -339,7 +340,8 @@ describe('things on the ground', () => {
     for (let dr = -6; dr <= 6; dr++) if (dr !== 3) setThings(items, cellIndex(5, dr), LOG, 3);
     const ground = groundOf(hall, null, code, () => 0, (i) => thingsOn(items, i));
     expect(ground.cost[cellIndex(5, 0)]).toBe(COST_ITEMS);
-    const cells = route(ground.cost, cellIndex(3, 0), cellIndex(7, 0))!;
+    const cost = Uint8Array.from({ length: WAY_CELLS }, (_, w) => (zoneOf(w) < 0 ? 0 : ground.cost[zoneOf(w)]));
+    const cells = route(cost, wayOf(cellIndex(3, 0)), wayOf(cellIndex(7, 0)))!.map(zoneOf);
     expect(cells.some((i) => i === cellIndex(5, 3))).toBe(true);
     expect(cells.some((i) => thingsOn(items, i) > 0)).toBe(false);
   });
@@ -810,7 +812,7 @@ describe('time away', () => {
     const grown = new Uint8Array(REACH_CELLS);
     for (let i = 0; i < REACH_CELLS; i++) {
       const [dc, dr] = reachAt(i);
-      grown[i] = isOut(i) || dc * dc + dr * dr <= TERRITORY_R2 ? woodsGrown(hall.col + dc, hall.row + dr) : 0;
+      grown[i] = pastBorder(null, i) || dc * dc + dr * dr <= TERRITORY_R2 ? woodsGrown(hall.col + dc, hall.row + dr) : 0;
     }
     const fitted = fitGrid(zones);
     return catchUp(
@@ -910,7 +912,7 @@ describe('time away', () => {
     const gather = new Uint8Array(REACH_CELLS);
     // North of the territory, a cell and a half past its border.
     const out = [reachOf(hall, 1005, 482), reachOf(hall, 1006, 482)];
-    expect(out.every((g) => isOut(g))).toBe(true);
+    expect(out.every((g) => pastBorder(null, g))).toBe(true);
     for (const g of out) gather[g] = LOG;
     const after = away(new Uint8Array(ZONE_CELLS), { work: 2 }, 3600, { gather });
     expect(after.felled.length).toBe(REACH_CELLS);

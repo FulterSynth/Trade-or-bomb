@@ -1,6 +1,7 @@
 import { BAKERY, BARRACKS, BOSS_NAMED, BOUND, BOUND_IN, COMMANDER, HOME, LOOSE, LOOSE_IN, MARKET, MILL, SAWMILL, SAW_ZONE, STORE } from './deeds';
 import { isMeatAnimal, PAIR, type PenPlan } from './animals';
-import { HALL_SIZE, TERRITORY_R2 } from './config';
+import { CORE_SIDE, onLand } from './cells';
+import { HALL_SIZE } from './config';
 import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { THIRDS } from './grove';
 import { type GatherGrid, reachAt, REACH_CELLS, SAPLINGS_MARK, UNBUILD } from './gather';
@@ -19,7 +20,7 @@ import { BLOCK_CELLS, blockOf, isLot, isStreet, LOT, lotOf, LOTS, lotsIn } from 
 import { offersOf, restall } from './stall';
 import type { Offer } from './trade';
 import { type Surveys, surveyed, WATER } from './underground';
-import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, ZONE_SIDE, workAnchor, ZONE_CELLS, type ZoneGrid, isWorkplace } from './zones';
+import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, workAnchor, ZONE_CELLS, type ZoneGrid, isWorkplace } from './zones';
 
 // The town hall's steward runs the whole city as its player would: besides
 // giving out the work (market.ts) and ordering what goes into buildings
@@ -268,10 +269,8 @@ const WILD_MARKS = 8;
 
 const HALF = (HALL_SIZE - 1) / 2;
 const STEPS: readonly (readonly [number, number])[] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
-const inside = (i: number): boolean => {
-  if (i < 0) return false;
-  const [dc, dr] = cellAt(i);
-  return dc * dc + dr * dr <= TERRITORY_R2;
+const inside = (i: number, land: Uint8Array | null | undefined): boolean => {
+  return onLand(land, i);
 };
 
 /** What the steward has marked in the city now. */
@@ -868,7 +867,7 @@ class Ground {
     /** Cells of buildings about to go: their neighbours need no way round them. */
     private readonly leaving: ReadonlySet<number> = new Set(),
   ) {
-    this.clear = Int8Array.from({ length: ZONE_CELLS }, (_, i) => (c.reach(i) && inside(i) && !c.spared(i) ? l.clear(i) : -1));
+    this.clear = Int8Array.from({ length: ZONE_CELLS }, (_, i) => (c.reach(i) && inside(i, this.e.land) && !c.spared(i) ? l.clear(i) : -1));
     for (const [middle, done] of c.surveys ?? []) {
       if (!done) continue;
       const [x, y] = cellAt(middle);
@@ -927,7 +926,7 @@ class Ground {
     for (const cells of stores.values()) use(cells, 'stores');
     for (let i = 0; i < ZONE_CELLS; i++) {
       const [dc, dr] = cellAt(i);
-      const off = grid[i] !== 0 || !inside(i) || Math.max(Math.abs(dc), Math.abs(dr)) <= HALF + SQUARE || e.ties?.has(i) || this.doors.has(i);
+      const off = grid[i] !== 0 || !inside(i, this.e.land) || Math.max(Math.abs(dc), Math.abs(dr)) <= HALF + SQUARE || e.ties?.has(i) || this.doors.has(i);
       this.open[i] = !off && this.clear[i] >= 0 ? 1 : 0;
     }
   }
@@ -951,7 +950,7 @@ class Ground {
 
   /** Whether a cell can be walked on, for a door to open onto it. */
   private step(i: number): boolean {
-    return inside(i) && (this.open[i] === 1 || this.grid[i] === ROAD || this.grid[i] === ROAD_PLAN || (this.grid[i] === 0 && this.clear[i] >= 0)) && this.at[i] < 0;
+    return inside(i, this.e.land) && (this.open[i] === 1 || this.grid[i] === ROAD || this.grid[i] === ROAD_PLAN || (this.grid[i] === 0 && this.clear[i] >= 0)) && this.at[i] < 0;
   }
 
   /** The best place for a square of SIZE cells, with the side its door is on: a lot of the plan, or else wherever there is room. */
@@ -1179,7 +1178,7 @@ class Ground {
     let least = Infinity;
     for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
       const cells = footprint(anchor, SIZE, SIZE);
-      if (!cells || cells.some((i) => this.grid[i] !== 0 || !inside(i) || !this.c.water(i)) || this.far(anchor) >= least) continue;
+      if (!cells || cells.some((i) => this.grid[i] !== 0 || !inside(i, this.e.land) || !this.c.water(i)) || this.far(anchor) >= least) continue;
       const [dc, dr] = cellAt(anchor);
       const shore = [
         [[dc, dr - 1], [dc + 1, dr - 1]],
@@ -1202,7 +1201,7 @@ class Ground {
     for (let y = dr - gap; y <= er + gap; y++) {
       for (let x = dc - gap; x <= ec + gap; x++) {
         const i = cellIndex(x, y);
-        if (inside(i) && !(x >= dc && x <= ec && y >= dr && y <= er)) out.push(i);
+        if (inside(i, this.e.land) && !(x >= dc && x <= ec && y >= dr && y <= er)) out.push(i);
       }
     }
     return out;
@@ -1224,7 +1223,7 @@ class Ground {
 
   /** Open land anywhere in the city to plant trees on, off the streets: up to `n` cells, the nearest to a sawmill first, those round buildings last. */
   woodland(b: Building, n: number): number[] {
-    const cost = (i: number) => gapTo(b, i) + (this.near[i] ? ZONE_SIDE : 0);
+    const cost = (i: number) => gapTo(b, i) + (this.near[i] ? CORE_SIDE : 0);
     return [...this.open.keys()].filter((i) => this.open[i] && !isStreet(i) && !this.clear[i]).sort((x, y) => cost(x) - cost(y) || x - y).slice(0, n);
   }
 
@@ -1249,14 +1248,14 @@ class Ground {
 
   /** The cells to lay road on from `from` to the nearest road or the town hall's door, along the streets of the plan where it can (boulders in the way are broken up by those who lay it); null where there is none. */
   way(from: number | undefined): number[] | null {
-    if (from === undefined || from < 0 || !inside(from)) return null;
+    if (from === undefined || from < 0 || !inside(from, this.e.land)) return null;
     const { grid, c } = this;
     const cost = new Float64Array(ZONE_CELLS).fill(Infinity);
     const prev = new Int16Array(ZONE_CELLS).fill(-1);
     const todo = new Set([from]);
     cost[from] = 0;
     const rocky = (i: number) => this.clear[i] < 0 && isStreet(i) && c.reach(i) && c.rocks(i) > 0;
-    const passes = (i: number) => inside(i) && (grid[i] === ROAD || i === c.door || i === from || (grid[i] === 0 && !c.spared(i) && (this.clear[i] >= 0 || rocky(i)) && !this.e.ties?.has(i)));
+    const passes = (i: number) => inside(i, this.e.land) && (grid[i] === ROAD || i === c.door || i === from || (grid[i] === 0 && !c.spared(i) && (this.clear[i] >= 0 || rocky(i)) && !this.e.ties?.has(i)));
     if (!passes(from) || (grid[from] !== 0 && grid[from] !== ROAD)) return null;
     while (todo.size) {
       let at = -1;

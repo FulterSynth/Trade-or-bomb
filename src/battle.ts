@@ -2,7 +2,8 @@ import { hashString } from './work';
 import { BOW, SPEAR, SWORD } from './items';
 import { BOW_NEAR, isWeapon, WEAPON_HARM } from './smithy';
 import { HANDS } from './animals';
-import { isPasture, layoutOf, PASTURE_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { CORE_CELLS, CORE_SIDE } from './cells';
+import { isPasture, layoutOf, PASTURE_PLAN, type ZoneGrid } from './zones';
 
 // A battle for a town hall: the attackers come up from the side of their own
 // country and make for the hall, its defenders keep them from it. Everybody
@@ -156,22 +157,22 @@ export function armsOf(who: readonly { arm: number }[]): Arms {
 const SIXTY_FOUR = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 /** The cells of a hall's square nobody can cross (what is built, fenced pastures, water and mountains: `code` as in march.ts), in the database's form: six a letter. */
 export function groundText(zones: ZoneGrid | null, code: (dc: number, dr: number) => number = () => 1): string {
-  const solid = new Uint8Array(ZONE_CELLS);
-  const half = (ZONE_SIDE - 1) / 2;
-  for (let i = 0; i < ZONE_CELLS; i++) {
-    const land = code((i % ZONE_SIDE) - half, Math.floor(i / ZONE_SIDE) - half);
+  const solid = new Uint8Array(CORE_CELLS);
+  const half = (CORE_SIDE - 1) / 2;
+  for (let i = 0; i < CORE_CELLS; i++) {
+    const land = code((i % CORE_SIDE) - half, Math.floor(i / CORE_SIDE) - half);
     if (land < 1 || land > 3 || (zones && isPasture(zones[i]) && zones[i] !== PASTURE_PLAN)) solid[i] = 1;
   }
   if (zones) for (const b of layoutOf(zones).buildings) if (!b.planned) for (const i of b.cells) solid[i] = 1;
   let out = '';
-  for (let i = 0; i < ZONE_CELLS; i += 6) {
+  for (let i = 0; i < CORE_CELLS; i += 6) {
     let v = 0;
     for (let k = 0; k < 6; k++) v |= (solid[i + k] ?? 0) << k;
     out += SIXTY_FOUR[v];
   }
   return out;
 }
-export const GROUND_CHARS = Math.ceil(ZONE_CELLS / 6);
+export const GROUND_CHARS = Math.ceil(CORE_CELLS / 6);
 
 /** Browsers differ in the last digits of a sine or a root: rounded off, so that they go on alike. */
 const round = (v: number) => Math.round(v * 1024) / 1024;
@@ -189,10 +190,10 @@ const isHall = (i: number) => Math.abs((i % W) - R) <= HALL_HALF && Math.abs(Mat
 
 function solidOf(text: string): Uint8Array {
   const out = new Uint8Array(CELLS);
-  const half = (ZONE_SIDE - 1) / 2;
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  const half = (CORE_SIDE - 1) / 2;
+  for (let i = 0; i < CORE_CELLS; i++) {
     if (!((SIXTY_FOUR.indexOf(text[Math.floor(i / 6)] ?? 'A') >> i % 6) & 1)) continue;
-    out[(Math.floor(i / ZONE_SIDE) - half + R) * W + (i % ZONE_SIDE) - half + R] = 1;
+    out[(Math.floor(i / CORE_SIDE) - half + R) * W + (i % CORE_SIDE) - half + R] = 1;
   }
   for (let i = 0; i < CELLS; i++) if (isHall(i)) out[i] = 1;
   return out;

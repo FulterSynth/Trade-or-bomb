@@ -50,9 +50,10 @@ import {
 } from './stores';
 import { ANNEXED, type Capture, FREED, readCapture, SATELLITE } from './capture';
 import { FOLK_BRIM, FOLK_HOUR, headsIn, paid, type Purse, THINGS_BRIM, THINGS_HOUR, weightOf } from './purse';
+import { CORE_CELLS } from './cells';
 import { type Hall, claimChunk, landMask, older } from './territory';
 import type { CellChange, Jobs } from './people';
-import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, looseTies, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isCellsText, isField, isPasture, isWorkplace, kindChar, layoutOf, looseTies, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
 /** The player is told the connection is gone after this long without one (milliseconds). */
 const LOST_AFTER = 4000;
@@ -80,6 +81,13 @@ export function decodeStaff(value: unknown): Map<number, number> {
     out.set(anchor, Math.min(MAX_SLOTS, count));
   }
   return out;
+}
+
+/** A stored string a character a cell, to change the one of cell `index`: longer once it is past the square a city is founded with (see cells.ts). */
+function cellChars(text: unknown, index: number): string[] {
+  const chars = isCellsText(text) ? text.split('') : new Array<string>(CORE_CELLS).fill('0');
+  if (index >= chars.length) while (chars.length < ZONE_CELLS) chars.push('0');
+  return chars;
 }
 
 /** A country as stored in the database under countries/<uid>. */
@@ -1599,7 +1607,7 @@ export class Game {
   /** Changes cells of a hall's zones, each only where it still is what it was (`whole`: all of them, or none); whether any did. */
   private async editZones(hall: Hall, edits: readonly { index: number; from: number; to: number }[], whole = false): Promise<boolean> {
     const done = await runTransaction(ref(db, `zones/${hall.home}/${hall.key}`), (text: unknown) => {
-      const chars = (typeof text === 'string' && text.length === ZONE_CELLS ? text : encodeZones(new Uint8Array(ZONE_CELLS))).split('');
+      const chars = cellChars(text, Math.max(...edits.map((e) => e.index)));
       let changed = false;
       if (whole && edits.some(({ index, from }) => chars[index] !== kindChar(from))) return undefined;
       for (const { index, from, to } of edits) {
@@ -1637,9 +1645,7 @@ export class Game {
     if (!user || !this.runs(hall) || !this.forestReady || index < 0 || index >= REACH_CELLS) return false;
     try {
       const result = await runTransaction(ref(db, `forest/${hall.home}/${hall.key}`), (text: unknown) => {
-        const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
-        // Past the border the string grows to take those cells too.
-        if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
+        const chars = cellChars(text, index);
         const felled = Math.max(others, Number(chars[index]) || 0);
         if (felled >= grown || felled >= 4) return undefined;
         chars[index] = String(felled + 1);
@@ -1661,9 +1667,7 @@ export class Game {
     if (!user || !this.runs(hall) || !this.stoneReady || index < 0 || index >= REACH_CELLS) return false;
     try {
       const result = await runTransaction(ref(db, `stone/${hall.home}/${hall.key}`), (text: unknown) => {
-        const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
-        // Past the border the string grows to take those cells too.
-        if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
+        const chars = cellChars(text, index);
         const mined = Math.max(others, Number(chars[index]) || 0);
         if (mined >= rocks || mined >= 9) return undefined;
         chars[index] = String(mined + 1);
@@ -1695,9 +1699,7 @@ export class Game {
     if (!user || !this.runs(hall) || !this.groveReady || index < 0 || index >= REACH_CELLS) return false;
     try {
       const result = await runTransaction(ref(db, `grove/${hall.home}/${hall.key}/s`), (text: unknown) => {
-        const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
-        // Past the border the string grows to take those cells too.
-        if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
+        const chars = cellChars(text, index);
         const dug = Math.max(others, parseInt(chars[index], 36) || 0);
         if (dug >= THIRDS * trees || dug >= (this.saplingsReady ? MAX_CUT : OLD_MAX_CUT)) return undefined;
         chars[index] = (dug + 1).toString(36);

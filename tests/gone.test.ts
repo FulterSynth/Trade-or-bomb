@@ -1,3 +1,4 @@
+import { CORE_CELLS } from '../src/cells';
 import { describe, expect, it } from 'vitest';
 import { type ForestHall, type ForestSink, TreeLayer } from '../src/forest';
 import { REACH_CELLS, reachAt, reachOf } from '../src/gather';
@@ -59,14 +60,14 @@ function townWith(gone: Gone | null, own: Uint8Array | null, gather: Uint8Array 
 describe('what others took past the border', () => {
   it('is gone for the people of a country just as on the map', () => {
     const others = takers();
-    const own = some(REACH_CELLS, 2, 5).map((n, g) => (g < ZONE_CELLS ? 0 : n));
+    const own = some(REACH_CELLS, 2, 5).map((n, g) => (g < CORE_CELLS ? 0 : n));
     const halls: ForestHall[] = [{ ...home, zones: null, felled: own }, { ...beside, ...others[0] }, { ...ruin, ...others[1] }];
     const layer = new TreeLayer(land);
     const { town } = townWith(goneRound(home, others, grown, rocks), own);
     const unaware = townWith(null, own).town;
     let wheat = 0;
     let before = 0;
-    for (let g = ZONE_CELLS; g < REACH_CELLS; g++) {
+    for (let g = CORE_CELLS; g < REACH_CELLS; g++) {
       const [dc, dr] = reachAt(g);
       const [col, row] = [home.col + dc, home.row + dr];
       // The neighbour's own land is off limits.
@@ -86,7 +87,7 @@ describe('what others took past the border', () => {
 
   it('takes the marks off, and nobody goes to gather there', () => {
     const cell = Array.from({ length: REACH_CELLS }, (_, g) => g).find((g) => {
-      if (g < ZONE_CELLS) return false;
+      if (g < CORE_CELLS) return false;
       const [dc, dr] = reachAt(g);
       const [col, row] = [home.col + dc, home.row + dr];
       return (col - beside.col) ** 2 + (row - beside.row) ** 2 > 17 ** 2 && wildWheat(col, row, 1, grown(col, row)) && !grown(col, row) && reachOf(beside, col, row) >= 0;
@@ -112,7 +113,7 @@ describe('what others took past the border', () => {
   it('is not stored as taken by the country itself', () => {
     const own = new Uint8Array(REACH_CELLS);
     const theirs = new Uint8Array(REACH_CELLS);
-    const [a, b, c] = [ZONE_CELLS + 5, ZONE_CELLS + 6, ZONE_CELLS + 7];
+    const [a, b, c] = [CORE_CELLS + 5, CORE_CELLS + 6, CORE_CELLS + 7];
     own[c] = 1;
     theirs[a] = 2;
     theirs[b] = 2;

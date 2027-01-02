@@ -1,6 +1,6 @@
 import type { Point } from './buildings';
-import { along, curve, COST_FENCED, COST_FIELD, COST_LAND, COST_ROAD, lengthOf, route, smooth, underHall } from './routes';
-import { isField, isPasture, layoutOf, PASTURE_PLAN, ROAD, ZONE_SIDE, type ZoneGrid } from './zones';
+import { along, cellIndex, curve, COST_FENCED, COST_FIELD, COST_LAND, COST_ROAD, lengthOf, route, smooth, underHall } from './routes';
+import { isField, isPasture, layoutOf, PASTURE_PLAN, ROAD, type ZoneGrid } from './zones';
 
 // The way of an army: from its own town hall to the one it goes to, round
 // everything built by any country on it, along roads where there are any, and
@@ -33,7 +33,6 @@ export interface City {
   zones: ZoneGrid | null;
 }
 
-const HALF = (ZONE_SIDE - 1) / 2;
 /** Whether somebody can step on it at all. */
 const OPEN = (c: number) => c > 0 && c < COST_FENCED;
 
@@ -49,10 +48,10 @@ export class Land {
     let on = 0;
     for (const city of this.cities) {
       const [dc, dr] = [c - city.dc, r - city.dr];
-      if (Math.abs(dc) > HALF || Math.abs(dr) > HALF) continue;
+      const i = cellIndex(dc, dr);
+      if (i < 0) continue;
       if (underHall(dc, dr)) return 0;
       if (!city.zones) continue;
-      const i = (dr + HALF) * ZONE_SIDE + dc + HALF;
       const zone = city.zones[i];
       if (!zone) continue;
       if (zone === ROAD) return COST_ROAD;

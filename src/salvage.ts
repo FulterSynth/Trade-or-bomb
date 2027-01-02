@@ -1,4 +1,4 @@
-import { TERRITORY_R2 } from './config';
+import { CORE_LAND } from './cells';
 import { REACH_CELLS, reachAt } from './gather';
 import { GROUND_STACK, type Items, noItems, STACK, thingsOn } from './items';
 import { cellAt, underHall } from './routes';
@@ -106,7 +106,7 @@ export function refoundItems(
   const out = noItems();
   const open = (j: number) => {
     const [dc, dr] = cellAt(j);
-    return dc * dc + dr * dr <= TERRITORY_R2 && !underHall(dc, dr);
+    return CORE_LAND[j] === 1 && !underHall(dc, dr);
   };
   const at = (i: number) => {
     const [dc, dr] = cellAt(i);

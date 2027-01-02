@@ -1,3 +1,4 @@
+import { WAY_R } from '../src/cells';
 import { describe, expect, it } from 'vitest';
 import { TERRITORY_RADIUS } from '../src/config';
 import {
@@ -225,7 +226,7 @@ describe('zones', () => {
   it('finds cells across the date line', () => {
     const west = { col: 30, row: 500 };
     expect(zoneIndex(west, 115200 - 3, 500)).toBe(zoneIndex(west, -3, 500));
-    expect(zoneIndex(west, 30 + TERRITORY_RADIUS + 1, 500)).toBe(-1);
+    expect(zoneIndex(west, 30 + WAY_R + 1, 500)).toBe(-1);
   });
 
   it('treats an empty grid like no grid', () => {

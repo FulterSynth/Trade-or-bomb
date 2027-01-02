@@ -1,6 +1,7 @@
-import { HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS } from './config';
+import { CELL_DC, CELL_DR, cellIndex, onLand } from './cells';
+import { HALL_SIZE } from './config';
 import type { Point } from './buildings';
-import { isField, isPasture, layoutOf, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { isField, isPasture, layoutOf, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // Ways across a country: what each cell of the square around a town hall is
 // like to walk or drive on, the cheapest way between two cells, and turning
@@ -10,19 +11,17 @@ import { isField, isPasture, layoutOf, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLA
 
 export type { Point };
 
-const R = TERRITORY_RADIUS;
 const HALF = (HALL_SIZE - 1) / 2;
 
-/** Index of the cell (dc, dr) in a hall's square; -1 outside it. */
-export const cellIndex = (dc: number, dr: number) => (Math.abs(dc) > R || Math.abs(dr) > R ? -1 : (dr + R) * ZONE_SIDE + dc + R);
+export { cellIndex };
 /** The cell (dc, dr) of an index. */
-export const cellAt = (i: number): Point => [(i % ZONE_SIDE) - R, Math.floor(i / ZONE_SIDE) - R];
+export const cellAt = (i: number): Point => [CELL_DC[i], CELL_DR[i]];
 /** The middle of a cell. */
 export const middle = (i: number): Point => {
   const [dc, dr] = cellAt(i);
   return [dc + 0.5, dr + 0.5];
 };
-/** The cell a point is on, or -1 outside the square. */
+/** The cell a point is on, or -1 further than people walk. */
 export const cellOfPoint = (x: number, y: number) => cellIndex(Math.floor(x), Math.floor(y));
 
 /** Whether a cell lies under the town hall. */
@@ -136,7 +135,7 @@ export function groundOf(
   for (let i = 0; i < ZONE_CELLS; i++) {
     const [dc, dr] = cellAt(i);
     // An older neighbour's land within the territory is off limits, as past the border.
-    if (dc * dc + dr * dr > TERRITORY_R2 || underHall(dc, dr) || (mine && !mine[i])) continue;
+    if (!onLand(mine, i) || underHall(dc, dr)) continue;
     const zone = zones ? zones[i] : 0;
     const land = code(hall.col + dc, hall.row + dr);
     const flat = land >= 1 && land <= 3;
@@ -174,7 +173,7 @@ export function groundOf(
  * planned on (see ways.ts). Cells of either are indexed row by row from the
  * north-west corner, with the hall's middle cell in the middle.
  */
-const sideOf = (cost: Uint8Array) => (cost.length === ZONE_CELLS ? ZONE_SIDE : Math.round(Math.sqrt(cost.length)));
+const sideOf = (cost: Uint8Array) => Math.round(Math.sqrt(cost.length));
 
 /**
  * Cells a walk may take past the square of a grid of costs: road further

@@ -1,7 +1,8 @@
 import { CELL_DEG, CODES } from './config';
 import { POTATO, SEED, WHEAT } from './items';
 import { soil } from './trees';
-import { FIELD_SOWN, isField, ZONE_CELLS, type ZoneGrid } from './zones';
+import { CORE_CELLS } from './cells';
+import { FIELD_SOWN, isField, storedCells, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // Wheat and potatoes. Seed is gathered from wild wheat on open grassland, carried to a
 // bed (a cell of a field) marked to sow and sown there, a seed at a time, up
@@ -128,10 +129,11 @@ export const fertilityText = (f: number) => `${Math.round(f * 100)}%`;
 /** Crops from their database string (either form); null when it is not one. */
 export function decodeCrops(text: unknown): Crops | null {
   if (typeof text !== 'string') return null;
-  const pairs = text.length === 2 * ZONE_CELLS;
-  if (!pairs && text.length !== ZONE_CELLS) return null;
+  const pairs = text.length === 2 * CORE_CELLS || text.length === 2 * ZONE_CELLS;
+  if (!pairs && text.length !== CORE_CELLS) return null;
   const out = noCrops();
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  const cells = pairs ? text.length / 2 : text.length;
+  for (let i = 0; i < cells; i++) {
     const c = text.charCodeAt(pairs ? 2 * i : i);
     const second = pairs ? text[2 * i + 1] : '1';
     if (c === 48) {
@@ -157,7 +159,8 @@ export function decodeCrops(text: unknown): Crops | null {
 /** The database string of what grows on the sown cells of `zones`, and of what is sown next on its fields. */
 export function encodeCrops(crops: Crops, zones: ZoneGrid | null): string {
   let out = '';
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  const cells = zones ? storedCells(zones) : CORE_CELLS;
+  for (let i = 0; i < cells; i++) {
     const n = Math.min(PLANTS, crops.plants[i]);
     if (!zones || zones[i] !== FIELD_SOWN || !n) out += `0${zones && isField(zones[i]) && crops.next[i] ? POTATO_NEXT : '0'}`;
     else {

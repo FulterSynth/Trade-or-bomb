@@ -1,8 +1,11 @@
 import type { Point } from './buildings';
-import { GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './config';
-import { cellAt, cellIndex } from './routes';
+import { CELL_TO_WAY, cellIndex, CORE_CELLS, pastBorder, WAY_CELLS, WAY_R, WAY_R2, WAY_SIDE, WAY_TO_CELL } from './cells';
+import { GRID_COLS, GRID_ROWS } from './config';
+import { cellAt } from './routes';
 import { inLand, wrapDx } from './territory';
-import { ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { ROAD, ROAD_PLAN, ZONE_CELLS, type ZoneGrid } from './zones';
+
+export { WALK_BEYOND, WAY_CELLS, WAY_R, WAY_R2, WAY_SIDE } from './cells';
 
 // Road past the border. A country's people may walk out of it a little way,
 // up to WALK_BEYOND cells past its border, and lay road from it anywhere on
@@ -20,15 +23,6 @@ import { ROAD, ROAD_PLAN, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
 // '5' planned road with 0 to 4 trees and boulders still to clear off it (see wayLoad), '6' road, '7'
 // road marked to take up (it stands, and is walked, till builders have).
 
-/** How far past their border people walk off the road, in cells. */
-export const WALK_BEYOND = 16;
-/** The bigger square round a town hall: its half side, side and cells. */
-export const WAY_R = TERRITORY_RADIUS + WALK_BEYOND;
-export const WAY_SIDE = 2 * WAY_R + 1;
-export const WAY_CELLS = WAY_SIDE * WAY_SIDE;
-/** People walk off the road within this squared distance of the hall's middle cell: up to WALK_BEYOND cells past the border. */
-export const WAY_R2 = Math.floor((Math.sqrt(TERRITORY_R2) + WALK_BEYOND) ** 2);
-
 /** Planned road with nothing left standing on it; WAY_PLAN + k: k trees and boulders still to clear. */
 export const WAY_PLAN = 1;
 /** Road, trodden. */
@@ -45,33 +39,36 @@ export const wayAt = (w: number): Point => [(w % WAY_SIDE) - WAY_R, Math.floor(w
 /** The middle of a cell of the bigger square. */
 export const wayMiddle = (w: number): Point => [(w % WAY_SIDE) - WAY_R + 0.5, Math.floor(w / WAY_SIDE) - WAY_R + 0.5];
 
-/** Per cell of the hall's square, the same cell of the bigger square; per cell of the bigger square, the same cell of the hall's square (-1 past it). */
-export const ZONE_TO_WAY = new Int16Array(ZONE_CELLS);
-export const WAY_TO_ZONE = new Int16Array(WAY_CELLS);
-/** Per cell of the bigger square: 1 within the territory, 2 past the border where people walk off the road, 0 further (road only). */
-export const WAY_REGION = new Uint8Array(WAY_CELLS);
-export const INSIDE = 1;
-export const BEYOND = 2;
-for (let i = 0; i < ZONE_CELLS; i++) {
-  const [dc, dr] = cellAt(i);
-  ZONE_TO_WAY[i] = wayIndex(dc, dr);
+/** The cells of the bigger square (by way index): those of a city's territory, those past the border people walk off the road on. */
+export interface Regions {
+  inside: Int16Array;
+  beyond: Int16Array;
 }
-for (let w = 0; w < WAY_CELLS; w++) {
-  const [dc, dr] = wayAt(w);
-  WAY_TO_ZONE[w] = cellIndex(dc, dr);
-  const d = dc * dc + dr * dr;
-  WAY_REGION[w] = d <= TERRITORY_R2 ? INSIDE : d <= WAY_R2 ? BEYOND : 0;
+const allWays = Int16Array.from({ length: WAY_CELLS }, (_, w) => w);
+const split = (land: Uint8Array | null): Regions => ({
+  inside: allWays.filter((w) => WAY_TO_CELL[w] >= 0 && !pastBorder(land, WAY_TO_CELL[w])),
+  beyond: allWays.filter((w) => WAY_TO_CELL[w] >= 0 && pastBorder(land, WAY_TO_CELL[w])),
+});
+const FOUNDED = split(null);
+const regions = new WeakMap<Uint8Array, Regions>();
+/** What of the bigger square is territory with the land `land` (see territory.ts landMask), what is past the border. An older neighbour's part of the disc counts as territory: no one's to walk freely. */
+export function regionsOf(land: Uint8Array | null | undefined): Regions {
+  if (!land) return FOUNDED;
+  let known = regions.get(land);
+  if (!known) {
+    // Most cities never grew: theirs are as founded.
+    known = land.some((v, i) => i >= CORE_CELLS && v === 1) ? split(land) : FOUNDED;
+    regions.set(land, known);
+  }
+  return known;
 }
+/** The corners of the bigger square: road only. */
+export const CORNER_CELLS = allWays.filter((w) => WAY_TO_CELL[w] < 0);
 
-/** The cells of the bigger square within the territory, those past the border people walk off the road, and the rest (its corners: road only). */
-export const INSIDE_CELLS = Int16Array.from({ length: WAY_CELLS }, (_, w) => w).filter((w) => WAY_REGION[w] === INSIDE);
-export const BEYOND_CELLS = Int16Array.from({ length: WAY_CELLS }, (_, w) => w).filter((w) => WAY_REGION[w] === BEYOND);
-export const CORNER_CELLS = Int16Array.from({ length: WAY_CELLS }, (_, w) => w).filter((w) => WAY_REGION[w] === 0);
-
-/** The cell of the bigger square for a cell of the hall's square (-1 for none). */
-export const wayOf = (i: number) => (i >= 0 && i < ZONE_CELLS ? ZONE_TO_WAY[i] : -1);
-/** The cell of the hall's square for a cell of the bigger square (-1 past it, or for road further out). */
-export const zoneOf = (w: number) => (w >= 0 && w < WAY_CELLS ? WAY_TO_ZONE[w] : -1);
+/** The cell of the bigger square for a numbered cell (-1 for none). */
+export const wayOf = (i: number) => (i >= 0 && i < ZONE_CELLS ? CELL_TO_WAY[i] : -1);
+/** The number of a cell of the bigger square (-1 for its corners, or for road further out). */
+export const zoneOf = (w: number) => (w >= 0 && w < WAY_CELLS ? WAY_TO_CELL[w] : -1);
 
 /** Road planned (and not trodden yet) on a cell, with or without trees left on it. */
 export const isWayPlan = (v: number) => v >= WAY_PLAN && v < WAY_ROAD;
@@ -189,13 +186,14 @@ export function wayReach(hall: { col: number; row: number }, chunks: WayChunks |
   return Math.ceil(reach);
 }
 
-/** Whether a cell of the map lies within the territory of one of `others` (town halls' middle cells). */
-export function foreignAt(others: readonly { col: number; row: number }[], col: number, row: number): boolean {
-  for (const o of others) {
-    const dc = wrapDx(col - o.col);
-    const dr = row - o.row;
-    if (dc * dc + dr * dr <= TERRITORY_R2) return true;
-  }
+/** Whether a cell of the map lies within the territory of a town hall: its disc, and what its district offices added. */
+export function inTerritory(o: { col: number; row: number; land?: Uint8Array | null }, col: number, row: number): boolean {
+  const i = cellIndex(wrapDx(col - o.col), row - o.row);
+  return i >= 0 && !pastBorder(o.land, i);
+}
+/** Whether a cell of the map lies within the territory of one of `others`. */
+export function foreignAt(others: readonly { col: number; row: number; land?: Uint8Array | null }[], col: number, row: number): boolean {
+  for (const o of others) if (inTerritory(o, col, row)) return true;
   return false;
 }
 
@@ -224,7 +222,7 @@ export interface WayEdit {
  */
 export function applyWays(
   chunks: WayChunks | null | undefined,
-  hall: { col: number; row: number },
+  hall: { col: number; row: number; land?: Uint8Array | null },
   cells: readonly { col: number; row: number }[],
   erase: boolean,
   code: (col: number, row: number) => number,
@@ -247,10 +245,7 @@ export function applyWays(
     out.get(id)![inChunk(col, row)] = v;
   };
   const rel = (col: number, row: number): Point => [wrapDx(col - hall.col), row - hall.row];
-  const past = (col: number, row: number) => {
-    const [dc, dr] = rel(col, row);
-    return dc * dc + dr * dr > TERRITORY_R2 && row >= 0 && row < GRID_ROWS;
-  };
+  const past = (col: number, row: number) => !inTerritory(hall, col, row) && row >= 0 && row < GRID_ROWS;
   let added = 0;
   let refused = 0;
   let doomed = 0;
@@ -338,11 +333,10 @@ export const ROAD_BUILT = 2;
 
 /** What road a country has on a cell of the map: on its land its zones say, past its border its road there. */
 export function roadOn(owner: RoadOwner, col: number, row: number): number {
-  const dc = wrapDx(col - owner.col);
-  const dr = row - owner.row;
-  if (dc * dc + dr * dr <= TERRITORY_R2) {
+  const i = cellIndex(wrapDx(col - owner.col), row - owner.row);
+  if (i >= 0 && !pastBorder(owner.land, i)) {
     if (!owner.zones || !inLand(owner, col, row)) return NO_ROAD;
-    const z = owner.zones[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS];
+    const z = owner.zones[i];
     return z === ROAD ? ROAD_BUILT : z === ROAD_PLAN ? ROAD_PLANNED : NO_ROAD;
   }
   const v = wayAtCell(owner.ways, col, row);
@@ -354,17 +348,14 @@ export function* builtRoads(owner: RoadOwner): Generator<Point> {
   if (owner.zones) {
     for (let i = 0; i < ZONE_CELLS; i++) {
       if (owner.zones[i] !== ROAD) continue;
-      const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
-      const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+      const [dc, dr] = cellAt(i);
       const col = wrap(owner.col + dc);
-      if (dc * dc + dr * dr <= TERRITORY_R2 && inLand(owner, col, owner.row + dr)) yield [col, owner.row + dr];
+      if (inLand(owner, col, owner.row + dr)) yield [col, owner.row + dr];
     }
   }
   for (const [col, row, v] of wayCells(owner.ways)) {
     if (!isWayRoad(v)) continue;
-    const dc = wrapDx(col - owner.col);
-    const dr = row - owner.row;
-    if (dc * dc + dr * dr > TERRITORY_R2) yield [col, row];
+    if (!inTerritory(owner, col, row)) yield [col, row];
   }
 }
 

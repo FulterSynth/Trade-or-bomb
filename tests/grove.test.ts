@@ -1,3 +1,4 @@
+import { CORE_CELLS } from '../src/cells';
 import { describe, expect, it } from 'vitest';
 import { REACH_CELLS } from '../src/gather';
 import { GRID_COLS } from '../src/config';
@@ -66,26 +67,26 @@ describe('saplings and the grove', () => {
     g.wood[2] = 3;
     g.growth[2] = 1;
     const text = encodeGrove(g);
-    expect(text.length).toBe(ZONE_CELLS);
+    expect(text.length).toBe(CORE_CELLS);
     expect(text.slice(0, 4)).toBe('1fu0');
     const back = decodeGrove(text)!;
     expect([...back.wood.slice(0, 3)]).toEqual([1, 2, 3]);
     expect(stageOf(back.growth[1])).toBe(4);
     expect(back.growth[2]).toBe(1);
     expect(stageOf(0.999)).toBe(GROWN - 1);
-    expect(decodeGrove('1'.repeat(ZONE_CELLS - 1) + 'v')).toBeNull();
+    expect(decodeGrove('1'.repeat(CORE_CELLS - 1) + 'v')).toBeNull();
     expect(decodeGrove('1')).toBeNull();
   });
 
   it('saplings dug are stored a digit a cell, the cells past the border only once any was dug there', () => {
     const dug = new Uint8Array(REACH_CELLS);
     dug[5] = 2;
-    expect(encodeDug(dug).length).toBe(ZONE_CELLS);
+    expect(encodeDug(dug).length).toBe(CORE_CELLS);
     dug[REACH_CELLS - 1] = 1;
     const text = encodeDug(dug);
     expect(text.length).toBe(REACH_CELLS);
     expect([...decodeDug(text)!]).toEqual([...dug]);
-    expect(decodeDug('d'.repeat(ZONE_CELLS))).toBeNull();
+    expect(decodeDug('d'.repeat(CORE_CELLS))).toBeNull();
     // Up to twelve a cell: base 36.
     dug[7] = 12;
     expect(encodeDug(dug)[7]).toBe('c');

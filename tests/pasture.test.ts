@@ -423,11 +423,11 @@ describe('several pastures of a farm', () => {
   it('is kept in the database as its rules have it', () => {
     const raw: Record<string, string> = { [`a${ANCHOR}`]: '1-2', [`a${SECOND}`]: '7-4' };
     for (const [cell, n] of PARTS) raw[`a${partSlot(cell)}`] = encodePart(n)!;
-    raw[`a${partSlot(1088)}`] = encodePart(7)!;
+    raw[`a${partSlot(1087)}`] = encodePart(7)!;
     // As in database.rules.json, herds/.../s.
     for (const [key, text] of Object.entries(raw)) expect([key, text].join()).toMatch(/^a[0-9]{1,4},[1-8]-[0-9]{1,2}$/);
     expect([...decodePlans(raw)]).toEqual([[ANCHOR, { species: COW, keep: 2 }], [SECOND, { species: SHEEP, keep: 4 }]]);
-    expect(decodeParts(raw)).toEqual(new Map([...PARTS, [1088, 7]]));
+    expect(decodeParts(raw)).toEqual(new Map([...PARTS, [1087, 7]]));
     const herds = { pens: new Map([[ANCHOR, cows()], [SECOND, sheep()]]), caught: [], orders: [{ kind: LURE, sx: 9599, sy: 4799, k: 13, pen: penKey(1088, 7), at: T0 }, { kind: BUTCHER, pen: SECOND, x: 4.5, y: 1.5, at: T0 }], wounds: [{ pen: SECOND, x: 4.5, y: 1.5, hurt: 35.5, at: T0 }] };
     expect(decodeHerds(encodeHerds(herds as never, T0))).toEqual(herds);
   });

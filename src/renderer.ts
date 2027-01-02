@@ -1,3 +1,4 @@
+import { CELL_DC, CELL_DR, cellIndex, landRadius, onLand, pastBorder, stepFrom } from './cells';
 import {
   type BadgeSpot,
   type CellSpot,
@@ -117,7 +118,7 @@ import type { Cell } from './grid';
 import { LandMask } from './land';
 import { JEEP_SIZE, SEATS } from './jeep';
 import { PERSON_RADIUS, type Post, type TownView, type Walker } from './people';
-import { doorSide, type Side } from './routes';
+import { cellAt, doorSide, type Side } from './routes';
 import { wrapDx } from './territory';
 import { MAX_TREES, type Tree, treeCount, treesOn, woodCover, wrapCol } from './trees';
 import { type Rock, rockCount, rocksOn } from './rocks';
@@ -145,7 +146,6 @@ import {
   ROAD,
   WAREHOUSE,
   ZONE_CELLS,
-  ZONE_SIDE,
   type ZoneGrid,
 } from './zones';
 
@@ -176,7 +176,7 @@ export interface HallDraw {
   zones: ZoneGrid | null;
   /** What its buildings and homes are built of (see looks.ts), if anything was picked. */
   looks?: Uint8Array | null;
-  /** Its land where an older neighbour has part of its territory (see territory.ts landMask); null or left out for the whole disc. */
+  /** Its land, where an older neighbour has part of its disc or its district offices widened it (see territory.ts layLands); null or left out for the whole disc. */
   land?: Uint8Array | null;
   /** How many trees were felled on each cell of the hall's square (ZONE_CELLS), if any were. */
   felled: Uint8Array | null;
@@ -417,10 +417,17 @@ const HALF = (HALL_SIZE - 1) / 2;
 const RADIUS = Math.floor(Math.sqrt(TERRITORY_R2));
 /** Cells either side of a territory's middle column, for each row from the hall's row - RADIUS down. */
 const SPANS = Array.from({ length: 2 * RADIUS + 1 }, (_, i) => Math.floor(Math.sqrt(TERRITORY_R2 - (i - RADIUS) ** 2)));
+const landIds = new WeakMap<Uint8Array, number>();
+let lastLandId = 0;
+/** A number for a land mask, the same while it is the same array (0: the whole disc). */
+function landId(land: Uint8Array | null | undefined): number {
+  if (!land) return 0;
+  if (!landIds.has(land)) landIds.set(land, ++lastLandId);
+  return landIds.get(land)!;
+}
 /** Whether the cell (dc, dr) from a hall is its land, by its mask (see territory.ts landMask). */
 function ownCell(land: Uint8Array, dc: number, dr: number): boolean {
-  if (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS) return false;
-  return land[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS] === 1;
+  return onLand(land, cellIndex(dc, dr));
 }
 
 interface Piece {
@@ -1315,7 +1322,7 @@ export class MapRenderer {
       const looks = (hall: HallDraw) => deps.push(hall.key, hall.col, hall.row, ...hall.color, ...hall.inner, ...(hall.lord ? [...hall.lord.color, ...hall.lord.inner] : [null]), hall.zones, hall.land, hall.ways, hall.looks, hall.storeys, hall.ovens, hall.ties, hall.parts, hall.doors);
       // Always in the same order, whichever is nearest to the camera.
       for (const hall of [...this.roadHalls].sort(byKey)) {
-        const own = reaches(hall, RADIUS + 1 + DRAWN_PAST);
+        const own = reaches(hall, landRadius(hall.land) + 1 + DRAWN_PAST);
         if (!own && !(hall.ways?.size && reaches(hall, (hall.reach ?? 0) + 1 + DRAWN_PAST)) && !(layer === 'roofs' && hall.gather && reaches(hall, WAY_R + 1))) continue;
         any = true;
         looks(hall);
@@ -1360,8 +1367,10 @@ export class MapRenderer {
       const near = (col: number) => nearCol(col, mid) * zoom - left + margin;
       const Y = (row: number) => row * zoom - top + margin;
       const halls = this.roadHalls;
-      const far = Math.ceil((RADIUS + 2) * zoom);
-      const shows = (hall: HallDraw) => near(hall.col) + far >= 0 && near(hall.col) - far <= this.vw && Y(hall.row) + far >= 0 && Y(hall.row) - far <= this.vh;
+      const shows = (hall: HallDraw) => {
+        const far = Math.ceil((landRadius(hall.land) + 2) * zoom);
+        return near(hall.col) + far >= 0 && near(hall.col) - far <= this.vw && Y(hall.row) + far >= 0 && Y(hall.row) - far <= this.vh;
+      };
       const withHalls = zoom >= HALLS_MIN_ZOOM * scale;
       if (layer === 'floor') {
         for (const hall of halls) if (shows(hall)) this.fillTerritory(near(hall.col), Y(hall.row), zoom, (hall.lord ?? hall).inner, TERRITORY_FILL, hall.land);
@@ -1406,13 +1415,15 @@ export class MapRenderer {
     const back = layer === 'roofs' ? BUILDING_REACH : DRAWN_PAST;
     const list = sums[layer];
     let sum = 0;
-    const c0 = Math.max(-TERRITORY_RADIUS, Math.floor(col0 - at) - back);
-    const c1 = Math.min(TERRITORY_RADIUS, Math.ceil(col1 - at) + DRAWN_PAST);
-    const r0 = Math.max(-TERRITORY_RADIUS, Math.floor(row0 - hall.row) - back);
-    const r1 = Math.min(TERRITORY_RADIUS, Math.ceil(row1 - hall.row) + DRAWN_PAST);
+    const R = landRadius(hall.land);
+    const c0 = Math.max(-R, Math.floor(col0 - at) - back);
+    const c1 = Math.min(R, Math.ceil(col1 - at) + DRAWN_PAST);
+    const r0 = Math.max(-R, Math.floor(row0 - hall.row) - back);
+    const r1 = Math.min(R, Math.ceil(row1 - hall.row) + DRAWN_PAST);
     for (let dr = r0; dr <= r1; dr++) {
       for (let dc = c0; dc <= c1; dc++) {
-        const i = (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
+        const i = cellIndex(dc, dr);
+        if (i < 0) continue;
         if (list[i]) sum = Math.imul(sum ^ list[i] ^ i, 0x01000193);
       }
     }
@@ -1553,8 +1564,7 @@ export class MapRenderer {
     const close = zoom >= 8 * scale;
     for (let i = 0; i < ZONE_CELLS; i++) {
       if (!lying[i * STACK]) continue;
-      const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
-      const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+      const [dc, dr] = cellAt(i);
       const x = x0 + dc * zoom;
       const y = y0 + dr * zoom;
       if (x + zoom < 0 || y + zoom < 0 || x > canvas.width || y > canvas.height) continue;
@@ -2036,14 +2046,15 @@ export class MapRenderer {
   private territoryPath(x: number, y: number, zoom: number, land?: Uint8Array | null): Path2D {
     const area = new Path2D();
     if (land) {
-      // Part of it an older neighbour's: the country's own cells, row by row in runs.
-      for (let dr = -RADIUS; dr <= RADIUS; dr++) {
+      const R = landRadius(land);
+      // Not the disc it was founded with: the country's own cells, row by row in runs.
+      for (let dr = -R; dr <= R; dr++) {
         const top = Math.round(y + dr * zoom);
         const bottom = Math.round(y + (dr + 1) * zoom);
-        for (let dc = -RADIUS; dc <= RADIUS; dc++) {
+        for (let dc = -R; dc <= R; dc++) {
           if (!ownCell(land, dc, dr)) continue;
           let end = dc;
-          while (end < RADIUS && ownCell(land, end + 1, dr)) end++;
+          while (end < R && ownCell(land, end + 1, dr)) end++;
           const left = Math.round(x + dc * zoom);
           area.rect(left, top, Math.round(x + (end + 1) * zoom) - left, bottom - top);
           dc = end;
@@ -2077,10 +2088,11 @@ export class MapRenderer {
       if (b <= a) return null;
       const path = new Path2D();
       if (land) {
-        // Part of it an older neighbour's: along every side of a cell of its own that the next cell is not.
-        for (let dr = -RADIUS; dr <= RADIUS; dr++) {
+        const R = landRadius(land);
+        // Not the disc it was founded with: along every side of a cell of its own that the next cell is not.
+        for (let dr = -R; dr <= R; dr++) {
           const top = y + dr * zoom;
-          for (let dc = -RADIUS; dc <= RADIUS; dc++) {
+          for (let dc = -R; dc <= R; dc++) {
             if (!ownCell(land, dc, dr)) continue;
             const left = x + dc * zoom;
             if (!ownCell(land, dc, dr - 1)) path.rect(left, top + a, zoom, b - a);
@@ -2216,24 +2228,20 @@ export class MapRenderer {
   /** What shows of a town in ruins: its zones and buildings but those on a living country's land, and whether its town hall does. */
   private ruinPartsOf(ruin: RuinDraw, living: HallDraw[]): RuinParts {
     const R = TERRITORY_RADIUS;
-    const reach = 2 * R + 2;
-    const over = living.filter((h) => Math.abs(wrapDx(h.col - ruin.col)) <= reach && Math.abs(h.row - ruin.row) <= reach);
-    const near = over.map((h) => `${h.col},${h.row}`).join(';');
+    const over = living.filter((h) => Math.abs(wrapDx(h.col - ruin.col)) <= R + landRadius(h.land) + 2 && Math.abs(h.row - ruin.row) <= R + landRadius(h.land) + 2);
+    const near = over.map((h) => `${h.col},${h.row},${landId(h.land)}`).join(';');
     const known = this.ruinParts.get(ruin.key);
     if (known && known.zones === ruin.zones && known.near === near) return known.parts;
     const taken = (dc: number, dr: number) =>
       over.some((h) => {
-        const x = wrapDx(ruin.col + dc - h.col);
-        const y = ruin.row + dr - h.row;
-        return x * x + y * y <= TERRITORY_R2;
+        return onLand(h.land, cellIndex(wrapDx(ruin.col + dc - h.col), ruin.row + dr - h.row));
       });
     let zones = ruin.zones;
     if (zones && over.length) {
       const grid = zones.slice();
-      const cellOf = (i: number): [number, number] => [(i % ZONE_SIDE) - R, Math.floor(i / ZONE_SIDE) - R];
       // A building partly on their land goes whole.
-      for (const b of layoutOf(zones).buildings) if (b.cells.some((i) => taken(...cellOf(i)))) for (const i of b.cells) grid[i] = 0;
-      for (let i = 0; i < ZONE_CELLS; i++) if (grid[i] && taken(...cellOf(i))) grid[i] = 0;
+      for (const b of layoutOf(zones).buildings) if (b.cells.some((i) => taken(CELL_DC[i], CELL_DR[i]))) for (const i of b.cells) grid[i] = 0;
+      for (let i = 0; i < ZONE_CELLS; i++) if (grid[i] && taken(CELL_DC[i], CELL_DR[i])) grid[i] = 0;
       zones = grid.some((v) => v !== 0) ? grid : null;
     }
     let hall = true;
@@ -2287,8 +2295,8 @@ export class MapRenderer {
     const ids = hall.stores ?? null;
     // Which patch of zone a cell is in: residential, commercial, or one warehouse or another (0: none).
     const regionAt = (dc: number, dr: number) => {
-      if (!grid || Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS) return 0;
-      const k = (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
+      const k = cellIndex(dc, dr);
+      if (!grid || k < 0) return 0;
       const z = grid[k];
       if (z === RESIDENTIAL || isHome(z)) return 1;
       if (z === COMMERCIAL) return 2;
@@ -2330,9 +2338,10 @@ export class MapRenderer {
     // Road (built or planned, past the border too), or the town hall's square, which roads lead into.
     const leads = (dc: number, dr: number) => {
       if (onSquare(dc, dr)) return true;
-      if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && isRoad(grid[(dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS])) return true;
+      const at = cellIndex(dc, dr);
+      if (grid && at >= 0 && isRoad(grid[at])) return true;
       // A port's shore end: road leads onto it.
-      if (grid && Math.abs(dc) <= TERRITORY_RADIUS && Math.abs(dr) <= TERRITORY_RADIUS && quays.has((dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS)) return true;
+      if (grid && at >= 0 && quays.has(at)) return true;
       if (wayAtCell(ways, hall.col + dc, hall.row + dr) > 0) return true;
       // Another country's road there (a town in ruins' only as built): the two join up.
       const col = hall.col + dc;
@@ -2362,7 +2371,8 @@ export class MapRenderer {
         const x = x0 + dc * zoom;
         const y = y0 + dr * zoom;
         // Within the territory road is a zone, whatever a chunk says.
-        if (!roadShows(x, y) || dc * dc + dr * dr <= TERRITORY_R2) continue;
+        const own = cellIndex(dc, dr);
+        if (!roadShows(x, y) || (own >= 0 && !pastBorder(hall.land, own))) continue;
         // Road only planned is forgotten with the country that planned it.
         if (ruin && !isWayRoad(v)) continue;
         const progress = view?.wayProgress.get((r0 + kr) * GRID_COLS + c0 + kc) ?? 0;
@@ -2376,8 +2386,7 @@ export class MapRenderer {
     for (let i = 0; grid && (floor || between) && i < ZONE_CELLS; i++) {
       const kind = grid[i];
       if (!kind || (!floor && !isField(kind))) continue;
-      const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
-      const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+      const [dc, dr] = cellAt(i);
       const x = x0 + dc * zoom;
       const y = y0 + dr * zoom;
       if (isRoad(kind) ? !roadShows(x, y) : !onScreen(x, y, 1, 1)) continue;
@@ -2445,8 +2454,9 @@ export class MapRenderer {
       const near = zoom >= 8 * scale;
       for (let i = 0; i < ZONE_CELLS; i++) {
         if (!lies[i * STACK]) continue;
-        const x = x0 + ((i % ZONE_SIDE) - TERRITORY_RADIUS) * zoom;
-        const y = y0 + (Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS) * zoom;
+        const [dc, dr] = cellAt(i);
+        const x = x0 + dc * zoom;
+        const y = y0 + dr * zoom;
         if (!onScreen(x, y, 1, 1)) continue;
         let n = 0;
         while (n < STACK && lies[i * STACK + n]) n++;
@@ -2582,8 +2592,7 @@ export class MapRenderer {
     }
     const sites: HomeSiteSpot[] = [];
     for (const site of (over && view?.homeSites) || []) {
-      const dc = (site.anchor % ZONE_SIDE) - TERRITORY_RADIUS;
-      const dr = Math.floor(site.anchor / ZONE_SIDE) - TERRITORY_RADIUS;
+      const [dc, dr] = cellAt(site.anchor);
       const x = x0 + dc * zoom;
       const y = y0 + dr * zoom;
       if (solid) this.solids.sites.push({ key: `${hall.key}:${site.anchor}`, col: hall.col + dc, row: hall.row + dr, w: site.w, h: site.h, progress: site.progress });
@@ -2638,7 +2647,7 @@ export class MapRenderer {
       for (const n of partsIn(all)) {
         const cells = all.filter((c) => c.n === n);
         const stands = new Set(cells.filter((c) => !c.planned && c.k < 0).map((c) => c.i));
-        const gaps = cells.flatMap((c) => (c.k < 0 || c.planned ? [] : AROUND.flatMap(([ax, ay], side) => (stands.has(c.i + ay * ZONE_SIDE + ax) ? [{ k: c.k, side }] : []))));
+        const gaps = cells.flatMap((c) => (c.k < 0 || c.planned ? [] : AROUND.flatMap(([ax, ay], side) => (stands.has(stepFrom(c.i, ax, ay)) ? [{ k: c.k, side }] : []))));
         list.push({ farm, key: penKey(farm.anchor, n), cells, gaps, pasture: pastures.find((p) => p.n === n) ?? null });
       }
     }
@@ -2654,18 +2663,17 @@ export class MapRenderer {
     const me = layout.at[farm.anchor];
     const stands = new Set(cells.filter((c) => !c.planned).map((c) => c.i));
     const gate = pasture?.gate ? { i: pasture.cells[pasture.gate.at].i, side: pasture.gate.side } : null;
-    const past = (dc: number, dr: number) => (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS ? -1 : (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS);
     return cells.flatMap((c) => {
       if (c.k >= 0) return [];
       const feeding = hall.zones?.[c.i] === FEEDER_PLAN;
       const sides = AROUND.map(([ax, ay], side): PastureSide => {
-        const i = past(c.dc + ax, c.dr + ay);
+        const i = cellIndex(c.dc + ax, c.dr + ay);
         if (i >= 0 && layout.at[i] === me) return 'wall';
         if (i >= 0 && stands.has(i)) return '';
         return gate && gate.i === c.i && gate.side === side ? 'gate' : 'fence';
       });
       const corners = [[1, -1], [1, 1], [-1, 1], [-1, -1]].map(([ax, ay]): PastureCorner => {
-        const i = past(c.dc + ax, c.dr + ay);
+        const i = cellIndex(c.dc + ax, c.dr + ay);
         return i < 0 ? '' : layout.at[i] === me ? 'farm' : stands.has(i) ? 'pasture' : '';
       });
       return [{ x: x0 + c.dc * zoom, y: y0 + c.dr * zoom, feeder: c.feeder, planned: c.planned, progress: c.planned || feeding ? (view?.progress.get(c.i) ?? 0) : -1, sides, corners, material }];
@@ -2775,7 +2783,7 @@ export class MapRenderer {
     const inTheWay = (col: number, row: number, near: number): Block[] =>
       standing.flatMap((hall): Block[] => {
         const [dc, dr] = [wrapDx(col - hall.col), row - hall.row];
-        if (Math.max(Math.abs(dc), Math.abs(dr)) > near + TERRITORY_RADIUS + 1) return [];
+        if (Math.max(Math.abs(dc), Math.abs(dr)) > near + landRadius(hall.land) + 1) return [];
         const [x0, y0] = [col - dc, hall.row];
         const about = (c: number, r: number, w: number, h: number) => c < dc + near + 1 && c + w > dc - near && r < dr + near + 1 && r + h > dr - near;
         const blocks = layoutOf(hall.zones).buildings.flatMap((b): Block[] => {
@@ -2837,7 +2845,7 @@ export class MapRenderer {
       const reach = herdRange(herd, byte);
       const kin = llamaLook(herd.col, herd.row);
       // Round what countries built there.
-      const by = standing.filter((hall) => Math.max(Math.abs(wrapDx(herd.col - hall.col)), Math.abs(herd.row - hall.row)) <= TERRITORY_RADIUS + YARD).map((hall) => ({ stands: standsIn.get(hall)!, dc: wrapDx(herd.col - hall.col), dr: herd.row - hall.row }));
+      const by = standing.filter((hall) => Math.max(Math.abs(wrapDx(herd.col - hall.col)), Math.abs(herd.row - hall.row)) <= landRadius(hall.land) + YARD).map((hall) => ({ stands: standsIn.get(hall)!, dc: wrapDx(herd.col - hall.col), dr: herd.row - hall.row }));
       const home = landOf(byte(herd.col, herd.row));
       const yard = by.length ? yardOf(herd, (dc, dr) => by.some((it) => it.stands(it.dc + dc, it.dr + dr)), (dc, dr) => landOf(byte(herd.col + dc, herd.row + dr)) === home) : null;
       const blocks = yard ? inTheWay(herd.col, herd.row, YARD) : undefined;
@@ -3141,8 +3149,7 @@ export class MapRenderer {
       const view = views.get(hall.key);
       if (!view) continue;
       for (const post of view.posts) {
-        const dc = (post.anchor % ZONE_SIDE) - TERRITORY_RADIUS;
-        const dr = Math.floor(post.anchor / ZONE_SIDE) - TERRITORY_RADIUS;
+        const [dc, dr] = cellAt(post.anchor);
         const x = near(hall.col) + (dc + post.w / 2) * zoom;
         const y = Y(hall.row) + dr * zoom + 0.06 * zoom;
         if (x < -40 * scale || y < -20 * scale || x > width + 40 * scale || y > height + 20 * scale) continue;

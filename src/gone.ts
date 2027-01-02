@@ -1,10 +1,10 @@
-import { TERRITORY_R2, TERRITORY_RADIUS } from './config';
-import { OUT_CELLS, REACH_CELLS, reachAt, reachIndex } from './gather';
+import { CORE_CELLS, pastBorder } from './cells';
+import { REACH_CELLS, reachAt, reachIndex } from './gather';
 import { rocksLeft } from './rocks';
 import { wrapDx } from './territory';
 import { standing } from './trees';
 import { chunkId, WAY_R, wayAtCell, type WayChunks, wayLoad } from './ways';
-import { keepsTrees, openGround, treeMask, ZONE_CELLS, ZONE_SIDE } from './zones';
+import { keepsTrees, openGround, treeMask } from './zones';
 
 // Past the borders the woods, boulders and wild wheat are everyone's: what
 // one country's people took is gone for all. Each country's database entry
@@ -13,13 +13,13 @@ import { keepsTrees, openGround, treeMask, ZONE_CELLS, ZONE_SIDE } from './zones
 // was gathered long ago and that the map (see TreeLayer.visit, which this
 // follows) no longer shows.
 
-const R = TERRITORY_RADIUS;
-
 /** Another country near, or a town in ruins (`fell`): what it took, and what it has there. */
 export interface Taker {
   col: number;
   row: number;
   fell?: number;
+  /** Its land (see territory.ts landMask); null or left out for the whole disc. */
+  land?: Uint8Array | null;
   zones: Uint8Array | null;
   felled: Uint8Array | null;
   mined: Uint8Array | null;
@@ -46,11 +46,12 @@ export function takesNear(hall: { col: number; row: number }, other: Taker): boo
 }
 
 /** What `others` took or cleared past the border of `hall`; null for nothing. `grown` and `rocks`: what the land has on a cell. */
-export function goneRound(hall: { col: number; row: number }, others: readonly Taker[], grown: (col: number, row: number) => number, rocks: (col: number, row: number) => number): Gone | null {
+export function goneRound(hall: { col: number; row: number; land?: Uint8Array | null }, others: readonly Taker[], grown: (col: number, row: number) => number, rocks: (col: number, row: number) => number): Gone | null {
   const out: Gone = { felled: new Uint8Array(REACH_CELLS), mined: new Uint8Array(REACH_CELLS), dug: new Uint8Array(REACH_CELLS), bare: new Uint8Array(REACH_CELLS) };
   const masks = others.map((o) => (o.fell === undefined ? null : treeMask(o.zones)));
   let any = false;
-  for (let g = ZONE_CELLS; g < ZONE_CELLS + OUT_CELLS; g++) {
+  for (let g = CORE_CELLS; g < REACH_CELLS; g++) {
+    if (!pastBorder(hall.land, g)) continue;
     const [hc, hr] = reachAt(g);
     const col = hall.col + hc;
     const row = hall.row + hr;
@@ -65,11 +66,11 @@ export function goneRound(hall: { col: number; row: number }, others: readonly T
       way = Math.max(way, wayAtCell(o.ways, col, row));
       const dc = wrapDx(col - o.col);
       const dr = row - o.row;
-      if (dc * dc + dr * dr <= TERRITORY_R2) {
+      const i = reachIndex(dc, dr);
+      if (i >= 0 && !pastBorder(o.land, i)) {
         // Living countries' land is off limits anyway; of ruins one on another the first counts, as on the map.
         if (o.fell === undefined || inRuin) continue;
         inRuin = true;
-        const i = (dr + R) * ZONE_SIDE + dc + R;
         const kind = o.zones?.[i] ?? 0;
         const grows = grown(col, row);
         const lies = rocks(col, row);
@@ -79,7 +80,6 @@ export function goneRound(hall: { col: number; row: number }, others: readonly T
         if (kind || (Math.abs(dc) <= 1 && Math.abs(dr) <= 1)) bare = true;
         continue;
       }
-      const i = reachIndex(dc, dr);
       if (i < 0) continue;
       felled = Math.max(felled, o.felled?.[i] ?? 0);
       mined = Math.max(mined, o.mined?.[i] ?? 0);
@@ -112,7 +112,7 @@ export function withGone<T extends Uint8Array | null | undefined>(own: T, gone: 
   if (!gone || own === undefined) return own;
   const theirs = gone[what];
   let out: Uint8Array | null = null;
-  for (let g = ZONE_CELLS; g < REACH_CELLS; g++) {
+  for (let g = CORE_CELLS; g < REACH_CELLS; g++) {
     const mine = own?.[g] ?? 0;
     let n = Math.max(mine, theirs[g]);
     if (what === 'felled' && gone.bare[g] && n >= gone.bare[g] - 1) n = ALL_GONE;

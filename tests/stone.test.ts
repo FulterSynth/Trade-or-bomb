@@ -1,6 +1,7 @@
+import { CORE_CELLS, pastBorder } from '../src/cells';
 import { describe, expect, it } from 'vitest';
 import { CODES, TERRITORY_R2 } from '../src/config';
-import { decodeMined, encodeMined, type GatherGrid, isOut, REACH_CELLS, reachAt, reachOf } from '../src/gather';
+import { decodeMined, encodeMined, type GatherGrid, REACH_CELLS, reachAt, reachOf } from '../src/gather';
 import { type Items, LOG, STACK, STONE, thingsOn, totalOf } from '../src/items';
 import { catchUp } from '../src/offline';
 import { MINE_STONE, Town, type TownData } from '../src/people';
@@ -175,10 +176,10 @@ describe('boulders on the land', () => {
 
   it('mined counts are stored a digit a cell, past the border only once any were mined there', () => {
     const mined = new Uint8Array(REACH_CELLS);
-    expect(encodeMined(mined).length).toBe(ZONE_CELLS);
+    expect(encodeMined(mined).length).toBe(CORE_CELLS);
     mined[5] = 3;
     const out = reachOf(hall, 1005, 482);
-    expect(isOut(out)).toBe(true);
+    expect(pastBorder(null, out)).toBe(true);
     mined[out] = 12;
     const text = encodeMined(mined);
     expect(text.length).toBe(REACH_CELLS);
@@ -317,7 +318,7 @@ describe('mining while away', () => {
     for (let g = 0; g < REACH_CELLS; g++) {
       const [dc, dr] = reachAt(g);
       const inside = dc * dc + dr * dr <= TERRITORY_R2;
-      rocks[g] = isOut(g) || inside ? rocksLeft(rocksOf(hall.col + dc, hall.row + dr), dc, dr, false, 0) : 0;
+      rocks[g] = pastBorder(null, g) || inside ? rocksLeft(rocksOf(hall.col + dc, hall.row + dr), dc, dr, false, 0) : 0;
     }
     return catchUp(
       {

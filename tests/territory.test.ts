@@ -18,7 +18,6 @@ import {
   claimChunk,
   hallAt,
   hallDist2,
-  inDisc,
   inLand,
   landMask,
   ownerOf,
@@ -38,10 +37,10 @@ describe('territory', () => {
     expect(HALL_SIZE).toBe(3);
     expect(TERRITORY_RADIUS).toBe(16);
     const h = { col: 1000, row: 500 };
-    expect(inDisc(h, 1016, 500)).toBe(true);
-    expect(inDisc(h, 1000, 484)).toBe(true);
-    expect(inDisc(h, 1017, 500)).toBe(false);
-    expect(inDisc(h, 1012, 512)).toBe(false); // 12² + 12² = 288 > 272
+    expect(inLand(h, 1016, 500)).toBe(true);
+    expect(inLand(h, 1000, 484)).toBe(true);
+    expect(inLand(h, 1017, 500)).toBe(false);
+    expect(inLand(h, 1012, 512)).toBe(false); // 12² + 12² = 288 > 272
     expect(TERRITORY_R2).toBe(272);
   });
 
@@ -71,7 +70,7 @@ describe('territory', () => {
         // No cell of the new hall lies in the old territory.
         for (let y = -1; y <= 1; y++) {
           for (let x = -1; x <= 1; x++) {
-            if (inDisc({ col: 0, row: 0 }, dx + x, dy + y)) throw new Error(`hall on foreign land at offset ${dx},${dy}`);
+            if (inLand({ col: 0, row: 0 }, dx + x, dy + y)) throw new Error(`hall on foreign land at offset ${dx},${dy}`);
           }
         }
       }
@@ -101,7 +100,7 @@ describe('territory', () => {
         const a = inLand(old, col, row);
         const b = own(young, land, col, row);
         expect(a && b).toBe(false);
-        expect(a || b).toBe(inDisc(old, col, row) || inDisc(young, col, row));
+        expect(a || b).toBe(inLand(old, col, row) || inLand(young, col, row));
       }
     }
     // Once the older one is gone (in ruins), the newer one has its whole disc.

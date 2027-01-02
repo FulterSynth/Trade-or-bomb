@@ -8,13 +8,14 @@ import type { CityOrder } from './mayor';
 import { bakingOvens, type Floor, floorsIn, needsOven, type Oven, ovensIn, placeForOven } from './ovens';
 import { markedPasture } from './pasture';
 import { type Plan, productsOf, sparedOn } from './plans';
-import { HALL_SIZE, TERRITORY_R2 } from './config';
-import { cellAt } from './routes';
+import { onLand } from './cells';
+import { HALL_SIZE } from './config';
+import { cellAt, cellIndex } from './routes';
 import { isDoomed } from './sites';
 import { fuelOf } from './fuel';
 import { BLOCK_CELLS, blockOf, isLot } from './streets';
 import { BAKE_BREAD, GRIND_WHEAT } from './work';
-import { type Building, FEEDER_PLAN, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_TO_SOW, farmOf, type FieldTies, gapTo, isField, type Layout, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { type Building, FEEDER_PLAN, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_TO_SOW, farmOf, type FieldTies, gapTo, isField, type Layout, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // What the bosses and the steward have built by themselves (see market.ts for
 // what else they do): the ovens, the millstones and the beds a country needs
@@ -49,6 +50,8 @@ const FEEDERS_HOLD = 0.5;
 /** What feeds a country, and whom. */
 export interface Estate {
   zones: ZoneGrid;
+  /** The city's land (see territory.ts layLands); null or left out for the whole disc it was founded with. */
+  land?: Uint8Array | null;
   layout: Layout;
   ties: FieldTies | null | undefined;
   ovens: ReadonlyMap<number, string> | null | undefined;
@@ -307,7 +310,7 @@ export function bedsFor(e: Estate, l: Leaders, b: Building, beds: readonly numbe
     if (e.zones[i] !== 0 || e.ties?.has(i) || l.doors.has(i)) continue;
     // Within the country's land, and off the town hall and what is round it.
     const [dc, dr] = cellAt(i);
-    if (dc * dc + dr * dr > TERRITORY_R2 || Math.max(Math.abs(dc), Math.abs(dr)) <= (HALL_SIZE - 1) / 2 + YARD) continue;
+    if (!onLand(e.land, i) || Math.max(Math.abs(dc), Math.abs(dr)) <= (HALL_SIZE - 1) / 2 + YARD) continue;
     const gap = gapTo(b, i);
     if (gap > BEDS_REACH) continue;
     const trees = l.clear(i);
@@ -335,9 +338,8 @@ export function bedsFor(e: Estate, l: Leaders, b: Building, beds: readonly numbe
     let best = -1;
     let bestCost = Infinity;
     for (const [i, cost] of open) {
-      const x = i % ZONE_SIDE;
-      const beside = (x > 0 && mine.has(i - 1)) || (x < ZONE_SIDE - 1 && mine.has(i + 1)) || mine.has(i - ZONE_SIDE) || mine.has(i + ZONE_SIDE);
       const [dc, dr] = cellAt(i);
+      const beside = [[-1, 0], [1, 0], [0, -1], [0, 1]].some(([x, y]) => mine.has(cellIndex(dc + x, dr + y)));
       const all = cost + (beside ? 0 : 2) + 0.05 * Math.hypot(dc - cx, dr - cy);
       if (all < bestCost) [best, bestCost] = [i, all];
     }

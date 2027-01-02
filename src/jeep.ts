@@ -1,4 +1,4 @@
-import { TERRITORY_R2, TERRITORY_RADIUS } from './config';
+import { TERRITORY_RADIUS } from './config';
 import {
   along,
   cellAt,
@@ -14,7 +14,7 @@ import {
   spread,
   wayBack,
 } from './routes';
-import { ZONE_CELLS } from './zones';
+import { CORE_CELLS } from './cells';
 
 // The founding of a country: an open-top army jeep with five people on board
 // drives up to the new town hall, four of them get out by the door, and the
@@ -84,8 +84,9 @@ export interface JeepView {
  * and drives off another way, or backs out when there is only the one way.
  */
 export function planJeep(ground: Ground, seed: number): JeepPlan | null {
-  const cost = new Uint8Array(ZONE_CELLS);
-  for (let i = 0; i < ZONE_CELLS; i++) cost[i] = ground.drive[i] ? 1 : 0;
+  // Over the land a country is founded with: a square row by row (see cells.ts).
+  const cost = new Uint8Array(CORE_CELLS);
+  for (let i = 0; i < CORE_CELLS; i++) cost[i] = ground.drive[i] ? 1 : 0;
   const door = ground.door;
   const [tx, ty] = door.t;
   const [nx, ny] = door.n;
@@ -264,11 +265,11 @@ function edgeWay(cost: Uint8Array, to: number, angle: number, seed: number): num
   const rim = (TERRITORY_RADIUS - 1.5) ** 2;
   let best = -1;
   let bestScore = Infinity;
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  for (let i = 0; i < CORE_CELLS; i++) {
     if (dist[i] === Infinity) continue;
     const [dc, dr] = cellAt(i);
     const d2 = dc * dc + dr * dr;
-    if (d2 < rim || d2 > TERRITORY_R2) continue;
+    if (d2 < rim) continue;
     const a = (Math.atan2(dr, dc) * 180) / Math.PI;
     let off = Math.abs(a - angle) % 360;
     if (off > 180) off = 360 - off;

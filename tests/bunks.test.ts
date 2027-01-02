@@ -1,3 +1,4 @@
+import { CORE_SIDE } from '../src/cells';
 import { afterEach, describe, expect, it } from 'vitest';
 import { bedsIn, bunked } from '../src/army';
 import { DAY, HOUR } from '../src/daytime';
@@ -10,7 +11,7 @@ import { cellIndex } from '../src/routes';
 import { planSites } from '../src/sites';
 import { NO_STORES, storeIds } from '../src/stores';
 import { ARMY, type JobCounts } from '../src/work';
-import { applyWork, layoutOf, RESIDENTIAL, ZONE_SIDE, type ZoneGrid } from '../src/zones';
+import { applyWork, layoutOf, RESIDENTIAL, type ZoneGrid } from '../src/zones';
 
 // Bunks in barracks: the home of the soldiers.
 
@@ -155,7 +156,7 @@ describe('bunks', () => {
     setCrowd(4);
     const { grid, b } = barracks();
     const zones: ZoneGrid = grid.slice();
-    for (let k = 0; k < 6; k++) zones[20 * ZONE_SIDE + 8 + k] = RESIDENTIAL;
+    for (let k = 0; k < 6; k++) zones[20 * CORE_SIDE + 8 + k] = RESIDENTIAL;
     const town = (ovens: Map<number, string>) => {
       const t = new Town(hall, true, code);
       t.sync(data({ zones, staff: new Map([[b.anchor, 2]]), stores: stores(ovens) }), 0);

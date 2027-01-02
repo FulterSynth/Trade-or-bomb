@@ -6,7 +6,7 @@ import { along, curve, lengthOf } from './routes';
 import { hash } from './trees';
 import { PROTEST } from './capture';
 import { wrapDx } from './territory';
-import { ZONE_CELLS } from './zones';
+import { CORE_CELLS } from './cells';
 
 // Armies sent against the cities of countries at war with one's own (see
 // relations.ts), and the general.
@@ -39,7 +39,7 @@ import { ZONE_CELLS } from './zones';
 // an army that sets out in the very city it storms.
 
 /** Where a general is kept among the workers and soldiers wanted: the middle cell of the hall's square, where nothing is ever built. */
-export const GENERAL_POST = (ZONE_CELLS - 1) / 2;
+export const GENERAL_POST = (CORE_CELLS - 1) / 2;
 export const DEFEND = 1;
 export const ATTACK = 2;
 export type Stance = typeof DEFEND | typeof ATTACK;

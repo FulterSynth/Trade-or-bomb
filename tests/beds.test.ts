@@ -1,3 +1,4 @@
+import { CORE_SIDE } from '../src/cells';
 import { afterEach, describe, expect, it } from 'vitest';
 import { bedCount, bedMade, bedsOf, noBeds, OLD_BED, storeyAdded, storeyOff } from '../src/beds';
 import { DAY } from '../src/daytime';
@@ -11,7 +12,7 @@ import { HALL, setCrowd, Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { planSites } from '../src/sites';
 import { NO_STORES, storeIds } from '../src/stores';
-import { homeKind, HOME_PART, layoutOf, ZONE_CELLS, ZONE_SIDE } from '../src/zones';
+import { homeKind, HOME_PART, layoutOf, ZONE_CELLS } from '../src/zones';
 
 // Beds of homes: made by the builders, one a person.
 
@@ -21,7 +22,7 @@ const code = () => 1;
 const ANCHOR = cellIndex(4, 3);
 const zones = new Uint8Array(ZONE_CELLS);
 zones[ANCHOR] = homeKind(2, 2, 1);
-for (const i of [ANCHOR + 1, ANCHOR + ZONE_SIDE, ANCHOR + ZONE_SIDE + 1]) zones[i] = HOME_PART;
+for (const i of [ANCHOR + 1, ANCHOR + CORE_SIDE, ANCHOR + CORE_SIDE + 1]) zones[i] = HOME_PART;
 const layout = layoutOf(zones);
 const home = layout.buildings[0];
 const none = () => new Map([[ANCHOR, noBeds(4)]]);

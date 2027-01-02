@@ -1,6 +1,7 @@
 import { GpuAtlas } from './atlas';
 import type { Camera } from './camera';
-import { CODES, GRID_COLS, GRID_ROWS, TERRITORY_R2, TERRITORY_RADIUS } from './config';
+import { cellIndex, pastBorder } from './cells';
+import { CODES, GRID_COLS, GRID_ROWS } from './config';
 import { EASEL } from './easel';
 import type { Gpu } from './gpu';
 import type { LandMask } from './land';
@@ -12,7 +13,7 @@ import { reachIndex } from './gather';
 import { type Rock, rockCount, rocksLeft, rocksOn } from './rocks';
 import { type ForestSink, paintList, TreeList, TreePainter } from './tree-painter';
 import { chunkId, WAY_R, isWayRoad, wayAtCell, type WayChunks, wayLoad } from './ways';
-import { keepsTrees, openGround, treeMask, ZONE_SIDE } from './zones';
+import { keepsTrees, openGround, treeMask } from './zones';
 
 // The trees (and wild wheat and boulders), drawn close up. Painting thousands of little trees every frame
 // would be far too slow, so they are painted once into square pictures of
@@ -31,7 +32,6 @@ const MIN_SCALE = 8;
 const MAX_SCALE = 128;
 /** Pictures are drawn at most this much larger than painted, before the next scale up takes over. */
 const STRETCH = 1.4;
-const R = TERRITORY_RADIUS;
 
 export type { ForestSink } from './tree-painter';
 
@@ -40,6 +40,8 @@ export interface ForestHall {
   key: string;
   col: number;
   row: number;
+  /** Its land (see territory.ts layLands); null or left out for the whole disc it was founded with. */
+  land?: Uint8Array | null;
   zones: Uint8Array | null;
   /** When its country died out, for a town in ruins: nobody's land any more (see ruins.ts). */
   fell?: number;
@@ -96,10 +98,8 @@ export class TreeLayer {
   private plantedNear(near: ForestHall[], col: number, row: number): boolean {
     for (const hall of near) {
       if (!hall.grove) continue;
-      const dc = wrapDx(col - hall.col);
-      const dr = row - hall.row;
-      if (Math.abs(dc) > R || Math.abs(dr) > R || dc * dc + dr * dr > TERRITORY_R2) continue;
-      if (hall.grove.wood[(dr + R) * ZONE_SIDE + dc + R]) return true;
+      const i = cellIndex(wrapDx(col - hall.col), row - hall.row);
+      if (i >= 0 && !pastBorder(hall.land, i) && hall.grove.wood[i]) return true;
     }
     return false;
   }
@@ -301,8 +301,8 @@ export class TreeLayer {
             mix(g);
             mix(taken);
           }
-          if (Math.abs(dc) > R || Math.abs(dr) > R) continue;
-          const i = (dr + R) * ZONE_SIDE + dc + R;
+          const i = g;
+          if (hall.land) mix(hall.land[i]);
           const kind = zones ? zones[i] : 0;
           if (kind) {
             mix(i);
@@ -444,8 +444,8 @@ export class TreeLayer {
           const hall = near[k];
           const dc = wrapDx(col - hall.col);
           const dr = r - hall.row;
-          if (Math.abs(dc) > R || Math.abs(dr) > R || dc * dc + dr * dr > TERRITORY_R2) continue;
-          const i = (dr + R) * ZONE_SIDE + dc + R;
+          const i = cellIndex(dc, dr);
+          if (i < 0 || pastBorder(hall.land, i)) continue;
           count = standing(grown, dc, dr, keepsTrees(masks[k], i), hall.felled ? hall.felled[i] : 0);
           tufts = wildLeft(seeds, grown, hall.felled ? hall.felled[i] : 0);
           // Wild wheat goes where a country marks anything, and under its town hall; boulders too, (but not where only road or homes are planned) and off the ground cleared round it.

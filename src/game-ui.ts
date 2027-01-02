@@ -7,7 +7,8 @@ import { encodeWindows, MAX_WINDOWS, WALL_NAMES, windowsOf } from './windows';
 import { drawTrees } from './forest';
 import { ColorWheel } from './color-wheel';
 import { foldText } from './note';
-import { CHUNK_COLS, CLAIM_CHUNK, COARSE_COLS, COARSE_ROWS, COARSE_STEP, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS, TILE_COLS, TILE_SIZE } from './config';
+import { CELL_DC, CELL_DR, CORE_CELLS, landRadius, pastBorder, stepFrom } from './cells';
+import { CHUNK_COLS, CLAIM_CHUNK, COARSE_COLS, COARSE_ROWS, COARSE_STEP, CODES, GRID_COLS, GRID_ROWS, HALL_SIZE, TILE_COLS, TILE_SIZE } from './config';
 import { landmassOf } from './landmass';
 import { type BorderColors, hexToHsv, hexToRgb, hsvToHex, randomBorderColors } from './colors';
 import { type Crops, fertility, growText, MAX_FERTILITY, PLANTS, POTATO_YIELD, wheatOf } from './crops';
@@ -71,7 +72,7 @@ import { BIRTH_EVERY, birthPace, EVEN_JOY, type Census, censusOf, FULL, GROW_UP,
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf, givesBack, isDoomed } from './sites';
 import { ANY_MATERIAL, MATERIAL_ITEMS, MATERIALS, materialAt } from './looks';
-import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, GATHERED, isOut, REACH_CELLS, reachAt, reachOf, SAPLINGS_MARK, UNBUILD } from './gather';
+import { applyGather, gatherable, gatherCount, type GatherGrid, gatherKindOf, GATHERED, REACH_CELLS, reachAt, reachOf, SAPLINGS_MARK, UNBUILD } from './gather';
 import { GuideWindow } from './guide-ui';
 import { doorNear, frontOf } from './buildings';
 import { clearPasture, markedPasture, markFeeders, markPasture, partsIn, PASTURE_LOGS, PASTURE_MOST, type PastureCell, type PastureGround, type PastureProblem } from './pasture';
@@ -81,7 +82,7 @@ import { paintThingIcons, rockIcon, thingIcon, treeIcon, WILD_POTATO_ICON, WILD_
 import { inputBindsOf, type InputBind, newStoreId, outBindsOf, ownsInputSlots, quotaCells, sameInputBind, storeCells, storeIds, type StoreData } from './stores';
 import { BROADLEAF, standing, type Tree, treeCount, type TreeKind, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, builtRoads, chunkCorner, isWayPlan, isWayRoad, WALK_BEYOND, WAY_CHUNK, WAY_DOOMED, WAY_R, wayAtCell, type WayEdit, wayLoad, wayReach } from './ways';
-import { type Hall, type MapLookup, hallAt, inLand, landMask, ownerOf, placementProblem, wrapDx } from './territory';
+import { type Hall, type MapLookup, hallAt, freeLand, inLand, ownerOf, placementProblem, wrapDx } from './territory';
 import {
   applyFarm,
   applyFields,
@@ -149,8 +150,7 @@ import {
   zoneAt,
   zoneCell,
   zoneIndex,
-  ZONE_CELLS,
-  ZONE_SIDE, type PlacedKind, type WorkKind } from './zones';
+  ZONE_CELLS, type PlacedKind, type WorkKind } from './zones';
 
 /** From this zoom (CSS pixels per cell) on, a tap on the map picks the place for a new country. */
 export const CHOOSE_MIN_ZOOM = 1.5;
@@ -1049,6 +1049,9 @@ const ledPart = (text: string): string => text.replace(/[+−]\d+$/, '<span clas
  * buildings, and the admin's wipe. Map drawing and input stay in main.ts,
  * which asks this for the scene and passes taps on.
  */
+/** Another country's hall and land, as a hall's people go round it. */
+type OtherLand = { col: number; row: number; land?: Uint8Array | null };
+
 export class GameUi {
   private readonly lookup: MapLookup;
   private readonly banner = byId('banner');
@@ -1232,7 +1235,7 @@ export class GameUi {
   private goneCache = new Map<string, { from: unknown[]; gone: Gone | null }>();
   private takenCache = new Map<string, { from: unknown[]; taken: Taken }>();
   private roadsCache = new Map<string, { from: unknown[]; list: readonly (readonly [number, number])[] | null; cells: ReadonlySet<number> }>();
-  private othersCache = new Map<string, { key: string; list: { col: number; row: number }[]; halls: number; ways: unknown }>();
+  private othersCache = new Map<string, { list: OtherLand[]; halls: number; ways: unknown }>();
 
   constructor(
     private readonly game: Game,
@@ -2605,11 +2608,12 @@ export class GameUi {
       for (const [id, offers] of trade) {
         const own = cells.get(id);
         if (!own) continue;
-        const north = Math.floor(own[0] / ZONE_SIDE);
-        const row = own.filter((i) => Math.floor(i / ZONE_SIDE) === north);
+        // Its northernmost row, and that from west to east.
+        const north = Math.min(...own.map((i) => CELL_DR[i]));
+        const row = own.filter((i) => CELL_DR[i] === north).sort((a, b) => CELL_DC[a] - CELL_DC[b]);
         list.push({
           ...zoneCell(hall, row[0]),
-          right: ((row[row.length - 1] % ZONE_SIDE) - (row[0] % ZONE_SIDE) + 1) / 2,
+          right: (CELL_DC[row[row.length - 1]] - CELL_DC[row[0]] + 1) / 2,
           offers: offers.map(({ gk, gn, wk, wn, ...o }) => ({ gk, gn, wk, wn, deals: dealsLeft({ gk, gn, wk, wn, ...o }, town?.goodsIn(id, gk) ?? 0) })),
         });
       }
@@ -2755,7 +2759,7 @@ export class GameUi {
         const dr = row - o.row;
         if (Math.abs(dc) <= 2 && Math.abs(dr) <= 2 && onHallFootprint({ col, row }, o)) return 0;
         if (!road && isWayRoad(wayAtCell(game.waysOf(o), col, row))) road = true;
-        if (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS || !inLand(o, col, row)) continue;
+        if (Math.abs(dc) > WAY_R || Math.abs(dr) > WAY_R || !inLand(o, col, row)) continue;
         const grid = game.zonesOf(o);
         const i = zoneIndex(o, col, row);
         const zone = grid && i >= 0 ? grid[i] : 0;
@@ -2869,7 +2873,7 @@ export class GameUi {
         inner: hexToRgb(this.colors.inner),
         valid: this.problemAt(place) === null,
         // The newest country: only the land no older neighbour has is its.
-        land: landMask({ key: '', col: place.col, row: place.row, at: Infinity }, this.game.halls.values()),
+        land: freeLand(place, this.game.halls.values()),
       },
       selection,
       ghost: placing(mode) ? this.farmGhost(hover) : null,
@@ -2976,7 +2980,7 @@ export class GameUi {
       // Only those near enough for the hall's reach to touch their square.
       const dc = Math.abs(wrapDx(ruin.col - hall.col));
       const dr = Math.abs(ruin.row - hall.row);
-      if (dc > WAY_R + TERRITORY_RADIUS || dr > WAY_R + TERRITORY_RADIUS) continue;
+      if (dc > 2 * WAY_R || dr > 2 * WAY_R) continue;
       ruins.push({ key: ruin.key, col: ruin.col, row: ruin.row, items: this.game.itemsOf(ruin) });
     }
     const kept = this.loots.get(hall.key);
@@ -3062,15 +3066,14 @@ export class GameUi {
    * land to matter to its people (round it, and along its road past the
    * border): the same array while they stay the same.
    */
-  private othersOf(hall: Hall): readonly { col: number; row: number }[] {
+  private othersOf(hall: Hall): readonly OtherLand[] {
     const ways = this.game.waysOf(hall);
     const old = this.othersCache.get(hall.key);
     if (old && old.halls === this.game.hallsVersion && old.ways === ways) return old.list;
-    const reach = WAY_R + TERRITORY_RADIUS + 1;
-    const list: { col: number; row: number }[] = [];
+    const list: OtherLand[] = [];
     for (const other of this.game.halls.values()) {
-      if (other.key === hall.key || Math.abs(wrapDx(other.col - hall.col)) > reach || Math.abs(other.row - hall.row) > reach) continue;
-      list.push({ col: other.col, row: other.row });
+      if (other.key === hall.key || Math.max(Math.abs(wrapDx(other.col - hall.col)), Math.abs(other.row - hall.row)) > WAY_R + landRadius(other.land) + 1) continue;
+      list.push({ col: other.col, row: other.row, land: other.land });
     }
     // A chunk of road is a claim chunk too: a country with land on it has its hall there or next to it.
     if (ways) {
@@ -3081,17 +3084,16 @@ export class GameUi {
           const k = `${other.col},${other.row}`;
           if (other.key === hall.key || seen.has(k)) continue;
           seen.add(k);
-          list.push({ col: other.col, row: other.row });
+          list.push({ col: other.col, row: other.row, land: other.land });
         }
       }
     }
-    const key = list.map((o) => `${o.col},${o.row}`).join(';');
     const halls = this.game.hallsVersion;
-    if (old && old.key === key) {
+    if (old && old.list.length === list.length && old.list.every((o, k) => o.col === list[k].col && o.row === list[k].row && (o.land ?? null) === (list[k].land ?? null))) {
       this.othersCache.set(hall.key, { ...old, halls, ways });
       return old.list;
     }
-    this.othersCache.set(hall.key, { key, list, halls, ways });
+    this.othersCache.set(hall.key, { list, halls, ways });
     return list;
   }
 
@@ -3107,6 +3109,7 @@ export class GameUi {
           col: other.col,
           row: other.row,
           fell: other.fell,
+          land: other.land,
           zones: game.zonesOf(other),
           felled: game.felledOf(other),
           mined: game.minedOf(other),
@@ -3205,9 +3208,7 @@ export class GameUi {
   private foreignLand(hall: Hall, col: number, row: number): boolean {
     for (const other of this.hallsRound(col, row)) {
       if (other.key === hall.key) continue;
-      const dc = wrapDx(col - other.col);
-      const dr = row - other.row;
-      if (dc * dc + dr * dr <= TERRITORY_R2) return true;
+      if (inLand(other, col, row)) return true;
     }
     return false;
   }
@@ -3623,7 +3624,7 @@ export class GameUi {
     const things = (col: number, row: number) => {
       if (!this.land.isDetailed(col, row)) return -1;
       const g = reachOf(hall, col, row);
-      const out = g >= 0 && isOut(g);
+      const out = g >= 0 && pastBorder(hall.land, g);
       const byte = this.land.byte(col, row);
       const grown = treeCount(wrapCol(col), row, byte);
       const rocks = rockCount(wrapCol(col), row, byte, grown);
@@ -3701,10 +3702,9 @@ export class GameUi {
     for (let i = 0; i < ZONE_CELLS; i++) if (ids[i] === this.storeTarget && after[i] === WAREHOUSE) todo.push(i);
     while (todo.length) {
       const i = todo.pop()!;
-      const dc = i % ZONE_SIDE;
-      const near = [dc > 0 ? i - 1 : -1, dc < ZONE_SIDE - 1 ? i + 1 : -1, i - ZONE_SIDE, i + ZONE_SIDE];
-      for (const k of near) {
-        if (k < 0 || k >= ZONE_CELLS || joined[k] || !fresh(k)) continue;
+      for (const [x, y] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+        const k = stepFrom(i, x, y);
+        if (k < 0 || joined[k] || !fresh(k)) continue;
         joined[k] = 1;
         todo.push(k);
       }
@@ -5831,7 +5831,7 @@ export class GameUi {
   /** Trees still standing on a planned building's cells. */
   private treesOn(town: Town, b: Building): number {
     let n = 0;
-    for (let dr = 0; dr < b.h; dr++) for (let dc = 0; dc < b.w; dc++) n += town.treesAt(b.anchor + dr * ZONE_SIDE + dc);
+    for (const i of b.cells) n += town.treesAt(i);
     return n;
   }
 
@@ -7166,11 +7166,7 @@ export class GameUi {
       const i = todo.pop()!;
       if (!isField(after[i]) || !this.strayField(hall, i)) continue;
       after[i] = 0;
-      const x = i % ZONE_SIDE;
-      if (x > 0) todo.push(i - 1);
-      if (x < ZONE_SIDE - 1) todo.push(i + 1);
-      if (i >= ZONE_SIDE) todo.push(i - ZONE_SIDE);
-      if (i + ZONE_SIDE < after.length) todo.push(i + ZONE_SIDE);
+      for (const [x, y] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) todo.push(stepFrom(i, x, y));
     }
     this.game.saveZones(hall, after, this.storeIdsOf(hall)).catch((error) => {
       console.error(error);
@@ -7429,7 +7425,7 @@ export class GameUi {
     const tree = town?.plantedAt(i) ?? null;
     const marks = this.game.gatherOf(hall);
     const marked = (marks?.[i] ?? 0) !== 0;
-    const out = isOut(i);
+    const out = pastBorder(hall.land, i);
     this.placeTitle.textContent = res.loot > 0 ? 'Речі в руїнах' : res.trees > 0 ? 'Дерева' : tree ? (tree.growth >= 1 ? 'Посаджене дерево' : 'Саджанець') : res.rocks > 0 ? 'Каміння' : res.wild ? (res.potato ? 'Дика картопля' : 'Дика пшениця') : 'Видобуток';
     this.placeSub.textContent = [out ? 'За кордоном' : mine ? '' : `${country.name} (${country.nick})`, marked ? 'Позначено для видобутку' : ''].filter(Boolean).join(' · ');
     const rows: string[] = [];
@@ -7668,7 +7664,7 @@ export class GameUi {
         if (what) notes.push(`${ruin.name ? `«${ruin.name}» вимерла` : 'Країна вимерла'} ${agoText(since)}: ${DECAY_NAMES[stage]}`);
         const dc = wrapDx(col - ruin.col);
         const dr = row - ruin.row;
-        if (dc * dc + dr * dr <= TERRITORY_R2) {
+        if (i >= 0 && i < CORE_CELLS) {
           const felled = this.game.felledOf(ruin)?.[i] ?? 0;
           const zoned = z !== 0 || (Math.abs(dc) <= 1 && Math.abs(dr) <= 1);
           trees = standing(grown, dc, dr, keepsTrees(treeMask(grid), i), felled);
@@ -7681,7 +7677,7 @@ export class GameUi {
         const felled = this.game.felledOf(other);
         const mined = this.game.minedOf(other);
         const g = felled || mined ? reachOf(other, col, row) : -1;
-        if (g >= 0 && isOut(g)) {
+        if (g >= 0 && pastBorder(other.land, g)) {
           if (felled) {
             trees = Math.min(trees, Math.max(0, grown - felled[g]));
             tufts = Math.min(tufts, wildLeft(seeds, grown, felled[g]));

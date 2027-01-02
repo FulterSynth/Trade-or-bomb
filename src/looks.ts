@@ -1,5 +1,5 @@
 import { FIR_LOG, LOG, PALM_LOG, SANDSTONE, STONE } from './items';
-import { ZONE_CELLS } from './zones';
+import { isCellsText, storedCells, ZONE_CELLS } from './zones';
 
 // What a building is built of. Before a building is put up its player picks
 // the material (in the build window): oak, fir or palm logs, stone or
@@ -32,7 +32,8 @@ export type Looks = Uint8Array;
 export function encodeLooks(looks: Looks): string | null {
   let out = '';
   let any = false;
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  const n = storedCells(looks);
+  for (let i = 0; i < n; i++) {
     const m = looks[i] ?? 0;
     if (m) any = true;
     out += String(m);
@@ -42,9 +43,9 @@ export function encodeLooks(looks: Looks): string | null {
 
 /** The materials from their database string; null when it is not one. A digit this version does not know reads as any. */
 export function decodeLooks(text: unknown): Looks | null {
-  if (typeof text !== 'string' || text.length !== ZONE_CELLS) return null;
+  if (!isCellsText(text)) return null;
   const looks = new Uint8Array(ZONE_CELLS);
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  for (let i = 0; i < text.length; i++) {
     const v = text.charCodeAt(i) - 48;
     if (v < 0 || v > 9) return null;
     looks[i] = isMaterial(v) ? v : 0;

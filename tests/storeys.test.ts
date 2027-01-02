@@ -1,11 +1,12 @@
+import { CORE_SIDE } from '../src/cells';
 import { describe, expect, it } from 'vitest';
 import { housingOf } from '../src/folk';
 import { WOOD } from '../src/items';
 import { costOf, planSites } from '../src/sites';
 import { encodeStoreys, readStoreys, storeysOf } from '../src/storeys';
-import { layoutOf, RESIDENTIAL, withHome, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from '../src/zones';
+import { layoutOf, RESIDENTIAL, withHome, ZONE_CELLS, type ZoneGrid } from '../src/zones';
 
-const at = (x: number, y: number) => y * ZONE_SIDE + x;
+const at = (x: number, y: number) => y * CORE_SIDE + x;
 
 function town(): { zones: ZoneGrid; anchor: number } {
   let zones: ZoneGrid = new Uint8Array(ZONE_CELLS);
