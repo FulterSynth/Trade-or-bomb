@@ -896,6 +896,7 @@ const CALLED: Record<Calling, [one: string, many: string]> = {
   port: ['рибалка', 'рибалки'],
   mine: ['шахтар', 'шахтарі'],
   smithy: ['коваль', 'ковалі'],
+  district: ['керівник управи', 'керівники управ'],
 };
 /** How many of those without the work they were born for are named in the happiness window: the most numerous. */
 const CALLED_NAMED = 3;
@@ -1472,7 +1473,7 @@ export class GameUi {
         if (key !== this.game.myHall?.key) return;
         if (report && this.shouldShowAwayReport(seconds, report)) {
           this.showAwayReport(seconds, report);
-        } else if (seconds >= 60) {
+        } else if (seconds >= 60 && !this.borderNews()) {
           this.toast(`Поки вас не було (${awayText(seconds)}), люди працювали далі.`, false, 5200);
         }
       },
@@ -3179,12 +3180,19 @@ export class GameUi {
   }
 
   /** The border grew or shrank as somebody came to run an office, or left. */
+  private borderMoved: { cells: number; at: number } | null = null;
+  /** How the border moved just now, as the time away was caught up (cells given, or lost when below 0); 0 when it did not. */
+  private borderNews(): number {
+    return this.borderMoved && performance.now() - this.borderMoved.at < 3000 ? this.borderMoved.cells : 0;
+  }
+
   private tellSeats(hall: Hall, before: Uint8Array | null | undefined): void {
     if (!this.game.holds(hall) || hall.land === before) return;
     const size = (land: Uint8Array | null | undefined) => (land ?? CORE_LAND).reduce((n, v) => n + v, 0);
     const grew = size(hall.land) - size(before);
-    if (grew > 0) this.toast(`Кордон міста виріс на ${grew} ${cellsWord(grew)}.\nТепер там можна будувати.`, false, 6000);
-    else if (grew < 0) this.toast(`Управа без керівника: місто втратило ${-grew} ${cellsWord(-grew)} землі.\nБудівлі там заснули. Повернеться керівник, прокинуться й вони.`, true, 9000);
+    this.borderMoved = { cells: grew, at: performance.now() };
+    if (grew > 0) this.toast(`Кордон міста виріс на ${grew} ${cellsGot(grew)}.\nТепер там можна будувати.`, false, 6000);
+    else if (grew < 0) this.toast(`Управа без керівника: місто втратило ${-grew} ${cellsGot(-grew)} землі.\nБудівлі там заснули. Повернеться керівник, прокинуться й вони.`, true, 9000);
   }
 
   /**
@@ -7015,7 +7023,7 @@ export class GameUi {
   private officeRows(hall: Hall, b: Building, mine: boolean, town: Town | null): string[] {
     const state = town?.officeAt(b.anchor) ?? { active: this.game.seatsOf(hall).has(b.anchor), headed: this.game.seatsOf(hall).has(b.anchor), left: null };
     const land = this.seatSquare(hall, b.anchor, state.active)?.cells.length ?? 0;
-    const cells = `${land} ${cellsWord(land)}`;
+    const cells = `${land} ${cellsGot(land)}`;
     const led = this.stewardOn(hall);
     const want = led ? 0 : this.wantedAt(hall, b);
     const color = AREA_COLORS.district!;
@@ -8056,6 +8064,7 @@ export class GameUi {
       const { game } = this;
       out.push({
         key: `asleep:${hall.key}`,
+        asleep: true,
         col: hall.col,
         row: hall.row,
         fell: game.now() - (DECAY_AT[0] + 60) * 1000,
@@ -8234,7 +8243,7 @@ export class GameUi {
         const fits = ok && !drawn;
         if (!this.farmAt && !drawn) text = `Управа: натисніть біля кордону на вільну рівну землю.\nСвітлий квадрат: яку землю вона додасть.`;
         else if (!adds) text = 'Тут управа не додасть землі.\nПоставте її ближче до кордону, де поруч нічия земля.';
-        else if (drawn || fits) text = `Управа додасть ${adds} ${cellsWord(adds)}.${fits ? ' Натисніть «Поставити».' : ''}\nКордон виросте, коли в ній запрацює керівник.`;
+        else if (drawn || fits) text = `Управа додасть ${adds} ${cellsGot(adds)}.${fits ? ' Натисніть «Поставити».' : ''}\nКордон виросте, коли в ній запрацює керівник.`;
         else text = 'Тут управа 2×2 не вміститься.\nПотрібна вільна рівна земля своєї країни, без доріг і будинків.';
       } else {
         const door = `Вхід: ${DOOR_SIDES[this.workDoor]} ${DOOR_ARROWS[this.workDoor]}. Щоб перенести, натисніть на клітинку будівлі біля стіни або між двома клітинками (чи кнопку «Вхід»).`;
@@ -9209,6 +9218,10 @@ export class GameUi {
         '<div class="place-row alert"><div class="place-text"><strong>Країна вимерла</strong><span>Поки вас не було, не залишилося жодної живої людини. Можна заснувати нову країну.</span></div></div>',
       );
     }
+
+    const moved = report.fell ? 0 : this.borderNews();
+    if (moved < 0) rows.push(alertRow({ color: AREA_COLORS.district!, icon: FLAG_ICON, title: 'Кордон звузився', text: `Управа лишилася без керівника: місто втратило ${-moved} ${cellsGot(-moved)}, будівлі там заснули.` }));
+    else if (moved > 0) rows.push(`<div class="place-row"><span class="job-icon" style="--job:${AREA_COLORS.district}" aria-hidden="true">${FLAG_ICON}</span><div class="place-text"><strong>Кордон виріс</strong><span>Управа додала місту ${moved} ${cellsGot(moved)}.</span></div></div>`);
 
     if (report.blockedStores?.length) {
       const hall = this.game.myHall;
@@ -10607,6 +10620,9 @@ function cellsWord(n: number): string {
   if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'клітинки';
   return 'клітинок';
 }
+
+/** The same for what is given or lost: «додасть 21 клітинку». */
+const cellsGot = (n: number): string => cellsWord(n).replace(/а$/, 'у');
 
 /** Whether a cell lies under a town hall centred on `hall`. */
 function onHallFootprint(cell: Cell, hall: Cell): boolean {

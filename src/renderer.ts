@@ -222,6 +222,8 @@ export interface TradeSign {
 export interface RuinDraw extends HallDraw {
   /** When it fell (server milliseconds). */
   fell: number;
+  /** What sleeps of a living city on land it lost (see districts.ts): its hall stands, and is drawn with the city. */
+  asleep?: true;
 }
 
 /** A logistics link, a row of little arrows, drawn on the map (building ⇢ warehouse, source ⇢ workshop, or live pick preview). */
@@ -1342,7 +1344,7 @@ export class MapRenderer {
       }
       if (layer === 'floor') {
         this.roadRuins.forEach((ruin, k) => {
-          if (!reaches(ruin, Math.max(RADIUS, ruin.reach ?? 0) + 1 + DRAWN_PAST)) return;
+          if (!reaches(ruin, Math.max(landRadius(ruin.zones), ruin.reach ?? 0) + 1 + DRAWN_PAST)) return;
           any = true;
           looks(ruin);
           deps.push(this.stages[k], this.ruinPartsOf(ruin as RuinDraw, scene.halls));
@@ -2171,7 +2173,7 @@ export class MapRenderer {
     roofsOff: boolean,
     withHall: boolean,
   ): void {
-    const R = TERRITORY_RADIUS;
+    const R = landRadius(ruin.zones);
     const x0 = near(ruin.col);
     const y0 = Y(ruin.row);
     const { vw: width, vh: height } = this;
@@ -2233,8 +2235,9 @@ export class MapRenderer {
 
   /** What shows of a town in ruins: its zones and buildings but those on a living country's land, and whether its town hall does. */
   private ruinPartsOf(ruin: RuinDraw, living: HallDraw[]): RuinParts {
-    const R = TERRITORY_RADIUS;
-    const over = living.filter((h) => Math.abs(wrapDx(h.col - ruin.col)) <= R + landRadius(h.land) + 2 && Math.abs(h.row - ruin.row) <= R + landRadius(h.land) + 2);
+    const R = landRadius(ruin.zones);
+    // (What sleeps of a living city may stand half on the land it still has.)
+    const over = living.filter((h) => !(ruin.asleep && h.col === ruin.col && h.row === ruin.row) && Math.abs(wrapDx(h.col - ruin.col)) <= R + landRadius(h.land) + 2 && Math.abs(h.row - ruin.row) <= R + landRadius(h.land) + 2);
     const near = over.map((h) => `${h.col},${h.row},${landId(h.land)}`).join(';');
     const known = this.ruinParts.get(ruin.key);
     if (known && known.zones === ruin.zones && known.near === near) return known.parts;
@@ -2250,7 +2253,7 @@ export class MapRenderer {
       for (let i = 0; i < ZONE_CELLS; i++) if (grid[i] && taken(CELL_DC[i], CELL_DR[i])) grid[i] = 0;
       zones = grid.some((v) => v !== 0) ? grid : null;
     }
-    let hall = true;
+    let hall = !ruin.asleep;
     for (let dr = -HALF; dr <= HALF && hall; dr++) for (let dc = -HALF; dc <= HALF; dc++) if (taken(dc, dr)) hall = false;
     // Only what was built falls apart (shops too).
     const buildings = layoutOf(zones).buildings.filter((b) => !b.planned);
