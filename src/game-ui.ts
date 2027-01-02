@@ -67,7 +67,8 @@ import {
   ALLIED, DECLARED, END_WAR, fighting, LEFT_ALLIANCE, MADE_ALLIANCE, MADE_PEACE, type Move, movesOf, newsOf, newsText, offerText, PEACE, REFUSED_ALLIANCE, type Relation, WAR as AT_WAR, WAR_BEGAN, WAR_DELAY, warFrom,
 } from './relations';
 import { DRAINED, FLOODED, kindsUnder, SURVEY_RADIUS, SURVEY_SECONDS, surveyed, underAt, WATER } from './underground';
-import { cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FOREIGN_GRIEF, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
+import { type Calling, callingOf, CALLINGS } from './callings';
+import { CALLING_JOY, cityMood, type CityMood, countryMood, FOOD_JOY, FOOD_KINDS, FOREIGN_GRIEF, FULL_JOY, HAPPY_FROM, HEALTH_JOY, HOME_JOY, HUNGER_GRIEF, type Lot, moodOf, SAD_BELOW, soulsOf, STARVED_GRIEF, starvedLately } from './mood';
 import { BIRTH_EVERY, birthPace, EVEN_JOY, type Census, censusOf, FULL, GROW_UP, type Growth, LIE, LIFE, HEAL, HEAL_HOME, HEALTH, healthAt, housedAt, shownHealth, STARVE, woundedAt } from './folk';
 import { rockCount, rockIsSand, rocksLeft } from './rocks';
 import { costOf, districtPrice, givesBack, isDoomed } from './sites';
@@ -877,10 +878,27 @@ const MOOD_ICONS = {
   full: thingIcon(BREAD),
   health: moodIcon('<path d="M12 19.5C6 15.4 3.8 12.4 3.8 9.3A4.1 4.1 0 0 1 12 7.8a4.1 4.1 0 0 1 8.2 1.5c0 3.1-2.2 6.1-8.2 10.2z" fill="currentColor"/>'),
   food: moodIcon('<path d="M7 4v16M4.5 4v4.5a2.5 2.5 0 0 0 5 0V4M17 20v-7M17 13c-2 0-3-1.8-3-4.5S15.2 4 17 4z"/>'),
+  calling: moodIcon('<path d="M12 3.500l2.500 5.300 5.800.700-4.300 4 1.100 5.700L12 16.400l-5.100 2.800L8 13.500l-4.300-4 5.800-.700z"/>'),
   hunger: moodIcon('<path d="M4.5 11h15a7.5 7.5 0 0 1-15 0z"/><path d="M9 20h6"/>'),
   starved: moodIcon('<path d="M12 4v16M7 9h10"/>'),
   foreign: moodIcon('<path d="M7 21V4M7 5h11l-3 3.5 3 3.5H7"/>'),
 };
+
+/** Those born for each work (see callings.ts): one of them, and many. */
+const CALLED: Record<Calling, [one: string, many: string]> = {
+  transport: ['перевізник', 'перевізники'],
+  build: ['будівельник', 'будівельники'],
+  army: ['солдат', 'солдати'],
+  farm: ['фермер', 'фермери'],
+  sawmill: ['лісоруб', 'лісоруби'],
+  mill: ['мельник', 'мельники'],
+  bakery: ['пекар', 'пекарі'],
+  port: ['рибалка', 'рибалки'],
+  mine: ['шахтар', 'шахтарі'],
+  smithy: ['коваль', 'ковалі'],
+};
+/** How many of those without the work they were born for are named in the happiness window: the most numerous. */
+const CALLED_NAMED = 3;
 
 /** The figures of a city in its town hall's window. */
 type Figure = 'people' | 'homes' | 'joy' | 'food' | 'made' | 'goods';
@@ -8737,7 +8755,8 @@ export class GameUi {
     // Who lives where only the town knows; until it is there, the first of them have the homes.
     const ids = town?.housedIds;
     const first = ids ? null : housedAt(folk, hall.key, now, homes);
-    return cityMood(soulsOf(folk, hall.key, now, (id, k) => (ids ? ids.has(id) : first!(k))), this.lotOf(hall), now);
+    const called = town?.calledIds;
+    return cityMood(soulsOf(folk, hall.key, now, (id, k) => (ids ? ids.has(id) : first!(k)), (id) => !!called?.has(id)), this.lotOf(hall), now);
   }
 
   /** What is written over a person tapped on: how happy they are and why, and their health. */
@@ -8751,12 +8770,14 @@ export class GameUi {
     const wound = folk?.wounds?.get(id);
     const home = town.housedIds.has(id);
     const lot = this.lotOf(hall);
-    const { total, points } = moodOf({ home, fed, wound }, lot, now);
+    const called = town.calledIds.has(id);
+    const { total, points } = moodOf({ home, fed, wound, called }, lot, now);
     const lines: PersonNote['lines'] = [
       { points: points.home, text: town.bunks(id) ? 'живе в казармі' : home ? 'має домівку' : 'без домівки' },
       { points: points.full, text: points.full ? 'не голодує' : 'хоче їсти' },
       { points: points.health, text: `здоров'я ${shownHealth(healthAt(fed, wound, now))} зі ${HEALTH}` },
       { points: points.food, text: `різна їжа: ${lot.kinds} з ${FOOD_KINDS}` },
+      { points: points.calling, text: `${called ? 'працює за схильністю' : 'схильність'}: ${CALLED[callingOf(key, id)][0]}` },
     ];
     const sleep = town.sleepOf(id);
     if (sleep) lines.push({ points: null, text: sleep.asleep ? 'спить' : `сонливість ${Math.min(100, Math.round(sleep.sleepy * 100))}%` });
@@ -8891,6 +8912,16 @@ export class GameUi {
     return row;
   }
 
+  /** How many grown-ups have the work they were born for, and what most of the others were. */
+  private calledText(hall: Hall, called: number): string {
+    const town = this.sim.peek(hall.key);
+    const text = `працюють за нею ${called} з ${this.peopleOf(hall).adults} дорослих`;
+    const others = town?.uncalled;
+    if (!others?.size) return text;
+    const most = CALLINGS.filter((c) => others.get(c)).sort((a, b) => others.get(b)! - others.get(a)!);
+    return `${text}; ще хочуть: ${most.slice(0, CALLED_NAMED).map((c) => `${CALLED[c][1]} ${others.get(c)}`).join(', ')}`;
+  }
+
   /** What makes a city's people happy and unhappy, and how much. */
   private causesHtml(hall: Hall, mood: CityMood): string {
     const { people, points } = mood;
@@ -8906,6 +8937,7 @@ export class GameUi {
       row(MOOD_ICONS.full, '#c98a3a', 'Ситість', `ситі ${mood.full} з ${people}`, points.full, FULL_JOY) +
       row(MOOD_ICONS.health, '#d9527a', "Здоров'я", `здорові ${mood.whole} з ${people}`, points.health, HEALTH_JOY) +
       row(MOOD_ICONS.food, '#4a8fc2', 'Різна їжа', `${foodKindsText(this.foodsIn(hall))}; кожен вид дає ${FOOD_JOY}`, points.food, FOOD_JOY * FOOD_KINDS) +
+      row(MOOD_ICONS.calling, '#8a63d2', 'Схильність', this.calledText(hall, mood.called), points.calling, CALLING_JOY) +
       '<h4>Забирає радість</h4>' +
       row(MOOD_ICONS.hunger, '#d62f32', 'Голод', mood.hungry ? `голодують ${mood.hungry} з ${people}, що довше, то гірше` : 'ніхто не голодує', points.hunger, HUNGER_GRIEF) +
       row(MOOD_ICONS.starved, '#5b6670', 'Смерть з голоду', this.lotOf(hall).starved ? `сумують усі, ${LIE / 60} хвилин` : 'останнім часом такого не було', points.starved, STARVED_GRIEF) +

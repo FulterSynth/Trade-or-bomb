@@ -39,7 +39,7 @@ import {
   WHEAT,
 } from './items';
 import { WEAPON_HARM } from './smithy';
-import { FOOD_JOY, FOOD_KINDS, FULL_JOY, HEALTH_JOY, HOME_JOY } from './mood';
+import { CALLING_JOY, FOOD_JOY, FOOD_KINDS, FULL_JOY, HEALTH_JOY, HOME_JOY } from './mood';
 import { WAR_DELAY } from './relations';
 import { COAL_BURNS, LOG_BURNS } from './fuel';
 import { OVEN_STONES } from './ovens';
@@ -866,6 +866,11 @@ export const TOPICS: readonly Topic[] = [
           p.people([{ x: 3.6, y: 3.4 }, { x: 4.4, y: 3.45 }]);
         }),
         text: `Щастя, до 100: дім ${HOME_JOY}, ситість ${FULL_JOY}, здоров'я ${HEALTH_JOY}, різна їжа до ${FOOD_JOY * FOOD_KINDS}. Голод і смерті його забирають.`,
+        press: [{ button: 'happy' }],
+      },
+      {
+        scene: breadChain,
+        text: `Кожен народжується зі схильністю до своєї справи. Робота за нею дає до ${CALLING_JOY} щастя. Хто куди піде, люди вирішують самі.`,
         press: [{ button: 'happy' }],
       },
       {

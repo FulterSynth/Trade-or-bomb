@@ -929,7 +929,8 @@ describe('sawmills and slots', () => {
     expect(state.cut).toHaveLength(0);
     state.staff = new Map([[anchor, 2]]);
     resync();
-    now = run(town, now, 5);
+    // (Somebody born to fell trees may come from the town hall for it, in the place of one who was not.)
+    now = run(town, now, 30);
     expect(town.workersAt(anchor)).toBe(2);
     let chopping = 0;
     let logs = 0;
@@ -1004,7 +1005,7 @@ describe('sawmills and slots', () => {
       [farm, 2],
     ]);
     resync();
-    now = run(town, now, 3);
+    now = run(town, now, 30);
     expect(town.workersAt(mill)).toBe(1);
     expect(town.workersAt(farm)).toBe(2);
     expect(town.snapshot().filter((p) => p.job === WORKERS && p.farm < 0)).toHaveLength(0);

@@ -1,5 +1,6 @@
 import { type Capture, captureGrief } from './capture';
 import { joyAt } from './mood';
+import { atCalling, bornFor, calledAt, type Calling, callingOf, heedJobs, heedPosts, STEWARD_FINDS } from './callings';
 import { bedsIn, bunked, commanded, garrisons, levy, type Muster, mustered, musterOf, withArmy } from './army';
 import {
   type AnimalOrder,
@@ -621,6 +622,8 @@ type AgentTask =
 
 interface Agent {
   id: number;
+  /** What they were born to do (see callings.ts). */
+  calling: Calling;
   job: Job;
   post: number;
   cell: number;
@@ -815,6 +818,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   let joyFrom = -Infinity;
   let fell: number | null = null;
   let housing = { homes: 0, room: 0 };
+  /** Those who have the work they were born for (see callings.ts). */
+  let called = new Set<number>();
   /** How many soldiers live in barracks, and need no home (see army.ts). */
   let inBunks = 0;
 
@@ -2151,7 +2156,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const shops = layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, doomed))
       .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: wantStaff.get(b.anchor) ?? 0, boss: bossy.includes(b.anchor), dismissed: deeds?.owns(BOSS_NAMED, b.anchor) }));
-    const crew = crewOf(wantJobs, shops, shopTasks, hired, now, steward ? choresNow() : null, marksNow(), idling, fedFor, first);
+    const crew = crewOf(wantJobs, shops, shopTasks, hired, now, steward ? choresNow() : null, marksNow(), idling, fedFor, first, steward ? bornFor(agents.map((a) => a.calling)) : null);
     report.movedToFood = Math.max(report.movedToFood, crew.moved);
     if (steward) {
       report.stewardActive = true;
@@ -2209,6 +2214,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (existing.has(id)) continue;
       agents.push({
         id,
+        calling: callingOf(key, id),
         job: UNEMPLOYED,
         post: -1,
         cell: away.door,
@@ -2230,9 +2236,24 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       if (need[a.job] > 0) need[a.job]--;
       else free.push(a);
     }
+    const given = new Map<Agent, Job>();
     for (const a of free) {
       const nextJob = ([STEWARD, ARMY, TRANSPORT, BUILDING, WORKERS, UNEMPLOYED] as Job[]).find((j) => need[j] > 0) ?? UNEMPLOYED;
       need[nextJob]--;
+      given.set(a, nextJob);
+    }
+    // Those born for other work trade theirs for it (as Town.assign).
+    const open: { anchor: number; kind: WorkKind; want: number }[] = [];
+    for (const b of layout.buildings) {
+      if (!isWorkplace(b.kind) || b.planned) continue;
+      const want = wantStaff.get(b.anchor) ?? 0;
+      if (want > 0) open.push({ anchor: b.anchor, kind: b.kind, want });
+    }
+    const jobs = agents.map((a) => given.get(a) ?? a.job);
+    const orderedPosts = shareHands(open, jobs.filter((job) => job === WORKERS).length, first);
+    heedJobs(agents.map((a) => a.calling), jobs, orderedPosts);
+    for (const [k, a] of agents.entries()) {
+      const nextJob = jobs[k];
       if (a.job !== nextJob) {
         a.job = nextJob;
         a.post = -1;
@@ -2245,13 +2266,6 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     }
 
     // Assign workplace slots to WORKERS, preserving existing slots where still wanted.
-    const open: { anchor: number; kind: WorkKind; want: number }[] = [];
-    for (const b of layout.buildings) {
-      if (!isWorkplace(b.kind) || b.planned) continue;
-      const want = wantStaff.get(b.anchor) ?? 0;
-      if (want > 0) open.push({ anchor: b.anchor, kind: b.kind, want });
-    }
-    const orderedPosts = shareHands(open, agents.filter((a) => a.job === WORKERS).length, first);
     const places = new Map(orderedPosts.map((post) => [post.anchor, post.want]));
     const filled = new Map<number, number>();
     const unassigned: Agent[] = [];
@@ -2287,6 +2301,25 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         a.nextAt = now;
         heap.update(a);
       }
+    }
+
+    // Those born for the work of another building trade places for it (as Town.staffing).
+    const workers = agents.filter((a) => a.job === WORKERS);
+    const workplaces = workers.map((a) => a.post);
+    const kinds = new Map<number, WorkKind>(open.map((post) => [post.anchor, post.kind]));
+    heedPosts(workers.map((a) => a.calling), workplaces, (anchor) => kinds.get(anchor));
+    for (const [k, a] of workers.entries()) {
+      if (a.post === workplaces[k]) continue;
+      a.post = workplaces[k];
+      if (a.task !== null) continue;
+      a.nextAt = now;
+      heap.update(a);
+    }
+    const content = new Set<number>();
+    for (const a of agents) if (atCalling(a.calling, a.job, kinds.get(a.post))) content.add(a.id);
+    if (content.size !== called.size || [...content].some((id) => !called.has(id))) {
+      called = content;
+      joy = null;
     }
 
     // Queue any idle working agents that have not been scheduled yet.
@@ -3355,7 +3388,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       joy = joyAt(folk, key, now, housedAt(folk, key, now, housing.homes + inBunks), {
         kinds: FOODS.filter((kind) => counts[kind] > 0).length,
         foreign: captureGrief(away.capture, now * 1000),
-      });
+      }, (id) => called.has(id));
       joyFrom = now;
     }
     return couples * birthPace(joy);
@@ -3580,6 +3613,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
   // Initialize state, steward/jobs, and agents at t = 0.
   refresh();
+  if (folk) {
+    // Till they have been shared out, those who would have the work they were born for count as having it.
+    buildStaffFromPlayer();
+    const posts = layout.buildings.filter((b) => wantStaff.has(b.anchor)).map((b) => ({ kind: b.kind as WorkKind, want: wantStaff.get(b.anchor)! }));
+    const jobs = withArmy(away.jobs, garrisons(layout, away.staff, doomed));
+    const has = calledAt(folk, key, start, (n) => allJobCounts(n, jobs), posts, allJobCounts(1, jobs)[STEWARD] ? STEWARD_FINDS : null);
+    called = new Set(folk.born.map((_, k) => folk.first + k).filter(has));
+  }
   live(start);
   if (fell === null) {
     shareJobs(0);

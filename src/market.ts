@@ -3,6 +3,7 @@ import { DAY } from './daytime';
 import { BAKE_BREAD, type JobCounts } from './work';
 import { COAL_BURNS, fuelOf, LOG_BURNS } from './fuel';
 import { amountOf, ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, DIGS, FISH, FLOUR, FOODS, GRAIN, IRON, IRON_ORE, isStone, isWood, ITEM_OF, LOG, MEAT, BOW, POTATO, SPEAR, STONE, STONES, SWORD, STRAW, WHEAT, WOOD, WOODS } from './items';
+import type { Calling } from './callings';
 import { type First, worksFirst } from './priorities';
 import { needsFire, partOf, WEAPONS } from './smithy';
 import type { WorkKind } from './zones';
@@ -689,7 +690,9 @@ export const SPARE = -4;
  * player put nobody, someone they took on. `hired` and `idle` are kept from one
  * time to the next (`dismissed`: a boss the steward had put there was sent away by the player); `marks` is how many workers with no building have something
  * to gather, and `fed` for how many days there is food (see Market); `first`
- * is what the player has the workers do before the rest.
+ * is what the player has the workers do before the rest, and `called` how many
+ * were born for each work (see callings.ts): of the places any spare hands
+ * could fill, those get somebody first that somebody was born for.
  */
 export function crewOf(
   jobs: Readonly<JobCounts>,
@@ -702,6 +705,7 @@ export function crewOf(
   idle: Idle = new Map(),
   fed = Infinity,
   first: First | undefined = undefined,
+  called: ReadonlyMap<Calling, number> | null = null,
 ): Crew {
   let [free, carry, build, work] = jobs;
   if (fed < FAMINE) idle.set(HUNGER, idle.get(HUNGER) ?? t);
@@ -904,16 +908,19 @@ export function crewOf(
     carry += more(MORE_CARRY);
     build += more(MORE_BUILD);
     work += more(MORE_GATHER);
-    // Then the crews, one each in turn.
-    for (let some = true; some && free > 0; ) {
-      some = false;
-      for (const { anchor } of open) {
-        if (free <= 0 || !room(anchor)) continue;
-        free--;
-        work++;
-        wants.set(anchor, wants.get(anchor)! + 1);
-        got.set(anchor, (got.get(anchor) ?? 0) + 1);
-        some = true;
+    // Then the crews, one each in turn: first as many as were born for that work, then anybody.
+    const there = (kind: WorkKind) => posts.reduce((n, p) => n + (p.kind === kind ? wants.get(p.anchor)! : 0), 0);
+    for (const heed of called ? [true, false] : [false]) {
+      for (let some = true; some && free > 0; ) {
+        some = false;
+        for (const { anchor, kind } of open) {
+          if (free <= 0 || !room(anchor) || (heed && there(kind) >= (called!.get(kind) ?? 0))) continue;
+          free--;
+          work++;
+          wants.set(anchor, wants.get(anchor)! + 1);
+          got.set(anchor, (got.get(anchor) ?? 0) + 1);
+          some = true;
+        }
       }
     }
   }
