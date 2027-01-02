@@ -8,7 +8,7 @@ import type { CityOrder } from './mayor';
 import { bakingOvens, type Floor, floorsIn, needsOven, type Oven, ovensIn, placeForOven } from './ovens';
 import { markedPasture } from './pasture';
 import { type Plan, productsOf, sparedOn } from './plans';
-import { onLand } from './cells';
+import { cellsOn, onLand } from './cells';
 import { HALL_SIZE } from './config';
 import { cellAt, cellIndex } from './routes';
 import { isDoomed } from './sites';
@@ -77,7 +77,7 @@ export interface Estate {
 export function larderOf(e: Estate, sown = false): Larder {
   const count = (kinds: readonly number[]) => kinds.reduce((n, kind) => n + (e.have[kind] ?? 0), 0);
   const beds: number[] = [];
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  for (let i = 0, cells = cellsOn(e.land); i < cells; i++) {
     if (!isField(e.zones[i]) || (sown && (e.zones[i] === FIELD || e.zones[i] === FIELD_TILLED)) || farmOf(e.layout, i, e.ties) < 0) continue;
     // Potatoes to plant again are kept of what a bed gives.
     const potato = e.zones[i] === FIELD_SOWN ? e.crops.potato[i] : e.crops.next[i];
@@ -178,7 +178,7 @@ const THRESH_FROM = 60;
 /** How many seeds of wheat the beds are short of, besides those (and the grain) that lie in store. */
 function seedShort(e: Estate): number {
   let short = -(e.have[SEED] ?? 0) - (e.have[GRAIN] ?? 0);
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  for (let i = 0, cells = cellsOn(e.land); i < cells; i++) {
     if (e.zones[i] === FIELD_TO_SOW ? !e.crops.next[i] : e.zones[i] === FIELD_SOWN && !e.crops.potato[i]) short += PLANTS - (e.zones[i] === FIELD_SOWN ? e.crops.plants[i] : 0);
   }
   return short;
@@ -258,7 +258,7 @@ export function ordersOf(e: Estate, l: Leaders): Order[] {
   if (!farms.length) return out;
   const fields = new Map<number, number[]>(farms.map((b) => [b.anchor, []]));
   let untilled = 0;
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  for (let i = 0, cells = cellsOn(e.land); i < cells; i++) {
     if (!isField(e.zones[i])) continue;
     if (e.zones[i] === FIELD) untilled++;
     const k = farmOf(e.layout, i, e.ties);
@@ -306,7 +306,7 @@ function feederFor(e: Estate, b: Building, { key, pen, eats }: { key: number; pe
 export function bedsFor(e: Estate, l: Leaders, b: Building, beds: readonly number[], n: number): number[] {
   const works = e.layout.buildings.filter((x) => x.kind !== 'home');
   const open = new Map<number, number>();
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  for (let i = 0, cells = cellsOn(e.land); i < cells; i++) {
     if (e.zones[i] !== 0 || e.ties?.has(i) || l.doors.has(i)) continue;
     // Within the country's land, and off the town hall and what is round it.
     const [dc, dr] = cellAt(i);
