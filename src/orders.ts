@@ -15,7 +15,7 @@ import { isDoomed } from './sites';
 import { fuelOf } from './fuel';
 import { BLOCK_CELLS, blockOf, isLot } from './streets';
 import { BAKE_BREAD, GRIND_WHEAT } from './work';
-import { type Building, FEEDER_PLAN, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_TO_SOW, farmOf, type FieldTies, gapTo, isField, type Layout, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, FEEDER_PLAN, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_TO_SOW, farmOf, type FieldTies, gapTo, isField, type Layout, type ZoneGrid } from './zones';
 
 // What the bosses and the steward have built by themselves (see market.ts for
 // what else they do): the ovens, the millstones and the beds a country needs
