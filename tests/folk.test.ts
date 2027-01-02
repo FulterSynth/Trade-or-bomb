@@ -1,5 +1,7 @@
 import type { Capture } from '../src/capture';
+import { calledAt } from '../src/callings';
 import { joyAt } from '../src/mood';
+import { allJobCounts } from '../src/work';
 import { describe, expect, it } from 'vitest';
 import {
   BIRTH_EVERY,
@@ -376,15 +378,20 @@ describe('while nobody watches', () => {
   // Four homes for the founders, room for six more.
   const town = () => homesAnd(FOUR_HOMES, [...TWO_PLOTS, [998, 508], [996, 508], [994, 508], [992, 508]]);
 
+  /** How happy a country is with so many homes, nothing baked and two carriers, some of them born to carry (see callings.ts). */
+  const content = (homes: number): JoyOf => (f, t) => joyAt(f, hall.key, t, housedAt(f, hall.key, t, homes), { kinds: 0 }, calledAt(f, hall.key, t, (adults) => allJobCounts(adults, { transport: 2 }), [], null));
+  /** The same of the founders, with homes for all, as they come. */
+  const atFirst = () => content(4)(founders(NOW), NOW);
+
   it('children are born as they are due while there is room, and grow up', () => {
     const after = away(town(), founders(NOW), 24 * HOUR);
     expect(after.changed.folk).toBe(true);
     const f = after.folk!;
     expect(f.first).toBe(0);
-    // Two couples at 80%: 1.6 children an hour, until the ten have room (the last a little later: those without a home bring happiness down).
-    const every = HOUR / birthPace(80);
+    // Two couples at 80% or a little more: 1.6 children an hour, until the ten have room (the last may come a little later: those without a home bring happiness down).
+    const every = Math.floor(HOUR / birthPace(atFirst()));
     expect(f.born.slice(4, 9)).toEqual([0, 1, 2, 3, 4].map((k) => NOW + k * every));
-    expect(f.born[9]).toBeGreaterThan(NOW + 5 * every);
+    expect(f.born[9]).toBeGreaterThanOrEqual(NOW + 5 * every);
     expect(f.born[9]).toBeLessThan(NOW + 5 * HOUR);
     // Then one as each of the two eldest grows old (the old take up no room for the young), not before.
     expect(f.born.slice(10)).toEqual([0, 1].map((k) => Math.floor(f.born[k] + oldAge(lifeOf(hall.key, k)))));
@@ -439,14 +446,11 @@ describe('while nobody watches', () => {
 
   it('fewer are born away from their player in a city just taken by someone else', () => {
     const taken: Capture = { hall: hall.key, by: 'x', hold: 2, at: T0, battle: '', annexed: T0, rising: null, rose: null, jobs: null };
-    // The founders with homes, full and whole are at 80%, and 40 points less just annexed.
+    // The founders with homes, full and whole are at 80% or a little more, and 40 points less just annexed.
     const second = (capture: Capture | null) => away(town(), founders(NOW), 12 * HOUR, capture).folk!.born[5] - NOW;
-    expect(second(null)).toBe(Math.floor(HOUR / birthPace(80)));
-    expect(second(taken)).toBe(Math.floor(HOUR / birthPace(40)));
+    expect(second(null)).toBe(Math.floor(HOUR / birthPace(atFirst())));
+    expect(second(taken)).toBe(Math.floor(HOUR / birthPace(atFirst() - 40)));
   });
-
-  /** How happy a country is with so many homes and nothing baked. */
-  const content = (homes: number): JoyOf => (f, t) => joyAt(f, hall.key, t, housedAt(f, hall.key, t, homes), { kinds: 0 });
 
   /** Who of a record is alive at `t` (server seconds), by number, with when they were born. */
   const alive = (f: Folk, t: number) => f.born.map((born, k) => [f.first + k, born]).filter(([id, born]) => born <= t && t < born + lifeOf(hall.key, id));

@@ -14,6 +14,7 @@ import {
   workSpot,
 } from './buildings';
 import { joyAt, type Soul } from './mood';
+import { atCalling, bornFor, calledAt, type Calling, callingOf, heedJobs, heedPosts, STEWARD_FINDS } from './callings';
 import { type Capture, captureGrief } from './capture';
 import { GRID_COLS, GRID_ROWS, TERRITORY_R2 } from './config';
 import { random } from './homes';
@@ -693,6 +694,8 @@ type Doing =
 
 interface Person {
   id: number;
+  /** What they were born to do (see callings.ts). */
+  calling: Calling;
   /** The job they do, the job they are given (taken on in the town hall), and the one they last set off to take on. */
   job: Job;
   want: Job;
@@ -2965,6 +2968,28 @@ export class Town {
     return out;
   }
 
+  /** The numbers of those who have the work they were born for (see callings.ts), as they are shown here. */
+  get calledIds(): Set<number> {
+    const out = new Set<number>();
+    const shown = new Map(!this.owner && this.fromLive ? this.liveWalkers.map((w) => [w.id, w.job]) : []);
+    for (const p of this.people) {
+      const farm = (shown.has(p.id) ? this.posted.get(p.id)?.farm : undefined) ?? p.farm;
+      if (atCalling(p.calling, shown.get(p.id) ?? p.job, farm >= 0 ? this.building(farm)?.kind : undefined)) out.add(p.id);
+    }
+    return out;
+  }
+
+  /** What the grown-ups here were born to do: how many for each thing. */
+  get born(): Map<Calling, number> {
+    return bornFor(this.people.filter((p) => this.grown(p)).map((p) => p.calling));
+  }
+
+  /** What the grown-ups here without the work they were born for were born to do: how many for each thing. */
+  get uncalled(): Map<Calling, number> {
+    const called = this.calledIds;
+    return bornFor(this.people.filter((p) => this.grown(p) && !called.has(p.id)).map((p) => p.calling));
+  }
+
   /** Whether person `id` lives in barracks. */
   bunks(id: number): boolean {
     const home = this.people.find((p) => p.id === id)?.home ?? HALL;
@@ -3950,7 +3975,8 @@ export class Town {
       if (!couples || !roomForChild(c.living, c.old, room)) return;
       // The happier they are, the sooner the next one comes.
       const housed = this.housedIds;
-      const joy = joyAt(f, this.hall.key, now, (k) => housed.has(f.first + k), { kinds: kindsIn(this.stock.items), foreign: captureGrief(this.data.capture, now * 1000) });
+      const called = this.calledIds;
+      const joy = joyAt(f, this.hall.key, now, (k) => housed.has(f.first + k), { kinds: kindsIn(this.stock.items), foreign: captureGrief(this.data.capture, now * 1000) }, (id) => called.has(id));
       if (!bear(f, from, now, couples * birthPace(joy), room, c.living, c.old)) return;
     } else if (this.data.ruins) {
       if (this.fellAt === null) {
@@ -4013,12 +4039,16 @@ export class Town {
     return growthOver(this.folk, this.hall.key, now, now + seconds, homes, room, this.joyLater(this.stock.items, food), food);
   }
 
-  /** How happy the people here are (see joyAt) as time goes by with nothing more baked: what there is to eat among `items` comes to fewer kinds as `food.bread` is eaten up. Nobody knows who lives where by then: the first of them have the homes. */
+  /** How happy the people here are (see joyAt) as time goes by with nothing more baked: what there is to eat among `items` comes to fewer kinds as `food.bread` is eaten up. Nobody knows who lives where by then: the first of them have the homes, and who has the work of their calling goes by the places there are for it (see calledAt). */
   private joyLater(items: Items | null | undefined, food: { bread: number }): JoyOf {
     const { homes } = this.housing();
     const key = this.hall.key;
     const kinds = kindsIn(items);
-    return (f, t) => joyAt(f, key, t, housedAt(f, key, t, homes + this.bunkedNow), { kinds: Math.min(kinds, food.bread), foreign: captureGrief(this.data.capture, t * 1000) });
+    const jobs = withArmy(this.data.jobs, garrisons(this.layout, this.data.staff, this.doomedFn));
+    const posts = this.layout.buildings.filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, this.doomedFn)).map((b) => ({ kind: b.kind as WorkKind, want: this.data.staff?.get(b.anchor) ?? (b.worked ? 1 : 0) }));
+    // (Everybody else's browser says the same, whether it has shown the city for long or not.)
+    const share = !allJobCounts(1, jobs)[STEWARD] ? null : this.owner && this.people.length ? this.calledIds.size / Math.max(1, this.census().adults) : STEWARD_FINDS;
+    return (f, t) => joyAt(f, key, t, housedAt(f, key, t, homes + this.bunkedNow), { kinds: Math.min(kinds, food.bread), foreign: captureGrief(this.data.capture, t * 1000) }, calledAt(f, key, t, (adults) => allJobCounts(adults, jobs), posts, share));
   }
 
   /** Room for people in the country as it is now (see housingOf): the soldiers living in barracks leave theirs in the homes to others. */
@@ -4408,14 +4438,15 @@ export class Town {
   /**
    * Gives out the jobs: everyone keeps the job they are given as long as it
    * is still wanted, and the rest are given what is short, so as few people
-   * as can be have to go and change.
+   * as can be have to go and change; then those born for other work trade
+   * theirs for it (see callings.ts).
    */
   private assign(counts: JobCounts): void {
     const need = counts.slice();
     const free: Person[] = [];
-    for (const p of this.people) {
-      // Children have no job (they never had one): they take one once grown up.
-      if (!this.grown(p)) continue;
+    // Children have no job (they never had one): they take one once grown up.
+    const grown = this.people.filter((p) => this.grown(p));
+    for (const p of grown) {
       if (need[p.want] > 0) need[p.want]--;
       else free.push(p);
     }
@@ -4424,6 +4455,10 @@ export class Town {
       need[job]--;
       p.want = job;
     }
+    const jobs = grown.map((p) => p.want);
+    // (Whoever is off with an army stays a soldier.)
+    heedJobs(grown.map((p) => p.calling), jobs, shareHands(this.slots(), counts[WORKERS], this.first), (k) => this.out.has(grown[k].id));
+    grown.forEach((p, k) => void (p.want = jobs[k]));
   }
 
   /** What the people of each job do first, as the player picked (see priorities.ts). */
@@ -4446,7 +4481,8 @@ export class Town {
    * Fills the slots of the farms and sawmills with workers: those already in
    * a slot stay there while it is wanted, and the rest go to the slots still
    * empty, building by building. With too few for all, the buildings of what
-   * the player has done first get theirs first (see priorities.ts).
+   * the player has done first get theirs first (see priorities.ts). Then those
+   * born for the work of another building trade places for it.
    */
   private staffing(): void {
     const workers = this.people.filter((p) => p.job === WORKERS);
@@ -4470,6 +4506,10 @@ export class Town {
         filled.set(post.anchor, (filled.get(post.anchor) ?? 0) + 1);
       }
     }
+    const places = workers.map((p) => hands.get(p) ?? -1);
+    const kinds = new Map(posts.map((post) => [post.anchor, post.kind]));
+    heedPosts(workers.map((p) => p.calling), places, (anchor) => kinds.get(anchor));
+    workers.forEach((p, k) => hands.set(p, places[k]));
     for (const p of this.people) {
       const farm = hands.get(p) ?? -1;
       if (farm === p.farm) continue;
@@ -4558,11 +4598,12 @@ export class Town {
   rebels(nowMs: number): (Omit<Fighter, 'arm'> & { soul: Soul })[] {
     const now = nowMs / 1000;
     const housed = this.housedIds;
+    const called = this.calledIds;
     return this.people.flatMap((p) => {
       const hp = shownHealth(healthAt(p.fed, p.wound, now));
       if (this.out.has(p.id) || !this.grown(p) || hp < FIT || p.death < now + 1800) return [];
       const [x, y] = this.depth(p.x, p.y) > 0 ? this.ground.door.out : [p.x, p.y];
-      return [{ id: p.id, hp, x, y, leads: false, soul: { home: housed.has(p.id), fed: p.fed, wound: p.wound } }];
+      return [{ id: p.id, hp, x, y, leads: false, soul: { home: housed.has(p.id), fed: p.fed, wound: p.wound, called: called.has(p.id) } }];
     });
   }
 
@@ -5049,7 +5090,7 @@ export class Town {
       this.idling.clear();
       return null;
     }
-    return crewOf(jobs, posts, this.market?.tasks ?? null, this.hired, this.clock, chores, this.marksNow(), this.idling, this.market?.fed, this.first);
+    return crewOf(jobs, posts, this.market?.tasks ?? null, this.hired, this.clock, chores, this.marksNow(), this.idling, this.market?.fed, this.first, chores && this.born);
   }
 
   /** Says who the bosses are: the oldest worker of each building with one (people are kept in the order they were born). */
@@ -5176,6 +5217,7 @@ export class Town {
   private spawn(id: number, t: number, born = -Infinity): Person | null {
     const p: Person = {
       id,
+      calling: callingOf(this.hall.key, id),
       job: UNEMPLOYED,
       want: UNEMPLOYED,
       seen: UNEMPLOYED,
