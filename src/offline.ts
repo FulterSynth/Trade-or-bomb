@@ -166,6 +166,9 @@ import {
   type JobCounts,
   labours,
   STEWARD,
+  EATING,
+  RIDE_FROM,
+  SADDLING,
   TRANSPORT,
   UNEMPLOYED,
   WORKERS,
@@ -634,6 +637,8 @@ interface Agent {
   /** What more of `load` goes with them on an animal: the warehouse cell held for each. */
   more: number[];
   task: AgentTask | null;
+  /** The pen (its key) of the animal they ride for it, or -1 (carriers' is in their task). */
+  ride: number;
   /** Simulated time (seconds since `start`) when the current action finishes, or Infinity while asleep. */
   nextAt: number;
   /** Index inside the agent event min-heap (-1 if not queued). */
@@ -1531,7 +1536,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (const [anchor, { pen }] of pens) {
       const n = penAt(anchor) ? helpersOf(pen) : 0;
       if (!n || (kind && pen.species !== kind) || (best && carryOf(best.species) >= carryOf(pen.species))) continue;
-      if (n > agents.filter((q) => (q.task?.kind === 'carry' || q.task?.kind === 'trade') && q.task.pen === anchor).length) best = { pen: anchor, species: pen.species };
+      if (n > agents.filter((q) => q.ride === anchor || ((q.task?.kind === 'carry' || q.task?.kind === 'trade') && q.task.pen === anchor)).length) best = { pen: anchor, species: pen.species };
     }
     return best;
   };
@@ -1604,6 +1609,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** Release any reservations held by an agent (on death, cancellation, or end of offline time). */
   const releaseAgent = (a: Agent, returnLoad: boolean) => {
     releaseRoom(a);
+    a.ride = -1;
     const task = a.task;
     if (task) {
       switch (task.kind) {
@@ -2223,6 +2229,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         heldCell: -1,
         more: [],
         task: null,
+        ride: -1,
         nextAt: now,
         heapIndex: -1,
         alive: true,
@@ -2555,7 +2562,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   };
 
   /** Picks and reserves the next real task for individual agent `a` at time `now`. Returns true if scheduled. */
-  const assignTask = (a: Agent, now: number): boolean => {
+  const takeTask = (a: Agent, now: number): boolean => {
     const walk = (from: number, to: number) => walkNet.time(from, to, hubs);
 
     if (a.job === TRANSPORT) {
@@ -2950,6 +2957,56 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     return false;
   };
 
+  /** The cells someone goes to out of doors for a task, in turn, when it is work people ride to (see Town.ride). */
+  const stopsOf = (a: Agent): number[] => {
+    const { task } = a;
+    switch (task?.kind) {
+      case 'site_free':
+      case 'site_tree':
+      case 'site_clear':
+      case 'gather':
+        return [task.cell, task.to];
+      case 'site_bring':
+        return [task.source, task.cell];
+      case 'site_build':
+        return [task.anchor];
+      case 'farm_harvest':
+        return [task.field, task.to];
+      case 'farm_sow':
+        return [task.source, task.field];
+      case 'saw_chop':
+        return [task.tree, task.to];
+      case 'saw_plant':
+        return [task.source, task.spot];
+      case 'drill':
+        return [task.cell];
+      default:
+        return [];
+    }
+  };
+
+  /** Gives agent `a` something to do at `now`; with a long way to it they go by a pen for an animal to ride, when one is to spare and it is sooner that way, as Town.ride. */
+  const assignTask = (a: Agent, now: number): boolean => {
+    if (!takeTask(a, now)) return false;
+    const stops = pens.size ? stopsOf(a) : [];
+    if (!stops.length || stops.some((i) => i < 0 || i >= ZONE_CELLS)) return true;
+    const walk = (from: number, to: number) => walkNet.time(from, to, hubs);
+    const first = walk(a.cell, stops[0]);
+    if (first < RIDE_FROM) return true;
+    const beast = freeBeast();
+    if (!beast) return true;
+    const field = pastures.get(beast.pen);
+    const pen = field?.gate ? field.cells[field.gate.at].i : farmOfPen(beast.pen);
+    const speed = beastSpeed(beast.species, away.herds?.land ?? 0);
+    const there = walk(a.cell, pen) + SADDLING + walk(pen, stops[0]) / speed;
+    if (there > first) return true;
+    const rest = stops.length > 1 ? walk(stops[0], stops[1]) : 0;
+    a.ride = beast.pen;
+    a.nextAt = Math.max(now + 1, a.nextAt - (first - there) - rest * (1 - 1 / speed));
+    heap.update(a);
+    return true;
+  };
+
   /** Sends agent `a` to bed at `now` when it is night for them: they take nothing on till morning. Returns true if they sleep. */
   const toBed = (a: Agent, now: number): boolean => {
     const { night } = away;
@@ -2991,6 +3048,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const task = a.task;
     if (!task) return;
     a.task = null;
+    a.ride = -1;
     releaseRoom(a);
     a.load = 0;
     a.loadFrom = -1;
@@ -3437,9 +3495,17 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (hungry && folk.fed) {
       let ate = 0;
       const housed = housedAt(folk, key, now, housing.homes + inBunks);
+      const eaters = new Map(agents.map((a) => [a.id, a]));
       for (const k of hungryAt(folk, key, now)) {
-        const food = stock.foodNear(doorAt[0], doorAt[1]);
+        // The nearest to where they are: they go there for it, and what they were doing takes that much longer (as Town.eatWork).
+        const a = eaters.get(folk.first + k);
+        const at = a && a.cell >= 0 && a.cell < ZONE_CELLS ? a.cell : away.door;
+        const food = stock.foodNear(...middle(at));
         if (!food || !takeItem(food.cell, food.kind)) break;
+        if (a?.task && Number.isFinite(a.nextAt)) {
+          a.nextAt += 2 * walkNet.time(at, food.cell, hubs) + EATING;
+          heap.update(a);
+        }
         haveMeal(folk, k, now, housed(k));
         ate++;
       }

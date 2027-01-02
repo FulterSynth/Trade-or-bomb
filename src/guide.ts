@@ -1,5 +1,5 @@
 import { ANNEXED_GRIEF } from './capture';
-import { COW, GOAT, HANDS, HORSE, MUSKOX, PER_CELL, SHEEP } from './animals';
+import { CAMEL, COW, GOAT, HANDS, HORSE, MUSKOX, PER_CELL, SHEEP } from './animals';
 import { ARMY, BOSS, BUILDING, CATCH_FISH, CHOP_TREE, BUILD_ROAD, COMMANDER, DIG_MINE, GENERAL, MINE_STONE, STEWARD, TRANSPORT, UNEMPLOYED, WORKERS } from './work';
 import { TERRITORY_RADIUS } from './config';
 import { growText } from './crops';
@@ -648,7 +648,7 @@ export const TOPICS: readonly Topic[] = [
           [BREAD, BAKED_FISH, BAKED_POTATO, BAKED_MEAT].forEach((kind, k) => p.plate(0.9 + k * 1.4, 1.2, kind, 1.1));
           p.people([{ x: 1.6, y: 3 }, { x: 3, y: 3.1 }, { x: 4.4, y: 3 }]);
         }),
-        text: `Людина їсть раз на ${hours(FULL)}. Годиться хліб, печена риба, картопля чи м'ясо.`,
+        text: `Людина їсть раз на ${hours(FULL)}: сама йде до найближчої їжі. Годиться хліб, печена риба, картопля чи м'ясо.`,
       },
       {
         scene: scene(6, (p) => {
@@ -701,6 +701,15 @@ export const TOPICS: readonly Topic[] = [
           p.hurtAnimal(3.5, 1.6, 20);
         }),
         text: `У кожної тварини до ${HEALTH} здоров'я. Щоб її забити, людина б'є: кожен удар знімає ${HANDS.harm}. Без корму тварина слабшає, а сита одужує.`,
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          p.road([[0, 2], [1, 2], [2, 2], [3, 2], [4, 2], [5, 2]]);
+          p.animals([[HORSE, 1.5, 2.5, 0], [CAMEL, 4.3, 2.5, 0]]);
+          p.people([{ x: 1.5, y: 2.5, job: TRANSPORT, load: LOG }, { x: 4.3, y: 2.5, job: BUILDING }]);
+        }),
+        text: 'Коні, верблюди, олені й лами возять людей. Верхи перевозять речі або швидше дістаються туди, куди далеко йти.',
       },
       {
         scene: scene(6, (p) => {

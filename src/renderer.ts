@@ -690,6 +690,8 @@ interface Beast {
   mark?: AnimalMark;
   /** Its hit points, 0 to HEALTH. Left out: whole. */
   health?: number;
+  /** Who rides it (see seats). */
+  rider?: string;
 }
 
 /** One animal the player can pick on the map: a wild one by its herd's square and number in it, or one on a farm's pasture (by the hall and the pasture's key, see penKey), and whether that is grown up. */
@@ -766,6 +768,8 @@ export class MapRenderer {
   /** The animals as last drawn that can be picked: where (CSS pixels, and cells), and how much ground they take up. */
   /** Where the signs over working buildings and the boards of trade warehouses were last drawn (CSS pixels), and the building's cell under each. */
   private boards: { x: number; y: number; w: number; h: number; col: number; row: number }[] = [];
+  /** Where the animal under each rider is (columns and rows), by hall and person: they sit on it. */
+  private readonly seats = new Map<string, Point>();
   private beastSpots: (AnimalId & { x: number; y: number; r: number; col: number; row: number; turn: number; trunk: Trunk; mark?: AnimalMark; health?: number })[] = [];
   /** The animal picked (its key): a ring shows round it. It may have another key once it was drawn (another of its herd is gone), or none (it is gone itself). */
   pickedAnimal: string | null = null;
@@ -1059,6 +1063,7 @@ export class MapRenderer {
     }
     else {
       this.beastSpots = [];
+      this.seats.clear();
       if (this.solid) this.solids.beasts = [];
     }
     const marked = this.beastSpots.filter((b) => b.mark || b.key === this.pickedAnimal);
@@ -2775,6 +2780,7 @@ export class MapRenderer {
    */
   private beasts(camera: Camera, halls: HallDraw[], ruins: RuinDraw[], views: Map<string, TownView>, scene: Scene): Beast[] {
     const out: Beast[] = [];
+    this.seats.clear();
     const byte = (col: number, row: number) => this.land.byte(col, row);
     const t = scene.now / 1000;
     const [halfW, halfH] = [camera.width / camera.zoom / 2 + 2, camera.height / camera.zoom / 2 + 2];
@@ -2833,7 +2839,7 @@ export class MapRenderer {
         const alpha = one.alpha * (w ? w.alpha : 1);
         if (alpha <= 0.02) continue;
         const field = one.pasture && { pasture: one.pasture, col: hall.col, row: hall.row, farm: farms.find((g) => g.pasture === one.pasture)?.farm };
-        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, name: one.name, health: one.health ?? lessBy(healthOf.get(one.pen ?? (w?.beast ? (w.pen ?? -1) : -1)), one.wound?.hurt), field, passing: one.passing, stays: one.stays, blocks: one.by === null ? undefined : blocks, ...(one.pen === null ? {} : { who: { key: one.name, species: one.species, kin, wild: null, hall: hall.key, anchor: one.pen, grown: one.grown >= 1, ...(one.wound ? { struck: { x: one.wound.x, y: one.wound.y } } : {}) }, mark: one.marked ? 'kill' : undefined }) });
+        out.push({ x: hall.col + one.x, y: hall.row + one.y, turn: one.turn, species: one.species, kin, size: animalSize(one.grown), alpha, load: w?.beast ? w.load : 0, more: w?.beast ? w.more : 0, rider: w?.beast ? `${hall.key}/${w.id}` : undefined, name: one.name, health: one.health ?? lessBy(healthOf.get(one.pen ?? (w?.beast ? (w.pen ?? -1) : -1)), one.wound?.hurt), field, passing: one.passing, stays: one.stays, blocks: one.by === null ? undefined : blocks, ...(one.pen === null ? {} : { who: { key: one.name, species: one.species, kin, wild: null, hall: hall.key, anchor: one.pen, grown: one.grown >= 1, ...(one.wound ? { struck: { x: one.wound.x, y: one.wound.y } } : {}) }, mark: one.marked ? 'kill' : undefined }) });
       }
       for (const { id, prey } of view.walkers) {
         if (prey) out.push({ x: hall.col + prey.x, y: hall.row + prey.y, turn: prey.turn, species: prey.species, kin, size: 1, alpha: 1, load: 0, more: 0, health: prey.health, blocks: inTheWay(Math.floor(hall.col + prey.x), Math.floor(hall.row + prey.y), 1), name: `${hall.key}/prey/${id}`, ...(prey.k === undefined ? {} : wildOne(prey.species, kin, { sx: prey.sx, sy: prey.sy, k: prey.k })) });
@@ -2877,6 +2883,7 @@ export class MapRenderer {
     // Out of each other's way, those under a roof too; not the ones fading in or out at a door.
     const bodies = out.flatMap((b) => (b.alpha < 0.05 ? [] : [Object.assign(b, { trunk: animalTrunk(b.species, b.kin, b.size), field: b.field ?? null })]));
     this.herdRoom.makeRoom(bodies, t);
+    for (const b of out) if (b.rider) this.seats.set(b.rider, [b.x, b.y]);
     return out;
   }
 
@@ -3007,7 +3014,15 @@ export class MapRenderer {
           this.solids.people.push({ x: hall.col + w.x, y: hall.row + w.y, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, nation: hall.color });
           continue;
         }
-        const [lx, ly] = lunge(w, now / 1000);
+        let [lx, ly] = lunge(w, now / 1000);
+        const seat = w.beast ? this.seats.get(`${hall.key}/${w.id}`) : undefined;
+        if (seat) {
+          // Up on the animal, once it has come to them.
+          const [sx, sy] = [seat[0] - hall.col - w.x, seat[1] - hall.row - w.y];
+          const up = 1 - smoothstep(0.4, 0.7, Math.hypot(sx, sy));
+          lx += sx * up;
+          ly += sy * up;
+        }
         const spot: PersonSpot = { x: x0 + (w.x + lx) * zoom, y: y0 + (w.y + ly) * zoom, job: w.job, load: w.load, work: w.work, alpha, bob: w.bob, size: w.size, pale: w.pale, hunger: w.hunger, flag: [hall.color, hall.inner], health: w.health, zs: w.asleep ? 2 : w.sleepy >= DROWSY ? 1 : 0 };
         people.push(spot);
         if (r < HEALTH_BAR_FROM * scale || alpha < 0.5) continue;

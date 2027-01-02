@@ -64,7 +64,7 @@ import { type Away, catchUp } from '../src/offline';
 import { Town, type TownData } from '../src/people';
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
-import { applyWork, FEEDER, layoutOf, PASTURE, WAREHOUSE, workAnchor, type ZoneGrid, zoneIndex } from '../src/zones';
+import { applyWork, FEEDER, layoutOf, PASTURE, WAREHOUSE, workAnchor, type ZoneGrid, zoneIndex, ROAD, ROAD_PLAN } from '../src/zones';
 
 // Animals: wild herds, pens, herders, meat, and carriers with an animal.
 
@@ -516,6 +516,36 @@ describe('carriers with animals', () => {
   });
 });
 
+describe('riding', () => {
+  /** One builder with road to lay at the far end of the country. */
+  const building = (horses: number) => {
+    const { zones } = penAt(HORSES);
+    for (let dr = 3; dr <= 8; dr++) zones[cellIndex(13, dr)] = ROAD_PLAN;
+    const t = run(HORSES, { zones, staff: 0, jobs: { transport: 0, build: 1 }, plan: { species: HORSE, keep: 2 }, pen: { ...newPen(HORSE), adults: horses, feed: horses ? 50 : 0 } });
+    const there = () => t.town.view(t.state.now).walkers.find((w) => w.x > 12);
+    return { ...t, there };
+  };
+
+  it('people of other work ride to what is far, get there sooner, and bring the animal back', () => {
+    const [foot, horse] = [building(0), building(1)];
+    for (const t of [foot, horse]) expect(t.go(60, () => !!t.there())).toBe(true);
+    expect(foot.there()!.beast ?? 0).toBe(0);
+    expect(horse.there()!.beast).toBe(HORSE);
+    expect(horse.state.now).toBeLessThan(foot.state.now);
+    expect(horse.town.penAt(horse.anchor)!.out).toBe(1);
+    // All laid: the animal is back in its pen.
+    expect(horse.go(1200, () => horse.town.penAt(horse.anchor)!.out === 0)).toBe(true);
+    expect(horse.town.view(horse.state.now).walkers.every((w) => !w.beast)).toBe(true);
+  });
+
+  it('nobody rides a short way', () => {
+    const { zones } = penAt(HORSES);
+    zones[cellIndex(3, 7)] = ROAD_PLAN;
+    const t = run(HORSES, { zones, staff: 0, jobs: { transport: 0, build: 1 }, plan: { species: HORSE, keep: 2 }, pen: { ...newPen(HORSE), adults: 2, feed: 50 } });
+    expect(t.go(60, () => t.town.view(t.state.now).walkers.some((w) => w.beast))).toBe(false);
+  });
+});
+
 describe('what others see', () => {
   it('has the animals with carriers and herders in it', () => {
     const one = { id: 5, x: 1.5, y: -2, job: 1, load: LOG, work: false, inside: 0 };
@@ -616,5 +646,20 @@ describe('while nobody watches', () => {
       return n;
     };
     expect(home(2)).toBeGreaterThan(home(0) * 1.5);
+  });
+
+  it('people of other work ride to what is far', () => {
+    const laid = (horses: number, hours: number) => {
+      const { after } = away(HORSES, { species: HORSE, keep: 2 }, { ...newPen(HORSE), adults: horses, feed: horses ? 50 : 0 }, noItems(), hours, { transport: 0, build: 1 }, 0, (z) => void (z[cellIndex(14, 0)] = ROAD_PLAN));
+      return after.zones[cellIndex(14, 0)] === ROAD;
+    };
+    const first = (horses: number) => {
+      let s = 1;
+      while (s < 400 && !laid(horses, s / 3600)) s++;
+      return s;
+    };
+    const [foot, horse] = [first(0), first(1)];
+    expect(foot).toBeLessThan(400);
+    expect(horse).toBeLessThan(foot);
   });
 });

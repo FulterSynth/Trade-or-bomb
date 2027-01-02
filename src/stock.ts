@@ -1081,11 +1081,11 @@ export class Stock {
   }
 
   /** The food (a loaf of bread or a fish, see FOODS) nearest (x, y) that nobody has come for, outside building sites: its cell and kind, or null. What is kept for trade is eaten only when there is no other (rather than starve). */
-  foodNear(x: number, y: number, sale = false): { cell: number; kind: number } | null {
+  foodNear(x: number, y: number, sale = false, skip?: (i: number) => boolean): { cell: number; kind: number } | null {
     let best: { cell: number; kind: number } | null = null;
     let bestD = Infinity;
     for (const kind of FOODS) {
-      const cell = this.freeNear(x, y, kind, undefined, sale);
+      const cell = this.freeNear(x, y, kind, skip, sale);
       if (cell < 0) continue;
       const [mx, my] = middle(cell);
       const d = Math.hypot(mx - x, my - y);
@@ -1094,7 +1094,7 @@ export class Stock {
         best = { cell, kind };
       }
     }
-    return best ?? (this.trade.size && !sale ? this.foodNear(x, y, true) : null);
+    return best ?? (this.trade.size && !sale ? this.foodNear(x, y, true, skip) : null);
   }
 
   /** Things of `kind` (or logs of any wood, for WOOD) lying anywhere but on building sites, or in a trade warehouse for those who buy, that nobody has come for. */

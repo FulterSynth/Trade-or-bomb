@@ -45,6 +45,7 @@ import {
 import {
   type AnimalOrder,
   beastPace,
+  beastSpeed,
   BUTCHER,
   BUTT,
   CAREFUL,
@@ -269,6 +270,10 @@ import {
   GENERAL,
   type JobCounts,
   STEWARD,
+  EATING,
+  RIDE_FROM,
+  SADDLE,
+  SADDLING,
   TRANSPORT,
   UNEMPLOYED,
   WORKERS,
@@ -294,6 +299,7 @@ import {
   sawReach,
   treeMask,
   ZONE_CELLS,
+  ZONE_SIDE,
   type ZoneGrid,
   FEEDER,
   PASTURE,
@@ -451,9 +457,20 @@ const CLOCK_EVERY = 30;
 const AWAY_AFTER = 5 * 60;
 /** Seconds before the owner's browser looks again for bread for those who went hungry. */
 const FEED_AGAIN = 5;
+/** Seconds before they get hungry people set off to eat, so that most are there in time. */
+const EAT_AHEAD = 60;
+/** After how many seconds someone who found no way to any food looks again. */
+const EAT_SKIP = 30;
+/** Seconds the meals eaten are gathered for before they are stored. */
+const MEALS_EVERY = 2;
+/** What people ride to: whatever they do out of doors. */
+const RIDDEN = new Set<Then['kind']>(['pickup', 'drop', 'build', 'chop', 'mine', 'harvest', 'gather', 'salvage', 'plant', 'setTree', 'dig', 'fellWay', 'buildWay', 'drill', 'eat']);
 /** Seconds between two looks at which of the wounded live in homes. */
 const NURSE_EVERY = 60;
 /** How many kinds of food there are to eat among a country's things. */
+/** Whether cell `i` is cell `j` or one next to it, corners too: as far as people reach. */
+const besideCell = (i: number, j: number) => i >= 0 && j >= 0 && Math.abs((i % ZONE_SIDE) - (j % ZONE_SIDE)) <= 1 && Math.abs(Math.floor(i / ZONE_SIDE) - Math.floor(j / ZONE_SIDE)) <= 1;
+
 const kindsIn = (items: Items | null | undefined) => (items ? FOODS.filter((kind) => totalOf(items, kind) > 0).length : 0);
 /** Food (loaves of bread and fish) among the things stored. */
 const breadIn = (items: Items | null | undefined) => (items ? FOODS.reduce((n, kind) => n + totalOf(items, kind), 0) : 0);
@@ -647,6 +664,7 @@ type Then =
   | { kind: 'setTree'; cell: number }
   | { kind: 'dig'; cell: number }
   | { kind: 'catch'; cell: number }
+  | { kind: 'eat'; cell: number }
   | { kind: 'mount'; pen: number }
   | { kind: 'stable' }
   | { kind: 'fellWay'; cell: number }
@@ -667,6 +685,10 @@ interface Walk {
   goal: number;
   end: Point;
   then: Then;
+  /** To a pen first, for an animal to ride on from there: to `goal` and `end`, or up to `cell` (see ride). */
+  saddle?: { pen: number; cell: number; goal: number; end: Point };
+  /** They stand till then (clock), while the animal comes up to them. */
+  wait?: number;
 }
 
 type Doing =
@@ -1025,6 +1047,10 @@ export class Town {
   /** The meals as last taken up from the database; the owner's browser: when to look for the hungry again (server seconds). */
   private mealsSeen: Meals | null | undefined = undefined;
   private feedDue = -Infinity;
+  /** Those to go and eat (see feed), until when (clock) those who found no way to any food are left alone, and when the meals eaten are stored. */
+  private readonly toEat = new Set<number>();
+  private readonly noMeal = new Map<number, number>();
+  private mealsDue = Infinity;
   /** The owner's browser: when to look again at which of the wounded live in homes (server seconds). */
   private nurseDue = -Infinity;
   private bornAt = -Infinity;
@@ -4023,6 +4049,7 @@ export class Town {
     }
     if (this.owner && this.caught && this.folk && now - this.bornAt >= 1) this.births(now);
     if (this.owner && this.caught && this.folk?.fed && now >= this.feedDue) this.feed(now);
+    if (now >= this.mealsDue && this.folk?.fed) this.storeMeals();
     if (this.owner && this.caught && this.folk?.wounds?.size && now >= this.nurseDue) this.nurse(now);
     if (now < this.folkDue) return false;
     return this.reconcile(now, t);
@@ -4092,33 +4119,73 @@ export class Town {
   }
 
   /**
-   * The owner's browser: those who are hungry at `now` (server seconds) eat,
-   * the hungriest first, a loaf each from the country's bread (the nearest
-   * to the town hall that nobody is coming for, in a warehouse or wherever
-   * it lies). Stored at once. Looked at again when the next one gets hungry,
-   * or in a while while some go hungry.
+   * The owner's browser: those who are hungry at `now` (server seconds), or
+   * about to be, are to go and eat, the hungriest first, as many as there is
+   * food for (see eatWork). Those off with an army eat from the country's
+   * food where they are. Looked at again when the next one gets hungry, or in
+   * a while while some are.
    */
   private feed(now: number): void {
     const f = this.folk!;
-    const hungry = hungryAt(f, this.hall.key, now);
-    let ate = 0;
+    const hungry = hungryAt(f, this.hall.key, now + EAT_AHEAD);
+    this.toEat.clear();
     if (hungry.length) {
-      const [x, y] = this.ground.door.out;
-      const housed = this.housedIds;
+      const here = new Map(this.people.map((p) => [p.id, p]));
+      let food = FOODS.reduce((n, kind) => n + this.stock.freeCount(kind), 0);
+      if (!food && this.stock.foodNear(...this.ground.door.out)) food = hungry.length;
       for (const k of hungry) {
-        const food = this.stock.foodNear(x, y);
-        if (!food || !this.stock.take(food.cell, food.kind)) break;
-        this.moved(food.cell);
-        haveMeal(f, k, now, housed.has(f.first + k));
-        ate++;
+        const id = f.first + k;
+        const p = here.get(id);
+        if (p && p.doing.kind === 'walk' && p.doing.then.kind === 'eat') {
+          this.toEat.add(id);
+          continue;
+        }
+        if (food <= 0) break;
+        if (p && !this.out.has(id)) {
+          if ((this.noMeal.get(id) ?? -Infinity) > this.clock) continue;
+          this.toEat.add(id);
+        } else {
+          if (f.fed![k] > now) continue;
+          const meal = this.stock.foodNear(...this.ground.door.out);
+          if (!meal || !this.stock.take(meal.cell, meal.kind)) break;
+          this.moved(meal.cell);
+          this.fill(id);
+        }
+        food--;
       }
     }
-    if (ate) {
-      this.hooks.onMeals?.(encodeMeals(f));
-      this.folkDue = -Infinity;
+    this.feedDue = hungry.length ? now + FEED_AGAIN : nextHunger(f, now + EAT_AHEAD) - EAT_AHEAD;
+  }
+
+  /** Someone has eaten: full from now on, and stored in a moment. */
+  private fill(id: number): void {
+    const f = this.folk;
+    const k = f ? id - f.first : -1;
+    this.toEat.delete(id);
+    if (!f?.fed || k < 0 || k >= f.fed.length) return;
+    haveMeal(f, k, this.nowSec, this.housedIds.has(id));
+    this.folkDue = -Infinity;
+    this.mealsDue = Math.min(this.mealsDue, this.nowSec + MEALS_EVERY);
+  }
+
+  private storeMeals(): void {
+    this.mealsDue = Infinity;
+    if (this.owner && this.caught) this.hooks.onMeals?.(encodeMeals(this.folk!));
+  }
+
+  /** Someone hungry goes to the food nearest them that nobody else is coming for, to eat it there; false when there is none they can get to. */
+  private eatWork(p: Person): boolean {
+    this.unclaimFor(p);
+    for (let tries = 0; tries < 4; tries++) {
+      const food = this.stock.foodNear(p.x, p.y, false, (i) => this.skipping(i));
+      if (!food || !this.claimFor(p, food.cell, food.kind)) break;
+      if (this.goNextTo(p, food.cell, { kind: 'eat', cell: food.cell })) return true;
+      this.unclaimFor(p);
+      this.skipCells.set(food.cell, this.clock + SKIP_SECONDS);
     }
-    if (hungry.length > ate) this.feedDue = now + FEED_AGAIN;
-    else this.feedDue = nextHunger(f, now);
+    this.toEat.delete(p.id);
+    this.noMeal.set(p.id, this.clock + EAT_SKIP);
+    return false;
   }
 
   /** The owner's browser: the wounded who moved into a home, or out of one, heal at the other pace from `now` (server seconds) on. Stored at once. */
@@ -5507,8 +5574,8 @@ export class Town {
     }
     if (p.alpha < 1) p.alpha = Math.min(1, p.alpha + h * 1.5);
     p.sleepy = this.sleepOn(this.nowSec) ? sleepier(p.sleepy, h, this.inBed(p)) : 0;
-    if (!p.load && LEFT_AT_NIGHT.has(p.doing.kind) && this.asleep(p)) {
-      // Off to bed: the work stays as far along as it is.
+    if (!p.load && LEFT_AT_NIGHT.has(p.doing.kind) && (this.asleep(p) || this.toEat.has(p.id))) {
+      // Off to bed, or to eat: the work stays as far along as it is.
       this.release(p);
       this.think(p);
     }
@@ -5518,6 +5585,11 @@ export class Town {
     switch (d.kind) {
       case 'inside':
         if (p.victim) this.slaughterOn(p, p.victim, d);
+        // The hungry get up to eat.
+        if (this.toEat.has(p.id) && !p.victim && (this.clock >= d.until || this.inBed(p))) {
+          this.leave(p, d.building);
+          break;
+        }
         if (this.clock < d.until) break;
         // They sleep on where they live till morning, and a new job is theirs without getting up for it.
         if (d.building === p.home && this.asleep(p)) {
@@ -6121,6 +6193,10 @@ export class Town {
   }
 
   private move(p: Person, walk: Walk, h: number): void {
+    if (walk.wait && this.clock < walk.wait) {
+      p.speed = 0;
+      return;
+    }
     const cell = this.wayOfPoint(p.x, p.y);
     const indoors = walk.then.kind === 'stay' || walk.then.kind === 'out' || walk.goal < 0;
     let target = indoors ? INDOOR_PACE : cell >= 0 && this.walkCost[cell] === COST_ROAD ? ROAD_PACE : cell >= 0 && this.treesAtWay(cell) > 0 ? WOOD_PACE : PACE;
@@ -6167,7 +6243,9 @@ export class Town {
         left = 0;
       }
     }
-    if (walk.at >= walk.path.length) this.arrive(p, walk.then);
+    if (walk.at < walk.path.length) return;
+    if (walk.saddle) this.mount(p, walk.then, walk.saddle);
+    else this.arrive(p, walk.then);
   }
 
   /** Works out, before people make way for each other, how far inside a building each one is and which square they are in. */
@@ -6624,6 +6702,19 @@ export class Town {
         this.sightPrey(p, then.cell);
         p.doing = { kind: 'catch', cell: then.cell, until: Infinity };
         break;
+      case 'eat': {
+        // What is held for them, or another bit of food lying there.
+        p.speed = 0;
+        const want = p.from === then.cell ? p.fetch : 0;
+        this.unclaimFor(p);
+        const kind = this.toEat.has(p.id) && want ? this.stock.take(then.cell, want, p.x, p.y) : 0;
+        if (kind) {
+          this.moved(then.cell);
+          this.fill(p.id);
+        }
+        this.idle(p, kind ? EATING : 0.3);
+        break;
+      }
       case 'mount': {
         // Out of the pen with one of its animals, if one is still there for them.
         const pen = this.penOn(then.pen);
@@ -6752,7 +6843,8 @@ export class Town {
     }
     if (threshed && b.kind === 'farm') {
       // The straw of the sheaf they threshed is put out by the farm; they carry the grain.
-      let to = this.stock.yardOf(b, STRAW, this.blockFn);
+      const [fx, fy] = frontOf(b);
+      let to = this.stock.yardOf(b, STRAW, this.blockFn, (i) => besideCell(i, cellOfPoint(fx, fy)));
       if (to < 0) to = this.stock.dropNear(...frontOf(b), STRAW, this.blockFn);
       if (to >= 0 && this.stock.put(to, STRAW)) this.moved(to);
     }
@@ -7120,6 +7212,8 @@ export class Town {
       p.lead = 0;
       p.pen = -1;
     }
+    // The hungry eat before anything else, whatever they have in their hands (but for those who drive off thieves).
+    if (this.toEat.has(p.id) && this.calledTo(p) < 0 && this.eatWork(p)) return;
     // Whatever they carry, they put down first (a farm's worker sows the seed they carry, or plants the potato).
     if (p.load) {
       if (isSeed(p.load) && p.job === WORKERS && this.data.ready !== false && this.sowWith(p)) return;
@@ -7147,7 +7241,8 @@ export class Town {
     this.unclaimFor(p);
     this.unholdFor(p);
     // A carrier's animal goes back to its pen for the night, before they take another job, or when it is to stay there.
-    if (p.beast && (p.job !== TRANSPORT || p.want !== p.job || this.asleep(p) || !this.keepsBeast(p)) && this.stable(p)) return;
+    // Those of other work ride on while they have some out of doors (see ridesOn), and bring it back then.
+    if (p.beast && (!this.ridesOn(p) || p.want !== p.job || this.asleep(p) || !this.keepsBeast(p)) && this.stable(p)) return;
     if (this.asleep(p)) {
       // Home to bed, till morning (see step).
       if (p.want !== p.job) this.change(p);
@@ -7218,6 +7313,7 @@ export class Town {
           return;
         }
         if (!post && (this.surveyWork(p) || this.gatherWork(p))) return;
+        if (this.dismount(p)) return;
         if (p.worked) {
           p.worked = false;
           this.rest(p, 8 + this.rand() * 5);
@@ -9124,7 +9220,7 @@ export class Town {
       if (b.kind !== 'farm' || isDoomed(b, this.doomedFn)) continue;
       for (const { key, pasture, pen } of this.pensOf(b)) {
         if (!SPECIES[pen.species].carry || (species && pen.species !== species) || this.skipping(SKIP_PEN + key)) continue;
-        const going = this.people.filter((q) => q !== p && q.doing.kind === 'walk' && q.doing.then.kind === 'mount' && q.doing.then.pen === key).length;
+        const going = this.people.filter((q) => q !== p && q.doing.kind === 'walk' && (q.doing.saddle?.pen === key || (q.doing.then.kind === 'mount' && q.doing.then.pen === key))).length;
         if (helpersOf(pen) <= this.penOut(key) + going) continue;
         const [x, y] = pasture.gate ? gatePoint(pasture) : frontOf(b);
         const d = Math.hypot(x - p.x, y - p.y) - SPECIES[pen.species].carry;
@@ -9369,8 +9465,14 @@ export class Town {
     return this.go(p, door.cell, door.out, { kind: 'enter', building: HALL, stay: seconds });
   }
 
+  /** Someone with nothing to ride for brings the animal back; carriers keep theirs. */
+  private dismount(p: Person): boolean {
+    return p.beast > 0 && p.job !== TRANSPORT && this.stable(p);
+  }
+
   /** Home for a while: their own home, or the town hall while they have none. */
   private rest(p: Person, seconds: number): void {
+    if (this.dismount(p)) return;
     const home = p.home === HALL ? null : this.building(p.home);
     const ok = home ? this.go(p, this.doorCell(home), frontOf(home), { kind: 'enter', building: home.anchor, stay: seconds }) : this.enterHall(p, seconds);
     if (!ok) this.stroll(p, 4);
@@ -9378,6 +9480,7 @@ export class Town {
 
   /** A walk to somewhere near and a look around. */
   private stroll(p: Person, reach: number): void {
+    if (this.dismount(p)) return;
     const to = this.near(p, reach);
     if (to < 0 || !this.go(p, to, jitter(middle(to), this.rand), { kind: 'idle', stay: 1.5 + this.rand() * 3 })) this.idle(p, 1 + this.rand() * 2);
   }
@@ -9460,8 +9563,61 @@ export class Town {
     this.plans++;
     const path = this.way(p, goal, end);
     if (!path) return false;
-    p.doing = this.walk(path, goal, end, then);
+    this.ride(p, this.walk(path, goal, end, then));
     return true;
+  }
+
+  /**
+   * Sets off on a walk: on foot, or on an animal they have with them. Someone
+   * with a long way to go out of doors goes by a pen for one first, when there
+   * is one to spare and it is sooner that way (see RIDE_FROM). `cell`: the
+   * cell they go up to (see goNextTo).
+   */
+  private ride(p: Person, walk: Walk, cell = -1): void {
+    p.doing = walk;
+    const called = walk.then.kind === 'idle' && this.calledTo(p) >= 0;
+    if (p.beast || p.lead || p.order || p.job === TRANSPORT || p.job === STEWARD || !this.herdsOn || walk.tail[0] < RIDE_FROM || !(called || RIDDEN.has(walk.then.kind)) || !this.grown(p)) return;
+    const post = p.job === WORKERS && p.farm >= 0 ? this.building(p.farm) : null;
+    if (post && isWorkshop(post.kind)) return;
+    const pasture = this.penWith(p);
+    if (!pasture) return;
+    const b = this.building(pasture.farm)!;
+    const at = pasture.gate ? gatePoint(pasture, 0.3) : frontOf(b);
+    const straight = Math.hypot(walk.end[0] - p.x, walk.end[1] - p.y);
+    const round = walk.tail[0] / Math.max(1, straight);
+    const species = this.penOn(pasture.key)!.species;
+    const riding = Math.hypot(at[0] - p.x, at[1] - p.y) * 1.1 + SADDLING + (Math.hypot(walk.end[0] - at[0], walk.end[1] - at[1]) * round) / beastSpeed(species, this.landAt(p.x, p.y));
+    if (riding > walk.tail[0]) return;
+    const gate = wayOf(pasture.gate ? cellOfPoint(at[0], at[1]) : this.doorCell(b));
+    const path = this.way(p, gate, at);
+    this.plans++;
+    if (path) p.doing = { ...this.walk(path, gate, at, walk.then), saddle: { pen: pasture.key, cell, goal: walk.goal, end: walk.end } };
+  }
+
+  /** At the pen of the animal they go on with: up on it, if one is still there for them, and off to what they were to do. */
+  private mount(p: Person, then: Then, to: NonNullable<Walk['saddle']>): void {
+    const pen = this.penOn(to.pen);
+    p.speed = 0;
+    if (pen && !p.beast && !p.lead && helpersOf(pen) > this.penOut(to.pen, p)) {
+      p.beast = pen.species;
+      p.pen = to.pen;
+    }
+    // With none left they go on foot: no other pen now.
+    const on = p.beast > 0;
+    if (!on) this.skipCells.set(SKIP_PEN + to.pen, this.clock + SKIP_SECONDS);
+    if (to.cell >= 0 ? this.goNextTo(p, to.cell, then) : this.goWay(p, to.goal, to.end, then)) {
+      if (on && p.doing.kind === 'walk') p.doing.wait = this.clock + SADDLE;
+      return;
+    }
+    this.release(p);
+    this.idle(p, 0.5);
+  }
+
+  /** Whether someone keeps the animal they ride while awake: carriers, builders, foresters and those who gather, and soldiers after thieves; the others bring it back once they have done what they rode for. */
+  private ridesOn(p: Person): boolean {
+    if (p.job === TRANSPORT || p.job === BUILDING) return true;
+    if (p.job === ARMY) return this.calledTo(p) >= 0;
+    return p.job === WORKERS && !this.herds.orders.length && (p.farm < 0 || this.building(p.farm)?.kind === 'sawmill');
   }
 
   /**
@@ -9488,7 +9644,7 @@ export class Town {
       const d = Math.hypot(dx, dy) || 1;
       end = [bx + (dx / d) * 0.42, by + (dy / d) * 0.42];
     }
-    p.doing = this.walk(this.pathOf(p, cells, end), cells[cells.length - 1], end, then);
+    this.ride(p, this.walk(this.pathOf(p, cells, end), cells[cells.length - 1], end, then), cell);
     return true;
   }
 
