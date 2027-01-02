@@ -257,7 +257,7 @@ export class HerdWalk {
           if (a >= 0 && b >= 0) way = wayAcross(pad.pasture, a, b).slice(1, -1).map((n) => middleOf(pad.pasture.cells[n]));
         }
       }
-      town.trails.set(w.id, one ? { ...one, way: [...way, [w.x, w.y]] } : { name: name(), x: w.x - LEASH, y: w.y, turn: 0, species, speed: 0, alpha: fresh ? 1 : 0, way: null });
+      town.trails.set(w.id, one ? { ...one, way: [...way, [w.x, w.y]] } : { name: name(), x: w.x - (w.beast ? 0 : LEASH), y: w.y, turn: 0, species, speed: 0, alpha: fresh ? 1 : 0, way: null });
     }
     // Wild ones let go of go back to their herd.
     for (const [id, prey] of town.prey) {
@@ -469,28 +469,30 @@ function goAbout(pad: Paddock, m: Penned, now: number, h: number): void {
 function follow(trail: Trail, w: Handler, waits: boolean, h: number): void {
   let far = Math.hypot(w.x - trail.x, w.y - trail.y);
   if (far > (trail.way ? COMING_LOST : LEASH_LOST)) {
-    Object.assign(trail, { x: w.x - LEASH, y: w.y, turn: 0, way: null });
+    Object.assign(trail, { x: w.x - (w.beast ? 0 : LEASH), y: w.y, turn: w.beast ? trail.turn : 0, way: null });
     return;
   }
   if (waits) return;
+  // One they ride goes right under them; a wild one is led a little behind.
+  const leash = w.beast ? 0 : LEASH;
   if (trail.way) {
     const last = trail.way[trail.way.length - 1];
     if (!last || Math.hypot(w.x - last[0], w.y - last[1]) > 0.15) trail.way.push([w.x, w.y]);
     // Faster than they walk, or it would never come up with them.
-    trail.speed = Math.min(1.2 + far, trail.speed + 2 * START * h);
+    trail.speed = Math.min((w.beast ? 3 : 1.2) + far, trail.speed + (w.beast ? 8 : 2) * START * h);
     let left = trail.speed * h;
-    while (left > 0 && trail.way.length && far > LEASH) {
-      left = towards(trail, trail.way[0], Math.min(left, Math.max(0.001, far - LEASH)));
+    while (left > 0 && trail.way.length && far > leash) {
+      left = towards(trail, trail.way[0], Math.min(left, Math.max(0.001, far - leash)));
       if (trail.x === trail.way[0][0] && trail.y === trail.way[0][1]) trail.way.shift();
       else left = 0;
       far = Math.hypot(w.x - trail.x, w.y - trail.y);
     }
-    if (far > LEASH + 0.01) return;
+    if (far > leash + 0.01) return;
     trail.way = null;
   }
-  if (far <= LEASH) return;
+  if (far <= leash || far < 1e-6) return;
   const [dx, dy] = [w.x - trail.x, w.y - trail.y];
-  trail.turn = Math.atan2(dy, dx);
-  trail.x += (dx * (far - LEASH)) / far;
-  trail.y += (dy * (far - LEASH)) / far;
+  if (leash || far > 1e-3) trail.turn = Math.atan2(dy, dx);
+  trail.x += (dx * (far - leash)) / far;
+  trail.y += (dy * (far - leash)) / far;
 }

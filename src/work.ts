@@ -148,3 +148,11 @@ export function hashString(text: string): number {
   }
   return h >>> 0;
 }
+
+/** Seconds a meal takes. */
+export const EATING = 1.5;
+/** From how long a way on (cells) people look for an animal to ride, where they are there sooner that way. */
+export const RIDE_FROM = 10;
+/** How long one stands while the animal comes up, in seconds, and what stopping for it and setting off again costs them in all. */
+export const SADDLE = 1;
+export const SADDLING = 2;

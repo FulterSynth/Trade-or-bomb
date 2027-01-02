@@ -148,18 +148,37 @@ describe('hunger', () => {
     return { town, state };
   }
 
-  it('someone hungry eats a loaf of the country’s bread at once, and is full for FULL', () => {
+  it('someone hungry goes to the country’s bread and eats a loaf there, and is full for FULL', () => {
     const record = founders(NOW);
     // Person 0 went hungry an hour ago; the rest are full for a while yet.
     const meals: Meals = { first: 0, fed: [NOW - HOUR, NOW + 5 * HOUR, NOW + 5 * HOUR, NOW + 5 * HOUR] };
     const { town, state } = fedTown(record, meals, breadItems(2));
-    const now = run(town, T0, 1);
+    let now = T0;
+    // The bread lies there till they are at it: on its cell or one next to it.
+    while (town.bread === 2 && now < T0 + 60_000) now = run(town, now, 0.1);
+    const w = town.view(now).walkers.find((p) => p.id === 0)!;
+    expect(Math.abs(Math.floor(w.x) + 6)).toBeLessThanOrEqual(1);
+    expect(Math.abs(Math.floor(w.y) - 3)).toBeLessThanOrEqual(1);
     expect(town.bread).toBe(1);
+    expect(now).toBeGreaterThan(T0 + 2000);
+    now = run(town, now, 3);
     expect(town.folkState!.fed![0]).toBeGreaterThanOrEqual(NOW + FULL);
     expect(state.stored.length).toBe(1);
     expect(decodeMeals(state.stored[0])!.fed[0]).toBe(town.folkState!.fed![0]);
     // Nobody shown hungry.
     expect(town.view(now).walkers.every((w) => w.hunger === 0)).toBe(true);
+  });
+
+  it('people set off in time, so that nobody gets hungry while there is bread, and all eat a loaf each', () => {
+    const fed = [0, 1, 2, 3].map(() => NOW + 90);
+    const { town } = fedTown(founders(NOW), { first: 0, fed }, breadItems(5));
+    let now = T0;
+    for (let k = 0; k < 120; k++) {
+      now = run(town, now, 1);
+      expect(town.view(now).walkers.every((w) => w.hunger === 0)).toBe(true);
+    }
+    expect(town.bread).toBe(1);
+    expect(town.folkState!.fed!.every((f) => f >= NOW + FULL)).toBe(true);
   });
 
   it('with no bread they go hungry, their ring broken more and more, and die STARVE on', () => {
