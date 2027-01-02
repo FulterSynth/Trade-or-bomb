@@ -1279,7 +1279,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     asleep = asleepZones(whole, land);
     zones.set(awakeZones(whole, land));
     cells = cellsOn(land);
-    reach = reach && reach.map((ok, i) => (ok || onLand(land, i) ? 1 : 0));
+    reach = reach && reach.map((ok, i) => (ok || (onLand(land, i) && away.flat(i)) ? 1 : 0));
     dirty = true;
     return true;
   };
