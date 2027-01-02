@@ -66,6 +66,10 @@ export class Stock {
   private counts = new Uint8Array(ZONE_CELLS);
   /** How many cells there are to look through: those of the square a city is founded with, until there is ground or a thing past it (see cells.ts). */
   private span = CORE_CELLS;
+  /** How many cells there are to look through for things: those past the disc a city is founded with too, once it ever had land or things there. */
+  get reached(): number {
+    return this.span;
+  }
   /**
    * Where each thing lies, by cell * STACK + its place on the cell (the
    * first `count` of a cell are there): x, y in cells from the hall's

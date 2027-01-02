@@ -15,6 +15,7 @@ import {
 } from './buildings';
 import { joyAt, type Soul } from './mood';
 import { type Capture, captureGrief } from './capture';
+import { asleepZones, awakeZones, type Border, covered, OFFICE_STAY, Offices, type Seats, seatsIn } from './districts';
 import { CORE_CELLS, onLand, pastBorder } from './cells';
 import { GRID_COLS, GRID_ROWS } from './config';
 import { random } from './homes';
@@ -560,6 +561,8 @@ export interface Post {
   workers: number;
   want: number;
   stalled: boolean;
+  /** An office of the border nobody runs (see districts.ts). */
+  headless?: boolean;
   /** Whether a mill is actively grinding or a bakery is actively baking right now. */
   working?: boolean;
   /** A bakery's ovens (or a mill's millstones, or a farm's threshers) somebody works at right now, by their cell in it (see ovens.ts). */
@@ -872,6 +875,9 @@ export interface TownData {
   others?: readonly { col: number; row: number; land?: Uint8Array | null }[] | null;
   /** Which cells of the territory are the country's, where an older neighbour has part of it (see territory.ts landMask); null or left out for all. */
   land?: Uint8Array | null;
+  /** What it takes to work out the land its offices of the border give (see districts.ts), and since when those at work give it (server milliseconds); left out where the server keeps none: none work then. */
+  border?: Border | null;
+  seats?: Seats;
   /** Other countries' built road its people may walk along as their own (roads of different countries join up, see ways.ts): cells of the map, [col, row]. Kept the same array while it stays the same. */
   roads?: readonly (readonly [number, number])[] | null;
 }
@@ -898,6 +904,8 @@ export interface TownHooks {
   onMade?: (made: string) => void;
   /** Something its leaders did was written down (see deeds.ts): what is kept now, by the place it is kept under (null: nothing any more). */
   onDeeds?: (changes: ReadonlyMap<number, string | null>) => void;
+  /** Somebody began to run an office of the border, or nobody does any more (see districts.ts): those at work now, and when that was (server seconds). Called before `onCatchUp` when it was while nobody watched. */
+  onSeats?: (active: ReadonlySet<number>, at: number) => void;
   /** Children were born (or the founders came), in the database's form (see folk.ts): stored at once. */
   onFolk?: (folk: string) => void;
   /** People ate: until when everyone is full, in the database's form (see encodeMeals): stored at once. */
@@ -1796,6 +1804,7 @@ export class Town {
 
   /** Which cells of the bigger square past the border are other countries' land (nobody walks or lays road there). */
   private markForeign(): void {
+    this.wideGround = null;
     for (const cells of [regionsOf(this.data.land).beyond, CORNER_CELLS]) {
       for (const w of cells) {
         const [dc, dr] = wayAt(w);
@@ -3100,7 +3109,7 @@ export class Town {
       const want = isDoomed(b, this.doomedFn) ? 0 : this.playerWants(b) + hired;
       // A sawmill with trees to fell and no room left round it for the logs; a mill or bakery with no room left for what it makes.
       const stalled = want > 0 && this.stalled(b);
-      const post: Post = { anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor), ...(boss ? { boss } : {}), ...(boss || hired ? { hired } : {}), trouble: this.troubleAt(b.anchor), ...(b.kind === 'mine' && this.mineState(b.anchor) === FLOODED ? { flooded: true, pumped: Math.min(1, (this.pumpDone.get(b.anchor) ?? 0) / PUMP_SECONDS) } : {}) };
+      const post: Post = { anchor: b.anchor, kind: b.kind, w: b.w, h: b.h, workers: workers.get(b.anchor) ?? 0, want, stalled, working: working.has(b.anchor), ...(boss ? { boss } : {}), ...(boss || hired ? { hired } : {}), trouble: this.troubleAt(b.anchor), ...(b.kind === 'district' && !this.officeAt(b.anchor).headed ? { headless: true } : {}), ...(b.kind === 'mine' && this.mineState(b.anchor) === FLOODED ? { flooded: true, pumped: Math.min(1, (this.pumpDone.get(b.anchor) ?? 0) / PUMP_SECONDS) } : {}) };
       if ((post.working && (needsOven(b.kind) || b.kind === 'smithy')) || b.kind === 'farm') {
         // An oven burns, and millstones turn, while somebody stands at them with what comes out; a farm's thresher goes while somebody threshes.
         const baked = needsOven(b.kind) || b.kind === 'smithy' ? outputsOf(b.kind) : [GRAIN];
@@ -3201,6 +3210,7 @@ export class Town {
     if (!this.caught) {
       if (this.data.ready === false) return false;
       this.caught = true;
+      if (this.data.border) this.offices = new Offices([...(this.data.seats ?? [])].map(([anchor, at]) => [anchor, at / 1000] as const));
       const clock = this.data.clock;
       let since = typeof clock === 'number' ? clock : null;
       // What the page kept when it last closed, unless the country was worked on elsewhere since.
@@ -3386,6 +3396,53 @@ export class Town {
     return out;
   }
 
+  /** What the time away reckoning needs to know to lay the land the offices of the border give. */
+  private awayBorder(): Pick<Away, 'border' | 'seats'> {
+    return this.data.border && this.offices ? { border: this.data.border, seats: [...this.offices.active] } : {};
+  }
+
+  /** The flat ground and how good it is for fields, past the border too: for a city whose land may grow while nobody watches. Null where it cannot. */
+  private awayGround(): { version: number; land: Uint8Array | null; flat: Uint8Array; fert: Float32Array } | null {
+    if (!this.data.border) return null;
+    if (this.wideGround?.version === this.landVersion && this.wideGround.land === (this.data.land ?? null)) return this.wideGround;
+    const flat = this.flat.slice();
+    const fert = this.fert.slice();
+    for (let i = CORE_CELLS; i < ZONE_CELLS; i++) {
+      if (!this.outside(i)) continue;
+      const [dc, dr] = cellAt(i);
+      const code = this.code(wrapCol(this.hall.col + dc), this.hall.row + dr);
+      if (code < 1 || code > 3 || this.foreignAt(dc, dr)) continue;
+      flat[i] = 1;
+      fert[i] = fertility(this.hall.col + dc, this.hall.row + dr, this.code);
+    }
+    return (this.wideGround = { version: this.landVersion, land: this.data.land ?? null, flat, fert });
+  }
+  private wideGround: { version: number; land: Uint8Array | null; flat: Uint8Array; fert: Float32Array } | null = null;
+
+  /** The offices of the border, in the browser that runs the country (see districts.ts). */
+  private offices: Offices | null = null;
+
+  /** Looks which offices of the border somebody runs; the land goes with them. */
+  private lookAtOffices(): void {
+    if (!this.offices || !this.data.border || this.catchingUp) return;
+    const built = new Set<number>();
+    for (const b of this.layout.buildings) if (b.kind === 'district' && !b.planned && !isDoomed(b, this.doomedFn)) built.add(b.anchor);
+    if (!built.size && !this.offices.active.size) return;
+    const heads = new Map<number, Person>();
+    for (const p of this.people) if (p.job === WORKERS && built.has(p.farm)) heads.set(p.farm, p);
+    const inside = (p: Person) => p.doing.kind === 'inside' && p.doing.building === p.farm;
+    if (this.offices.look(this.nowSec, built, (anchor) => heads.has(anchor), (anchor) => inside(heads.get(anchor)!))) this.hooks.onSeats?.(new Set(this.offices.active.keys()), this.nowSec);
+  }
+
+  /** How an office of the border does, for its window and the sign over it: whether it gives its land, whether somebody has its post, and how long (seconds) the land is kept without anybody (null: not running out). */
+  officeAt(anchor: number): { active: boolean; headed: boolean; left: number | null } {
+    return {
+      active: this.offices ? this.offices.active.has(anchor) : !!this.data.seats?.has(anchor),
+      headed: this.people.some((p) => p.job === WORKERS && p.farm === anchor),
+      left: this.offices?.left(anchor, this.nowSec) ?? null,
+    };
+  }
+
   /** Builds a plain-data snapshot of the town suitable for sending to the offline Web Worker. */
   private buildWorkerAway(from: number): WorkerAway {
     const felled = new Uint8Array(REACH_CELLS);
@@ -3408,10 +3465,13 @@ export class Town {
         waysCodes[k] = this.code(wrapCol(this.hall.col + dc), this.hall.row + dr);
       }
     }
+    const wide = this.awayGround();
     const quotas: [number, [number, number][]][] = [];
     for (const [sid, m] of this.stock.quotas) quotas.push([sid, [...m.entries()]]);
     return {
       zones: this.data.zones ? this.data.zones.slice() : null,
+      land: this.data.land ?? null,
+      ...this.awayBorder(),
       felled,
       items: this.stock.items.slice(),
       staff: this.data.staff ? [...this.data.staff.entries()] : null,
@@ -3419,14 +3479,14 @@ export class Town {
       people: this.headcount(),
       seed: hashString(this.hall.key),
       grown: this.awayGrown(),
-      flatMask: this.flat.slice(),
+      flatMask: wide ? wide.flat : this.flat.slice(),
       reachCode,
       hallCol: this.hall.col,
       hallRow: this.hall.row,
       woods: this.data.woods === true,
       door: this.ground.door.cell,
       crops: copyCrops(this.crops),
-      fert: this.fert.slice(),
+      fert: wide ? wide.fert : this.fert.slice(),
       wild: this.awayWild(),
       potato: this.potato.slice(),
       stores: { ids: this.stock.storeId.slice(), quotas, binds: [...this.stock.binds.entries()], doors: [...(this.data.stores?.doors ?? new Map()).entries()], fields: [...(this.data.stores?.fields ?? new Map()).entries()], storeys: [...(this.data.stores?.storeys ?? new Map()).entries()], ovens: [...(this.data.stores?.ovens ?? new Map()).entries()], surveys: [...(this.data.stores?.surveys ?? new Map()).entries()] },
@@ -3541,9 +3601,12 @@ export class Town {
     for (const [i, cut] of this.rockCuts) mined[i] = Math.max(mined[i], Math.min(9, cut.base + cut.n));
     const ways = this.awayWays();
     const base = { zones: zones ? zones.slice() : null, ways: ways ? ways.values.slice() : null };
+    const wide = this.awayGround();
     const after = catchUp(
       {
         zones,
+        land: this.data.land ?? null,
+        ...this.awayBorder(),
         felled,
         items: this.stock.items,
         staff: this.data.staff ?? null,
@@ -3551,10 +3614,10 @@ export class Town {
         people: this.headcount(),
         seed: hashString(this.hall.key),
         grown: this.awayGrown(),
-        flat: (i) => this.flat[i] === 1,
+        flat: (i) => (wide?.flat ?? this.flat)[i] === 1,
         door: this.ground.door.cell,
         crops: this.crops,
-        fert: this.fert,
+        fert: wide?.fert ?? this.fert,
         wild: this.awayWild(),
       potato: this.potato.slice(),
         stores: { ids: this.stock.storeId, quotas: this.stock.quotas, binds: this.stock.binds, doors: this.data.stores?.doors, fields: this.data.stores?.fields, storeys: this.data.stores?.storeys, ovens: this.data.stores?.ovens, surveys: this.data.stores?.surveys },
@@ -3599,9 +3662,26 @@ export class Town {
 
   /** Applies the result of offline catch-up (sync or from Web Worker) to this town and persists it. */
   private applyCatchUp(after: CaughtUp, from: number, seconds: number, base: { zones: ZoneGrid | null; ways: Uint8Array | null }): void {
+    // What sleeps on lost land is in what comes back, too (it may have woken, or something else may have fallen asleep).
+    const asleep = this.data.border?.asleep;
+    if (asleep) base.zones = covered(base.zones ?? new Uint8Array(ZONE_CELLS), asleep);
+    let border: Pick<TownData, 'land' | 'border'> = {};
+    let awake = (zones: ZoneGrid | null) => zones;
+    if (after.border && this.data.border) {
+      this.offices = new Offices(after.border.seats.map((anchor) => [anchor, this.offices?.active.get(anchor) ?? from + seconds] as const));
+    }
+    const tellSeats = () => after.border && this.hooks.onSeats?.(new Set(after.border.seats), from + seconds);
+    const land = after.border ? after.border.land : (this.data.land ?? null);
+    if (asleep || land !== (this.data.land ?? null)) {
+      awake = (zones) => {
+        border = { land, border: { ...this.data.border!, asleep: zones && asleepZones(zones, land) } };
+        return zones && awakeZones(zones, land);
+      };
+    }
+    const grown = land !== (this.data.land ?? null);
     if (after.changed.zones) {
       // Only the cells the time away changed, and only where the player has not changed them since it was set going: what they marked meanwhile stays.
-      const now = this.data.zones;
+      const now = asleep ? covered(this.data.zones ?? new Uint8Array(ZONE_CELLS), asleep) : this.data.zones;
       const zones = now ? now.slice() : new Uint8Array(ZONE_CELLS);
       const edits: NonNullable<CaughtUp['zoneEdits']> = [];
       for (let i = 0; i < zones.length; i++) {
@@ -3640,7 +3720,8 @@ export class Town {
       this.folkDue = -Infinity;
       this.feedDue = -Infinity;
     }
-    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug && !changed.herds && !changed.made && !after.mines?.length && !after.surveyed?.length) {
+    if (!changed.zones && !changed.felled && !changed.items && !changed.crops && !changed.ways && !changed.gather && !changed.mined && !changed.grove && !changed.dug && !changed.herds && !changed.made && !grown && !after.mines?.length && !after.surveyed?.length) {
+      tellSeats();
       // Only children born (or settlers come): stored by themselves.
       if (changed.folk && after.folk) this.hooks.onFolk?.(encodeFolk(after.folk));
       if (changed.meals && after.folk?.fed) this.hooks.onMeals?.(encodeMeals(after.folk));
@@ -3730,13 +3811,14 @@ export class Town {
     this.groundStale = true;
     this.itemsDirty = false;
     // Everyone carries on in the country as it now is, with what got built and felled meanwhile (the database has it too once that is stored).
-    if (changed.zones || changed.felled || changed.mined || changed.dug) {
-      const zones = changed.zones ? after.zones : this.data.zones;
+    if (changed.zones || changed.felled || changed.mined || changed.dug || grown) {
+      const zones = awake(changed.zones ? after.zones : asleep ? covered(this.data.zones ?? new Uint8Array(ZONE_CELLS), asleep) : this.data.zones);
       this.digCuts.clear();
       this.sync(
         {
           ...this.data,
           zones,
+          ...border,
           felled: changed.felled ? after.felled : this.data.felled,
           mined: changed.mined ? after.mined : this.data.mined,
           dug: changed.dug && after.dug ? after.dug : this.data.dug,
@@ -3745,6 +3827,7 @@ export class Town {
       );
     }
     this.orderAt = this.clock + ORDER_EVERY;
+    tellSeats();
     this.hooks.onCatchUp?.(after);
     if (fell !== null) this.hooks.onFell?.(fell);
   }
@@ -3864,6 +3947,7 @@ export class Town {
       this.assign(this.crew?.jobs ?? jobs);
       this.staffing();
     }
+    this.lookAtOffices();
     this.writeDeeds();
     this.standGuard();
     // Whoever became a soldier, or is one no more, may live elsewhere now.
@@ -4764,7 +4848,7 @@ export class Town {
 
   /** How many workers the player wants in a building: none of theirs while the steward shares everybody out. */
   private playerWants(b: Building | null | undefined): number {
-    return !b || this.stewarded ? 0 : (this.data.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
+    return !b || this.stewarded ? 0 : Math.min(seatsIn(b.kind), this.data.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
   }
 
   /** Whether someone is the boss of the building they are posted to. */
@@ -4833,6 +4917,7 @@ export class Town {
   private estate(zones: ZoneGrid, people: number, have: readonly number[]): Estate {
     return {
       zones,
+      land: this.data.land,
       layout: this.layout,
       ties: this.data.stores?.fields,
       ovens: this.data.stores?.ovens,
@@ -4936,6 +5021,7 @@ export class Town {
         return this.underOf({ anchor: i, dc, dr, w: 1, h: 1 })[0];
       },
       trade: this.data.trade,
+      outer: (i) => this.awayGround()?.flat[i] === 1,
       wilds: () => {
         const kinds = new Set(this.herdsNear().map(({ herd }) => herd.species));
         return [...kinds].map((species) => [species, this.wildLeftOf(species)] as const);
@@ -4973,7 +5059,8 @@ export class Town {
       return (found = stocked || reach.some((ok, i) => !!ok && this.saplingsAt(i) > 0));
     };
     for (const b of this.layout.buildings) {
-      if (!isWorkplace(b.kind) || b.planned || isDoomed(b, this.doomedFn)) continue;
+      // (An office of the border makes nothing.)
+      if (!isWorkplace(b.kind) || b.kind === 'district' || b.planned || isDoomed(b, this.doomedFn)) continue;
       const plan = this.data.plans?.plans.get(b.anchor);
       const ovens = b.kind === 'port' || b.kind === 'mine' || b.kind === 'sawmill' ? 0 : bakingOvens(this.ovens(b)).length;
       let makes: readonly number[] = productsOf(b.kind);
@@ -5059,7 +5146,7 @@ export class Town {
     const staff = this.data.staff;
     const posts = this.layout.buildings
       .filter((b) => isWorkplace(b.kind) && !b.planned && !isDoomed(b, this.doomedFn))
-      .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: jobs[STEWARD] ? 0 : (staff?.get(b.anchor) ?? (b.worked ? 1 : 0)), boss: this.hasBoss(b.anchor), dismissed: this.deeds?.owns(BOSS_NAMED, b.anchor) }));
+      .map((b) => ({ anchor: b.anchor, kind: b.kind as WorkKind, want: jobs[STEWARD] ? 0 : Math.min(seatsIn(b.kind), staff?.get(b.anchor) ?? (b.worked ? 1 : 0)), boss: this.hasBoss(b.anchor), dismissed: this.deeds?.owns(BOSS_NAMED, b.anchor) }));
     const chores = jobs[STEWARD] ? this.chores : null;
     if (!chores && !this.recruits.size && !posts.some((post) => post.boss)) {
       this.hired.clear();
@@ -7073,6 +7160,11 @@ export class Town {
       }
       case WORKERS: {
         const post = p.farm >= 0 ? this.building(p.farm) : null;
+        // The head of an office of the border sits in it all day.
+        if (post?.kind === 'district') {
+          if (!this.go(p, this.doorCell(post), frontOf(post), { kind: 'enter', building: post.anchor, stay: OFFICE_STAY * (0.7 + 0.6 * this.rand()) })) this.idle(p, 3 + this.rand() * 2);
+          return;
+        }
         if (this.orderWork(p, post)) return;
         if (post?.kind === 'farm' && this.farmWork(p, r)) return;
         if (post?.kind === 'sawmill') {
@@ -8395,7 +8487,8 @@ export class Town {
     this.pensAt = this.clock;
     if (!this.herdsOn || !this.data.zones || this.data.ready === false) return;
     for (const key of this.herds.pens.keys()) {
-      if (this.pastureOn(key)) continue;
+      // (Those of a farm asleep on lost land are not gone for good.)
+      if (this.pastureOn(key) || this.data.border?.asleep?.[farmOfPen(key)]) continue;
       this.herds.pens.delete(key);
       this.herdsDirty = true;
     }
@@ -9426,6 +9519,8 @@ export interface SimHooks {
   mined?: (hallKey: string, anchor: number, state: string, drowned: number) => void;
   /** The ground round a cell of a hall's country is surveyed. */
   surveyed?: (hallKey: string, cell: number) => void;
+  /** Other offices of the border are at work in a hall's country than before (see TownHooks.onSeats). */
+  seats?: (hallKey: string, active: ReadonlySet<number>, at: number) => void;
   /** Trees growing on a cell of the map. */
   grown?: (col: number, row: number) => number;
   /** A tree was felled on a cell (which grows `grown`). */
@@ -9515,6 +9610,7 @@ export class Sim {
           ...(hooks.lastLive ? { lastLive: () => hooks.lastLive!(hall.key) } : {}),
           onCrops: (crops) => hooks.crops?.(hall.key, crops),
           onGrove: (grove) => hooks.grove?.(hall.key, grove),
+          ...(hooks.seats ? { onSeats: (active, at) => hooks.seats!(hall.key, active, at) } : {}),
           onFolk: (folk) => hooks.folk?.(hall.key, folk),
           onMeals: (meals) => hooks.meals?.(hall.key, meals),
           onHerds: (herds) => hooks.herds?.(hall.key, herds),

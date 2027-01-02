@@ -95,7 +95,9 @@ export const UNBOUND_IN = 36;
 /** A working building the player untied after the steward had tied it (for what it makes, and for what it works on): it stays so while this steward leads. */
 export const LOOSE = 37;
 export const LOOSE_IN = 38;
-const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL, mine: MINE, barracks: BARRACKS, smithy: SMITHY };
+/** An office of the border (see districts.ts). */
+export const DISTRICT = 39;
+const WORKS: Record<string, number> = { farm: FARM, mill: MILL, bakery: BAKERY, port: PORT, sawmill: SAWMILL, mine: MINE, barracks: BARRACKS, smithy: SMITHY, district: DISTRICT };
 
 /** Seconds between two entries on where people were sent. */
 export const PEOPLE_EVERY = 600;
@@ -211,9 +213,9 @@ function stateOf(what: number, i: number, s: Standing): { at: number } | 'waits'
   const b: Building | undefined = s.layout.buildings[s.layout.at[i]];
   const z = s.zones[i];
   const farm = () => s.layout.buildings[farmOf(s.layout, i, s.ties)]?.anchor ?? -1;
-  if (what <= SAWMILL || what === MINE || what === BARRACKS || what === SMITHY) return !b || WORKS[b.kind] !== what || b.anchor !== i ? 'gone' : b.planned ? 'waits' : { at: i };
+  if (what <= SAWMILL || what === MINE || what === BARRACKS || what === SMITHY || what === DISTRICT) return !b || WORKS[b.kind] !== what || b.anchor !== i ? 'gone' : b.planned ? 'waits' : { at: i };
   if (what === HOME) return b?.kind === 'home' && !b.planned ? { at: -1 } : z === RESIDENTIAL || b?.kind === 'home' ? 'waits' : 'gone';
-  if (what > STOREY && what !== BUNKS && what !== SMELTER) return b?.kind !== 'home' ? 'gone' : storeysOf(s.storeys, b.anchor).built >= what - STOREY ? { at: b.anchor } : storeysOf(s.storeys, b.anchor).wanted >= what - STOREY ? 'waits' : 'gone';
+  if (what > STOREY && what !== BUNKS && what !== SMELTER && what !== DISTRICT) return b?.kind !== 'home' ? 'gone' : storeysOf(s.storeys, b.anchor).built >= what - STOREY ? { at: b.anchor } : storeysOf(s.storeys, b.anchor).wanted >= what - STOREY ? 'waits' : 'gone';
   if (what === ROADS) return z === ROAD ? { at: -1 } : z === ROAD_PLAN ? 'waits' : 'gone';
   if (what === PASTURES) return z === PASTURE || z === FEEDER || z === FEEDER_PLAN ? { at: farm() } : z === PASTURE_PLAN ? 'waits' : 'gone';
   if (what === BEDS) return !isField(z) ? 'gone' : z === FIELD ? 'waits' : { at: farm() };

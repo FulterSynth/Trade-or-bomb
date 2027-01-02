@@ -506,9 +506,11 @@ export interface TroubleSign {
 }
 
 /** What the sign over a working building says: no room to put things down first, then its trouble; null when all is well. */
-export function signOf(post: { kind: WorkKind; stalled: boolean; flooded?: boolean; trouble?: Trouble | null }): TroubleSign | null {
+export function signOf(post: { kind: WorkKind; stalled: boolean; flooded?: boolean; headless?: boolean; trouble?: Trouble | null }): TroubleSign | null {
   const sign = (text: string, more: Partial<TroubleSign> = {}): TroubleSign => ({ text, thing: 0, people: false, yellow: false, ...more });
   if (post.flooded) return sign('Затоплено');
+  // An office of the border nobody runs gives no land.
+  if (post.headless) return sign('Немає керівника', { people: true });
   if (post.stalled) return sign('Немає місця');
   const t = post.trouble;
   if (!t) return null;
@@ -577,7 +579,7 @@ export function foodLacks(l: Larder, days = 1): FoodLacks {
 export const KEEP_HIRED = 600;
 
 /** Working buildings in the order people are taken on for them: what feeds the country first, from the oven back. */
-const RANK: Record<WorkKind, number> = { bakery: 0, mill: 1, farm: 2, port: 3, sawmill: 4, mine: 5, smithy: 6 };
+const RANK: Record<WorkKind, number> = { bakery: 0, mill: 1, farm: 2, port: 3, sawmill: 4, mine: 5, smithy: 6, district: 7 };
 export const byRank = (a: { kind: WorkKind; anchor: number }, b: { kind: WorkKind; anchor: number }) => RANK[a.kind] - RANK[b.kind] || a.anchor - b.anchor;
 
 /** So many work in a building when the steward has people to spare, and at most so many for each oven or pair of millstones there (they work in turns), or one for so many beds of a big farm; and how long (seconds) a crew stays after its building last had work. */
@@ -723,7 +725,9 @@ export function crewOf(
     stocked.set(anchor, idle.get(STOCKED - anchor)!);
   }
   const ranked = posts.filter((p) => p.boss || chores).sort((a, b) => place(a) - place(b) || stocked.get(a.anchor)! - stocked.get(b.anchor)! || byRank(a, b));
-  const needed = (anchor: number) => tasks?.get(anchor)?.hands ?? 0;
+  // An office of the border makes nothing, but without somebody in it the land it gives is lost.
+  const offices = new Set(posts.filter((p) => p.kind === 'district').map((p) => p.anchor));
+  const needed = (anchor: number) => (offices.has(anchor) ? 1 : (tasks?.get(anchor)?.hands ?? 0));
   // With people wanted elsewhere, those taken on for a building with nothing to do go sooner.
   const pressed = ranked.reduce((n, p) => n + Math.max(0, needed(p.anchor) - wants.get(p.anchor)!), 0) > free + Math.max(0, spare - marks);
   const ask = (key: number, need: number) => {
@@ -761,7 +765,7 @@ export function crewOf(
   /** Whether a building is to do with food, or brings in what the ovens burn while they have none. */
   const feeds = (key: number) => key >= 0 && (RANK[kinds.get(key)!] < RANK.sawmill || !!tasks?.get(key)?.fuels);
   // Who may leave other work in a famine: workers of sawmills and mines but the last boss, those gathering, builders and carriers but for one (and as many carriers as it takes).
-  const others = famine ? posts.filter((p) => !feeds(p.anchor)) : [];
+  const others = famine ? posts.filter((p) => !feeds(p.anchor) && p.kind !== 'district') : [];
   let gathering = famine ? Math.min(spare, marks) : 0;
   let builders = famine ? build - 1 : 0;
   let carriers = famine ? carry - Math.max(1, chores!.carry) : 0;

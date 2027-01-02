@@ -266,6 +266,14 @@ export interface AreaDraw {
   tied?: boolean;
 }
 
+/** The land a border office gives, or would give: its square, the cells of it new to the city, those the city would not get ("taken": others' land), and whether it gives them now. */
+export interface LandSquare {
+  rect: CellRect;
+  cells: { col: number; row: number }[];
+  taken: { col: number; row: number }[];
+  on: boolean;
+}
+
 /** Logistics links, warehouse fill badges, and building highlights drawn on the top overlay. */
 export interface LogisticsOverlay {
   links: LogisticsLink[];
@@ -295,7 +303,9 @@ export interface Scene {
   /** A rectangle of cells being marked as a zone or a field (or cleared of it), in the colour of what it marks. */
   selection: (CellRect & { color: string; erase: boolean }) | null;
   /** A building being placed: its north-west cell, size in cells, and whether it fits there. */
-  ghost: { col: number; row: number; w: number; h: number; valid: boolean; door?: number; doorPos?: number; limits?: { side: number; at: number }[] } | null;
+  ghost: { col: number; row: number; w: number; h: number; valid: boolean; door?: number; doorPos?: number; limits?: { side: number; at: number }[]; adds?: LandSquare | null } | null;
+  /** The land a border office picked gives its city. */
+  seat?: LandSquare | null;
   /** Where fields may go while they are being marked: a rectangle of cells shown dashed. */
   reach: CellRect | null;
   /** What is known of what lies under the ground (see underground.ts), while a survey or a mine is being placed: each cell's kind (0 water; `bad`: no place for a mine), and the squares surveyed, to be, or being picked, by their middle cell and how many cells round it they reach. */
@@ -1069,7 +1079,7 @@ export class MapRenderer {
       chip.gpu.setAlpha(1);
       this.dropPatches(chip);
       // Tags and marks, on the plain canvas over it, only when they change.
-      const still = !scene.riot && !scene.area && !scene.beds?.length && !scene.logistics && !scene.reach && !scene.under && !scene.fertility?.length && !scene.selection && !scene.ghost && !this.tag && !marked.length;
+      const still = !scene.riot && !scene.area && !scene.beds?.length && !scene.logistics && !scene.reach && !scene.under && !scene.fertility?.length && !scene.selection && !scene.ghost && !scene.seat && !this.tag && !marked.length;
       const top: unknown[] | null = still
         ? [camera.x, camera.y, camera.zoom, this.vw, this.vh, palette, this.labels, hover?.col, hover?.row, selected?.col, selected?.row, ...badges.flatMap((b) => [b.x, b.y, b.crew?.workers, b.crew?.want, b.sign?.text]), ...signs.flatMap((s) => [s.x, s.y, ...s.offers.flatMap((o) => [o.gk, o.gn, o.wk, o.wn, o.deals])]), ...felling.flatMap((f) => [f.x, f.y, Math.round(f.share * 200), f.stone])]
         : null;
@@ -1101,6 +1111,8 @@ export class MapRenderer {
     if (scene.reach) this.drawReach(scene.reach, zoom, scale, near, Y);
     if (scene.fertility?.length) this.drawFertility(scene.fertility, zoom, scale, near, Y);
     if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
+    if (scene.seat) this.drawLandSquare(scene.seat, zoom, scale, near, Y);
+    if (scene.ghost?.adds) this.drawLandSquare(scene.ghost.adds, zoom, scale, near, Y);
     if (scene.ghost) this.drawGhost(scene.ghost, zoom, scale, near, Y);
     // The cell tapped (its card shows below) keeps a light frame, as the cell under the pointer has.
     if (selected) this.outline(near(selected.col), Y(selected.row), zoom, scale, 2.5, css(palette.hover, 0.95));
@@ -3158,7 +3170,7 @@ export class MapRenderer {
         const sign = hall.mine ? signOf(post) : null;
         const workers = Math.min(post.workers, post.want);
         const pointed = cells.some((c) => c && wrapDx(c.col - col) >= 0 && wrapDx(c.col - col) < post.w && c.row >= row && c.row < row + post.h);
-        const crew = pointed || workers < post.want ? { workers, want: post.want } : null;
+        const crew = pointed || (workers < post.want && !post.headless) ? { workers, want: post.want } : null;
         if (sign || crew) badges.push({ x, y, col, row, crew, sign });
       }
     }
@@ -3408,6 +3420,54 @@ export class MapRenderer {
       spots.push({ x, y, sheaves: c.sheaves, value: c.value });
     }
     drawFertility(this.ctx, spots, zoom, scale);
+  }
+
+  /**
+   * The land an office of the border gives: its cells washed in gold with a
+   * line round them, solid while it gives them and dashed while it would;
+   * what it cannot have (another country's) hatched in red.
+   */
+  private drawLandSquare(square: LandSquare, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+    const { ctx } = this;
+    const edge = (cells: { col: number; row: number }[]) => {
+      const inside = new Set(cells.map((c) => `${wrapCol(c.col)},${c.row}`));
+      const has = (col: number, row: number) => inside.has(`${wrapCol(col)},${row}`);
+      const wash = new Path2D();
+      const line = new Path2D();
+      for (const c of cells) {
+        const [x, y] = [near(c.col), Y(c.row)];
+        wash.rect(x, y, zoom, zoom);
+        if (!has(c.col, c.row - 1)) line.moveTo(x, y), line.lineTo(x + zoom, y);
+        if (!has(c.col, c.row + 1)) line.moveTo(x, y + zoom), line.lineTo(x + zoom, y + zoom);
+        if (!has(c.col - 1, c.row)) line.moveTo(x, y), line.lineTo(x, y + zoom);
+        if (!has(c.col + 1, c.row)) line.moveTo(x + zoom, y), line.lineTo(x + zoom, y + zoom);
+      }
+      return { wash, line };
+    };
+    const gives = edge(square.cells);
+    ctx.fillStyle = square.on ? 'rgba(242, 194, 48, 0.16)' : 'rgba(242, 194, 48, 0.3)';
+    ctx.fill(gives.wash);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 5 * scale;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.stroke(gives.line);
+    if (!square.on) ctx.setLineDash([8 * scale, 7 * scale]);
+    ctx.lineWidth = 2.5 * scale;
+    ctx.strokeStyle = '#6a4bb0';
+    ctx.stroke(gives.line);
+    ctx.setLineDash([]);
+    if (square.taken.length) {
+      const hatch = new Path2D();
+      for (const c of square.taken) {
+        const [x, y] = [near(c.col), Y(c.row)];
+        hatch.moveTo(x, y + zoom);
+        hatch.lineTo(x + zoom, y);
+      }
+      ctx.lineWidth = 1.6 * scale;
+      ctx.strokeStyle = 'rgba(223, 69, 73, 0.7)';
+      ctx.stroke(hatch);
+    }
+    ctx.lineCap = 'butt';
   }
 
   /** A building being placed: its cells washed in green where it fits, red where it does not, with a frame. */

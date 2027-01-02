@@ -55,6 +55,7 @@ const KIND_LOOKS: Record<string, { wall: string; roof: string; roofKind: RoofKin
   bakery: { wall: '#b0a89a', roof: '#c9a160', roofKind: 'gable', walls: 'stone', top: 'thatch' },
   barracks: { wall: '#a8a39a', roof: '#96303a', roofKind: 'gable', walls: 'stone', top: 'shingles' },
   mine: { wall: '#6b5f50', roof: '#786c5c', roofKind: 'gable', walls: 'logs', top: 'shingles' },
+  district: { wall: '#d9cdb4', roof: '#8064bb', roofKind: 'gable', walls: 'stone', top: 'slate' },
   smithy: { wall: '#8d8780', roof: '#566170', roofKind: 'gable', walls: 'stone', top: 'slate' },
   port: { wall: '#8a6a48', roof: '#41657a', roofKind: 'gable', walls: 'logs', top: 'shingles' },
 };

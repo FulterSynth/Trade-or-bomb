@@ -97,7 +97,16 @@ export const COSTS: Record<PlacedKind, [number, number][]> = {
     [WOOD, 1],
     [ANY_STONE, 3],
   ],
+  // For the first one; each next one takes as much again (see districtPrice).
+  district: [
+    [WOOD, 2],
+    [ANY_STONE, 2],
+  ],
 };
+
+/** How many times the price of the first one an office of the border costs, with `others` of them there: each next one is dearer, as far as its cells hold the things. */
+export const DISTRICT_DEAREST = 9;
+export const districtPrice = (others: number): number => Math.min(DISTRICT_DEAREST, 1 + others);
 
 /**
  * What a building of a kind and size takes to build: kinds of things and
@@ -118,7 +127,7 @@ export function costOf(kind: SiteKind, w: number, h: number, material = 0): [num
  * three in four), and at least a log. A 2 × 2 mill or bakery, a 2 × 3 farm
  * and a 2 × 4 port take what they always did.
  */
-const LOG_SHARE = { mill: 1 / 4, bakery: 1 / 2, farm: 2 / 3, port: 3 / 4, sawmill: 1 / 2, barracks: 1 / 2, mine: 3 / 4, smithy: 1 / 4 };
+const LOG_SHARE = { mill: 1 / 4, bakery: 1 / 2, farm: 2 / 3, port: 3 / 4, sawmill: 1 / 2, barracks: 1 / 2, mine: 3 / 4, smithy: 1 / 4, district: 1 / 2 };
 function workCost(kind: PlacedKind, cells: number): [number, number][] {
   const logs = Math.max(1, Math.ceil(cells * LOG_SHARE[kind] - 1e-9));
   const stones = cells - logs;
@@ -237,7 +246,11 @@ export function planSites(
   /** Cells of pasture that go with their farm being pulled down. */
   const gone = new Set<number>();
   for (const b of layout.buildings) {
-    if (isPlaced(b.kind) && b.planned) add(b.kind, b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
+    if (isPlaced(b.kind) && b.planned) {
+      add(b.kind, b.anchor, b.w, b.h, BUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
+      // Each next office of the border is dearer: those that stand count, and those planned on cells before it.
+      if (b.kind === 'district') out[out.length - 1].each = districtPrice(layout.buildings.filter((o) => o.kind === 'district' && (!o.planned || o.anchor < b.anchor)).length);
+    }
     // A building marked to pull down: its builders take it apart, a home storey by storey from the top, and take back what it was built of.
     if (doomed && (b.kind === 'home' || isPlaced(b.kind)) && isDoomed(b, doomed)) {
       add('unbuild', b.anchor, b.w, b.h, UNBUILD_CELL * b.w * b.h, Math.min(MAX_CREW, b.w * b.h));
@@ -415,6 +428,7 @@ export function siteChanges(zones: ZoneGrid, site: SitePlan, wood = 0): CellChan
     case 'barracks':
     case 'mine':
     case 'smithy':
+    case 'district':
       return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];
     case 'port':
       if (isWorkAnchor(zones[site.anchor])) return [{ index: site.anchor, from: zones[site.anchor], to: zones[site.anchor] + 4 }];

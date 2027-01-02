@@ -27,6 +27,9 @@ export interface WorkerAway {
   grown: Uint8Array;
   flatMask: Uint8Array;
   reachCode: Uint8Array;
+  land?: Uint8Array | null;
+  border?: Away['border'];
+  seats?: Away['seats'];
   hallCol: number;
   hallRow: number;
   woods: boolean;
@@ -103,6 +106,9 @@ export function hydrateAway(w: WorkerAway, onProgress?: (share: number) => void)
   }
   return {
     zones: w.zones,
+    land: w.land,
+    border: w.border,
+    seats: w.seats,
     felled: w.felled,
     items: w.items,
     staff: w.staff ? new Map(w.staff) : null,
