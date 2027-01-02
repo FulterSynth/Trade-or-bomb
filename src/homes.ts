@@ -1,5 +1,5 @@
-import { TERRITORY_RADIUS } from './config';
-import { footprint, ZONE_CELLS, ZONE_SIDE } from './zones';
+import { CELL_DC, CELL_DR, cellIndex } from './cells';
+import { footprint, ZONE_CELLS } from './zones';
 
 // Where builders put up homes. Everyone needs a bed under a roof, one cell
 // of home a person. Homes are 1 × 1, 2 × 1 or 1 × 2, or 2 × 2 cells, and
@@ -38,10 +38,8 @@ const SHAPED: Record<number, Shape[]> = Object.fromEntries(
     shapes.map(([w, h]) => {
       const far = new Float64Array(ZONE_CELLS);
       for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
-        const ax = anchor % ZONE_SIDE;
-        const ay = (anchor - ax) / ZONE_SIDE;
-        const dx = ax - TERRITORY_RADIUS + w / 2 - 0.5;
-        const dy = ay - TERRITORY_RADIUS + h / 2 - 0.5;
+        const dx = CELL_DC[anchor] + w / 2 - 0.5;
+        const dy = CELL_DR[anchor] + h / 2 - 0.5;
         far[anchor] = Math.hypot(dx, dy);
       }
       return { w, h, far };
@@ -93,10 +91,10 @@ function place(open: Uint8Array, size: number, rand: () => number): HomePlan | n
   let bestScore = Infinity;
   for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
     if (!open[anchor]) continue;
-    const ax = anchor % ZONE_SIDE;
-    const ay = (anchor - ax) / ZONE_SIDE;
+    const ax = CELL_DC[anchor];
+    const ay = CELL_DR[anchor];
     for (const { w, h, far } of shapes) {
-      if (ax + w > ZONE_SIDE || ay + h > ZONE_SIDE || !allOpen(open, anchor, w, h)) continue;
+      if (!allOpen(open, ax, ay, w, h)) continue;
       // The cells round it: how many are not open (snug), and how many open ones it would leave alone.
       let snug = 0;
       let lonely = 0;
@@ -120,20 +118,19 @@ function place(open: Uint8Array, size: number, rand: () => number): HomePlan | n
 /** How many places for a 2 × 2 home one at (ax, ay) takes: those that share a cell with it, its own among them. */
 function bigPlaces(open: Uint8Array, ax: number, ay: number): number {
   let n = 0;
-  for (let y = Math.max(0, ay - 1); y <= Math.min(ZONE_SIDE - 2, ay + 1); y++) {
-    for (let x = Math.max(0, ax - 1); x <= Math.min(ZONE_SIDE - 2, ax + 1); x++) if (allOpen(open, y * ZONE_SIDE + x, 2, 2)) n++;
-  }
+  for (let y = ay - 1; y <= ay + 1; y++) for (let x = ax - 1; x <= ax + 1; x++) if (allOpen(open, x, y, 2, 2)) n++;
   return n;
 }
 
-/** Whether cell (x, y) of the square is an open plot. */
+/** Whether the cell (x, y) from the town hall is an open plot. */
 function isOpen(open: Uint8Array, x: number, y: number): boolean {
-  return x >= 0 && y >= 0 && x < ZONE_SIDE && y < ZONE_SIDE && open[y * ZONE_SIDE + x] === 1;
+  const i = cellIndex(x, y);
+  return i >= 0 && open[i] === 1;
 }
 
-/** Whether all `w` × `h` cells from `anchor` are open plots (they lie within the square). */
-function allOpen(open: Uint8Array, anchor: number, w: number, h: number): boolean {
-  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) if (!open[anchor + r * ZONE_SIDE + c]) return false;
+/** Whether all `w` × `h` cells from (x, y) are open plots. */
+function allOpen(open: Uint8Array, x: number, y: number, w: number, h: number): boolean {
+  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) if (!isOpen(open, x + c, y + r)) return false;
   return true;
 }
 

@@ -54,7 +54,9 @@ import {
 } from './animals';
 import { DAY, hourAt, sleepLeft, workLeft } from './daytime';
 import { clearBed, copyCrops, type Crops, cutAt, GATHER_SEED, GROW_SECONDS, HARVEST_UNIT, noCrops, plantBed, PLANTS, seedOf, yieldAt } from './crops';
-import { GATHERED, gatherKindOf, type GatherGrid, isOut, REACH_CELLS, reachAt, reachMiddle, SALVAGE, SAPLINGS_MARK, UNBUILD } from './gather';
+import { asleepZones, awakeZones, type Border, covered, landWith, Offices, seatsIn } from './districts';
+import { CELL_DC, CELL_DR, cellIndex, cellsOn, onLand, pastBorder, stepFrom } from './cells';
+import { GATHERED, gatherKindOf, type GatherGrid, REACH_CELLS, reachAt, reachMiddle, SALVAGE, SAPLINGS_MARK, UNBUILD } from './gather';
 import { copyLoot, type Loot, lootKinds, lootOn, PICK_UP, takeLoot } from './salvage';
 import {
   accepts,
@@ -193,7 +195,6 @@ import {
   type WorkKind,
   type Workshop,
   ZONE_CELLS,
-  ZONE_SIDE,
   type ZoneGrid,
 } from './zones';
 
@@ -298,6 +299,11 @@ export interface OfflineAgent {
 /** A country as it was left. */
 export interface Away {
   zones: ZoneGrid | null;
+  /** The city's land (see territory.ts layLands); null or left out for the whole disc it was founded with. */
+  land?: Uint8Array | null;
+  /** What it takes to work out the land its offices of the border give (see districts.ts), and those at work with since when (server seconds); left out where the server keeps none. Then `flat`, `fert` and the rest tell of the ground past the border too. */
+  border?: Border;
+  seats?: [number, number][];
   felled: Uint8Array | null;
   items: Items | null;
   /** Workers wanted in each working building's slots, by its north-west cell. */
@@ -393,6 +399,8 @@ export interface CaughtUp {
   storeys?: Map<number, string>;
   /** The ovens builders built or took apart while nobody watched (see ovens.ts), in order: their bakery, and their cell in it. */
   ovens?: { anchor: number; k: number; built: boolean; material: number }[];
+  /** Its offices of the border at work, when they are not those from before; and its land and what sleeps on land lost then (`zones` has that too). */
+  border?: { seats: number[]; land: Uint8Array | null };
   /** What the leaders of buildings ordered meanwhile (see orders.ts), before any of it was built. */
   orders?: Order[];
   /** The beds of homes builders put up, made beds in or pulled down meanwhile, by home (null: it is gone; see beds.ts), in the database's form. */
@@ -447,7 +455,7 @@ const dist = (a: number, b: number) => {
   return Math.hypot(ax - bx, ay - by);
 };
 
-// 8-direction neighbours for Dijkstra distance fields on the 33×33 territory grid.
+// 8-direction neighbours for Dijkstra distance fields over the numbered cells round the hall.
 const DIRS: [number, number, number][] = [
   [-1, 0, 1],
   [1, 0, 1],
@@ -460,7 +468,7 @@ const DIRS: [number, number, number][] = [
 ];
 
 /**
- * Cached terrain-aware travel times inside the hall's 33×33 square:
+ * Cached terrain-aware travel times over the city's land:
  * roads 12% faster, woods 10% slower, water/mountains routed around.
  */
 class WalkNet {
@@ -539,15 +547,13 @@ class WalkNet {
     while (hCell.length) {
       const u = pop();
       const du = out[u];
-      const ux = u % ZONE_SIDE;
-      const uy = (u / ZONE_SIDE) | 0;
+      const ux = CELL_DC[u];
+      const uy = CELL_DR[u];
       const su = step[u] || 1;
       for (let k = 0; k < DIRS.length; k++) {
         const [dx, dy, len] = DIRS[k];
-        const nx = ux + dx;
-        const ny = uy + dy;
-        if (nx < 0 || nx >= ZONE_SIDE || ny < 0 || ny >= ZONE_SIDE) continue;
-        const v = ny * ZONE_SIDE + nx;
+        const v = cellIndex(ux + dx, uy + dy);
+        if (v < 0) continue;
         const sv = step[v];
         if (sv <= 0) continue;
         const nd = du + len * 0.5 * (su + sv);
@@ -580,13 +586,10 @@ class WalkNet {
       if (!Number.isFinite(d) && (hubs.has(a) || hubs.has(b))) {
         const f = hubs.has(a) ? this.field(a) : this.field(b);
         const target = hubs.has(a) ? b : a;
-        const tx = target % ZONE_SIDE;
-        const ty = (target / ZONE_SIDE) | 0;
         for (const [dx, dy, len] of DIRS) {
-          const nx = tx + dx;
-          const ny = ty + dy;
-          if (nx < 0 || nx >= ZONE_SIDE || ny < 0 || ny >= ZONE_SIDE) continue;
-          const nd = f[ny * ZONE_SIDE + nx] + len * 0.5;
+          const near = stepFrom(target, dx, dy);
+          if (near < 0) continue;
+          const nd = f[near] + len * 0.5;
           if (nd < d) d = nd;
         }
       }
@@ -616,6 +619,7 @@ type AgentTask =
   | { kind: 'thresh'; shop: number; to: number; bake: { oven: number; from: number; until: number } }
   | { kind: 'stoke'; shop: number; oven: number; fuel: number; tree: number }
   | { kind: 'pump'; shop: number }
+  | { kind: 'office'; shop: number }
   | { kind: 'drill'; cell: number }
   | { kind: 'gather'; cell: number; gatherKind: number; to: number; thing: number };
 
@@ -728,6 +732,17 @@ class AgentHeap {
 /** What the people of a country got done in `seconds` while nobody watched. */
 export function catchUp(away: Away, seconds: number): CaughtUp {
   const zones = away.zones ? away.zones.slice() : new Uint8Array(ZONE_CELLS);
+  /** The city's land, which its offices of the border widen (see districts.ts), and where its people gather. */
+  let land = away.land ?? null;
+  let reach = away.reach ?? null;
+  const offices = away.border ? new Offices(away.seats) : null;
+  /** What sleeps on land that was lost. */
+  let asleep = away.border?.asleep ?? null;
+  let officesMoved = false;
+  /** How many cells there are to look through for what is done on the city's land. */
+  let cells = cellsOn(land);
+  /** Open flat land of the city's own. */
+  const flat = (i: number) => onLand(land, i) && away.flat(i);
   const felled = new Uint8Array(REACH_CELLS);
   if (away.felled) felled.set(away.felled.subarray(0, REACH_CELLS));
   const mined = new Uint8Array(REACH_CELLS);
@@ -813,13 +828,12 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** How many soldiers live in barracks, and need no home (see army.ts). */
   let inBunks = 0;
 
-  const dcs = new Int8Array(ZONE_CELLS);
-  const drs = new Int8Array(ZONE_CELLS);
-  for (let i = 0; i < ZONE_CELLS; i++) [dcs[i], drs[i]] = cellAt(i);
+  const dcs = CELL_DC;
+  const drs = CELL_DR;
   let mask = treeMask(zones);
 
   const trees = (i: number) =>
-    isOut(i) ? Math.max(0, (away.grown[i] ?? 0) - felled[i]) : standing(away.grown[i], dcs[i], drs[i], keepsTrees(mask, i), felled[i]);
+    pastBorder(land, i) ? Math.max(0, (away.grown[i] ?? 0) - felled[i]) : standing(away.grown[i], dcs[i], drs[i], keepsTrees(mask, i), felled[i]);
   const rocks = (i: number) => Math.max(0, (away.rocks?.[i] ?? 0) - mined[i]);
 
   const grove = away.grove && away.dug ? copyGrove(away.grove) : null;
@@ -957,7 +971,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const marked: number[] = [];
   if (gather) for (let i = 0; i < gather.length; i++) if (GATHERED.includes(gather[i])) marked.push(i);
   const tufts = (i: number) => (away.wild?.[i] ? wildLeft(away.wild[i], away.grown[i] ?? 0, felled[i]) : 0);
-  const wildHere = (i: number) => tufts(i) > 0 && (isOut(i) || zones[i] === 0);
+  const wildHere = (i: number) => tufts(i) > 0 && (pastBorder(land, i) || zones[i] === 0);
   const wildReady = (i: number) => wildHere(i) && felled[i] >= (away.grown[i] ?? 0);
 
   const markDone = (i: number) => {
@@ -1066,10 +1080,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const cx = b.dc + b.w / 2;
     const cy = b.dr + b.h / 2;
     const pad = 2;
-    for (let r = Math.max(-16, b.dr - pad); r <= Math.min(16, b.dr + b.h - 1 + pad); r++) {
-      for (let c = Math.max(-16, b.dc - pad); c <= Math.min(16, b.dc + b.w - 1 + pad); c++) {
-        const i = (r + 16) * ZONE_SIDE + c + 16;
-        if (!stock.inYard(b, i) || availRoom(i, kind) <= 0) continue;
+    for (let r = b.dr - pad; r <= b.dr + b.h - 1 + pad; r++) {
+      for (let c = b.dc - pad; c <= b.dc + b.w - 1 + pad; c++) {
+        const i = cellIndex(c, r);
+        if (i < 0 || !stock.inYard(b, i) || availRoom(i, kind) <= 0) continue;
         const [mx, my] = middle(i);
         const d = Math.hypot(mx - cx, my - cy) - (stock.count(i) > 0 ? 0.5 : 0);
         if (d < bestScore) {
@@ -1166,7 +1180,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const going = sites
       .filter((s) => s.kind === 'home' && (built.has(keyOfSite(s)) || s.need.some((kind, k) => kind > 0 && stock.amount(s.cells[k], kind) > 0)))
       .map((s) => ({ ...s, progress: (built.get(keyOfSite(s)) ?? 0) / s.seconds }));
-    sites = planSites(zones, layout, Math.max(0, people - inBunks), away.flat, trees, away.seed, going, looks, ties, doomed, storeys, ovens);
+    sites = planSites(zones, layout, Math.max(0, people - inBunks), flat, trees, away.seed, going, looks, ties, doomed, storeys, ovens);
     stock.laySites(sites);
     sites = bigHomesFirst(sites.sort((a, b) => dist(a.anchor, away.door) - dist(b.anchor, away.door)));
     siteByKey.clear();
@@ -1190,7 +1204,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (const b of layout.buildings) {
       // Nobody works in one being pulled down.
       if (!isWorkplace(b.kind) || b.planned || isDoomed(b, doomed)) continue;
-      const w = away.staff?.get(b.anchor) ?? (b.worked ? 1 : 0);
+      const w = Math.min(seatsIn(b.kind), away.staff?.get(b.anchor) ?? (b.worked ? 1 : 0));
       if (w > 0) wantStaff.set(b.anchor, w);
     }
   };
@@ -1209,15 +1223,15 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         changed.grove = true;
       }
     }
-    stock.lay(zones, away.flat, doorCells(layout, away.door));
+    stock.lay(zones, flat, doorCells(layout, away.door));
     if (away.stores) stock.layStores(storeIds, away.stores.quotas, binds, layout.buildings, ties);
     stores = [];
     loose.clear();
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < Math.max(cells, stock.reached); i++) {
       if (stock.ground[i] === STORE_GROUND) stores.push(i);
       else if (stock.count(i) > 0) loose.add(i);
     }
-    if (folk) housing = housingOf(zones, layout, away.flat, storeys, ovens);
+    if (folk) housing = housingOf(zones, layout, flat, storeys, ovens);
     countBunks();
     joy = null;
     buildingsByAnchor = new Map();
@@ -1233,7 +1247,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         else if (b.kind === 'farm') farmFields.set(b.anchor, []);
       }
     }
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < cells; i++) {
       if (zones[i] !== FIELD_SOWN && zones[i] !== FIELD_TO_SOW) continue;
       const k = farmOf(layout, i, ties);
       if (k >= 0) farmFields.get(layout.buildings[k].anchor)?.push(i);
@@ -1251,10 +1265,33 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         hubs.add(s);
       }
     }
-    walkNet.rebuild(zones, away.flat, trees, away.door);
+    walkNet.rebuild(zones, flat, trees, away.door);
     replan(Math.max(living, plannedFor));
     buildStaffFromPlayer();
     jobsDirty = true;
+  };
+
+  /** Looks which offices of the border somebody runs; with others than before, the city's land is another from now on, and what slept there wakes (or what stands there falls asleep). */
+  const lookAtOffices = (now: number): boolean => {
+    if (!offices || !away.border) return false;
+    const built = new Set<number>();
+    for (const b of layout.buildings) if (b.kind === 'district' && !b.planned && !isDoomed(b, doomed)) built.add(b.anchor);
+    if (!built.size && !offices.active.size) return false;
+    const heads = new Map<number, Agent>();
+    for (const a of agents) if (a.alive && a.job === WORKERS && built.has(a.post)) heads.set(a.post, a);
+    if (!offices.look(start + now, built, (anchor) => heads.has(anchor), (anchor) => heads.get(anchor)!.cell === anchor)) return false;
+    officesMoved = true;
+    // (Times as the server has them, in milliseconds.)
+    const next = landWith(away.border.claims, new Map([...offices.active].map(([anchor, since]) => [anchor, since * 1000])));
+    if (next === land) return false;
+    const whole = asleep ? covered(zones, asleep) : zones.slice();
+    land = next;
+    asleep = asleepZones(whole, land);
+    zones.set(awakeZones(whole, land));
+    cells = cellsOn(land);
+    reach = reach && reach.map((ok, i) => (ok || (onLand(land, i) && away.flat(i)) ? 1 : 0));
+    dirty = true;
+    return true;
   };
 
   /** The nearest wild wheat (or, for `seed` POTATO, wild potatoes) with tufts left and no trees standing there. */
@@ -1262,7 +1299,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (!away.wild) return -1;
     let best = -1;
     let bestD = Infinity;
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < cells; i++) {
       if (!away.wild[i] || seedOf(away.potato?.[i] ?? 0) !== seed || zones[i] !== 0 || !wildReady(i)) continue;
       if (tufts(i) <= (busyWild.get(i) ?? 0)) continue;
       const d = dist(i, cell);
@@ -1277,7 +1314,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const plantSpot = (b: Building, i: number) =>
     !!grove &&
     zones[i] === 0 &&
-    away.flat(i) &&
+    flat(i) &&
     !grove.wood[i] &&
     !busyPlant.has(i) &&
     !gather?.[i] &&
@@ -1317,7 +1354,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   const saplingNear = (to: number): number => {
     if (!wildSaplings) {
       wildSaplings = [];
-      for (let i = 0; i < REACH_CELLS; i++) if ((!away.reach || away.reach[i]) && saplingsHere(i) > 0) wildSaplings.push(i);
+      for (let i = 0; i < REACH_CELLS; i++) if ((!reach || reach[i]) && saplingsHere(i) > 0) wildSaplings.push(i);
     }
     let best = -1;
     let bestD = Infinity;
@@ -1754,8 +1791,8 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     if (built.some((o) => fuelLeft(b, o) >= BAKE_BREAD)) return false;
     let tree = -1;
     let bestD = Infinity;
-    for (let i = 0; i < ZONE_CELLS; i++) {
-      if ((away.reach && !away.reach[i]) || trees(i) <= (busyTrees.get(i) ?? 0)) continue;
+    for (let i = 0; i < cells; i++) {
+      if ((reach && !reach[i]) || trees(i) <= (busyTrees.get(i) ?? 0)) continue;
       const [tx, ty] = middle(i);
       const d = Math.hypot(tx - b.dc - b.w / 2, ty - b.dr - b.h / 2);
       if (d < bestD) [tree, bestD] = [i, d];
@@ -1824,9 +1861,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     let sow = 0;
     let found: boolean | null = null;
     const stocked = !!grove && stock.freeNear(0, 0, SAPLING) >= 0;
-    const sapling = () => (found ??= !!grove && (stocked || dug.some((_, i) => (!away.reach || !!away.reach[i]) && saplingsHere(i) > 0)));
+    const sapling = () => (found ??= !!grove && (stocked || dug.some((_, i) => (!reach || !!reach[i]) && saplingsHere(i) > 0)));
     for (const b of layout.buildings) {
-      if (!isWorkplace(b.kind) || b.planned || isDoomed(b, doomed)) continue;
+      // (An office of the border makes nothing.)
+      if (!isWorkplace(b.kind) || b.kind === 'district' || b.planned || isDoomed(b, doomed)) continue;
       const baking = b.kind === 'port' || b.kind === 'mine' || b.kind === 'sawmill' ? 0 : bakingOvens(ovensIn(b, ovens)).length;
       let makes: readonly number[] = productsOf(b.kind);
       let chores = false;
@@ -1934,7 +1972,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     sites: stock.sitesShort(),
     fuel: burnt,
     door: away.door,
-    reach: (g) => !away.reach || !!away.reach[g],
+    reach: (g) => !reach || !!reach[g],
     water: (i) => !!away.city!.water[i],
     trees,
     rocks: (g) => (away.rocks ? rocks(g) : 0),
@@ -1953,6 +1991,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     can: away.city!.can,
     surveys,
     trade: offers,
+    outer: (i) => away.flat(i),
     under: (i) => {
       const [dc, dr] = cellAt(i);
       return away.underAt?.({ anchor: i, dc, dr, w: 1, h: 1 }, false)[0] ?? STONE;
@@ -2023,7 +2062,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   /** Marks the ovens, feeders and beds the leaders want (see orders.ts), and what the steward wants in the city, as Town.order. */
   const order = (now: number, steward: boolean, have: readonly number[], sow: number) => {
     const estate: Estate = {
-      zones, layout, ties, ovens, doomed, crops, fert: away.fert, people: living, coming: steward && away.city ? comingTo(living, housing.room + inBunks) : 0, nights: !!away.night, have, sow,
+      zones, land, layout, ties, ovens, doomed, crops, fert: away.fert, people: living, coming: steward && away.city ? comingTo(living, housing.room + inBunks) : 0, nights: !!away.night, have, sow,
       fishers: (b) => (steward ? crewed : wantStaff).get(b.anchor) ?? 0,
       parts,
       pens: (b) => pensOf(b.anchor).map(({ key, pen, foreign }) => ({ key, pen, eats: (eats(pen, foreign) * DAY) / 3600 })),
@@ -2033,7 +2072,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
       plan: (anchor) => quotas.get(anchor),
       day: dayNow(now),
       tasks: shopTasks!,
-      clear: (i) => (!away.flat(i) || (steward && cellSpared(away.city?.spared, i, dayNow(now))) || rocks(i) || planted(i) || gather?.[i] ? -1 : trees(i)),
+      clear: (i) => (!flat(i) || (steward && cellSpared(away.city?.spared, i, dayNow(now))) || rocks(i) || planted(i) || gather?.[i] ? -1 : trees(i)),
       doors: new Set(doorCells(layout, away.door)),
       planned: steward && !!away.city,
     };
@@ -2088,7 +2127,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     for (const i of marked) {
       while (gather![i] && doneHere(i)) markDone(i);
       const kind = gather![i];
-      if (!kind || (away.reach && !away.reach[i]) || (kind === STONE && !away.rocks) || (kind === SEED && !wildReady(i))) continue;
+      if (!kind || (reach && !reach[i]) || (kind === STONE && !away.rocks) || (kind === SEED && !wildReady(i))) continue;
       marks++;
     }
     return marks;
@@ -2546,6 +2585,14 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
 
     if (a.job === WORKERS) {
       const b = a.post >= 0 ? buildingsByAnchor.get(a.post) : undefined;
+      if (b?.kind === 'district') {
+        // The head of an office sits in it; the land it gives is there once they have come in.
+        if (offices?.active.has(b.anchor)) return false;
+        a.task = { kind: 'office', shop: b.anchor };
+        a.nextAt = now + walk(a.cell, b.anchor);
+        heap.update(a);
+        return true;
+      }
       if (ordered(a, b, now, walk)) return true;
       if (b?.kind === 'mine' && ovens.get(b.anchor) === FLOODED) {
         // Under water: pumped dry before anything more is dug.
@@ -2853,7 +2900,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         for (const i of marked) {
           while (gather![i] && doneHere(i)) markDone(i);
           const gk = gather![i];
-          if (!gk || (away.reach && !away.reach[i]) || (gk === STONE && !away.rocks)) continue;
+          if (!gk || (reach && !reach[i]) || (gk === STONE && !away.rocks)) continue;
           if (gk === SEED && !wildReady(i)) continue;
           const avail =
             gk === SALVAGE
@@ -3184,7 +3231,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         else if (site.kind === 'road') report.roadsBuilt++;
         else if (isPlaced(site.kind)) report.workplacesBuilt++;
         if (site.kind === 'road' || (site.kind === 'unbuild' && layout.at[site.anchor] < 0 && !site.extra)) {
-          walkNet.rebuild(zones, away.flat, trees, away.door);
+          walkNet.rebuild(zones, flat, trees, away.door);
           wake(now, BUILDING, undefined, 2);
         } else {
           dirty = true;
@@ -3310,6 +3357,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
         wake(now, WORKERS, task.shop, BAKERS_AN_OVEN);
         break;
       }
+      case 'office':
+        a.cell = task.shop;
+        lookAtOffices(now);
+        break;
       case 'pump': {
         a.cell = task.shop;
         // Pumped dry by the others meanwhile.
@@ -3699,7 +3750,9 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
     const nextGrove = nextGroveAt(t);
     const nextPen = nextPenAt(t);
     const nextBoss = bossy.length || stewardWants ? bossNextAt : Infinity;
-    const nextEvent = Math.min(nextAgent, nextLife, nextCrop, nextGrove, nextPen, nextPlan, nextBoss);
+    if (lookAtOffices(t)) continue;
+    const nextOffice = offices ? offices.nextAt() - start : Infinity;
+    const nextEvent = Math.min(nextAgent, nextLife, nextCrop, nextGrove, nextPen, nextPlan, nextBoss, nextOffice);
     if (!Number.isFinite(nextEvent)) break;
 
     const nextT = Math.min(total, Math.max(t, nextEvent));
@@ -3749,7 +3802,7 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   report.seconds = finalSeconds;
   const blocked = new Set<number>();
   for (const b of layout.buildings) {
-    if (!isWorkplace(b.kind) || b.planned) continue;
+    if (!isWorkplace(b.kind) || b.kind === 'district' || b.planned) continue;
     const need = stock.needFrom(b);
     if (!need?.size) continue;
     const outKind = b.kind === 'sawmill' ? LOG : b.kind === 'farm' ? WHEAT : WORKSHOP_OUTPUT[b.kind];
@@ -3760,8 +3813,10 @@ export function catchUp(away: Away, seconds: number): CaughtUp {
   mendWounds(struck, (start + finalSeconds) * 1000);
   away.onProgress?.(1);
 
+  if (asleep) zones.set(covered(zones, asleep));
   return {
     zones,
+    ...(officesMoved ? { border: { seats: [...offices!.active.keys()], land } } : {}),
     felled,
     mined,
     items: stock.items,

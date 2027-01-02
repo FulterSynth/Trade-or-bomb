@@ -1,8 +1,9 @@
+import { CORE_SIDE } from '../src/cells';
 import { describe, expect, it } from 'vitest';
 import { frontOf } from '../src/buildings';
-import { layoutOf, RESIDENTIAL, ROAD, withHome, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from '../src/zones';
+import { layoutOf, RESIDENTIAL, ROAD, withHome, ZONE_CELLS, type ZoneGrid } from '../src/zones';
 
-const at = (x: number, y: number) => y * ZONE_SIDE + x;
+const at = (x: number, y: number) => y * CORE_SIDE + x;
 
 describe('home doors', () => {
   it('open onto a road beside the home, whichever side it is on', () => {
@@ -39,7 +40,7 @@ describe('home doors', () => {
   it('differ from home to home where every side is as good', () => {
     const sides = new Set<number>();
     for (let k = 0; k < 40; k++) {
-      const zones = withHome(new Uint8Array(ZONE_CELLS).fill(RESIDENTIAL), at(3 + (k % 20) * 3, 5 + Math.floor(k / 20) * 3), 1, 1);
+      const zones = withHome(new Uint8Array(ZONE_CELLS).fill(RESIDENTIAL), at(8 + (k % 7) * 3, 7 + Math.floor(k / 7) * 3), 1, 1);
       sides.add(layoutOf(zones).buildings[0].entry!);
     }
     expect(sides.size).toBe(4);

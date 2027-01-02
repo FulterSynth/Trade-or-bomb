@@ -1,11 +1,11 @@
-import { TERRITORY_R2 } from './config';
+import { CORE_CELLS, CORE_LAND, CORE_SIDE } from './cells';
 import { KNOWN_ITEMS, STORE_STACK } from './items';
 import { cellAt, cellIndex } from './routes';
 import { readWindows } from './windows';
 import { readOvens } from './ovens';
 import { readStoreys } from './storeys';
 import { SURVEY_DONE, SURVEY_PLANNED, type Surveys } from './underground';
-import { WAREHOUSE, ZONE_CELLS, ZONE_SIDE, type ZoneGrid } from './zones';
+import { isCellsText, storedCells, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // Warehouses. The zones say which cells are warehouse ground; which
 // warehouse each of them belongs to is stored apart (stores/<uid>/<hall
@@ -87,16 +87,13 @@ export const MAX_DOOR_POS = 5;
 export const bindKey = (anchor: number) => `a${anchor}`;
 
 /**
- * Cell indices outside the circular territory disc (dc² + dr² > TERRITORY_R2).
+ * Cell indices of the corners of the square a city is founded with, outside its circular disc (those cells go by other numbers, see cells.ts).
  * Never part of any building or warehouse, so their `stores/.../b/a<slot>` entries
  * safely store extra multi-bind edges within the existing 1..35 RTDB rules.
  */
 export const LINK_SLOTS: readonly number[] = (() => {
   const out: number[] = [];
-  for (let i = 0; i < ZONE_CELLS; i++) {
-    const [dc, dr] = cellAt(i);
-    if (dc * dc + dr * dr > TERRITORY_R2) out.push(i);
-  }
+  for (let i = 0; i < CORE_CELLS; i++) if (!CORE_LAND[i]) out.push(i);
   return out;
 })();
 
@@ -110,12 +107,12 @@ export const sameInputBind = (a: InputBind, b: InputBind) =>
 
 /** Reads the legacy primary input source bound to a 2×2 workshop (mill or bakery) at `anchor`, or null. */
 export function inputBindOf(anchor: number, binds: ReadonlyMap<number, number> | null | undefined, own = true): InputBind | null {
-  if (!own || !binds?.size || anchor < 0 || anchor % ZONE_SIDE >= ZONE_SIDE - 1 || Math.floor(anchor / ZONE_SIDE) >= ZONE_SIDE - 1) return null;
+  if (!own || !binds?.size || anchor < 0 || anchor >= CORE_CELLS || anchor % CORE_SIDE >= CORE_SIDE - 1 || Math.floor(anchor / CORE_SIDE) >= CORE_SIDE - 1) return null;
   const store = binds.get(anchor + 1) ?? 0;
   if (store >= 1 && store <= MAX_STORES) return { kind: 'store', id: store };
-  const hi = binds.get(anchor + ZONE_SIDE) ?? 0;
-  const lo = binds.get(anchor + ZONE_SIDE + 1) ?? 0;
-  if (hi >= 1 && hi <= MAX_STORES && lo >= 1 && lo <= MAX_STORES) {
+  const hi = binds.get(anchor + CORE_SIDE) ?? 0;
+  const lo = binds.get(anchor + CORE_SIDE + 1) ?? 0;
+  if (hi >= 1 && lo >= 1 && lo <= MAX_STORES) {
     const src = (hi - 1) * MAX_STORES + (lo - 1);
     if (src >= 0 && src < ZONE_CELLS && src !== anchor) return { kind: 'building', anchor: src };
   }
@@ -336,8 +333,8 @@ export function pruneBindsInMap(
   for (const anchor of workshops) {
     if (anyWorkshops.has(anchor)) continue;
     keepSlots.add(anchor + 1);
-    keepSlots.add(anchor + ZONE_SIDE);
-    keepSlots.add(anchor + ZONE_SIDE + 1);
+    keepSlots.add(anchor + CORE_SIDE);
+    keepSlots.add(anchor + CORE_SIDE + 1);
   }
   for (const [slot, id] of [...binds]) {
     if (LINK_SLOT_SET.has(slot) || keepSlots.has(slot)) continue;
@@ -367,8 +364,8 @@ export function diffBindChanges(
 /** Database update entries under `base` (`stores/<uid>/<hall>/b`) to set or clear a 2×2 workshop's legacy single input bind. */
 export function inputBindChanges(base: string, anchor: number, bind: InputBind | null): Record<string, unknown> {
   const sKey = `${base}/${bindKey(anchor + 1)}`;
-  const hiKey = `${base}/${bindKey(anchor + ZONE_SIDE)}`;
-  const loKey = `${base}/${bindKey(anchor + ZONE_SIDE + 1)}`;
+  const hiKey = `${base}/${bindKey(anchor + CORE_SIDE)}`;
+  const loKey = `${base}/${bindKey(anchor + CORE_SIDE + 1)}`;
   if (!bind) return { [sKey]: null, [hiKey]: null, [loKey]: null };
   if (bind.kind === 'store') {
     const id = bind.id >= 1 && bind.id <= MAX_STORES ? bind.id : null;
@@ -382,15 +379,15 @@ export function inputBindChanges(base: string, anchor: number, bind: InputBind |
 /** Applies a primary input bind mutation directly to an in-memory `binds` map (for tests and immediate local sync). */
 export function applyInputBind(binds: Map<number, number>, anchor: number, bind: InputBind | null): void {
   binds.delete(anchor + 1);
-  binds.delete(anchor + ZONE_SIDE);
-  binds.delete(anchor + ZONE_SIDE + 1);
+  binds.delete(anchor + CORE_SIDE);
+  binds.delete(anchor + CORE_SIDE + 1);
   if (!bind) return;
   if (bind.kind === 'store') {
     if (bind.id >= 1 && bind.id <= MAX_STORES) binds.set(anchor + 1, bind.id);
     return;
   }
-  binds.set(anchor + ZONE_SIDE, Math.floor(bind.anchor / MAX_STORES) + 1);
-  binds.set(anchor + ZONE_SIDE + 1, (bind.anchor % MAX_STORES) + 1);
+  binds.set(anchor + CORE_SIDE, Math.floor(bind.anchor / MAX_STORES) + 1);
+  binds.set(anchor + CORE_SIDE + 1, (bind.anchor % MAX_STORES) + 1);
 }
 
 const idChar = (id: number) => (id < 10 ? String(id) : String.fromCharCode(87 + id));
@@ -401,9 +398,9 @@ export function decodeStores(value: unknown): StoreData {
   if (!value || typeof value !== 'object') return NO_STORES;
   const v = value as { cells?: unknown; q?: unknown; b?: unknown; d?: unknown; f?: unknown; g?: unknown; e?: unknown; v?: unknown; x?: unknown };
   let cells: Uint8Array | null = null;
-  if (typeof v.cells === 'string' && v.cells.length === ZONE_CELLS) {
+  if (isCellsText(v.cells)) {
     cells = new Uint8Array(ZONE_CELLS);
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < v.cells.length; i++) {
       const c = v.cells.charCodeAt(i);
       if (c === 48) continue;
       const id = charId(c);
@@ -499,7 +496,8 @@ export function decodeStores(value: unknown): StoreData {
 
 export function encodeStoreCells(ids: Uint8Array): string {
   let out = '';
-  for (let i = 0; i < ZONE_CELLS; i++) out += ids[i] ? idChar(ids[i]) : '0';
+  const n = storedCells(ids);
+  for (let i = 0; i < n; i++) out += ids[i] ? idChar(ids[i]) : '0';
   return out;
 }
 

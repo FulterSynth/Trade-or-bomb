@@ -22,7 +22,7 @@ import { decodeFirst, encodeFirst, type First, FIRST_PLACE } from './priorities'
 import { type DeedTexts, deedTexts } from './deeds';
 import { decodeSpared, encodeSpared, type SparedCells, spareMore } from './spare';
 import { CITY_PLACE, dayAt, decodePlansOf, decodeTally, encodePlanOf, encodeTally, LIMITED, type Plan, type Tally, withBoss } from './plans';
-import { anyWay, chunkName, chunkOfName, decodeChunk, encodeChunk, type WayChunks, type WayEdit } from './ways';
+import { anyWay, CHUNK_CELLS, chunkId, chunkName, chunkOfName, decodeChunk, encodeChunk, inChunk, isWayRoad, WAY_PLAN, WAY_ROAD, wayCells, type WayChunks, type WayEdit } from './ways';
 import { decodeItems, encodeItems, type Items, STACK } from './items';
 import { decodeLive, LIVE_CHARS, LIVE_DELAY, LIVE_EVERY, LIVE_STALE, type LiveFrame } from './live';
 import { decodeLooks, encodeLooks, type Looks } from './looks';
@@ -50,9 +50,11 @@ import {
 } from './stores';
 import { ANNEXED, type Capture, FREED, readCapture, SATELLITE } from './capture';
 import { FOLK_BRIM, FOLK_HOUR, headsIn, paid, type Purse, THINGS_BRIM, THINGS_HOUR, weightOf } from './purse';
-import { type Hall, claimChunk, landMask, older } from './territory';
+import { CORE_CELLS } from './cells';
+import { type Hall, claimChunk, inLand, layLands, older, ownerOf } from './territory';
+import { asleepZones, awakeZones, decodeSeats, NO_SEATS, type Seats, standing, wholeZones } from './districts';
 import type { CellChange, Jobs } from './people';
-import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isField, isPasture, isWorkplace, kindChar, layoutOf, looseTies, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, WAREHOUSE, ZONE_CELLS, type ZoneGrid } from './zones';
+import { type Building, decodeZones, encodeZones, FEEDER_PLAN, isCellsText, isField, isPasture, isWorkplace, kindChar, layoutOf, looseTies, MAX_SLOTS, modernized, OLD_MAX_SLOTS, PASTURE, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, ZONE_CELLS, type ZoneGrid, zoneCell, zoneIndex } from './zones';
 
 /** The player is told the connection is gone after this long without one (milliseconds). */
 const LOST_AFTER = 4000;
@@ -80,6 +82,13 @@ export function decodeStaff(value: unknown): Map<number, number> {
     out.set(anchor, Math.min(MAX_SLOTS, count));
   }
   return out;
+}
+
+/** A stored string a character a cell, to change the one of cell `index`: longer once it is past the square a city is founded with (see cells.ts). */
+function cellChars(text: unknown, index: number): string[] {
+  const chars = isCellsText(text) ? text.split('') : new Array<string>(CORE_CELLS).fill('0');
+  if (index >= chars.length) while (chars.length < ZONE_CELLS) chars.push('0');
+  return chars;
 }
 
 /** A country as stored in the database under countries/<uid>. */
@@ -310,6 +319,10 @@ export class Game {
   barracksReady = false;
   /** Whether the server keeps mines and what they dig (the rules have features/mines, take zones up to EXTRA_CHARS' last, and coal and iron ore wherever things are kept): until then none can be planned. */
   minesReady = false;
+  /** Whether the server keeps offices of the border and the land they give (the rules have features/districts): until then none can be built. */
+  districtsReady = false;
+  /** When each city's offices began to give their land, by "home uid/hall key" (see districts.ts). */
+  private lands = new Map<string, Seats>();
   /** Whether the server keeps smithies and what they make (the rules have features/smithy, take zones up to EXTRA_CHARS' last, and iron and weapons wherever things are kept): until then none can be planned. */
   smithyReady = false;
   /** What happened to the player's country lately (see events.ts), the oldest first. */
@@ -501,7 +514,28 @@ export class Game {
 
   /** A hall's zones, if its owner has marked any. */
   zonesOf(hall: Hall): ZoneGrid | null {
+    const zones = this.zonesStored(hall);
+    // (A town in ruins shows all that is left of it.)
+    return zones && hall.fell === undefined ? awakeZones(zones, hall.land) : zones;
+  }
+
+  /** The same with what sleeps on land its offices of the border lost (see districts.ts). */
+  zonesStored(hall: Hall): ZoneGrid | null {
     return this.zones.get(`${hall.home}/${hall.key}`) ?? null;
+  }
+
+  /** Zones to store for a hall: with what sleeps on lost land as it is. */
+  private zonesText(hall: Hall, grid: ZoneGrid): string | null {
+    const whole = wholeZones(grid, this.zonesStored(hall), hall.land);
+    return whole.some((v) => v !== 0) ? encodeZones(whole) : null;
+  }
+
+  /** The numbers of its warehouse ground to store, those that sleep kept. */
+  private storeText(hall: Hall, ids: Uint8Array): string {
+    const cells = this.storesOf(hall)?.cells;
+    const stored = this.zonesStored(hall);
+    const asleep = cells && stored && asleepZones(stored, hall.land);
+    return encodeStoreCells(asleep ? ids.map((id, i) => id || (asleep[i] === WAREHOUSE ? (cells[i] ?? 0) : 0)) : ids);
   }
 
   /** What a hall's buildings and homes are (to be) built of: undefined where the server keeps none, null where nothing was picked. */
@@ -1536,9 +1570,11 @@ export class Game {
       // The buildings first: what the leaders had fitted out may stand in one marked while nobody watched, too.
       if (zoned) await this.saveZoneEdits(hall, after);
       await this.fitAfter(hall, after).catch((error) => console.error(error));
-      if (!zoned) return;
-      await this.tieBeds(hall, orders);
-      await this.placeAfter(hall, orders);
+      if (zoned) {
+        await this.tieBeds(hall, orders);
+        await this.placeAfter(hall, orders);
+      }
+      if (this.seatsOf(hall).size) await this.settleRoads(hall);
     })().catch((error) => console.error(error));
   }
 
@@ -1590,7 +1626,7 @@ export class Game {
   private async saveZoneEdits(hall: Hall, after: CaughtUp): Promise<void> {
     const edits = after.zoneEdits;
     if (!edits) {
-      await set(ref(db, `zones/${hall.home}/${hall.key}`), encodeZones(after.zones));
+      await set(ref(db, `zones/${hall.home}/${hall.key}`), this.zonesText(hall, after.zones));
       return;
     }
     if (edits.length) await this.editZones(hall, edits);
@@ -1599,8 +1635,12 @@ export class Game {
   /** Changes cells of a hall's zones, each only where it still is what it was (`whole`: all of them, or none); whether any did. */
   private async editZones(hall: Hall, edits: readonly { index: number; from: number; to: number }[], whole = false): Promise<boolean> {
     const done = await runTransaction(ref(db, `zones/${hall.home}/${hall.key}`), (text: unknown) => {
-      const chars = (typeof text === 'string' && text.length === ZONE_CELLS ? text : encodeZones(new Uint8Array(ZONE_CELLS))).split('');
+      const chars = cellChars(text, Math.max(...edits.map((e) => e.index)));
       let changed = false;
+      // What sleeps on lost land but stands on a cell of the city's own gives way to what is built there.
+      const stored = decodeZones(text);
+      const asleep = stored && asleepZones(stored, hall.land);
+      if (asleep) for (const b of layoutOf(asleep).buildings) if (edits.some(({ index, from }) => !from && b.cells.includes(index))) for (const i of b.cells) chars[i] = '0';
       if (whole && edits.some(({ index, from }) => chars[index] !== kindChar(from))) return undefined;
       for (const { index, from, to } of edits) {
         if (chars[index] !== kindChar(from)) continue;
@@ -1637,9 +1677,7 @@ export class Game {
     if (!user || !this.runs(hall) || !this.forestReady || index < 0 || index >= REACH_CELLS) return false;
     try {
       const result = await runTransaction(ref(db, `forest/${hall.home}/${hall.key}`), (text: unknown) => {
-        const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
-        // Past the border the string grows to take those cells too.
-        if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
+        const chars = cellChars(text, index);
         const felled = Math.max(others, Number(chars[index]) || 0);
         if (felled >= grown || felled >= 4) return undefined;
         chars[index] = String(felled + 1);
@@ -1661,9 +1699,7 @@ export class Game {
     if (!user || !this.runs(hall) || !this.stoneReady || index < 0 || index >= REACH_CELLS) return false;
     try {
       const result = await runTransaction(ref(db, `stone/${hall.home}/${hall.key}`), (text: unknown) => {
-        const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
-        // Past the border the string grows to take those cells too.
-        if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
+        const chars = cellChars(text, index);
         const mined = Math.max(others, Number(chars[index]) || 0);
         if (mined >= rocks || mined >= 9) return undefined;
         chars[index] = String(mined + 1);
@@ -1695,9 +1731,7 @@ export class Game {
     if (!user || !this.runs(hall) || !this.groveReady || index < 0 || index >= REACH_CELLS) return false;
     try {
       const result = await runTransaction(ref(db, `grove/${hall.home}/${hall.key}/s`), (text: unknown) => {
-        const chars = typeof text === 'string' && (text.length === ZONE_CELLS || text.length === REACH_CELLS) ? text.split('') : new Array<string>(ZONE_CELLS).fill('0');
-        // Past the border the string grows to take those cells too.
-        if (index >= chars.length) while (chars.length < REACH_CELLS) chars.push('0');
+        const chars = cellChars(text, index);
         const dug = Math.max(others, parseInt(chars[index], 36) || 0);
         if (dug >= THIRDS * trees || dug >= (this.saplingsReady ? MAX_CUT : OLD_MAX_CUT)) return undefined;
         chars[index] = (dug + 1).toString(36);
@@ -1719,6 +1753,9 @@ export class Game {
   private leftovers(hall: Hall, grid: ZoneGrid, storeIds: Uint8Array): Record<string, unknown> {
     const base = `stores/${hall.home}/${hall.key}`;
     const changes: Record<string, unknown> = {};
+    // (What sleeps on lost land keeps what is its.)
+    grid = wholeZones(grid, this.zonesStored(hall), hall.land);
+    if (grid.some((v, i) => v === WAREHOUSE && !storeIds[i])) storeIds = storeIdsOn(grid, this.storesOf(hall)?.cells ?? null).map((id, i) => storeIds[i] || id);
     // Working buildings tied to a warehouse or building no longer there are pruned cleanly (preserving multi-links).
     if (this.bindReady) {
       const binds = this.storesOf(hall)?.binds;
@@ -1828,7 +1865,7 @@ export class Game {
   async saveZones(hall: Hall, grid: ZoneGrid, storeIds?: Uint8Array, gone: number[] = []): Promise<void> {
     const user = this.user;
     if (!user || !this.holds(hall)) throw new Error('Not your town hall');
-    const zones = grid.some((v) => v !== 0) ? encodeZones(grid) : null;
+    const zones = this.zonesText(hall, grid);
     if (!storeIds || !this.storesReady) {
       await set(ref(db, `zones/${hall.home}/${hall.key}`), zones);
       return;
@@ -1836,7 +1873,7 @@ export class Game {
     const base = `stores/${hall.home}/${hall.key}`;
     const changes: Record<string, unknown> = {
       [`zones/${hall.home}/${hall.key}`]: zones,
-      [`${base}/cells`]: storeIds.some((v) => v !== 0) ? encodeStoreCells(storeIds) : null,
+      [`${base}/cells`]: storeIds.some((v) => v !== 0) || this.zonesOf(hall) !== this.zonesStored(hall) ? this.storeText(hall, storeIds) : null,
     };
     for (const id of gone) changes[`${base}/q/${storeKey(id)}`] = null;
     Object.assign(changes, this.leftovers(hall, grid, storeIds));
@@ -1958,7 +1995,7 @@ export class Game {
     if (o.store) {
       const ids = storeIdsOn(grid, this.storesOf(hall)?.cells ?? null);
       for (const { index } of o.edits) if (grid?.[index] === WAREHOUSE) ids[index] = o.store;
-      changes[`${base}/cells`] = encodeStoreCells(ids);
+      changes[`${base}/cells`] = this.storeText(hall, ids);
     }
     if (o.pen && this.herdsReady) changes[`herds/${hall.home}/${hall.key}/s/a${o.pen[0]}`] = encodePlan(o.pen[1]);
     // (What was surveyed meanwhile stays known.)
@@ -2094,7 +2131,7 @@ export class Game {
       await this.saveZones(hall, grid);
       return;
     }
-    const changes: Record<string, unknown> = { [`zones/${hall.home}/${hall.key}`]: grid.some((v) => v !== 0) ? encodeZones(grid) : null };
+    const changes: Record<string, unknown> = { [`zones/${hall.home}/${hall.key}`]: this.zonesText(hall, grid) };
     for (const [cell, farm] of ties) changes[`stores/${hall.home}/${hall.key}/f/a${cell}`] = farm === null ? null : farm + 1;
     await update(ref(db), changes);
   }
@@ -2120,7 +2157,7 @@ export class Game {
     const zones = this.zonesOf(hall);
     const grid = zones && modernized(zones, b);
     if (!grid) return false;
-    const changes: Record<string, unknown> = { [`zones/${hall.home}/${hall.key}`]: encodeZones(grid) };
+    const changes: Record<string, unknown> = { [`zones/${hall.home}/${hall.key}`]: this.zonesText(hall, grid) };
     // A mill's or a bakery's ties to where it fetches from were kept on its own cells next to its anchor: one of any size keeps them all in the corner slots.
     const prev = this.storesOf(hall)?.binds;
     const next = b.kind === 'mill' || b.kind === 'bakery' ? movedInputBinds(prev, b.anchor) : null;
@@ -2141,7 +2178,7 @@ export class Game {
     const user = this.user;
     if (!user || !this.holds(hall)) throw new Error('Not your town hall');
     const changes: Record<string, unknown> = {};
-    if (grid) changes[`zones/${hall.home}/${hall.key}`] = encodeZones(grid);
+    if (grid) changes[`zones/${hall.home}/${hall.key}`] = this.zonesText(hall, grid);
     if (this.doorsReady) changes[`stores/${hall.home}/${hall.key}/d/a${anchor}`] = pos ?? null;
     if (Object.keys(changes).length) await update(ref(db), changes);
   }
@@ -2161,7 +2198,7 @@ export class Game {
       // Room once kept in whole cells goes: it is in places now.
       [`${base}/q/${storeKey(store)}/${oldKindKey(kind)}`]: null,
     };
-    if (ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
+    if (ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = this.storeText(hall, ids);
     await update(ref(db), changes);
   }
 
@@ -2184,7 +2221,7 @@ export class Game {
     const next = new Map(prev ?? []);
     if (!setOutBindsInMap(next, anchor, stores)) throw new Error('Too many logistics links');
     const changes: Record<string, unknown> = diffBindChanges(`${base}/b`, prev, next);
-    if (stores.length && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
+    if (stores.length && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = this.storeText(hall, ids);
     if (!Object.keys(changes).length) return;
     await update(ref(db), changes);
   }
@@ -2208,7 +2245,7 @@ export class Game {
     const b = layoutOf(this.zonesOf(hall)).buildings.find((x) => x.anchor === anchor);
     if (!setInputBindsInMap(next, anchor, inputs, !b || ownsInputSlots(b))) throw new Error('Too many logistics links');
     const changes: Record<string, unknown> = diffBindChanges(`${base}/b`, prev, next);
-    if (inputs.some((x) => x.kind === 'store') && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = encodeStoreCells(ids);
+    if (inputs.some((x) => x.kind === 'store') && ids && !this.storesOf(hall)?.cells) changes[`${base}/cells`] = this.storeText(hall, ids);
     if (!Object.keys(changes).length) return;
     await update(ref(db), changes);
   }
@@ -2283,6 +2320,7 @@ export class Game {
       if (this.plansReady) parts.push('plans');
       if (this.tradeReady) parts.push('trade');
       if (this.looksReady) parts.push('looks');
+      if (this.districtsReady) parts.push('lands');
       for (const part of parts) changes[`${part}/${user.uid}/${key}`] = null;
       // The things go where they lay on the new country's ground, stored once it stands (a hall in ruins keeps its things as they are).
       if (this.heard.items) {
@@ -2330,6 +2368,7 @@ export class Game {
     if (this.plansReady) all.plans = null;
     if (this.tradeReady) all.trade = all.deals = null;
     if (this.staffReady) all.staff = null;
+    if (this.districtsReady) all.lands = null;
     if (this.itemsReady) all.items = null;
     if (this.clockReady) all.clock = null;
     if (this.cropsReady) all.crops = null;
@@ -2373,7 +2412,90 @@ export class Game {
       else if (c?.hold === SATELLITE) hall.lord = c.by;
       (typeof hall.fell === 'number' ? this.ruins : this.halls).set(hall.key, hall);
     }
-    for (const hall of this.halls.values()) hall.land = landMask(hall, this.halls.values());
+    this.layLands();
+  }
+
+  /** Works out whose land is whose (see territory.ts), with what the offices of the border at work give. */
+  private layLands(): void {
+    const halls = [...this.halls.values()];
+    const before = halls.map((hall) => hall.land);
+    for (const hall of halls) {
+      const seats = this.districtsReady ? this.lands.get(`${hall.home}/${hall.key}`) : undefined;
+      hall.seats = seats ? standing(seats, this.zonesStored(hall)) : NO_SEATS;
+    }
+    layLands(halls);
+    if (halls.some((hall, k) => hall.land !== before[k])) this.hallsVersion++;
+  }
+
+  /** When the offices of a hall began to give it their land (see districts.ts). */
+  seatsOf(hall: Hall): Seats {
+    return this.lands.get(`${hall.home}/${hall.key}`) ?? NO_SEATS;
+  }
+
+  /**
+   * Which offices of a hall somebody runs by now, as its people have it:
+   * stored, and its land laid at once, so that whoever goes on with the city
+   * has it. `at` is when what changed did (server milliseconds).
+   */
+  saveSeats(hall: Hall, active: ReadonlySet<number>, at: number): void {
+    if (!this.user || !this.runs(hall) || !this.districtsReady) return;
+    const old = this.seatsOf(hall);
+    const next = new Map([...old].filter(([anchor]) => active.has(anchor)));
+    const changes: Record<string, unknown> = {};
+    const base = `lands/${hall.home}/${hall.key}`;
+    for (const anchor of old.keys()) if (!next.has(anchor)) changes[`${base}/a${anchor}`] = null;
+    for (const anchor of active) {
+      if (old.has(anchor)) continue;
+      next.set(anchor, Math.floor(at));
+      changes[`${base}/a${anchor}`] = serverTimestamp();
+    }
+    if (!Object.keys(changes).length) return;
+    this.lands.set(`${hall.home}/${hall.key}`, next);
+    this.layLands();
+    this.emit();
+    update(ref(db), changes)
+      .then(() => this.settleRoads(hall))
+      .catch((error) => console.error(error));
+  }
+
+  /**
+   * Road past the border is kept apart from a city's zones (see ways.ts): once
+   * its land grows over some it becomes the city's own, and once the land is
+   * lost what road lay there (nobody else's land now) is road past the border
+   * again, so nobody is left without a way home.
+   */
+  async settleRoads(hall: Hall): Promise<void> {
+    if (!this.runs(hall) || !this.waysReady || !this.zonesReady) return;
+    const stored = this.zonesStored(hall);
+    const chunks = this.waysOf(hall);
+    const edits: { index: number; from: number; to: number }[] = [];
+    const ways = new Map<number, Uint8Array>();
+    const write = (col: number, row: number, value: number) => {
+      const id = chunkId(col, row);
+      if (id < 0) return;
+      let chunk = ways.get(id);
+      if (!chunk) ways.set(id, (chunk = chunks?.get(id)?.slice() ?? new Uint8Array(CHUNK_CELLS)));
+      chunk[inChunk(col, row)] = value;
+    };
+    for (const [col, row, value] of wayCells(chunks)) {
+      if (!inLand(hall, col, row)) continue;
+      const index = zoneIndex(hall, col, row);
+      if (!stored?.[index]) edits.push({ index, from: 0, to: isWayRoad(value) ? ROAD : ROAD_PLAN });
+      write(col, row, 0);
+    }
+    const layout = stored && layoutOf(stored);
+    for (let i = CORE_CELLS; stored && i < stored.length; i++) {
+      if ((stored[i] !== ROAD && stored[i] !== ROAD_PLAN) || layout!.at[i] >= 0) continue;
+      const { col, row } = zoneCell(hall, i);
+      if (ownerOf(this.halls.values(), col, row)) continue;
+      edits.push({ index: i, from: stored[i], to: 0 });
+      write(col, row, stored[i] === ROAD ? WAY_ROAD : WAY_PLAN);
+    }
+    if (!ways.size) return;
+    if (edits.length) await this.editZones(hall, edits);
+    const changes: Record<string, string | null> = {};
+    for (const [id, chunk] of ways) changes[chunkName(id)] = wayText(chunk);
+    await update(ref(db, `ways/${hall.home}/${hall.key}`), changes);
   }
 
   private setUser(user: User | null): void {
@@ -2455,6 +2577,8 @@ export class Game {
     this.herdsOut.clear();
     this.madeOut.clear();
     this.staff.clear();
+    this.lands.clear();
+    this.districtsReady = false;
     this.forestReady = false;
     this.staffReady = false;
     this.items.clear();
@@ -2540,6 +2664,7 @@ export class Game {
           this.zoneTexts = texts;
           this.zonesReady = true;
           this.heard.zones = true;
+          if (this.lands.size) this.layLands();
           this.emit();
           this.tieLoose();
         },
@@ -3242,6 +3367,42 @@ export class Game {
         },
       ),
       onValue(
+        // Nothing is kept there either: rules that let it be read keep offices of the border and a city's land past the disc it was founded with.
+        ref(db, 'features/districts'),
+        () => {
+          this.districtsReady = true;
+          this.layLands();
+          this.emit();
+        },
+        () => {
+          if (this.user === user) {
+            this.districtsReady = false;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
+        ref(db, 'lands'),
+        (snapshot) => {
+          this.lands.clear();
+          for (const [uid, halls] of Object.entries((snapshot.val() ?? {}) as Record<string, Record<string, unknown>>)) {
+            for (const [key, seats] of Object.entries(halls ?? {})) this.lands.set(`${uid}/${key}`, decodeSeats(seats));
+          }
+          // (Whoever can read it has the rules with the offices.)
+          this.districtsReady = true;
+          this.heard.lands = true;
+          this.layLands();
+          this.emit();
+        },
+        (error) => {
+          console.warn('Offices of the border are not available:', error);
+          if (this.user === user) {
+            this.heard.lands = true;
+            this.emit();
+          }
+        },
+      ),
+      onValue(
         ref(db, 'raids'),
         (snapshot) => {
           this.raids.clear();
@@ -3618,6 +3779,7 @@ const NO_TRADE: ReadonlyMap<number, readonly Offer[]> = new Map();
 const storeOfKey = (key: string) => parseInt(key, 36) || 0;
 
 const NOT_HEARD = {
+  lands: false,
   zones: false,
   forest: false,
   stone: false,

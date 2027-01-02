@@ -1709,7 +1709,7 @@ export function drawSawmills(ctx: CanvasRenderingContext2D, mills: SawmillSpot[]
 export interface WorkshopSpot {
   x: number;
   y: number;
-  kind: 'mill' | 'bakery' | 'port' | 'barracks' | 'mine' | 'smithy';
+  kind: 'mill' | 'bakery' | 'port' | 'barracks' | 'mine' | 'smithy' | 'district';
   w: number;
   h: number;
   /** A port: the side of the shore it is fastened to. */
@@ -1730,12 +1730,13 @@ export interface WorkshopSpot {
 }
 
 /** The old look (of no one material) of a mill, a bakery and barracks: being built, seen from far, the roof and its darker half, the walls, their shaded side, the floor and the door. */
-const SHOP_COLORS: Record<'mill' | 'bakery' | 'barracks' | 'mine' | 'smithy', { frame: string; rising: string; far: string; roof: string; dark: string; wall: string; side: string; floor: string; door: string }> = {
+const SHOP_COLORS: Record<'mill' | 'bakery' | 'barracks' | 'mine' | 'smithy' | 'district', { frame: string; rising: string; far: string; roof: string; dark: string; wall: string; side: string; floor: string; door: string }> = {
   mill: { frame: '#5f625f', rising: 'rgba(150, 150, 140, 0.6)', far: '#a9a69c', roof: '#8a8a82', dark: '#6f6f68', wall: '#8f8c83', side: '#6d6c66', floor: '#e9e1cf', door: '#4f3a2b' },
   bakery: { frame: '#7a3a26', rising: 'rgba(184, 92, 64, 0.55)', far: '#c0583a', roof: '#d0654a', dark: '#ae4b33', wall: '#a84a30', side: '#7a3a26', floor: '#efe2c8', door: '#5c3b22' },
   barracks: { frame: '#5e1c22', rising: 'rgba(140, 45, 50, 0.55)', far: '#8e2a30', roof: '#96303a', dark: '#76222b', wall: '#7f3a35', side: '#5a2523', floor: '#e6d8c2', door: '#43201a' },
   mine: { frame: '#4a4238', rising: 'rgba(95, 86, 74, 0.55)', far: '#6d6355', roof: '#786c5c', dark: '#5f5548', wall: '#6b5f50', side: '#463e34', floor: '#b7a68c', door: '#2f261d' },
   smithy: { frame: '#33393f', rising: 'rgba(80, 88, 98, 0.55)', far: '#4d5661', roof: '#566170', dark: '#434c58', wall: '#5c5a58', side: '#3c3a39', floor: '#cbbfae', door: '#2d2420' },
+  district: { frame: '#3f2f66', rising: 'rgba(118, 92, 170, 0.55)', far: '#7358ad', roof: '#8064bb', dark: '#674ea0', wall: '#d9cdb4', side: '#a89a80', floor: '#ece2cc', door: '#3f2f56' },
 };
 
 /** Cells across and down of a sawmill. */
@@ -1968,6 +1969,10 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
     ctx.lineJoin = 'miter';
     return;
   }
+  if (m.kind === 'district') {
+    drawPennant(ctx, lx, ly, 0.2 * u, u);
+    return;
+  }
   const crust = new Path2D();
   const cuts = new Path2D();
   loaf(crust, cuts, lx, ly, door % 2 ? 0 : 1, door % 2 ? 1 : 0, 1.2 * u);
@@ -1977,6 +1982,99 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   ctx.stroke(crust);
   ctx.strokeStyle = BREAD_LOOK.detail;
   ctx.stroke(cuts);
+}
+
+/** The land an office of the border gives, or would give: the cells of it new to the city, those the city would not get (others' land), and whether it gives them now. */
+export interface LandSquare {
+  cells: { col: number; row: number }[];
+  taken: { col: number; row: number }[];
+  on: boolean;
+}
+
+/** Straight lines along the outer edges of some cells, as long as they go (dashes run on along them). */
+function outline(cells: LandSquare['cells'], cell: number, near: (c: number) => number, Y: (r: number) => number): Path2D {
+  const inside = new Set(cells.map((c) => `${c.col},${c.row}`));
+  const line = new Path2D();
+  const lines = new Map<string, number[]>();
+  const edge = (key: string, at: number) => void (lines.get(key)?.push(at) ?? lines.set(key, [at]));
+  for (const { col, row } of cells) {
+    for (const side of [-1, 1]) {
+      if (!inside.has(`${col},${row + side}`)) edge(`h,${row},${side}`, col);
+      if (!inside.has(`${col + side},${row}`)) edge(`v,${col},${side}`, row);
+    }
+  }
+  for (const [key, at] of lines) {
+    const [way, where, side] = key.split(',');
+    const across = Number(where);
+    const past = side === '1' ? cell : 0;
+    at.sort((a, b) => a - b);
+    for (let k = 0; k < at.length; ) {
+      let n = k + 1;
+      while (n < at.length && at[n] === at[n - 1] + 1) n++;
+      const long = (n - k) * cell;
+      if (way === 'h') line.moveTo(near(at[k]), Y(across) + past), line.lineTo(near(at[k]) + long, Y(across) + past);
+      else line.moveTo(near(across) + past, Y(at[k])), line.lineTo(near(across) + past, Y(at[k]) + long);
+      k = n;
+    }
+  }
+  return line;
+}
+
+/**
+ * The land of an office of the border: its cells washed in gold with a line
+ * round them, solid while it gives them and dashed while it would; what it
+ * cannot have (another country's) hatched in red.
+ */
+export function drawLandSquare(ctx: CanvasRenderingContext2D, square: LandSquare, cell: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+  ctx.fillStyle = square.on ? 'rgba(242, 194, 48, 0.16)' : 'rgba(242, 194, 48, 0.34)';
+  ctx.beginPath();
+  for (const c of square.cells) ctx.rect(near(c.col), Y(c.row), cell, cell);
+  ctx.fill();
+  const line = outline(square.cells, cell, near, Y);
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 5 * scale;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+  ctx.stroke(line);
+  if (!square.on) ctx.setLineDash([8 * scale, 7 * scale]);
+  ctx.lineWidth = 2.5 * scale;
+  ctx.strokeStyle = '#6a4bb0';
+  ctx.stroke(line);
+  ctx.setLineDash([]);
+  if (square.taken.length) {
+    ctx.beginPath();
+    for (const c of square.taken) {
+      ctx.moveTo(near(c.col), Y(c.row) + cell);
+      ctx.lineTo(near(c.col) + cell, Y(c.row));
+    }
+    ctx.lineWidth = 1.6 * scale;
+    ctx.strokeStyle = 'rgba(223, 69, 73, 0.7)';
+    ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+}
+
+/** The forked flag of a border office, on its pole: `r` half its height. */
+export function drawPennant(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, u: number): void {
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x - 0.75 * r, y + 1.1 * r);
+  ctx.lineTo(x - 0.75 * r, y - r);
+  ctx.lineTo(x + 1.15 * r, y - r);
+  ctx.lineTo(x + 0.6 * r, y - 0.35 * r);
+  ctx.lineTo(x + 1.15 * r, y + 0.3 * r);
+  ctx.lineTo(x - 0.75 * r, y + 0.3 * r);
+  ctx.strokeStyle = '#2d2148';
+  ctx.lineWidth = Math.max(1.5, 0.09 * u);
+  ctx.stroke();
+  ctx.fillStyle = '#f2c230';
+  ctx.fill();
+  ctx.lineWidth = Math.max(1, 0.045 * u);
+  ctx.strokeStyle = '#fff6d8';
+  ctx.beginPath();
+  ctx.moveTo(x - 0.75 * r, y + 1.1 * r);
+  ctx.lineTo(x - 0.75 * r, y - r);
+  ctx.stroke();
+  ctx.lineJoin = 'miter';
 }
 
 /** A port's deck by its material: planks of the old look, of oak, fir or palm, or a quay of stone or sandstone blocks. */

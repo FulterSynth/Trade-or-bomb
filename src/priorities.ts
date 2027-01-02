@@ -84,7 +84,7 @@ export function buildTask(site: Pick<SitePlan, 'kind'>, inHome: boolean): number
 export function worksFirst(kind: WorkKind, first: First | undefined): boolean {
   if (first?.work === WORK_WOOD) return kind === 'sawmill';
   if (first?.work === WORK_STONE) return kind === 'mine';
-  return first?.work === WORK_FOOD && kind !== 'sawmill' && kind !== 'mine' && kind !== 'smithy';
+  return first?.work === WORK_FOOD && kind !== 'sawmill' && kind !== 'mine' && kind !== 'smithy' && kind !== 'district';
 }
 
 /** Whether what is marked to gather on a cell (see gather.ts) is of the workers' first task. */

@@ -1,11 +1,14 @@
-import { HALL_SIZE, TERRITORY_R2, TERRITORY_RADIUS } from './config';
+import { ALL_CELLS, CELL_DC, CELL_DR, cellIndex, CORE_CELLS, onLand, stepFrom, WAY_R } from './cells';
+import { HALL_SIZE } from './config';
 import { inLand, wrapDx } from './territory';
 
 // Zones, roads and buildings: a country marks cells of its territory for
 // homes (residential) or for shops and offices (commercial), plans roads and
 // farms, and marks fields by its farms. Each town hall keeps one grid of the
-// square around it, a byte per cell, stored in the database as a string of
-// one character per cell (zones/<uid>/<hall key>): '0'-'9', then 'a'-'z'.
+// cells around it (numbered as in cells.ts), a byte per cell, stored in the
+// database as a string of one character per cell (zones/<uid>/<hall key>):
+// '0'-'9', then 'a'-'z'; the cells past the land a city is founded with
+// are left out while there is nothing on them.
 // People tread planned road into road as they walk it; builders fell the
 // trees where something is to stand, put up homes on residential plots and
 // build planned farms and sawmills; a farm's workers till its fields and sow
@@ -90,13 +93,13 @@ export const SHORES = 4;
  * below WORK_PART_N (it is to the north), so its size reads off the grid
  * alone. Stored as capitals 'M'-'Z' and then the characters of EXTRA_CHARS.
  * Barracks, mines and smithies go the same way, their anchors after the kinds
- * of pasture (BARRACKS_ANCHOR, MINE_ANCHOR and SMITHY_ANCHOR on).
+ * of pasture (BARRACKS_ANCHOR, MINE_ANCHOR, SMITHY_ANCHOR and DISTRICT_ANCHOR on).
  */
 export const WORK_PART_W = 48;
 export const WORK_PART_N = 49;
 export const WORK_ANCHOR = 50;
 /** Kinds of working buildings of any size, in the order of their anchors. */
-export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill', 'barracks', 'mine', 'smithy'] as const;
+export const FREE_WORKS = ['mill', 'bakery', 'farm', 'port', 'sawmill', 'barracks', 'mine', 'smithy', 'district'] as const;
 export type FreeWork = (typeof FREE_WORKS)[number];
 /** Cells across and down a working building of any size takes at most (and 1 at least). */
 export const WORK_MAX = 3;
@@ -106,9 +109,9 @@ export const PORT_LONG = 4;
 export const DOORS = 4;
 /** The anchor's kind of a working building of any size. */
 export const workAnchor = (kind: FreeWork, built: boolean, door: number) =>
-  (kind === 'barracks' ? BARRACKS_ANCHOR : kind === 'mine' ? MINE_ANCHOR : kind === 'smithy' ? SMITHY_ANCHOR : WORK_ANCHOR + FREE_WORKS.indexOf(kind) * 8) + (built ? 4 : 0) + (((door % DOORS) + DOORS) % DOORS);
+  (kind === 'barracks' ? BARRACKS_ANCHOR : kind === 'mine' ? MINE_ANCHOR : kind === 'smithy' ? SMITHY_ANCHOR : kind === 'district' ? DISTRICT_ANCHOR : WORK_ANCHOR + FREE_WORKS.indexOf(kind) * 8) + (built ? 4 : 0) + (((door % DOORS) + DOORS) % DOORS);
 /** Whether a kind is the anchor of a working building (or barracks) of any size. */
-export const isWorkAnchor = (kind: number) => (kind >= WORK_ANCHOR && kind < PASTURE_PLAN) || (kind >= BARRACKS_ANCHOR && kind < SMITHY_ANCHOR + 8);
+export const isWorkAnchor = (kind: number) => (kind >= WORK_ANCHOR && kind < PASTURE_PLAN) || (kind >= BARRACKS_ANCHOR && kind < DISTRICT_ANCHOR + 8);
 /**
  * A farm's pasture outside its walls, a cell each (see pasture.ts): fenced
  * ground to be, fenced ground, and a feeder to be built and built on it.
@@ -125,12 +128,14 @@ export const BARRACKS_ANCHOR = 94;
 export const MINE_ANCHOR = 102;
 /** A smithy, by its anchor, likewise. */
 export const SMITHY_ANCHOR = 110;
+/** A district office (see districts.ts), by its anchor, likewise. */
+export const DISTRICT_ANCHOR = 118;
 /** Kinds stored as 'a'-'z'; those after them are capitals, 'A' on, and after 'Z' the characters of EXTRA_CHARS. */
 const LOWER_KINDS = 36;
 const CAPITAL_KINDS = 26;
-const EXTRA_CHARS = "_~+=!#$%&()*,.:;<>?@{}|^`'[]ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜ";
+const EXTRA_CHARS = "_~+=!#$%&()*,.:;<>?@{}|^`'[]ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞßàáâãä";
 /** How many kinds there are: the database takes '0'-'9', 'a'-'z', 'A'-'Z' and the characters of EXTRA_CHARS. */
-export const ZONE_KINDS = SMITHY_ANCHOR + 8;
+export const ZONE_KINDS = DISTRICT_ANCHOR + 8;
 /** How far from its farm (in cells beyond its walls' cells) a field may be. */
 export const FIELD_REACH = 3;
 /** Cells across and down of a sawmill, and of a mill or a bakery. */
@@ -145,11 +150,10 @@ export const MAX_SLOTS = 999;
 /** The most it kept before the database took MAX_SLOTS (see Game.crowdReady). */
 export const OLD_MAX_SLOTS = 9;
 
-/** Side of the square around a hall that holds its whole territory. */
-export const ZONE_SIDE = 2 * TERRITORY_RADIUS + 1;
-export const ZONE_CELLS = ZONE_SIDE * ZONE_SIDE;
+/** Every cell a city's land can take in, as far as its district offices can carry its border (see cells.ts). */
+export const ZONE_CELLS = ALL_CELLS;
 
-/** A hall's zones: ZONE_CELLS bytes, row by row from the north-west corner of its square. */
+/** A hall's zones: ZONE_CELLS bytes, by cell number (see cells.ts). */
 export type ZoneGrid = Uint8Array;
 
 const HALF = (HALL_SIZE - 1) / 2;
@@ -243,19 +247,16 @@ export const onQuay = (shore: number, x: number, y: number, w: number, h: number
   shore === 0 ? y === 0 : shore === 1 ? x === w - 1 : shore === 2 ? y === h - 1 : x === 0;
 const farmWide = (kind: number) => kind === FARM_PLAN_WIDE || kind === FARM_WIDE || kind === FARM_WIDE_WORKED;
 
-/** Index of a cell in a hall's grid, or -1 outside its square. */
+/** Index of a cell in a hall's grid, or -1 further than its people walk. */
 export function zoneIndex(hall: { col: number; row: number }, col: number, row: number): number {
-  const dc = wrapDx(col - hall.col);
-  const dr = row - hall.row;
-  if (Math.abs(dc) > TERRITORY_RADIUS || Math.abs(dr) > TERRITORY_RADIUS) return -1;
-  return (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS;
+  return cellIndex(wrapDx(col - hall.col), row - hall.row);
 }
 
 /** The cell (column wrapped to the hall's side of the date line) of an index in a hall's grid. */
 export function zoneCell(hall: { col: number; row: number }, index: number): { col: number; row: number } {
   return {
-    col: hall.col + (index % ZONE_SIDE) - TERRITORY_RADIUS,
-    row: hall.row + Math.floor(index / ZONE_SIDE) - TERRITORY_RADIUS,
+    col: hall.col + CELL_DC[index],
+    row: hall.row + CELL_DR[index],
   };
 }
 
@@ -277,9 +278,18 @@ export const kindChar = (kind: number) =>
 
 export function encodeZones(grid: ZoneGrid): string {
   let out = '';
-  for (let i = 0; i < grid.length; i++) out += kindChar(grid[i]);
+  const n = storedCells(grid);
+  for (let i = 0; i < n; i++) out += kindChar(grid[i]);
   return out;
 }
+
+/** How many cells of a grid are stored: the square a city is founded with alone, while there is nothing past it. */
+export function storedCells(grid: ArrayLike<number>): number {
+  for (let i = CORE_CELLS; i < ZONE_CELLS; i++) if (grid[i]) return ZONE_CELLS;
+  return CORE_CELLS;
+}
+/** Whether a stored string has a character for every cell, or for every one of the square a city is founded with. */
+export const isCellsText = (text: unknown): text is string => typeof text === 'string' && (text.length === CORE_CELLS || text.length === ZONE_CELLS);
 
 /**
  * A grid from its database string; null when the string is not one. A
@@ -287,9 +297,9 @@ export function encodeZones(grid: ZoneGrid): string {
  * known ones, or a capital) reads as empty.
  */
 export function decodeZones(text: unknown): ZoneGrid | null {
-  if (typeof text !== 'string' || text.length !== ZONE_CELLS) return null;
+  if (!isCellsText(text)) return null;
   const grid = new Uint8Array(ZONE_CELLS);
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     const extra = EXTRA_CHARS.indexOf(text[i]);
     const v =
@@ -326,8 +336,8 @@ export function roadCount(grid: ZoneGrid | null | undefined): number {
 export type Workshop = 'mill' | 'bakery' | 'port' | 'mine' | 'smithy';
 export const isWorkshop = (kind: string): kind is Workshop => kind === 'mill' || kind === 'bakery' || kind === 'port' || kind === 'mine' || kind === 'smithy';
 /** Buildings with slots for workers: farms, sawmills, mills, bakeries, ports, mines and smithies. */
-export type WorkKind = 'farm' | 'sawmill' | Workshop;
-export const isWorkplace = (kind: string): kind is WorkKind => kind === 'farm' || kind === 'sawmill' || isWorkshop(kind);
+export type WorkKind = 'farm' | 'sawmill' | 'district' | Workshop;
+export const isWorkplace = (kind: string): kind is WorkKind => kind === 'farm' || kind === 'sawmill' || kind === 'district' || isWorkshop(kind);
 /** Buildings put up where the player places them: those with workers, and barracks (their soldiers are no workers, see army.ts). */
 export type PlacedKind = WorkKind | 'barracks';
 export const isPlaced = (kind: string): kind is PlacedKind => kind === 'barracks' || isWorkplace(kind);
@@ -374,7 +384,16 @@ const EMPTY: Layout = { buildings: [], at: new Int16Array(ZONE_CELLS).fill(-1) }
 
 function checksum(grid: ZoneGrid): number {
   let h = 2166136261;
-  for (let i = 0; i < grid.length; i++) h = Math.imul(h ^ grid[i], 16777619);
+  // Four cells at a time: this is done over and over.
+  const words = grid.byteOffset & 3 ? 0 : grid.length >> 2;
+  if (words) {
+    const four = new Uint32Array(grid.buffer, grid.byteOffset, words);
+    for (let k = 0; k < words; k++) {
+      h = Math.imul(h ^ four[k], 16777619);
+      h ^= h >>> 15;
+    }
+  }
+  for (let i = words * 4; i < grid.length; i++) h = Math.imul(h ^ grid[i], 16777619);
   return h;
 }
 
@@ -391,13 +410,11 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
   const buildings: Building[] = [];
   const at = new Int16Array(ZONE_CELLS).fill(-1);
   const take = (b: Omit<Building, 'cells'>, part: number): boolean => {
-    const x = b.anchor % ZONE_SIDE;
-    const y = (b.anchor - x) / ZONE_SIDE;
-    if (x + b.w > ZONE_SIDE || y + b.h > ZONE_SIDE) return false;
     const cells: number[] = [];
     for (let r = 0; r < b.h; r++) {
       for (let c = 0; c < b.w; c++) {
-        const i = b.anchor + r * ZONE_SIDE + c;
+        const i = stepFrom(b.anchor, c, r);
+        if (i < 0) return false;
         if (i !== b.anchor && (grid[i] !== part || at[i] >= 0)) return false;
         cells.push(i);
       }
@@ -411,7 +428,8 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
     const cells: number[] = [];
     for (let r = 0; r < b.h; r++) {
       for (let c = 0; c < b.w; c++) {
-        const i = b.anchor + r * ZONE_SIDE + c;
+        const i = stepFrom(b.anchor, c, r);
+        if (i < 0) return false;
         if (i !== b.anchor && (grid[i] !== (r === 0 ? WORK_PART_W : WORK_PART_N) || at[i] >= 0)) return false;
         cells.push(i);
       }
@@ -422,8 +440,8 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
   };
   for (let i = 0; i < ZONE_CELLS; i++) {
     const kind = grid[i];
-    const x = i % ZONE_SIDE;
-    const base = { anchor: i, dc: x - TERRITORY_RADIUS, dr: (i - x) / ZONE_SIDE - TERRITORY_RADIUS, planned: false, worked: false };
+    if (!kind) continue;
+    const base = { anchor: i, dc: CELL_DC[i], dr: CELL_DR[i], planned: false, worked: false };
     if (isHomeAnchor(kind)) {
       const [w, h] = homeSize(kind);
       const wood = homeWood(kind);
@@ -438,16 +456,17 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
     } else if (kind >= MILL_PLAN && kind <= BAKERY) {
       take({ ...base, kind: kind <= MILL ? 'mill' : 'bakery', w: SHOP_SIZE, h: SHOP_SIZE, planned: kind === MILL_PLAN || kind === BAKERY_PLAN }, FARM_PART);
     } else if (isWorkAnchor(kind)) {
-      const k = kind >= SMITHY_ANCHOR ? FREE_WORKS.indexOf('smithy') * 8 + kind - SMITHY_ANCHOR : kind >= MINE_ANCHOR ? FREE_WORKS.indexOf('mine') * 8 + kind - MINE_ANCHOR : kind >= BARRACKS_ANCHOR ? FREE_WORKS.indexOf('barracks') * 8 + kind - BARRACKS_ANCHOR : kind - WORK_ANCHOR;
+      const k = kind >= DISTRICT_ANCHOR ? FREE_WORKS.indexOf('district') * 8 + kind - DISTRICT_ANCHOR : kind >= SMITHY_ANCHOR ? FREE_WORKS.indexOf('smithy') * 8 + kind - SMITHY_ANCHOR : kind >= MINE_ANCHOR ? FREE_WORKS.indexOf('mine') * 8 + kind - MINE_ANCHOR : kind >= BARRACKS_ANCHOR ? FREE_WORKS.indexOf('barracks') * 8 + kind - BARRACKS_ANCHOR : kind - WORK_ANCHOR;
       const what = FREE_WORKS[Math.floor(k / 8)];
       // Its size: its top row runs east while the cells say its anchor is to the west, its first column south while they say it is to the north.
       // A pier made of an old port (see modernized) may be PORT_LONG long one way, and then 2 across.
       const pier = what === 'port';
+      const isPart = (j: number, part: number) => j >= 0 && grid[j] === part && at[j] < 0;
       let w = 1;
-      while (w < (pier ? PORT_LONG : WORK_MAX) && x + w < ZONE_SIDE && grid[i + w] === WORK_PART_W && at[i + w] < 0) w++;
+      while (w < (pier ? PORT_LONG : WORK_MAX) && isPart(stepFrom(i, w, 0), WORK_PART_W)) w++;
       const most = pier ? (w > WORK_MAX ? 2 : w === WORK_MAX ? WORK_MAX : PORT_LONG) : WORK_MAX;
       let h = 1;
-      while (h < most && i + h * ZONE_SIDE < ZONE_CELLS && grid[i + h * ZONE_SIDE] === WORK_PART_N && at[i + h * ZONE_SIDE] < 0) h++;
+      while (h < most && isPart(stepFrom(i, 0, h), WORK_PART_N)) h++;
       // A pier's "door" is the side made fast to the shore: it keeps that as a port does.
       const b = { ...base, kind: what, planned: k % 8 < 4, free: true, ...(what === 'port' ? { shore: k % 4 } : { door: k % 4 }) };
       // A row below the first that is not all the building's own makes it shorter.
@@ -474,11 +493,11 @@ export function layoutOf(grid: ZoneGrid | null | undefined): Layout {
  * every player sees the same door.
  */
 export function homeDoor(grid: ZoneGrid, at: Int16Array, b: { anchor: number; w: number; h: number }): number {
-  const x = b.anchor % ZONE_SIDE;
-  const y = (b.anchor - x) / ZONE_SIDE;
+  const x = CELL_DC[b.anchor];
+  const y = CELL_DR[b.anchor];
   const worth = (cx: number, cy: number) => {
-    if (cx < 0 || cy < 0 || cx >= ZONE_SIDE || cy >= ZONE_SIDE) return 0;
-    const i = cy * ZONE_SIDE + cx;
+    const i = cellIndex(cx, cy);
+    if (i < 0) return 0;
     if (at[i] >= 0) return 0;
     const kind = grid[i];
     if (isRoad(kind)) return 4;
@@ -513,13 +532,17 @@ export function homeDoor(grid: ZoneGrid, at: Int16Array, b: { anchor: number; w:
 /** People a home has room for: one a cell. */
 export const homeRoom = (b: Building) => b.w * b.h;
 
-/** The cells a building of `w` × `h` cells with its north-west cell at `anchor` would take, or null where it would not fit in the square. */
+/** The cells a building of `w` × `h` cells with its north-west cell at `anchor` would take, or null where it would reach further than a city can. */
 export function footprint(anchor: number, w: number, h: number): number[] | null {
-  const x = anchor % ZONE_SIDE;
-  const y = (anchor - x) / ZONE_SIDE;
-  if (anchor < 0 || x + w > ZONE_SIDE || y + h > ZONE_SIDE) return null;
+  if (anchor < 0) return null;
   const cells: number[] = [];
-  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) cells.push(anchor + r * ZONE_SIDE + c);
+  for (let r = 0; r < h; r++) {
+    for (let c = 0; c < w; c++) {
+      const i = stepFrom(anchor, c, r);
+      if (i < 0) return null;
+      cells.push(i);
+    }
+  }
   return cells;
 }
 
@@ -532,8 +555,8 @@ export function withHome(grid: ZoneGrid, anchor: number, w: number, h: number, w
 
 /** How far a cell is from a building, in cells beyond the building's own cells (0 on it). */
 export function gapTo(b: Building, index: number): number {
-  const x = (index % ZONE_SIDE) - TERRITORY_RADIUS;
-  const y = Math.floor(index / ZONE_SIDE) - TERRITORY_RADIUS;
+  const x = CELL_DC[index];
+  const y = CELL_DR[index];
   return Math.max(0, b.dc - x, x - (b.dc + b.w - 1), b.dr - y, y - (b.dr + b.h - 1));
 }
 
@@ -595,18 +618,21 @@ export interface CellRect {
   row1: number;
 }
 
-/** The cells of a rectangle, relative to the hall and cut to its square: each as its index and cell. */
+/** The cells of a rectangle as far as the hall's people walk, its land or not: each as its index and cell. */
 export function rectCells(hall: { col: number; row: number }, rect: CellRect): { i: number; col: number; row: number }[] {
   // Corners relative to the hall, so a rectangle across the date line works too.
   const a = wrapDx(rect.col0 - hall.col);
   const b = wrapDx(rect.col1 - hall.col);
-  const dc0 = Math.max(-TERRITORY_RADIUS, Math.min(a, b));
-  const dc1 = Math.min(TERRITORY_RADIUS, Math.max(a, b));
-  const dr0 = Math.max(-TERRITORY_RADIUS, Math.min(rect.row0, rect.row1) - hall.row);
-  const dr1 = Math.min(TERRITORY_RADIUS, Math.max(rect.row0, rect.row1) - hall.row);
+  const dc0 = Math.max(-WAY_R, Math.min(a, b));
+  const dc1 = Math.min(WAY_R, Math.max(a, b));
+  const dr0 = Math.max(-WAY_R, Math.min(rect.row0, rect.row1) - hall.row);
+  const dr1 = Math.min(WAY_R, Math.max(rect.row0, rect.row1) - hall.row);
   const out: { i: number; col: number; row: number }[] = [];
   for (let dr = dr0; dr <= dr1; dr++) {
-    for (let dc = dc0; dc <= dc1; dc++) out.push({ i: (dr + TERRITORY_RADIUS) * ZONE_SIDE + dc + TERRITORY_RADIUS, col: hall.col + dc, row: hall.row + dr });
+    for (let dc = dc0; dc <= dc1; dc++) {
+      const i = cellIndex(dc, dr);
+      if (i >= 0) out.push({ i, col: hall.col + dc, row: hall.row + dr });
+    }
   }
   return out;
 }
@@ -874,13 +900,6 @@ const SHORE_STEP: [number, number][] = [
   [-1, 0],
 ];
 
-/** Whether a cell is on a hall's own ground: within its territory's circle. */
-const inDisc = (i: number) => {
-  const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
-  const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
-  return dc * dc + dr * dr <= TERRITORY_R2;
-};
-
 /** Whether a player marks a work zone for a working building of `kind`: a farm's is its fields, a sawmill's where its trees are, a pier's where its fish go. A mill and a bakery have none. */
 export const hasWorkZone = (kind: Building['kind']) => kind === 'farm' || kind === 'sawmill' || kind === 'port';
 
@@ -893,17 +912,17 @@ export const hasWorkZone = (kind: Building['kind']) => kind === 'farm' || kind =
 export function markedZone(b: Pick<Building, 'kind' | 'anchor'>, ties: FieldTies | null | undefined): number[] {
   const out: number[] = [];
   if (!ties?.size || b.kind === 'farm' || !hasWorkZone(b.kind)) return out;
-  for (const [cell, anchor] of ties) if (anchor === b.anchor && inDisc(cell)) out.push(cell);
+  for (const [cell, anchor] of ties) if (anchor === b.anchor) out.push(cell);
   return out.sort((x, y) => x - y);
 }
 
 /** Where a pier works with no zone marked: the cells of the territory round it, YARD deep. Nothing for the rest: a sawmill works only where its player says. */
-export function defaultZone(b: Building): number[] {
+export function defaultZone(b: Building, land?: Uint8Array | null): number[] {
   const out: number[] = [];
   if (b.kind !== 'port') return out;
   for (let i = 0; i < ZONE_CELLS; i++) {
     const gap = gapTo(b, i);
-    if (gap >= 1 && gap <= YARD && inDisc(i)) out.push(i);
+    if (gap >= 1 && gap <= YARD && onLand(land, i)) out.push(i);
   }
   return out;
 }
@@ -1087,10 +1106,10 @@ export function applySow(grid: ZoneGrid, hall: { col: number; row: number }, rec
  * zone, or the cells round a pier where none is marked; none of a mill or a
  * bakery.
  */
-export function workArea(grid: ZoneGrid | null | undefined, b: Building, ties?: FieldTies | null): number[] {
+export function workArea(grid: ZoneGrid | null | undefined, b: Building, ties?: FieldTies | null, land?: Uint8Array | null): number[] {
   if (b.kind !== 'farm') {
     const marked = markedZone(b, ties);
-    return marked.length ? marked : defaultZone(b);
+    return marked.length ? marked : defaultZone(b, land);
   }
   if (ties) return fieldsOf(grid, b.anchor, ties);
   const out: number[] = [];
@@ -1098,7 +1117,7 @@ export function workArea(grid: ZoneGrid | null | undefined, b: Building, ties?: 
   const me = layout ? layout.at[b.anchor] : -1;
   for (let i = 0; i < ZONE_CELLS; i++) {
     const gap = gapTo(b, i);
-    if (!inDisc(i) || gap < 1 || gap > FIELD_REACH) continue;
+    if (!onLand(land, i) || gap < 1 || gap > FIELD_REACH) continue;
     // A farm's fields go to the nearest farm: cells nearer another one are not this one's.
     if (layout && farmOf(layout, i) !== me) continue;
     out.push(i);

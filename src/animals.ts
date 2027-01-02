@@ -4,6 +4,7 @@ import { HEAL, HEAL_HOME, HEALTH, STARVE } from './folk';
 import { STORE_STACK } from './items';
 import { cellIndex } from './routes';
 import { hash, unit, wrapCol } from './trees';
+import { CORE_CELLS } from './cells';
 import { ZONE_CELLS } from './zones';
 
 // Animals: two kinds for each land, one kept for meat and one that helps
@@ -451,14 +452,18 @@ export function takeWild(h: Herds, herd: Herd, k: number, now: number): void {
 /**
  * A farm can have several pastures, each with animals of its own. The first
  * is known by the farm's north-west cell, as when there was but one; the
- * n-th after it by that cell and n times ZONE_CELLS.
+ * n-th after it by that cell and n times CORE_CELLS. Those of farms past the
+ * land a city is founded with (see cells.ts) come after all of these.
  */
 export const PASTURES_MOST = 8;
-export const penKey = (farm: number, n: number) => farm + n * ZONE_CELLS;
+const PEN_KEYS = PASTURES_MOST * CORE_CELLS;
+const FAR_PENS = 10_000;
+const FAR_CELLS = ZONE_CELLS - CORE_CELLS;
+export const penKey = (farm: number, n: number) => (farm < CORE_CELLS ? farm + n * CORE_CELLS : FAR_PENS + farm - CORE_CELLS + n * FAR_CELLS);
 /** The north-west cell of the farm a pasture is of, and which of its pastures it is. */
-export const farmOfPen = (key: number) => key % ZONE_CELLS;
-export const partOfPen = (key: number) => Math.floor(key / ZONE_CELLS);
-const PEN_KEYS = PASTURES_MOST * ZONE_CELLS;
+export const farmOfPen = (key: number) => (key < FAR_PENS ? key % CORE_CELLS : CORE_CELLS + ((key - FAR_PENS) % FAR_CELLS));
+export const partOfPen = (key: number) => (key < FAR_PENS ? Math.floor(key / CORE_CELLS) : Math.floor((key - FAR_PENS) / FAR_CELLS));
+const isPenKey = (key: number) => key >= 0 && (key < PEN_KEYS || (key >= FAR_PENS && key < FAR_PENS + PASTURES_MOST * FAR_CELLS));
 /** Which of its farm's pastures a cell is of, by cell; one that is not there is of the first. */
 export type PastureParts = ReadonlyMap<number, number>;
 
@@ -641,8 +646,11 @@ const spotAt = (code: number) => ({ x: Math.floor(code / SPOTS) / SPOT - FAR_SID
 /** A place as exactly as it is stored. */
 export const storedSpot = (v: number) => Math.round(v * SPOT) / SPOT;
 const wildCode = (o: { sy: number; k: number }) => (Math.floor(o.k / HEADS) * ROWS + o.sy) * HEADS + (o.k % HEADS);
+/** A wild one to be lured to a pen whose key is FAR_PENS or more: as LURE, with more room for the key. */
+const LURE_FAR = 6;
+const FAR_KEYS = 100_000;
 const orderRow = (o: AnimalOrder): [number, number, number] =>
-  o.kind === BUTCHER ? [ORDERED * o.kind + o.pen, spotCode(o.x, o.y), o.at] : [ORDERED * o.kind + o.sx, wildCode(o) * PENS + (o.kind === LURE ? o.pen : 0), o.at];
+  o.kind === LURE && o.pen >= PENS ? [ORDERED * LURE_FAR + o.sx, wildCode(o) * FAR_KEYS + o.pen, o.at] : o.kind === BUTCHER ? [ORDERED * o.kind + o.pen, spotCode(o.x, o.y), o.at] : [ORDERED * o.kind + o.sx, wildCode(o) * PENS + (o.kind === LURE ? o.pen : 0), o.at];
 /** Wounds are written as orders are, as of two kinds more (a wild one's, one of a pasture's), with the hit points it lacks to a tenth. */
 const WILD_WOUND = 4;
 const PEN_WOUND = 5;
@@ -654,7 +662,7 @@ const woundRow = (w: Wound): [number, number, number] => {
 function woundOf([a, b]: number[], at: number): Wound | null {
   const kind = Math.floor(a / ORDERED);
   const first = a % ORDERED;
-  if (kind === PEN_WOUND) return first < PEN_KEYS ? { pen: first, ...spotAt(Math.floor(b / WOUNDS)), hurt: (b % WOUNDS) / 10, at } : null;
+  if (kind === PEN_WOUND) return isPenKey(first) ? { pen: first, ...spotAt(Math.floor(b / WOUNDS)), hurt: (b % WOUNDS) / 10, at } : null;
   return kind === WILD_WOUND ? { ...wildAt(first, b), hurt: Math.min(HEALTH, (b % PENS) / 10), at } : null;
 }
 function wildAt(sx: number, b: number): { sx: number; sy: number; k: number } {
@@ -664,10 +672,11 @@ function wildAt(sx: number, b: number): { sx: number; sy: number; k: number } {
 function orderOf([a, b]: number[], at: number): AnimalOrder | null {
   const kind = Math.floor(a / ORDERED);
   const first = a % ORDERED;
-  if (kind === BUTCHER) return first < PEN_KEYS ? { kind, pen: first, ...spotAt(b), at } : null;
+  if (kind === BUTCHER) return isPenKey(first) ? { kind, pen: first, ...spotAt(b), at } : null;
+  if (kind === LURE_FAR) return isPenKey(b % FAR_KEYS) ? { kind: LURE, ...wildAt(first, Math.floor(b / FAR_KEYS) * PENS), at, pen: b % FAR_KEYS } : null;
   const wild = { ...wildAt(first, b), at };
   if (kind === HUNT) return { kind, ...wild };
-  return kind === LURE && b % PENS < PEN_KEYS ? { kind, ...wild, pen: b % PENS } : null;
+  return kind === LURE && isPenKey(b % PENS) ? { kind, ...wild, pen: b % PENS } : null;
 }
 /** The most characters the rules take. */
 export const HERDS_CHARS = 20_000;
@@ -703,7 +712,7 @@ export function decodeHerds(text: unknown): Herds | null {
   for (const row of pens ? pens.split(',') : []) {
     const v = ints(row);
     const [anchor, species, adults, feed, meat, breed, sheaves, ...young] = v;
-    if (v.length < 7 || v.some((n) => !Number.isFinite(n)) || anchor >= PEN_KEYS || species > LLAMA || adults > 999 || young.length > 999) return null;
+    if (v.length < 7 || v.some((n) => !Number.isFinite(n)) || !isPenKey(anchor) || species > LLAMA || adults > 999 || young.length > 999) return null;
     out.pens.set(anchor, { species, adults, feed: feed / 1000, meat, breed: Math.min(1, breed / 1000), sheaves: sheaves % SHEAVES, hurt: Math.min(HEALTH, Math.floor(sheaves / SHEAVES) / 100), young: young.map((y) => Math.min(1, y / 1000)) });
   }
   for (const row of caught ? caught.split(',') : []) {
@@ -731,23 +740,25 @@ export function decodePlans(raw: unknown): Map<number, PenPlan> {
   const out = new Map<number, PenPlan>();
   if (raw && typeof raw === 'object') {
     for (const [key, text] of Object.entries(raw as Record<string, unknown>)) {
-      const anchor = /^a\d{1,4}$/.test(key) ? +key.slice(1) : -1;
+      const anchor = /^a\d{1,5}$/.test(key) ? +key.slice(1) : -1;
       const plan = decodePlan(text);
-      if (plan && anchor >= 0 && anchor < PEN_KEYS) out.set(anchor, plan);
+      if (plan && isPenKey(anchor)) out.set(anchor, plan);
     }
   }
   return out;
 }
 
 /** Under which key among the plans it is kept which of its farm's pastures a cell is of, and how: "which-0" (nothing for the first). */
-export const partSlot = (cell: number) => PEN_KEYS + cell;
+export const partSlot = (cell: number) => (cell < CORE_CELLS ? PEN_KEYS + cell : FAR_PARTS + cell - CORE_CELLS);
+const FAR_PARTS = 30_000;
 export const encodePart = (n: number | null) => (n ? `${n}-0` : null);
 /** Which pasture each cell is of, as stored with the plans. */
 export function decodeParts(raw: unknown): Map<number, number> {
   const out = new Map<number, number>();
   if (raw && typeof raw === 'object') {
     for (const [key, text] of Object.entries(raw as Record<string, unknown>)) {
-      const cell = /^a\d{4}$/.test(key) ? +key.slice(1) - PEN_KEYS : -1;
+      const slot = /^a\d{4,5}$/.test(key) ? +key.slice(1) : -1;
+      const cell = slot < FAR_PENS ? (slot < PEN_KEYS + CORE_CELLS ? slot - PEN_KEYS : -1) : slot < FAR_PARTS ? -1 : slot - FAR_PARTS + CORE_CELLS;
       const n = typeof text === 'string' && /^[1-7]-0$/.test(text) ? +text[0] : 0;
       if (n && cell >= 0 && cell < ZONE_CELLS) out.set(cell, n);
     }

@@ -16,9 +16,9 @@ import type { WorkKind } from './zones';
 
 export type Calling = 'transport' | 'build' | 'army' | WorkKind;
 
-/** How many in a hundred are born for each: about as many as a city has work for. */
-export const BORN_FOR: Record<Calling, number> = { farm: 20, transport: 18, build: 12, sawmill: 11, bakery: 11, mill: 8, port: 7, mine: 5, army: 5, smithy: 3 };
-export const CALLINGS = Object.keys(BORN_FOR) as Calling[];
+/** How many in a hundred are born for each: about as many as a city has work for. (Nobody for an office of the border: it came later, and a share for it would change what others were born for.) */
+export const BORN_FOR: Record<Calling, number> = { farm: 20, transport: 18, build: 12, sawmill: 11, bakery: 11, mill: 8, port: 7, mine: 5, army: 5, smithy: 3, district: 0 };
+export const CALLINGS = (Object.keys(BORN_FOR) as Calling[]).filter((c) => BORN_FOR[c] > 0);
 
 /** What people of each country were born to do, by their number, as far as anybody asked. */
 const known = new Map<string, Map<number, Calling>>();

@@ -1,8 +1,8 @@
 import { frontOf, type Point } from './buildings';
-import { TERRITORY_R2 } from './config';
 import { accepts, FOODS, GRAIN, GROUND_STACK, type Items, itemSpot, KINDS, looseSpot, noItems, outputsOf, MEAT, POTATO, scatter, SEED, STACK, STORE_STACK, WHEAT, WOODS } from './items';
 import { cellAt, cellIndex, cellOfPoint, middle, underHall } from './routes';
 import { inputBindsOf, type InputBind, outBindsOf, ownsInputSlots, quotaCells, type Quotas } from './stores';
+import { CORE_CELLS } from './cells';
 import { type Building, gapTo, isWorkplace, isWorkshop, type Layout, markedZone, WAREHOUSE, YARD, ZONE_CELLS, type ZoneGrid } from './zones';
 
 // Things lying on the ground of a country, per cell (see items.ts), and the
@@ -52,6 +52,7 @@ export interface StoreUse {
 
 /** Every cell, in order. */
 const ALL_CELLS: readonly number[] = Array.from({ length: ZONE_CELLS }, (_, i) => i);
+const FOUNDED_CELLS = ALL_CELLS.slice(0, CORE_CELLS);
 /** A cell takes a thing of a kind other than those lying there only this many cells nearer than one it would not share. */
 export const SHARE_COST = 4;
 
@@ -63,6 +64,12 @@ export class Stock {
   private lying: Items = noItems();
   /** How many things lie on each cell. */
   private counts = new Uint8Array(ZONE_CELLS);
+  /** How many cells there are to look through: those of the square a city is founded with, until there is ground or a thing past it (see cells.ts). */
+  private span = CORE_CELLS;
+  /** How many cells there are to look through for things: those past the disc a city is founded with too, once it ever had land or things there. */
+  get reached(): number {
+    return this.span;
+  }
   /**
    * Where each thing lies, by cell * STACK + its place on the cell (the
    * first `count` of a cell are there): x, y in cells from the hall's
@@ -116,7 +123,8 @@ export class Stock {
     const before = this.lying;
     this.lying = items;
     this.use = null;
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    if (this.span === CORE_CELLS) for (let k = CORE_CELLS * STACK; k < items.length; k += STACK) if (items[k]) this.span = ZONE_CELLS;
+    for (let i = 0; i < this.span; i++) {
       let n = 0;
       while (n < STACK && items[i * STACK + n]) n++;
       for (let k = n; k < STACK; k++) items[i * STACK + k] = 0;
@@ -150,10 +158,11 @@ export class Stock {
    */
   lay(zones: ZoneGrid | null, flat: (i: number) => boolean, doors: Iterable<number>): void {
     this.kept.fill(0);
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = CORE_CELLS; i < ZONE_CELLS && this.span === CORE_CELLS; i++) if (flat(i)) this.span = ZONE_CELLS;
+    for (let i = 0; i < this.span; i++) {
       const zone = zones ? zones[i] : 0;
       const [dc, dr] = cellAt(i);
-      const ok = (zone === 0 || zone === WAREHOUSE) && dc * dc + dr * dr <= TERRITORY_R2 && !underHall(dc, dr) && flat(i);
+      const ok = (zone === 0 || zone === WAREHOUSE) && flat(i) && !underHall(dc, dr);
       const was = this.ground[i];
       this.ground[i] = !ok ? NO_GROUND : zone === WAREHOUSE ? STORE_GROUND : OPEN_GROUND;
       // Ground that became a warehouse's: what lies there is put in its piles; ground that stopped being one: each thing by itself.
@@ -180,7 +189,7 @@ export class Stock {
    * zones make of them.
    */
   laySites(sites: Iterable<{ cells: number[]; need: number[]; each?: number }>): void {
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < this.span; i++) {
       if (!this.want[i]) continue;
       this.want[i] = 0;
       this.ground[i] = this.bare[i];
@@ -622,7 +631,7 @@ export class Stock {
     if (!short.length && !over.size) return null;
     let best: { from: number; to: number; kind: number } | null = null;
     let bestD = Infinity;
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < this.span; i++) {
       if (!this.counts[i] || this.ground[i] !== STORE_GROUND || skip(i)) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - x, my - y);
@@ -652,7 +661,7 @@ export class Stock {
   /** Things of `kind` in a warehouse that nobody is on the way to take. */
   inStore(id: number, kind: number): number {
     let n = 0;
-    for (let i = 0; i < ZONE_CELLS; i++) if (this.counts[i] && this.ground[i] === STORE_GROUND && this.storeId[i] === id) n += this.free(i, kind);
+    for (let i = 0; i < this.span; i++) if (this.counts[i] && this.ground[i] === STORE_GROUND && this.storeId[i] === id) n += this.free(i, kind);
     return n;
   }
 
@@ -660,7 +669,7 @@ export class Stock {
   storeUse(id: number): StoreUse {
     if (!this.use) {
       const all = new Map<number, StoreUse>();
-      for (let i = 0; i < ZONE_CELLS; i++) {
+      for (let i = 0; i < this.span; i++) {
         if (this.ground[i] !== STORE_GROUND) continue;
         const w = this.storeId[i];
         let u = all.get(w);
@@ -735,7 +744,7 @@ export class Stock {
    */
   rebalance(trees: (i: number) => number): boolean {
     let moved = false;
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < this.span; i++) {
       if (this.counts[i] <= this.cap(i) || this.ground[i] === SITE_GROUND) continue;
       const [mx, my] = middle(i);
       const isStore = this.ground[i] === STORE_GROUND;
@@ -862,10 +871,12 @@ export class Stock {
       }
       this.lying[at + k] = kind;
       this.counts[i] = has + 1;
+      if (i >= CORE_CELLS) this.span = ZONE_CELLS;
       for (let j = k; j <= has; j++) this.placeNew(i, j, NaN, NaN);
     } else {
       this.lying[at + has] = kind;
       this.counts[i] = has + 1;
+      if (i >= CORE_CELLS) this.span = ZONE_CELLS;
       this.placeNew(i, has, x, y);
     }
     this.use = null;
@@ -1057,7 +1068,7 @@ export class Stock {
   freeNear(x: number, y: number, kind: number, skip: (i: number) => boolean = () => false, sale = false): number {
     let best = -1;
     let bestD = Infinity;
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < this.span; i++) {
       if (!this.counts[i] || this.ground[i] === SITE_GROUND || this.free(i, kind) <= 0 || skip(i) || (!sale && this.onSale(i, kind))) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - x, my - y);
@@ -1089,14 +1100,14 @@ export class Stock {
   /** Things of `kind` (or logs of any wood, for WOOD) lying anywhere but on building sites, or in a trade warehouse for those who buy, that nobody has come for. */
   freeCount(kind: number, skip: (i: number) => boolean = () => false): number {
     let n = 0;
-    for (let i = 0; i < ZONE_CELLS; i++) if (this.counts[i] && this.ground[i] !== SITE_GROUND && !skip(i) && !this.onSale(i, kind)) n += this.free(i, kind);
+    for (let i = 0; i < this.span; i++) if (this.counts[i] && this.ground[i] !== SITE_GROUND && !skip(i) && !this.onSale(i, kind)) n += this.free(i, kind);
     return n;
   }
 
   /** Things of each kind there are for the country's own use: anywhere but on building sites, or in a trade warehouse for those who buy. */
   own(): number[] {
     const out = new Array<number>(KINDS).fill(0);
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < this.span; i++) {
       const has = this.counts[i];
       if (!has || this.ground[i] === SITE_GROUND) continue;
       const sold = this.trades(i) ? this.trade.get(this.storeId[i]) : undefined;
@@ -1118,7 +1129,7 @@ export class Stock {
   /** What building sites still wait for: a kind of thing (or WOOD, ANY_STONE), and how many. */
   sitesShort(): [number, number][] {
     const out = new Map<number, number>();
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < this.span; i++) {
       const want = this.want[i];
       const n = want && this.ground[i] === SITE_GROUND ? this.wants[i] - this.amount(i, want) : 0;
       if (n > 0) out.set(want, (out.get(want) ?? 0) + n);
@@ -1150,7 +1161,7 @@ export class Stock {
    * nearer (so stacks fill up rather than spread), among the cells `accept`
    * lets through; -1 when there is none.
    */
-  nearest(x: number, y: number, kind: number, trees: (i: number) => number, accept: (i: number) => boolean, stacking = 0.8, cells: Iterable<number> = ALL_CELLS): number {
+  nearest(x: number, y: number, kind: number, trees: (i: number) => number, accept: (i: number) => boolean, stacking = 0.8, cells: Iterable<number> = this.span === CORE_CELLS ? FOUNDED_CELLS : ALL_CELLS): number {
     let best = -1;
     let bestScore = Infinity;
     for (const i of cells) {
@@ -1170,7 +1181,7 @@ export class Stock {
   dropNear(x: number, y: number, kind: number, trees: (i: number) => number, accept: (i: number) => boolean = () => true, need: StoreNeed = null): number {
     let best = -1;
     let bestScore = Infinity;
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < this.span; i++) {
       const g = this.ground[i];
       if (!g || g === SITE_GROUND || !accept(i) || !this.admits(i, need) || this.room(i, kind, trees(i)) <= 0) continue;
       const [mx, my] = middle(i);
@@ -1187,7 +1198,7 @@ export class Stock {
   private storeCells(): readonly number[] {
     if (!this.keeps) {
       this.keeps = [];
-      for (let i = 0; i < ZONE_CELLS; i++) if (this.ground[i] === STORE_GROUND) this.keeps.push(i);
+      for (let i = 0; i < this.span; i++) if (this.ground[i] === STORE_GROUND) this.keeps.push(i);
     }
     return this.keeps;
   }
@@ -1259,7 +1270,7 @@ export class Stock {
   looseNear(x: number, y: number, skip: (i: number) => boolean = () => false): number {
     let best = -1;
     let bestD = Infinity;
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < this.span; i++) {
       if (!this.counts[i] || this.ground[i] === STORE_GROUND || this.ground[i] === SITE_GROUND || this.free(i) <= 0 || skip(i)) continue;
       const [mx, my] = middle(i);
       const d = Math.hypot(mx - x, my - y);
@@ -1275,7 +1286,7 @@ export class Stock {
   toBring(trees: (i: number) => number): number {
     const stores: number[] = [];
     const lying = new Map<ReadonlySet<number> | null, number[]>();
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < this.span; i++) {
       if (this.ground[i] === STORE_GROUND) stores.push(i);
       else if (this.counts[i] && this.ground[i] !== SITE_GROUND) {
         const need = this.needOf(i);
@@ -1302,7 +1313,7 @@ export class Stock {
     const kept: number[] = [];
     const loose: number[] = [];
     const sites: number[] = [];
-    for (let i = 0; i < ZONE_CELLS; i++) {
+    for (let i = 0; i < this.span; i++) {
       const has = this.counts[i];
       if (!has) continue;
       const list = this.ground[i] === STORE_GROUND ? kept : this.ground[i] === SITE_GROUND ? sites : loose;

@@ -1,3 +1,4 @@
+import { CORE_SIDE } from '../src/cells';
 import { describe, expect, it } from 'vitest';
 import { drivesOff, type Guard, levy, mostSoldiers, musterOf, restNow, soldiersText } from '../src/army';
 import { KEEP_HIRED } from '../src/market';
@@ -11,7 +12,7 @@ import { cellIndex } from '../src/routes';
 import { storeIds } from '../src/stores';
 import { planSites, siteChanges } from '../src/sites';
 import { ARMY, COMMANDER, type JobCounts, setCrowd, UNEMPLOYED } from '../src/work';
-import { applyWork, decodeZones, encodeZones, layoutOf, ZONE_KINDS, ZONE_SIDE, isPasture, FEEDER, PASTURE_PLAN } from '../src/zones';
+import { applyWork, decodeZones, encodeZones, layoutOf, ZONE_KINDS, isPasture, FEEDER, PASTURE_PLAN } from '../src/zones';
 
 // Barracks, their soldiers, and what they do about thieves.
 
@@ -144,7 +145,7 @@ describe('a commander', () => {
     expect(jobs()).toEqual([UNEMPLOYED, UNEMPLOYED, ARMY, COMMANDER]);
     expect(town.commanderAt(anchor)).toEqual({ hired: 2 });
     expect(town.bossed[ARMY]).toBe(2);
-    town.sync(data({ ...over, alarms: ['a', 'b'].map((id, k) => ({ id, cell: 16 * ZONE_SIDE + 5 + 3 * k })) }), 0);
+    town.sync(data({ ...over, alarms: ['a', 'b'].map((id, k) => ({ id, cell: 16 * CORE_SIDE + 5 + 3 * k })) }), 0);
     now = run(town, now, 60);
     expect(['a', 'b'].map((id) => town.watchOf(id))).toEqual(['there', 'there']);
     expect(jobs()).toEqual([UNEMPLOYED, UNEMPLOYED, ARMY, COMMANDER]);
@@ -162,7 +163,7 @@ describe('a commander', () => {
 });
 
 describe('soldiers against thieves', () => {
-  const cell = 16 * ZONE_SIDE + 5;
+  const cell = 16 * CORE_SIDE + 5;
   const guarded = (soldiers: number, thieves: string[]) => {
     const { grid, anchor } = built();
     const town = new Town(hall, true, code);

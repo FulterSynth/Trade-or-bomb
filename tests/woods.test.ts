@@ -1,3 +1,4 @@
+import { CORE_CELLS } from '../src/cells';
 import { describe, expect, it } from 'vitest';
 import { bedsOf } from '../src/beds';
 import { REACH_CELLS } from '../src/gather';
@@ -86,18 +87,18 @@ describe('logs of three woods', () => {
     setThings(items, 5, STONE, 2);
     const text = encodeItems(items);
     expect(text.slice(0, 8)).toBe('1a9bA00t');
-    expect(text).toHaveLength(ZONE_CELLS + 2);
+    expect(text).toHaveLength(CORE_CELLS + 2);
     expect(decodeItems(text)).toEqual(items);
     // Without the later kinds the string is what older versions stored.
     const old = noItems();
     setThings(old, 3, SEED, 4);
-    expect(encodeItems(old)).toHaveLength(ZONE_CELLS);
+    expect(encodeItems(old)).toHaveLength(CORE_CELLS);
     expect(decodeItems(encodeItems(old))).toEqual(old);
     // Anything else is no string of things: a cell too many or too few, a count with no kind after it.
     expect(decodeItems(`${text}0`)).toBeNull();
     expect(decodeItems(text.slice(0, -1))).toBeNull();
-    expect(decodeItems(`${'0'.repeat(ZONE_CELLS - 1)}1`)).toBeNull();
-    expect(decodeItems(`1z${'0'.repeat(ZONE_CELLS - 1)}`)).toBeNull();
+    expect(decodeItems(`${'0'.repeat(CORE_CELLS - 1)}1`)).toBeNull();
+    expect(decodeItems(`1z${'0'.repeat(CORE_CELLS - 1)}`)).toBeNull();
     // A kind a newer version knows (the twentieth) reads as nothing, and so do the numbers that stand for any log, sapling or stone.
     const newer = decodeItems(`3l${text.slice(2)}`);
     expect(newer?.[0]).toBe(0);

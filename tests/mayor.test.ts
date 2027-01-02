@@ -12,7 +12,7 @@ import { CITY_PLACE, dayAt, decodePlansOf, LIMITED, noTally, sparedFrom } from '
 import { BOSS_NAMED, DeedBook, deedsOf, LOOSE } from '../src/deeds';
 import { FULL_CREW } from '../src/market';
 import { cellSpared, decodeSpared, encodeSpared, spareMore } from '../src/spare';
-import { cellIndex } from '../src/routes';
+import { cellAt, cellIndex } from '../src/routes';
 import { isStreet } from '../src/streets';
 import { NO_STORES, type StoreData } from '../src/stores';
 import { applyWork, FIELD_TILLED, type FreeWork, layoutOf, RESIDENTIAL, WAREHOUSE, workAnchor, ZONE_CELLS, type ZoneGrid } from '../src/zones';
@@ -205,6 +205,25 @@ describe('the steward of a city', () => {
     expect(bosses({ owns: (what) => what === BOSS_NAMED })).toEqual([]);
     expect(bosses({}, 3, () => ({ week: false, max: new Map(), boss: LIMITED }))).toEqual([]);
     expect(bosses({ can: { port: true, storeys: true, herds: true } })).toEqual([]);
+  });
+
+  it('takes more land with an office of the border, once no lot is left and there are people for it', () => {
+    // The corner of every lot by the streets is not to be built on: room is left only in the middles of the blocks.
+    const full = (i: number) => {
+      const [x, y] = cellAt(i);
+      return !isStreet(i) && (isStreet(at(x - 1, y)) || isStreet(at(x + 1, y))) && (isStreet(at(x, y - 1)) || isStreet(at(x, y + 1)));
+    };
+    const e = estate({ zones: town(...KITCHEN, SAW), ovens: OVENS, people: 40 });
+    const grown = (more: Partial<City> = {}, led = e) => cityOrders(led, leaders, city({ fed: 2, people: 40, room: 40, can: { port: false, storeys: true, herds: true, district: true }, outer: (i) => cellAt(i)[0] > 0, spared: full, ...more })).filter((o) => o.what === 'district');
+    const [office, ...others] = grown();
+    expect(others).toEqual([]);
+    // At the side where there is land to take.
+    expect(cellAt(office.edits[0].index)[0]).toBeGreaterThan(8);
+    // Not where the server keeps none, where there is none to take, with few people, or while lots are left.
+    expect(grown({ can: { port: true, storeys: true, herds: true } })).toEqual([]);
+    expect(grown({ outer: () => false })).toEqual([]);
+    expect(grown({ people: 10 })).toEqual([]);
+    expect(grown({ spared: () => false })).toEqual([]);
   });
 
   it('goes on after the player took something off the map, but leaves that place alone', () => {

@@ -1,6 +1,7 @@
 import { BAKERY, BARRACKS, BOSS_NAMED, BOUND, BOUND_IN, COMMANDER, HOME, LOOSE, LOOSE_IN, MARKET, MILL, SAWMILL, SAW_ZONE, STORE } from './deeds';
 import { isMeatAnimal, PAIR, type PenPlan } from './animals';
-import { HALL_SIZE, TERRITORY_R2 } from './config';
+import { CORE_SIDE, onLand } from './cells';
+import { HALL_SIZE } from './config';
 import { PLANTS, POTATO_YIELD, wheatOf } from './crops';
 import { THIRDS } from './grove';
 import { type GatherGrid, reachAt, REACH_CELLS, SAPLINGS_MARK, UNBUILD } from './gather';
@@ -11,7 +12,8 @@ import { bedsFor, type Estate, larderOf, millsShort, MEAT_LASTS, type Leaders, p
 import { needsOven, ovensIn, placeForOven } from './ovens';
 import { markedPasture } from './pasture';
 import { cellAt, cellIndex } from './routes';
-import { type CellChange, costOf, isDoomed } from './sites';
+import { type CellChange, costOf, districtPrice, isDoomed } from './sites';
+import { seatCells } from './territory';
 import { doorCells } from './stock';
 import { inputBindsOf, MAX_STORES, outBindsOf, ownsInputSlots, setInputBindsInMap, setOutBindsInMap } from './stores';
 import { MAX_STOREYS, storeysOf } from './storeys';
@@ -19,7 +21,7 @@ import { BLOCK_CELLS, blockOf, isLot, isStreet, LOT, lotOf, LOTS, lotsIn } from 
 import { offersOf, restall } from './stall';
 import type { Offer } from './trade';
 import { type Surveys, surveyed, WATER } from './underground';
-import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, ZONE_SIDE, workAnchor, ZONE_CELLS, type ZoneGrid, isWorkplace } from './zones';
+import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapTo, homeRoom, isField, isHome, isPasture, layoutOf, markedZone, PASTURE_PLAN, RESIDENTIAL, ROAD, ROAD_PLAN, WAREHOUSE, WORK_PART_N, WORK_PART_W, workAnchor, ZONE_CELLS, type ZoneGrid, isWorkplace } from './zones';
 
 // The town hall's steward runs the whole city as its player would: besides
 // giving out the work (market.ts) and ordering what goes into buildings
@@ -64,7 +66,7 @@ import { type Building, FIELD_SOWN, FIELD_TO_SOW, footprint, type FreeWork, gapT
 // its own ground. Worked out alike while it is watched (people.ts) and for
 // the time nobody was there (offline.ts).
 
-export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'mine' | 'smithy' | 'survey' | 'barracks' | 'commander' | 'boss' | 'market' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
+export type CityWork = 'farm' | 'mill' | 'bakery' | 'port' | 'sawmill' | 'mine' | 'smithy' | 'district' | 'survey' | 'barracks' | 'commander' | 'boss' | 'market' | 'home' | 'storey' | 'store' | 'zone' | 'gather' | 'road' | 'pasture' | 'bind' | 'move';
 
 /** One thing the steward has marked in the city: cells of its zones that change (all of them, or none), with what else goes with it. */
 export interface CityOrder {
@@ -136,12 +138,14 @@ export interface City {
   owns: (what: number, i: number) => boolean;
   looks: Looks | null | undefined;
   /** Whether the server keeps piers, storeys, animals, mines, smithies, barracks with their commanders, and trade. */
-  can: { port: boolean; storeys: boolean; herds: boolean; mines?: boolean; smithy?: boolean; army?: boolean; trade?: boolean; bosses?: boolean };
+  can: { port: boolean; storeys: boolean; herds: boolean; mines?: boolean; smithy?: boolean; district?: boolean; army?: boolean; trade?: boolean; bosses?: boolean };
   /** The warehouses kept for trade, by number, and what each offers. */
   trade: ReadonlyMap<number, readonly Offer[]> | null | undefined;
   /** The country's surveys, and what lies under a cell of its zones: they may ask only where a survey told of it. */
   surveys: Surveys | null | undefined;
   under: (i: number) => number;
+  /** Whether a cell past the border is flat ground nobody has: what an office of the border could add (see districts.ts). */
+  outer?: (i: number) => boolean;
   /** Wild animals within reach: their kind, and how many. */
   wilds: () => readonly (readonly [species: number, n: number])[];
   /** Whether the player took something off a cell of the hall's reach lately (see spare.ts): it is left alone. */
@@ -253,6 +257,10 @@ const MOST_SURVEYS = 4;
 const TRADE_FROM = 40;
 /** How many people a city has before it gets barracks. */
 const ARMY_FROM = 50;
+/** How many people a city has before it takes more land, how many cells an office of the border is to add at least, and how many of them a city puts up. */
+const GROW_FROM = 30;
+const GROWN_BY = 40;
+const MOST_OFFICES = 12;
 /** The middles of the squares surveyed: one on each side of the town hall, cells from it. */
 const SURVEY_AT = 7;
 /** How many cells nearer a place for a mine counts for each of its cells with coal, or with iron ore, under it. */
@@ -268,10 +276,8 @@ const WILD_MARKS = 8;
 
 const HALF = (HALL_SIZE - 1) / 2;
 const STEPS: readonly (readonly [number, number])[] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
-const inside = (i: number): boolean => {
-  if (i < 0) return false;
-  const [dc, dr] = cellAt(i);
-  return dc * dc + dr * dr <= TERRITORY_R2;
+const inside = (i: number, land: Uint8Array | null | undefined): boolean => {
+  return onLand(land, i);
 };
 
 /** What the steward has marked in the city now. */
@@ -307,7 +313,7 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
   /** Plans a working building where it fits best: whether there was a place. */
   const build = (kind: FreeWork & CityWork, planted = false, seam = 0): boolean => {
     if (works >= MOST_WORKS) return false;
-    const at = kind === 'port' ? ground.pier() : ground.spot(kind, planted, seam);
+    const at = kind === 'port' ? ground.pier() : kind === 'district' ? ground.edge() : ground.spot(kind, planted, seam);
     if (!at) return false;
     const cells = footprint(at.anchor, SIZE, SIZE)!;
     const look = material();
@@ -320,7 +326,9 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
       ...(look || c.looks?.[at.anchor] ? { look: [[at.anchor, look]] } : {}),
     });
     works++;
-    for (const [item, n] of costOf(kind, SIZE, SIZE, look)) {
+    const times = kind === 'district' ? districtPrice(all('district').length) : 1;
+    for (const [item, one] of costOf(kind, SIZE, SIZE, look)) {
+      const n = one * times;
       if (item === WOOD || isWood(item)) logs += n;
       else stones += n;
     }
@@ -478,6 +486,14 @@ export function cityOrders(e: Estate, l: Leaders, c: City): CityOrder[] {
     const digs = (kind: number) => all('mine').some((b) => b.cells.some((i) => c.under(i) === kind));
     const lacks = [COAL, IRON_ORE].find((kind) => !digs(kind));
     if (lacks) mine(lacks);
+  }
+
+  // More land, once no lot is left for a home: an office of the border (see districts.ts), one at a time, while there is what the next one takes (each is dearer).
+  const offices = all('district');
+  if (c.can.district && kitchen && !works && !c.hungry && c.fed >= FED && c.people >= GROW_FROM && offices.length < MOST_OFFICES && !ground.lot('home') && !ground.lot('home', true)) {
+    const price = districtPrice(offices.length);
+    const cost = costOf('district', SIZE, SIZE, material());
+    if (!offices.length || cost.every(([item, n]) => have(item) >= n * price)) build('district');
   }
 
   // Weapons, once a mine or barracks stand.
@@ -868,7 +884,7 @@ class Ground {
     /** Cells of buildings about to go: their neighbours need no way round them. */
     private readonly leaving: ReadonlySet<number> = new Set(),
   ) {
-    this.clear = Int8Array.from({ length: ZONE_CELLS }, (_, i) => (c.reach(i) && inside(i) && !c.spared(i) ? l.clear(i) : -1));
+    this.clear = Int8Array.from({ length: ZONE_CELLS }, (_, i) => (c.reach(i) && inside(i, this.e.land) && !c.spared(i) ? l.clear(i) : -1));
     for (const [middle, done] of c.surveys ?? []) {
       if (!done) continue;
       const [x, y] = cellAt(middle);
@@ -927,7 +943,7 @@ class Ground {
     for (const cells of stores.values()) use(cells, 'stores');
     for (let i = 0; i < ZONE_CELLS; i++) {
       const [dc, dr] = cellAt(i);
-      const off = grid[i] !== 0 || !inside(i) || Math.max(Math.abs(dc), Math.abs(dr)) <= HALF + SQUARE || e.ties?.has(i) || this.doors.has(i);
+      const off = grid[i] !== 0 || !inside(i, this.e.land) || Math.max(Math.abs(dc), Math.abs(dr)) <= HALF + SQUARE || e.ties?.has(i) || this.doors.has(i);
       this.open[i] = !off && this.clear[i] >= 0 ? 1 : 0;
     }
   }
@@ -951,7 +967,7 @@ class Ground {
 
   /** Whether a cell can be walked on, for a door to open onto it. */
   private step(i: number): boolean {
-    return inside(i) && (this.open[i] === 1 || this.grid[i] === ROAD || this.grid[i] === ROAD_PLAN || (this.grid[i] === 0 && this.clear[i] >= 0)) && this.at[i] < 0;
+    return inside(i, this.e.land) && (this.open[i] === 1 || this.grid[i] === ROAD || this.grid[i] === ROAD_PLAN || (this.grid[i] === 0 && this.clear[i] >= 0)) && this.at[i] < 0;
   }
 
   /** The best place for a square of SIZE cells, with the side its door is on: a lot of the plan, or else wherever there is room. */
@@ -1127,6 +1143,30 @@ class Ground {
     return best;
   }
 
+  /** The best place for an office of the border: where it adds the most land that is nobody's, on a lot of the plan if there is one left, or wherever it has a way in. */
+  edge(): { anchor: number; door: number } | null {
+    const { outer } = this.c;
+    if (!outer) return null;
+    const outside = Uint8Array.from({ length: ZONE_CELLS }, (_, i) => (!inside(i, this.e.land) && outer(i) ? 1 : 0));
+    for (const street of [true, false]) {
+      let best: { anchor: number; door: number } | null = null;
+      let most = GROWN_BY - 1;
+      for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
+        if (!this.open[anchor]) continue;
+        const cells = footprint(anchor, SIZE, SIZE);
+        if (!cells || cells.some((i) => !this.open[i] || (street ? this.odd[i] : this.near[i])) || (street && !isLot(cells))) continue;
+        const gain = seatCells(anchor).reduce((n, i) => n + outside[i], 0);
+        if (gain <= most) continue;
+        const door = this.doorFor(anchor, street);
+        if (door < 0) continue;
+        most = gain;
+        best = { anchor, door };
+      }
+      if (best) return best;
+    }
+    return null;
+  }
+
   /** The best place off the plan: near the town hall, off the trees, a way round it left open. */
   loose(kind: FreeWork | 'home' | 'store'): { anchor: number; door: number } | null {
     let best: { anchor: number; door: number } | null = null;
@@ -1179,7 +1219,7 @@ class Ground {
     let least = Infinity;
     for (let anchor = 0; anchor < ZONE_CELLS; anchor++) {
       const cells = footprint(anchor, SIZE, SIZE);
-      if (!cells || cells.some((i) => this.grid[i] !== 0 || !inside(i) || !this.c.water(i)) || this.far(anchor) >= least) continue;
+      if (!cells || cells.some((i) => this.grid[i] !== 0 || !inside(i, this.e.land) || !this.c.water(i)) || this.far(anchor) >= least) continue;
       const [dc, dr] = cellAt(anchor);
       const shore = [
         [[dc, dr - 1], [dc + 1, dr - 1]],
@@ -1202,7 +1242,7 @@ class Ground {
     for (let y = dr - gap; y <= er + gap; y++) {
       for (let x = dc - gap; x <= ec + gap; x++) {
         const i = cellIndex(x, y);
-        if (inside(i) && !(x >= dc && x <= ec && y >= dr && y <= er)) out.push(i);
+        if (inside(i, this.e.land) && !(x >= dc && x <= ec && y >= dr && y <= er)) out.push(i);
       }
     }
     return out;
@@ -1224,7 +1264,7 @@ class Ground {
 
   /** Open land anywhere in the city to plant trees on, off the streets: up to `n` cells, the nearest to a sawmill first, those round buildings last. */
   woodland(b: Building, n: number): number[] {
-    const cost = (i: number) => gapTo(b, i) + (this.near[i] ? ZONE_SIDE : 0);
+    const cost = (i: number) => gapTo(b, i) + (this.near[i] ? CORE_SIDE : 0);
     return [...this.open.keys()].filter((i) => this.open[i] && !isStreet(i) && !this.clear[i]).sort((x, y) => cost(x) - cost(y) || x - y).slice(0, n);
   }
 
@@ -1249,14 +1289,14 @@ class Ground {
 
   /** The cells to lay road on from `from` to the nearest road or the town hall's door, along the streets of the plan where it can (boulders in the way are broken up by those who lay it); null where there is none. */
   way(from: number | undefined): number[] | null {
-    if (from === undefined || from < 0 || !inside(from)) return null;
+    if (from === undefined || from < 0 || !inside(from, this.e.land)) return null;
     const { grid, c } = this;
     const cost = new Float64Array(ZONE_CELLS).fill(Infinity);
     const prev = new Int16Array(ZONE_CELLS).fill(-1);
     const todo = new Set([from]);
     cost[from] = 0;
     const rocky = (i: number) => this.clear[i] < 0 && isStreet(i) && c.reach(i) && c.rocks(i) > 0;
-    const passes = (i: number) => inside(i) && (grid[i] === ROAD || i === c.door || i === from || (grid[i] === 0 && !c.spared(i) && (this.clear[i] >= 0 || rocky(i)) && !this.e.ties?.has(i)));
+    const passes = (i: number) => inside(i, this.e.land) && (grid[i] === ROAD || i === c.door || i === from || (grid[i] === 0 && !c.spared(i) && (this.clear[i] >= 0 || rocky(i)) && !this.e.ties?.has(i)));
     if (!passes(from) || (grid[from] !== 0 && grid[from] !== ROAD)) return null;
     while (todo.size) {
       let at = -1;

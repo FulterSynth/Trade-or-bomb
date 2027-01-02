@@ -1,3 +1,4 @@
+import { CORE_CELLS } from '../src/cells';
 import { describe, expect, it } from 'vitest';
 import { CELL_DEG, TERRITORY_R2 } from '../src/config';
 import { cutKind, decodeCrops, encodeCrops, fertility, MAX_FERTILITY, MIN_FERTILITY, noCrops, PLANTS, unitsOf, wheatOf } from '../src/crops';
@@ -30,7 +31,7 @@ describe('wheat', () => {
     crops.growth[12] = 0.7;
     crops.plants[12] = 3;
     const text = encodeCrops(crops, zones);
-    expect(text).toHaveLength(2 * ZONE_CELLS);
+    expect(text).toHaveLength(2 * CORE_CELLS);
     expect(text.slice(20, 26)).toBe('57t900');
     const back = decodeCrops(text)!;
     expect(back.growth[10]).toBeCloseTo(4 / 9);
@@ -39,16 +40,16 @@ describe('wheat', () => {
     expect(back.plants[11]).toBe(9);
     expect(back.growth[12]).toBe(0);
     expect(back.plants[12]).toBe(0);
-    expect(decodeCrops('00'.repeat(ZONE_CELLS - 1) + 'A9')).toBeNull();
-    expect(decodeCrops('00'.repeat(ZONE_CELLS - 1) + '05')).toBeNull();
+    expect(decodeCrops('00'.repeat(CORE_CELLS - 1) + 'A9')).toBeNull();
+    expect(decodeCrops('00'.repeat(CORE_CELLS - 1) + '05')).toBeNull();
     expect(decodeCrops(5)).toBeNull();
     // The older form, a character a cell, reads as one plant a bed.
-    const old = decodeCrops('0'.repeat(10) + '5c' + '0'.repeat(ZONE_CELLS - 12))!;
+    const old = decodeCrops('0'.repeat(10) + '5c' + '0'.repeat(CORE_CELLS - 12))!;
     expect(old.growth[10]).toBeCloseTo(4 / 9);
     expect(old.plants[10]).toBe(1);
     expect(old.units[11]).toBe(3);
     expect(old.plants[11]).toBe(1);
-    expect(decodeCrops('0'.repeat(ZONE_CELLS - 1) + 'g')).toBeNull();
+    expect(decodeCrops('0'.repeat(CORE_CELLS - 1) + 'g')).toBeNull();
   });
 
   it('gives more on good land: grassland by water in a mild climate beats the cold north, tundra and desert', () => {

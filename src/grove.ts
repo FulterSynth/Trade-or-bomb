@@ -1,7 +1,7 @@
 import { REACH_CELLS } from './gather';
 import { SAPLINGS, WOODS } from './items';
 import { BROADLEAF, FIR, hash, PALM, SNOWY_FIR, type TreeKind } from './trees';
-import { ZONE_CELLS } from './zones';
+import { isCellsText, storedCells, ZONE_CELLS } from './zones';
 
 // Trees planted by the foresters of a sawmill (see Town.sawWork): a sapling of
 // oak, fir or palm is planted on open ground in the sawmill's reach, grows
@@ -45,7 +45,8 @@ export const stageOf = (growth: number) => (growth >= 1 ? GROWN : Math.max(0, Ma
 
 export function encodeGrove(g: Grove): string {
   let out = '';
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  const n = storedCells(g.wood);
+  for (let i = 0; i < n; i++) {
     const w = g.wood[i];
     out += w ? ((w - 1) * 10 + stageOf(g.growth[i]) + 1).toString(36) : '0';
   }
@@ -54,9 +55,9 @@ export function encodeGrove(g: Grove): string {
 
 /** What was planted from its stored form; null when it is not one. */
 export function decodeGrove(text: unknown): Grove | null {
-  if (typeof text !== 'string' || text.length !== ZONE_CELLS) return null;
+  if (!isCellsText(text)) return null;
   const g = noGrove();
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c === 48) continue;
     const v = c >= 49 && c <= 57 ? c - 48 : c >= 97 && c <= 117 ? c - 87 : -1;
@@ -80,7 +81,7 @@ export const OLD_MAX_CUT = 4;
 
 /** Saplings taken on each cell of a hall's reach, from the stored form (as long as the hall's square, or its whole reach); null when it is not one. */
 export function decodeDug(text: unknown): Uint8Array | null {
-  if (typeof text !== 'string' || (text.length !== ZONE_CELLS && text.length !== REACH_CELLS) || !/^[0-9a-c]+$/.test(text)) return null;
+  if (!isCellsText(text) || !/^[0-9a-c]+$/.test(text)) return null;
   const out = new Uint8Array(REACH_CELLS);
   for (let i = 0; i < text.length; i++) out[i] = parseInt(text[i], 36);
   return out;
@@ -88,8 +89,7 @@ export function decodeDug(text: unknown): Uint8Array | null {
 
 /** The stored form of saplings taken: the hall's square, and its cells past the border only when any was taken there. */
 export function encodeDug(dug: Uint8Array): string {
-  let n = ZONE_CELLS;
-  for (let i = ZONE_CELLS; i < REACH_CELLS; i++) if (dug[i]) n = REACH_CELLS;
+  const n = storedCells(dug);
   let out = '';
   for (let i = 0; i < n; i++) out += Math.min(MAX_CUT, dug[i] ?? 0).toString(36);
   return out;

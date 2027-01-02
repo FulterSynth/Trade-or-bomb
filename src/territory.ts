@@ -1,3 +1,4 @@
+import { ALL_CELLS, CELL_DC, CELL_DR, cellIndex, CORE_CELLS, CORE_LAND, CORE_SIDE, onLand, stepFrom, WALK_BEYOND } from './cells';
 import {
   CHUNK_COLS,
   CHUNK_ROWS,
@@ -5,8 +6,6 @@ import {
   GRID_COLS,
   HALL_SIZE,
   MIN_HALL_DIST2,
-  TERRITORY_R2,
-  TERRITORY_RADIUS,
 } from './config';
 
 /** A town hall as stored in the database under halls/<key>. */
@@ -29,8 +28,10 @@ export interface Hall {
   name?: string;
   /** The name of the city round it; halls founded before cities had names have none until their player gives one. */
   city?: string;
-  /** Its land, cell by cell of the square round it (see landMask): null when it is the whole disc. */
+  /** Its land by cell number (see layLands and cells.ts): null when it is the whole disc it was founded with. */
   land?: Uint8Array | null;
+  /** Its district offices at work that widen its land: when each (by its anchor) last began to. */
+  seats?: ReadonlyMap<number, number>;
 }
 
 /** What placement needs to know about the map. */
@@ -59,11 +60,6 @@ export function hallDist2(a: { col: number; row: number }, b: { col: number; row
   return dx * dx + dy * dy;
 }
 
-/** Whether a cell lies within a hall's territory, a disc around it that takes in water too. */
-export function inDisc(hall: { col: number; row: number }, col: number, row: number): boolean {
-  return hallDist2(hall, { col, row }) <= TERRITORY_R2;
-}
-
 /** What decides who keeps land two territories both reach: where the halls stand and when they were founded. */
 export interface Claim {
   key?: string;
@@ -84,24 +80,22 @@ export function older(a: Claim, b: Claim): boolean {
   return (a.key ?? `${a.col},${a.row}`) < (b.key ?? `${b.col},${b.row}`);
 }
 
-/** The hall whose land holds a cell, if any: the oldest whose territory reaches it. */
-export function ownerOf<T extends Claim>(halls: Iterable<T>, col: number, row: number): T | null {
+/** The hall whose land holds a cell, if any. Where halls do not know their land yet (see layLands), the oldest whose disc reaches it. */
+export function ownerOf<T extends Claim & { land?: Uint8Array | null }>(halls: Iterable<T>, col: number, row: number): T | null {
   let best: T | null = null;
-  for (const hall of halls) if (inDisc(hall, col, row) && (!best || older(hall, best))) best = hall;
+  for (const hall of halls) if (inLand(hall, col, row) && (!best || older(hall, best))) best = hall;
   return best;
 }
 
-const R = TERRITORY_RADIUS;
-const SIDE = 2 * R + 1;
 /** Halls this close (each way, in cells) may reach the same cells. */
-const MEET = 2 * R + 1;
+const MEET = CORE_SIDE;
 const masks = new Map<string, Uint8Array | null>();
 
 /**
- * A hall's land, by cell of the square round it (row by row from the
- * north-west corner, as zones are kept): 1 on the cells of its disc that no
- * older neighbour's territory reaches. Null when it has its whole disc.
- * The same array comes back while the neighbours that matter stay the same.
+ * The land a hall was founded with, by cell number (see cells.ts): 1 on the
+ * cells of its disc that no older neighbour's disc reaches. Null when it has
+ * its whole disc. The same array comes back while the neighbours that matter
+ * stay the same.
  */
 export function landMask(hall: Claim, others: Iterable<Claim>): Uint8Array | null {
   const over: Claim[] = [];
@@ -115,29 +109,132 @@ export function landMask(hall: Claim, others: Iterable<Claim>): Uint8Array | nul
   const id = `${hall.key ?? ''}@${hall.col},${hall.row}|${over.map((o) => `${o.col},${o.row}`).sort().join(';')}`;
   const known = masks.get(id);
   if (known !== undefined) return known;
-  const out = new Uint8Array(SIDE * SIDE);
-  let lost = false;
-  for (let dr = -R; dr <= R; dr++) {
-    for (let dc = -R; dc <= R; dc++) {
-      if (dc * dc + dr * dr > TERRITORY_R2) continue;
-      const col = hall.col + dc;
-      const row = hall.row + dr;
-      if (over.some((o) => inDisc(o, col, row))) lost = true;
-      else out[(dr + R) * SIDE + dc + R] = 1;
-    }
-  }
-  const mask = lost ? out : null;
+  const mask = trimmed((col, row) => over.some((o) => onLand(null, cellIndex(wrapDx(col - o.col), row - o.row))), hall);
   if (masks.size > 500) masks.clear();
   masks.set(id, mask);
   return mask;
 }
 
-/** Whether a cell is a hall's land: within its territory and not an older neighbour's. */
+/** A hall's disc without the cells `taken`; null when none is. */
+function trimmed(taken: (col: number, row: number) => boolean, hall: { col: number; row: number }): Uint8Array | null {
+  const out = new Uint8Array(ALL_CELLS);
+  let lost = false;
+  for (let i = 0; i < CORE_CELLS; i++) {
+    if (!CORE_LAND[i]) continue;
+    if (taken(hall.col + CELL_DC[i], hall.row + CELL_DR[i])) lost = true;
+    else out[i] = 1;
+  }
+  return lost ? out : null;
+}
+
+/** The land a town hall founded now in a place would have: what of its disc is nobody's. */
+export function freeLand(place: { col: number; row: number }, halls: Iterable<Hall>): Uint8Array | null {
+  const near = [...halls].filter((h) => Math.abs(wrapDx(h.col - place.col)) <= MEET + WALK_BEYOND && Math.abs(h.row - place.row) <= MEET + WALK_BEYOND);
+  return near.length ? trimmed((col, row) => near.some((h) => inLand(h, col, row)), place) : null;
+}
+
+/** How far a district office's land goes past its walls, in cells: round, as a town hall's. */
+export const SEAT_REACH = 8;
+/** Side of a district office, in cells. */
+export const SEAT_SIDE = 2;
+
+/** The cells (by number, see cells.ts) of the disc a district office at `anchor` gives its city, as far as a city may go. */
+export function seatCells(anchor: number): number[] {
+  const out: number[] = [];
+  // Twice the distances, from the middle of the office, which lies where its four cells meet.
+  const r2 = (SEAT_SIDE + 2 * SEAT_REACH) ** 2;
+  for (let y = -SEAT_REACH; y < SEAT_SIDE + SEAT_REACH; y++) {
+    for (let x = -SEAT_REACH; x < SEAT_SIDE + SEAT_REACH; x++) {
+      if ((2 * x + 1 - SEAT_SIDE) ** 2 + (2 * y + 1 - SEAT_SIDE) ** 2 > r2) continue;
+      const i = stepFrom(anchor, x, y);
+      if (i >= 0) out.push(i);
+    }
+  }
+  return out;
+}
+/** The cells a district office at `anchor` stands on. */
+export const seatFloor = (anchor: number): number[] => [stepFrom(anchor, 0, 0), stepFrom(anchor, 1, 0), stepFrom(anchor, 0, 1), stepFrom(anchor, 1, 1)];
+
+/**
+ * Lays down whose land is whose. Without district offices that is landMask;
+ * where there are some, the land goes to whoever claimed it first: a hall its
+ * disc when it was founded, an office (see `seats`) its disc when it last
+ * began to work, if it then stands on its own city's land. One standing on
+ * land another office gives waits for that one. What is once claimed is not
+ * taken from anyone, so an older country never loses anything.
+ */
+export function layLands(halls: readonly Hall[]): void {
+  const seated = halls.filter((h) => h.seats?.size);
+  const done = new Set<Hall>();
+  for (const first of seated) {
+    if (done.has(first)) continue;
+    // All the cities whose claims may meet, one through another.
+    const group = [first];
+    done.add(first);
+    for (const h of group) {
+      for (const o of halls) {
+        if (done.has(o)) continue;
+        const reach = MEET + (h.seats?.size ? WALK_BEYOND : 0) + (o.seats?.size ? WALK_BEYOND : 0);
+        if (Math.abs(wrapDx(o.col - h.col)) > reach || Math.abs(o.row - h.row) > reach) continue;
+        done.add(o);
+        group.push(o);
+      }
+    }
+    layGroup(group);
+  }
+  for (const hall of halls) if (!done.has(hall)) hall.land = landMask(hall, halls);
+}
+
+const groups = new Map<string, (Uint8Array | null)[]>();
+
+function layGroup(group: Hall[]): void {
+  group.sort((a, b) => (older(a, b) ? -1 : 1));
+  const id = group.map((h) => `${h.key}@${h.col},${h.row},${h.at ?? 0}:${[...(h.seats ?? [])].map(([a, at]) => `${a}=${at}`).sort().join(',')}`).join('|');
+  const known = groups.get(id);
+  const lands = known ?? claimed(group);
+  if (!known) {
+    if (groups.size > 200) groups.clear();
+    groups.set(id, lands);
+  }
+  group.forEach((hall, k) => (hall.land = lands[k]));
+}
+
+/** The land of each of a group of halls, oldest first (see layLands). */
+function claimed(group: readonly Hall[]): (Uint8Array | null)[] {
+  const col0 = group[0].col;
+  const taken = new Map<number, number>();
+  const at = (k: number, i: number) => (group[k].row + CELL_DR[i]) * GRID_COLS + wrapDx(group[k].col - col0) + CELL_DC[i];
+  const lands = group.map(() => new Uint8Array(ALL_CELLS));
+  const claim = (k: number, cells: Iterable<number>) => {
+    for (const i of cells) {
+      const place = at(k, i);
+      const own = taken.get(place) ?? k;
+      if (own !== k) continue;
+      taken.set(place, k);
+      lands[k][i] = 1;
+    }
+  };
+  const core: number[] = [];
+  for (let i = 0; i < CORE_CELLS; i++) if (CORE_LAND[i]) core.push(i);
+  const seats = group.flatMap((h, k) => [...(h.seats ?? [])].map(([anchor, since]) => ({ k, anchor, since })));
+  seats.sort((a, b) => a.since - b.since || a.k - b.k || a.anchor - b.anchor);
+  let next = 0;
+  for (;;) {
+    // The first office in line that stands on its city's land, unless a hall was founded before it began to work.
+    const s = seats.findIndex((seat) => seatFloor(seat.anchor).every((i) => i >= 0 && lands[seat.k][i]));
+    const seat = seats[s];
+    if (next < group.length && (!seat || (group[next].at ?? 0) <= seat.since)) claim(next++, core);
+    else if (seat) {
+      claim(seat.k, seatCells(seat.anchor));
+      seats.splice(s, 1);
+    } else break;
+  }
+  return lands.map((land) => (land.every((v, i) => v === CORE_LAND[i]) ? null : land));
+}
+
+/** Whether a cell is a hall's land: within its territory and not another country's. */
 export function inLand(hall: { col: number; row: number; land?: Uint8Array | null }, col: number, row: number): boolean {
-  const dc = wrapDx(col - hall.col);
-  const dr = row - hall.row;
-  if (dc * dc + dr * dr > TERRITORY_R2) return false;
-  return !hall.land || hall.land[(dr + R) * SIDE + dc + R] === 1;
+  return onLand(hall.land, cellIndex(wrapDx(col - hall.col), row - hall.row));
 }
 
 /** The hall standing on a cell, if any. */
@@ -171,7 +268,7 @@ export function placementProblem(col: number, row: number, halls: Iterable<Hall>
   for (const hall of halls) {
     if (hall.cx === cx && hall.cy === cy) return 'Тут уже є країна: на цій ділянці мапи місце зайняте.';
     // The new country may stand right up against a neighbour, but its town hall must stand on free land.
-    if (hallDist2(hall, { col, row }) < MIN_HALL_DIST2) return 'Тут уже чужа територія: ратуша має стояти на вільній землі.';
+    if (hallDist2(hall, { col, row }) < MIN_HALL_DIST2 || [-half, 0, half].some((x) => [-half, 0, half].some((y) => inLand(hall, col + x, row + y)))) return 'Тут уже чужа територія: ратуша має стояти на вільній землі.';
   }
   return null;
 }

@@ -1,6 +1,6 @@
 import type { Point } from './buildings';
-import { TERRITORY_RADIUS } from './config';
-import { ZONE_CELLS, ZONE_SIDE } from './zones';
+import { CELL_DC, CELL_DR, CORE_CELLS } from './cells';
+import { ZONE_CELLS } from './zones';
 
 // Things people make and carry: logs of three woods (oak, fir and palm, as
 // the trees they were felled from), saplings of those trees (to plant, see
@@ -378,10 +378,12 @@ export const ITEMS_CHARS = (3 * RUN - 1) * ZONE_CELLS;
 
 /** Things per cell from their database string; null when it is not one. A kind this version does not know yet reads as nothing. */
 export function decodeItems(text: unknown): Items | null {
-  if (typeof text !== 'string' || text.length < ZONE_CELLS || text.length > CELL_CHARS * ZONE_CELLS) return null;
+  if (typeof text !== 'string' || text.length < CORE_CELLS || text.length > CELL_CHARS * ZONE_CELLS) return null;
   const out = noItems();
   let at = 0;
   for (let i = 0; i < ZONE_CELLS; i++) {
+    // Nothing stored past the square a city is founded with: nothing lies there.
+    if (i === CORE_CELLS && at === text.length) return out;
     if (at >= text.length) return null;
     if (text.charCodeAt(at) === 48) {
       at++;
@@ -426,7 +428,9 @@ export function itemChar(kind: number, count: number): string {
 /** The stored form of the things on every cell: a run for each kind in the order they lie (a cell of one kind as it always was). */
 export function encodeItems(items: Items): string {
   let out = '';
-  for (let i = 0; i < ZONE_CELLS; i++) {
+  let n = CORE_CELLS;
+  for (let i = CORE_CELLS; i < ZONE_CELLS; i++) if (items[i * STACK]) n = ZONE_CELLS;
+  for (let i = 0; i < n; i++) {
     let k = 0;
     let cell = '';
     while (k < STACK && items[i * STACK + k]) {
@@ -455,8 +459,8 @@ const PILE_Y = [0.215, 0.505, 0.795];
  * side by side below, one on top) is the picture's to say (see drawItems).
  */
 export function itemSpot(i: number, k: number): Point {
-  const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
-  const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+  const dc = CELL_DC[i];
+  const dr = CELL_DR[i];
   const pile = Math.floor(k / PILE) % PILES;
   return [dc + PILE_X[pile % 3], dr + PILE_Y[Math.floor(pile / 3)]];
 }
@@ -477,8 +481,8 @@ export function scatter(i: number, k: number, salt: number): number {
  * and of the cells around.
  */
 export function looseSpot(i: number, k: number): [number, number, number] {
-  const dc = (i % ZONE_SIDE) - TERRITORY_RADIUS;
-  const dr = Math.floor(i / ZONE_SIDE) - TERRITORY_RADIUS;
+  const dc = CELL_DC[i];
+  const dr = CELL_DR[i];
   const angle = (scatter(i, 0, 1) + k / GROUND_STACK) * Math.PI * 2 + (scatter(i, k, 2) - 0.5) * 0.6;
   const r = 0.2 + scatter(i, k, 3) * 0.1;
   return [dc + 0.5 + Math.cos(angle) * r, dr + 0.5 + Math.sin(angle) * r, scatter(i, k, 99) * Math.PI * 2];

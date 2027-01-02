@@ -11,6 +11,7 @@ import {
   CORNER_SW,
   css,
   drawArea,
+  drawLandSquare,
   drawBadges,
   drawFarms,
   drawFelling,
@@ -66,7 +67,7 @@ import { ROCK_CORNERS } from './rocks';
 import { TreePainter } from './tree-painter';
 import type { TreeKind } from './trees';
 import { UNEMPLOYED } from './work';
-import { ZONE_SIDE } from './zones';
+import { CORE_SIDE } from './cells';
 
 /** A picture: how many cells of the map it is across (two thirds as many down), and what is there. */
 export interface Scene {
@@ -88,7 +89,7 @@ export const PINK: [number, number, number] = [0.95, 0.65, 0.6];
 export const box = (x: number, y: number, w: number, h: number): [number, number][] =>
   Array.from({ length: w * h }, (_, k) => [x + (k % w), y + Math.floor(k / w)]);
 /** The middle cell of a hall's square, whose places for things begin at (0, 0) (see itemSpot). */
-const MIDDLE = TERRITORY_RADIUS * ZONE_SIDE + TERRITORY_RADIUS;
+const MIDDLE = TERRITORY_RADIUS * CORE_SIDE + TERRITORY_RADIUS;
 /** A little different from place to place, the same every time. */
 const vary = (x: number, y: number) => Math.abs(Math.sin(x * 12.9 + y * 78.2) * 43758.5) % 1;
 
@@ -320,6 +321,11 @@ export class Pen {
   /** The work zone of a building. */
   zoneOf(cells: Cells, x: number, y: number, w: number, h: number, color: string): void {
     drawArea(this.ctx, this.spots(cells), { x: x * this.u, y: y * this.u, w, h }, this.u, this.scale, color);
+  }
+
+  /** The land an office of the border gives a city (`on`), or would. */
+  officeLand(adds: Cells, on: boolean): void {
+    drawLandSquare(this.ctx, { cells: adds.map(([x, y]) => ({ col: x, row: y })), taken: [], on }, this.u, this.scale, (c) => c * this.u, (r) => r * this.u);
   }
 
   /** A farm's beds, outlined, with arrows from them to it. */

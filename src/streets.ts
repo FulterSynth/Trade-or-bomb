@@ -1,4 +1,3 @@
-import { TERRITORY_RADIUS } from './config';
 import { cellAt } from './routes';
 import { footprint, ZONE_CELLS } from './zones';
 
@@ -21,11 +20,10 @@ export const LOT = 2;
 const onLine = (v: number) => v === 0 || Math.abs(v) % PITCH === RING;
 /** Which strip between two streets a column or row is in, counted from the town hall; negative north or west of it. */
 const strip = (v: number) => Math.sign(v) * (Math.abs(v) < RING ? 1 : 2 + Math.floor((Math.abs(v) - RING) / PITCH));
-/** Which lot of its strip it is in; -1 for the odd line at the very edge. */
+/** Which lot of its strip it is in. */
 const lotLine = (v: number) => {
   const a = Math.abs(v);
-  const k = Math.floor((a < RING ? a - 1 : ((a - RING) % PITCH) - 1) / LOT);
-  return a === TERRITORY_RADIUS ? -1 : k;
+  return Math.floor((a < RING ? a - 1 : ((a - RING) % PITCH) - 1) / LOT);
 };
 
 const street = new Uint8Array(ZONE_CELLS);
@@ -50,7 +48,8 @@ export const LOTS: readonly Lot[] = (() => {
   for (let i = 0; i < ZONE_CELLS; i++) {
     const [dc, dr] = cellAt(i);
     if (!same(dc) || !same(dr)) continue;
-    const cells = footprint(i, LOT, LOT)!;
+    const cells = footprint(i, LOT, LOT);
+    if (!cells || lots[i] >= 0 || cells[0] !== i) continue;
     for (const c of cells) lots[c] = out.length;
     out.push({ anchor: i, cells, block: blocks[i] });
   }

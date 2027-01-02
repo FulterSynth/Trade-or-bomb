@@ -1,3 +1,4 @@
+import { CORE_CELLS } from '../src/cells';
 import { describe, expect, it } from 'vitest';
 import {
   decodeItems,
@@ -92,7 +93,7 @@ describe('things of several kinds on a cell', () => {
     items.set([SEED, WHEAT, PALM_SAPLING], 2 * STACK);
     const text = encodeItems(items);
     expect(text.slice(0, 15)).toBe('c-2aL-L-Lg-m-1e');
-    expect(text).toHaveLength(ZONE_CELLS - 3 + 15);
+    expect(text).toHaveLength(CORE_CELLS - 3 + 15);
     expect(decodeItems(text)).toEqual(items);
     expect(kindsOn(items, 0)).toEqual([
       { kind: LOG, n: 3 },
@@ -101,10 +102,10 @@ describe('things of several kinds on a cell', () => {
     // A string from before reads the same.
     const old = noItems();
     setThings(old, 7, SEED, 4);
-    expect(encodeItems(old)).toBe(`${'0'.repeat(7)}j${'0'.repeat(ZONE_CELLS - 8)}`);
+    expect(encodeItems(old)).toBe(`${'0'.repeat(7)}j${'0'.repeat(CORE_CELLS - 8)}`);
     expect(decodeItems(encodeItems(old))).toEqual(old);
     // A dash only between two runs.
-    const rest = '0'.repeat(ZONE_CELLS - 1);
+    const rest = '0'.repeat(CORE_CELLS - 1);
     expect(decodeItems(`c-${rest}`)).toBeNull();
     expect(decodeItems(`-c${rest}`)).toBeNull();
     expect(decodeItems(`c--2a${rest}`)).toBeNull();
