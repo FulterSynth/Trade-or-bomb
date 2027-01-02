@@ -1984,6 +1984,75 @@ function drawAnyWorkshop(ctx: CanvasRenderingContext2D, m: WorkshopSpot, u: numb
   ctx.stroke(cuts);
 }
 
+/** The land an office of the border gives, or would give: the cells of it new to the city, those the city would not get (others' land), and whether it gives them now. */
+export interface LandSquare {
+  cells: { col: number; row: number }[];
+  taken: { col: number; row: number }[];
+  on: boolean;
+}
+
+/** Straight lines along the outer edges of some cells, as long as they go (dashes run on along them). */
+function outline(cells: LandSquare['cells'], cell: number, near: (c: number) => number, Y: (r: number) => number): Path2D {
+  const inside = new Set(cells.map((c) => `${c.col},${c.row}`));
+  const line = new Path2D();
+  const lines = new Map<string, number[]>();
+  const edge = (key: string, at: number) => void (lines.get(key)?.push(at) ?? lines.set(key, [at]));
+  for (const { col, row } of cells) {
+    for (const side of [-1, 1]) {
+      if (!inside.has(`${col},${row + side}`)) edge(`h,${row},${side}`, col);
+      if (!inside.has(`${col + side},${row}`)) edge(`v,${col},${side}`, row);
+    }
+  }
+  for (const [key, at] of lines) {
+    const [way, where, side] = key.split(',');
+    const across = Number(where);
+    const past = side === '1' ? cell : 0;
+    at.sort((a, b) => a - b);
+    for (let k = 0; k < at.length; ) {
+      let n = k + 1;
+      while (n < at.length && at[n] === at[n - 1] + 1) n++;
+      const long = (n - k) * cell;
+      if (way === 'h') line.moveTo(near(at[k]), Y(across) + past), line.lineTo(near(at[k]) + long, Y(across) + past);
+      else line.moveTo(near(across) + past, Y(at[k])), line.lineTo(near(across) + past, Y(at[k]) + long);
+      k = n;
+    }
+  }
+  return line;
+}
+
+/**
+ * The land of an office of the border: its cells washed in gold with a line
+ * round them, solid while it gives them and dashed while it would; what it
+ * cannot have (another country's) hatched in red.
+ */
+export function drawLandSquare(ctx: CanvasRenderingContext2D, square: LandSquare, cell: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
+  ctx.fillStyle = square.on ? 'rgba(242, 194, 48, 0.16)' : 'rgba(242, 194, 48, 0.34)';
+  ctx.beginPath();
+  for (const c of square.cells) ctx.rect(near(c.col), Y(c.row), cell, cell);
+  ctx.fill();
+  const line = outline(square.cells, cell, near, Y);
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 5 * scale;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+  ctx.stroke(line);
+  if (!square.on) ctx.setLineDash([8 * scale, 7 * scale]);
+  ctx.lineWidth = 2.5 * scale;
+  ctx.strokeStyle = '#6a4bb0';
+  ctx.stroke(line);
+  ctx.setLineDash([]);
+  if (square.taken.length) {
+    ctx.beginPath();
+    for (const c of square.taken) {
+      ctx.moveTo(near(c.col), Y(c.row) + cell);
+      ctx.lineTo(near(c.col) + cell, Y(c.row));
+    }
+    ctx.lineWidth = 1.6 * scale;
+    ctx.strokeStyle = 'rgba(223, 69, 73, 0.7)';
+    ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+}
+
 /** The forked flag of a border office, on its pole: `r` half its height. */
 export function drawPennant(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, u: number): void {
   ctx.lineJoin = 'round';

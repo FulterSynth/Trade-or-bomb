@@ -11,6 +11,7 @@ import {
   CORNER_SW,
   css,
   drawArea,
+  drawLandSquare,
   drawBadges,
   drawFarms,
   drawFelling,
@@ -320,6 +321,11 @@ export class Pen {
   /** The work zone of a building. */
   zoneOf(cells: Cells, x: number, y: number, w: number, h: number, color: string): void {
     drawArea(this.ctx, this.spots(cells), { x: x * this.u, y: y * this.u, w, h }, this.u, this.scale, color);
+  }
+
+  /** The land an office of the border gives a city (`on`), or would. */
+  officeLand(adds: Cells, on: boolean): void {
+    drawLandSquare(this.ctx, { cells: adds.map(([x, y]) => ({ col: x, row: y })), taken: [], on }, this.u, this.scale, (c) => c * this.u, (r) => r * this.u);
   }
 
   /** A farm's beds, outlined, with arrows from them to it. */

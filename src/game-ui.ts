@@ -17,7 +17,7 @@ import type { Cell } from './grid';
 import type { LandMask } from './land';
 import type { Marker, Riot } from './overlay';
 import { type Capture, captureGrief } from './capture';
-import type { AnimalId, HallDraw, LandSquare, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene, TradeSign } from './renderer';
+import type { AnimalId, HallDraw, LogisticsBuildingMark, LogisticsLink, LogisticsOverlay, LogisticsStoreBadge, MapRenderer, RuinDraw, Scene, TradeSign } from './renderer';
 import { agoText, DECAY_AT, DECAY_NAMES, decayOf, RUINS } from './ruins';
 import { type Loot, lootFor } from './salvage';
 import type { Battle } from './war';
@@ -83,6 +83,7 @@ import { inputBindsOf, type InputBind, newStoreId, outBindsOf, ownsInputSlots, q
 import { BROADLEAF, standing, type Tree, treeCount, type TreeKind, treeKindOf, wildLeft, wildPotato, wildSeeds, wildWheat, woodOfTree, wrapCol } from './trees';
 import { applyWays, builtRoads, chunkCorner, isWayPlan, isWayRoad, WALK_BEYOND, WAY_CHUNK, WAY_DOOMED, WAY_R, wayAtCell, type WayEdit, wayLoad, wayReach } from './ways';
 import { type Hall, type MapLookup, hallAt, freeLand, inLand, ownerOf, placementProblem, SEAT_REACH, SEAT_SIDE, seatCells, wrapDx } from './territory';
+import type { LandSquare } from './art';
 import { asleepZones, type Border, OFFICE_GRACE, seatsIn } from './districts';
 import { CORE_LAND } from './cells';
 import { cellAt } from './routes';
@@ -3124,20 +3125,15 @@ export class GameUi {
     const cells: LandSquare['cells'] = [];
     const taken: LandSquare['taken'] = [];
     const near = [...this.game.halls.values()].filter((o) => o !== hall && Math.max(Math.abs(wrapDx(o.col - hall.col)), Math.abs(o.row - hall.row)) <= 4 * WAY_R);
-    const rect = { col0: Infinity, row0: Infinity, col1: -Infinity, row1: -Infinity };
     for (const i of seatCells(anchor)) {
       const [dc, dr] = cellAt(i);
       const [col, row] = [hall.col + dc, hall.row + dr];
-      rect.col0 = Math.min(rect.col0, col);
-      rect.col1 = Math.max(rect.col1, col);
-      rect.row0 = Math.min(rect.row0, row);
-      rect.row1 = Math.max(rect.row1, row);
       // At work: all it holds past the land the city was founded with. Not yet: what would be new.
       const own = inLand(hall, col, row);
       if (on ? own && !CORE_LAND[i] : !own) (near.some((o) => inLand(o, col, row)) ? taken : cells).push({ col, row });
       else if (on && !own) taken.push({ col, row });
     }
-    const square = { rect, cells, taken, on };
+    const square = { cells, taken, on };
     this.seatShown = { key, square };
     return square;
   }

@@ -9,6 +9,8 @@ import {
   CORNER_SW,
   css,
   drawArea,
+  drawLandSquare,
+  type LandSquare,
   drawGroundSigns,
   drawLinkArrows,
   linkArrows,
@@ -264,14 +266,6 @@ export interface AreaDraw {
   building: { col: number; row: number; w: number; h: number };
   links?: boolean;
   tied?: boolean;
-}
-
-/** The land a border office gives, or would give: its square, the cells of it new to the city, those the city would not get ("taken": others' land), and whether it gives them now. */
-export interface LandSquare {
-  rect: CellRect;
-  cells: { col: number; row: number }[];
-  taken: { col: number; row: number }[];
-  on: boolean;
 }
 
 /** Logistics links, warehouse fill badges, and building highlights drawn on the top overlay. */
@@ -1111,8 +1105,8 @@ export class MapRenderer {
     if (scene.reach) this.drawReach(scene.reach, zoom, scale, near, Y);
     if (scene.fertility?.length) this.drawFertility(scene.fertility, zoom, scale, near, Y);
     if (scene.selection) this.drawSelection(scene.selection, zoom, scale, near, Y);
-    if (scene.seat) this.drawLandSquare(scene.seat, zoom, scale, near, Y);
-    if (scene.ghost?.adds) this.drawLandSquare(scene.ghost.adds, zoom, scale, near, Y);
+    if (scene.seat) drawLandSquare(this.ctx, scene.seat, zoom, scale, near, Y);
+    if (scene.ghost?.adds) drawLandSquare(this.ctx, scene.ghost.adds, zoom, scale, near, Y);
     if (scene.ghost) this.drawGhost(scene.ghost, zoom, scale, near, Y);
     // The cell tapped (its card shows below) keeps a light frame, as the cell under the pointer has.
     if (selected) this.outline(near(selected.col), Y(selected.row), zoom, scale, 2.5, css(palette.hover, 0.95));
@@ -3420,54 +3414,6 @@ export class MapRenderer {
       spots.push({ x, y, sheaves: c.sheaves, value: c.value });
     }
     drawFertility(this.ctx, spots, zoom, scale);
-  }
-
-  /**
-   * The land an office of the border gives: its cells washed in gold with a
-   * line round them, solid while it gives them and dashed while it would;
-   * what it cannot have (another country's) hatched in red.
-   */
-  private drawLandSquare(square: LandSquare, zoom: number, scale: number, near: (c: number) => number, Y: (r: number) => number): void {
-    const { ctx } = this;
-    const edge = (cells: { col: number; row: number }[]) => {
-      const inside = new Set(cells.map((c) => `${wrapCol(c.col)},${c.row}`));
-      const has = (col: number, row: number) => inside.has(`${wrapCol(col)},${row}`);
-      const wash = new Path2D();
-      const line = new Path2D();
-      for (const c of cells) {
-        const [x, y] = [near(c.col), Y(c.row)];
-        wash.rect(x, y, zoom, zoom);
-        if (!has(c.col, c.row - 1)) line.moveTo(x, y), line.lineTo(x + zoom, y);
-        if (!has(c.col, c.row + 1)) line.moveTo(x, y + zoom), line.lineTo(x + zoom, y + zoom);
-        if (!has(c.col - 1, c.row)) line.moveTo(x, y), line.lineTo(x, y + zoom);
-        if (!has(c.col + 1, c.row)) line.moveTo(x + zoom, y), line.lineTo(x + zoom, y + zoom);
-      }
-      return { wash, line };
-    };
-    const gives = edge(square.cells);
-    ctx.fillStyle = square.on ? 'rgba(242, 194, 48, 0.16)' : 'rgba(242, 194, 48, 0.3)';
-    ctx.fill(gives.wash);
-    ctx.lineCap = 'round';
-    ctx.lineWidth = 5 * scale;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-    ctx.stroke(gives.line);
-    if (!square.on) ctx.setLineDash([8 * scale, 7 * scale]);
-    ctx.lineWidth = 2.5 * scale;
-    ctx.strokeStyle = '#6a4bb0';
-    ctx.stroke(gives.line);
-    ctx.setLineDash([]);
-    if (square.taken.length) {
-      const hatch = new Path2D();
-      for (const c of square.taken) {
-        const [x, y] = [near(c.col), Y(c.row)];
-        hatch.moveTo(x, y + zoom);
-        hatch.lineTo(x + zoom, y);
-      }
-      ctx.lineWidth = 1.6 * scale;
-      ctx.strokeStyle = 'rgba(223, 69, 73, 0.7)';
-      ctx.stroke(hatch);
-    }
-    ctx.lineCap = 'butt';
   }
 
   /** A building being placed: its cells washed in green where it fits, red where it does not, with a frame. */

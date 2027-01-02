@@ -46,6 +46,8 @@ import { OVEN_STONES } from './ovens';
 import { MAX_STOREYS } from './storeys';
 import { MAX_OFFERS } from './trade';
 import { BROADLEAF, FIR, PALM } from './trees';
+import { OFFICE_GRACE } from './districts';
+import { SEAT_REACH } from './territory';
 import { SURVEY_RADIUS, SURVEY_SECONDS } from './underground';
 import { WALK_BEYOND } from './ways';
 import { WORK_MAX } from './zones';
@@ -90,6 +92,7 @@ const HOMES: Press = { button: 'zone-home' };
 const SURVEY: Press = { button: 'zone-survey' };
 const GROWTH: Press = { say: 'Ріст', color: '#45a85a' };
 const INDUSTRY: Press = { say: 'Промисловість', color: '#8a5a3c' };
+const POLITICS: Press = { say: 'Політика', color: '#ffffff' };
 const ECONOMY: Press = { say: 'Економіка', color: '#d9a514' };
 const LOGISTICS: Press = { say: 'Логістика', color: '#7d8791' };
 const WAR: Press = { say: 'Війна', color: '#df4549' };
@@ -228,6 +231,16 @@ const forging = scene(6, (p) => {
   p.things([[SWORD, 4.7, 1.2], [SPEAR, 5, 2], [BOW, 4.6, 2.7], [IRON, 1.3, 2.6]], 1.4);
   p.people([{ x: 3, y: 3.2, job: WORKERS, load: SWORD }]);
 });
+
+/** An office of the border by the edge of a city's land, with the square it adds. */
+const growing = (on: boolean) =>
+  scene(6, (p) => {
+    p.land();
+    p.trees(BROADLEAF, [[0.5, 0.5], [5.6, 0.6], [5.4, 3.5]]);
+    p.officeLand(box(3, 0, 3, 4), on);
+    p.workshop('district', 1, 1, 2, 2);
+    p.people([{ x: 2, y: 3.4, job: WORKERS }, ...(on ? [{ x: 4.4, y: 2.2, job: BUILDING }] : [])]);
+  });
 
 const rioting = scene(6, (p) => {
   p.land();
@@ -817,6 +830,24 @@ export const TOPICS: readonly Topic[] = [
           [SWORD, SPEAR, BOW].forEach((kind, k) => p.plate(1 + 2 * k, 1.9, kind, 1.2));
         }),
         text: `Меч забирає ${WEAPON_HARM[SWORD].harm} здоров'я, спис ${WEAPON_HARM[SPEAR].harm} через клітинку, лук ${WEAPON_HARM[BOW].harm} здалеку, а зблизька лише ${HANDS.harm}. Солдати беруть зброю зі складів.`,
+      },
+    ],
+  },
+  {
+    id: 'border',
+    title: 'Управа: ширший кордон',
+    cover: growing(true),
+    steps: [
+      { scene: growing(false), text: `Поставте управу біля кордону. Світлий квадрат показує, яку землю вона додасть: по ${SEAT_REACH} клітинок на всі боки.`, press: [PLUS, POLITICS, say('Управа')] },
+      { scene: growing(true), text: 'Дайте їй керівника. Щойно він зайде всередину, земля ваша. Чужої землі управа не бере.', press: [say('Управа'), say('Керівник управи')] },
+      {
+        scene: scene(6, (p) => {
+          p.land();
+          p.officeLand(box(3, 0, 3, 4), false);
+          p.workshop('district', 1, 1, 2, 2);
+          p.homes([{ x: 4, y: 1, w: 1, h: 2, wood: 1 }]);
+        }),
+        text: `Без керівника кордон тримається ще ${Math.round(OFFICE_GRACE / 60)} хв, а тоді земля знову нічия. Будівлі там засинають і прокидаються, коли він повернеться.`,
       },
     ],
   },
