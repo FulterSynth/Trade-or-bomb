@@ -2,7 +2,7 @@ import { ALL_CELLS, CORE_LAND, onLand } from './cells';
 import { type Hall, layLands, seatFloor } from './territory';
 import { layoutOf, type ZoneGrid } from './zones';
 
-// Offices of the border («Управа»): a building that adds the square of land
+// Offices of the border («Управа»): a building that adds the disc of land
 // round it to its city (see layLands in territory.ts), for as long as
 // somebody works in it: its one worker is the head of the office. One just
 // built has nobody and gives nothing. With nobody in charge the land is kept

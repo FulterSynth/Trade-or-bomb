@@ -237,7 +237,7 @@ const growing = (on: boolean) =>
   scene(6, (p) => {
     p.land();
     p.trees(BROADLEAF, [[0.5, 0.5], [5.6, 0.6], [5.4, 3.5]]);
-    p.officeLand(box(3, 0, 3, 4), on);
+    p.officeLand(box(3, 0, 3, 4).filter(([x, y]) => x < 5 || y % 3), on);
     p.workshop('district', 1, 1, 2, 2);
     p.people([{ x: 2, y: 3.4, job: WORKERS }, ...(on ? [{ x: 4.4, y: 2.2, job: BUILDING }] : [])]);
   });
@@ -847,12 +847,12 @@ export const TOPICS: readonly Topic[] = [
     title: 'Управа: ширший кордон',
     cover: growing(true),
     steps: [
-      { scene: growing(false), text: `Поставте управу біля кордону. Світлий квадрат показує, яку землю вона додасть: по ${SEAT_REACH} клітинок на всі боки.`, press: [PLUS, POLITICS, say('Управа')] },
+      { scene: growing(false), text: `Поставте управу біля кордону. Світла земля це те, що вона додасть: усе в радіусі ${SEAT_REACH} клітинок.`, press: [PLUS, POLITICS, say('Управа')] },
       { scene: growing(true), text: 'Дайте їй керівника. Щойно він зайде всередину, земля ваша. Чужої землі управа не бере.', press: [say('Управа'), say('Керівник управи')] },
       {
         scene: scene(6, (p) => {
           p.land();
-          p.officeLand(box(3, 0, 3, 4), false);
+          p.officeLand(box(3, 0, 3, 4).filter(([x, y]) => x < 5 || y % 3), false);
           p.workshop('district', 1, 1, 2, 2);
           p.homes([{ x: 4, y: 1, w: 1, h: 2, wood: 1 }]);
         }),

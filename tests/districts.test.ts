@@ -30,13 +30,17 @@ function offices(...cells: [number, number][]): ZoneGrid {
 
 describe('the land of an office of the border', () => {
   const EAST = at(14, 0);
-  it('is the square of 8 cells round it, added to the disc', () => {
+  it('is the disc of 8 cells round it, added to the land round the hall', () => {
     const a = hallAt(1000, 1, [[EAST, 10]]);
     layLands([a]);
     for (const i of seatCells(EAST)) expect(onLand(a.land, i)).toBe(true);
     expect(onLand(a.land, at(23, 0))).toBe(true);
     expect(onLand(a.land, at(24, 0))).toBe(false);
     expect(onLand(a.land, at(20, 12))).toBe(false);
+    // Round, as the hall's: its corners are left out.
+    expect(onLand(a.land, at(19, 7))).toBe(true);
+    expect(onLand(a.land, at(22, 8))).toBe(false);
+    expect(seatCells(EAST).length).toBe(256);
     a.seats = new Map();
     layLands([a]);
     expect(a.land).toBeNull();

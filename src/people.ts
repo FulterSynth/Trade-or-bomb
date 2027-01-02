@@ -17,7 +17,7 @@ import { joyAt, type Soul } from './mood';
 import { atCalling, bornFor, calledAt, type Calling, callingOf, heedJobs, heedPosts, STEWARD_FINDS } from './callings';
 import { type Capture, captureGrief } from './capture';
 import { asleepZones, awakeZones, type Border, covered, OFFICE_STAY, Offices, type Seats, seatsIn } from './districts';
-import { CORE_CELLS, onLand, pastBorder } from './cells';
+import { CELL_DC, CELL_DR, CORE_CELLS, onLand, pastBorder } from './cells';
 import { GRID_COLS, GRID_ROWS } from './config';
 import { random } from './homes';
 import type { Arms, Fighter } from './battle';
@@ -299,7 +299,6 @@ import {
   sawReach,
   treeMask,
   ZONE_CELLS,
-  ZONE_SIDE,
   type ZoneGrid,
   FEEDER,
   PASTURE,
@@ -469,7 +468,7 @@ const RIDDEN = new Set<Then['kind']>(['pickup', 'drop', 'build', 'chop', 'mine',
 const NURSE_EVERY = 60;
 /** How many kinds of food there are to eat among a country's things. */
 /** Whether cell `i` is cell `j` or one next to it, corners too: as far as people reach. */
-const besideCell = (i: number, j: number) => i >= 0 && j >= 0 && Math.abs((i % ZONE_SIDE) - (j % ZONE_SIDE)) <= 1 && Math.abs(Math.floor(i / ZONE_SIDE) - Math.floor(j / ZONE_SIDE)) <= 1;
+const besideCell = (i: number, j: number) => i >= 0 && j >= 0 && Math.abs(CELL_DC[i] - CELL_DC[j]) <= 1 && Math.abs(CELL_DR[i] - CELL_DR[j]) <= 1;
 
 const kindsIn = (items: Items | null | undefined) => (items ? FOODS.filter((kind) => totalOf(items, kind) > 0).length : 0);
 /** Food (loaves of bread and fish) among the things stored. */

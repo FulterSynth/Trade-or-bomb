@@ -562,7 +562,7 @@ const MINE_ART =
 const DISTRICT_ART =
   '<svg viewBox="0 0 64 48" aria-hidden="true">' +
   '<rect width="64" height="48" rx="9" fill="#a3cf7d"/>' +
-  '<rect x="5" y="4" width="54" height="40" rx="2" fill="#f2c230" fill-opacity=".28" stroke="#6a4bb0" stroke-width="1.8" stroke-dasharray="4 3"/>' +
+  '<path d="M21 3h22v4h8v5h5v8h3v8h-3v8h-5v5h-8v4H21v-4h-8v-5H8v-8H5v-8h3v-8h5V7h8z" fill="#f2c230" fill-opacity=".28" stroke="#6a4bb0" stroke-width="1.8" stroke-dasharray="4 3"/>' +
   '<rect x="18" y="12" width="28" height="25" fill="#d9cdb4"/><rect x="18" y="10" width="28" height="10.500" fill="#8064bb"/><rect x="18" y="20.500" width="28" height="10" fill="#674ea0"/>' +
   '<rect x="18" y="10" width="28" height="20.500" fill="none" stroke="#f4efe6" stroke-width="1.600"/><path d="M18 20.500h28" stroke="#f4efe6" stroke-width="1.600"/>' +
   '<rect x="29" y="31" width="6" height="6" fill="#3f2f56"/>' +
@@ -8241,7 +8241,7 @@ export class GameUi {
       } else if (free === 'district') {
         const adds = this.officeAdds(drawn ?? this.farmAt);
         const fits = ok && !drawn;
-        if (!this.farmAt && !drawn) text = `Управа: натисніть біля кордону на вільну рівну землю.\nСвітлий квадрат: яку землю вона додасть.`;
+        if (!this.farmAt && !drawn) text = `Управа: натисніть біля кордону на вільну рівну землю.\nСвітла земля це те, що вона додасть.`;
         else if (!adds) text = 'Тут управа не додасть землі.\nПоставте її ближче до кордону, де поруч нічия земля.';
         else if (drawn || fits) text = `Управа додасть ${adds} ${cellsGot(adds)}.${fits ? ' Натисніть «Поставити».' : ''}\nКордон виросте, коли в ній запрацює керівник.`;
         else text = 'Тут управа 2×2 не вміститься.\nПотрібна вільна рівна земля своєї країни, без доріг і будинків.';
@@ -10362,7 +10362,7 @@ export class GameUi {
       item.innerHTML =
         `<span class="build-art">${DISTRICT_ART}</span><span class="build-name">Управа</span>` +
         priceHtml(this.priceOf('district', SEAT_SIDE, SEAT_SIDE), false) +
-        `<span class="build-note">Розширює кордон на ${SEAT_REACH} клітинок навколо себе, поки в ній працює керівник. Кожна наступна дорожча.${ready ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
+        `<span class="build-note">Дає місту землю в радіусі ${SEAT_REACH} клітинок, поки в ній працює керівник. Кожна наступна дорожча.${ready ? '' : ' Поки сервер гри не оновлено, не будується.'}</span>`;
       item.addEventListener('click', () => {
         if (!ready) {
           this.closeModal(this.buildModal);

@@ -133,16 +133,19 @@ export function freeLand(place: { col: number; row: number }, halls: Iterable<Ha
   return near.length ? trimmed((col, row) => near.some((h) => inLand(h, col, row)), place) : null;
 }
 
-/** How far a district office's land goes past its walls, in cells each way. */
+/** How far a district office's land goes past its walls, in cells: round, as a town hall's. */
 export const SEAT_REACH = 8;
 /** Side of a district office, in cells. */
 export const SEAT_SIDE = 2;
 
-/** The cells (by number, see cells.ts) of the square a district office at `anchor` gives its city, as far as a city may go. */
+/** The cells (by number, see cells.ts) of the disc a district office at `anchor` gives its city, as far as a city may go. */
 export function seatCells(anchor: number): number[] {
   const out: number[] = [];
+  // Twice the distances, from the middle of the office, which lies where its four cells meet.
+  const r2 = (SEAT_SIDE + 2 * SEAT_REACH) ** 2;
   for (let y = -SEAT_REACH; y < SEAT_SIDE + SEAT_REACH; y++) {
     for (let x = -SEAT_REACH; x < SEAT_SIDE + SEAT_REACH; x++) {
+      if ((2 * x + 1 - SEAT_SIDE) ** 2 + (2 * y + 1 - SEAT_SIDE) ** 2 > r2) continue;
       const i = stepFrom(anchor, x, y);
       if (i >= 0) out.push(i);
     }
@@ -155,7 +158,7 @@ export const seatFloor = (anchor: number): number[] => [stepFrom(anchor, 0, 0), 
 /**
  * Lays down whose land is whose. Without district offices that is landMask;
  * where there are some, the land goes to whoever claimed it first: a hall its
- * disc when it was founded, an office (see `seats`) its square when it last
+ * disc when it was founded, an office (see `seats`) its disc when it last
  * began to work, if it then stands on its own city's land. One standing on
  * land another office gives waits for that one. What is once claimed is not
  * taken from anyone, so an older country never loses anything.
