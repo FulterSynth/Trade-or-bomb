@@ -11,7 +11,7 @@ import { BOSS } from '../src/work';
 import { ALONE, allowed, countMade, dayAt, decodePlanOf, encodePlanOf, leftOfPeriod, LIMITED, madeBy, noTally, type Plan } from '../src/plans';
 import { cellIndex } from '../src/routes';
 import { NO_STORES, type StoreData } from '../src/stores';
-import { applyWork, FIELD_SOWN, type FreeWork, workAnchor, type ZoneGrid, zoneIndex } from '../src/zones';
+import { applyWork, FIELD_SOWN, FIELD_TO_SOW, type FreeWork, workAnchor, type ZoneGrid, zoneIndex } from '../src/zones';
 import { awayStores, fuelledTally } from './fit';
 
 // Demand and supply, and the bosses of working buildings.
@@ -185,7 +185,7 @@ describe('what is wrong at a building', () => {
 });
 
 describe('a boss', () => {
-  const task = (hands: number): Task => ({ left: new Map(), total: hands, hands, lacks: 0, unbuilt: false, busy: hands > 0 });
+  const task = (hands: number): Task => ({ left: new Map(), day: new Map(), total: hands, hands, lacks: 0, unbuilt: false, busy: hands > 0 });
   const post = (anchor: number, want: number, boss = true) => ({ anchor, kind: 'mill' as const, want, boss });
   const crew = (jobs: Crew['jobs'], posts: ReturnType<typeof post>[], hands: [number, number][], hired: Hired = new Map(), t = 0) => crewOf(jobs, posts, new Map(hands.map(([a, n]) => [a, task(n)])), hired, t);
 
@@ -333,6 +333,17 @@ describe('a building with a boss while watched', () => {
     };
   }
   const flour = () => lying([FLOUR, 3, 1, 3], [FLOUR, 3, 1, 4], [FLOUR, 3, 1, 5], [FLOUR, 3, 0, 5], [FLOUR, 3, 0, 6], [FLOUR, 3, 1, 6], [FLOUR, 3, 0, 7]);
+
+  it('orders wheat of a farm whose beds are only marked yet', () => {
+    const state = run({ week: false, max: new Map(), boss: LIMITED }, noItems()).state;
+    state.zones = place('farm');
+    for (const [dc, dr] of [[3, 6], [4, 6], [5, 6]]) state.zones[at(dc, dr)] = FIELD_TO_SOW;
+    const town = new Town(hall, true, () => 1, () => {});
+    const folk = fedFolk();
+    town.sync({ zones: state.zones, jobs: { work: 1 }, founded: (T0 - 4000) * 1000, folk, meals: { first: folk.first, fed: folk.fed! } as TownData['meals'], items: noItems(), mixed: true, stores: NO_STORES, plans: { plans: new Map([[ANCHOR, { week: false, max: new Map(), boss: LIMITED }]]), made: noTally() } }, 0);
+    for (let k = 1; k < 10; k++) town.advance(T0 * 1000 + k * 200);
+    expect(town.marketNow!.tasks.get(ANCHOR)!.day.has(WHEAT)).toBe(true);
+  });
 
   it('has someone with no job come, bakes for the demand and no more', () => {
     const { town, go, made } = run({ week: false, max: new Map(), boss: LIMITED }, flour());
@@ -593,7 +604,7 @@ describe('a farm with a boss, or led by the steward', () => {
 
 describe('people the steward has no need of', () => {
   const posts = [{ anchor: 1, kind: 'bakery' as const, want: 0, boss: false }, { anchor: 2, kind: 'mine' as const, want: 0, boss: false }];
-  const task = (hands: number, crew: number): Task => ({ left: new Map(), total: hands, hands, crew, lacks: 0, unbuilt: false, busy: hands > 0 });
+  const task = (hands: number, crew: number): Task => ({ left: new Map(), day: new Map(), total: hands, hands, crew, lacks: 0, unbuilt: false, busy: hands > 0 });
   const crew = (hands: number, t: number, sites = 0, free = 12, hired: Hired = new Map(), idle: Idle = new Map()) => crewOf([free, 0, 0, 0, 1, 0], posts, new Map([[1, task(hands, 6)], [2, task(0, 6)]]), hired, t, choresOf(free, 0, false, sites, 0), 0, idle);
   it('fill up the crews of buildings with work, and stay between two batches', () => {
     const kept = [0, 12, new Map(), new Map()] as const;

@@ -3,6 +3,7 @@ import { DAY } from './daytime';
 import { BAKE_BREAD, type JobCounts } from './work';
 import { COAL_BURNS, fuelOf, LOG_BURNS } from './fuel';
 import { amountOf, ANY_STONE, BAKED_FISH, BAKED_MEAT, BAKED_POTATO, BREAD, COAL, DIGS, FISH, FLOUR, FOODS, GRAIN, IRON, IRON_ORE, isStone, isWood, ITEM_OF, LOG, MEAT, BOW, POTATO, SPEAR, STONE, STONES, SWORD, STRAW, WHEAT, WOOD, WOODS } from './items';
+import { CELL_DC, CELL_DR } from './cells';
 import type { Calling } from './callings';
 import { type First, worksFirst } from './priorities';
 import { needsFire, partOf, WEAPONS } from './smithy';
@@ -20,6 +21,13 @@ import type { WorkKind } from './zones';
 // bake asks for flour, flour still to grind for wheat. Food may be of any
 // kind: what can be baked at once comes first, evenly for variety, and the
 // rest is asked of whatever else the country can bring in.
+//
+// Whoever leads a building orders what it is to work with for the whole day up
+// the chain, as soon as the day begins: a bakery flour of the mills, a mill
+// grain of the farms, a smithy ore and coal of the mines, and each of those in
+// turn of whoever stands before it (see DayOrder). So the mill grinds and the
+// farm brings in before the bakery stands waiting. What lies in store already
+// is not ordered. A building nobody leads asks for no more than it can use now.
 //
 // So that nobody runs to and fro for a loaf at a time, a stock is let run down
 // to half of what is to be kept before more is made, and is then filled up
@@ -138,10 +146,21 @@ export type Resting = Set<number>;
 /** Food of every kind together, among those. */
 const FOOD = -1;
 
+/** What the leader of a working building ordered to the end of the day: so many of a kind (WOOD, ANY_STONE: of any) for building `by` of building `of` (NOBODY: there is none to make it). */
+export interface DayOrder {
+  kind: number;
+  by: number;
+  of: number;
+  n: number;
+}
+export const NOBODY = -1;
+
 /** What one working building is to do. */
 export interface Task {
   /** How many more of each thing it can make, and all of them. */
   left: Map<number, number>;
+  /** How many more of each thing it is to make to the end of the day, those not begun on yet while there is enough in store among them. */
+  day: Map<number, number>;
   total: number;
   /** People it takes to make them in time (0: nothing to do, or nothing to make it of). */
   hands: number;
@@ -164,6 +183,8 @@ export interface Task {
 export interface Market {
   goods: Map<number, Good>;
   tasks: Map<number, Task>;
+  /** What the buildings with a leader ordered of one another for the day. */
+  orders: DayOrder[];
   /** For how many days there is food ready to eat (Infinity when nobody needs any). */
   fed: number;
   /** Logs missing (or as much coal) for the ovens to bake what is wanted soon. */
@@ -235,7 +256,7 @@ export function shareOut(n: number, room: readonly number[]): number[] {
 /** Demand and supply in a country now, and what each of its working buildings is to do about it. */
 export function marketOf(m: MarketInput): Market {
   const goods = new Map<number, Good>();
-  const tasks = new Map<number, Task>(m.shops.map((s) => [s.anchor, { left: new Map(), total: 0, hands: 0, lacks: 0, unbuilt: false, busy: false }]));
+  const tasks = new Map<number, Task>(m.shops.map((s) => [s.anchor, { left: new Map(), day: new Map(), total: 0, hands: 0, lacks: 0, unbuilt: false, busy: false }]));
   const have = (kind: number) => m.have[kind] ?? 0;
   const can = (s: Shop, kind: number) => s.makes.includes(kind) && s.allows(kind) > 0;
   const makers = (kind: number) => m.shops.filter((s) => can(s, kind));
@@ -257,15 +278,21 @@ export function marketOf(m: MarketInput): Market {
     goods.set(kind, good);
     return good;
   };
-  const give = (kind: number, n: number): void => {
+  /** What is to be made of a good to the end of the day: all it is short of, even while its stock is let run down. */
+  const dayOf = (good: Good): number => Math.max(good.left, good.need - good.have);
+  const give = (kind: number, n: number, day = n): void => {
     const all = makers(kind);
     // Those with an oven (or millstones) first: one without any makes nothing for now.
     const ready = all.filter((s) => s.slots > 0);
     const shops = ready.length ? ready : all;
-    shareOut(n, shops.map((s) => s.allows(kind))).forEach((k, i) => tasks.get(shops[i].anchor)!.left.set(kind, k));
+    const room = shops.map((s) => s.allows(kind));
+    shareOut(n, room).forEach((k, i) => tasks.get(shops[i].anchor)!.left.set(kind, k));
+    shareOut(Math.max(n, day), room).forEach((k, i) => tasks.get(shops[i].anchor)!.day.set(kind, k));
   };
+  /** How many of a kind a building orders things for: a leader for the whole day, without one for now. */
+  const plans = (s: Shop, kind: number): number => tasks.get(s.anchor)![s.led ? 'day' : 'left'].get(kind) ?? 0;
   /** What the buildings asked to make `kind` ask for in turn. */
-  const askedBy = (kind: number): Ask[] => m.shops.flatMap((s) => (tasks.get(s.anchor)!.left.get(kind) ? [{ who: s.anchor, n: tasks.get(s.anchor)!.left.get(kind)! }] : []));
+  const askedBy = (kind: number): Ask[] => m.shops.flatMap((s) => (plans(s, kind) ? [{ who: s.anchor, n: plans(s, kind) }] : []));
 
   // Food: meals to the end of the day and for a day after, of any kind.
   const daily = m.people * m.meals;
@@ -274,7 +301,9 @@ export function marketOf(m: MarketInput): Market {
   const eaten = daily * m.rest + m.hungry;
   const wanted = Math.ceil(eaten + daily * FOOD_KEPT);
   const ready = FOODS.reduce((n, dish) => n + have(dish), 0);
-  const short = filling(FOOD, ready, eaten, wanted - eaten) ? wanted - ready : 0;
+  const filled = !filling(FOOD, ready, eaten, wanted - eaten);
+  // All that is to be baked to the end of the day; while the stock is let run down none of it yet.
+  const short = Math.max(0, wanted - ready);
   const raw = (kind: number) => Math.max(0, have(kind) - (kind === POTATO ? m.sow : 0) - trade(kind));
   const grows = (kind: number): boolean => (kind === FLOUR ? makers(FLOUR).length > 0 && (have(GRAIN) + have(WHEAT) > 0 || makers(WHEAT).length > 0) : makers(kind).length > 0);
   const baked = DISHES.filter(([dish]) => makers(dish).length > 0);
@@ -294,15 +323,17 @@ export function marketOf(m: MarketInput): Market {
     const all = Math.max(some, short > 0 ? making + have(dish) : ready ? (have(dish) * wanted) / ready : 0);
     const eat = wanted ? Math.round((all * eaten) / wanted) : 0;
     // With enough of all food nothing is asked of any one dish but for trade.
-    const toMake = Math.ceil((short > 0 ? all : Math.max(some, Math.min(all, have(dish)))) - 1e-9) + trade(dish) - have(dish);
-    const good = settle(dish, [{ who: 'people', n: eat }, { who: 'store', n: Math.ceil(all) - eat }, { who: 'trade', n: trade(dish) }], have(dish), Math.max(0, toMake));
-    give(dish, good.left);
+    // (Of each kind there is always to be some, even while the stock of all food is let run down.)
+    const today = Math.max(0, Math.ceil((short > 0 ? all : Math.max(some, Math.min(all, have(dish)))) - 1e-9) + trade(dish) - have(dish));
+    const now = filled && short > 0 ? Math.min(today, Math.max(0, some - have(dish)) + trade(dish)) : today;
+    const good = settle(dish, [{ who: 'people', n: eat }, { who: 'store', n: Math.ceil(all) - eat }, { who: 'trade', n: trade(dish) }], have(dish), now);
+    give(dish, good.left, today);
     // What it is baked of: as much, and some to go on with the next day.
     const asks = askedBy(dish);
     const sown: Ask[] = from === POTATO ? [{ who: 'sow', n: m.sow }] : [];
     const stock = asks.length || (wanted && all > 0 && makers(dish).length) ? (daily * (from === POTATO && makers(POTATO).length ? GROWN_KEPT : RAW_KEPT) * all) / Math.max(1, wanted) : 0;
     const of = settle(from, [...asks, ...sown, { who: 'trade', n: trade(from) }, { who: 'store', n: stock }]);
-    give(from, of.left);
+    give(from, of.left, dayOf(of));
   }
 
   // Flour of grain or of sheaves; where sheaves are threshed, of grain first.
@@ -320,14 +351,14 @@ export function marketOf(m: MarketInput): Market {
   if (threshers.length || have(GRAIN) || trade(GRAIN)) {
     const straw = settle(STRAW, [{ who: 'feed', n: feed }, { who: 'trade', n: trade(STRAW) }, { who: 'store', n: threshers.length ? fodder : 0 }]);
     const grain = settle(GRAIN, [...(threshers.length ? mills : clip(mills, have(GRAIN))), { who: 'trade', n: trade(GRAIN) }, { who: 'store', n: threshers.length ? some : 0 }]);
-    give(GRAIN, Math.max(grain.left, threshers.length ? straw.left : 0));
+    give(GRAIN, Math.max(grain.left, threshers.length ? straw.left : 0), Math.max(dayOf(grain), threshers.length ? dayOf(straw) : 0));
     const thresh = askedBy(GRAIN);
     settle(WHEAT, [...(threshers.length ? thresh : over(mills, have(GRAIN))), { who: 'feed', n: threshers.length ? 0 : Math.max(0, feed - have(STRAW)) }, { who: 'trade', n: trade(WHEAT) }, { who: 'store', n: sheaves }]);
   } else {
     if (have(STRAW) || trade(STRAW)) settle(STRAW, [{ who: 'feed', n: Math.min(feed, have(STRAW)) }, { who: 'trade', n: trade(STRAW) }]);
     settle(WHEAT, [...mills, { who: 'feed', n: Math.max(0, feed - have(STRAW)) }, { who: 'trade', n: trade(WHEAT) }, { who: 'store', n: sheaves + fodder }]);
   }
-  give(WHEAT, goods.get(WHEAT)!.left);
+  give(WHEAT, goods.get(WHEAT)!.left, dayOf(goods.get(WHEAT)!));
 
   // Fuel for what the ovens have to bake, and some to go on with: coal there is first, logs for the rest; where coal is dug, coal for all of it.
   const ovens = m.shops.filter((s) => s.fuel !== undefined && s.slots > 0 && DISHES.some(([dish]) => can(s, dish)));
@@ -336,7 +367,7 @@ export function marketOf(m: MarketInput): Market {
   const mined = makers(COAL).length > 0;
   let coal = Math.max(0, have(COAL) - trade(COAL));
   for (const s of ovens) {
-    const seconds = Math.max(0, (baking(s) + (daily * RAW_KEPT) / ovens.length) * BAKE_BREAD - s.fuel!);
+    const seconds = Math.max(0, (DISHES.reduce((n, [dish]) => n + plans(s, dish), 0) + (daily * RAW_KEPT) / ovens.length) * BAKE_BREAD - s.fuel!);
     const lumps = Math.ceil(seconds / COAL_BURNS - 1e-9);
     const got = Math.min(lumps, coal);
     coal -= got;
@@ -352,39 +383,42 @@ export function marketOf(m: MarketInput): Market {
   const fuelKept = WOODS.some((wood) => makers(wood).length) ? Math.max(0, Math.ceil((soon * BAKE_BREAD - ovens.reduce((n, s) => n + s.fuel!, 0) - Math.max(0, have(COAL) - trade(COAL)) * COAL_BURNS) / LOG_BURNS - 1e-9)) : 0;
 
   // Weapons, where there is a smithy: some of each kept, one for every soldier at least; then the iron for the swords, and what goes with it all.
-  const forged = { [COAL]: 0, [WOOD]: 0, [ANY_STONE]: 0, [IRON_ORE]: 0 };
+  const forged = { [COAL]: [] as Ask[], [WOOD]: [] as Ask[], [ANY_STONE]: [] as Ask[], [IRON_ORE]: [] as Ask[] };
   if (m.shops.some((s) => s.kind === 'smithy')) {
     const armed = Math.max(Math.ceil(WEAPONS_KEPT * plenty), m.soldiers ?? 0);
     for (const kind of [...WEAPONS, IRON]) {
       if (!makers(kind).length && !have(kind) && !trade(kind)) continue;
       const good = settle(kind, [...(kind === IRON ? askedBy(SWORD) : []), { who: 'trade', n: trade(kind) }, { who: 'store', n: !makers(kind).length ? 0 : kind === IRON ? IRON_KEPT : armed }]);
-      give(kind, good.left);
-      const making = askedBy(kind).reduce((n, a) => n + a.n, 0);
+      give(kind, good.left, dayOf(good));
+      const making = askedBy(kind);
       const part = partOf(kind);
-      if (part === COAL || part === WOOD) forged[part] += making;
-      if (kind === IRON) forged[IRON_ORE] += making;
-      else if (kind === SPEAR) forged[ANY_STONE] += making;
-      else if (kind === BOW) forged[WOOD] += making;
+      if (part === COAL || part === WOOD) forged[part].push(...making);
+      if (kind === IRON) forged[IRON_ORE].push(...making);
+      else if (kind === SPEAR) forged[ANY_STONE].push(...making);
+      else if (kind === BOW) forged[WOOD].push(...making);
     }
   }
-  const smith = m.shops.find((s) => s.kind === 'smithy')?.anchor ?? 0;
-  const toForge = (kind: keyof typeof forged): Ask[] => (forged[kind] ? [{ who: smith, n: forged[kind] }] : []);
+  /** What goes with the things each smithy makes, all of a kind together. */
+  const toForge = (kind: keyof typeof forged): Ask[] => m.shops.map((s) => ({ who: s.anchor, n: forged[kind].reduce((n, a) => n + (a.who === s.anchor ? a.n : 0), 0) })).filter((a) => a.n > 0);
+  const inForge = (kind: keyof typeof forged): number => forged[kind].reduce((n, a) => n + a.n, 0);
 
   // Logs: some of a wood of their own, the rest of any.
   const own = WOODS.map((wood) => m.sites.reduce((n, [k, c]) => n + (k === wood ? c : 0), 0) + trade(wood));
-  const any = m.sites.reduce((n, [k, c]) => n + (k === WOOD ? c : 0), 0) + logsBurnt + forged[WOOD];
+  const any = m.sites.reduce((n, [k, c]) => n + (k === WOOD ? c : 0), 0) + logsBurnt + inForge(WOOD);
   const saws = makersOfWood(m.shops);
   const spare = WOODS.reduce((n, wood, k) => n + Math.max(0, have(wood) - own[k]), 0);
   const keep = saws ? Math.ceil(builtWith(LOGS_KEPT, m.people) * plenty) : 0;
   const built = m.sites.reduce((n, [k, c]) => n + (k === WOOD || isWood(k) ? c : 0), 0);
   const logs = settle(WOOD, [{ who: 'build', n: built }, ...burnt[WOOD], ...toForge(WOOD), { who: 'trade', n: WOODS.reduce((n, wood) => n + trade(wood), 0) }, { who: 'store', n: keep }], WOODS.reduce((n, wood) => n + have(wood), 0));
   const rest = Math.max(0, any + (logs.left ? keep : 0) - spare);
-  const split = shareOut(rest, WOODS.map((wood) => (makers(wood).length ? Infinity : 0)));
+  const fellers = WOODS.map((wood) => (makers(wood).length ? Infinity : 0));
+  const split = shareOut(rest, fellers);
+  const splitDay = shareOut(Math.max(0, any + keep - spare), fellers);
   logs.left = 0;
   WOODS.forEach((wood, k) => {
-    const left = Math.max(0, own[k] - have(wood)) + split[k];
-    logs.left += left;
-    give(wood, left);
+    const mine = Math.max(0, own[k] - have(wood));
+    logs.left += mine + split[k];
+    give(wood, mine + split[k], mine + splitDay[k]);
   });
   // Of any wood, and nobody to fell any: still missing.
   logs.left += rest - split.reduce((n, k) => n + k, 0);
@@ -392,7 +426,7 @@ export function marketOf(m: MarketInput): Market {
   // Stones and ores, where there are mines: stones as logs, some of a rock of their own, the rest of any.
   if (m.shops.some((s) => s.kind === 'mine')) {
     const ownStone = STONES.map((rock) => m.sites.reduce((n, [k, c]) => n + (k === rock ? c : 0), 0) + trade(rock));
-    const anyStone = m.sites.reduce((n, [k, c]) => n + (k === ANY_STONE ? c : 0), 0) + forged[ANY_STONE];
+    const anyStone = m.sites.reduce((n, [k, c]) => n + (k === ANY_STONE ? c : 0), 0) + inForge(ANY_STONE);
     const spareStone = STONES.reduce((n, rock, k) => n + Math.max(0, have(rock) - ownStone[k]), 0);
     const keepStone = Math.ceil(builtWith(STONES_KEPT, m.people) * plenty);
     const stones = settle(
@@ -401,19 +435,21 @@ export function marketOf(m: MarketInput): Market {
       STONES.reduce((n, rock) => n + have(rock), 0),
     );
     const restStone = Math.max(0, anyStone + (stones.left ? keepStone : 0) - spareStone);
-    const splitStone = shareOut(restStone, STONES.map((rock) => (makers(rock).length ? Infinity : 0)));
+    const diggers = STONES.map((rock) => (makers(rock).length ? Infinity : 0));
+    const splitStone = shareOut(restStone, diggers);
+    const stoneDay = shareOut(Math.max(0, anyStone + keepStone - spareStone), diggers);
     stones.left = restStone - splitStone.reduce((n, k) => n + k, 0);
     STONES.forEach((rock, k) => {
-      const left = Math.max(0, ownStone[k] - have(rock)) + splitStone[k];
-      stones.left += left;
-      give(rock, left);
+      const mine = Math.max(0, ownStone[k] - have(rock));
+      stones.left += mine + splitStone[k];
+      give(rock, mine + splitStone[k], mine + stoneDay[k]);
     });
   }
   if (m.shops.some((s) => s.kind === 'mine' || s.kind === 'smithy')) {
     for (const ore of [COAL, IRON_ORE] as const) {
-      if (!makers(ore).length && !have(ore) && !trade(ore) && !forged[ore]) continue;
+      if (!makers(ore).length && !have(ore) && !trade(ore) && !forged[ore].length) continue;
       const good = settle(ore, [...(ore === COAL ? burnt[COAL] : []), ...toForge(ore === COAL ? COAL : IRON_ORE), { who: 'trade', n: trade(ore) }, { who: 'store', n: Math.ceil(ORE_KEPT * plenty) }]);
-      give(ore, good.left);
+      give(ore, good.left, dayOf(good));
     }
   }
 
@@ -461,7 +497,40 @@ export function marketOf(m: MarketInput): Market {
     const free = !s.led && s.slots > 0 && s.makes.some((kind) => s.allows(kind) > 0 && (rawOf(kind).length ? rawOf(kind).some((k) => have(k) > 0) : s.ripe?.(kind) !== false));
     task.busy = task.hands > 0 || !!s.tends || free;
   }
-  return { goods, tasks, fed: daily > 0 ? ready / daily : Infinity, fuelShort, fuelKept };
+  return { goods, tasks, orders: ordersFor(goods, tasks, m.shops), fed: daily > 0 ? ready / daily : Infinity, fuelShort, fuelKept };
+}
+
+/** How far apart two working buildings are, in cells. */
+const apart = (a: number, b: number): number => Math.max(Math.abs(CELL_DC[a] - CELL_DC[b]), Math.abs(CELL_DR[a] - CELL_DR[b]));
+
+/**
+ * Who orders how many of what of whom: what the store does not have for the
+ * buildings with a leader goes to those that are to make it today, the nearest
+ * first. What a building makes for itself (a smithy its iron) is no order.
+ */
+function ordersFor(goods: ReadonlyMap<number, Good>, tasks: ReadonlyMap<number, Task>, shops: readonly Shop[]): DayOrder[] {
+  const out: DayOrder[] = [];
+  const led = new Set(shops.filter((s) => s.led).map((s) => s.anchor));
+  for (const { kind, asks, have } of goods.values()) {
+    const wants = asks.flatMap((a) => (typeof a.who === 'number' ? [{ by: a.who, n: a.n }] : []));
+    if (!wants.some((w) => led.has(w.by))) continue;
+    // Builders, traders, animals and beds have theirs of the store too.
+    const others = asks.reduce((n, a) => n + (typeof a.who === 'number' || a.who === 'store' ? 0 : a.n), 0);
+    shareOut(Math.max(0, have - others), wants.map((w) => w.n)).forEach((n, k) => (wants[k].n -= n));
+    const makes = shops
+      .map((s) => ({ of: s.anchor, n: [...tasks.get(s.anchor)!.day].reduce((n, [made, k]) => n + (made === kind || (kind === WOOD && isWood(made)) || (kind === ANY_STONE && isStone(made)) ? k : 0), 0) }))
+      .filter((s) => s.n > 0);
+    const pairs = wants.flatMap((w) => makes.map((s) => ({ w, s, far: w.by === s.of ? -1 : apart(w.by, s.of) }))).sort((a, b) => a.far - b.far || a.w.by - b.w.by || a.s.of - b.s.of);
+    for (const { w, s } of pairs) {
+      const n = Math.min(w.n, s.n);
+      if (n <= 0) continue;
+      w.n -= n;
+      s.n -= n;
+      if (w.by !== s.of && led.has(w.by)) out.push({ kind, by: w.by, of: s.of, n });
+    }
+    for (const w of wants) if (w.n > 0 && led.has(w.by)) out.push({ kind, by: w.by, of: NOBODY, n: w.n });
+  }
+  return out;
 }
 
 const makersOfWood = (shops: readonly Shop[]) => shops.some((s) => s.kind === 'sawmill' && s.makes.some(isWood));

@@ -911,6 +911,15 @@ export const TOPICS: readonly Topic[] = [
       {
         scene: scene(6, (p) => {
           p.land();
+          p.chain(1, 1.4, [[WHEAT, FLOUR, BREAD]]);
+          p.people([{ x: 2, y: 3.1, job: BOSS }, { x: 3, y: 3.2, job: BOSS }, { x: 4, y: 3.1, job: BOSS }]);
+        }),
+        text: 'Начальники замовляють усе потрібне на день: пекарня в млина, млин у ферми. Замовлення видно у вікні будівлі.',
+        press: [say('Будівля')],
+      },
+      {
+        scene: scene(6, (p) => {
+          p.land();
           p.chain(1, 1.4, [[GRAIN, FLOUR, BREAD]]);
           p.people([{ x: 2, y: 3.1, job: WORKERS }, { x: 3, y: 3.2, job: WORKERS }, { x: 4, y: 3.1, job: WORKERS }]);
         }),

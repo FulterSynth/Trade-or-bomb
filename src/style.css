@@ -3968,6 +3968,21 @@ button.plan-period:focus-visible {
   font-weight: 700;
 }
 
+.market-ask.order {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.market-ask.order .job-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.market-ask.order.short {
+  color: var(--ui-error);
+}
+
 /* How the plan goes, while it is folded away. */
 .plan-brief {
   display: inline-flex;

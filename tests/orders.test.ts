@@ -15,7 +15,7 @@ import { applyWork, FEEDER, FEEDER_PLAN, FIELD, FIELD_SOWN, FIELD_TILLED, FIELD_
 
 // What bosses and the steward see to by themselves: people for the food in a famine, ovens, millstones and beds.
 
-const task = (hands: number, more: Partial<Task> = {}): Task => ({ left: new Map(), total: hands, hands, lacks: 0, unbuilt: false, busy: hands > 0, ...more });
+const task = (hands: number, more: Partial<Task> = {}): Task => ({ left: new Map(), day: new Map(), total: hands, hands, lacks: 0, unbuilt: false, busy: hands > 0, ...more });
 
 describe('a famine', () => {
   const chores = { carry: 1, build: 0, gather: 0, heaped: false };
