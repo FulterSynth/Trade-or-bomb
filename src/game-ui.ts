@@ -48,7 +48,7 @@ import {
 } from './people';
 import type { OfflineReport } from './offline';
 import { type Step, stepSays } from './chains';
-import { type Ask, type Asker, type Good, isGlut, signOf, SPARE, type Trouble } from './market';
+import { type Ask, type Asker, type Good, isGlut, NOBODY, type DayOrder, signOf, SPARE, type Trouble } from './market';
 import type { CityOrder } from './mayor';
 import type { Order } from './orders';
 import { BUILD_HOMES, BUILD_RAZE, BUILD_ROADS, BUILD_WORKS, CARRY_FOOD, CARRY_GOODS, CARRY_TRADE, type FirstJob, WORK_FOOD, WORK_STONE, WORK_WOOD } from './priorities';
@@ -5194,6 +5194,7 @@ export class GameUi {
       (told.length ? told : goods.slice(0, 1)).map((g) => this.goodRow(g)).join('') +
         (raw ? `<div class="good-from"><span>З чого</span>${raw}</div>` : '') +
         (burnt ? `<div class="good-from"><span>Паливо</span>${burnt}</div>` : '') +
+        (market ? this.orderRows(hall, b, market.orders) : '') +
         (chips.length ? `<div class="store-goods">${chips.join('')}</div>` : ''),
       this.moreInfo(hall, rest, told),
       this.planRows(hall, b, town, mine, grid),
@@ -5249,6 +5250,21 @@ export class GameUi {
       `<div class="good-row" style="--job:${look.color}"><span class="job-icon" aria-hidden="true">${look.icon}</span><span class="plan-name">${ITEM_TITLES[g.kind]}</span>` +
       `${count(g.have, 'є', mark)}${g.need === undefined ? '' : count(g.need, 'треба')}</div>`
     );
+  }
+
+  /** What the leader of a working building ordered of others to the end of the day, and what others ordered of it (see DayOrder in market.ts). */
+  private orderRows(hall: Hall, b: Building, orders: readonly DayOrder[]): string {
+    const row = (name: string, list: readonly DayOrder[], other: (o: DayOrder) => number) =>
+      list.length
+        ? `<div class="good-from orders"><span>${name}</span>${list
+            .map((o) => {
+              const look = ITEM_LOOKS[o.kind === WOOD ? LOG : o.kind];
+              const who = other(o) === NOBODY ? 'немає в кого' : this.shopName(hall, other(o));
+              return `<span class="market-ask order${other(o) === NOBODY ? ' short' : ''}" style="--job:${look.color}" title="${ITEM_TITLES[o.kind]}: ${o.n}, ${who}"><span class="job-icon" aria-hidden="true">${look.icon}</span><b>${o.n}</b> ${who}</span>`;
+            })
+            .join('')}</div>`
+        : '';
+    return row('Замовляє на день', orders.filter((o) => o.by === b.anchor), (o) => o.of) + row('Замовили в нас', orders.filter((o) => o.of === b.anchor), (o) => o.by);
   }
 
   /** «Докладніше» in a working building's window: the rest of its numbers, and who asks for what it makes. */

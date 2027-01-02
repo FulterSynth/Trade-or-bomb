@@ -5186,6 +5186,8 @@ export class Town {
           if (this.data.zones?.[i] === FIELD_SOWN) kinds.add(this.crops.potato[i] ? POTATO : WHEAT);
           kinds.add(this.crops.next[i] ? POTATO : WHEAT);
         }
+        // Beds still to be dug count as well, as they do while nobody watches: it is this farm that things are ordered of.
+        for (const site of this.sites.values()) if (site.farm === b.anchor) for (const i of site.cells) if (this.data.zones?.[i] === FIELD_TO_SOW) kinds.add(this.crops.next[i] ? POTATO : WHEAT);
         if (ovens) kinds.add(GRAIN);
         const pens = this.pensOf(b);
         if (pens.some(({ pen }) => isMeatAnimal(pen.species))) kinds.add(MEAT);

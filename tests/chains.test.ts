@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { chainsOf, stepSays } from '../src/chains';
-import { ANY_STONE, BREAD, COAL, FISH, FLOUR, FOODS, GRAIN, LOG, STRAW, WHEAT, WOOD } from '../src/items';
-import { type Crew, crewOf, type Hired, type Idle, KEEP_HIRED, LEND_AFTER, LOGS_KEPT, type MarketInput, marketOf, type Resting, type Shop, type Task } from '../src/market';
+import { ANY_STONE, BOW, BREAD, COAL, FISH, FLOUR, FOODS, GRAIN, IRON, IRON_ORE, LOG, SPEAR, STONE, STRAW, SWORD, WHEAT, WOOD } from '../src/items';
+import { type Crew, crewOf, type Hired, type Idle, KEEP_HIRED, LEND_AFTER, LOGS_KEPT, type MarketInput, marketOf, NOBODY, type Resting, type Shop, type Task } from '../src/market';
 import { WORK_WOOD } from '../src/priorities';
 import type { WorkKind } from '../src/zones';
 
@@ -68,7 +68,7 @@ describe('a stock', () => {
 });
 
 describe('people', () => {
-  const task = (hands: number, urgent = 0, stocked = 0): Task => ({ left: new Map(), total: hands, hands, lacks: 0, unbuilt: false, busy: hands > 0, urgent, stocked });
+  const task = (hands: number, urgent = 0, stocked = 0): Task => ({ left: new Map(), day: new Map(), total: hands, hands, lacks: 0, unbuilt: false, busy: hands > 0, urgent, stocked });
   const post = (anchor: number, kind: WorkKind, want = 0) => ({ anchor, kind, want, boss: false });
   const posts = [post(2, 'mill'), post(3, 'bakery'), post(4, 'sawmill')];
   const none = { carry: 0, build: 0, gather: 0, heaped: false };
@@ -158,5 +158,55 @@ describe('the chains in their window', () => {
     expect(stepSays(chains({ shops: [FARM, BAKERY] })[0][2])).toBe('є 0, треба 20. Чекає на борошно.');
     expect(stepSays(chains({ shops: [{ ...FARM, ripe: () => false }, MILL, BAKERY] })[0][0])).toMatch(/Ще росте\.$/);
     expect(stepSays({ kind: FLOUR, have: 25, need: 20, left: 0, why: '', waits: 0, grows: false, narrow: false })).toBe('є 25, цього досить.');
+  });
+});
+
+describe('orders for the day', () => {
+  const day = (more: Partial<MarketInput>) => marketOf(input({ rest: 1, ...more }));
+
+  it('go up the chain from each building to the one before it', () => {
+    const m = day({});
+    // Forty loaves of twenty people for the day and the next, and half a day's flour kept.
+    expect(m.orders).toContainEqual({ kind: FLOUR, by: 3, of: 2, n: 40 });
+    expect(m.orders).toContainEqual({ kind: WHEAT, by: 2, of: 1, n: 50 });
+  });
+
+  it('are made as the day begins, before the stock of food is run down', () => {
+    const resting: Resting = new Set();
+    const at = (bread: number, led = true) => marketOf(input({ have: things([BREAD, bread]), resting, shops: [FARM, MILL, { ...BAKERY, led }] }));
+    at(20);
+    const m = at(12);
+    // The bakery has no need to bake yet, but the mill grinds for it already.
+    expect(m.tasks.get(3)!.left.get(BREAD)).toBe(0);
+    expect(m.orders).toContainEqual({ kind: FLOUR, by: 3, of: 2, n: 8 });
+    expect(m.tasks.get(2)!.left.get(FLOUR)).toBeGreaterThanOrEqual(8);
+    // With nobody in charge of it nothing is ordered ahead.
+    expect(at(12, false).orders.some((o) => o.by === 3)).toBe(false);
+  });
+
+  it('leave out what is in store, and go to the nearest first', () => {
+    const near = shop(5, 'mill', [FLOUR]);
+    const far = shop(30, 'mill', [FLOUR]);
+    const m = day({ have: things([FLOUR, 10]), shops: [FARM, far, near, BAKERY] });
+    const flour = m.orders.filter((o) => o.kind === FLOUR);
+    expect(flour.reduce((n, o) => n + o.n, 0)).toBe(30);
+    expect(flour[0].of).toBe(5);
+    expect(flour[0].n).toBe(m.tasks.get(5)!.day.get(FLOUR));
+  });
+
+  it('say so where there is nobody to make it', () => {
+    const m = day({ have: things([FLOUR, 5]), shops: [BAKERY] });
+    expect(m.orders).toContainEqual({ kind: FLOUR, by: 3, of: NOBODY, n: 35 });
+  });
+
+  it('of ovens and smithies go to sawmills and mines', () => {
+    const mine = shop(6, 'mine', [COAL, IRON_ORE, STONE], { slots: 9 });
+    const smithy = shop(7, 'smithy', [IRON, SWORD, SPEAR, BOW], { fire: 2 });
+    const m = day({ shops: [FARM, MILL, { ...BAKERY, fuel: 0 }, SAW, mine, smithy] });
+    const has = (kind: number, by: number, of: number) => m.orders.some((o) => o.kind === kind && o.by === by && o.of === of && o.n > 0);
+    expect([has(COAL, 3, 6), has(IRON_ORE, 7, 6), has(COAL, 7, 6), has(ANY_STONE, 7, 6), has(WOOD, 7, 4)]).toEqual([true, true, true, true, true]);
+    // Its own iron a smithy orders of nobody.
+    expect(m.orders.some((o) => o.by === o.of)).toBe(false);
+    for (const task of m.tasks.values()) for (const [kind, n] of task.left) expect(task.day.get(kind)).toBeGreaterThanOrEqual(n);
   });
 });
