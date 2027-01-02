@@ -189,7 +189,7 @@ export class WarRoom {
     });
     byId('hall-general').addEventListener('click', (e) => {
       const act = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-general]');
-      if (act && !act.disabled) this.order(Number(act.dataset.leads));
+      if (act && !act.disabled) this.order(Number(act.dataset.general));
     });
   }
 
